@@ -173,6 +173,11 @@ const QUERIES: Record<string, string> = {
 ]) @func @native_signature
 (function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
 (ambient_declaration (function_signature name: (identifier) @name)) @ts_signature
+([(program (function_signature name: (identifier) @name) @ts_signature)
+  (statement_block (function_signature name: (identifier) @name) @ts_signature)
+  (export_statement declaration: (function_signature name: (identifier) @name) @ts_signature)]) @ts_overload
+(class_body (method_signature (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name) @method @native_signature) @ts_overload
+(class_body (method_signature) @terminated_signature . (comment)* . [";" ","] @signature_terminator)
 (generator_function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
 (export_statement "default" @name value: [
   (arrow_function body: (_) @signature_body)
@@ -315,6 +320,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (singleton_class value: (self)) @singleton_scope
 (class name: [(constant) (scope_resolution)] @name superclass: (_)? @sig_end) @cls
 (module name: [(constant) (scope_resolution)] @name) @cls
+(assignment left: [(constant) (scope_resolution)] @name right: (lambda "->" @sig_end parameters: (_)? @sig_end)) @const_func
+((assignment left: [(constant) (scope_resolution)] @name right: (call !receiver method: (identifier) @lambda_method @sig_end block: (_))) @const_func (#match? @lambda_method "^(lambda|proc)$"))
 ((assignment left: [(constant) (scope_resolution)] @name right: (call receiver: [(constant) (scope_resolution)] @class_factory method: (identifier) @class_factory_method @sig_end arguments: (_)? @sig_end block: (_))) @cls
   (#match? @class_factory "^(::)?(Class|Module|Struct|Data)$") (#match? @class_factory_method "^(new|define)$"))
 ((call !receiver method: (identifier) @name) @imp (#match? @name "^(require|require_relative|load|autoload)$"))
@@ -341,7 +348,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
   c: `
 (_ [(struct_specifier) (union_specifier) (enum_specifier)] @terminated_signature . (comment)* . ";" @signature_terminator)
 (function_definition body: (_)? @signature_body) @func @native_signature
-(function_declarator declarator: (identifier) @function_name) @c_named_function
+(function_declarator declarator: [(identifier) @function_name (parenthesized_declarator (identifier) @function_name)]) @c_named_function
+(function_declarator declarator: (function_declarator declarator: (identifier) @macro_return_type parameters: (parameter_list . (parameter_declaration . type: (type_identifier) @function_name .) .))) @c_named_function
 (declaration declarator: (_) @c_declarator) @c_declaration
 (parameter_list) @c_nonfunction_scope
 (init_declarator) @c_nonfunction_scope
@@ -359,7 +367,9 @@ ${C_NESTED_TYPEDEFS_QUERY}
   cpp: `
 (_ [(class_specifier) (struct_specifier) (union_specifier) (enum_specifier)] @terminated_signature . (comment)* . ";" @signature_terminator)
 (function_definition body: (_)? @signature_body) @func @native_signature
-(function_declarator declarator: [(identifier) (field_identifier) (qualified_identifier) (destructor_name) (operator_name)] @function_name) @c_named_function
+(function_declarator declarator: [(identifier) (field_identifier) (qualified_identifier) (destructor_name) (operator_name) (template_function) (template_method)] @function_name) @c_named_function
+(function_declarator declarator: (parenthesized_declarator [(identifier) (field_identifier) (qualified_identifier)] @function_name)) @c_named_function
+(function_declarator declarator: (function_declarator declarator: (identifier) @macro_return_type parameters: (parameter_list . (parameter_declaration . type: (type_identifier) @function_name .) .))) @c_named_function
 (operator_cast) @function_name @c_named_function
 ${C_NESTED_TYPEDEFS_QUERY}
 (function_definition declarator: (qualified_identifier) @function_name @c_named_function)
@@ -389,6 +399,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (class_declaration (type_identifier) @name) @cls
 (object_declaration (type_identifier) @name) @cls
 (object_literal (class_body) @signature_body) @anonymous_class @native_signature
+(source_file (property_declaration (variable_declaration . (simple_identifier) @name) [(lambda_literal (statements)? @signature_body) (anonymous_function (function_body) @signature_body)]) @const_func @native_signature)
+(class_body (property_declaration (variable_declaration . (simple_identifier) @name) [(lambda_literal (statements)? @signature_body) (anonymous_function (function_body) @signature_body)]) @const_func @native_signature)
 (type_alias "typealias" . (type_identifier) @name) @tdef
 (import_header) @imp
 `,
@@ -407,6 +419,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (subscript_declaration (type_parameters) @swift_generics) @swift_header
 (subscript_declaration (type_constraints) @swift_constraints) @swift_header
 (deinit_declaration "deinit" @name body: (_) @signature_body) @method @native_signature
+(source_file (property_declaration (value_binding_pattern) . name: (pattern bound_identifier: (simple_identifier) @name) . (type_annotation)? . value: (lambda_literal (statements)? @signature_body) .) @const_func @native_signature)
+(class_body (property_declaration (value_binding_pattern) . name: (pattern bound_identifier: (simple_identifier) @name) . (type_annotation)? . value: (lambda_literal (statements)? @signature_body) .) @const_func @native_signature)
 (function_declaration "func" . name: _ @name body: (_) @signature_body) @func @native_signature
 (protocol_function_declaration "func" . name: _ @name) @method @native_signature @method_requirement
 (class_declaration name: (type_identifier) @name) @cls
@@ -451,6 +465,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (trait_definition name: (identifier) @name) @trait_def
 (enum_definition name: (identifier) @name) @enm
 (instance_expression (template_body) @signature_body) @anonymous_class @native_signature
+(compilation_unit (val_definition pattern: (identifier) @name value: (lambda_expression parameters: (_) . (_) @signature_body)) @const_func @native_signature)
+(template_body (val_definition pattern: (identifier) @name value: (lambda_expression parameters: (_) . (_) @signature_body)) @const_func @native_signature)
 (type_definition name: (type_identifier) @name) @tdef
 (given_definition name: (identifier) @name body: (_)? @signature_body) @impl_def @native_signature
 (given_definition !name return_type: (_) @name body: (_)? @signature_body) @impl_def @native_signature @unnamed_given
@@ -1154,6 +1170,15 @@ function indexContainers(containers: SymbolContainer[]): (range: RawCapture, exc
 
 function buildSymbols(matches: RawMatch[], lines: string[], language: string): { symbols: CodeSymbol[]; imports: string[]; ranges: Map<CodeSymbol, RawCapture> } {
   const symbols: CodeSymbol[] = [];
+  // A signature without a body is a declaration of its own in an ambient module,
+  // class or `.d.ts` file. Beside an implementation of its name it is an overload.
+  const implementedKey = (captures: RawCapture[]) => {
+    const name = captures.find(c => c.tag === "name");
+    return name && `${captures.some(c => c.tag === "method")}:${captureText(lines, name)}`;
+  };
+  const mayOverload = matches.some(({ captures }) => captures.some(c => c.tag === "ts_overload"));
+  const implemented = new Set(matches.filter(({ captures }) => mayOverload && captures.some(c => c.tag === "signature_body"))
+    .map(({ captures }) => implementedKey(captures)));
   const imports: string[] = [];
   const exportRanges: RawCapture[] = [];
   const singletonScopes: RawCapture[] = [];
@@ -1262,7 +1287,12 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   // Names are captured independently of the surrounding pointer/reference
   // wrappers. The first native function declarator inside a definition names
   // that function, before any callback parameters or nested definitions.
-  const functionNames = matches.flatMap(match => match.captures.filter(c => c.tag === "function_name"))
+  // `LUA_API int (lua_gettop)(…)` and `int EXPORTED(area)(…)` parse as a function
+  // that returns a function, which C does not have: the parameter is the name.
+  const macroMatches = matches.filter(match => match.captures.some(c => c.tag === "macro_return_type"));
+  const misreadNames = new Set(macroMatches.flatMap(match => match.captures.filter(c => c.tag === "macro_return_type").map(captureKey)));
+  const macroNames = new Set(macroMatches.flatMap(match => match.captures.filter(c => c.tag === "function_name")));
+  const functionNames = matches.flatMap(match => match.captures.filter(c => c.tag === "function_name" && !misreadNames.has(captureKey(c))))
     .sort((a, b) => a.startRow - b.startRow || a.startCol - b.startCol);
   const findFunctionName = (definition: RawCapture): RawCapture | undefined => {
     let low = 0;
@@ -1295,7 +1325,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         || (scope.endRow === farthestScope.endRow && scope.endCol > farthestScope.endCol)) farthestScope = scope;
       scopeIndex++;
     }
-    if (!farthestScope || !rangeContains(farthestScope, name)) declarationNames.add(name);
+    if (!farthestScope || !rangeContains(farthestScope, name) || macroNames.has(name)) declarationNames.add(name);
   }
   const exportIndex = indexExportRanges(exportRanges);
   const namedDeclarators = new Map<RawCapture, RawCapture>();
@@ -1337,6 +1367,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     if (holdingObject && !heldObjects.has(captureKey(holdingObject))) continue;
     const kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
     if (kindCapture?.tag === "anonymous_class" && namedClasses.has(captureKey(kindCapture))) continue;
+    if (match.captures.some(c => c.tag === "ts_overload") && implemented.has(implementedKey(match.captures))) continue;
     const declaration = match.captures.find(c => c.tag === "c_declarator");
     const declaredName = declaration && findFunctionName(declaration);
     const namedDeclarator = declaredName && namedDeclarators.get(declaredName);
