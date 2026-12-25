@@ -31,13 +31,14 @@ mock.module('../../../src/shared/hook-settings.js', () => ({
   loadFromFileOnce: () => ({ CLAUDE_MEM_EXCLUDED_PROJECTS: '' }),
 }));
 
-// Counts every transcript read that can yield an observed model: the combined
-// extractLastAssistantTurn (transcript branch) and the model-only
-// extractLastAssistantModel (inline lastAssistantMessage branch). The Stop
-// hook must read the transcript exactly once per invocation.
+// Count model lookups across all transcript parsers.
 let modelExtractCallCount = 0;
 mock.module('../../../src/shared/transcript-parser.js', () => ({
   extractLastMessage: () => 'A normal assistant turn.',
+  extractCodexAssistantTurn: () => {
+    modelExtractCallCount += 1;
+    return { text: 'Transcript answer', model: 'codex-test-model' };
+  },
   extractLastAssistantTurn: () => {
     modelExtractCallCount += 1;
     return { text: 'A normal assistant turn.', model: 'claude-test-model' };
@@ -157,7 +158,7 @@ describe('summarizeHandler — observed model + billing in the spooled summarize
     expect(modelExtractCallCount).toBe(1);
   });
 
-  it('reads only the model (one transcript read) when an inline lastAssistantMessage comes with a transcriptPath', async () => {
+  it('reads the Codex model once and keeps the inline answer', async () => {
     const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
     await summarizeHandler.execute({
       sessionId: 'sess-inline-with-transcript',
@@ -169,7 +170,7 @@ describe('summarizeHandler — observed model + billing in the spooled summarize
 
     const body = (await postedBody());
     expect(body.lastAssistantMessage).toBe('Codex answer');
-    expect(body.observedModel).toBe('claude-test-model');
+    expect(body.observedModel).toBe('codex-test-model');
     expect(modelExtractCallCount).toBe(1);
   });
 

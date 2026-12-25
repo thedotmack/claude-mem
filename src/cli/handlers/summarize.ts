@@ -236,9 +236,13 @@ export const summarizeHandler: EventHandler = {
     if (input.lastAssistantMessage?.trim()) {
       lastAssistantMessage = stripMemoryTags(input.lastAssistantMessage);
       // The model is telemetry only — a transcript that cannot be read must
-      // never cost the summary Claude Code already handed us.
+      // never cost the summary the host already handed us.
       try {
-        observedModel = transcriptPath ? extractLastAssistantModel(transcriptPath) : undefined;
+        if (transcriptPath) {
+          observedModel = input.platform === 'codex'
+            ? extractCodexAssistantTurn(transcriptPath, input.turnId).model
+            : extractLastAssistantModel(transcriptPath);
+        }
       } catch (err) {
         logger.warn('HOOK', `Stop hook: could not read observed model from transcript for session ${sessionId}: ${err instanceof Error ? err.message : err}`);
       }
