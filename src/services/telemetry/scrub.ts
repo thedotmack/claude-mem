@@ -311,6 +311,14 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'setting',
   'worker_reachable',
   'access',
+  // cloud_sync_panel_delivery / cloud_sync_panel_action — closed enums for
+  // Cloud Sync native panel bucketing and experiment arms (never user content).
+  'runway_bucket',
+  'memory_bucket',
+  'trial_era',
+  'header_arm',
+  'cta_arm',
+  'track',
   // top_of_mind_asked: how many top-of-mind lines one prompt was shown (0-3)
   // and which wait band the question fell in. Counts only; never the prompt,
   // a rule or tool, an item id, or a project.
