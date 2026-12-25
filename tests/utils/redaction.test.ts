@@ -210,6 +210,14 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(name, cfg).redacted).toBe(name);
   });
 
+  it.each(['p', 'i', 'a', 'r', 'k'])('redacts a Vercel vc%s_ token, and leaves a snake_case name alone', (kind) => {
+    const token = 'vc' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwX';
+    expect(redactSensitive(`vercel deploy --token ${token} --prod`, cfg).redacted)
+      .toBe("vercel deploy --token <redacted type='vercel_token'/> --prod");
+    const name = 'vc' + kind + '_transport_recv_dgram_cb_register';
+    expect(redactSensitive(name, cfg).redacted).toBe(name);
+  });
+
   it('redacts Tailscale keys, and leaves placeholders alone', () => {
     const key = 'ts' + 'key-auth-k123456CNTRL-' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345';
     expect(redactSensitive(`tailscale up --auth-key=${key} --ssh`, cfg).redacted)
@@ -783,6 +791,15 @@ text after`;
     expect(redactSensitive('AWS_SESSION_TOKEN=changeme', cfg).counts.aws_session_token).toBeUndefined();
     expect(redactSensitive(`random ${token} here`, cfg).counts.aws_session_token).toBeUndefined();
     expect(redactSensitive(JSON.stringify({ stdout: `myaws_session_token = ${token}` }), cfg).counts.aws_session_token).toBeUndefined();
+  });
+
+  it('redacts only the key of an Azure connection string', () => {
+    const marker = "<redacted type='azure_connection_key'/>";
+    const storage = (key: string) => `DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=${key};EndpointSuffix=core.windows.net`;
+    const bus = (key: string) => `Endpoint=sb://acme.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=${key}`;
+    expect(redactSensitive(storage('aB3+/xYz'.repeat(10) + 'aB3+/x=='), cfg).redacted).toBe(storage(marker));
+    expect(redactSensitive(bus('aB3+/xYz'.repeat(5) + 'aB3='), cfg).redacted).toBe(bus(marker));
+    expect(redactSensitive(storage('myAccountKey'), cfg).redacted).toBe(storage('myAccountKey'));
   });
 
   describe('AWS session token in structured payloads (generic patterns off)', () => {
@@ -1637,7 +1654,8 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'aws_access_key', input: 'AKIA1234567890ABCDEF and ASIA1234567890ABCDEF' },
     { name: 'aws_secret_key', input: 'AWS_SECRET_ACCESS_KEY=' + 'A'.repeat(40) + ' SecretAccessKey="' + 'B'.repeat(40) + '"' },
     { name: 'aws_session_token', input: 'SESSIONTOKEN=' + 'A'.repeat(100) },
-    { name: 'github_pat', input: 'ghp_' + 'a'.repeat(36) + ' github_pat_' + 'b'.repeat(82) },
+    { name: 'azure_connection_key', input: 'ACCOUNTKEY=' + 'a'.repeat(86) + '==;SharedAccessKey=' + 'b'.repeat(43) + '=' },
+    { name: 'github_pat', input:'ghp_' + 'a'.repeat(36) + ' github_pat_' + 'b'.repeat(82) },
     { name: 'openai_key', input: 'sk-' + 'a'.repeat(24) },
     { name: 'anthropic_key', input: 'sk-ant-' + 'a'.repeat(24) },
     { name: 'slack_token', input: 'xoxb-' + '1'.repeat(12) + ' xapp-' + '2'.repeat(12) },
@@ -1668,7 +1686,8 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'runcrate_key', input: 'rc_live_' + 'a'.repeat(24) },
     { name: 'cloudflare_token', input: 'cfut_' + 'a'.repeat(48) },
     { name: 'netlify_token', input: 'nfp_' + 'a1'.repeat(18) },
-    { name: 'tailscale_key', input: 'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
+    { name: 'vercel_token', input: 'vcp_' + 'a'.repeat(24) },
+    { name: 'tailscale_key', input:'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
     { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
     { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
     { name: 'perplexity_key', input: 'pplx-' + 'a'.repeat(48) },
