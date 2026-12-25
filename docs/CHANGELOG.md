@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.20.8] - 2026-12-25
+
+### A stuck worker is replaced right away
+
+- **claude-mem no longer goes quiet after it ends a stuck worker.** It ended the worker, then took the one it had just killed for a running worker and didn't start a new one. Nothing was saved until something else started a worker. The replacement now starts straight away. (#8131, reported and traced by @Mingbling1 in #8128)
+
+### Codex
+
+- After a restart, a Codex subagent's tool calls stay with the project it had moved to, instead of going back to the one it started in. (#8130 by @wufei-png)
+- Codex turns now record which model you were using even when Codex hands over the answer directly, and claude-mem reads far less of the transcript to find it. (#8127 by @wufei-png)
+
+### Right project, right filters
+
+- Tools from apps that work without a folder, such as ODS, are saved under the project named when the session started, not under `unknown`. Records saved earlier don't move. (#8126 by @wufei-png)
+- `observer gaps --session` now respects the project and start-time filters. (#8125 by @wufei-png)
+
 ## [17.20.7] - 2026-12-25
 
 ### Long turns no longer stall the worker
