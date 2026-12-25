@@ -203,16 +203,16 @@ const QUERIES: Record<string, string> = {
 ${functionInitializerBindings(TS_INITIALIZER_VALUES)}
 ${objectFunctions("(object) (parenthesized_expression) (as_expression) (satisfies_expression)")}
 ${FUNCTION_INITIALIZERS_QUERY}
-(class_declaration name: (type_identifier) @name) @cls
-(abstract_class_declaration name: (type_identifier) @name) @cls
+(class_declaration name: (type_identifier) @name body: (_)? @signature_body) @cls @native_signature
+(abstract_class_declaration name: (type_identifier) @name body: (_)? @signature_body) @cls @native_signature
 (method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
 (abstract_method_signature (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name) @method @native_signature
 (class_body (abstract_method_signature) @terminated_signature . (comment)* . [";" ","] @signature_terminator)
 (public_field_definition name: (_) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @method @native_signature
 (public_field_definition name: (_) @name value: (parenthesized_expression [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)])) @method @native_signature
-(interface_declaration name: (type_identifier) @name) @iface
+(interface_declaration name: (type_identifier) @name body: (_)? @signature_body) @iface @native_signature
 (type_alias_declaration name: (type_identifier) @name) @tdef
-(enum_declaration name: (identifier) @name) @enm
+(enum_declaration name: (identifier) @name body: (_)? @signature_body) @enm @native_signature
 (internal_module name: (_) @name) @namespace_def
 (module name: (_) @name) @namespace_def
 (import_statement) @imp
@@ -261,7 +261,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 ${functionInitializerBindings(JS_INITIALIZER_VALUES)}
 ${objectFunctions("(object) (parenthesized_expression)")}
 ${FUNCTION_INITIALIZERS_QUERY}
-(class_declaration name: (identifier) @name) @cls
+(class_declaration name: (identifier) @name body: (_)? @signature_body) @cls @native_signature
 (method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
 (field_definition property: (_) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @method @native_signature
 (field_definition property: (_) @name value: (parenthesized_expression [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)])) @method @native_signature
@@ -300,14 +300,14 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (attribute_item) @doc_prefix
 (_ (attribute_item) @unfold_prefix . [(line_comment) (block_comment)]* . (_) @unfold_inner)
 (function_item name: (identifier) @name body: (_) @signature_body) @func @native_signature
-(struct_item name: (type_identifier) @name) @struct_def
-(enum_item name: (type_identifier) @name) @enm
-(trait_item name: (type_identifier) @name) @trait_def
-(impl_item trait: (_)? @implemented_trait type: (_) @name) @impl_def
+(struct_item name: (type_identifier) @name body: (field_declaration_list)? @signature_body) @struct_def @native_signature
+(enum_item name: (type_identifier) @name body: (_)? @signature_body) @enm @native_signature
+(trait_item name: (type_identifier) @name body: (_)? @signature_body) @trait_def @native_signature
+(impl_item trait: (_)? @implemented_trait type: (_) @name body: (_)? @signature_body) @impl_def @native_signature
 (function_signature_item name: (identifier) @name) @rust_signature
 (associated_type name: (type_identifier) @name) @tdef
 (type_item name: (type_identifier) @name) @tdef
-(union_item name: (type_identifier) @name) @struct_def
+(union_item name: (type_identifier) @name body: (_)? @signature_body) @struct_def @native_signature
 (trait_item body: (declaration_list (const_item name: (identifier) @name) @const_def))
 (impl_item body: (declaration_list (const_item name: (identifier) @name) @const_def))
 (macro_definition name: (identifier) @name) @macro_def
@@ -339,12 +339,12 @@ ${FUNCTION_INITIALIZERS_QUERY}
   parameters: (formal_parameters) @parameters
   body: (class_body
     (compact_constructor_declaration name: (identifier) @name body: (_) @signature_body) @ctor @native_signature))
-(class_declaration name: (identifier) @name) @cls
-(record_declaration name: (identifier) @name) @cls
-(interface_declaration name: (identifier) @name) @iface
+(class_declaration name: (identifier) @name body: (_)? @signature_body) @cls @native_signature
+(record_declaration name: (identifier) @name body: (_)? @signature_body) @cls @native_signature
+(interface_declaration name: (identifier) @name body: (_)? @signature_body) @iface @native_signature
 (annotation_type_declaration name: (identifier) @name body: (_) @signature_body) @iface @native_signature
 (annotation_type_element_declaration name: (identifier) @name) @method @native_signature
-(enum_declaration name: (identifier) @name) @enm
+(enum_declaration name: (identifier) @name body: (_)? @signature_body) @enm @native_signature
 (object_creation_expression (class_body) @signature_body) @anonymous_class @native_signature
 (enum_constant body: (class_body) @signature_body) @anonymous_class @native_signature
 (import_declaration) @imp
@@ -402,8 +402,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
   kotlin: `
 (secondary_constructor (function_value_parameters) @parameters "{"? @signature_body) @kotlin_ctor @native_signature
 (function_declaration (simple_identifier) @name (function_body)? @signature_body) @func @native_signature
-(class_declaration (type_identifier) @name) @cls
-(object_declaration (type_identifier) @name) @cls
+(class_declaration (type_identifier) @name [(class_body) (enum_class_body)]? @signature_body) @cls @native_signature
+(object_declaration (type_identifier) @name (class_body)? @signature_body) @cls @native_signature
 (object_literal (class_body) @signature_body) @anonymous_class @native_signature
 (source_file (property_declaration (variable_declaration . (simple_identifier) @name) [(lambda_literal (statements)? @signature_body) (anonymous_function (function_body) @signature_body)]) @const_func @native_signature)
 (class_body (property_declaration (variable_declaration . (simple_identifier) @name) [(lambda_literal (statements)? @signature_body) (anonymous_function (function_body) @signature_body)]) @const_func @native_signature)
@@ -467,10 +467,10 @@ ${C_NESTED_TYPEDEFS_QUERY}
   scala: `
 (function_definition name: (_) @name body: (_) @signature_body) @func @native_signature
 (function_declaration name: (_) @name) @method @native_signature @method_requirement
-(class_definition name: (identifier) @name) @cls
-(object_definition name: (identifier) @name) @cls @scala_object
-(trait_definition name: (identifier) @name) @trait_def
-(enum_definition name: (identifier) @name) @enm
+(class_definition name: (identifier) @name body: (_)? @signature_body) @cls @native_signature
+(object_definition name: (identifier) @name body: (_)? @signature_body) @cls @native_signature @scala_object
+(trait_definition name: (identifier) @name body: (_)? @signature_body) @trait_def @native_signature
+(enum_definition name: (identifier) @name body: (_)? @signature_body) @enm @native_signature
 (instance_expression (template_body) @signature_body) @anonymous_class @native_signature
 (compilation_unit (val_definition pattern: (identifier) @name value: (lambda_expression parameters: (_) . (_) @signature_body)) @const_func @native_signature)
 (template_body (val_definition pattern: (identifier) @name value: (lambda_expression parameters: (_) . (_) @signature_body)) @const_func @native_signature)
