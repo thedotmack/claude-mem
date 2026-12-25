@@ -154,6 +154,7 @@ function objectFunctions(values: string): string {
 
 const QUERIES: Record<string, string> = {
   jsts: `
+(decorator) @doc_prefix
 (export_statement declaration: (_) @unfold_inner) @unfold_outer
 [
   (as_expression (expression) @wrapped_initializer)
@@ -223,6 +224,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
   // cannot share the jsts query — tree-sitter aborts query compilation on the first
   // unknown node type. Class names are (identifier) here, not (type_identifier).
   js: `
+(decorator) @doc_prefix
 (export_statement declaration: (_) @unfold_inner) @unfold_outer
 (assignment_expression left: [(identifier) (member_expression) (subscript_expression)] @name right: [
   (arrow_function body: (_) @signature_body)
@@ -268,6 +270,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 `,
 
   python: `
+(decorator) @doc_prefix
 (decorated_definition definition: (_) @decorated_inner) @decorated_outer
 (decorated_definition (decorator (identifier) @python_property_factory) definition: (function_definition) @python_accessor_definition)
 (decorated_definition (decorator (attribute attribute: (identifier) @python_property_accessor)) definition: (function_definition) @python_accessor_definition)
@@ -294,6 +297,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 `,
 
   rust: `
+(attribute_item) @doc_prefix
 (_ (attribute_item) @unfold_prefix . [(line_comment) (block_comment)]* . (_) @unfold_inner)
 (function_item name: (identifier) @name body: (_) @signature_body) @func @native_signature
 (struct_item name: (type_identifier) @name) @struct_def
@@ -315,6 +319,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
   // Only the Ruby calls that load code are imports, and only without a
   // receiver: `YAML.load(text)` and `items.each do … end` are not.
   ruby: `
+(comment) @doc_block
 (method name: (_) @name parameters: (_)? @sig_end) @func
 (singleton_method object: (_) @receiver name: (_) @name parameters: (_)? @sig_end) @method
 (singleton_class value: (self)) @singleton_scope
@@ -365,6 +370,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
   // Conversion functions use operator_cast, not function_declarator. Keep
   // their full declarator, including the target type and any qualification.
   cpp: `
+(template_declaration "template" @doc_prefix_start parameters: (_) @doc_prefix)
 (_ [(class_specifier) (struct_specifier) (union_specifier) (enum_specifier)] @terminated_signature . (comment)* . ";" @signature_terminator)
 (function_definition body: (_)? @signature_body) @func @native_signature
 (function_declarator declarator: [(identifier) (field_identifier) (qualified_identifier) (destructor_name) (operator_name) (template_function) (template_method)] @function_name) @c_named_function
@@ -444,6 +450,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 `,
 
   lua: `
+(comment) @doc_block
 (assignment_statement
   (variable_list . name: [(identifier) (dot_index_expression) (bracket_index_expression)] @name .)
   (expression_list . value: (function_definition parameters: (_) @sig_end) .)) @const_func
@@ -479,6 +486,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 `,
 
   haskell: `
+[(comment) (haddock)] @doc_block
 (class_declarations (signature name: [(variable) (prefix_id)] @name) @haskell_signature)
 (class_declarations (signature names: (binding_list [(variable) (prefix_id)] @name)) @haskell_signature)
 (class_declarations (function) @haskell_default)
@@ -545,6 +553,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 `,
 
   pascal: `
+[(brace_comment) (block_comment)] @doc_block
 (type_declaration name: (identifier) @name (class_definition)) @cls
 (type_declaration name: (identifier) @name (record_definition)) @struct_def
 (type_declaration name: (identifier) @name (interface_definition)) @iface
@@ -945,7 +954,33 @@ function isBlockCommentEnd(trimmed: string): boolean {
 // an instance or class variable expression and a CSS one is an at-rule.
 const DECORATOR_LANGUAGES = new Set(["python", "javascript", "typescript", "tsx"]);
 
-function findCommentAbove(lines: string[], startRow: number, language: string): string | undefined {
+/** Rows above a declaration that only the syntax tree can read, by their last row. */
+type DocRows = Map<number, { startRow: number; isComment: boolean }>;
+
+/**
+ * Decorators, attributes and `template <…>` headers that a doc comment sits
+ * above, and block comments not written as `/* … *\/`. One that shares a row with
+ * code belongs to that code.
+ */
+function indexDocRows(matches: RawMatch[], lines: string[], language: string): DocRows {
+  const rows: DocRows = new Map();
+  for (const { captures } of matches) {
+    const end = captures.find(c => c.tag === "doc_prefix" || c.tag === "doc_block");
+    if (!end) continue;
+    const start = captures.find(c => c.tag === "doc_prefix_start") ?? end;
+    const isComment = end.tag === "doc_block";
+    // Line scans already read a one-line decorator, attribute, `#` or `--`.
+    if (start.startRow === end.endRow && language !== "cpp" && language !== "haskell" && language !== "pascal") continue;
+    if (Buffer.from(lines[start.startRow]).subarray(0, start.startCol).toString().trim()
+      || Buffer.from(lines[end.endRow]).subarray(end.endCol).toString().trim()) continue;
+    // `{$IFDEF X}` is a Pascal compiler directive.
+    if (language === "pascal" && /^\s*(?:\{|\(\*)\$/.test(lines[start.startRow])) continue;
+    rows.set(end.endRow, { startRow: start.startRow, isComment });
+  }
+  return rows;
+}
+
+function findCommentAbove(lines: string[], startRow: number, language: string, docRows: DocRows): string | undefined {
   const commentLines: string[] = [];
   let foundComment = false;
   // Every line inside a /* ... */ block is comment text, whatever it starts
@@ -959,6 +994,15 @@ function findCommentAbove(lines: string[], startRow: number, language: string): 
     if (inBlockComment) {
       commentLines.unshift(lines[i]);
       if (trimmed.startsWith("/*")) inBlockComment = false;
+      continue;
+    }
+    const block = docRows.get(i);
+    if (block) {
+      if (block.isComment) {
+        commentLines.unshift(...lines.slice(block.startRow, i + 1));
+        foundComment = true;
+      }
+      i = block.startRow;
       continue;
     }
     if (trimmed === "") {
@@ -1174,7 +1218,8 @@ function indexContainers(containers: SymbolContainer[]): (range: RawCapture, exc
   };
 }
 
-function buildSymbols(matches: RawMatch[], lines: string[], language: string): { symbols: CodeSymbol[]; imports: string[]; ranges: Map<CodeSymbol, RawCapture> } {
+function buildSymbols(matches: RawMatch[], lines: string[], language: string): { symbols: CodeSymbol[]; imports: string[]; ranges: Map<CodeSymbol, RawCapture>; docRows: DocRows } {
+  const docRows = indexDocRows(matches, lines, language);
   const symbols: CodeSymbol[] = [];
   // A signature without a body is a declaration of its own in an ambient module,
   // class or `.d.ts` file. Beside an implementation of its name it is an overload.
@@ -1550,7 +1595,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     const commentStartRow = kindCapture.tag === "c_declaration"
       ? decoratedRanges.get(`${startRow}:${kindCapture.startCol}`)?.startRow ?? startRow
       : startRow;
-    const comment = language === "markdown" ? undefined : findCommentAbove(lines, commentStartRow, language);
+    const comment = language === "markdown" ? undefined : findCommentAbove(lines, commentStartRow, language, docRows);
     const body = match.captures.find(c => c.tag === "body");
     const docstringCapture = body && pythonDocstrings.get(`${body.startRow}:${body.startCol}`);
     const docstring = docstringCapture
@@ -1983,14 +2028,14 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     }
     ranges.set(symbol, sourceRange);
   }
-  return { symbols: roots, imports, ranges };
+  return { symbols: roots, imports, ranges, docRows };
 }
 
 export function parseFile(content: string, filePath: string): FoldedFile {
   return parseFileWithRanges(content, filePath).file;
 }
 
-function parseFileWithRanges(content: string, filePath: string): { file: FoldedFile; ranges: Map<CodeSymbol, RawCapture> } {
+function parseFileWithRanges(content: string, filePath: string): { file: FoldedFile; ranges: Map<CodeSymbol, RawCapture>; docRows: DocRows } {
   const language = detectLanguage(filePath);
   const lines = content.split("\n");
 
@@ -1999,7 +2044,7 @@ function parseFileWithRanges(content: string, filePath: string): { file: FoldedF
     return { file: {
       filePath, language, symbols: [], imports: [],
       totalLines: lines.length, foldedTokenEstimate: 50,
-    }, ranges: new Map() };
+    }, ranges: new Map(), docRows: new Map() };
   }
 
   const queryFile = getQueryFile(getQueryKey(language));
@@ -2024,7 +2069,7 @@ function parseFileWithRanges(content: string, filePath: string): { file: FoldedF
       symbols: result.symbols, imports: result.imports,
       totalLines: lines.length,
       foldedTokenEstimate: Math.ceil(folded.length / 4),
-    }, ranges: result.ranges };
+    }, ranges: result.ranges, docRows: result.docRows };
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -2207,6 +2252,9 @@ function findContainingHeadingLevel(symbols: CodeSymbol[], lineStart: number): n
 export function docCommentSummary(comment: string): string | undefined {
   // Only a block comment has a closer; a line comment can end in `*/` as text.
   const blockComment = comment.trimStart().startsWith("/*");
+  // The blocks of Lua, Haskell, Ruby and Pascal: `--[[ ]]`, `{- | -}`, `=begin`, `{ }`, `(* *)`.
+  comment = comment.replace(/^(?:--\[(=*)\[([^]*?)\]\1\]|\{-([^]*?)-\}|=begin\b([^]*?)\n=end|\{([^]*?)\}|\(\*([^]*?)\*\))\s*$/,
+    (_, _level, ...texts) => String(texts.slice(0, 5).find(text => text !== undefined)).replace(/^\s*\|/, ""));
   for (const line of comment.split("\n")) {
     let text = line.replace(/^[\s*/]+/, "").replace(/^--+\s*\|?\s*/, "").replace(/^['"`]{3}/, "").replace(/['"`]{3}$/, "").trim();
     if (blockComment) text = text.replace(/\s*\*+\/$/, "");
@@ -2372,7 +2420,7 @@ function bareHaskellOperators(name: string): string {
 }
 
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {
-  const { file, ranges } = parseFileWithRanges(content, filePath);
+  const { file, ranges, docRows } = parseFileWithRanges(content, filePath);
   if (file.language === "haskell") symbolName = bareHaskellOperators(symbolName);
   // `const api = { run: () => run() }` lists an ownerless `run`. The function of
   // that name comes first, wherever the object sits in the file.
@@ -2454,6 +2502,11 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
           if (!trimmed.startsWith("/*") && !trimmed.startsWith("*") && trimmed.includes("/*")) break;
           start = i;
           if (trimmed.startsWith("/*")) inBlockComment = false;
+          continue;
+        }
+        const block = docRows.get(i);
+        if (block) {
+          start = i = block.startRow;
           continue;
         }
         // The Kotlin grammar can leave annotations outside the declaration.
