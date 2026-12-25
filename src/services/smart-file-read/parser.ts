@@ -2446,6 +2446,21 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     return null;
   };
 
+  // `Store.reset` for what the outline lists as `app::db.Store.reset`: an owner is
+  // often named without the namespace or module around it. A CSS name starts with
+  // a dot of its own, and a Markdown heading has no owner.
+  const findNestedOwner = (symbols: CodeSymbol[], parent?: string): CodeSymbol | null => {
+    if (["css", "scss", "markdown"].includes(file.language)) return null;
+    const suffix = `.${symbolName.replaceAll("::", ".")}`;
+    for (const sym of symbols) {
+      const names = [sym.name, sym.shortName ?? sym.name].map(name => qualifySymbolName(name, parent, file.language, sym.kind));
+      if (names.some(name => name.replaceAll("::", ".").endsWith(suffix))) return sym;
+      const found = sym.children && findNestedOwner(sym.children, names[0]);
+      if (found) return found;
+    }
+    return null;
+  };
+
   // Go methods are named with their receiver (`Local.Reset`), so a bare method
   // name still unfolds the first method with that leaf, as in other languages.
   const scopePath = symbolName.includes("::") ? symbolName.replaceAll("::", ".") : undefined;
@@ -2458,7 +2473,8 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     ?? findSymbol(file.symbols, true, undefined, true) ?? findSymbol(file.symbols, false, undefined, true)
     ?? file.symbols.find(sym => file.language === "go" && sym.kind === "method" && sym.name.slice(sym.name.lastIndexOf(".") + 1) === symbolName)
     // Rust, PHP, C++ and Ruby write `Store::fetch` for what the outline lists as `Store.fetch`.
-    ?? (scopePath ? findSymbol(file.symbols, true, undefined, false, scopePath) ?? findSymbol(file.symbols, true, undefined, true, scopePath) : null);
+    ?? (scopePath ? findSymbol(file.symbols, true, undefined, false, scopePath) ?? findSymbol(file.symbols, true, undefined, true, scopePath) : null)
+    ?? findNestedOwner(file.symbols);
   if (!symbol) return null;
 
   const lines = content.split("\n");
