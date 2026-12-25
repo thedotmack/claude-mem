@@ -44,6 +44,7 @@ export const setupJa: Record<string, string> = {
   'Set up my agents': 'エージェントを設定',
   'Show all agents': 'すべてのエージェントを表示',
   'Choose fewer tools or turn off recent conversations to continue.': '続けるには、ツールの数を減らすか、最近の会話を含める設定をオフにしてください。',
+  'Choose fewer tools or turn off recent conversations to upload.': 'アップロードするには、ツールの数を減らすか、最近の会話を含める設定をオフにしてください。',
   'Find your focus areas': '注力分野を探す',
   'Find my focus areas': '注力分野を探す',
   'Include recent conversations': '最近の会話を含める',

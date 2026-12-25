@@ -50,6 +50,7 @@ export const setupRu: Record<string, string> = {
   "Set up my agents": "Настроить моих агентов",
   "Show all agents": "Показать всех агентов",
   "Choose fewer tools or turn off recent conversations to continue.": "Выберите меньше инструментов или отключите недавние разговоры, чтобы продолжить.",
+  "Choose fewer tools or turn off recent conversations to upload.": "Выберите меньше инструментов или отключите недавние разговоры, чтобы загрузить.",
   "Find your focus areas": "Найдите свои фокусные области",
   "Find my focus areas": "Найти мои фокусные области",
   "Include recent conversations": "Включить недавние разговоры",

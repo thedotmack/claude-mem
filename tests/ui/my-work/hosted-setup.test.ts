@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { buildSync } from 'esbuild';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import type { RevealSets } from '../../../src/ui/my-work/src/setup/setup-reveal';
@@ -324,6 +325,11 @@ describe('hosted setup scan control', () => {
     expect(over).not.toContain('Choose fewer tools');
     expect(button(over, 'Continue with new work')).not.toContain('aria-disabled="true"');
     expect(over).toContain('Include recent conversations');
+    // The over-cap line appears only after tools are ticked, which this static render cannot do.
+    // Continue stays available, so the line must not say setup itself is blocked.
+    const scanScreen = readFileSync(resolve(import.meta.dir, '../../../src/ui/my-work/src/setup/screens/scan-screen.tsx'), 'utf8');
+    expect(scanScreen).toContain('Choose fewer tools or turn off recent conversations to upload.');
+    expect(scanScreen).not.toContain('Choose fewer tools or turn off recent conversations to continue.');
   });
 
   it('shows the skipped-step message only when the person actually skipped', () => {
