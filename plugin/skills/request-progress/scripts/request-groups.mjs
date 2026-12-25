@@ -1425,6 +1425,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS: "100000",
         CLAUDE_MEM_OBSERVER_THINKING: "disabled",
         // Observer thinking param: 'disabled' (shipped) | 'adaptive' | 'enabled[:budget]' | 'omit' — an always-thinking gateway upstream rejects 'disabled' with 400/1210 (#4732)
+        CLAUDE_MEM_OBSERVER_EFFORT: "",
+        // Effort the Claude observer sends: low | medium | high | xhigh | max. '' sends none, because some models reject the field (#8040, #2357)
         CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW: "",
         // Observer model context window in tokens; '' = resolve it (OpenRouter catalogue, Gemini/Claude maps). Lowers the budget above to half the window (#3625)
         CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS: "4096",
@@ -1599,7 +1601,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_WORK_VIEW_SHARED_STATE: "",
         // Off until explicitly configured. A pinned 'false' remains an opt-out.
         CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: "",
-        // '' uses OpenRouter only when it is the primary provider; openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
+        // '' uses OpenRouter only when it is the primary provider; claude/openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
         CLAUDE_MEM_WORK_VIEW_COPY_MODEL: "",
         // Optional model override for generated My Work copy; empty uses the selected provider's configured model
         CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: "",
@@ -1614,6 +1616,8 @@ var init_SettingsDefaultsManager = __esm({
         // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
         CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: "",
         // #5164 — model for every My Work refresh step on Claude Code (an alias like 'haiku'); empty keeps haiku/sonnet per step
+        CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: "",
+        // #8040 — effort for My Work refresh steps on Claude Code and its card summaries; empty sends none, except 'low' for summaries on explicit Opus/Sonnet 5.5 and 5.6 model IDs
         CLAUDE_MEM_WORK_VIEW_CODEX_MODEL: "",
         // #5164 — same for Codex; empty keeps the per-step table
         CLAUDE_MEM_WORK_VIEW_GEMINI_MODEL: "",
@@ -6245,7 +6249,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.20.4";
+  if (true) return "17.20.5";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {

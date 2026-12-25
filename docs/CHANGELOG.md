@@ -4,6 +4,45 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### claude-mem no longer stops other programs
+
+- **Stopping, restarting or updating claude-mem could close an unrelated program.** After a reboot or a crash, claude-mem still had the process numbers of its old helpers on file. If your system had since given one of those numbers to another program, claude-mem stopped that program, on Windows together with everything it had started. It now checks when a process started, and leaves alone any that started after its own record was written. (#8077, reported by @doosexpressy-dev in #8075)
+
+### OMP saves your work again behind an HTTP proxy
+
+- The OMP hook reaches the worker on your own machine directly when a proxy is set. If the proxy could not reach your machine, no prompt, tool call or summary was saved and no memory was added. (#8076 by @socaseinpoint)
+
+### Hooks stay current on every host
+
+- Codex, T3 Code and the other hosts now replace an outdated hook launcher when a session starts, as Claude Code already did. `doctor` compares against the installed plugin, and `teambrain status` shows your local versions. (#8064 by @Screddyice)
+- `doctor` warns when a Codex or Antigravity plugin copy is older than your install, and names the command that refreshes it. (#8044 by @nanami7777777)
+
+### My Work, TeamBrain and the observer
+
+- My Work can write its card summaries with your signed-in Claude Code account. Choose **Claude Code** under **My Work summary provider**; it is off until you do. (#8042, #8052 by @mehmetcelik7)
+- New settings `CLAUDE_MEM_OBSERVER_EFFORT` and `CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT` choose the effort Claude uses. Both are empty by default, which changes nothing. (#8053 by @mehmetcelik7)
+- TeamBrain sorts shared folders by recent use and shows how many notes each one has. (#7776 by @ajsai47)
+- Rules tied to files also match when text follows the path without a space, as in Japanese, Korean, Thai and Chinese. (#8049 by @LeviReisJs)
+
+### Code outlines and symbol search
+
+All by @LeviReisJs:
+
+- **Descriptions:** comments above multi-line decorators, Rust attributes and C++ `template` lines are found, and so are block comments in Lua, Haskell, Ruby and Pascal, `--` comments and one-line blocks. A CSS `*` rule is no longer read as a comment. (#8058, #8065, #8066)
+- **Opening a symbol by name:** `Owner.method` works when the owner sits inside a namespace or module, and `Store::reset` style names work in more languages. A Python function with `@overload` signatures opens its implementation. Haskell operators are found with or without parentheses. (#8048, #8050, #8068, #8069)
+- **JavaScript and TypeScript:** functions in an object, functions without a body in `.d.ts` files, interface methods and re-exports are listed. Class headers keep the braces inside them. (#8054, #8061, #8067, #8070, #8073)
+- **C and C++:** template specializations, pointer and array typedefs, function-like macros and names in parentheses are listed. (#8047, #8051, #8055, #8060)
+- **Functions held in a variable or constant** are listed in Go, PHP, C++, Python, Kotlin, Scala, Ruby, Swift and Lua tables. (#8046, #8056, #8062)
+- **More languages:** Go interface methods, SQL materialized views, types and triggers, CSS media queries, Zig error sets, and Haskell type families and foreign imports. (#8045, #8057, #8059, #8073, #8074)
+
+### Skills
+
+- The memory scripts send the local API token, so they no longer get a 401. (#8005 by @KhadeerBasha1232)
+- `owner-goals` reads Codex sessions from `CODEX_HOME`. (#7999 by @KhadeerBasha1232)
+- The agent cost report takes the PR number and tag from the command, counts merges and publishes that start with a variable, and no longer flags addresses that only end in a denied name. (#8011, #8013, #8017 by @KhadeerBasha1232)
+
 ## [17.20.4] - 2026-12-24
 
 ### Pi saves your work again behind an HTTP proxy
