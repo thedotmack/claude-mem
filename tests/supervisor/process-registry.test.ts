@@ -86,7 +86,7 @@ describe('supervisor ProcessRegistry', () => {
       registry1.register('worker:1', {
         pid: process.pid,
         type: 'worker',
-        startedAt: '2026-03-15T00:00:00.000Z'
+        startedAt: new Date().toISOString()
       });
 
       expect(existsSync(registryPath)).toBe(true);
@@ -109,7 +109,7 @@ describe('supervisor ProcessRegistry', () => {
           alive: {
             pid: process.pid,
             type: 'worker',
-            startedAt: '2026-03-15T00:00:00.000Z'
+            startedAt: new Date().toISOString()
           },
           dead: {
             pid: 2147483647,
