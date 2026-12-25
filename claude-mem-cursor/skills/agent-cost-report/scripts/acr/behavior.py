@@ -7,7 +7,7 @@ Sources: box Claude Code transcripts (agent turns plus tagged user turns) and cl
 `user_prompts` rows (local and replica, tagged). Grok Bot chats stay "unavailable" (R1).
 Field names were verified on box transcripts 2026-09-25 (plan 2B.7): assistant lines carry
 `message.content[] {type: text|tool_use {id, name, input}}`, user lines carry
-`{type: tool_result {tool_use_id, is_error, content}}` or text; `entrypoint` is cli | sdk-cli | sdk-ts.
+`{type: tool_result {tool_use_id, is_error, content}}` or text; `entrypoint` is cli | claude-desktop | sdk-cli | sdk-ts.
 """
 import collections
 import datetime as dt
@@ -29,6 +29,8 @@ TEXT_KEEP = 6000             # chars of assistant text kept per turn (bounded me
 RESULT_KEEP = 2048           # first 2 KB of a tool result (S1 rule)
 INPUT_KEEP = 1500
 HEADLESS = ("sdk-cli", "sdk-ts")
+TYPED = ("cli", "claude-desktop")   # where the owner types
+AUTOMATED = ("task_notification", "sdk", "scheduled", "peer", "host_synthetic")   # turnOrigin of a turn nobody typed
 
 # Frustration Arc markers (MI:7) plus the agent markers in plan 2B.1 and the relay/automation
 # prefixes seen in claude-mem user_prompts on this box (2026-09-26 probe).
@@ -180,7 +182,7 @@ def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
                         elif b.get("type") == "text": texts.append(b.get("text") or "")
                     text = "\n".join(texts).strip()
                     if not results and not text: continue
-                    if d.get("isMeta") and not results: continue                  # harness meta lines are not prompts
+                    if (d.get("isMeta") or d.get("isCompactSummary")) and not results: continue   # harness lines are not prompts
                     S["users"].append(dict(ts_ms=t_ms, text=text[:TEXT_KEEP], results=results, sidechain=bool(d.get("isSidechain")),
                                           uuid=d.get("uuid"), turn_origin=d.get("turnOrigin")))
     return dict(sessions), dict(files_seen=len(files))
@@ -188,12 +190,12 @@ def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
 
 # ---- human-or-bot tagging (R2) ----
 def session_tag(S):
-    """alex_direct (interactive cli, no agent-prompt markers) | agent_relayed | unknown (plan 2B.1)."""
+    """alex_direct (terminal or desktop app, no agent-prompt markers) | agent_relayed | unknown (plan 2B.1)."""
     prompts = [u for u in S["users"] if u["text"] and not u["sidechain"] and not u["results"]]
     if S["entrypoint"] in HEADLESS: return "agent_relayed"
     marked = [bot_text(u["text"]) for u in prompts]
-    if marked and (marked[0] or all(marked)): return "agent_relayed"        # launched by an agent, or nothing but relays
-    if S["entrypoint"] == "cli" and prompts: return "alex_direct"           # a marker later on tags that prompt alone (tag_user_turns)
+    if marked and (marked[0] or all(m or u.get("turn_origin") in AUTOMATED for m, u in zip(marked, prompts))): return "agent_relayed"   # launched by an agent, or nothing but relays
+    if S["entrypoint"] in TYPED and prompts: return "alex_direct"           # a marker later on tags that prompt alone (tag_user_turns)
     return "unknown"
 
 
@@ -201,7 +203,7 @@ def tag_user_turns(S):
     tag = session_tag(S); S["tag"] = tag
     for u in S["users"]:
         if u["results"] and not u["text"]: u["author"] = "tool"; continue
-        if u["sidechain"] or tag == "agent_relayed" or bot_text(u["text"]) or u.get("turn_origin") in ("task_notification", "sdk", "scheduled", "peer"):
+        if u["sidechain"] or tag == "agent_relayed" or bot_text(u["text"]) or u.get("turn_origin") in AUTOMATED:
             u["author"] = "bot"
         elif tag == "alex_direct": u["author"] = "human"
         else: u["author"] = "unknown"
