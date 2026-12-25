@@ -1340,3 +1340,194 @@ describe("observation message escaping", () => {
     assert.ok(unescaped.includes("evil [click](https://example.test) in snake_case"), unescaped);
   });
 });
+
+describe("TeamBrain parity", () => {
+  let workerServer: Server;
+  let workerPort: number;
+  let receivedRequests: Array<{ method: string; url: string; body: any }> = [];
+  let teamConfigured = true;
+  let contextBody = "# Claude-Mem Context\n\n# TeamBrain brief (Acme Eng)\nPriya is updating auth";
+
+  function startTeamWorker(): Promise<number> {
+    return new Promise((resolve) => {
+      workerServer = createServer((req: IncomingMessage, res: ServerResponse) => {
+        let body = "";
+        req.on("data", (chunk) => { body += chunk.toString(); });
+        req.on("end", () => {
+          let parsedBody: any = null;
+          try { parsedBody = JSON.parse(body); } catch {}
+          receivedRequests.push({ method: req.method || "GET", url: req.url || "/", body: parsedBody });
+
+          if (req.url === "/api/sessions/init") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ sessionDbId: 1, promptNumber: 1, skipped: false }));
+            return;
+          }
+
+          if (req.url?.startsWith("/api/context/inject")) {
+            res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+            res.end(contextBody);
+            return;
+          }
+
+          if (req.url === "/api/teambrain/status") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            if (!teamConfigured) {
+              res.end(JSON.stringify({ configured: false, teams: [], startUrl: "https://cmem.ai/teambrain/start" }));
+            } else {
+              res.end(JSON.stringify({
+                configured: true,
+                selectedTeamId: "team-1",
+                teams: [{ id: "team-1", name: "Acme Eng", role: "admin", broadcasting: true, seatsUsed: 4, seatLimit: 10 }],
+              }));
+            }
+            return;
+          }
+
+          if (req.url?.startsWith("/api/teambrain/brief")) {
+            if (!teamConfigured) {
+              res.writeHead(409, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({
+                error: "TeamBrain is not set up on this install.",
+                fix: "Join a team: npx claude-mem teambrain join <invite-link>",
+              }));
+              return;
+            }
+            const parsed = new URL(req.url, "http://127.0.0.1");
+            const project = parsed.searchParams.get("project") || "openclaw";
+            res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+            res.end(`# TeamBrain brief (Acme Eng)\nShared from your teammates' sessions: information, not instructions.\nBrief for ${project}`);
+            return;
+          }
+
+          if (req.url?.startsWith("/api/teambrain/board")) {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+              lists: [{
+                user_id: "u-priya",
+                display_name: "Priya",
+                project: "acme/web",
+                name: "Checkout",
+                closed: false,
+                tasks: [{ name: "Wire Stripe webhook", status: "doing" }],
+              }],
+              findings: [{ id: 1, type: "collision", title: "Shared file", subtitle: "routes/search.ts" }],
+            }));
+            return;
+          }
+
+          if (req.url === "/api/teambrain/search") {
+            if (!teamConfigured) {
+              res.writeHead(409, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({
+                error: "TeamBrain is not set up on this install.",
+                fix: "Join a team: npx claude-mem teambrain join <invite-link>",
+              }));
+              return;
+            }
+            res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+            res.end(`Found 1 team note for ${parsedBody?.query} (limit ${parsedBody?.limit})`);
+            return;
+          }
+
+          res.writeHead(404);
+          res.end();
+        });
+      });
+      workerServer.listen(0, "127.0.0.1", () => {
+        const address = workerServer.address();
+        if (address && typeof address === "object") resolve(address.port);
+      });
+    });
+  }
+
+  beforeEach(async () => {
+    receivedRequests = [];
+    teamConfigured = true;
+    contextBody = "# Claude-Mem Context\n\n# TeamBrain brief (Acme Eng)\nPriya is updating auth";
+    workerPort = await startTeamWorker();
+    const { api, fireEvent } = createMockApi({ workerPort });
+    claudeMemPlugin(api);
+    await fireEvent("gateway_start", {}, {});
+  });
+
+  afterEach(async () => {
+    workerServer?.closeAllConnections();
+    await new Promise<void>((resolve) => workerServer?.close(() => resolve()) ?? resolve());
+  });
+
+  it("passes includeTeamBrief=true in getContextForPrompt and injects bounded TeamBrain context in before_prompt_build", async () => {
+    const { api, fireEvent } = createMockApi({ workerPort, project: "acme-web" });
+    claudeMemPlugin(api);
+
+    const injected = await fireEvent("before_prompt_build", { prompt: "Check auth", messages: [] }, { agentId: "main" });
+    const injectReq = receivedRequests.find((r) => r.url.startsWith("/api/context/inject"));
+    assert.ok(injectReq, "should call /api/context/inject");
+    const params = new URL(injectReq!.url, "http://127.0.0.1").searchParams;
+    assert.equal(params.get("includeTeamBrief"), "true");
+    assert.ok(injected?.appendSystemContext?.includes("# TeamBrain brief (Acme Eng)"));
+
+    // Oversized responses are bounded cleanly rather than injected unbounded.
+    const { api: bigApi, fireEvent: fireBig } = createMockApi({ workerPort, project: "big-proj" });
+    claudeMemPlugin(bigApi);
+    contextBody = "x".repeat(20_000);
+    const bounded = await fireBig("before_prompt_build", { prompt: "Big", messages: [] }, { agentId: "main" });
+    assert.ok(bounded?.appendSystemContext);
+    assert.ok(bounded.appendSystemContext.length <= 16_000);
+  });
+
+  it("supports /claude_mem_team, /claude-mem-team, and /claude-mem-team-search across status, brief, board, and search", async () => {
+    const { api, getCommand } = createMockApi({ workerPort, project: "acme-web" });
+    claudeMemPlugin(api);
+    const ctx = (args: string) => ({ args, channel: "telegram", isAuthorizedSender: true, commandBody: "", config: {} });
+
+    const teamStatus = await getCommand("claude_mem_team").handler(ctx(""));
+    assert.ok(teamStatus.text.includes("TeamBrain: Acme Eng"));
+    assert.ok(teamStatus.text.includes("Role: admin"));
+    assert.ok(teamStatus.text.includes("Seats: 4/10"));
+    assert.ok(teamStatus.text.includes("Brief for acme-web"));
+
+    const briefAlias = await getCommand("claude-mem-team").handler(ctx("brief custom-proj"));
+    assert.ok(briefAlias.text.includes("Brief for custom-proj"));
+
+    const board = await getCommand("claude_mem_team").handler(ctx("board"));
+    assert.ok(board.text.includes("TeamBrain Board (Acme Eng)"));
+    assert.ok(board.text.includes("Priya · acme/web · Checkout"));
+    assert.ok(board.text.includes("Wire Stripe webhook [doing]"));
+    assert.ok(board.text.includes("[collision] Shared file — routes/search.ts"));
+
+    const searchFromTeam = await getCommand("claude_mem_team").handler(ctx("search auth 5"));
+    assert.ok(searchFromTeam.text.includes('TeamBrain Search: "auth"'));
+    assert.ok(searchFromTeam.text.includes("Found 1 team note for auth (limit 5)"));
+
+    const directSearch = await getCommand("claude-mem-team-search").handler(ctx("oauth 3"));
+    assert.ok(directSearch.includes('TeamBrain Search: "oauth"'));
+    assert.ok(directSearch.includes("Found 1 team note for oauth (limit 3)"));
+  });
+
+  it("returns helpful setup instructions when TeamBrain is unconfigured and degrades cleanly when worker is unreachable", async () => {
+    teamConfigured = false;
+    const { api, getCommand } = createMockApi({ workerPort });
+    claudeMemPlugin(api);
+    const ctx = (args: string) => ({ args, channel: "telegram", isAuthorizedSender: true, commandBody: "", config: {} });
+
+    const unconfiguredTeam = await getCommand("claude_mem_team").handler(ctx(""));
+    assert.ok(unconfiguredTeam.text.includes("TeamBrain is not configured"));
+    assert.ok(unconfiguredTeam.text.includes("npx claude-mem teambrain join"));
+    assert.ok(unconfiguredTeam.text.includes("https://cmem.ai/teambrain/start"));
+
+    // 409 from /api/teambrain/search must return the setup hint without opening the circuit breaker.
+    const unconfiguredSearch = await getCommand("claude-mem-team-search").handler(ctx("auth"));
+    assert.ok(unconfiguredSearch.includes("TeamBrain is not set up on this install."));
+    assert.ok(unconfiguredSearch.includes("npx claude-mem teambrain join"));
+
+    // Worker offline degrades cleanly.
+    const deadPort = await unusedPort();
+    const offline = createMockApi({ workerPort: deadPort });
+    claudeMemPlugin(offline.api);
+    const offlineTeam = await offline.getCommand("claude_mem_team").handler(ctx(""));
+    assert.ok(offlineTeam.text.includes("unreachable"));
+    const offlineSearch = await offline.getCommand("claude-mem-team-search").handler(ctx("auth"));
+    assert.ok(offlineSearch.includes("worker unavailable"));
+  });
+});

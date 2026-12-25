@@ -55,8 +55,29 @@ export interface WorkModel {
   /** The backend's own health. `connected: false` means it answered but could not read saved work. */
   sourceHealth: { connected: boolean; error: string | null }
   sharedState?: import('./work-view-api-types.ts').WorkViewSharedState
+  /** TeamBrain board snapshot when joined to an active team in local mode. */
+  teamBoard?: TeamBoardSnapshot
   /** The live feed's health (getConnectionStatus). Only SSE messages renew "live"; an HTTP read never does. */
   connection: ConnectionStatus
+}
+
+export interface TeamBoardMemberColumn {
+  userId: string
+  displayName: string
+  lists: Array<{
+    project: string
+    name: string
+    closed: boolean
+    tasks: Array<{ name: string; status: string | null; updatedAt: string; collisionTitle?: string }>
+    lastWrittenAt: string
+  }>
+}
+
+export interface TeamBoardSnapshot {
+  teamId: string
+  teamName: string
+  columns: TeamBoardMemberColumn[]
+  findings: Array<{ id: number; type: string; title: string; subtitle: string | null; memberIds: string[] }>
 }
 
 /** What the automatic refresh is doing. `finishedAt` is display text. */

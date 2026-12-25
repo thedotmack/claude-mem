@@ -4,7 +4,7 @@
 import { assertConsistentRequest, EVIDENCE_KINDS, type WorkProductKind, type Agent, type AgentTool, type CurrentPeriod, type Device, type EvidenceKind, type NextStep, type NextStepMissing, type PastPeriod, type Request, type SkillRun } from '../data.ts'
 import { createFocusAreaResolver, toFocusModel, type MinedGoalItem } from './to-focus-model.ts'
 import { currentOwnerMove, isCompletedItemStatus, normalizeRequestStatus, presentStatus, reviewIsNewerThanLifecycle, STALE_AFTER_MS, type NormalizedStatus } from './status-normalization.ts'
-import type { MappedWorkModel, RequestReadError } from './work-data-source.ts'
+import type { MappedWorkModel, RequestReadError, TeamBoardMemberColumn, TeamBoardSnapshot } from './work-data-source.ts'
 import type { OwnerRule, RuleQuote, RuleRecord } from '../data-rules.ts'
 import type { AutoRefresh, BuildStory, StoryChapter } from './work-data-source.ts'
 import { measuredEstimate } from './measured-estimate.ts'
@@ -789,5 +789,74 @@ export function toWorkModel(snapshot: WorkViewSnapshot, now: number): MappedWork
     buildStory: toBuildStory(snapshot.story?.story ?? null, now),
     lastRuns: { goals: goalsRun, progress: progressRun },
     refresh: toAutoRefresh(snapshot.refresh ?? null),
+  }
+}
+
+export interface TeamBrainBoardInput {
+  lists: Array<{
+    user_id: string
+    display_name: string
+    project: string
+    name: string
+    closed: boolean
+    last_written_at: string
+    tasks: Array<{
+      name: string
+      status: string | null
+      updated_at: string
+      finding_ids: number[]
+    }>
+  }>
+  findings: Array<{
+    id: number
+    type: string
+    title: string
+    subtitle: string | null
+    member_ids: string[]
+  }>
+}
+
+export function toTeamBoardSnapshot(team: { id: string; name: string }, board: TeamBrainBoardInput): TeamBoardSnapshot {
+  const findingTitles = new Map<number, string>()
+  const findings: TeamBoardSnapshot['findings'] = board.findings.map((finding) => {
+    findingTitles.set(finding.id, finding.title)
+    return {
+      id: finding.id,
+      type: finding.type,
+      title: finding.title,
+      subtitle: finding.subtitle,
+      memberIds: [...finding.member_ids],
+    }
+  })
+  const columnsByUser = new Map<string, TeamBoardMemberColumn>()
+  for (const list of board.lists) {
+    let column = columnsByUser.get(list.user_id)
+    if (!column) {
+      column = { userId: list.user_id, displayName: list.display_name || 'Teammate', lists: [] }
+      columnsByUser.set(list.user_id, column)
+    }
+    column.lists.push({
+      project: list.project,
+      name: list.name,
+      closed: list.closed,
+      tasks: list.tasks.map((task) => {
+        const collisionTitle = task.finding_ids
+          .map((id) => findingTitles.get(id))
+          .find((title): title is string => typeof title === 'string' && title.length > 0)
+        return {
+          name: task.name,
+          status: task.status,
+          updatedAt: task.updated_at,
+          ...(collisionTitle ? { collisionTitle } : {}),
+        }
+      }),
+      lastWrittenAt: list.last_written_at,
+    })
+  }
+  return {
+    teamId: team.id,
+    teamName: team.name,
+    columns: [...columnsByUser.values()],
+    findings,
   }
 }

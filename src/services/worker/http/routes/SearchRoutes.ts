@@ -119,7 +119,8 @@ import { captureEvent } from '../../../telemetry/telemetry.js';
 import { telemetryBuffer } from '../../../telemetry/buffer.js';
 import { proTrialLine } from '../../../../shared/pro-promo.js';
 import { CONTEXT_OUTPUT_LIMIT } from '../../../context/ContextBudget.js';
-import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
+import { fetchTeamBrief, formatTeamBrief, teamBrainConnection, teamBriefReserveChars } from '../../../../shared/teambrain.js';
+import { teamBriefOn } from '../../../../shared/folder-context.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
@@ -195,6 +196,7 @@ const SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS = 500;
 // Drex retrieval's budget when the caller names none. The prompt hook always
 // sends budgetMs; this keeps another caller inside the hook's default 10 s.
 const DREX_RETRIEVAL_DEFAULT_BUDGET_MS = 8_000;
+const CONTEXT_INJECT_TEAM_BRIEF_TIMEOUT_MS = 2_000;
 
 const archiveTurnSchema = z.object({
   project: z.string().trim().min(1).max(512),
@@ -850,6 +852,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }
     const forHuman = req.query.colors === 'true';
     const full = req.query.full === 'true';
+    const includeTeamBrief = !forHuman && req.query.includeTeamBrief === 'true';
     // Per-session hook notices are not part of the reusable cached body.
     const rawReserve = Number(req.query.reserveChars ?? 0);
     const reserveChars = Number.isFinite(rawReserve)
@@ -967,6 +970,29 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     }
 
+    let responseBody = fillContextPlaceholders(rendered.body, respondedAtEpochMs);
+    if (includeTeamBrief) {
+      const settings = this.getCachedSettings();
+      const teamSettings = {
+        CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
+        CLAUDE_MEM_TEAMBRAIN_TEAM_ID: process.env.CLAUDE_MEM_TEAMBRAIN_TEAM_ID ?? settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID,
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: process.env.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN,
+        CLAUDE_MEM_CLOUD_SYNC_USER_ID: process.env.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
+        CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: process.env.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE ?? settings.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE,
+      };
+      const teamBrain = teamBrainConnection(teamSettings);
+      const briefProject = projects[projects.length - 1];
+      if (teamBrain && briefProject && teamBriefOn(teamSettings, briefProject)) {
+        const briefResult = await fetchTeamBrief(teamBrain, briefProject, CONTEXT_INJECT_TEAM_BRIEF_TIMEOUT_MS, teamBrain.teamId || undefined);
+        const briefSection = briefResult.ok
+          ? formatTeamBrief(briefResult.value)
+          : `[claude-mem] TeamBrain brief unavailable: ${briefResult.reason}`;
+        if (briefSection) {
+          responseBody = responseBody ? `${responseBody}\n\n${briefSection}` : briefSection;
+        }
+      }
+    }
+
     if (standingRules?.sessionId) {
       const { sessionId, rules } = standingRules;
       const shownRules = (rendered.shownStandingRuleIndexes ?? []).map(index => rules[index]);
@@ -974,7 +1000,7 @@ export class SearchRoutes extends BaseRouteHandler {
       res.once('finish', () => this.sessionRules.recordSessionStart(sessionId, shownRules));
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.send(fillContextPlaceholders(rendered.body, respondedAtEpochMs));
+    res.send(responseBody);
   });
 
   /**
