@@ -30,7 +30,7 @@ describe('Haskell functions written as several equations', () => {
 
   test('keep the methods of two instances apart', () => {
     const instances = 'instance Show A where\n  show x = "a"\ninstance Show B where\n  show y = "b"\n';
-    expect(parseFile(instances, 'Show.hs').symbols.map(symbol => symbol.lineStart)).toEqual([1, 3]);
+    expect(parseFile(instances, 'Show.hs').symbols.map(symbol => symbol.children?.[0].lineStart)).toEqual([1, 3]);
   }, 120000);
 
   test('keep one-line local helpers of adjacent functions apart', () => {

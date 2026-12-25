@@ -506,6 +506,9 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (data_family name: (name) @name) @tdef
 (foreign_import signature: (signature name: [(variable) (prefix_id)] @name)) @func @native_signature
 (class name: (name) @name) @cls
+(instance name: (_) @name patterns: (_)? @instance_types declarations: (_)? @signature_body) @impl_def @native_signature
+(instance (infix) @name declarations: (_)? @signature_body) @impl_def @native_signature
+(instance_declarations (bind name: [(variable) (prefix_id)] @name) @func)
 (import) @imp
 `,
 
@@ -1491,6 +1494,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     // These have only a type to go by, which already names a trait or class.
     if (match.captures.some(c => c.tag === "unnamed_given")) name = `given ${name}`;
     if (match.captures.some(c => c.tag === "extension")) name = `extension ${name}`;
+    // A class has many Haskell instances: the types tell `Show Tree` from `Show Leaf`.
+    const instanceTypes = match.captures.find(c => c.tag === "instance_types");
+    if (instanceTypes) name += ` ${captureText(lines, instanceTypes)}`;
     const receiver = match.captures.find(c => c.tag === "receiver");
     let receiverText = receiver && captureLines(lines, receiver).join(" ").trim();
     if (language === "go" && receiverText) receiverText = receiverText.replace(/^\*\s*/, "");
@@ -1837,7 +1843,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       sym.kind = "method";
     }
     if (owner) {
-      if (sym.kind === "function" && owner.sym.kind !== "namespace" && (language !== "haskell" || owner.sym.kind === "class")) sym.kind = "method";
+      if (sym.kind === "function" && owner.sym.kind !== "namespace" && (language !== "haskell" || owner.sym.kind !== "function")) sym.kind = "method";
       owner.sym.children!.push(sym);
       nested.add(sym);
     }
