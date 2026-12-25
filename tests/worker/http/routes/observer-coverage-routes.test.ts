@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
+import type { SessionCoverageReport } from '../../../../src/services/sqlite/observer-coverage.js';
 import { ObserverCoverageRoutes } from '../../../../src/services/worker/http/routes/ObserverCoverageRoutes.js';
 import { runObserverCommand } from '../../../../src/cli/observer-gaps.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../../../src/shared/observer-work-policy.js';
@@ -38,6 +39,64 @@ function mountGapRoutes(store: SessionStore) {
 }
 
 describe('ObserverCoverageRoutes & observer gaps CLI', () => {
+  it('filters session gaps by project and inclusive start time before counting and limiting', async () => {
+    const dir = mkdtempSync(join(process.env.CLAUDE_MEM_DATA_DIR!, 'session-gaps-'));
+    const dbPath = join(dir, 'claude-mem.db');
+    const settingsPath = join(dir, 'settings.json');
+    const store = new SessionStore(dbPath);
+    try {
+      writeFileSync(settingsPath, '{}');
+      const now = Date.now();
+      const since = String(now - 86_400_000);
+      const hour = 3_600_000;
+      const same = now - 2 * hour;
+      const insert = store.db.prepare(`
+        INSERT INTO tool_uses (tool_use_id, content_session_id, project, platform_source, tool_name,
+          tool_input, tool_response, prompt_number, created_at, created_at_epoch)
+        VALUES (?, 'resumed', ?, 'claude', 'Edit', '{}', 'ok', ?, ?, ?)
+      `);
+      for (const [id, project, prompt, time] of [
+        ['old', 'alpha', 1, now - 168 * hour],
+        ['same', 'alpha', 2, same],
+        ['bb', 'beta', 3, now - hour],
+      ] as const) {
+        insert.run(id, project, prompt, new Date(time).toISOString(), time);
+      }
+
+      const call = mountGapRoutes(store);
+      async function check(args: string[], filters: Record<string, string>, expected: string[]) {
+        const http = await call('GET /api/observer/gaps', { query: { sessionId: 'resumed', ...filters } });
+        expect(http.status).toBe(200);
+        const out: string[] = [];
+        const spy = spyOn(process.stdout, 'write').mockImplementation((chunk) => { out.push(String(chunk)); return true; });
+        try {
+          expect(await runObserverCommand('gaps', ['--json', '--session', 'resumed', ...args], { dbPath, settingsPath })).toBe(0);
+        } finally { spy.mockRestore(); }
+        const cli: SessionCoverageReport = JSON.parse(out.join(''));
+        for (const report of [cli, http.body as SessionCoverageReport]) {
+          expect(report.counts.unobserved_gap).toBe(expected.length);
+          expect(report.gaps.map(gap => gap.toolUseId)).toEqual(expected);
+          expect(report.truncated).toBe(false);
+        }
+      }
+
+      await check(['--project', 'alpha', '--since-ms', since, '--limit', '1'],
+        { project: 'alpha', sinceEpochMs: since, limit: '1' }, ['same']);
+      await check(['--project', 'alpha'], { project: 'alpha' }, ['old', 'same']);
+      await check(['--since-ms', since], { sinceEpochMs: since }, ['same', 'bb']);
+      await check([], {}, ['old', 'same', 'bb']);
+      await check(['--since-ms', String(same)], { sinceEpochMs: String(same) }, ['same', 'bb']);
+      const range = await call('GET /api/observer/gaps', {
+        query: { sessionId: 'resumed', sinceEpochMs: '0', fromPrompt: '2', toPrompt: '2' },
+      });
+      expect(range.status).toBe(200);
+      expect((range.body as SessionCoverageReport).gaps.map(gap => gap.toolUseId)).toEqual(['same']);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('enforces requireRecoveryLocal (403), Zod validation (400), and Cache-Control: no-store (200)', async () => {
     const store = new SessionStore(':memory:');
     const call = mountGapRoutes(store);
