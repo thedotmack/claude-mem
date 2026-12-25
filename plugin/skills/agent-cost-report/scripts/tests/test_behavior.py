@@ -116,6 +116,30 @@ class Tagger(Base):
         self.assertEqual({u["author"] for u in s["b"]["users"]}, {"bot"})
         self.assertEqual(s["c"]["users"][0]["author"], "human")
 
+    def test_desktop_app_prompts_are_human_and_its_automated_turns_are_not(self):
+        a = Tx("a", "claude-desktop"); a.user(BASE, "fix the build", turnOrigin="human"); a.assistant(BASE + 1000, "ok")
+        a.user(BASE + 5000, "why is this fucking broken again", turnOrigin="human"); a.user(BASE + 9000, "run the nightly check", turnOrigin="scheduled")
+        a.assistant(BASE + 10000, "ok"); self.write(a); s = self.scan()
+        self.assertEqual(s["a"]["tag"], "alex_direct"); self.assertEqual([u["author"] for u in s["a"]["users"]], ["human", "human", "bot"])
+        block, spend, _ = self.run_all(items=[self.item("a")])
+        self.assertEqual(block["author_tags"], dict(human=2, bot=1, unknown=0)); self.assertEqual(spend["mistakes_episodes_n"], 1)
+
+    def test_a_desktop_session_nobody_typed_in_is_not_the_owners(self):
+        a = Tx("a", "claude-desktop"); a.user(BASE, "run the nightly check", turnOrigin="scheduled"); a.assistant(BASE + 1000, "ok")
+        a.user(BASE + 5000, "Background (from the session that started this one): never stop", turnOrigin="host_synthetic"); a.assistant(BASE + 6000, "ok")
+        b = Tx("b", "claude-desktop"); b.user(BASE, "run the nightly check", turnOrigin="scheduled"); b.user(BASE + 5000, "also check the logs", turnOrigin="human"); b.assistant(BASE + 6000, "ok")
+        self.write(a, b); s = self.scan()
+        self.assertEqual((s["a"]["tag"], {u["author"] for u in s["a"]["users"]}), ("agent_relayed", {"bot"}))
+        self.assertEqual((s["b"]["tag"], [u["author"] for u in s["b"]["users"]]), ("alex_direct", ["bot", "human"]))
+
+    def test_a_compaction_summary_is_not_a_prompt(self):
+        for entrypoint in ("cli", "claude-desktop"):
+            a = Tx("a", entrypoint); a.user(BASE, "fix the build", turnOrigin="human"); a.assistant(BASE + 1000, "ok")
+            a.user(BASE + 5000, "This session is being continued from a previous conversation. I said never push again.", turnOrigin="human", isCompactSummary=True)
+            a.assistant(BASE + 6000, "ok"); self.write(a)
+            block, spend, _ = self.run_all(items=[self.item("a")])
+            self.assertEqual((block["author_tags"]["human"], spend["mistakes_episodes_n"]), (1, 0), entrypoint)
+
     def test_one_marker_mid_session_does_not_hide_alex(self):
         a = Tx("a", "cli"); a.user(BASE, "fix the build"); a.user(BASE + 5000, "<command-name>/clear</command-name>"); a.user(BASE + 9000, "why is this fucking broken again"); a.assistant(BASE + 10000, "ok")
         self.write(a); s = self.scan()
