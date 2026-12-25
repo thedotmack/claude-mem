@@ -565,6 +565,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
   pascal: `
 [(brace_comment) (block_comment)] @doc_block
 (type_declaration name: (identifier) @name (class_definition)) @cls
+(type_declaration name: (identifier) @name (helper_definition)) @cls
 (type_declaration name: (identifier) @name (record_definition)) @struct_def
 (type_declaration name: (identifier) @name (interface_definition)) @iface
 (type_declaration name: (identifier) @name (type_alias_definition (enum_type))) @enm
