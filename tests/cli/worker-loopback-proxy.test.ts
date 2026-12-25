@@ -104,6 +104,28 @@ describe('worker requests with HTTP_PROXY set', () => {
     expect(proxyRequests).toEqual([]);
     expect(workerRequests).toEqual(['GET /api/health', 'POST /api/sessions/init']);
   }, 30_000);
+
+  for (const [label, extra] of [
+    ['no NO_PROXY', {}],
+    ['no_proxy=corp.example', { no_proxy: 'corp.example' }],
+  ] as const) {
+    it(`reaches the worker from the OMP hook (${label})`, async () => {
+      const script = `
+        const { default: register } = await import('./omp/hooks/claude-mem.ts');
+        const handlers = {};
+        register({ on: (event, handler) => { handlers[event] = handler; } });
+        const ctx = { cwd: process.cwd() };
+        await handlers.session_start();
+        await handlers.before_agent_start({ prompt: 'keep this on my machine' }, ctx);
+        await handlers.context({ messages: [{ role: 'user', content: 'keep this on my machine' }] }, ctx);
+      `;
+      await run(['-e', script], {
+        HTTP_PROXY: `http://127.0.0.1:${proxy.port}`, CLAUDE_MEM_WORKER_PORT: String(worker.port), ...extra,
+      });
+      expect(proxyRequests).toEqual([]);
+      expect(workerRequests.sort()).toEqual(['GET /api/context/inject', 'POST /api/sessions/init']);
+    }, 30_000);
+  }
 });
 
 describe('bypassProxyForLoopback', () => {
