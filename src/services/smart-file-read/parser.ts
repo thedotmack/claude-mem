@@ -439,6 +439,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (class_declaration declaration_kind: "extension" name: (_) @name) @impl_def
 (protocol_declaration name: (type_identifier) @name) @iface
 (typealias_declaration name: (type_identifier) @name) @tdef
+(associatedtype_declaration name: (type_identifier) @name) @tdef
 (macro_declaration "macro" . (simple_identifier) @name definition: (_)? @signature_body) @macro_def @native_signature
 (import_declaration) @imp
 `,
