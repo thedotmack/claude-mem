@@ -14,6 +14,7 @@ import { logger } from '../utils/logger.js';
 import { killProcessTree } from './kill-process-tree.js';
 import { isPidAlive, type PidInfo } from '../supervisor/process-registry.js';
 import { readOwnedWorkerPidInfo } from '../supervisor/index.js';
+import { removeOwnedPidFile } from '../supervisor/shutdown.js';
 import { probePortBind, waitForHealth, type PortBindProbe } from '../services/infrastructure/HealthMonitor.js';
 import { captureProcessStartToken, isSameProcess, isSameProcessStartToken } from './process-identity.js';
 import { readWedgedWorkerUptimeSeconds } from './hook-constants.js';
@@ -526,6 +527,11 @@ async function reclaimWedgedOwnedWorker(
 
   const after = await deps.listOwners(port);
   if (after !== null && after.length === 0) {
+    // A SIGKILLed worker never deletes its own PID file, and until the system
+    // has reaped it the PID still reads as alive with the same start token. The
+    // replacement would take that record for a running worker and refuse to
+    // start (#8128). Only the killed worker's record goes, never a successor's.
+    removeOwnedPidFile(paths.workerPid(), owned.pid);
     logger.info('PROCESS', 'Wedged worker reclaimed — port is free again', { port, killedPids: [owned.pid] });
     return { reclaimed: true, killedPids: [owned.pid] };
   }
