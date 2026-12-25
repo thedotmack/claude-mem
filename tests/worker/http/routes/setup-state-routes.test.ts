@@ -49,7 +49,11 @@ afterEach(async () => {
   rmSync(sessionPath, { force: true });
   rmSync(settingsPath, { force: true });
 });
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterAll(() => {
+  // Release SQLite statement handles after routes.close() before deleting the fixtures on Windows.
+  if (process.platform === 'win32') Bun.gc(true);
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const state = async () => (await fetch(`${origin}/api/setup/state`)).json();
 const catalog: SetupInstallCatalog = {
@@ -713,8 +717,39 @@ describe('the first synced memory in the setup state', () => {
 });
 
 describe("the funnel's work list", () => {
+  it('orders requests by the latest prompt across seconds and milliseconds', async () => {
+    const ledgerDir = mkdtempSync(join(dir, 'mixed-prompts-'));
+    const databasePath = join(ledgerDir, 'work.db');
+    const store = new SessionStore(databasePath);
+    const now = Date.UTC(2026, 11, 1);
+    const key = (session: string) => JSON.stringify(['conversation', 'codex', session]);
+    try {
+      const newest = store.createSDKSession('new', 'repo', 'Build it', undefined, 'codex');
+      const older = store.createSDKSession('old', 'repo', 'Plan it', undefined, 'codex');
+      store.saveUserPrompt('new', 1, 'Build it', newest, undefined, undefined, now - 2000);
+      store.saveUserPrompt('old', 1, 'Plan it', older, undefined, undefined, now - 1000);
+      const followUp = store.saveUserPrompt('new', 2, 'Ship it', newest, undefined, undefined, now);
+      store.db.run('UPDATE user_prompts SET created_at_epoch = ? WHERE id = ?', [now / 1000, followUp]);
+    } finally { store.close(); }
+    writeFileSync(join(ledgerDir, 'request-groups.json'), JSON.stringify({
+      version: 1, updatedAt: null, ignored: {},
+      conversations: { [key('old')]: 'g_000000000001', [key('new')]: 'g_000000000002' },
+      groups: {
+        g_000000000001: { title: 'Plan', anchor: key('old') },
+        g_000000000002: { title: 'Build', anchor: key('new') },
+      },
+    }));
+    await start(null, undefined, null, databasePath, ledgerDir);
+    const response = await fetch(`${origin}/api/work-view`);
+    expect(response.status).toBe(200);
+    expect((await response.json()).setup.work).toMatchObject([
+      { title: 'Build', lastActiveAt: new Date(now).toISOString() },
+      { title: 'Plan', lastActiveAt: new Date(now - 1000).toISOString() },
+    ]);
+  });
+
   it('drops a conversation key it cannot read instead of failing the whole snapshot', async () => {
-    const ledgerDir = mkdtempSync(join(scratchRoot, 'setup-work-keys-'));
+    const ledgerDir = mkdtempSync(join(dir, 'setup-work-keys-'));
     const databasePath = join(ledgerDir, 'work.db');
     const store = new SessionStore(databasePath);
     store.db.prepare('INSERT INTO sdk_sessions (content_session_id, project, platform_source, started_at, started_at_epoch) VALUES (?,?,?,?,?)')
@@ -739,6 +774,5 @@ describe("the funnel's work list", () => {
       groupId: 'g_000000000001', title: 'Ship the funnel', platform: 'claude-code',
       lastActiveAt: new Date(1_780_000_060_000).toISOString(), progressPercent: null,
     }]);
-    rmSync(ledgerDir, { recursive: true, force: true });
   });
 });
