@@ -669,6 +669,11 @@ it('withholds a partial total even when one citation covers the only tool result
     [hera, [atlas]],
     ['Hera restarted 7 workers.', [atlas]],
     ['Hera restarted thirteen workers.', [atlas]],
+    ['Hera restarted thirty workers.', [atlas]],
+    ['Hera restarted twenty-one workers.', [atlas]],
+    ['Hera restarted FORTY-TWO workers.', [atlas]],
+    ['Hera restarted a hundred workers.', [atlas]],
+    ['Hera restarted a dozen workers.', [atlas]],
   ] as const) {
     saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
       { role: 'tool_result', text: atlas + ' ' + second },
@@ -684,10 +689,10 @@ it('withholds a partial total even when one citation covers the only tool result
   }
 });
 
-it('checks the full event behind a saved excerpt but preserves a qualified subtotal', async () => {
+it.each(['13', 'thirty'])('checks a saved excerpt against %s more workers but preserves an Atlas subtotal', async extra => {
   const text = 'Atlas restarted 7 workers.';
   saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
-    { role: 'tool_result', text: text + ' Hera restarted 13 workers.' },
+    { role: 'tool_result', text: text + ' Hera restarted ' + extra + ' workers.' },
   ] });
   const { eventId } = readArchivedTurn(store.db, scope()).events[0];
   const note = saveMetaObservation(store.db, { projects: ['builds'], text, sourceEventIds: [eventId], sourceObservationIds: [] });
@@ -698,6 +703,20 @@ it('checks the full event behind a saved excerpt but preserves a qualified subto
     expect(await run('--dynamic', '--apply', '--question', question))
       .toMatchObject({ calls: 2, reusedIds: [note.id], revisitedEventIds: [], count: filtered ? 7 : null });
   }
+});
+
+it.each([
+  ['Atlas completed seven hundred jobs.', 7, null],
+  ['Atlas completed twenty jobs.', 20, 20],
+  ['apps/thirty/api completed 7 jobs.', 7, 7],
+] as const)('checks number words in "%s" before accepting a complete count', async (text, quantity, count) => {
+  saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [{ role: 'tool_result', text }] });
+  const { eventId } = readArchivedTurn(store.db, scope()).events[0];
+  observe.mockResolvedValueOnce(JSON.stringify({ ...plan, sumUnit: 'jobs' }))
+    .mockResolvedValueOnce(JSON.stringify([{ text, evidence: [{ eventId, quote: text }], sourceObservationIds: [] }]))
+    .mockResolvedValueOnce(JSON.stringify({ quantities: [{ eventId, quantity, matched: [0] }] }));
+  expect(await run('--dynamic', '--apply', '--question', 'How many jobs were completed in total?'))
+    .toMatchObject({ count });
 });
 
 it('does not use the number in a source label as its contribution', async () => {
@@ -843,6 +862,7 @@ it('accepts a numbered exclusion but not a negated exclusion or an adjective des
     ['Attempt 2 was not excluded from the run.', 'excluded from the run', null],
     ['Attempt 2 was not, in fact, excluded from the run.', 'excluded from the run', null],
     ['Attempt 2 processed 8 excluded jobs.', 'excluded jobs', null],
+    ['Hera was excluded from the run after processing thirty jobs.', 'excluded from the run', null],
   ] as const) {
     saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
       { role: 'tool_result', text: 'Atlas processed 14 jobs.' },
