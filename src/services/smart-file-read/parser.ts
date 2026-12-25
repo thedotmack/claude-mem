@@ -502,6 +502,9 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (type_synomym name: (name) @name) @tdef
 (newtype name: (name) @name) @tdef
 (data_type name: (name) @name) @tdef
+(type_family name: (name) @name) @tdef
+(data_family name: (name) @name) @tdef
+(foreign_import signature: (signature name: [(variable) (prefix_id)] @name)) @func @native_signature
 (class name: (name) @name) @cls
 (import) @imp
 `,
