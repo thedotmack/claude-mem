@@ -218,6 +218,17 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(name, cfg).redacted).toBe(name);
   });
 
+  it('redacts Square tokens and secrets, and leaves application IDs and base64 text alone', () => {
+    const body = 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789_-'.repeat(2);
+    const access = 'EA' + 'AA' + body.slice(0, 60);
+    for (const secret of [access, 'sq0' + 'atp-' + body.slice(0, 22), 'sq0' + 'csp-' + body.slice(0, 43)]) {
+      expect(redactSensitive(`SQUARE_KEY=${secret} tail`, cfg).redacted).toBe("SQUARE_KEY=<redacted type='square_token'/> tail");
+    }
+    for (const text of ['sq0idp-' + body.slice(0, 22), `iVBOR/${access}`, `${access}+Zm9v`]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it('redacts Tailscale keys, and leaves placeholders alone', () => {
     const key = 'ts' + 'key-auth-k123456CNTRL-' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345';
     expect(redactSensitive(`tailscale up --auth-key=${key} --ssh`, cfg).redacted)
@@ -1663,7 +1674,8 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'jwt', input: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456' },
     { name: 'private_key_pem', input: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----' },
     { name: 'stripe_key', input: 'sk_live_' + 'a'.repeat(24) + ' whsec_' + 'b'.repeat(32) },
-    { name: 'google_api_key', input: 'AIza' + 'a'.repeat(35) },
+    { name: 'square_token', input: 'EAAA' + 'a'.repeat(60) + ' sq0csp-' + 'b'.repeat(43) },
+    { name: 'google_api_key', input:'AIza' + 'a'.repeat(35) },
     { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
     { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
     { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },

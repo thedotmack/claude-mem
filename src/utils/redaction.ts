@@ -228,6 +228,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   jwt: (t) =>t.includes('eyJ'),
   private_key_pem: (t) => t.includes('PRIVATE KEY'),
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
+  square_token: (t) => t.includes('EAAA') || t.includes('sq0'),
   google_api_key: (t) => t.includes('AIza'),
   google_oauth_token: (t) => t.includes('ya29.'),
   google_oauth_secret: (t) => t.includes('GOCSPX-'),
@@ -352,6 +353,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
   // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
   { name: 'stripe_key',      regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
+  // Square access tokens (`EAAA…`, older ones `sq0atp-…`) and OAuth application
+  // secrets (`sq0csp-…`, `sandbox-sq0csb-…`), with the lengths Gitleaks and
+  // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
+  // `=` next to an `EAAA…` run means it is part of a longer base64 text.
+  { name: 'square_token',    regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
   { name: 'google_api_key',  regex: /\bAIza[0-9A-Za-z_-]{35}(?!\w)/g },
   // Google OAuth 2.0 access tokens: `ya29.` + a base64url body, plus the
   // `ya29.c.` form the GCE metadata server hands out. `gcloud auth
