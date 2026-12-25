@@ -67,10 +67,37 @@ try {
     const value = await (await get(`/api/observations?${new URLSearchParams({ project })}`)).json();
     return JSON.stringify(value).includes('ODS accent is blue');
   }, 'Observation extraction');
+  async function listToolUses(project) {
+    const query = project ? `?${new URLSearchParams({ project })}` : '';
+    const response = await get(`/api/tool-uses${query}`);
+    assert.equal(response.status, 200);
+    return (await response.json()).toolUses;
+  }
+  const toolUses = await listToolUses();
+  assert.deepEqual(toolUses.map(row => row.tool_name).sort(), ['ODSConversation', 'ODSVerification']);
+  assert.equal(new Set(toolUses.map(row => row.tool_use_id)).size, 2);
+  const rowIds = rows => rows.map(row => row.id).sort((left, right) => left - right);
+  const ids = rowIds(toolUses);
+  assert.ok(ids.every(Number.isSafeInteger) && ids[0] !== ids[1]);
+  async function byProject(project) {
+    const list = project ? await listToolUses(project) : toolUses;
+    const response = await fetch(`${workerUrl}/api/tool-uses/batch`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids, project }), signal: AbortSignal.timeout(1500),
+    });
+    assert.equal(response.status, 200);
+    return { list: rowIds(list), details: rowIds(await response.json()) };
+  }
+  const filters = { all: await byProject(), initialized: await byProject(project), unknown: await byProject('unknown') };
   const next = memory.turn({ sessionId, requestId: 'canary-2', messages: [{ role: 'user', content: 'What color did we select?' }] });
   const context = await next.prepare();
   assert.match(context?.content ?? '', /blue/i);
   assert.ok(observerRequests > 0);
+  assert.deepEqual(filters, {
+    all: { list: ids, details: ids },
+    initialized: { list: ids, details: ids },
+    unknown: { list: [], details: [] },
+  });
   // The released worker deliberately refuses to delete an active observer.
   // Preserve that boundary rather than pretending this is a deletion receipt.
   await assert.rejects(memory.forget(sessionId), /memory-deletion-unconfirmed/);
