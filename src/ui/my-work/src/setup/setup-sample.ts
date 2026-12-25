@@ -114,7 +114,7 @@ function sampleData(newInstall: boolean, waitingForAgent: boolean, fail: SampleF
         reinstall: !newInstall,
       },
     },
-    scan: { agents: [], percent: 0, phase: 'reading', done: false, error: null, improveProduct: true, uploadedAgents: null },
+    scan: { agents: [], percent: 0, phase: 'reading', done: false, error: null, improveProduct: false, uploadedAgents: null },
     reveal: { goals: null, work: null, rules: null, focusAreas: null, requests: [] },
     extraction: waitingForAgent ? { state: 'waiting-for-agent', step: null } : null,
     recentPrompts: RECENT_PROMPTS,

@@ -175,7 +175,7 @@ export const EMPTY_SETUP_DATA: SetupData = {
   connectionErrorKind: null,
   choice: null,
   install: undefined,
-  scan: { agents: [], percent: 0, phase: 'idle', done: false, error: null, improveProduct: true, uploadedAgents: null },
+  scan: { agents: [], percent: 0, phase: 'idle', done: false, error: null, improveProduct: false, uploadedAgents: null },
   reveal: { goals: null, work: null, rules: null, focusAreas: null, requests: [], requestReadErrorCount: 0 },
   extraction: null,
   recentPrompts: [],
@@ -276,7 +276,7 @@ const toScanView = (scan: WorkerScanState): SetupScanView => ({
     // Agent login is irrelevant to hosted setup; the transcript scan only reports which tools were found.
     id, label, detected, prompts, canRunSetup: null, cannotRunReason: null, uploadBytes: uploadBytes ?? 0,
   })),
-  percent: scan.percent, phase: scan.phase, done: scan.done, error: scan.error, improveProduct: scan.improveProduct ?? true,
+  percent: scan.percent, phase: scan.phase, done: scan.done, error: scan.error, improveProduct: scan.improveProduct ?? false,
   uploadedAgents: scan.uploadedAgents ?? null, hostedNotice: scan.hostedNotice ?? null,
 })
 
@@ -324,7 +324,7 @@ export const localSetupSource: SetupSource = {
     const publish = (changes: Partial<SetupData>) => { if (closed) return; data = { ...data, ...changes }; onData(data) }
     const applyScan = (scan: WorkerScanState) => {
       scanRevision++
-      appliedImproveProduct = scan.improveProduct ?? true
+      appliedImproveProduct = scan.improveProduct ?? false
       publish({
         scan: toScanView(scan),
         recentPrompts: scan.recentPrompts ?? [],

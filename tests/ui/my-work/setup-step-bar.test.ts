@@ -32,7 +32,7 @@ const compiled = buildSync({
       export const renderBar = (step, flow) => renderToStaticMarkup(<SetupStepBar step={step} flow={flow} />);
       export const renderMark = (id, name) => renderToStaticMarkup(<ToolMark id={id} name={name} />);
       const noop = () => {};
-      const scan = (phase) => ({ agents: [], percent: 40, phase, done: phase === 'done', error: phase === 'failed' ? 'Failed to fetch' : null, improveProduct: true, uploadedAgents: null });
+      const scan = (phase) => ({ agents: [], percent: 40, phase, done: phase === 'done', error: phase === 'failed' ? 'Failed to fetch' : null, improveProduct: false, uploadedAgents: null });
       export const renderScan = (phase, { retrying = false, back = null } = {}) => renderToStaticMarkup(<ScanScreen scan={scan(phase)} back={back} onImproveProductChange={noop} onConfirmUpload={noop} preferenceError={null} onRetry={noop} retrying={retrying} retryError={null} onSkip={noop} onContinue={noop} />);
       export const renderCheckout = (checkout, asked, offer = {}) => renderToStaticMarkup(<CheckoutScreen checkout={checkout} asked={asked} installerStopped={false} back={{ onBack: noop, waitsFor: null }} onOpen={noop} onContinue={noop} {...offer} />);
       export const renderExistingCloudPlan = () => renderToStaticMarkup(<ChoiceScreen branch="go" alreadyPro onChoose={noop} />);
@@ -169,9 +169,10 @@ describe('setup scan bottom row', () => {
       expect(label.includes('disabled=""'), phase).toBe(phase === 'uploading' || phase === 'done');
     }
     expect(box(app.renderScan('done'))).toContain('The scan is done, and this choice was saved with it.');
-    expect(box(app.renderScan('reading'))).not.toContain('Shared with cmem.ai');
-    expect(box(app.renderScan('organizing'))).not.toContain('Shared with cmem.ai');
-    expect(box(app.renderScan('awaiting-consent'))).toContain('Shared with cmem.ai only when you include conversations.');
+    expect(box(app.renderScan('reading'))).toContain('Tied to this install’s identifier, not anonymous. Sent only when you include conversations.');
+    expect(box(app.renderScan('organizing'))).toContain('Tied to this install’s identifier, not anonymous. Sent only when you include conversations.');
+    expect(box(app.renderScan('awaiting-consent'))).toContain('Tied to this install’s identifier, not anonymous. Sent only when you include conversations.');
+    expect(box(app.renderScan('reading'))).not.toContain('checked=""');
   });
 
   it('dims "Continue with new work" while "Try again" is starting the scan, and only then', () => {
