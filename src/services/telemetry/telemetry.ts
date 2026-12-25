@@ -5,6 +5,7 @@ import {
   getOrCreateInstallId,
   getOrCreateAnonymousDistinctId,
   isErrorTelemetryEnabled,
+  installIdLinkAllowed,
   recordLinkedCloudSyncUserId,
 } from './consent.js';
 import { observeTelemetryVolume, telemetryVolumeIsImmediate, __resetTelemetryVolumeForTests, type PendingTelemetryEvent } from './daily-volume.js';
@@ -49,8 +50,9 @@ export function linkCloudSyncIdentity(cloudSyncUserId: string): boolean {
   try {
     const normalized = cloudSyncUserId.trim().toLowerCase();
     if (!CLOUD_SYNC_USER_UUID_RE.test(normalized)) return false;
-    if (isShutdown || !hasConsent()) return false;
+    if (isShutdown) return false;
     const current = loadTelemetryConfig();
+    if (!installIdLinkAllowed(process.env, current)) return false;
     if (current?.linkedCloudSyncUserId === normalized) return false;
 
     const installId = getOrCreateInstallId();
@@ -58,9 +60,10 @@ export function linkCloudSyncIdentity(cloudSyncUserId: string): boolean {
 
     if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG === '1') {
       process.stderr.write('[telemetry] ' + JSON.stringify({ event: '$create_alias', distinctId: normalized, alias: installId }) + '\n');
-    } else {
-      getClient().alias({ distinctId: normalized, alias: installId });
+      return false;
     }
+
+    getClient().alias({ distinctId: normalized, alias: installId });
     return recordLinkedCloudSyncUserId(normalized);
   } catch {
     return false;

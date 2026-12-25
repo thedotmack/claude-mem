@@ -2877,18 +2877,29 @@ async function promptTelemetryOptIn(): Promise<void> {
   const existing = loadTelemetryConfig();
   if (existing?.enabled !== undefined) return;
 
-  p.log.message(styleText('dim', 
-    'Anonymous install ID only — no prompts, file paths, code, or project names, ever.\n'
+  p.log.message(styleText('dim',
+    'Random install ID only — linked to your cmem.ai account only if you opt in below. No prompts, file paths, code, or project names, ever.\n'
     + 'Details: https://docs.claude-mem.ai/telemetry · Change anytime: claude-mem telemetry disable',
   ));
   const consent = await p.confirm({
-    message: 'Share anonymized usage data with CMEM? It is on by default and helps us make the product better.',
+    message: 'Share usage data with CMEM? It is on by default and helps us make the product better.',
     initialValue: true,
   });
   if (p.isCancel(consent)) return;
 
-  recordTelemetryDecision(consent === true);
-  log.success(consent ? 'Thanks! Anonymized usage sharing is on.' : 'No problem — telemetry is off.');
+  let accountLink = false;
+  if (consent === true) {
+    const linkConsent = await p.confirm({
+      message: 'Also link this install ID to your cmem.ai Cloud Sync account? (Optional — default is No)',
+      initialValue: false,
+    });
+    if (!p.isCancel(linkConsent)) accountLink = linkConsent === true;
+  }
+
+  recordTelemetryDecision(consent === true, { accountLink });
+  log.success(consent
+    ? (accountLink ? 'Thanks! Usage sharing is on and install-ID linking is enabled.' : 'Thanks! Usage sharing is on (install ID not linked to your account).')
+    : 'No problem — telemetry is off.');
 }
 
 /**
