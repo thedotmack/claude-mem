@@ -1050,9 +1050,10 @@ export async function runCloudSyncPanel(
 
   const now = nowFn();
   const configuredUserId = resolveEnvOrSettingsString('CLAUDE_MEM_CLOUD_SYNC_USER_ID', env, dataDir, homeDir);
-  const status = configuredUserId.ok && configuredUserId.value
-    ? readCachedAccountStatus(dataDir, configuredUserId.value)
-    : null;
+  // No Cloud Sync account here: there is nobody to show a trial panel to, so
+  // send nothing. Otherwise every compaction on a desktop app would report one.
+  if (!configuredUserId.ok || !configuredUserId.value) return 'suppressed_ineligible';
+  const status = readCachedAccountStatus(dataDir, configuredUserId.value);
   if (!status || !isTrack1BillingEligible(status, now) || !status.trial || status.memories === null) {
     await emitTelemetry(
       'cloud_sync_panel_delivery',

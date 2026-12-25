@@ -219,6 +219,8 @@ describe('Track 1 eligibility and bucketing boundaries', () => {
         captureEvent: async (event, props) => { events.push({ event, props }); },
       });
       expect(resDisconnected).toBe('suppressed_ineligible');
+      // Without a Cloud Sync account the check sends nothing (only the switch above did).
+      expect(events).toHaveLength(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -939,6 +941,21 @@ describe('Telemetry order, clean URL hygiene, and scheduleCloudSyncPanel', () =>
     } finally {
       server.stop(true);
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('telemetry disclosure', () => {
+  test('the public telemetry page and `claude-mem telemetry` list every panel event and field', () => {
+    const root = join(import.meta.dir, '../..');
+    const page = readFileSync(join(root, 'docs/public/telemetry.mdx'), 'utf8');
+    const command = readFileSync(join(root, 'src/npx-cli/commands/telemetry.ts'), 'utf8');
+    for (const name of [
+      'cloud_sync_panel_delivery', 'cloud_sync_panel_action',
+      'track', 'runway_bucket', 'memory_bucket', 'trial_era', 'header_arm', 'cta_arm',
+    ]) {
+      expect(page).toContain(`\`${name}\``);
+      expect(command).toMatch(new RegExp(`'${name}[ ']`));
     }
   });
 });
