@@ -217,6 +217,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (module name: (_) @name) @namespace_def
 (import_statement) @imp
 (export_statement) @exp
+(export_statement source: (_)) @imp
 `,
 
   // Plain JavaScript: the tree-sitter-javascript grammar has no type_identifier,
@@ -267,6 +268,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (field_definition property: (_) @name value: (parenthesized_expression [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)])) @method @native_signature
 (import_statement) @imp
 (export_statement) @exp
+(export_statement source: (_)) @imp
 `,
 
   python: `
@@ -281,6 +283,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (block . (expression_statement [(string) @python_docstring (concatenated_string (string) @python_docstring)])) @python_docstring_body
 (import_statement) @imp
 (import_from_statement) @imp
+(future_import_statement) @imp
 `,
 
   go: `
@@ -314,6 +317,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (enum_variant name: (identifier) @name) @variant
 (mod_item name: (identifier) @name) @namespace_def
 (use_declaration) @imp
+(extern_crate_declaration) @imp
 `,
 
   // Only the Ruby calls that load code are imports, and only without a
@@ -525,6 +529,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (at_rule (block) @signature_body) @cls @native_signature @css_group
 (keyframes_statement (keyframes_name) @name) @cls
 (import_statement) @imp
+[(use_statement) (forward_statement)] @imp
 (mixin_statement name: (identifier) @name) @mixin_def
 (function_statement name: (identifier) @name) @func
 (include_statement) @imp
