@@ -456,6 +456,8 @@ export async function runObserverCommand(
       const report = inspectSessionObserverCoverage(db, settings, {
         platformSource: parsed.platformSource ?? 'claude-code',
         contentSessionId: parsed.sessionId,
+        ...(parsed.project ? { project: parsed.project } : {}),
+        ...(parsed.sinceEpochMs !== undefined ? { sinceEpochMs: parsed.sinceEpochMs } : {}),
         ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
       });
       if (parsed.json) {
