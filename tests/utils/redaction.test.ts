@@ -210,6 +210,14 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(name, cfg).redacted).toBe(name);
   });
 
+  it.each(['p', 'i', 'a', 'r', 'k'])('redacts a Vercel vc%s_ token, and leaves a snake_case name alone', (kind) => {
+    const token = 'vc' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwX';
+    expect(redactSensitive(`vercel deploy --token ${token} --prod`, cfg).redacted)
+      .toBe("vercel deploy --token <redacted type='vercel_token'/> --prod");
+    const name = 'vc' + kind + '_transport_recv_dgram_cb_register';
+    expect(redactSensitive(name, cfg).redacted).toBe(name);
+  });
+
   it('redacts Tailscale keys, and leaves placeholders alone', () => {
     const key = 'ts' + 'key-auth-k123456CNTRL-' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345';
     expect(redactSensitive(`tailscale up --auth-key=${key} --ssh`, cfg).redacted)
@@ -1668,7 +1676,8 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'runcrate_key', input: 'rc_live_' + 'a'.repeat(24) },
     { name: 'cloudflare_token', input: 'cfut_' + 'a'.repeat(48) },
     { name: 'netlify_token', input: 'nfp_' + 'a1'.repeat(18) },
-    { name: 'tailscale_key', input: 'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
+    { name: 'vercel_token', input: 'vcp_' + 'a'.repeat(24) },
+    { name: 'tailscale_key', input:'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
     { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
     { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
     { name: 'perplexity_key', input: 'pplx-' + 'a'.repeat(48) },

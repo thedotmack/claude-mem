@@ -249,6 +249,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   runcrate_key: (t) => t.includes('rc_live_'),
   cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
   netlify_token: (t) => t.includes('nfp_') || t.includes('nfc_') || t.includes('nfo_'),
+  vercel_token: (t) => t.includes('vc') && t.includes('_'),
   tailscale_key: (t) => t.includes('tskey-'),
   groq_key: (t) => t.includes('gsk_'),
   xai_key: (t) => t.includes('xai-'),
@@ -426,6 +427,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // which NETLIFY_AUTH_TOKEN lines and `netlify deploy --auth …` commands print.
   // The digit keeps out long snake_case names such as `nfc_…` kernel functions.
   { name: 'netlify_token', regex: /\bnf[cop]_(?=[A-Za-z_]{0,35}\d)[A-Za-z0-9_]{36}(?!\w)/g },
+  // Vercel personal access, integration, app access, app refresh and AI Gateway
+  // tokens (`vcp_`, `vci_`, `vca_`, `vcr_`, `vck_`;
+  // https://vercel.com/changelog/new-token-formats-and-secret-scanning), which
+  // VERCEL_TOKEN lines and `vercel --token …` commands print. Vercel gives no
+  // length, so the floor is the 24 characters its tokens without a prefix have.
+  { name: 'vercel_token', regex: /\bvc[ipark]_[A-Za-z0-9]{24,}(?!\w)/g },
   // Tailscale keys: the type, an id and the secret, as in
   // `tskey-auth-<id>-<secret>`
   // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
