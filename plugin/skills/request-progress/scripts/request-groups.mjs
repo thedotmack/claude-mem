@@ -1531,6 +1531,10 @@ var init_SettingsDefaultsManager = __esm({
         // Drain page size; 200-op content pushes timed out under hub projection_busy
         CLAUDE_MEM_CLOUD_SYNC_REQUEST_TIMEOUT_MS: "90000",
         // Content-push AbortSignal; matches hub PROJECTION_LEASE_MS (90s)
+        CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: "",
+        // Epoch ms boundary set on sync-account switch; pre-switch local rows never upload to the new account
+        CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: "",
+        // Prior sync user id preserved across seat-only leave so joining as another account still isolates pre-leave rows
         CLAUDE_MEM_TEAMBRAIN_URL: "",
         // TeamBrain base URL (e.g. https://cmem.ai). Empty = TeamBrain OFF
         CLAUDE_MEM_TEAMBRAIN_TEAM_ID: "",
