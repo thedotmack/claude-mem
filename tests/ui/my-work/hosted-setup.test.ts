@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { buildSync } from 'esbuild';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import type { RevealSets } from '../../../src/ui/my-work/src/setup/setup-reveal';
@@ -45,7 +46,7 @@ class Stream extends EventTarget {
   close() { this.closed = true; }
   send(name: string, data: unknown) { this.dispatchEvent(new MessageEvent(name, { data: JSON.stringify(data) })); }
 }
-const scan = (changes = {}) => ({ agents: [], percent: 0, phase: 'idle', done: false, error: null, improveProduct: true, ...changes });
+const scan = (changes = {}) => ({ agents: [], percent: 0, phase: 'idle', done: false, error: null, improveProduct: false, ...changes });
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -227,49 +228,43 @@ describe('browser installation', () => {
 });
 
 describe('hosted setup scan control', () => {
-  it('prechecks usage statistics under the progress meter, and locks it only for upload', () => {
+  it('leaves usage statistics and conversation upload unchecked, and shows what an upload would send', () => {
     const app = fixture();
     const initial = app.renderScan(app.EMPTY_SETUP_DATA.scan);
     const checkbox = initial.match(/<input[^>]+type="checkbox"[^>]*>/)?.[0] ?? '';
-    expect(checkbox).toContain('checked=""');
+    expect(checkbox).not.toContain('checked=""');
     expect(checkbox).not.toContain('disabled');
-    expect(initial).toContain('Share anonymous usage statistics to help improve your Claude-mem experience');
+    expect(initial).toContain('Allow cmem.ai to use uploaded conversations to improve Claude-Mem');
+    expect(initial).toContain('Tied to this install’s identifier, not anonymous. Sent only when you include conversations.');
+    expect(initial).not.toContain('Share anonymous usage statistics');
     expect(initial.indexOf('<progress')).toBeLessThan(initial.indexOf(checkbox));
     expect(app.renderScan(scan({ phase: 'reading', improveProduct: true }))).toContain('checked=""');
     expect(app.renderScan(scan({ phase: 'reading', improveProduct: false }))).not.toContain('checked=""');
     expect(initial).not.toContain('Find my focus areas');
     const consent = app.renderScan(scan({ phase: 'awaiting-consent', agents: [{ id: 'codex', label: 'Codex', detected: true, prompts: 3 }] }));
-    expect(consent).toContain('Find my focus areas');
+    expect(consent).toContain('Continue with new work');
+    expect(consent).not.toMatch(/<button[^>]*>Find my focus areas/);
     expect(consent).toContain('Include recent conversations');
+    expect(consent).toMatch(/<input[^>]*type="checkbox"[^>]*>[\s\S]*Include recent conversations/);
+    expect(consent).not.toMatch(/Include recent conversations[\s\S]*checked=""|checked=""[\s\S]*Include recent conversations/);
     expect(consent).not.toContain('Skip the scan');
-    // The shared Button carries "disabled:" in its classes, so look at the Discover button's own attributes. A missing
-    // button fails here, so the checks below can never pass on an empty match.
-    const discover = (html: string) => {
-      const button = html.match(/<button[^>]*>Find my focus areas[^<]*</)?.[0];
-      if (!button) throw new Error('The Discover button is missing');
-      return button;
-    };
-    const undetected = app.renderScan(scan({ phase: 'awaiting-consent', agents: [{ id: 'claude-code', label: 'Claude Code', detected: false, prompts: 2, canRunSetup: null, cannotRunReason: null }] }));
-    expect(undetected).toContain('Claude Code (2 messages)');
-    expect(discover(undetected)).not.toContain('aria-disabled="true"');
+    expect(consent).not.toContain('Codex (3 messages)');
     const sending = app.renderScan(scan({ phase: 'awaiting-consent', agents: [{ id: 'codex', label: 'Codex', detected: true, prompts: 3, canRunSetup: null, cannotRunReason: null }] }), null, false, null, null, true);
     expect(sending).toContain('Sending your choice');
-    expect(discover(sending)).toContain('aria-disabled="true"');
+    const continueWhileSending = sending.match(/<button[^>]*>Continue with new work[^<]*</)?.[0];
+    if (!continueWhileSending) throw new Error('The Continue button is missing');
+    expect(continueWhileSending).toContain('aria-disabled="true"');
     const refusedConsent = app.renderScan(scan({ phase: 'awaiting-consent' }), null, false, null, { kind: 'refused', detail: 'Could not send your choice' });
     expect(refusedConsent).toContain('role="alert"');
     expect(refusedConsent).toContain('Couldn’t send your choice.');
     expect(refusedConsent).toContain('your prompts may already have been uploaded');
     expect(refusedConsent).toContain('<pre>Could not send your choice</pre>');
-    expect(app.renderScan(scan({ phase: 'awaiting-consent', agents: [{ id: 'codex', label: 'Codex', detected: true, prompts: 3, canRunSetup: null, cannotRunReason: null }] }))).toContain('Codex (3 messages)');
-    // The upload details are folded: kept in the markup, closed until opened.
-    const visibleConsent = consent.replace(/<div data-state="closed"[^>]*data-slot="collapsible-content"[^>]*>[\s\S]*?<\/div>/g, '');
-    expect(visibleConsent).toContain('Claude-Mem uses the last 30 days of conversations to find your projects and preferences.');
-    expect(visibleConsent).toContain('Selected messages are sent to cmem.ai and an AI provider.');
-    expect(visibleConsent).not.toContain('session IDs');
-    expect(visibleConsent).not.toContain('timestamps');
-    expect(consent).toContain('What gets uploaded?');
-    expect(consent).toContain('The full text of your messages from the last 30 days in the selected tools');
+    expect(consent).toContain('Nothing is uploaded unless you include conversations and choose to upload them.');
+    expect(consent).toContain('the full text of your messages from the last 30 days');
     expect(consent).toContain('session IDs, project names, folder paths and timestamps');
+    expect(consent).toContain('cmem.ai and an AI provider');
+    expect(consent).toContain('The upload is identified by this install.');
+    expect(consent).not.toContain('What gets uploaded?');
     expect(app.renderScan(scan({ phase: 'saving' }))).not.toContain('disabled=""');
     expect(app.renderScan(scan({ phase: 'uploading' }))).toContain('disabled=""');
   });
@@ -306,13 +301,14 @@ describe('hosted setup scan control', () => {
   it('shows one forward action for the selected conversations and for starting with new work', () => {
     const app = fixture();
     const populated = app.renderScan(scan({ phase: 'awaiting-consent', agents: [{ id: 'codex', label: 'Codex', detected: true, prompts: 3 }] }));
-    expect(populated).toMatch(/<button[^>]*class="[^"]*primary"[^>]*>Find my focus areas/);
+    expect(populated).toMatch(/<button[^>]*class="[^"]*primary"[^>]*>Continue with new work/);
+    expect(populated).not.toMatch(/<button[^>]*>Find my focus areas/);
     expect(populated).not.toContain('Skip the scan');
     const empty = app.renderScan(scan({ phase: 'awaiting-consent', agents: [] }));
     expect(empty).toMatch(/<button[^>]*class="[^"]*primary"[^>]*>Continue with new work/);
   });
 
-  it('explains how to reduce an oversized upload and keeps the inclusion control available', () => {
+  it('lets an oversized history continue with new work until the person opts in', () => {
     const app = fixture();
     const agent = (id: string, uploadBytes: number) => ({ id, label: id, detected: true, prompts: 3, canRunSetup: null, cannotRunReason: null, uploadBytes });
     const button = (html: string, label: string) => {
@@ -323,12 +319,19 @@ describe('hosted setup scan control', () => {
     const halfCap = 1024 * 1024;
     const fits = app.renderScan(scan({ phase: 'awaiting-consent', agents: [agent('codex', halfCap), agent('claude-code', halfCap)] }));
     expect(fits).not.toContain('Choose fewer tools');
-    expect(button(fits, 'Find my focus areas')).not.toContain('aria-disabled="true"');
+    expect(button(fits, 'Continue with new work')).not.toContain('aria-disabled="true"');
+    expect(fits).not.toMatch(/<button[^>]*>Find my focus areas/);
     const over = app.renderScan(scan({ phase: 'awaiting-consent', agents: [agent('codex', halfCap), agent('claude-code', halfCap + 1)] }));
-    expect(over).toContain('id="setup-waiting-line" class="setup-waiting">Choose fewer tools or turn off recent conversations to continue.');
-    expect(button(over, 'Find my focus areas')).toContain('aria-disabled="true"');
-    expect(button(over, 'Find my focus areas')).toContain('aria-describedby="setup-waiting-line"');
+    expect(over).not.toContain('Choose fewer tools');
+    expect(button(over, 'Continue with new work')).not.toContain('aria-disabled="true"');
     expect(over).toContain('Include recent conversations');
+    // The over-cap line appears only after tools are ticked, which this static render cannot do.
+    // Continue stays available, so the line must not say setup itself is blocked.
+    const scanScreen = readFileSync(resolve(import.meta.dir, '../../../src/ui/my-work/src/setup/screens/scan-screen.tsx'), 'utf8');
+    expect(scanScreen).toContain('Choose fewer tools to upload.');
+    expect(scanScreen).toContain('This selection is larger than the hosted setup limit.');
+    expect(scanScreen).not.toContain('Choose fewer tools or turn off recent conversations to upload.');
+    expect(scanScreen).not.toContain('Choose fewer tools or turn off recent conversations to continue.');
   });
 
   it('shows the skipped-step message only when the person actually skipped', () => {
@@ -569,7 +572,7 @@ describe('hosted setup scan control', () => {
         bodies.push(JSON.parse(String(init.body)));
         return preference.promise;
       }
-      return Response.json(scan({ phase: 'reading' }));
+      return Response.json(scan({ phase: 'reading', improveProduct: true }));
     });
     let latest: any;
     const stop = app.localSetupSource.subscribe((data: any) => { latest = data; });
@@ -638,7 +641,7 @@ describe('hosted setup scan control', () => {
     useNetwork((url) => {
       if (url === '/api/setup/state') return Response.json({ status: 'pending', alreadyPro: false });
       if (url.endsWith('/preferences')) return Response.json({ error: 'The setup upload has already started.' }, { status: 409 });
-      return Response.json(scan({ phase: 'reading' }));
+      return Response.json(scan({ phase: 'reading', improveProduct: true }));
     });
     let latest: any;
     const stop = app.localSetupSource.subscribe((data: any) => { latest = data; });

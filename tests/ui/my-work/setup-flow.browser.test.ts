@@ -371,14 +371,34 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     await page.atStep('scan');
     await page.until(`!!document.querySelector('.scan-consent .install-option input')`, 'the scan consent');
     const primary = '.setup-actions .primary';
-    expect(await page.browser.evaluate(`document.querySelector('${primary}').textContent.trim()`)).toBe('Find my focus areas');
-    await page.press('.scan-consent .install-option input');
+    expect(await page.browser.evaluate(`document.querySelector('${primary}').textContent.trim()`)).toBe('Continue with new work');
+    expect(await page.browser.evaluate(`document.querySelector('.scan-consent .install-option input').checked`)).toBe(false);
+    expect(await page.browser.evaluate(`document.querySelector('.scan-consent').textContent`)).toContain('full text of your messages from the last 30 days');
     await page.press(primary, 'Continue with new work');
     await page.atStep('reveal');
     expect(await page.browser.evaluate(`document.querySelector('#reveal-title').textContent`)).toBe('Start with your next session');
     expect(await page.browser.evaluate(`document.querySelector('.reveal-trial p').textContent`)).toContain('your next session');
     await page.press(primary, 'Try Cloud Sync free for 30 days');
     await page.atStep('checkout');
+  });
+}, 45_000);
+
+(chromeExecutablePath ? it : it.skip)('uploading conversations requires including them and ticking a tool', async () => {
+  await withSetupPage('&scan=consent', { width: 390, height: 844, phone: true }, async page => {
+    await install(page);
+    await page.atStep('scan');
+    await page.until(`!!document.querySelector('.scan-consent .install-option input')`, 'the scan consent');
+    const primary = '.setup-actions .primary';
+    expect(await page.browser.evaluate(`document.querySelector('${primary}').textContent.trim()`)).toBe('Continue with new work');
+    await page.press('.scan-consent .install-option input');
+    await page.until(`!!document.querySelector('.scan-consent-agents input')`, 'the tool list');
+    expect(await page.browser.evaluate(`[...document.querySelectorAll('.scan-consent-agents input')].every(input => !input.checked)`)).toBe(true);
+    expect(await page.browser.evaluate(`document.querySelector('${primary}').textContent.trim()`)).toBe('Continue with new work');
+    await page.press('.scan-consent-agents input');
+    await page.until(`document.querySelector('${primary}').textContent.includes('Find my focus areas')`, 'the upload action');
+    await page.press(primary, 'Find my focus areas');
+    await page.atStep('reveal');
+    expect(await page.browser.evaluate(`document.querySelector('#reveal-title').textContent`)).not.toBe('Start with your next session');
   });
 }, 45_000);
 
