@@ -1426,6 +1426,8 @@ describe('cookie header values', () => {
     'headers.push(`Set-Cookie: ${name}=${value}`);',
     "document.cookie = name + '=' + value + '; path=/';",
     'cookie = SimpleCookie(input=header)',
+    'fetchPage(url, cookie=session_cookie)',
+    'document.cookie=name+value;',
     '    "cookie": "^1.0.2",',
     'Fix the cookie: it expires after an hour instead of a week',
   ])('leaves %s alone', (text) => {
@@ -1446,6 +1448,10 @@ describe('cookie header values', () => {
     ['Cookie: $Version=1; sid=opaque', `Cookie: ${marker}`],
     ['Cookie: foo; sid=opaque', `Cookie: ${marker}`],
     [`COOKIE=${id}`, `COOKIE=${marker}`],
+    // An assignment without spaces is a .env line, so 4 characters are enough.
+    ['COOKIE=hunter2', `COOKIE=${marker}`],
+    ['export COOKIE=opaque.short.value', `export COOKIE=${marker}`],
+    ['COOKIE="onlyletters"', `COOKIE="${marker}"`],
     [`const cookie = "${robloxWarning}${id}";`, `const cookie = "${marker}";`],
     [`Cookie: {JSESSIONID=${id}}`, `Cookie: ${marker}`],
     [`cookie: {Name:sid Value:${id} Path:/}`, `cookie: ${marker}`],
