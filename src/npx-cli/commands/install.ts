@@ -177,7 +177,7 @@ import {
   recordClaudeAutoMemoryOwnership,
 } from '../utils/claude-auto-memory.js';
 import { readFlatSettings } from '../utils/settings.js';
-import { shutdownWorkerAndWait, WORKER_EXIT_WAIT_MS, type ShutdownBlocker } from '../../services/install/shutdown-helper.js';
+import { forceStopUnresponsiveWorker, shutdownWorkerAndWait, WORKER_EXIT_WAIT_MS, type ForceStopOutcome, type ShutdownBlocker } from '../../services/install/shutdown-helper.js';
 import { holdSpawnLock, SPAWN_LOCK_STALE_MS } from '../../shared/worker-spawn-gate.js';
 import { readOwnedWorkerPidInfo, type PidInfo } from '../../supervisor/process-registry.js';
 import { isWorkerAutostartDisabled } from '../../shared/worker-autostart.js';
@@ -2998,6 +2998,8 @@ export interface WorkerStopDeps {
   readOwnedWorker?: () => PidInfo | null;
   /** How long to wait for the spawn lock; defaults to the lock's staleness window. */
   spawnLockWaitMs?: number;
+  /** How a verified worker that no longer answers health is ended; defaults to the real force stop (#8129). */
+  forceStop?: typeof forceStopUnresponsiveWorker;
 }
 
 /**
@@ -3094,6 +3096,35 @@ export async function requireWorkerStopped(
     const result = await stopWorker(port, WORKER_EXIT_WAIT_MS);
     if (!result.stopped) {
       const failure = workerShutdownFailure(result.blocker, port);
+      let abortCause: Error = new Error(failure.cause);
+      if (
+        failure.severity === ErrorSeverity.ABORT
+        && result.blocker.kind === 'worker-still-running'
+        && result.blocker.pid !== null
+      ) {
+        // #8129: a wedged worker's event loop cannot serve the shutdown request, so
+        // waiting longer cannot end it, and the update that fixes the wedge could
+        // never be installed. Escalate only when the PID file still verifies this
+        // exact worker as ours (PID plus start token) at the moment of the kill;
+        // the force stop re-probes health and leaves a worker that answers alone.
+        const worker = readOwnedWorkerOnPort(port, deps.readOwnedWorker ?? readOwnedWorkerPidInfo);
+        if (worker && worker.pid === result.blocker.pid) {
+          spinner?.message(`Worker (PID ${worker.pid}) does not answer /api/health; forcing it to stop…`);
+          const escalation: ForceStopOutcome = await (deps.forceStop ?? forceStopUnresponsiveWorker)(port, worker);
+          if (escalation.stopped) {
+            const forced = `Force-stopped the unresponsive worker (PID ${worker.pid}), which did not answer /api/health after the shutdown request.`;
+            if (spinner) spinner.stop(forced);
+            else log.info(forced);
+            return;
+          }
+          if (escalation.reason !== 'worker-answers-health') {
+            const detail = escalation.reason === 'kill-failed'
+              ? `A forced stop of PID ${worker.pid} was attempted and did not succeed: ${escalation.detail}.`
+              : `A forced stop of PID ${worker.pid} was attempted and it kept running.`;
+            abortCause = new Error(`${failure.cause} ${detail}`);
+          }
+        }
+      }
       if (failure.severity === ErrorSeverity.ABORT) {
         spinner?.error('Running worker did not stop; refusing to overwrite its live configuration.');
       }
@@ -3101,7 +3132,7 @@ export async function requireWorkerStopped(
       installerError(failure.severity, {
         component: 'worker-shutdown',
         phase,
-        cause: new Error(failure.cause),
+        cause: abortCause,
         remediation: failure.remediation,
       }, summary);
     }
