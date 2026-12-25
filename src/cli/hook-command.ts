@@ -7,6 +7,7 @@
  * stall or break the agent's session, so every failure path exits gracefully.
  */
 import { appendWrappedAnnouncement } from './wrapped-announcement.js';
+import { scheduleCloudSyncPanel } from './cloud-sync-panel.js';
 import { CODEX_POST_TOOL_USE_BUDGET_MS, withinHookDeadline } from './hook-deadline.js';
 import { readJsonFromStdin } from './stdin-reader.js';
 import { getPlatformAdapter } from './adapters/index.js';
@@ -111,6 +112,7 @@ async function executeHookPipeline(
   try {
     result = await handler.execute(input);
     await appendWrappedAnnouncement(input, event, result);
+    scheduleCloudSyncPanel(input, event);
     // MODEL_CONTEXT: the only stdout JSON emit, via the platform adapter.
     emitModelContext(adapter, result, { event, deadlineAt: hookDeadlineAt });
     delivered = await waitForModelContext();

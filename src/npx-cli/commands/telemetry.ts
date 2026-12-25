@@ -100,6 +100,12 @@ const COLLECTED_FIELDS = [
   'access           ok / missing / no-permission / unreadable / unknown',
   'transport        json / sse',
   'shown_count      top-of-mind lines shown, summed per day (each prompt shows 0-3)',
+  'track            Cloud Sync panel shown: billing / connect',
+  'runway_bucket    trial days left: le_10d / d11_14 / gt_14d',
+  'memory_bucket    saved memories band: 0 / 1_49 / 50_199 / 200_999 / 1000_plus',
+  'trial_era        pre_pr770 / post_pr770, from the trial end date',
+  'header_arm       panel headline version: H1 / H2',
+  'cta_arm          panel button version: keep_syncing / add_card',
   'wait_*           prompts per top-of-mind wait band per day: under_1s / 1_to_2s / 2_to_3s / 3_to_5s / 5_to_10s / 10s_plus',
   'counts and flags for corpus size, filter shape, and Messages windows',
   '                 (observation_count, token_estimate, message_count, chat_count, …)',
@@ -158,6 +164,8 @@ const EVENT_NAMES = [
   'mcp_tool_used',
   'feature_used',
   'top_of_mind_asked',
+  'cloud_sync_panel_delivery',
+  'cloud_sync_panel_action',
   '$exception (redacted error type, message, and stack)',
 ];
 
