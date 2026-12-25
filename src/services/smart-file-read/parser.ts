@@ -528,6 +528,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 
   css: `
 (rule_set (selectors) @name) @func
+(scope_statement (block) @signature_body) @cls @native_signature @css_group
 (media_statement (block) @signature_body) @cls @native_signature @css_group
 (supports_statement (block) @signature_body) @cls @native_signature @css_group
 (at_rule (block) @signature_body) @cls @native_signature @css_group
