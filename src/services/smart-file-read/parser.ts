@@ -453,6 +453,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (anonymous_class body: (_) @signature_body) @anonymous_class @native_signature
 (method_declaration name: (name) @name body: (_)? @signature_body) @method @native_signature
 (namespace_use_declaration) @imp
+[(require_expression) (require_once_expression) (include_expression) (include_once_expression)] @imp
 `,
 
   lua: `
@@ -468,6 +469,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (function_declaration name: (identifier) @name parameters: (_) @sig_end) @func
 (function_declaration name: (dot_index_expression) @name parameters: (_) @sig_end) @func
 (function_declaration name: (method_index_expression) @name parameters: (_) @sig_end) @func
+((function_call name: (identifier) @loader) @imp (#eq? @loader "require"))
 `,
 
   scala: `
@@ -490,6 +492,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 
   bash: `
 (function_definition name: (word) @name body: (_) @signature_body) @func @native_signature
+((command name: (command_name) @loader) @imp (#any-of? @loader "source" "."))
 `,
 
   haskell: `
@@ -519,6 +522,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (test_declaration (string) @name (block) @signature_body) @func @native_signature
 (test_declaration (identifier) @name (block) @signature_body) @doctest @native_signature
 (test_declaration . (block) @signature_body) @func @native_signature
+((builtin_function (builtin_identifier) @loader) @imp (#eq? @loader "@import"))
 `,
 
   css: `
