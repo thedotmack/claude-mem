@@ -198,7 +198,8 @@ const PREFILTER_COOKIE = /cookie/i;
 const PREFILTER_CURL_COOKIE = /curl|--cookie/i;
 const PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
 const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
-const PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+const PREFILTER_AZURE_KEY = /accountkey|sharedaccesskey/i;
+const PREFILTER_GITHUB_PAT =/gh[oprsu]_|github_pat_/;
 const PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
 const PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
 const PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
@@ -218,6 +219,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   aws_access_key: (t) => t.includes('AKIA') || t.includes('ASIA'),
   aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
   aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
+  azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
   github_pat: (t) => t.includes('_') && PREFILTER_GITHUB_PAT.test(t),
   openai_key: (t) => t.includes('sk-'),
   anthropic_key: (t) => t.includes('sk-ant-'),
@@ -319,6 +321,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `"SessionToken": "…"` in `aws sts` JSON. Real tokens run to hundreds of
   // base64 characters; the 100-char floor keeps short placeholders out.
   { name: 'aws_session_token', regex: new RegExp(`${awsKeyLookbehind(String.raw`\b(?:aws_session_token|SessionToken)`)}[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, 'gi') },
+  // The key inside an Azure connection string: `AccountKey=…` for Storage and
+  // Cosmos DB (64 bytes in base64), `SharedAccessKey=…` for Service Bus, Event
+  // Hubs and IoT Hub (32 bytes). The account and endpoint around it stay readable
+  // (https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string).
+  { name: 'azure_connection_key', regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:AccountKey|SharedAccessKey)`)}(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])`, 'gi') },
   { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
   // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
   // class that includes `-`. A closing `\b` after a `-` needs a word character
