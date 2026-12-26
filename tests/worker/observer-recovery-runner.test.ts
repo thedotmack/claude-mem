@@ -284,6 +284,26 @@ describe('ObserverRecoveryRunner', () => {
     h.store.close();
   });
 
+  it('preserves source attribution and refuses a changed checkout after preview', async () => {
+    setOpenAICompatEnv();
+    const h = createRunnerHarness();
+    try {
+      const settings = SettingsDefaultsManager.getAllDefaults();
+      const q = { platformSource: 'claude-code', contentSessionId: 'sess-1', nowMs: h.nowMs, toPrompt: 1 };
+      const [id] = buildRecoveryManifest(h.store.db, settings, q).candidateIds;
+      h.store.db.prepare("UPDATE tool_uses SET cwd='/checkout/a', agent_id='helper' WHERE id=?").run(id);
+      const manifest = buildRecoveryManifest(h.store.db, settings, q);
+      const { loadRecoveryReconstructionContext } = await import('../../src/services/sqlite/observer-coverage.js');
+      const ctx = loadRecoveryReconstructionContext(h.store.db, manifest);
+      expect(ctx.turns[0].toolUses[0]).toMatchObject({ cwd: '/checkout/a', agentId: 'helper' });
+      h.store.db.prepare("UPDATE tool_uses SET cwd='/checkout/b' WHERE id=?").run(id);
+      expect(await h.runner.start({ ...q, previewToken: manifest.previewToken }))
+        .toEqual({ ok: false, code: 'stale_preview' });
+      expect(h.getCalls()).toBe(0);
+    } finally {
+      h.store.close();
+    }
+  });
   it('rejects unknown contentSessionId with unknown_session without creating an sdk_sessions row', async () => {
     setOpenAICompatEnv();
     const store = new SessionStore(':memory:');

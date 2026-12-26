@@ -377,6 +377,8 @@ export class ObserverRecoveryRunner {
           tool_input: tu.toolInput ?? '',
           tool_response: tu.toolResponse ?? '',
           cwd: tu.cwd ?? '',
+          agentId: tu.agentId,
+          agentType: tu.agentType,
           prompt_number: turn.promptNumber,
           toolUseId: tu.toolUseId,
           _persistentId: tu.id,
