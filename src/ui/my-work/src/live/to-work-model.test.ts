@@ -528,6 +528,8 @@ test('a subagent is known by its typed status, keeps its own role, its launch ti
   const main = toAgent(base)
   assert.equal(isSubagent(main), false)
   assert.equal(main.role, 'claude-mem')
+  assert.equal(toAgent({ ...base, project: 'C:\\Users\\Alice\\repo\\' }).role, 'repo')
+  assert.equal(toAgent({ ...base, project: 'C:\\work/repo\\src' }).role, 'src')
   const task = toAgent({ ...base, isSubagent: true, canMarkFinished: false, presence: { status: 'finished', finishedAt: '2026-10-23T18:12:50Z' },
     launch: { description: 'Phase 4 verify', prompt: 'You are verifying Phase 4. Read the plan first, then…' } } as Parameters<typeof toAgent>[0])
   assert.equal(isSubagent(task), true)

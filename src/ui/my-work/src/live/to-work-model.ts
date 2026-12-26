@@ -236,7 +236,7 @@ function formatPromptStamp(epoch: number) {
   const two = (value: number) => String(value).padStart(2, '0')
   return `${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`
 }
-const lastPathSegment = (path: string | null) => path?.split('/').filter(Boolean).at(-1) ?? null
+const lastPathSegment = (path: string | null) => path?.split(/[\\/]/).filter(Boolean).at(-1) ?? null
 /** Conversation and agent keys are JSON arrays: ["conversation", "<platform>", "<session uuid>"]. */
 function parseRecordKey(key: string): string[] {
   const parsed: unknown = JSON.parse(key)
