@@ -190,22 +190,32 @@ function loadPrivateTurns(db: Database, sessionDbIds: number[]): Set<string> {
   return set;
 }
 
-function loadBlankPrompts(db: Database, contentSessionId: string): Set<number> {
-  const set = new Set<number>();
-  if (!tableExists(db, 'user_prompts')) return set;
-  const rows = db
-    .prepare(`
-      SELECT prompt_number, prompt_text
-      FROM user_prompts
-      WHERE content_session_id = ?
-    `)
-    .all(contentSessionId) as Array<{ prompt_number: number; prompt_text: string | null }>;
+function loadSessionPrompts(db: Database, platformSource: string, contentSessionId: string) {
+  const prompts = new Map<number, string>();
+  if (!tableExists(db, 'user_prompts')) return prompts;
+
+  const sessions = tableExists(db, 'sdk_sessions')
+    ? db.prepare('SELECT id, platform_source FROM sdk_sessions WHERE content_session_id = ?')
+      .all(contentSessionId) as Array<{ id: number; platform_source: string | null }>
+    : [];
+  const target = sessions.find(session => (session.platform_source || DEFAULT_PLATFORM_SOURCE) === platformSource);
+  const allowLegacyText = target !== undefined && sessions.length === 1;
+  const owner = columnExists(db, 'user_prompts', 'session_db_id') ? 'session_db_id' : 'NULL';
+  const rows = db.prepare(`
+    SELECT prompt_number, prompt_text, ${owner} AS session_db_id
+    FROM user_prompts
+    WHERE content_session_id = ? AND (${owner} = ? OR ${owner} IS NULL)
+    ORDER BY prompt_number, ${owner} IS NOT NULL
+  `).all(contentSessionId, target?.id ?? null) as Array<{
+    prompt_number: number; prompt_text: string | null; session_db_id: number | null;
+  }>;
   for (const row of rows) {
-    if (!row.prompt_text || !row.prompt_text.trim()) {
-      set.add(row.prompt_number);
-    }
+    const text = row.prompt_text?.trim() ?? '';
+    if (text && row.session_db_id === null && !allowLegacyText) continue;
+    if (prompts.get(row.prompt_number) === '') continue;
+    prompts.set(row.prompt_number, text);
   }
-  return set;
+  return prompts;
 }
 
 function heldFromTeam(row: RawToolUseRow, settings: SettingsDefaults): boolean {
@@ -220,7 +230,7 @@ function classifyRow(
   settings: SettingsDefaults,
   committedIds: ReadonlySet<string>,
   privateTurns: ReadonlySet<string>,
-  blankPrompts: ReadonlySet<number>,
+  prompts: ReadonlyMap<number, string>,
   nowMs: number,
   inFlightToolUseIds?: ReadonlySet<string>,
 ): CoverageClassification {
@@ -237,7 +247,7 @@ function classifyRow(
     ) {
       return 'policy_skipped';
     }
-    if (blankPrompts.has(row.prompt_number)) {
+    if (prompts.get(row.prompt_number) === '') {
       return 'policy_skipped';
     }
   }
@@ -282,39 +292,39 @@ export function coverageSessionKey(platformSource: string, contentSessionId: str
 
 type InFlightToolUseIds = ReadonlyMap<string, ReadonlySet<string>>;
 
+interface SessionCoverageQuery {
+  platformSource: string;
+  contentSessionId: string;
+  fromPrompt?: number;
+  toPrompt?: number;
+  project?: string;
+  sinceEpochMs?: number;
+  limit?: number;
+  nowMs?: number;
+  inFlightToolUseIds?: InFlightToolUseIds;
+}
+
 export function inspectSessionObserverCoverage(
   db: Database,
   settings: SettingsDefaults,
-  query: {
-    platformSource: string;
-    contentSessionId: string;
-    fromPrompt?: number;
-    toPrompt?: number;
-    project?: string;
-    sinceEpochMs?: number;
-    limit?: number;
-    nowMs?: number;
-    inFlightToolUseIds?: InFlightToolUseIds;
-  },
+  query: SessionCoverageQuery,
 ): SessionCoverageReport {
+  return readSessionCoverage(db, settings, query).report;
+}
+
+function readSessionCoverage(db: Database, settings: SettingsDefaults, query: SessionCoverageQuery) {
   const normalizedSource = normalizePlatformSource(query.platformSource);
-  const counts: Record<CoverageClassification, number> = {
-    committed: 0,
-    pending: 0,
-    policy_skipped: 0,
-    source_incomplete: 0,
-    unobserved_gap: 0,
+  const report: SessionCoverageReport = {
+    platformSource: normalizedSource,
+    contentSessionId: query.contentSessionId,
+    project: '',
+    counts: { committed: 0, pending: 0, policy_skipped: 0, source_incomplete: 0, unobserved_gap: 0 },
+    gaps: [],
+    truncated: false,
   };
   if (!tableExists(db, 'tool_uses')) {
-    return {
-      platformSource: normalizedSource,
-      contentSessionId: query.contentSessionId,
-      project: '',
-      counts,
-      gaps: [],
-      truncated: false,
-      unsupportedReason: 'missing_tool_uses_table',
-    };
+    report.unsupportedReason = 'missing_tool_uses_table';
+    return { report, prompts: new Map<number, string>() };
   }
 
   const hasSdkSessions = tableExists(db, 'sdk_sessions');
@@ -369,9 +379,8 @@ export function inspectSessionObserverCoverage(
     ? db.prepare(sql).all(DEFAULT_PLATFORM_SOURCE, normalizedSource, ...params)
     : db.prepare(sql).all(...params)) as RawToolUseRow[];
   const sessionDbIds = new Set<number>();
-  let project = '';
   for (const row of rows) {
-    if (!project && row.project) project = row.project;
+    if (!report.project && row.project) report.project = row.project;
     if (row.session_db_id !== null) sessionDbIds.add(row.session_db_id);
     if (row.sdk_session_db_id !== null) sessionDbIds.add(row.sdk_session_db_id);
   }
@@ -379,15 +388,13 @@ export function inspectSessionObserverCoverage(
   const committedIds = loadCommittedSet(db, normalizedSource, query.contentSessionId);
   const inFlightIds = query.inFlightToolUseIds?.get(coverageSessionKey(query.platformSource, query.contentSessionId));
   const privateTurns = loadPrivateTurns(db, Array.from(sessionDbIds));
-  const blankPrompts = loadBlankPrompts(db, query.contentSessionId);
+  const prompts = loadSessionPrompts(db, normalizedSource, query.contentSessionId);
   const nowMs = query.nowMs ?? Date.now();
   const limit = query.limit !== undefined ? Math.max(0, query.limit) : Number.POSITIVE_INFINITY;
 
-  const gaps: ObserverGapEntry[] = [];
-  let truncated = false;
-
+  const { counts, gaps } = report;
   for (const row of rows) {
-    const cls = classifyRow(row, settings, committedIds, privateTurns, blankPrompts, nowMs, inFlightIds);
+    const cls = classifyRow(row, settings, committedIds, privateTurns, prompts, nowMs, inFlightIds);
     counts[cls] = Math.min(counts[cls] + 1, Number.MAX_SAFE_INTEGER);
     if (cls === 'unobserved_gap') {
       if (gaps.length < limit) {
@@ -399,19 +406,12 @@ export function inspectSessionObserverCoverage(
           createdAtEpoch: row.created_at_epoch,
         });
       } else {
-        truncated = true;
+        report.truncated = true;
       }
     }
   }
 
-  return {
-    platformSource: normalizedSource,
-    contentSessionId: query.contentSessionId,
-    project,
-    counts,
-    gaps,
-    truncated,
-  };
+  return { report, prompts };
 }
 
 export function summarizeObserverGaps(
@@ -562,19 +562,6 @@ function isSessionDeleted(db: Database, contentSessionId: string): boolean {
   return row?.found === 1;
 }
 
-function loadNonBlankUserPrompts(db: Database, contentSessionId: string): Map<number, string> {
-  const map = new Map<number, string>();
-  if (!tableExists(db, 'user_prompts')) return map;
-  const rows = db
-    .prepare('SELECT prompt_number, prompt_text FROM user_prompts WHERE content_session_id = ? ORDER BY prompt_number ASC')
-    .all(contentSessionId) as Array<{ prompt_number: number; prompt_text: string | null }>;
-  for (const row of rows) {
-    const text = row.prompt_text?.trim();
-    if (text) map.set(row.prompt_number, text);
-  }
-  return map;
-}
-
 function loadPriorBoundaryIds(
   db: Database,
   contentSessionId: string,
@@ -648,14 +635,14 @@ export function buildRecoveryManifest(
   },
 ): RecoveryManifest {
   const maxPaidSends = clampMaxPaidSends(query.maxPaidSends);
-  const normalizedSource = normalizePlatformSource(query.platformSource);
-  const report = inspectSessionObserverCoverage(db, settings, {
+  const { report, prompts } = readSessionCoverage(db, settings, {
     platformSource: query.platformSource,
     contentSessionId: query.contentSessionId,
     ...(query.fromPrompt !== undefined ? { fromPrompt: query.fromPrompt } : {}),
     ...(query.toPrompt !== undefined ? { toPrompt: query.toPrompt } : {}),
     ...(query.nowMs !== undefined ? { nowMs: query.nowMs } : {}),
   });
+  const normalizedSource = report.platformSource;
 
   const counts: Record<CoverageClassification | 'boundary_missing', number> = {
     ...report.counts,
@@ -683,7 +670,6 @@ export function buildRecoveryManifest(
     };
   }
 
-  const nonBlankPrompts = loadNonBlankUserPrompts(db, query.contentSessionId);
   const candidates: ObserverGapEntry[] = [];
   const seenCandidateIds = new Set<number>();
   for (const gap of report.gaps) {
@@ -692,7 +678,7 @@ export function buildRecoveryManifest(
     // report a remaining gap it already processed.
     if (seenCandidateIds.has(gap.id)) continue;
     seenCandidateIds.add(gap.id);
-    if (gap.promptNumber === null || !nonBlankPrompts.has(gap.promptNumber)) {
+    if (gap.promptNumber === null || !prompts.get(gap.promptNumber)) {
       counts.unobserved_gap = Math.max(0, counts.unobserved_gap - 1);
       counts.boundary_missing = Math.min(counts.boundary_missing + 1, Number.MAX_SAFE_INTEGER);
       continue;
@@ -802,7 +788,7 @@ export function loadRecoveryReconstructionContext(
   }
 
   const maxChars = observationFieldMaxChars(undefined);
-  const nonBlankPrompts = loadNonBlankUserPrompts(db, manifest.contentSessionId);
+  const prompts = loadSessionPrompts(db, manifest.platformSource, manifest.contentSessionId);
   const rows: Array<{
     id: number;
     tool_use_id: string | null;
@@ -833,7 +819,7 @@ export function loadRecoveryReconstructionContext(
   const byTurn = new Map<number, RecoveryTurnBatch>();
   for (const row of rows) {
     if (row.prompt_number === null) continue;
-    const promptText = nonBlankPrompts.get(row.prompt_number);
+    const promptText = prompts.get(row.prompt_number);
     if (!promptText) continue;
     let batch = byTurn.get(row.prompt_number);
     if (!batch) {

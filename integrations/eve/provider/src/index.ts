@@ -364,6 +364,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b)nf[cop]_(?=[A-Za-z_]{0,35}\d)[A-Za-z0-9_]{36}(?!\w)/g,        // Netlify access, CLI and OAuth tokens
   /(?<=\\[nrt]|\b)vc[ipark]_[A-Za-z0-9]{24,}(?!\w)/g,                           // Vercel tokens and AI Gateway keys
   /(?<=\\[nrt]|\b)tskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g, // Tailscale keys
+  /(?<=\\[nrt]|\b)(?:fo1_[A-Za-z0-9_-]{43}|fm(?:1[ar]|2)_[A-Za-z0-9+\/]{100,}={0,3})(?![A-Za-z0-9+\/=_-])/g, // Fly.io tokens
   /(?<=\\[nrt]|\b)gsk_[A-Za-z0-9]{52}(?!\w)/g,                                  // Groq keys
   /(?<=\\[nrt]|\b)xai-[A-Za-z0-9_]{80}(?!\w)/g,                                 // xAI keys
   /(?<=\\[nrt]|\b)pplx-[A-Za-z0-9]{48}(?!\w)/g,                                 // Perplexity keys

@@ -330,7 +330,26 @@ def trace(
             if not body:
                 continue
             if len(body) > budget:
-                body = body[: max(200, budget - 20)] + "\n... (truncated)"
+                marker = (
+                    "\n... (truncated by character budget; "
+                    "read omitted code from disk before editing)"
+                )
+                # Keep complete numbered lines whenever possible. The range
+                # must describe the returned source, not the pre-budget span.
+                cut = body.rfind("\n", 0, budget - len(marker) + 1)
+                if cut > 0:
+                    body = body[:cut]
+                    actual_hi = actual_lo + body.count("\n")
+                else:
+                    # A single very long line may exhaust the entire budget.
+                    # Mark that line itself as incomplete, not just later lines.
+                    marker = (
+                        f"\n... (truncated within line {actual_lo} by character budget; "
+                        "read that line and omitted code from disk before editing)"
+                    )
+                    body = body[: budget - len(marker)]
+                    actual_hi = actual_lo
+                body += marker
                 truncated = True
             snippets.append(
                 {

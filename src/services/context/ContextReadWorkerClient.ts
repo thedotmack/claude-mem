@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import type { ContextReadMethods, ContextReadReply, ContextReadRequest, ContextReadResult, ContextRenderRequest } from './ContextReadProtocol.js';
@@ -7,6 +8,14 @@ import type { KeywordSearchResult } from '../sqlite/SessionSearch.js';
 import { CONTEXT_PLACEHOLDER_NONCE } from '../../shared/context-cache.js';
 
 const MAX_PENDING_READS = 64;
+
+// Give injections one normal cache debounce interval per read, even when they keep arriving.
+const MAX_REFRESH_WAIT_MS = 2_000;
+const refresh = new AsyncLocalStorage<AbortSignal>();
+
+export function runContextRefresh(signal: AbortSignal, render: () => Promise<void>): Promise<void> {
+  return refresh.run(signal, render);
+}
 
 /**
  * A read with no reply by this deadline is a hung context reader (#5374).
@@ -108,6 +117,8 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
 
 export class ContextReadWorkerClient {
   private worker: ContextReadWorkerHandle | null = null;
+  private readonly injections = new Set<() => void>();
+  private readonly waitingRefreshes = new Set<() => void>();
   private readonly pending = new Map<number, PendingRead>();
   /** Timed-out readers whose terminate() has not settled, so their thread still runs, and the read each is stuck in. */
   private readonly stuckReaders = new Map<ContextReadWorkerHandle, ContextReadMethod>();
@@ -126,6 +137,43 @@ export class ContextReadWorkerClient {
     this.requestTimeoutMs = options.requestTimeoutMs ?? CONTEXT_READ_REQUEST_TIMEOUT_MS;
     this.terminateTimeoutMs = options.terminateTimeoutMs ?? CONTEXT_READ_TERMINATE_TIMEOUT_MS;
     this.openWorker = options.createWorker ?? (() => this.spawnWorker());
+  }
+
+  /** Keep priority across the gaps between reads in one HTTP request. */
+  beginInjection(): () => void {
+    const finish = () => {
+      if (this.injections.delete(finish) && this.injections.size === 0) this.resumeRefreshes();
+    };
+    if (!this.closed) this.injections.add(finish);
+    return finish;
+  }
+
+  private waitForInjections(signal: AbortSignal): Promise<void> {
+    return new Promise(resolve => {
+      let due = false;
+      const resume = () => {
+        if (!this.closed && !signal.aborted) {
+          if (!due && this.injections.size) return;
+          // A due refresh gets the next free slot without exceeding the queue limit.
+          if (this.pending.size >= MAX_PENDING_READS) return;
+        }
+        clearTimeout(timer);
+        signal.removeEventListener('abort', resume);
+        this.waitingRefreshes.delete(resume);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        due = true;
+        resume();
+      }, MAX_REFRESH_WAIT_MS);
+      unrefTimer(timer);
+      signal.addEventListener('abort', resume);
+      this.waitingRefreshes.add(resume);
+    });
+  }
+
+  private resumeRefreshes(): void {
+    for (const resume of this.waitingRefreshes) resume();
   }
 
   async render(request: ContextRenderRequest): Promise<ContextReadResult> {
@@ -175,6 +223,7 @@ export class ContextReadWorkerClient {
 
   async close(): Promise<void> {
     this.closed = true;
+    for (const finish of this.injections) finish();
     const worker = this.worker;
     this.worker = null;
     this.rejectPending(new Error('Context reader closed'));
@@ -192,6 +241,7 @@ export class ContextReadWorkerClient {
       const request = this.pending.get(reply.id);
       if (!request) return;
       this.pending.delete(reply.id);
+      this.resumeRefreshes();
       clearTimeout(request.timer);
       const next = this.pending.values().next().value;
       if (next && next.startedAt === undefined) next.startedAt = Date.now();
@@ -215,10 +265,15 @@ export class ContextReadWorkerClient {
     return new Worker(entry, { workerData: { contextPlaceholderNonce: CONTEXT_PLACEHOLDER_NONCE } });
   }
 
-  private request<Method extends ContextReadMethod>(
+  private async request<Method extends ContextReadMethod>(
     method: Method,
     input: ContextReadMethods[Method]['input'],
   ): Promise<ContextReadMethods[Method]['result']> {
+    const signal = refresh.getStore();
+    if (signal) {
+      if (!signal.aborted && this.injections.size) await this.waitForInjections(signal);
+      signal.throwIfAborted();
+    }
     if (this.pending.size >= MAX_PENDING_READS) return Promise.reject(new Error('Context reader queue is full'));
     const stuckReads = [...this.stuckReaders.values()].filter(stuck => stuck === method).length;
     if (stuckReads >= MAX_STUCK_READS_PER_METHOD) return Promise.reject(new ContextReadPausedError(method));
@@ -277,6 +332,7 @@ export class ContextReadWorkerClient {
   private rejectPending(error: Error): void {
     const pending = [...this.pending.values()];
     this.pending.clear();
+    this.resumeRefreshes();
     for (const request of pending) {
       clearTimeout(request.timer);
       request.reject(error);

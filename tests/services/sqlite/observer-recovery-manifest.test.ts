@@ -30,7 +30,112 @@ function seedRecoveryStore() {
   return { store, nowMs, settings: SettingsDefaultsManager.getAllDefaults(), sdkSessionId: sId };
 }
 
+function seedSharedSessions() {
+  const store = new SessionStore(':memory:');
+  const nowMs = 1_700_000_600_000;
+  const expiredMs = nowMs - 6 * 60 * 60 * 1000;
+  const alpha = store.createSDKSession('shared', 'alpha', 'first', undefined, 'claude-code');
+  const beta = store.createSDKSession('shared', 'beta', 'second', undefined, 'codex');
+  const insert = store.db.prepare(`INSERT INTO tool_uses (tool_use_id, content_session_id, session_db_id, project, platform_source, tool_name, tool_input, tool_response, prompt_number, created_at, created_at_epoch)
+    VALUES ('call_1', 'shared', ?, ?, ?, 'Edit', '{}', 'ok', 1, ?, ?)`);
+  insert.run(alpha, 'alpha', 'claude', new Date(expiredMs).toISOString(), expiredMs);
+  insert.run(beta, 'beta', 'codex', new Date(expiredMs).toISOString(), expiredMs);
+  return { store, nowMs, alpha, beta };
+}
+
 describe('observer-recovery manifest', () => {
+  const alphaRequest = ['alpha', 'alpha-request'] as const;
+  const betaRequest = ['beta', 'beta-request'] as const;
+  for (const { name, requests, expected, missing, skipped } of [
+    { name: 'alpha then beta', requests: [alphaRequest, betaRequest], expected: ['alpha-request'], missing: 0, skipped: 0 },
+    { name: 'beta then alpha', requests: [betaRequest, alphaRequest], expected: ['alpha-request'], missing: 0, skipped: 0 },
+    { name: 'beta only', requests: [betaRequest], expected: [], missing: 1, skipped: 0 },
+    { name: 'alpha then blank beta', requests: [alphaRequest, ['beta', '   ']], expected: ['alpha-request'], missing: 0, skipped: 0 },
+    { name: 'blank alpha then beta', requests: [['alpha', '   '], betaRequest], expected: [], missing: 0, skipped: 1 },
+  ] as const) {
+    it(`isolates Claude recovery when platforms share a session ID (${name})`, () => {
+      const { store, nowMs, ...sessions } = seedSharedSessions();
+      try {
+        for (const [owner, text] of requests) {
+          store.saveUserPrompt('shared', 1, text, sessions[owner]);
+        }
+        const manifest = buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), {
+          platformSource: 'claude-code', contentSessionId: 'shared', nowMs,
+        });
+        const { turns } = loadRecoveryReconstructionContext(store.db, manifest);
+        expect(manifest.candidateCount).toBe(expected.length);
+        expect(manifest.counts).toEqual({
+          committed: 0, pending: 0, policy_skipped: skipped, source_incomplete: 0,
+          unobserved_gap: expected.length, boundary_missing: missing,
+        });
+        expect(turns.map(turn => turn.promptText)).toEqual(expected);
+        expect(JSON.stringify(manifest)).not.toMatch(/alpha-request|beta-request/);
+      } finally {
+        store.close();
+      }
+    });
+  }
+
+  it('resolves the Claude alias and keeps Codex recovery independent of Claude privacy gates', () => {
+    const { store, nowMs, alpha, beta } = seedSharedSessions();
+    try {
+      store.saveUserPrompt('shared', 1, 'beta-request', beta);
+      store.saveUserPrompt('shared', 1, 'alpha-request', alpha);
+      const preview = (platformSource: string) => buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), {
+        platformSource, contentSessionId: 'shared', nowMs,
+      });
+      const claude = preview('claude');
+      expect(claude).toEqual(preview('claude-code'));
+      expect(loadRecoveryReconstructionContext(store.db, claude).turns.map(turn => turn.promptText)).toEqual(['alpha-request']);
+      expect(loadRecoveryReconstructionContext(store.db, preview('codex')).turns.map(turn => turn.promptText)).toEqual(['beta-request']);
+
+      store.db.prepare('INSERT INTO private_prompt_turns (session_db_id, prompt_number, created_at_epoch) VALUES (?, 1, ?)').run(alpha, nowMs);
+      expect(preview('claude')).toMatchObject({ candidateCount: 0, counts: { policy_skipped: 1 } });
+      expect(preview('codex').candidateCount).toBe(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('accepts unlinked legacy prompts only while the target is the sole possible owner', () => {
+    const { store, nowMs, settings } = seedRecoveryStore();
+    try {
+      store.db.exec('UPDATE user_prompts SET session_db_id = NULL');
+      const preview = () => buildRecoveryManifest(store.db, settings, {
+        platformSource: 'claude-code', contentSessionId: 'sess-1', fromPrompt: 2, toPrompt: 3, nowMs,
+      });
+      const unique = preview();
+      expect(unique).toMatchObject({ candidateCount: 2, counts: { policy_skipped: 1, boundary_missing: 0 } });
+      expect(loadRecoveryReconstructionContext(store.db, unique).turns.map(turn => turn.promptText)).toEqual(['fix observer gap']);
+
+      const beta = store.createSDKSession('sess-1', 'beta', 'second', undefined, 'codex');
+      store.saveUserPrompt('sess-1', 3, 'beta-request', beta);
+      expect(preview()).toMatchObject({ candidateCount: 0, counts: { policy_skipped: 1, boundary_missing: 2 } });
+      expect(loadRecoveryReconstructionContext(store.db, unique).turns).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('keeps a known request over ambiguous text and honors a possible legacy blank', () => {
+    const { store, nowMs, alpha, beta } = seedSharedSessions();
+    try {
+      store.saveUserPrompt('shared', 1, 'alpha-request', alpha);
+      const legacyId = store.saveUserPrompt('shared', 1, 'other-request', beta);
+      store.db.prepare('UPDATE user_prompts SET session_db_id = NULL WHERE id = ?').run(legacyId);
+      const preview = () => buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), {
+        platformSource: 'claude', contentSessionId: 'shared', nowMs,
+      });
+      const manifest = preview();
+      expect(loadRecoveryReconstructionContext(store.db, manifest).turns.map(turn => turn.promptText)).toEqual(['alpha-request']);
+      store.db.prepare("UPDATE user_prompts SET prompt_text = '   ' WHERE id = ?").run(legacyId);
+      expect(preview()).toMatchObject({ candidateCount: 0, counts: { policy_skipped: 1 } });
+      expect(loadRecoveryReconstructionContext(store.db, manifest).turns).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
   for (const [label, character] of [['ASCII', 'a'], ['two-byte', 'é'], ['three-byte', '界'], ['four-byte', '😀']]) {
     it(`keeps the longest complete ${label} prefix within the prior context byte budget`, () => {
       const { store, nowMs, settings, sdkSessionId } = seedRecoveryStore();

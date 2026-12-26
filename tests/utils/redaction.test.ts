@@ -236,6 +236,25 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive('TS_AUTHKEY=tskey-auth-xxxxx', cfg).redacted).toBe('TS_AUTHKEY=tskey-auth-xxxxx');
   });
 
+  it('redacts Fly.io tokens after FlyV1, in FLY_API_TOKEN lines and alone', () => {
+    // Built from pieces so the sample is not a token shape on its own.
+    const macaroon = 'fm' + '2_lJPECAAAAAAA' + 'Bc9dE8fG7hI6jK5lM4nO3pQ2rS1tU0vW+xY/z'.repeat(3);
+    const other = 'fm' + '2_lJPETAAAAAAA' + 'Zy9Xw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe+Dc/b'.repeat(3) + '==';
+    const marker = "<redacted type='fly_token'/>";
+    expect(redactSensitive(`FlyV1 ${macaroon},${other}`, cfg).redacted).toBe(`FlyV1 ${marker},${marker}`);
+    expect(redactSensitive(`FLY_API_TOKEN="FlyV1 ${macaroon}"`, cfg).redacted).toBe(`FLY_API_TOKEN="FlyV1 ${marker}"`);
+    expect(redactSensitive(JSON.stringify({ stdout: `FlyV1 ${macaroon}\n` }), cfg).redacted)
+      .toBe(JSON.stringify({ stdout: `FlyV1 ${marker}\n` }));
+    const personal = 'fo' + '1_' + 'aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9d';
+    expect(redactSensitive(`fly auth token\n${personal}`, cfg).redacted).toBe(`fly auth token\n${marker}`);
+  });
+
+  it('leaves short or prefix-only fm2_ text alone', () => {
+    for (const text of ['FlyV1 fm2_xxxxx', 'fm2_' + 'a'.repeat(99), 'see fo1_ in the docs', 'perform2_' + 'a'.repeat(120)]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // Linear and Notion keys; split for push protection too.
   const LINEAR_BODY = 'aBcDeFgHiJkLmNoPqRsT' + 'uVwXyZ0123456789aBcD';
   const NOTION_BODY = '1234567890aBcDeFgHiJkLmNoPqRsT' + 'uVwXyZ0123456789';
@@ -1700,6 +1719,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'netlify_token', input: 'nfp_' + 'a1'.repeat(18) },
     { name: 'vercel_token', input: 'vcp_' + 'a'.repeat(24) },
     { name: 'tailscale_key', input:'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
+    { name: 'fly_token', input: 'fm2_' + 'a'.repeat(120) },
     { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
     { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
     { name: 'perplexity_key', input: 'pplx-' + 'a'.repeat(48) },
