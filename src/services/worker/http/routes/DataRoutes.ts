@@ -25,6 +25,7 @@ import { mergeProjectInto } from '../../../infrastructure/ProjectMerge.js';
 import { REJECTED_PARENT_REASON, promptHasRejectedParent, rejectedParentSessions } from '../../../../shared/import-session-rejections.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { getObservationsByFilePath } from '../../../sqlite/observations/get.js';
+import { withLinkedToolUses } from '../../../sqlite/tool-uses.js';
 import { getFirstObservationCreatedAt } from '../../../sqlite/observations/recent.js';
 import { getParkedSlotWaiterCount } from '../../../../supervisor/process-registry.js';
 import { getUptimeSeconds } from '../../../../shared/uptime.js';
@@ -88,6 +89,7 @@ const OBSERVATIONS_BATCH_MAX_IDS = 100;
 
 const observationsBatchSchema = z.object({
   ids: integerArrayLike.pipe(z.array(z.number().int()).max(OBSERVATIONS_BATCH_MAX_IDS)),
+  includeToolUseRefs: z.boolean().optional(),
   orderBy: z.enum(['date_desc', 'date_asc']).optional(),
   limit: z.number().int().positive().optional(),
   project: z.string().optional(),
@@ -380,7 +382,8 @@ export class DataRoutes extends BaseRouteHandler {
     const readKeys = projectReadKeysFor(store, project, projects);
     const observations = store.getObservationsByIds(ids, { orderBy, limit, project, projects: readKeys, platformSource });
 
-    res.json(observations.map(observation => withObservationMedia(observation, true)));
+    const selected = req.body.includeToolUseRefs ? withLinkedToolUses(store.db, observations, readKeys) : observations;
+    res.json(selected.map(observation => withObservationMedia(observation, true)));
 
     // Agents open full observations here (MCP get_observations and the agent
     // plugins); the viewer doesn't call this route, and the Markdown note

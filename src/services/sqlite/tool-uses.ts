@@ -17,7 +17,7 @@ import { Database } from 'bun:sqlite';
 import { createHash } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
-import { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
+import { isRecursiveMemoryTool, MCP_TOOL_CALLS_SHOWN } from '../../shared/memory-retrieval-tools.js';
 import { epochMs } from '../../shared/epoch-ms.js';
 import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 export { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
@@ -369,6 +369,36 @@ function mapPlatformFilter(platformSource: string | undefined): { clause: string
  * accepted id can still page hundreds of raw payloads.
  */
 export const TOOL_USES_BATCH_DEFAULT_ROWS = 100;
+
+/**
+ * Only the selected observations can lead to raw tool calls. A link points to
+ * the first observation of a batch, not to a single fact within it. Check the
+ * originating session as well: a repeat may link to an older canonical row.
+ */
+export function withLinkedToolUses<T extends { id: number }>(db: Database, observations: T[], projects: string[]) {
+  const scope = projects.length ? projectScopeSql('t', projects, { includeMerged: false }) : null;
+  // One indexed seek per selected row. Show as many calls as get_tool_uses
+  // can display at once, plus one to tell the reader when there are more.
+  const shown = MCP_TOOL_CALLS_SHOWN;
+  const lookup = db.prepare(`
+    SELECT t.id, substr(t.tool_name, 1, 64) AS tool_name
+    FROM observations o
+    JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
+    JOIN tool_uses t INDEXED BY idx_tool_uses_observation_id ON t.observation_id = o.id
+    WHERE o.id = ? AND t.project = o.project COLLATE NOCASE
+      AND t.content_session_id = s.content_session_id AND t.platform_source = s.platform_source
+      ${scope ? `AND ${scope.sql}` : ''}
+    ORDER BY t.id DESC LIMIT ?
+  `);
+  try {
+    return observations.map(observation => {
+      const refs = lookup.all(observation.id, ...(scope?.params ?? []), shown + 1);
+      return refs.length ? { ...observation, tool_use_refs: refs.slice(0, shown), more_tool_uses: refs.length > shown } : observation;
+    });
+  } finally {
+    lookup.finalize();
+  }
+}
 
 /**
  * Layer-4 fetch: full tool bodies for an explicitly filtered set of ids.

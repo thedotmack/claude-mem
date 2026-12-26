@@ -1,3 +1,6 @@
+/** Show as many links per selected observation as get_tool_uses displays in one reply. */
+export const MCP_TOOL_CALLS_SHOWN = 5;
+
 /** Lightweight classifiers shared by hooks, ingestion and raw tool storage. */
 const RETRIEVAL_TOOLS = new Set([
   'dumb_search', 'claude_mem_search', 'claude_mem_timeline', 'claude_mem_get_observations', 'mem_search', 'search', 'timeline', 'get_observations', 'get_summaries',

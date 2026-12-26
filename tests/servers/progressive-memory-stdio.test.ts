@@ -10,6 +10,7 @@ import { FormattingService } from '../../src/services/worker/FormattingService.j
 import { TimelineService } from '../../src/services/worker/TimelineService.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SearchRoutes } from '../../src/services/worker/http/routes/SearchRoutes.js';
+import { DataRoutes } from '../../src/services/worker/http/routes/DataRoutes.js';
 import { MemoryRoutes } from '../../src/services/worker/http/routes/MemoryRoutes.js';
 import { WorkStateRoutes } from '../../src/services/worker/http/routes/WorkStateRoutes.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
@@ -31,7 +32,10 @@ describe('built local MCP Dumb search stdio integration', () => {
     const db = new Database(':memory:');
     const store = new SessionStore(db);
     const project = 'stdio-progressive-fixture';
-    const memory = store.getOrCreateManualSession(project);
+    const contentSessionId = 'stdio-tool-session';
+    const sessionDbId = store.createSDKSession(contentSessionId, project, 'Check token expiry');
+    const memory = 'stdio-tool-memory';
+    store.ensureMemorySessionIdRegistered(sessionDbId, memory);
     const saved = store.storeObservation(memory, project, {
       type: 'decision', title: 'Authentication token expiry', subtitle: null, narrative: 'PRIVATE_STDIO_BODY',
       facts: [], concepts: [], files_read: [], files_modified: [],
@@ -43,6 +47,14 @@ describe('built local MCP Dumb search stdio integration', () => {
     const promptId = store.saveUserPrompt('stdio-prompt-content', 1, 'Authentication prompt', promptSession);
     expect(summary.id).toBe(saved.id);
     expect(promptId).toBe(saved.id);
+    // Observation IDs and tool-use IDs are independent. Reusing the former would read the wrong command.
+    const source = { contentSessionId, sessionDbId, project };
+    const unrelated = store.upsertToolUse({ ...source, toolUseId: 'lint', toolName: 'Bash', toolResponse: 'Lint passed' });
+    const linked = store.upsertToolUse({ ...source, toolUseId: 'private-read-id', toolName: 'Read',
+      toolInput: '{"file_path":"src/auth.ts"}', toolResponse: '{"content":"Selected raw evidence"}' });
+    expect(unrelated).toBe(saved.id);
+    expect(store.linkToolUsesToObservation({ contentSessionId, memorySessionId: memory,
+      observationId: saved.id, toolUseIds: ['private-read-id'] })).toBe(1);
     const literals = [
       { project: 'stdio-json-object', title: 'Configuration timeout example', body: '{"timeoutSeconds":30}' },
       { project: 'stdio-json-array', title: 'Staging environment example', body: '["use staging"]' },
@@ -58,8 +70,7 @@ describe('built local MCP Dumb search stdio integration', () => {
     const databaseManager = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
     new MemoryRoutes(databaseManager, project).setupRoutes(app);
     new WorkStateRoutes(databaseManager).setupRoutes(app);
-    app.post('/api/observations/batch', (req, res) => res.json(store.getObservationsByIds(req.body.ids)));
-    app.post('/api/tool-uses/batch', (_req, res) => res.json([{ id: 7, tool_name: 'Read', tool_input: '{"file_path":"src/auth.ts"}', tool_response: '{"content":"Selected raw evidence"}', metadata: 'PRIVATE_TOOL_METADATA' }]));
+    new DataRoutes({} as never, databaseManager, {} as never, {} as never, {} as never, Date.now()).setupRoutes(app);
     const corpus = { name: 'fixture', stats: { observation_count: 1, token_estimate: 42 }, session_id: null, system_prompt: 'PRIVATE_CORPUS_PROMPT', observations: [saved] };
     app.get('/api/corpus', (_req, res) => res.json({ content: [{ type: 'text', text: JSON.stringify([corpus]) }] }));
     app.post('/api/corpus', (_req, res) => res.json(corpus));
@@ -94,6 +105,7 @@ describe('built local MCP Dumb search stdio integration', () => {
         expect(index).not.toContain('Test renewal');
         expect(index).toContain(`#P${promptId}`);
         expect(index).not.toContain('PRIVATE_STDIO_BODY');
+        expect(index).not.toContain(`#T${linked}`);
         if (format === 'json') expect(index).toContain('never pass S/P IDs');
       }
       const selected = modelText(await client.callTool({ name: 'timeline', arguments: { anchor: `S${summary.id}`, project } }) as CallToolResult);
@@ -103,6 +115,7 @@ describe('built local MCP Dumb search stdio integration', () => {
       const nearby = modelText(await client.callTool({ name: 'timeline', arguments: { anchor: saved.id, project } }) as CallToolResult);
       expect(nearby).toContain(`#S${summary.id}`);
       expect(nearby).not.toContain('Test renewal');
+      expect(nearby).not.toContain(`#T${linked}`);
       const flash = modelText(await client.callTool({ name: 'dumb_search', arguments: { query: 'authentication', project } }) as CallToolResult);
       expect(flash).toStartWith('dumb-search — selected details');
       expect(flash).toContain('PRIVATE_STDIO_BODY');
@@ -118,12 +131,20 @@ describe('built local MCP Dumb search stdio integration', () => {
       expect(note).toStartWith('Saved memory #');
       expect(note).not.toContain('A durable SQLite fixture note.');
       expect(store.getObservationById(Number(/#(\d+):/.exec(note)?.[1]))?.narrative).toBe('A durable SQLite fixture note.');
-      const details = modelText(await client.callTool({ name: 'get_observations', arguments: { ids: [saved.id] } }) as CallToolResult);
+      const details = modelText(await client.callTool({ name: 'get_observations', arguments: { ids: [saved.id], project } }) as CallToolResult);
       expect(details).toContain('PRIVATE_STDIO_BODY');
       expect(details).not.toContain('sdk_session_id');
-      const raw = modelText(await client.callTool({ name: 'get_tool_uses', arguments: { ids: [7] } }) as CallToolResult);
+      expect(details).not.toContain('src/auth.ts');
+      expect(details).not.toContain('Selected raw evidence');
+      expect(details).not.toContain('private-read-id');
+      expect(details).not.toContain(`#T${unrelated}`);
+      const toolId = Number(/#T(\d+) Read/.exec(details)?.[1]);
+      expect(toolId).toBe(linked);
+      const raw = modelText(await client.callTool({ name: 'get_tool_uses', arguments: { ids: [toolId], project } }) as CallToolResult);
       expect(raw).toContain('file_path: src/auth.ts');
-      expect(raw).not.toContain('PRIVATE_TOOL_METADATA');
+      expect(raw).toContain('Selected raw evidence');
+      expect(raw).not.toContain('Lint passed');
+      expect(raw).not.toContain('private-read-id');
       for (const name of ['list_corpora', 'build_corpus', 'prime_corpus', 'reprime_corpus', 'rebuild_corpus', 'query_corpus']) {
         const args = name === 'list_corpora' ? {} : name === 'query_corpus' ? { name: 'fixture', question: 'What happened?' } : { name: 'fixture' };
         const output = modelText(await client.callTool({ name, arguments: args }) as CallToolResult);

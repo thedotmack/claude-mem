@@ -902,7 +902,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         return formatMcpPayload('observations', await ctx.client.selectedObservations({ projectId: args.projectId || ctx.projectId, ids: args.ids.map(String) }));
       }
       return workerProjectIdRefusal('get_observations', args)
-        ?? await callWorker('/api/observations/batch', { body: withCheckoutProjects(args ?? {}, currentCheckout()) });
+        ?? await callWorker('/api/observations/batch', { body: { ...withCheckoutProjects(args ?? {}, currentCheckout()), includeToolUseRefs: true } });
     }
   },
   {
@@ -915,7 +915,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
           type: 'array',
           maxItems: 100,
           items: { type: ['number', 'string'] },
-          description: 'Tool-use ids to fetch (required, at most 100; split larger selections). Numeric tool_uses.id or opaque tool_use_id strings.'
+          description: 'Tool-use ids to fetch (required, at most 100; split larger selections). For #T42 in get_observations or deep search, pass the number 42. Never reuse observation IDs. Also accepts opaque tool_use_id strings.'
         },
         limit: { type: 'number', description: 'Max rows to return (default 100, max 200)' },
         project: { type: 'string', description: 'Filter by project name' },
