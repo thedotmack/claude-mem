@@ -35,7 +35,7 @@ async function assertReadStaysResponsive(command: string[], cwd: string): Promis
   }), Date.now());
   const child = spawn(command[0], command.slice(1), {
     cwd, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, WORK_VIEW_READ_FIXTURE_DB: databasePath, CLAUDE_MEM_DATA_DIR: cwd, CLAUDE_CONFIG_DIR: cwd, CLAUDE_MEM_TELEMETRY_ENABLED: 'false', BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+    env: { ...process.env, WORK_VIEW_READ_FIXTURE_DB: databasePath, CLAUDE_MEM_DATA_DIR: cwd, CLAUDE_CONFIG_DIR: cwd, DO_NOT_TRACK: '1', BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
   });
   try {
     let stdout = '', stderr = '';

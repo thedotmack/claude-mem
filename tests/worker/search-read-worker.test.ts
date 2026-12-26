@@ -27,7 +27,7 @@ function spawnFixture(directory: string, mode: 'worker' | 'inline', meaning = fa
       SEARCH_FIXTURE_MEANING: String(meaning),
       CLAUDE_MEM_DATA_DIR: directory,
       CLAUDE_CONFIG_DIR: directory,
-      CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+      DO_NOT_TRACK: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -294,7 +294,7 @@ describe('search reads through the context read worker', () => {
         } finally { await reader.close(); }
       `], {
         cwd: process.cwd(),
-        env: { ...process.env, CLAUDE_MEM_DATA_DIR: directory, CLAUDE_CONFIG_DIR: directory, CLAUDE_MEM_TELEMETRY_ENABLED: 'false' },
+        env: { ...process.env, CLAUDE_MEM_DATA_DIR: directory, CLAUDE_CONFIG_DIR: directory, DO_NOT_TRACK: '1' },
       }));
 
       const inlineObservations = seeded.search.searchObservations('quarx', { limit: 10 });
@@ -342,7 +342,7 @@ describe('search reads through the context read worker', () => {
       }, 1);
       new SessionSearch(${JSON.stringify(databasePath)}).close();
       store.close();
-    `], { cwd: process.cwd(), env: { ...process.env, CLAUDE_MEM_DATA_DIR: directory, CLAUDE_CONFIG_DIR: directory, CLAUDE_MEM_TELEMETRY_ENABLED: 'false' } });
+    `], { cwd: process.cwd(), env: { ...process.env, CLAUDE_MEM_DATA_DIR: directory, CLAUDE_CONFIG_DIR: directory, DO_NOT_TRACK: '1' } });
     if (seeded.exitCode !== 0) throw new Error(new TextDecoder().decode(seeded.stderr));
     // A rollback-journal exclusive lock blocks readers (WAL would let them through), so the
     // worker's read waits on SQLite's busy timeout until the test releases it.

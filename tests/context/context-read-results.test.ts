@@ -78,7 +78,7 @@ describe('isolated context read results', () => {
       CLAUDE_MEM_DATA_DIR: directory,
       CLAUDE_CONFIG_DIR: directory,
       CLAUDE_MEM_MODES_DIR: join(process.cwd(), 'plugin/modes'),
-      CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+      DO_NOT_TRACK: '1',
     };
     try {
       for (const script of [seedScript, readScript]) {

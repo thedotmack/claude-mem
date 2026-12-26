@@ -11,7 +11,7 @@ it.each([false, true])('keeps real context rendering and HTTP responses availabl
       encoding: 'utf8', timeout: 60_000,
       env: { ...process.env, CLAUDE_MEM_DATA_DIR: dir, CLAUDE_CONFIG_DIR: dir,
         CLAUDE_MEM_MODES_DIR: join(process.cwd(), 'plugin/modes'), CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
-        CLAUDE_MEM_TELEMETRY_ENABLED: 'false', DO_NOT_TRACK: '1',
+        DO_NOT_TRACK: '1',
         CM_TEST_SNAPSHOT_CONTENTION: String(contention) },
     });
     if (child.status !== 0) throw new Error(`Isolation fixture failed (${child.signal}): ${child.stderr.slice(-3000)}`);

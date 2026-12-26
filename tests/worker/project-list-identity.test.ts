@@ -107,7 +107,7 @@ describe('literal project lists across context and recall', () => {
           CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'false', CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: 'false',
           CLAUDE_MEM_EXCLUDED_PROJECTS: '', CLAUDE_MEM_PROJECT_NAME_SOURCE: 'path', CLAUDE_MEM_PROJECT_ENVIRONMENTS: '',
           CLAUDE_MEM_CONTEXT_PROJECTS: 'current', CLAUDE_MEM_PROVIDER: 'codex', CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'codex',
-          CLAUDE_MEM_TELEMETRY_ENABLED: 'false' },
+          DO_NOT_TRACK: '1' },
       });
       if (run.exitCode !== 0) throw new Error(new TextDecoder().decode(run.stderr));
       result = JSON.parse(new TextDecoder().decode(run.stdout).trim().split('\n').at(-1)!);

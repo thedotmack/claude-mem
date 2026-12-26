@@ -103,7 +103,7 @@ function run(scenario: string) {
       env: {
         ...process.env, FIXTURE_SCENARIO: scenario,
         CLAUDE_MEM_DATA_DIR: join(directory, 'data'), CLAUDE_CONFIG_DIR: join(directory, 'config'),
-        CLAUDE_MEM_RUNTIME: 'worker', CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+        CLAUDE_MEM_RUNTIME: 'worker', DO_NOT_TRACK: '1',
         CLAUDE_MEM_DEDUP_ENABLED: 'false',
         CLAUDE_MEM_MODES_DIR: join(import.meta.dir, '../../plugin/modes'),
       },
