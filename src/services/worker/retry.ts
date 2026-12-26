@@ -342,7 +342,8 @@ export async function withRetry<T>(
     if (options.abortSignal?.aborted) {
       throw new Error('Aborted');
     }
-    if (budget && !budget.hasRemainingPaidSend()) {
+    const releaseUnbilledSend = budget?.reservePaidSend();
+    if (budget && !releaseUnbilledSend) {
       throw new ClassifiedProviderError(
         `${opts.label ?? 'Request'} not sent: this batch already made ${budget.spentPaidSends} paid sends`,
         {
@@ -366,9 +367,7 @@ export async function withRetry<T>(
     options.abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
     try {
-      const result = await fn(attemptController.signal);
-      budget?.recordPaidSend();
-      return result;
+      return await fn(attemptController.signal);
     } catch (err: unknown) {
       lastError = err;
       if (isClassified(err) && clientAttemptId && !err.clientAttemptId) {
@@ -384,7 +383,6 @@ export async function withRetry<T>(
       // fault — we abandoned a request the backend may still bill — and the
       // action is the remedy the session-start warning shows for it.
       if (deadlineExpired) {
-        budget?.recordPaidSend();
         throw new ClassifiedProviderError(
           `${opts.label ?? 'Request'} exceeded the ${opts.perAttemptTimeoutMs}ms per-attempt deadline.`,
           {
@@ -399,8 +397,8 @@ export async function withRetry<T>(
       }
 
       const outcome = paidSendOutcomeOf(err);
-      if (outcome !== 'refused_before_work' && outcome !== 'rejected') {
-        budget?.recordPaidSend();
+      if (outcome === 'refused_before_work' || outcome === 'rejected') {
+        releaseUnbilledSend?.();
       }
 
       // The caller cancelled mid-flight: report it the way the pre-send and

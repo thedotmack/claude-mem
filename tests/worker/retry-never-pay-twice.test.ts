@@ -334,7 +334,7 @@ describe('PaidSendBudget: one allowance per claimed batch, shared by withRetry a
   });
 
   it('a 429 refusal costs nothing: it is retried in place without spending the budget', async () => {
-    const budget = new PaidSendBudget(9);
+    const budget = new PaidSendBudget(9, 1);
     let attempts = 0;
     const result = await withRetry(async () => {
       attempts += 1;
