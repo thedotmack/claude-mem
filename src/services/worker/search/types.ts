@@ -74,8 +74,6 @@ export interface StrategySearchOptions extends ExtendedSearchOptions {
   strategyHint?: SearchStrategyHint;
 }
 
-export type SemanticMatchSource = 'meaning' | 'keyword' | 'both';
-
 export interface StrategySearchResult {
   results: SearchResults;
   usedVector: boolean;
