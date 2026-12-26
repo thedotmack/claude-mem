@@ -235,8 +235,8 @@ describe('local TeamBrain workspace reads', () => {
     const { headers } = proof();
     const url = workerUrl + '/api/teambrain/brief/scoped?team_id=' + teamId + '&project=';
     const team = { id: teamId, name: 'Same name' };
-    for (const [project, projectKey] of [['Pilot/feature', 'pilot/feature'], ['TheDotMack/Claude-Mem/main', 'claude-mem'],
-      ['TheDotMack/Claude-Mem-Extra', 'thedotmack/claude-mem-extra'], ['Acme/Web/wt-1', 'acme/web'], ['A'.repeat(200), 'a'.repeat(200)]]) {
+    for (const [project, projectKey] of [['Pilot/feature', 'pilot'], ['TheDotMack/Claude-Mem/main', 'claude-mem'],
+      ['TheDotMack/Claude-Mem-Extra', 'thedotmack'], ['Acme/Web/wt-1', 'acme'], ['A'.repeat(200), 'a'.repeat(200)]]) {
       const body = { team, text: 'Private update', projectKey };
       upstream.state.brief = { body };
       expect(await (await fetch(url + project, { headers })).json()).toEqual(body);

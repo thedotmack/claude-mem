@@ -129,6 +129,8 @@ export const SYNC_ACCOUNT_EXCLUSIONS_DDL = `
     kind TEXT NOT NULL CHECK (kind IN ('observation', 'summary', 'prompt', 'work_state')),
     origin_local_id TEXT NOT NULL,
     through_rev TEXT NOT NULL,
+    owner_user_id TEXT,
+    held INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (kind, origin_local_id)
   )`;
 
@@ -419,6 +421,7 @@ export class SessionStore {
     this.ensurePrivatePromptTurnsTable();
     this.ensureHistoryReplayProjects();
     this.ensureBranchScopeColumns();
+    this.ensureSyncAccountExclusionsTable();
     this.ensureObservationAccessColumn();
     this.ensureObservationOpensTable();
     ensureMediaSchema(this.db);
@@ -1319,7 +1322,6 @@ export class SessionStore {
         UNIQUE(epoch, seq)
       )
     `);
-    this.db.run(SYNC_ACCOUNT_EXCLUSIONS_DDL);
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)')
       .run(44, new Date().toISOString());
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)')
@@ -2913,6 +2915,22 @@ export class SessionStore {
     this.db.run('CREATE INDEX IF NOT EXISTS idx_session_summaries_project_commit ON session_summaries(project, commit_sha) WHERE commit_sha IS NOT NULL');
 
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(81, new Date().toISOString());
+  }
+
+  // Which local rows a sync account switch keeps from the new account.
+  // owner_user_id names the account an unsent row belongs to; NULL is a row no
+  // account may send. held = 1 while that row waits for its account to return.
+  // Additive, so like search_vectors it does not bump schema_versions: a
+  // rollback to an older worker must still open the database.
+  private ensureSyncAccountExclusionsTable(): void {
+    this.db.run(SYNC_ACCOUNT_EXCLUSIONS_DDL);
+    const cols = this.db.query('PRAGMA table_info(sync_account_exclusions)').all() as TableColumnInfo[];
+    if (!cols.some(c => c.name === 'owner_user_id')) {
+      this.db.run('ALTER TABLE sync_account_exclusions ADD COLUMN owner_user_id TEXT');
+    }
+    if (!cols.some(c => c.name === 'held')) {
+      this.db.run('ALTER TABLE sync_account_exclusions ADD COLUMN held INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   // v53 — sdk_sessions.cwd. Worktree adoption discovers repos from this;

@@ -86,11 +86,12 @@ describe('what stays out of a connected folder', () => {
     expect(teamAppHold(saved(), 'acme-web', granola)).toBe('undecided');
   });
 
-  it('matches a connected folder as cmem.ai does: any case, and its worktrees, without colliding org/repo siblings', () => {
+  it('matches a connected folder as cmem.ai does: any case, its worktrees, and the other repositories cmem.ai shares with it', () => {
     expect(teamAppHold(saved(), 'Acme-Web/feature-x', slack)).toBe('left_out');
     expect(teamAppHold(saved({ projects: null }), 'anything', slack)).toBe('left_out');
     expect(teamAppHold(saved({ projects: ['acme/web'] }), 'acme/web/wt-1', slack)).toBe('left_out');
-    expect(teamAppHold(saved({ projects: ['acme/web'] }), 'acme/api', slack)).toBeNull();
+    // cmem.ai groups by the first segment, so sharing acme/web shares acme/api too.
+    expect(teamAppHold(saved({ projects: ['acme/web'] }), 'acme/api', slack)).toBe('left_out');
   });
 
   it('leaves folders that are not connected alone', () => {
@@ -174,14 +175,31 @@ describe('how far back a backfill may go', () => {
     }
   });
 
-  it('allows immediate Day-1 backfill and new-folder backfill when zero apps are excluded', () => {
+  it('allows immediate Day-1 backfill when zero apps are excluded', () => {
+    const same = [membership('team_1', true, ['a'])];
     const noApps = saved({ projects: ['a'], apps: {} });
     const allIncluded = saved({ projects: ['a'], apps: { linear: { label: 'Linear', included: true } } });
     for (const apps of [noApps, allIncluded]) {
       expect(heldSince(null, apps, 10 * DAY)).toBeUndefined();
-      expect(isCutoffSaved(apps, shared, 10 * DAY)).toBe(true);
-      expect(backfillDays(apps, shared, 30, 10 * DAY)).toBe(30);
+      expect(isCutoffSaved(apps, same, 10 * DAY)).toBe(true);
+      expect(backfillDays(apps, same, 30, 10 * DAY)).toBe(30);
     }
+  });
+
+  it('copies nothing older when a folder starts being shared, since nobody was asked about its apps', () => {
+    const allIncluded = saved({ projects: ['a'], apps: { linear: { label: 'Linear', included: true } } });
+    for (const apps of [allIncluded, { ...allIncluded, heldSince: 5 * DAY }]) {
+      expect(backfillDays(apps, shared, 30, 10 * DAY)).toBe(0);
+      expect(isCutoffSaved(apps, shared, 10 * DAY)).toBe(false);
+    }
+  });
+
+  it('copies nothing older when a second team appears after an app was left out', () => {
+    const leftOut = saved({ projects: ['a'], apps: { slack: { label: 'Slack', included: false } } });
+    const twoTeams = [membership('team_1', true, ['a']), membership('team_2', true, ['a'])];
+    expect(backfillDays(leftOut, twoTeams, 30, 10 * DAY)).toBe(0);
+    const followed = withMemberships(leftOut, twoTeams, 10 * DAY);
+    expect(backfillDays(followed, twoTeams, 30, 10 * DAY)).toBe(0);
   });
 });
 

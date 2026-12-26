@@ -32,6 +32,23 @@ export function readAccountUploadAfterEpochMs(db: Database, settingsEpochRaw?: s
   return effective;
 }
 
+/** Whether the active account left this row unsent before an earlier switch, so it may send it now. */
+export function ownedByActiveAccountSql(kindSql: string, localIdSql: string): string {
+  return `EXISTS (
+    SELECT 1 FROM sync_account_exclusions AS own
+    JOIN sync_state AS active ON active.k = 'account_user_id' AND active.v = own.owner_user_id
+    WHERE own.kind = ${kindSql} AND own.origin_local_id = ${localIdSql}
+  )`;
+}
+
+function allowedOrOwnedSql(db: Database, clauses: string[], kind: ContentKind, localIdSql: string): string {
+  if (clauses.length === 0) return '1';
+  const allowed = clauses.join(' AND ');
+  return hasSqliteTable(db, 'sync_account_exclusions') && hasSqliteTable(db, 'sync_state')
+    ? `(${ownedByActiveAccountSql(`'${kind}'`, localIdSql)} OR (${allowed}))`
+    : allowed;
+}
+
 export function accountAllowedNativeSql(
   db: Database,
   kind: ContentKind,
@@ -56,7 +73,7 @@ export function accountAllowedNativeSql(
   if (uploadAfterEpochMs !== null) {
     clauses.push(`${asMs(`${alias}.created_at_epoch`)} > ${uploadAfterEpochMs}`);
   }
-  return clauses.length > 0 ? clauses.join(' AND ') : '1';
+  return allowedOrOwnedSql(db, clauses, kind, `CAST(${alias}.id AS TEXT)`);
 }
 
 export function frozenAccountAllowedSql(
@@ -98,7 +115,7 @@ export function frozenAccountAllowedSql(
       OR (${outboxAlias}.deleted = 1 AND ${asMs(`${outboxAlias}.created_at_epoch`)} > ${uploadAfterEpochMs})
     )`);
   }
-  return clauses.length > 0 ? clauses.join(' AND ') : '1';
+  return allowedOrOwnedSql(db, clauses, kind, `${outboxAlias}.origin_local_id`);
 }
 
 export interface SyncQueueFlags {

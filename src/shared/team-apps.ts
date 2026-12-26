@@ -133,18 +133,25 @@ function isUnreadableSentinel(apps: TeamApps | null): boolean {
     && Object.keys(apps.apps).length === 0;
 }
 
+function leavesOutAnApp(apps: TeamApps): boolean {
+  return [apps.apps, ...Object.values(apps.byTeam ?? {})].some(choices => Object.values(choices).some(app => !app.included));
+}
+
 /** TeamApps.heldSince after a change: `now` when it holds back an app or covers a folder that was not before. */
 export function heldSince(before: TeamApps | null, after: TeamApps, now: number): number | undefined {
-  const hasExcludedApp = Object.values(after.apps).some(app => !app.included);
   const sameFolders = before !== null && (after.projects === null
     ? before.projects === null
     : after.projects.every(project => isTeamProject(before.projects, project)));
   const sameApps = Object.entries(before?.apps ?? {}).every(([key, app]) =>
     !app.included || (Object.hasOwn(after.apps, key) && after.apps[key].included));
-  if (!isUnreadableSentinel(before) && !hasExcludedApp && sameApps) {
-    return before?.heldSince;
+  if (before === null) return leavesOutAnApp(after) ? now : undefined;
+  if (before.heldSince === undefined) {
+    // No cutoff is needed only while nothing was ever left out and nothing new is shared:
+    // nobody has been asked about the apps used in a folder or team that was just added.
+    const sameTeams = after.teams.every(team => before.teams.includes(team));
+    const neverHeld = !isUnreadableSentinel(before) && !leavesOutAnApp(before) && !leavesOutAnApp(after);
+    return neverHeld && sameFolders && sameTeams && sameApps ? undefined : now;
   }
-  if (before?.heldSince === undefined) return now;
   return sameFolders && sameApps ? before.heldSince : now;
 }
 
