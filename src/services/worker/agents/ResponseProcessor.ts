@@ -538,13 +538,14 @@ function releaseQuotaBreaker(session: ActiveSession): void {
   }
 }
 
-/** End an answered turn without a memory row, keeping its source and receipts. */
+/** End a turn without a memory row, keeping its source and any existing receipts. */
 async function confirmWithoutStorage(
   session: ActiveSession,
   context: ResponseContext,
   dbManager: DatabaseManager,
   sessionManager: SessionManager,
   worker: WorkerRef | undefined,
+  { recordCompletion = true } = {},
 ): Promise<void> {
   session.lastSummaryStored = false;
   try {
@@ -563,7 +564,7 @@ async function confirmWithoutStorage(
   ));
   // A final answer with no memory still spent this batch's budget. Do not
   // let a later hook/transcript delivery buy another send of the same event.
-  if (toolUseIds.length > 0) {
+  if (recordCompletion && toolUseIds.length > 0) {
     try {
       dbManager.getSessionStore().markCommittedToolUses({
         platformSource: session.platformSource,
@@ -583,6 +584,29 @@ async function confirmWithoutStorage(
   await confirmClaimedFor(session, sessionManager);
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
+}
+
+/** The provider already ran. Settle the claim without a new generation or a false coverage receipt. */
+export async function settleProviderOutputFailure(
+  session: ActiveSession,
+  previousPromptNumber: number | undefined,
+  context: ResponseContext,
+  dbManager: DatabaseManager,
+  sessionManager: SessionManager,
+  worker: WorkerRef | undefined,
+): Promise<void> {
+  // Without an assistant turn the next request would merge this failed prompt
+  // into its own. Let it carry the user's request again if this turn introduced it.
+  session.conversationHistory.pop();
+  session.observerPromptNumber = previousPromptNumber;
+  session.lastGeneratorActivity = Date.now();
+  session.lastFinishReason = null;
+  clearRejectedOutput(session);
+  clearDebtForAnsweredWork(session);
+  await confirmWithoutStorage(session, context, dbManager, sessionManager, worker, { recordCompletion: false });
+  if (session.currentProvider) {
+    recordObserverFailure(session.currentProvider, 'The provider answered but its output was unusable. The batch was dropped without a retry.');
+  }
 }
 
 /**
