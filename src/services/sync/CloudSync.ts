@@ -395,13 +395,15 @@ export function reconcileSyncAccountBoundary(
     const epochClause = epochScopedOnly ? ` AND ${asMs('created_at_epoch')} <= ?` : '';
     const epochArgs = epochScopedOnly ? [input.uploadAfterEpochMs!] : [];
 
-    // An unsent row stays unsent and keeps the account it was written under; a row already excluded keeps its owner.
+    // An unsent row is held for the account it was written under. It is stamped meanwhile, so an older
+    // worker that does not know this table cannot send it. A row already excluded keeps its owner.
     let excludedRows = 0;
     for (const { kind, table } of ACCOUNT_ISOLATION_TARGETS) {
       if (!hasSqliteTable(db, table)) continue;
       const inserted = db.prepare(`
-        INSERT INTO sync_account_exclusions (kind, origin_local_id, through_rev, owner_user_id)
-        SELECT ?, CAST(id AS TEXT), CAST(sync_rev AS TEXT), CASE WHEN synced_at IS NULL THEN ? END
+        INSERT INTO sync_account_exclusions (kind, origin_local_id, through_rev, owner_user_id, held)
+        SELECT ?, CAST(id AS TEXT), CAST(sync_rev AS TEXT), CASE WHEN synced_at IS NULL THEN ? END,
+          synced_at IS NULL AND ? IS NOT NULL
         FROM ${table}
         WHERE origin_device_id IS NULL${epochClause}
         ON CONFLICT(kind, origin_local_id) DO UPDATE SET
@@ -411,9 +413,15 @@ export function reconcileSyncAccountBoundary(
                   AND excluded.through_rev > sync_account_exclusions.through_rev)
             THEN excluded.through_rev
             ELSE sync_account_exclusions.through_rev
-          END
-      `).run(kind, storedUserId, ...epochArgs);
+          END,
+          held = sync_account_exclusions.held OR (excluded.held AND excluded.owner_user_id = sync_account_exclusions.owner_user_id)
+      `).run(kind, storedUserId, storedUserId, ...epochArgs);
       excludedRows += inserted.changes;
+
+      db.prepare(`
+        UPDATE ${table} SET synced_at = ?
+        WHERE origin_device_id IS NULL AND synced_at IS NULL${epochClause}
+      `).run(now, ...epochArgs);
     }
 
     if (hasSqliteTable(db, 'sync_outbox')) {
@@ -548,6 +556,19 @@ export function reconcileSyncAccountBoundary(
       INSERT INTO sync_state (k, v) VALUES ('account_user_id', ?)
       ON CONFLICT(k) DO UPDATE SET v = excluded.v
     `).run(userId);
+
+    // The account that is active now gets back what it had not sent before it was switched away.
+    for (const { kind, table } of ACCOUNT_ISOLATION_TARGETS) {
+      if (!hasSqliteTable(db, table)) continue;
+      db.prepare(`
+        UPDATE ${table} SET synced_at = NULL
+        WHERE origin_device_id IS NULL AND id IN (
+          SELECT CAST(origin_local_id AS INTEGER) FROM sync_account_exclusions
+          WHERE kind = ? AND owner_user_id = ? AND held = 1
+        )
+      `).run(kind, userId);
+    }
+    db.prepare('UPDATE sync_account_exclusions SET held = 0 WHERE owner_user_id = ? AND held = 1').run(userId);
 
     let nextUploadAfterMs: number | null = input.uploadAfterEpochMs;
     if (nextUploadAfterMs === null && userChanged) {

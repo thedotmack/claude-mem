@@ -308,6 +308,8 @@ describe('Cross-account switch isolation', () => {
 
     const boundaryB = { CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-B', CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: String(SWITCH_MS) };
     switchTo('user-B', SWITCH_MS);
+    // Stamped while held, so an older worker opened by a rollback cannot send them to user-B.
+    expect(db.query('SELECT COUNT(*) AS n FROM observations WHERE synced_at IS NULL').get()).toEqual({ n: 0 });
     const hubB = makeMockHub('2');
     const syncB = makeSync(hubB.impl, boundaryB);
     const sessB = seedSession('sess-b', 'mem-b');
@@ -344,6 +346,18 @@ describe('Cross-account switch isolation', () => {
     expect(JSON.stringify(hubB2.pushedEnvelopes)).not.toContain('A-pending');
   });
 
+  it('still sends an account its own memories when it was switched away and back before the worker ran', async () => {
+    reconcileSyncAccountBoundary(db, { userId: 'user-A', uploadAfterEpochMs: null, detectUserChange: true });
+    const sess = seedSession('sess-a-same', 'mem-a-same');
+    seedAllNativeTables('A-same', PRE_SWITCH_MS, { sessionDbId: sess, memoryId: 'mem-a-same', contentId: 'sess-a-same', promptNumber: 1 });
+    reconcileSyncAccountBoundary(db, { userId: 'user-A', uploadAfterEpochMs: SWITCH_MS, detectUserChange: true });
+    const hubA = makeMockHub('1');
+    const syncA = makeSync(hubA.impl, { CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: String(SWITCH_MS) });
+    await syncA.statusWithHubProbe();
+    await syncA.flush();
+    expect(hubA.pushedEnvelopes).toHaveLength(4);
+  });
+
   it('never gives one account the held memories of an account it cannot name', async () => {
     const sess = seedSession('sess-unknown', 'mem-unknown');
     seedAllNativeTables('unknown', PRE_SWITCH_MS, { sessionDbId: sess, memoryId: 'mem-unknown', contentId: 'sess-unknown', promptNumber: 1 });
@@ -362,11 +376,9 @@ describe('Cross-account switch isolation', () => {
 
   it('gives an install that is already past v44 the account table when it opens', () => {
     db.run('DROP TABLE sync_account_exclusions');
-    db.run('DELETE FROM schema_versions WHERE version >= 82');
     new SessionStore(db);
     const columns = (db.query('PRAGMA table_info(sync_account_exclusions)').all() as Array<{ name: string }>).map(column => column.name);
-    expect(columns).toEqual(['kind', 'origin_local_id', 'through_rev', 'owner_user_id']);
-    expect(db.query('SELECT 1 FROM schema_versions WHERE version = 82').get()).not.toBeNull();
+    expect(columns).toEqual(['kind', 'origin_local_id', 'through_rev', 'owner_user_id', 'held']);
   });
 
   it('handles CloudSync.queueDelete locally without pushing tombstones for pre-switch excluded rows, while post-switch deletes push tombstones', async () => {

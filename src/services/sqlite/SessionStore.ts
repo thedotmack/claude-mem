@@ -130,6 +130,7 @@ export const SYNC_ACCOUNT_EXCLUSIONS_DDL = `
     origin_local_id TEXT NOT NULL,
     through_rev TEXT NOT NULL,
     owner_user_id TEXT,
+    held INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (kind, origin_local_id)
   )`;
 
@@ -2916,16 +2917,20 @@ export class SessionStore {
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(81, new Date().toISOString());
   }
 
-  // v82 — which local rows a sync account switch keeps from the new account.
-  // owner_user_id names the account an unsent row belongs to, so it uploads
-  // when that account is active again. NULL is a row no account may send.
+  // Which local rows a sync account switch keeps from the new account.
+  // owner_user_id names the account an unsent row belongs to; NULL is a row no
+  // account may send. held = 1 while that row waits for its account to return.
+  // Additive, so like search_vectors it does not bump schema_versions: a
+  // rollback to an older worker must still open the database.
   private ensureSyncAccountExclusionsTable(): void {
     this.db.run(SYNC_ACCOUNT_EXCLUSIONS_DDL);
     const cols = this.db.query('PRAGMA table_info(sync_account_exclusions)').all() as TableColumnInfo[];
     if (!cols.some(c => c.name === 'owner_user_id')) {
       this.db.run('ALTER TABLE sync_account_exclusions ADD COLUMN owner_user_id TEXT');
     }
-    this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(82, new Date().toISOString());
+    if (!cols.some(c => c.name === 'held')) {
+      this.db.run('ALTER TABLE sync_account_exclusions ADD COLUMN held INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   // v53 — sdk_sessions.cwd. Worktree adoption discovers repos from this;
