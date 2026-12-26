@@ -107,24 +107,27 @@ interface CoverageReader {
   schemaChecks?: Map<string, boolean>;
 }
 
-function tableExists(db: CoverageReader, name: string): boolean {
-  const cached = db.schemaChecks?.get(name);
+function readCached<T>(cache: Map<string, T> | undefined, key: string, read: () => T): T {
+  const cached = cache?.get(key);
   if (cached !== undefined) return cached;
-  const row = db
-    .prepare(`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?`)
-    .get(name) as { found?: number } | null;
-  const found = row?.found === 1;
-  db.schemaChecks?.set(name, found);
-  return found;
+  const value = read();
+  cache?.set(key, value);
+  return value;
+}
+
+function tableExists(db: CoverageReader, name: string): boolean {
+  return readCached(db.schemaChecks, name, () => {
+    const row = db
+      .prepare(`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?`)
+      .get(name) as { found?: number } | null;
+    return row?.found === 1;
+  });
 }
 
 function columnExists(db: CoverageReader, table: string, column: string): boolean {
-  const key = `${table}.${column}`;
-  const cached = db.schemaChecks?.get(key);
-  if (cached !== undefined) return cached;
-  const found = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some(row => row.name === column);
-  db.schemaChecks?.set(key, found);
-  return found;
+  return readCached(db.schemaChecks, `${table}.${column}`, () =>
+    (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some(row => row.name === column)
+  );
 }
 
 function parseToolInputForSkip(raw: string | null): unknown {
@@ -428,44 +431,29 @@ export function inspectSessionObserverCoverage(
   };
 }
 
-interface ObserverGapsQuery {
-  platformSource?: string;
-  project?: string;
-  sinceEpochMs?: number;
-  limit?: number;
-  nowMs?: number;
-  inFlightToolUseIds?: InFlightToolUseIds;
-}
-
 export function summarizeObserverGaps(
-  db: Database,
+  database: Database,
   settings: SettingsDefaults,
-  query: ObserverGapsQuery = {},
+  query: {
+    platformSource?: string;
+    project?: string;
+    sinceEpochMs?: number;
+    limit?: number;
+    nowMs?: number;
+    inFlightToolUseIds?: InFlightToolUseIds;
+  } = {},
 ): ObserverGapsSummary {
   const statements = new Map<string, Statement>();
-  const reader: CoverageReader = {
-    schemaChecks: new Map(),
-    prepare(sql) {
-      let statement = statements.get(sql);
-      if (!statement) {
-        statement = db.prepare(sql);
-        statements.set(sql, statement);
-      }
-      return statement;
+  using db = {
+    schemaChecks: new Map<string, boolean>(),
+    prepare(sql: string) {
+      return readCached(statements, sql, () => database.prepare(sql));
+    },
+    [Symbol.dispose]() {
+      for (const statement of statements.values()) statement.finalize();
     },
   };
-  try {
-    return summarizeWithReader(reader, settings, query);
-  } finally {
-    for (const statement of statements.values()) statement.finalize();
-  }
-}
 
-function summarizeWithReader(
-  db: CoverageReader,
-  settings: SettingsDefaults,
-  query: ObserverGapsQuery,
-): ObserverGapsSummary {
   if (!tableExists(db, 'tool_uses')) {
     return {
       totalGapCount: 0,
