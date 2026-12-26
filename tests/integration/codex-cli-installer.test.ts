@@ -1,9 +1,11 @@
 import { describe, expect, it, spyOn } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   hasDeprecatedCodexHooksFlag,
+  hasInstalledCodexPlugin,
+  isCodexCommandAvailable,
   isStaleLocalMarketplace,
   readAndStripContextTags,
   readRegisteredMarketplace,
@@ -325,5 +327,116 @@ describe('Codex CLI installer config repair', () => {
     ].join('\n');
 
     expect(removeLegacyCodexMcpSearchConfig(input)).toBe(input);
+  });
+});
+
+describe('hasInstalledCodexPlugin', () => {
+  function withCodexHome(setup: (home: string) => void, check: (home: string) => void): void {
+    const home = mkdtempSync(join(tmpdir(), 'codex-installed-plugin-'));
+    try {
+      setup(home);
+      check(home);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  for (const { name, config, expected } of [
+    {
+      name: 'returns true when current plugin is enabled',
+      config: '[plugins."claude-mem@claude-mem-local"]\nenabled = true\n',
+      expected: true,
+    },
+    {
+      name: 'returns true when legacy plugin is enabled',
+      config: '[plugins."claude-mem@thedotmack"]\nenabled = true\n',
+      expected: true,
+    },
+    {
+      name: 'returns false when current plugin is disabled',
+      config: '[plugins."claude-mem@claude-mem-local"]\nenabled = false\n',
+      expected: false,
+    },
+    {
+      name: 'returns false when disabled alongside a marketplace registration',
+      config: '[plugins."claude-mem@claude-mem-local"]\nenabled = false\n\n[marketplaces.claude-mem-local]\nsource_type = "local"\n',
+      expected: false,
+    },
+    {
+      name: 'returns false when enabled key is missing',
+      config: '[plugins."claude-mem@claude-mem-local"]\n',
+      expected: false,
+    },
+    {
+      name: 'returns true when legacy is disabled and current is enabled',
+      config: '[plugins."claude-mem@thedotmack"]\nenabled = false\n\n[plugins."claude-mem@claude-mem-local"]\nenabled = true\n',
+      expected: true,
+    },
+    {
+      name: 'returns true when current is disabled and legacy is enabled',
+      config: '[plugins."claude-mem@claude-mem-local"]\nenabled = false\n\n[plugins."claude-mem@thedotmack"]\nenabled = true\n',
+      expected: true,
+    },
+  ]) {
+    it(name, () => {
+      withCodexHome(
+        home => writeFileSync(join(home, 'config.toml'), config),
+        home => expect(hasInstalledCodexPlugin(home)).toBe(expected),
+      );
+    });
+  }
+
+  it('returns false when config.toml is missing', () => {
+    withCodexHome(
+      () => {},
+      home => expect(hasInstalledCodexPlugin(home)).toBe(false),
+    );
+  });
+
+  it('returns false when config.toml is unreadable', () => {
+    withCodexHome(
+      home => mkdirSync(join(home, 'config.toml')),
+      home => expect(hasInstalledCodexPlugin(home)).toBe(false),
+    );
+  });
+});
+
+describe('isCodexCommandAvailable', () => {
+  it('checks the resolved macOS bundle or PATH command', () => {
+    const probed: string[] = [];
+    const exists = (command: string) => {
+      probed.push(command);
+      return command === '/Applications/Codex.app/Contents/Resources/codex';
+    };
+    expect(isCodexCommandAvailable('darwin', () => null, () => '/Applications/Codex.app/Contents/Resources/codex', exists)).toBe(true);
+    expect(isCodexCommandAvailable('darwin', () => null, () => null, exists)).toBe(false);
+    expect(probed).toEqual(['/Applications/Codex.app/Contents/Resources/codex', 'codex']);
+  });
+
+  it('checks codex on linux without calling platform-specific lookups', () => {
+    let windowsCalls = 0;
+    let macOSCalls = 0;
+    const probed: string[] = [];
+    expect(isCodexCommandAvailable(
+      'linux',
+      () => { windowsCalls++; return null; },
+      () => { macOSCalls++; return null; },
+      command => { probed.push(command); return true; },
+    )).toBe(true);
+    expect(windowsCalls).toBe(0);
+    expect(macOSCalls).toBe(0);
+    expect(probed).toEqual(['codex']);
+  });
+
+  it('checks the located Windows shim or falls back to codex.cmd', () => {
+    const probed: string[] = [];
+    const exists = (command: string) => {
+      probed.push(command);
+      return command === 'C:\\tools\\codex.cmd';
+    };
+    expect(isCodexCommandAvailable('win32', () => 'C:\\tools\\codex.cmd', () => null, exists)).toBe(true);
+    expect(isCodexCommandAvailable('win32', () => null, () => null, exists)).toBe(false);
+    expect(isCodexCommandAvailable('win32', () => '', () => null, command => { probed.push(command); return command === 'codex.cmd'; })).toBe(true);
+    expect(probed).toEqual(['C:\\tools\\codex.cmd', 'codex.cmd', 'codex.cmd']);
   });
 });
