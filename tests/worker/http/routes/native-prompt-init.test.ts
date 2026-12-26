@@ -115,27 +115,18 @@ describe('Codex turn identity over HTTP', () => {
     }
   });
 
-  it('does not queue a tool or Stop against an older turn after a missed submit', async () => {
+  // Codex sends a subagent's tools under the parent's session with the child's
+  // own turn ID, and a message between agents starts a turn with no prompt hook.
+  it('still queues work from a turn that never submitted a prompt', async () => {
     const f = await createRealSessionFixture();
-    const identity = { contentSessionId: 'codex-missed-submit', platformSource: 'codex' };
-    const observe = (id: string, codexTurnId?: string) => f.post('observations', {
-      ...identity, codexTurnId, tool_name: 'Read', tool_input: { file_path: 'fixture.ts' },
-      tool_response: 'fixture', tool_use_id: id, cwd: process.cwd(),
-    });
+    const identity = { contentSessionId: 'codex-subagent', platformSource: 'codex' };
     try {
-      const init = await f.post('init', { ...identity, project: 'fixture', prompt: 'first', nativePromptId: 'codex-turn:first:example' });
-      const missing = { status: 'skipped', reason: 'codex_prompt_unavailable' };
-      expect((await observe('wrong', 'second')).body).toEqual(missing);
-      expect((await f.post('summarize', {
-        ...identity, codexTurnId: 'second', last_assistant_message: 'later turn',
-      })).body).toEqual(missing);
-      expect(f.manager.getPendingMessageCount(init.body.sessionDbId)).toBe(0);
-      expect(f.store.db.query('SELECT COUNT(*) AS n FROM tool_uses').get()).toEqual({ n: 0 });
-      expect((await observe('ok', 'first')).body.status).toBe('queued');
-      expect((await observe('legacy')).body.status).toBe('queued');
-      await f.post('init', { ...identity, project: 'fixture', prompt: '<private>hidden</private>', nativePromptId: 'codex-turn:second:example' });
-      expect((await observe('private', 'second')).body.reason).toBe('private');
-      expect(f.store.db.query('SELECT COUNT(*) AS n FROM tool_uses').get()).toEqual({ n: 2 });
+      await f.post('init', { ...identity, project: 'fixture', prompt: 'delegate this', nativePromptId: 'codex-turn:parent:example' });
+      const child = await f.post('observations', {
+        ...identity, codexTurnId: 'child', agentId: 'child-thread', agentType: 'worker', tool_name: 'Read',
+        tool_input: { file_path: 'fixture.ts' }, tool_response: 'fixture', tool_use_id: 'child-1', cwd: process.cwd(),
+      });
+      expect(child.body.status).toBe('queued');
     } finally {
       await f.close();
     }

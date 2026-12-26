@@ -38,7 +38,6 @@ export type HookSpoolKind = typeof HOOK_SPOOL_KINDS[number];
 export type DurableHookSpoolKind = Exclude<HookSpoolKind, 'observation' | 'file_edit' | 'summarize'>;
 
 export interface SpooledObservationPayload {
-  codexTurnId?: string;
   contentSessionId: string;
   platformSource: string;
   /** Preserve missing host attribution separately from the legacy DB default. */
@@ -64,7 +63,6 @@ export interface SpooledObservationPayload {
 }
 
 export interface SpooledSummarizePayload {
-  codexTurnId?: string;
   transcriptTurn?: import('./archived-turn.js').TranscriptTurn;
   contentSessionId: string;
   platformSource: string;

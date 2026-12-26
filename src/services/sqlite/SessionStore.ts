@@ -4844,18 +4844,6 @@ export class SessionStore {
     }>;
   }
 
-  /** Do not let a missed UserPromptSubmit attach a later turn to an older
-   * request. Never search backwards over a private or newer turn. Legacy
-   * rows without Codex turn identities still go through the privacy check. */
-  matchesCodexPrompt(sessionDbId: number, promptNumber: number, turnId: string): boolean {
-    if (promptNumber < 1) return false;
-    const row = this.db.prepare(`SELECT native_prompt_id FROM user_prompts
-      WHERE session_db_id = ? AND prompt_number = ? LIMIT 1`).get(sessionDbId, promptNumber) as
-      { native_prompt_id: string | null } | null;
-    if (!row?.native_prompt_id?.startsWith('codex-turn:')) return true;
-    return /^[\w-]{1,128}$/.test(turnId) && row.native_prompt_id.startsWith('codex-turn:' + turnId + ':');
-  }
-
   /**
    * The prompt text saved for a turn, or null when the session has no row for
    * that number (the #2794 absent-row case — not a privacy signal).

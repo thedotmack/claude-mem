@@ -40,7 +40,6 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
   spoolHookEvent('observation', {
     contentSessionId: input.sessionId,
     platformSource,
-    ...(platformSource === 'codex' && input.turnId ? { codexTurnId: input.turnId } : {}),
     telemetryPlatformSource: workStatePlatform(input.platform),
     toolName: input.toolName!,
     nativeToolName: input.nativeToolName,
