@@ -190,22 +190,36 @@ function loadPrivateTurns(db: Database, sessionDbIds: number[]): Set<string> {
   return set;
 }
 
-function loadBlankPrompts(db: Database, contentSessionId: string): Set<number> {
-  const set = new Set<number>();
-  if (!tableExists(db, 'user_prompts')) return set;
-  const rows = db
-    .prepare(`
-      SELECT prompt_number, prompt_text
-      FROM user_prompts
-      WHERE content_session_id = ?
-    `)
-    .all(contentSessionId) as Array<{ prompt_number: number; prompt_text: string | null }>;
+function loadSessionPrompts(db: Database, platformSource: string, contentSessionId: string) {
+  const blankPrompts = new Set<number>();
+  const nonBlankPrompts = new Map<number, string>();
+  if (!tableExists(db, 'user_prompts')) return { blankPrompts, nonBlankPrompts };
+
+  const sessions = tableExists(db, 'sdk_sessions')
+    ? db.prepare('SELECT id, platform_source FROM sdk_sessions WHERE content_session_id = ?')
+      .all(contentSessionId) as Array<{ id: number; platform_source: string | null }>
+    : [];
+  const target = sessions.find(session => (session.platform_source || DEFAULT_PLATFORM_SOURCE) === platformSource);
+  const allowLegacyText = target !== undefined && sessions.length === 1;
+  const owner = columnExists(db, 'user_prompts', 'session_db_id') ? 'session_db_id' : 'NULL';
+  const rows = db.prepare(`
+    SELECT prompt_number, prompt_text, ${owner} AS session_db_id
+    FROM user_prompts
+    WHERE content_session_id = ? AND (${owner} = ? OR ${owner} IS NULL)
+    ORDER BY prompt_number, ${owner} IS NOT NULL
+  `).all(contentSessionId, target?.id ?? null) as Array<{
+    prompt_number: number; prompt_text: string | null; session_db_id: number | null;
+  }>;
   for (const row of rows) {
-    if (!row.prompt_text || !row.prompt_text.trim()) {
-      set.add(row.prompt_number);
+    const text = row.prompt_text?.trim();
+    if (!text) {
+      blankPrompts.add(row.prompt_number);
+      nonBlankPrompts.delete(row.prompt_number);
+    } else if ((row.session_db_id !== null || allowLegacyText) && !blankPrompts.has(row.prompt_number)) {
+      nonBlankPrompts.set(row.prompt_number, text);
     }
   }
-  return set;
+  return { blankPrompts, nonBlankPrompts };
 }
 
 function heldFromTeam(row: RawToolUseRow, settings: SettingsDefaults): boolean {
@@ -372,7 +386,7 @@ export function inspectSessionObserverCoverage(
 
   const committedIds = loadCommittedSet(db, normalizedSource, query.contentSessionId);
   const privateTurns = loadPrivateTurns(db, Array.from(sessionDbIds));
-  const blankPrompts = loadBlankPrompts(db, query.contentSessionId);
+  const { blankPrompts } = loadSessionPrompts(db, normalizedSource, query.contentSessionId);
   const nowMs = query.nowMs ?? Date.now();
   const limit = query.limit !== undefined ? Math.max(0, query.limit) : Number.POSITIVE_INFINITY;
 
@@ -555,19 +569,6 @@ function isSessionDeleted(db: Database, contentSessionId: string): boolean {
   return row?.found === 1;
 }
 
-function loadNonBlankUserPrompts(db: Database, contentSessionId: string): Map<number, string> {
-  const map = new Map<number, string>();
-  if (!tableExists(db, 'user_prompts')) return map;
-  const rows = db
-    .prepare('SELECT prompt_number, prompt_text FROM user_prompts WHERE content_session_id = ? ORDER BY prompt_number ASC')
-    .all(contentSessionId) as Array<{ prompt_number: number; prompt_text: string | null }>;
-  for (const row of rows) {
-    const text = row.prompt_text?.trim();
-    if (text) map.set(row.prompt_number, text);
-  }
-  return map;
-}
-
 function loadPriorBoundaryIds(
   db: Database,
   contentSessionId: string,
@@ -676,7 +677,7 @@ export function buildRecoveryManifest(
     };
   }
 
-  const nonBlankPrompts = loadNonBlankUserPrompts(db, query.contentSessionId);
+  const { nonBlankPrompts } = loadSessionPrompts(db, normalizedSource, query.contentSessionId);
   const candidates: ObserverGapEntry[] = [];
   const seenCandidateIds = new Set<number>();
   for (const gap of report.gaps) {
@@ -795,7 +796,7 @@ export function loadRecoveryReconstructionContext(
   }
 
   const maxChars = observationFieldMaxChars(undefined);
-  const nonBlankPrompts = loadNonBlankUserPrompts(db, manifest.contentSessionId);
+  const { nonBlankPrompts } = loadSessionPrompts(db, manifest.platformSource, manifest.contentSessionId);
   const rows: Array<{
     id: number;
     tool_use_id: string | null;
