@@ -54,6 +54,18 @@ When testing from source, build the worker with `node scripts/build-hooks.js`
 before starting it. The installer requires a release that includes the Codex
 worker bundle.
 
+### Check command capture offline
+
+The observer gap report starts with rows already in `tool_uses`. To check the earlier step, run this from a source checkout with Bun and one explicitly selected Codex rollout.
+
+```sh
+bun scripts/compare-codex-capture.ts --db "$DB" --rollout "$ROLLOUT" --session "$SESSION_ID"
+```
+
+Optional `--since` and `--until` take epoch milliseconds. The interval includes the start and excludes the end. The script reads the files locally, prints counts only and never requests inference or recovery.
+
+It counts unique successful `CommandExecution` completions in the selected thread. `unmatched` counts IDs without a Codex tool row in that session. Filters, ongoing handoffs or deleted rows can explain a difference. `recorded` counts captured commands with a committed receipt or a legacy observation link. `withoutReceipt` can include work still in flight. Check `malformedLines` and the live observer gap report before drawing conclusions. An older rollout without these events cannot establish capture coverage.
+
 ### Concurrent requests
 
 `CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS` defaults to `2` (integer 1-8; invalid values use 2). Set it in settings.json; the settings API does not expose this key. Restart the worker after changing it. Requests enter a FIFO pool of exclusive app-server clients, each with its own private workspace and process. Queued cancellation does not send a request; shutdown cancels work and closes every client. Quota/setup admission is checked immediately before sending, and failures publish cooldowns before the slot is reused. Already admitted concurrent requests may still finish after a quota failure.
