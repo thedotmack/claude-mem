@@ -23,6 +23,15 @@ const TEXT = [
 const allOn = (): LogFilters => ({ levels: new Set(LOG_LEVEL_KEYS), components: new Set(LOG_COMPONENT_KEYS), alignmentOnly: false, query: '' });
 
 describe('logs page: reading the log text', () => {
+  it('reads CRLF and mixed line endings with the same record boundaries as LF', () => {
+    const expected = parseLogText(TEXT);
+    for (const text of [TEXT.replaceAll('\n', '\r\n'), TEXT.replace('locked\n', 'locked\r\n')]) {
+      const lines = parseLogText(text);
+      expect(countLevels(lines)).toEqual({ DEBUG: 1, INFO: 1, WARN: 1, ERROR: 1 });
+      expect(lines).toEqual(expected);
+    }
+  });
+
   it('gives a stack or payload line its record\'s level and component, and leaves a line before any record without them', () => {
     const lines = parseLogText(TEXT);
     expect(lines).toHaveLength(7);

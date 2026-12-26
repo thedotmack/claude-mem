@@ -230,6 +230,8 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
 
     writeFileSync(join(repo, 'src', 'ledger.ts'), 'export function writeLedgerEntry(n: number) {\n  return n * 100;\n}\n');
     writeFileSync(join(repo, 'src', '隔振控制器.py'), 'def 隔振控制器(): return 1\n');
+    const wideLines = Array.from({ length: 35 }, (_, i) => `// ${i + 1}: ${'x'.repeat(480)}`);
+    writeFileSync(join(repo, 'src', 'wide.ts'), wideLines.join('\n') + '\n');
     writeFileSync(join(repo, 'src', '启动'), '#!/bin/sh\necho start\n');
     writeFileSync(join(repo, '隔振控制器'), '#!/bin/sh\necho controller\n');
     writeFileSync(join(repo, 'src', 'checkout.ts'), "import { writeLedgerEntry } from './ledger';\nexport function pay(n: number) {\n  return writeLedgerEntry(n);\n}\n");
@@ -283,6 +285,24 @@ with closing(indexer.db(Path(${JSON.stringify(riDir)}))) as c:
         expect(body).toContain('### Blast Radius (Dependents)');
         expect(body).toContain('src/checkout.ts');
         expect(body).toContain('1 | export function writeLedgerEntry');
+
+        const wide = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: 'src/wide.ts' },
+        }) as CallToolResult;
+        expect(wide.isError).toBeFalsy();
+        const wideText = text(wide);
+        const span = wideText.match(/src\/wide\.ts:1-(\d+)` \(partial\)/);
+        const numberedLines = wideText.match(/^ *\d+ \| .*$/gm) ?? [];
+        expect(span).not.toBeNull();
+        expect(Number(span?.[1])).toBe(numberedLines.length);
+        expect(numberedLines.length).toBeGreaterThan(0);
+        expect(numberedLines.length).toBeLessThan(wideLines.length);
+        expect(numberedLines).toEqual(
+          wideLines.slice(0, numberedLines.length).map((line, i) =>
+            `${String(i + 1).padStart(4)} | ${line}`),
+        );
+        expect(wideText).toContain('truncated by character budget');
 
         const exact = await client.callTool({
           name: 'repo_index_trace',

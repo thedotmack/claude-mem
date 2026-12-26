@@ -360,6 +360,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Use a Cheaper Inference key with Run inference access. GET /v1/models lists the model IDs available to that key. Observer inputs are sent to a hosted service.',
   },
   {
+    id: 'gmicloud',
+    label: 'GMI Cloud (gmicloud.ai)',
+    baseUrl: 'https://api.gmi-serving.com/v1',
+    defaultModel: 'deepseek-ai/DeepSeek-V4.1-Flash',
+    requiresApiKey: true,
+    hint: 'Create a key under Settings > API Keys at console.gmicloud.ai. Use the exact model ID, including the vendor prefix and capitalization.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',

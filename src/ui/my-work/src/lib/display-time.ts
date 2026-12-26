@@ -148,7 +148,9 @@ export function displayTime(value: string): string {
         const end = calendarDay(monthIndex, Number(endDay))
         return start && end && start.getTime() <= end.getTime() ? dayRangeWords(start, end, locale) : match
       }
-      const date = dayWords(new Date(WORDS_YEAR, monthIndex, Number(day)), locale)
+      const singleDay = calendarDay(monthIndex, Number(day))
+      if (!singleDay) return match
+      const date = dayWords(singleDay, locale)
       return hour && minutes && half ? dayAndTime(date, clockWords(englishClock(hour, minutes, half), locale)) : date
     }
     if (clockHour && clockMinutes && clockHalf) return clockWords(englishClock(clockHour, clockMinutes, clockHalf), locale)

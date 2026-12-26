@@ -58,7 +58,7 @@ export function parseLogText(text: string): ParsedLogLine[] {
   const seen = new Map<string, number>();
   let record: ParsedLogLine | undefined;
   let offset = 0;
-  return text.split('\n').map((raw, index) => {
+  return text.split(/\r?\n/).map((raw, index) => {
     const match = RECORD_PATTERN.exec(raw);
     let line: ParsedLogLine;
     if (match) {
