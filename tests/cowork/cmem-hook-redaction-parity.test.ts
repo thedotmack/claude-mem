@@ -82,6 +82,7 @@ const SAMPLES: Record<string, Sample[]> = {
   netlify_token: [{ text: 'nfp_' + rep('t', 35) + '1' }],
   vercel_token: [{ text: 'vcp_' + rep('V', 24) }],
   tailscale_key: [{ text: 'tskey-auth-' + rep('i', 12) + '-' + rep('s', 32) }],
+  fly_token: [{ text: 'fo1_' + rep('f', 43) }, { text: 'FlyV1 fm2_' + rep('L', 120), secret: 'fm2_' + rep('L', 120) }],
   groq_key: [{ text: 'gsk_' + rep('q', 52) }],
   xai_key: [{ text: 'xai-' + rep('X', 80) }],
   perplexity_key: [{ text: 'pplx-' + rep('P', 48) }],
