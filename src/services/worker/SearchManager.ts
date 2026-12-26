@@ -530,6 +530,7 @@ export class SearchManager {
     let fallbackReason: SearchFallbackReason = 'none';
     let semanticMatches: SearchResults | undefined;
     let semanticIncomplete = false;
+    let windowNotice = '';
 
     // `type` historically doubles as a document-category selector
     // ('observations' | 'sessions' | 'prompts'). But it is documented in the
@@ -569,13 +570,11 @@ export class SearchManager {
       options.offset = 0;
       options.limit = pageOffset + pageLimit;
     }
-    // Relevance uses a fixed voting window. Date-ordered vector searches
-    // expand their candidate pool on deeper pages and still page per kind.
-    // Choose before retrieval so keyword fallback uses the same page boundary.
     const dateOrdered = options.orderBy === 'date_desc' || options.orderBy === 'date_asc';
-    const pagesMergedIndex = (!textSearch || this.vectorSearch === null || !dateOrdered)
-      && format !== 'json' && format !== 'export' && !exactId && pageOffset > 0
+    const mixedTextIndex = format !== 'json' && format !== 'export' && !exactId
       && [searchObservations, searchSessions, searchPrompts].filter(Boolean).length > 1;
+    const fixedDateWindow = mixedTextIndex && dateOrdered && textSearch;
+    const pagesMergedIndex = mixedTextIndex && pageOffset > 0;
     const sqliteOptions = pagesMergedIndex ? { ...options, offset: 0, limit: pageOffset + pageLimit } : options;
 
     if (!textSearch) {
@@ -597,8 +596,10 @@ export class SearchManager {
       const offset = Number(options.offset || 0);
       const limit = options.limit ? Number(options.limit) : (dateOrdered ? SEARCH_CONSTANTS.DEFAULT_LIMIT : undefined);
       const end = limit === undefined ? undefined : offset + limit;
+      const pageEnd = end ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT;
+      const semanticLimit = SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES;
       const candidates = {
-        ...options, offset: 0, limit: end ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT,
+        ...options, offset: 0, limit: fixedDateWindow ? Math.min(pageEnd, semanticLimit) : pageEnd,
         query, searchType: category ?? 'all', obsType: effectiveObsType, concepts, files, hasToolError,
         orderBy: options.orderBy ?? 'relevance',
       };
@@ -610,7 +611,7 @@ export class SearchManager {
           // the already-resolved options.projects a second time.
           projects: normalized.projects,
           // Omitted-limit JSON searches historically expose the ranked window, or the page past it.
-          limit: end ?? Math.max(candidates.limit, SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES),
+          limit: fixedDateWindow ? semanticLimit : end ?? Math.max(candidates.limit, semanticLimit),
           // A typed relevance search ranks matches of any age, as its keyword
           // leg does; injection keeps the window (`recencyWindow`).
           ...(!dateOrdered && !recencyWindow && { ignoreDefaultRecencyWindow: true }),
@@ -626,6 +627,9 @@ export class SearchManager {
       if (vectorResult) {
         vectorUsed = true;
         const { results, semanticContinuation } = vectorResult;
+        if (fixedDateWindow && Object.values(results).some(rows => rows.length >= semanticLimit)) {
+          windowNotice = `Search by meaning reached its limit of ${semanticLimit} matches per kind. Keyword matches are still included. Try a narrower date range or sort by relevance.`;
+        }
         semanticMatches = semanticContinuation ? {
           observations: [...results.observations, ...semanticContinuation.observations],
           sessions: [...results.sessions, ...semanticContinuation.sessions],
@@ -829,7 +833,7 @@ export class SearchManager {
       return {
         content: [{
           type: 'text' as const,
-          text: failureNotice || `No results found matching "${query || ''}"`
+          text: [failureNotice || `No results found matching "${query || ''}"`, windowNotice].filter(Boolean).join('\n')
         }],
         ...(keywordFailed && { isError: true }),
         ...(keywordFallback && { keywordFallback }),
@@ -851,13 +855,13 @@ export class SearchManager {
     const promptCount = resultCount - observationCount - sessionCount;
     if (keywordFailed) lines.push(failureNotice);
     lines.push(`Found ${resultCount} result(s) matching "${query || ''}" (${observationCount} obs, ${sessionCount} sessions, ${promptCount} prompts)`);
+    if (windowNotice) lines.push(windowNotice);
     lines.push('');
 
     for (const [day, dayResults] of resultsByDate) {
       lines.push(`### ${day}`);
       lines.push('');
 
-      const dateOrdered = options.orderBy === 'date_asc' || options.orderBy === 'date_desc';
       const fileGroups: Array<{ file: string; rows: CombinedResult[] }> = [];
       const groupsByFile = new Map<string, (typeof fileGroups)[number]>();
       for (const result of dayResults) {

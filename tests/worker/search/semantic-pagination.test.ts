@@ -89,6 +89,32 @@ async function fetchTextPage(url: string, params: Record<string, string>): Promi
   return (await response.json() as { content: Array<{ text: string }> }).content[0].text;
 }
 
+function mixedIds(id: number) {
+  return [String(id), `S${id}`, `P${id}`];
+}
+
+async function checkDatePages(
+  url: string, query: string, orderBy: string, sizes: number[], wholeLimit: number, expected: string[],
+) {
+  const page = (offset: number, size: number) => fetchTextPage(url, {
+    query, orderBy, offset: String(offset), limit: String(size),
+  });
+  const pages: string[] = [];
+  const walked: string[] = [];
+  const limit = sizes[0];
+  for (const size of sizes) {
+    const text = await page(pages.length * limit, limit);
+    const ids = textRowIds(text);
+    expect(ids).toHaveLength(size);
+    walked.push(...ids);
+    pages.push(text);
+  }
+  expect(walked).toEqual(expected);
+  const whole = await page(0, wholeLimit);
+  expect(textRowIds(whole)).toEqual(walked);
+  return [...pages, whole];
+}
+
 describe('semantic memory pagination', () => {
   it('selects date_desc candidates using the query embedding before sorting by date', async () => {
     const { manager } = fixture({ count: 256, observationsOnly: true });
@@ -513,7 +539,7 @@ describe('semantic memory pagination', () => {
   // consecutive pages must walk it without skipping or repeating a row.
   for (const vector of ['disabled', 'enabled'] as const) {
     for (const orderBy of ['date_desc', 'date_asc', undefined] as const) {
-      for (const textQuery of vector === 'disabled' ? ['Authentication', ''] : ['']) {
+      for (const textQuery of vector === 'disabled' && !orderBy ? ['Authentication', ''] : ['']) {
         it(`pages the mixed-kind text index without skipping rows (${vector}, ${orderBy ?? 'default order'}, ${textQuery ? 'query' : 'filter only'})`, async () => {
           const { vectors, manager } = fixture();
           let vectorCalls = 0;
@@ -521,10 +547,9 @@ describe('semantic memory pagination', () => {
             vectorCalls++;
             throw new MeaningSearchUnavailableError('Controlled vector outage');
           };
-          const kinds = (n: number) => [`${n}`, `S${n}`, `P${n}`];
-          const newestFirst = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(kinds);
+          const newestFirst = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(mixedIds);
           const expected = orderBy === 'date_desc' ? newestFirst
-            : orderBy === 'date_asc' ? [8, 7, 6, 5, 4, 3, 2, 1].flatMap(kinds)
+            : orderBy === 'date_asc' ? [8, 7, 6, 5, 4, 3, 2, 1].flatMap(mixedIds)
               : undefined;
           await withSearchRoute(manager(vector === 'enabled' ? vectors : null), async url => {
             const page = async (offset: number, limit: number) => textRowIds(await fetchTextPage(url, {
@@ -637,9 +662,80 @@ describe('semantic memory pagination', () => {
     });
   }
 
+  for (const orderBy of ['date_desc', 'date_asc']) {
+    for (const mode of ['ranked', 'empty', 'unavailable', 'disabled']) {
+      it(`walks mixed ${orderBy} text pages through the empty page (${mode})`, async () => {
+        const { vectors, manager } = fixture({ count: 8 });
+        if (mode === 'empty') vectors.searchByMeaning = async () => [];
+        if (mode === 'unavailable') vectors.searchByMeaning = async () => {
+          throw new MeaningSearchUnavailableError('Controlled vector outage');
+        };
+        const ids = orderBy === 'date_desc' ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
+        await withSearchRoute(manager(mode === 'disabled' ? null : vectors), async url => {
+          const pages = await checkDatePages(url, 'Authentication', orderBy, [5, 5, 5, 5, 4, 0], 24, ids.flatMap(mixedIds));
+          for (const text of pages) expect(text).not.toContain('100 matches per kind');
+        });
+      });
+    }
+
+    for (const query of ['Unrelated', 'Authentication']) {
+      it(`walks mixed ${orderBy} text pages past 100 matches per kind (${query})`, async () => {
+        const { manager } = fixture({ count: 120 });
+        const ranking = Array.from({ length: 120 }, (_, index) => orderBy === 'date_desc' ? 120 - index : index + 1);
+        const vectors = fixedVectorSearch(DOC_KINDS.flatMap(kind => rankedHits(kind, ranking, index => index / 1000)));
+        const semanticOnly = query === 'Unrelated';
+        const dateOrder = Array.from({ length: 120 }, (_, index) => orderBy === 'date_desc' ? index + 1 : 120 - index);
+        const ids = semanticOnly ? dateOrder.slice(20) : dateOrder;
+        const sizes = [...Array(semanticOnly ? 15 : 18).fill(20), 0];
+        await withSearchRoute(manager(vectors), async url => {
+          const pages = await checkDatePages(url, query, orderBy, sizes, 360, ids.flatMap(mixedIds));
+          for (const text of pages) {
+            expect(text).toContain('100 matches per kind');
+            expect(text).toContain('Keyword matches');
+            expect(text).toContain('narrower date range');
+            expect(text).toContain('relevance');
+          }
+        });
+      });
+    }
+  }
+
+  it('checks each kind for 100 matches by meaning before adding keywords', async () => {
+    const { manager } = fixture({ count: 120 });
+    const cases = [
+      { observation: 0, summary: 0, prompt: 0, warn: false },
+      { observation: 99, summary: 99, prompt: 99, warn: false },
+      { observation: 100, summary: 0, prompt: 0, warn: true },
+      { observation: 0, summary: 100, prompt: 0, warn: true },
+      { observation: 0, summary: 0, prompt: 100, warn: true },
+    ];
+    for (const counts of cases) {
+      const vectors = fixedVectorSearch(DOC_KINDS.flatMap(kind => {
+        const ids = Array.from({ length: counts[kind] }, (_, index) => index + 1);
+        return rankedHits(kind, ids, index => index / 1000);
+      }));
+      await withSearchRoute(manager(vectors), async url => {
+        const text = await fetchTextPage(url, { query: 'Authentication', orderBy: 'date_desc', limit: '360' });
+        expect(textRowIds(text)).toHaveLength(360);
+        expect(text.includes('100 matches per kind')).toBe(counts.warn);
+      });
+    }
+  });
+
+  it('does not report keyword fallback for full windows while indexing a deep date page', async () => {
+    const { manager, vectors } = fixture({ count: 120 });
+    vectors.status = () => ({ state: 'loading', model: null, indexed: 360, total: 361 });
+    const telemetry: SearchTelemetryEnvelope = {};
+    const page = await manager().search({
+      query: 'Authentication', project: 'auth-service', orderBy: 'date_desc', offset: 100, limit: 20,
+    }, telemetry);
+    expect(textRowIds(page.content[0].text)).toHaveLength(20);
+    expect(telemetry.fallback_reason).toBe('none');
+  });
+
   for (const vector of ['flapping', 'zero vectors'] as const) {
-    it(`preserves per-kind text pages with search by meaning on (${vector})`, async () => {
-      const { vectors, manager } = fixture({ count: 24 });
+    it(`keeps the merged text offset and counts through keyword fallback (${vector})`, async () => {
+      const { vectors, manager } = fixture({ count: 8 });
       const searchByMeaning = vectors.searchByMeaning;
       let calls = 0;
       vectors.searchByMeaning = async (...args) => {
@@ -649,25 +745,24 @@ describe('semantic memory pagination', () => {
         return searchByMeaning(...args);
       };
       const searchManager = manager();
-      const pages = [];
-      const expected = [];
-      for (const offset of [0, 5, 10, 15, 20]) {
+      const ids = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(mixedIds);
+      for (const offset of [0, 5, 10, 15, 20, 25]) {
         const telemetry: SearchTelemetryEnvelope = {};
         const page = await searchManager.search({ query: 'Authentication', project: 'auth-service', orderBy: 'date_desc', limit: 5, offset }, telemetry);
         const text = page.content[0].text;
-        pages.push({ offset, ids: textRowIds(text), header: text.split('\n')[0], count: telemetry.result_count, fallback: telemetry.fallback_reason });
-        const id = offset + 1;
-        const count = Math.min(5, 24 - offset);
-        expected.push({
-          offset,
-          ids: [`${id}`, `S${id}`, `P${id}`, `${id + 1}`, `S${id + 1}`],
-          header: `Found ${count * 3} result(s) matching "Authentication" (${count} obs, ${count} sessions, ${count} prompts)`,
-          count: count * 3,
-          fallback: vector === 'zero vectors' ? 'vector_zero_results' : offset >= 10 ? 'vector_unavailable' : 'none',
-        });
+        const expected = ids.slice(offset, offset + 5);
+        const counted = offset === 0 ? ids.slice(0, 15) : expected;
+        const observations = counted.filter(id => /^\d/.test(id)).length;
+        const sessions = counted.filter(id => id.startsWith('S')).length;
+        const prompts = counted.filter(id => id.startsWith('P')).length;
+        expect(textRowIds(text)).toEqual(expected);
+        expect(text.split('\n')[0]).toBe(counted.length
+          ? `Found ${counted.length} result(s) matching "Authentication" (${observations} obs, ${sessions} sessions, ${prompts} prompts)`
+          : 'No results found matching "Authentication"');
+        expect(telemetry.result_count).toBe(counted.length);
+        expect(telemetry.fallback_reason).toBe(vector === 'zero vectors' ? 'vector_zero_results' : offset >= 10 ? 'vector_unavailable' : 'none');
       }
-      expect(pages).toEqual(expected);
-      expect(calls).toBe(5);
+      expect(calls).toBe(6);
     });
   }
 
