@@ -34,7 +34,7 @@ import {
 } from '../../../shared/quota-cooldown.js';
 import { recycleObserverConversation } from '../session/recycle-conversation.js';
 import { OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON } from '../session/abort-reason.js';
-import { clearRejectedOutput, recordRejectedOutput } from '../session/OutputRecovery.js';
+import { clearRejectedOutput, recordProviderOutputFailure, recordRejectedOutput } from '../session/OutputRecovery.js';
 import { isClaimedBatchOutOfPaidSends } from '../paid-send-budget.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
@@ -601,10 +601,26 @@ export async function settleProviderOutputFailure(
   session.observerPromptNumber = previousPromptNumber;
   session.lastGeneratorActivity = Date.now();
   session.lastFinishReason = null;
-  clearRejectedOutput(session);
+  const providerIsNotServing = recordProviderOutputFailure(session);
   clearDebtForAnsweredWork(session);
   await confirmWithoutStorage(session, context, dbManager, sessionManager, worker, { recordCompletion: false });
-  if (session.currentProvider) {
+  // One failure can be a glitch. A second in a row holds the provider briefly,
+  // so fresh work goes to the fallback instead of being billed and dropped here.
+  // The settled batches do not go along.
+  const fallback = providerIsNotServing && session.currentProvider && !session.isTransientRecovery
+    ? routeAroundUnservableProviderIfLoaded(
+      session.currentProvider,
+      'The provider answered two batches in a row with unusable output',
+      'unavailable',
+      session.observerProfile,
+    )
+    : null;
+  if (fallback !== null) {
+    session.providerSwitchPending = true;
+    logger.warn('SDK', `Two billed output failures in a row; new activity goes to the ${fallback} fallback`, {
+      sessionId: session.sessionDbId, provider: session.currentProvider,
+    });
+  } else if (session.currentProvider) {
     recordObserverFailure(session.currentProvider, 'The provider answered but its output was unusable. The batch was dropped without a retry.');
   }
 }
