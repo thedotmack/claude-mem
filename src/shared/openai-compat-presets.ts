@@ -311,6 +311,24 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from inference.net/dashboard/api-keys; default model deepseek-v4.1-flash-1017 (1.04M context, prompt caching), live catalog with prices at GET api.inference.net/v1/models, no key needed.',
   },
   {
+    id: 'kitool',
+    label: 'Kitool (kitool.ai)',
+    baseUrl: 'https://kitool.ai/v1',
+    defaultModel: 'deepseek-v4.1-flash-1214',
+    requiresApiKey: true,
+    hint: 'Create a key at kitool.ai/keys. Use GET /v1/models with that key to choose an available chat model.',
+  },
+  {
+    id: 'sidehop',
+    label: 'Sidehop (sidehop.com)',
+    baseUrl: 'https://api.sidehop.com/v1',
+    // A fast, low-cost model suited for high-volume memory extraction.
+    // Model ids are passed verbatim as returned by GET /v1/models.
+    defaultModel: 'minimax-m3.1-flash',
+    requiresApiKey: true,
+    hint: 'Key from sidehop.com/dashboard/keys; default model minimax-m3.1-flash (1M context), live catalog with prices at GET api.sidehop.com/v1/models, no key needed.',
+  },
+  {
     id: 'atlara',
     label: 'Atlara (atlara.ai)',
     baseUrl: 'https://api.atlara.ai/v1',
@@ -319,6 +337,19 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     defaultModel: 'DeepSeek-V4.1-Flash',
     requiresApiKey: true,
     hint: 'Key from API Keys at cloud.atlara.ai; model ids such as DeepSeek-V4.1-Flash or GLM-5.3, listed with prices by GET api.atlara.ai/v1/model-catalogue, no key needed.',
+  },
+  {
+    id: 'flatkey',
+    label: 'Flatkey (flatkey.ai)',
+    baseUrl: 'https://router.flatkey.ai/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'deepseek-v4-1-flash-1214',
+    requiresApiKey: true,
+    hint: 'Key (sk-fk-...) from console.flatkey.ai/keys; model ids such as deepseek-v4-1-flash-1214 or glm-5.4, listed with prices at flatkey.ai/models.',
+    // The default model keeps thinking on `reasoning: { enabled: false }`;
+    // `reasoning_effort: "none"` turns it off there.
+    reasoningOff: 'effort-none',
   },
   {
     id: 'cheaper-inference',

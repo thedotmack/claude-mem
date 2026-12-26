@@ -60,6 +60,49 @@ describe('search request boundary', () => {
     expect(result.observations.map((o: { title: string }) => o.title)).toEqual(['Fixed the flaky boundary']);
   });
 
+  it('leaves summaries and prompts out of a concepts search, which cannot filter them', async () => {
+    ModeManager.getInstance().loadMode('code');
+    const sdkId = store.createSDKSession('boundary-content', 'boundary-project', 'prompt');
+    store.saveUserPrompt('boundary-content', 1, 'fix the flaky boundary', sdkId);
+    store.storeSummary('boundary-mem', 'boundary-project', {
+      request: 'Fix the flaky boundary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1);
+
+    for (const query of [undefined, 'flaky']) {
+      const result = await manager.search({ query, concepts: 'gotcha', project: 'boundary-project', format: 'json' });
+      expect(result.observations.map((o: { title: string }) => o.title)).toEqual(['Fixed the flaky boundary']);
+      expect(result.sessions).toEqual([]);
+      expect(result.prompts).toEqual([]);
+    }
+    const none = await manager.search({ concepts: 'no-such-concept', project: 'boundary-project' });
+    expect(none.content[0].text.split('\n')[0]).toBe('No results found matching ""');
+    // An explicit category still selects what is searched.
+    const sessions = await manager.search({ type: 'sessions', concepts: 'gotcha', project: 'boundary-project', format: 'json' });
+    expect(sessions.sessions).toHaveLength(1);
+  });
+
+  it('leaves prompts out of a files search, which cannot filter them', async () => {
+    ModeManager.getInstance().loadMode('code');
+    const sdkId = store.createSDKSession('boundary-content', 'boundary-project', 'prompt');
+    store.saveUserPrompt('boundary-content', 1, 'fix the flaky payment', sdkId);
+    store.storeObservations('boundary-mem', 'boundary-project', [{
+      type: 'bugfix', title: 'Fixed the flaky payment', subtitle: '', narrative: 'payment', facts: [], concepts: [],
+      files_read: [], files_modified: ['src/pay.ts'],
+    }], {
+      request: 'Fix the flaky payment', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1);
+
+    for (const query of [undefined, 'flaky']) {
+      const result = await manager.search({ query, files: 'src/pay.ts', project: 'boundary-project', format: 'json' });
+      expect(result.observations.map((o: { title: string }) => o.title)).toEqual(['Fixed the flaky payment']);
+      // Summaries carry their session's files, so they stay.
+      expect(result.sessions).toHaveLength(1);
+      expect(result.prompts).toEqual([]);
+    }
+    const none = await manager.search({ files: 'src/nope.ts', project: 'boundary-project' });
+    expect(none.content[0].text.split('\n')[0]).toBe('No results found matching ""');
+  });
+
   // GET /api/search and the MCP search tool pass no `query` for a filter-only search.
   it('prints a filter-only search like an empty query, not as the word "undefined"', async () => {
     ModeManager.getInstance().loadMode('code');

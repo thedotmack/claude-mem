@@ -8,6 +8,7 @@ import { WORKER_JSON_BODY_LIMIT_BYTES } from '../src/shared/worker-http-limits.j
 import { resolveDataDir } from '../src/shared/paths.js';
 import { writeJsonFileAtomic } from '../src/shared/atomic-json.js';
 import { formatHostForUrl, normalizeWorkerBaseUrl } from '../src/shared/worker-url.js';
+import { withWorkerToken } from './lib/worker-token.js';
 import type {
   ObservationRecord,
   SdkSessionRecord,
@@ -52,7 +53,7 @@ async function withWorkerResponse<T>(url: string, read: (response: Response) => 
   const timeout = setTimeout(() => controller.abort(), WORKER_FETCH_TIMEOUT_MS);
 
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal });
+    const response = await fetch(url, withWorkerToken(url, { ...init, signal: controller.signal }));
     return await read(response);
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {

@@ -213,8 +213,8 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   useEffect(() => {
     if (source?.kind === 'local') telemetry.view(step, { branch: flow.branch, branch_confirmed: branchConfirmed, importComplete: flow.importStatus === 'complete' })
   }, [source, step, flow.branch, branchConfirmed, flow.importStatus, telemetry])
-  // After the view effect, so the error counts against the consent step. It reads every tool the step offers, all
-  // ticked as it opens, which is when the consent step first shows its over-the-cap warning (scan-screen.tsx).
+  // After the view effect, so the error counts against the consent step. Tools start unticked, so this records that
+  // the offered history would not fit if every tool were selected, not that an upload is about to happen.
   const consentOverCap = data.scan.phase === 'awaiting-consent' && uploadTooLarge(data.scan.agents)
   useEffect(() => { if (consentOverCap) telemetry.error('upload_too_large') }, [consentOverCap, telemetry])
   const tools = useMemo(() => availableTools.filter((tool) => flow.branch === 'go' || tool.kind === 'local'), [availableTools, flow.branch])

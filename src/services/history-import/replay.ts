@@ -5,7 +5,7 @@ import {
   SKIP_SUMMARY_TAG, stripCodeFences, type ParsedObservation,
 } from '../../sdk/parser.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
-import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { stripEditorContext, stripMemoryTags } from '../../utils/tag-stripping.js';
 import type { ModeConfig } from '../domain/types.js';
 import type { HistoricalChat, HistoricalMessage } from './sources.js';
 
@@ -219,7 +219,8 @@ export async function replayHistoricalChats(chats: HistoricalChat[], store: Repl
     const remembered: string[] = [];
     for (const { chat, message } of turns) {
       turnNumber++;
-      const text = stripMemoryTags(message.text);
+      const recorded = stripMemoryTags(message.text);
+      const text = message.role === 'user' ? stripEditorContext(recorded) : recorded;
       if (!text.trim()) { skipped++; continue; }
       let project = projects.get(chat);
       if (project === undefined) {
@@ -232,7 +233,8 @@ export async function replayHistoricalChats(chats: HistoricalChat[], store: Repl
         projects.set(chat, project);
       }
       if (project !== chat.project && isProjectExcluded(project, excludedProjects)) { skipped++; continue; }
-      const unit = replayUnit(chat, project, message, text);
+      // The digest covers the turn as recorded, so one imported before is still recognized.
+      const unit = replayUnit(chat, project, message, recorded);
       // Prompt budget (see NUM_CTX in local-observer.ts): 8,000 characters of the current turn, 1,200 of each
       // of the 4 previous turns, and the 8 latest remembered titles. truncatePromptText marks what it elides.
       const event = { role: message.role, at: new Date(unit.at).toISOString(), text: truncatePromptText(text, CURRENT_TURN_CHARS) };

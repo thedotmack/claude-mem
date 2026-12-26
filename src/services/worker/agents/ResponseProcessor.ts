@@ -15,6 +15,7 @@ import {
 } from '../../../sdk/output-classifier.js';
 import { updateCursorContextForProject } from '../../integrations/CursorHooksInstaller.js';
 import { updateGrokContextForProject } from '../../integrations/GrokBuildRules.js';
+import { updateWindsurfContextForProject } from '../../integrations/WindsurfHooksInstaller.js';
 import { notifyTelegram } from '../../integrations/TelegramNotifier.js';
 import { notifyNotion } from '../../integrations/NotionExporter.js';
 import { notifyHindsight } from '../../integrations/HindsightExporter.js';
@@ -1680,6 +1681,11 @@ async function syncAndBroadcastObservations(
     });
   }
 
+  // Windsurf has no session-end hook, so its sessions never store a summary.
+  if (session.platformSource === 'windsurf' && handledObservationIds.size > 0) {
+    refreshWindsurfContext(context.project);
+  }
+
   // On for every folder, or for the folders chosen when joining a TeamBrain.
   if (folderFilesOn(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), context.project)) {
     const allFilePaths: string[] = [];
@@ -1750,5 +1756,12 @@ async function syncAndBroadcastSummary(
   });
   updateGrokContextForProject(context.project).catch(error => {
     logger.warn('GROK_BUILD', 'Context update failed (non-critical)', { project: context.project }, error as Error);
+  });
+  refreshWindsurfContext(context.project);
+}
+
+function refreshWindsurfContext(project: string): void {
+  updateWindsurfContextForProject(project).catch(error => {
+    logger.warn('WINDSURF', 'Context update failed (non-critical)', { project }, error as Error);
   });
 }

@@ -680,7 +680,7 @@ export const contextHandler: EventHandler = {
     // or in a folder whose sessions were chosen to start without it.
     const teamBrain = teamBrainConnection(settings);
     const teamBriefRequest = teamBrain && teamBriefOn(settings, context.primary)
-      ? fetchTeamBrief(teamBrain, context.primary, TEAM_BRIEF_TIMEOUT_MS)
+      ? fetchTeamBrief(teamBrain, context.primary, TEAM_BRIEF_TIMEOUT_MS, teamBrain.teamId || undefined)
       : null;
 
     // Codex already receives the timeline through additionalContext. Repeating

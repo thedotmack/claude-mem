@@ -89,6 +89,9 @@ const TYPE_ICONS: Record<string, string> = {
   refactor: '\uD83D\uDD04',
   discovery: '\uD83D\uDD35',
   change: '\u2705',
+  security_alert: '\uD83D\uDEA8',
+  security_note: '\uD83D\uDD10',
+  sensitive: '\uD83E\uDD2B',
 };
 
 
@@ -104,9 +107,14 @@ interface ObservationRow {
   metadata?: string | null;
 }
 
+/** A path as the by-file lookup matches it: either slash, with or without `./`, either case of a drive letter. */
+function comparableFilePath(filePath: string): string {
+  return normalizeLineAnchorPath(filePath).replace(/^[A-Z]:/, drive => drive.toLowerCase());
+}
+
 function deduplicateObservations(
   observations: ObservationRow[],
-  targetPath: string,
+  targetPaths: string[],
   displayLimit: number
 ): ObservationRow[] {
   const seenSessions = new Set<string>();
@@ -119,12 +127,12 @@ function deduplicateObservations(
     }
   }
 
+  const targets = new Set(targetPaths.map(comparableFilePath));
   const scored = dedupedBySession.map(obs => {
     const filesRead = parseJsonArray(obs.files_read);
     const filesModified = parseJsonArray(obs.files_modified);
     const totalFiles = filesRead.length + filesModified.length;
-    const normalizedTarget = targetPath.replace(/\\/g, '/');
-    const inModified = filesModified.some(f => f.replace(/\\/g, '/') === normalizedTarget);
+    const inModified = filesModified.some(f => targets.has(comparableFilePath(f)));
 
     let specificityScore = 0;
     if (inModified) specificityScore += 2;
@@ -684,7 +692,7 @@ async function lookupFileObservationHistory(
   // the #1719 branch returned on an empty list, and deduplicateObservations
   // only ever drops same-session duplicates and truncates to DISPLAY_LIMIT, so
   // at least one row always survives.
-  const displayedObservations = deduplicateObservations(listedObservations, relativePath, DISPLAY_LIMIT)
+  const displayedObservations = deduplicateObservations(listedObservations, candidateQueryPaths, DISPLAY_LIMIT)
     .sort((a, b) => epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch));
 
   return {

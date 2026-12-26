@@ -1121,4 +1121,62 @@ describe('buildIsolatedEnvWithFreshOAuth — stored login close to expiry (#6650
     const env = await buildIsolatedEnvWithFreshOAuth(true);
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-fresh');
   });
+
+  describe('onCliRefresh identifies a login that is left to the CLI', () => {
+    const inMinutes = (minutes: number) => Date.now() + minutes * 60 * 1000;
+
+    async function spawnEnv() {
+      const onCliRefresh = mock((_expiresAt: number | undefined) => {});
+      const onUnusableLogin = mock((_reason: string) => {});
+      const env = await buildIsolatedEnvWithFreshOAuth(true, { onCliRefresh, onUnusableLogin });
+      // Only the expiry may leave the reader here, never the token.
+      expect(JSON.stringify(onCliRefresh.mock.calls)).not.toContain('sk-ant-');
+      return { env, reported: onCliRefresh.mock.calls.map(call => call[0]), onUnusableLogin };
+    }
+
+    it('reports the expiry of a login that expires in 10 minutes', async () => {
+      const expiresAt = inMinutes(10);
+      writeCredentialsFile(credentialJson('sk-ant-oat01-expiring', expiresAt));
+      const { env, reported, onUnusableLogin } = await spawnEnv();
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      expect(reported).toEqual([expiresAt]);
+      expect(onUnusableLogin).not.toHaveBeenCalled();
+    });
+
+    it('reports the expiry of a login that lapsed an hour ago', async () => {
+      const expiresAt = inMinutes(-60);
+      writeCredentialsFile(credentialJson('sk-ant-oat01-lapsed', expiresAt));
+      const { env, reported, onUnusableLogin } = await spawnEnv();
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      expect(reported).toEqual([expiresAt]);
+      expect(onUnusableLogin).not.toHaveBeenCalled();
+    });
+
+    it('reports another value once the login is replaced, even close to expiry', async () => {
+      const [before, after] = [inMinutes(5), inMinutes(10)];
+      writeCredentialsFile(credentialJson('sk-ant-oat01-old', before));
+      expect((await spawnEnv()).reported).toEqual([before]);
+      writeCredentialsFile(credentialJson('sk-ant-oat01-new', after));
+      expect((await spawnEnv()).reported).toEqual([after]);
+    });
+
+    it('reports the same value when only an MCP server login in the same file changes', async () => {
+      const expiresAt = inMinutes(10);
+      const withMcpLogin = (accessToken: string) => JSON.stringify({
+        claudeAiOauth: { accessToken: 'sk-ant-oat01-expiring', expiresAt },
+        mcpOAuth: { example: { accessToken, expiresAt: inMinutes(60) } },
+      });
+      writeCredentialsFile(withMcpLogin('mcp-old'));
+      expect((await spawnEnv()).reported).toEqual([expiresAt]);
+      writeCredentialsFile(withMcpLogin('mcp-new'));
+      expect((await spawnEnv()).reported).toEqual([expiresAt]);
+    });
+
+    it('reports nothing when the token is injected', async () => {
+      writeCredentialsFile(credentialJson('sk-ant-oat01-fresh'));
+      const { env, reported } = await spawnEnv();
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-fresh');
+      expect(reported).toHaveLength(0);
+    });
+  });
 });

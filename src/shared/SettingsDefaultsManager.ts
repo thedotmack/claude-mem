@@ -409,6 +409,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_MAX_CONCURRENT_AGENTS: string;  
   CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS: string;
   CLAUDE_MEM_OBSERVER_THINKING: string;  // Observer thinking param: 'disabled' | 'adaptive' | 'enabled[:budget]' | 'omit' (#4732)
+  CLAUDE_MEM_OBSERVER_EFFORT: string;  // Claude observer effort: CLAUDE_EFFORTS; '' sends none (#8040)
   CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW: string;  // Observer model context window in tokens; '' = resolve automatically
   CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS: string;  // Output-token cap on every HTTP observer request (OpenRouter, custom, gateway, Gemini)
   CLAUDE_MEM_OBSERVE_BARE_PROMPTS: string;  // 'true' sends a user prompt to the observer on its own; default 'false' carries it on the next tool event
@@ -463,6 +464,8 @@ export interface SettingsDefaults {
   // (#3618). Defaults: 40 ops / 90s (hub projection lease).
   CLAUDE_MEM_CLOUD_SYNC_CONTENT_BATCH_SIZE: string;
   CLAUDE_MEM_CLOUD_SYNC_REQUEST_TIMEOUT_MS: string;
+  CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: string;
+  CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: string;
   // TeamBrain, written by `npx claude-mem teambrain join`. TeamBrain is ON ⇔
   // TEAMBRAIN_URL is non-empty; its calls authenticate with the cloud sync
   // token and user id above, so it needs no credential of its own.
@@ -533,6 +536,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_DREX_BASE_URL: string;
   CLAUDE_MEM_WORK_VIEW_AGENT: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: string;
+  CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: string;
   CLAUDE_MEM_WORK_VIEW_CODEX_MODEL: string;
   CLAUDE_MEM_WORK_VIEW_GEMINI_MODEL: string;
   CLAUDE_MEM_WORK_VIEW_OPENCODE_MODEL: string;
@@ -804,6 +808,7 @@ export class SettingsDefaultsManager {
     // move once (CHANGED_SHIPPED_DEFAULTS).
     CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS: '100000',
     CLAUDE_MEM_OBSERVER_THINKING: 'disabled',  // Observer thinking param: 'disabled' (shipped) | 'adaptive' | 'enabled[:budget]' | 'omit' — an always-thinking gateway upstream rejects 'disabled' with 400/1210 (#4732)
+    CLAUDE_MEM_OBSERVER_EFFORT: '',  // Effort the Claude observer sends: low | medium | high | xhigh | max. '' sends none, because some models reject the field (#8040, #2357)
     CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW: '',  // Observer model context window in tokens; '' = resolve it (OpenRouter catalogue, Gemini/Claude maps). Lowers the budget above to half the window (#3625)
     CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS: '4096',  // max_tokens / max_completion_tokens / Gemini maxOutputTokens on every HTTP observer request (#3868)
     CLAUDE_MEM_OBSERVE_BARE_PROMPTS: 'false',  // 'true' restores one observer call per user prompt; 'false' carries the prompt on the next tool event's call
@@ -869,6 +874,8 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING: 'false',  // 'true' keeps pulling with no sessions running instead of suspending after an hour (the cloud viewer replica, which runs no hooks)
     CLAUDE_MEM_CLOUD_SYNC_CONTENT_BATCH_SIZE: '40',  // Drain page size; 200-op content pushes timed out under hub projection_busy
     CLAUDE_MEM_CLOUD_SYNC_REQUEST_TIMEOUT_MS: '90000',  // Content-push AbortSignal; matches hub PROJECTION_LEASE_MS (90s)
+    CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: '',  // Epoch ms boundary set on sync-account switch; pre-switch local rows never upload to the new account
+    CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: '',    // Prior sync user id preserved across seat-only leave so joining as another account still isolates pre-leave rows
     CLAUDE_MEM_TEAMBRAIN_URL: '',      // TeamBrain base URL (e.g. https://cmem.ai). Empty = TeamBrain OFF
     CLAUDE_MEM_TEAMBRAIN_TEAM_ID: '',  // The team this install joined (teambrain share/leave default to it)
     CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '[]',  // JSON array of folder (TeamBrain project) names whose sessions start without the team brief; written by teambrain join/share
@@ -907,7 +914,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH: 'true', // 'false' = My Work never runs owner-goals / request-progress on its own (refresh.json in ~/.claude-mem/work-view)
     CLAUDE_MEM_WORK_VIEW_REFRESH_INTERVAL_MIN: '10', // Minutes between My Work's scheduled checks (each is a read-only database look; an agent runs only when something is due). 1440 = once a day. Read when the worker starts.
     CLAUDE_MEM_WORK_VIEW_SHARED_STATE: '', // Off until explicitly configured. A pinned 'false' remains an opt-out.
-    CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: '', // '' uses OpenRouter only when it is the primary provider; openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
+    CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: '', // '' uses OpenRouter only when it is the primary provider; claude/openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
     CLAUDE_MEM_WORK_VIEW_COPY_MODEL: '', // Optional model override for generated My Work copy; empty uses the selected provider's configured model
     CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: '', // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY
     CLAUDE_MEM_DREX_API_KEY: '', // Drex key from console.nace.ai; used when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER or CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL is 'drex'
@@ -915,6 +922,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_DREX_BASE_URL: '', // Empty = https://console.nace.ai/v1
     CLAUDE_MEM_WORK_VIEW_AGENT: '', // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
     CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: '', // #5164 — model for every My Work refresh step on Claude Code (an alias like 'haiku'); empty keeps haiku/sonnet per step
+    CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: '', // #8040 — effort for My Work refresh steps on Claude Code and its card summaries; empty sends none, except 'low' for summaries on explicit Opus/Sonnet 5.5 and 5.6 model IDs
     CLAUDE_MEM_WORK_VIEW_CODEX_MODEL: '',  // #5164 — same for Codex; empty keeps the per-step table
     CLAUDE_MEM_WORK_VIEW_GEMINI_MODEL: '', // #5164 — same for Gemini; empty keeps flash-lite/flash per step
     CLAUDE_MEM_WORK_VIEW_OPENCODE_MODEL: '', // #5535 — model for every My Work refresh step on OpenCode ('provider/model'); empty uses OpenCode's configured default

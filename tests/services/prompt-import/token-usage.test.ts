@@ -145,6 +145,13 @@ describe('token usage reader', () => {
     expect(summarizeTokenUsage(usage, null)).toMatchObject({ coverage: 'partial', persona: null });
   });
 
+  it('partial history: the retention in a Claude Code settings.json saved with a BOM still counts', async () => {
+    writeAgentFiles(SINCE - 5 * DAY);
+    write('.claude/settings.json', '\uFEFF' + JSON.stringify({ cleanupPeriodDays: 7 }));
+    const usage = await scan();
+    expect(usage.agents.find(agent => agent.id === 'claude-code')).toMatchObject({ retentionShorterThanWindow: true });
+  });
+
   it('no history: no tokens, no persona, no percent', async () => {
     const summary = summarizeTokenUsage(await scan(), observationTokenEconomics([]));
     expect(summary).toMatchObject({ totalTokens: 0, coverage: 'none', persona: null, efficiencyPercent: null, observations: 0 });

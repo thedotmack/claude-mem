@@ -14,6 +14,7 @@ export interface TranscriptWatchState {
    * keeps them, and keeps the checkpoint.
    */
   checkpointFingerprints?: Record<string, string>;
+  headerFingerprints?: Record<string, string>;
   /**
    * Each file's tool calls still waiting for their results, by session key
    * and tool id, so a result retried after a restart keeps its tool's name and
@@ -75,6 +76,7 @@ export function loadWatchState(statePath: string): TranscriptWatchState {
     if (parsed.frameLines !== undefined) state.frameLines = continuation(normalizeMap(parsed.frameLines, integer));
     if (parsed.fileIdentities !== undefined) state.fileIdentities = continuation(normalizeMap(parsed.fileIdentities, text));
     if (parsed.checkpointFingerprints !== undefined) state.checkpointFingerprints = continuation(normalizeMap(parsed.checkpointFingerprints, text));
+    if (parsed.headerFingerprints !== undefined) state.headerFingerprints = continuation(normalizeMap(parsed.headerFingerprints, text));
     if (parsed.pendingTools !== undefined) {
       const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
       const tool = (value: unknown): value is { toolName: string; toolInput?: unknown } =>
@@ -87,7 +89,7 @@ export function loadWatchState(statePath: string): TranscriptWatchState {
         ]),
       );
     }
-    if (parsed.cwds !== undefined) state.cwds = normalizeMap(parsed.cwds, text);
+    if (parsed.cwds !== undefined) state.cwds = continuation(normalizeMap(parsed.cwds, text));
     return state;
   } catch (error) {
     logger.warn('TRANSCRIPT', 'Failed to load watch state, starting fresh', {

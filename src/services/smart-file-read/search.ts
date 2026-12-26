@@ -7,13 +7,13 @@ import { logger } from "../../utils/logger.js";
 
 const CODE_EXTENSIONS = new Set([
   ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
-  ".py", ".pyw",
+  ".py", ".pyw", ".pyi",
   ".go",
   ".rs",
   ".rb",
   ".java",
   ".cs",
-  ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh",
+  ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh", ".hxx",
   ".swift",
   ".kt", ".kts",
   ".php",
@@ -39,6 +39,9 @@ const IGNORE_DIRS = new Set([
 ]);
 
 const MAX_FILE_SIZE = 512 * 1024; 
+
+// Languages whose source spells an owner with `::` (`Store::reset`).
+const SCOPE_SEPARATOR_LANGUAGES = new Set(["cpp", "rust", "php"]);
 
 export interface SearchResult {
   foldedFiles: FoldedFile[];
@@ -150,10 +153,12 @@ export async function searchCodebase(
   const queryLower = query.toLowerCase();
   const queryParts = queryLower.split(/[\s_\-./]+/).filter(p => p.length > 0);
 
-  // C++ scope resolution names the same owners that native inline declarations
-  // expose with dots. Tokenize it for symbol scoring, leaving literal path and
-  // signature searches unchanged.
-  const cppQueryParts = queryParts.flatMap(part => part.split("::")).filter(Boolean);
+  // Scope resolution names the same owners that symbol names expose with dots.
+  // Tokenize it for symbol scoring, leaving literal path and signature searches
+  // unchanged.
+  const scopedQueryParts = queryParts.flatMap(part => part.split("::")).filter(Boolean);
+  const symbolPartsFor = (language: string | undefined): string[] =>
+    language && SCOPE_SEPARATOR_LANGUAGES.has(language) ? scopedQueryParts : queryParts;
 
   // Retain paths for the whole walk, but keep only one bounded batch of source
   // text. Language groups preserve the native parser's existing tie order.
@@ -216,7 +221,7 @@ export async function searchCodebase(
     const pathMatch = matchScore(relPath.toLowerCase(), queryParts);
     let fileHasMatch = pathMatch > 0;
     const fileSymbolMatches: SymbolMatch[] = [];
-    const symbolQueryParts = parsed.language === "cpp" ? cppQueryParts : queryParts;
+    const symbolQueryParts = symbolPartsFor(parsed.language);
 
     const checkSymbols = (symbols: typeof parsed.symbols, parent?: string) => {
       for (const sym of symbols) {
@@ -303,7 +308,7 @@ export async function searchCodebase(
   // Computed relevance first. Equal relevance falls back to the qualified
   // identity, so `Beta.run` keeps Beta's method ahead of `Alpha.run`.
   const qualifiedRank = (symbol: SymbolMatch): number => matchScore(symbol.symbolName.toLowerCase(),
-    parsedFiles.get(symbol.filePath)?.language === "cpp" ? cppQueryParts : queryParts);
+    symbolPartsFor(parsedFiles.get(symbol.filePath)?.language));
   matchingSymbols.sort((a, b) => (symbolScores.get(b)! - symbolScores.get(a)!) || (qualifiedRank(b) - qualifiedRank(a)));
 
   const trimmedSymbols = matchingSymbols.slice(0, maxResults);

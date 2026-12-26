@@ -241,6 +241,128 @@ class CorpusTraceDecisionTests(unittest.TestCase):
                 result = workspace.trace_mcp({"cwd": str(repo), "query": query})
                 self.assertEqual(result["status"], "not_enrolled")
 
+    def test_explicit_trace_resolves_indexed_file_names_and_paths(self):
+        repo = self.root / "work" / "file-trace"
+        init_git(repo, {
+            "src/file.ts": "export function readValue() { return 1; }\n",
+            "tests/file.ts": "export function testValue() { return 2; }\n",
+            "src/file-helper.ts": "export function helper() { return 3; }\n",
+            "src/隔振控制器.py": "def controller(): return 4\n",
+            "src/app.ts": "import { readValue } from './file';\n",
+            "src/app-helper.ts": "export function appHelper() { return 5; }\n",
+        })
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        with closing(indexer.db()) as c:
+            lessons.record(c, str(repo), "src/file.ts", "decision", {
+                "approach": "Keep measurement units in SI",
+                "reason": "Consistent inputs",
+                "evidence": "Reviewed design",
+            }, share=True)
+            for query, paths in (
+                ("file.ts", ["src/file.ts", "tests/file.ts"]),
+                ("src/file.ts", ["src/file.ts"]),
+                ("./tests/file.ts", ["tests/file.ts"]),
+                ("隔振控制器.py", ["src/隔振控制器.py"]),
+                ("src/隔振控制器.py", ["src/隔振控制器.py"]),
+                ("src/app.ts", ["src/app.ts"]),
+            ):
+                with self.subTest(query=query):
+                    result = graph_trace.trace(c, str(repo), query)
+                    self.assertEqual([ep["path"] for ep in result["entry_points"]], paths)
+
+            result = graph_trace.trace(c, str(repo), "src/file.ts")
+            self.assertEqual(len(result["reviewed_decisions"]), 1)
+            self.assertIn("Keep measurement units in SI", result["reviewed_decisions"][0]["rule"])
+            self.assertIn("src/app.ts", [item["path"] for item in result["blast_radius"]])
+            self.assertIn("export function readValue", result["snippets"][0]["content"])
+
+        mcp = workspace.trace_mcp({"cwd": str(repo), "query": "隔振控制器.py"})
+        self.assertEqual(mcp["status"], "ok")
+        self.assertIn("src/隔振控制器.py", mcp["text"])
+        self.assertIn("def controller()", mcp["text"])
+
+        prev = os.getcwd()
+        try:
+            os.chdir(repo)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                workspace.cli(["trace", "src/file.ts", "--json"])
+        finally:
+            os.chdir(prev)
+        self.assertEqual([ep["path"] for ep in json.loads(out.getvalue())["entry_points"]], ["src/file.ts"])
+        self.assertEqual(workspace.build_packet({"cwd": str(repo), "prompt": "file.ts"}), "")
+
+        (repo / "src/file.ts").write_text("export function readValue() { return 100; }\n")
+        with closing(indexer.db()) as c:
+            drifted = graph_trace.trace(c, str(repo), "src/file.ts")
+        self.assertEqual(drifted["stale_files"], ["src/file.ts"])
+        self.assertTrue(drifted["entry_points"][0]["stale"])
+        self.assertEqual(drifted["snippets"], [])
+
+    def test_trace_extensionless_basenames_preserves_symbol_queries(self):
+        repo = self.root / "work" / "extensionless"
+        init_git(repo, {
+            "go": "#!/bin/sh\necho go\n",
+            "scripts/启动": "#!/bin/sh\necho start\n",
+            "get": "#!/bin/sh\necho get\n",
+            "src/reader.py": "def get(): return 1\n",
+        })
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        with closing(indexer.db()) as c:
+            indexed = {p for (p,) in c.execute(
+                "select path from files where root=?", (str(repo),)
+            )}
+            self.assertTrue({"go", "scripts/启动", "get", "src/reader.py"} <= indexed)
+            for query, path, symbol in (
+                ("./go", "go", None),
+                ("go", "go", None),
+                ("scripts/启动", "scripts/启动", None),
+                ("启动", "scripts/启动", None),
+                ("get", "src/reader.py", "get"),
+                ("./get", "get", None),
+                ("get", "get", None),
+            ):
+                with self.subTest(query=query, path=path):
+                    patterns = ("src",) if query == "get" and path == "get" else ()
+                    result = graph_trace.trace(c, str(repo), query, patterns=patterns)
+                    self.assertEqual(
+                        [(ep["path"], ep["symbol"]) for ep in result["entry_points"]],
+                        [(path, symbol)],
+                    )
+
+        result = workspace.trace_mcp({"cwd": str(repo), "query": "启动"})
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("scripts/启动", result["text"])
+        self.assertEqual(workspace.build_packet({"cwd": str(repo), "prompt": "启动"}), "")
+
+    def test_exact_file_trace_filters_and_orders_before_entry_cap(self):
+        repo = self.root / "work" / "file-order"
+        paths = ["a-policy/file.ts", "b/__fixtures__/file.ts"] + [
+            f"{letter}/file.ts" for letter in "cdefgh"
+        ]
+        init_git(repo, {path: "export function value() { return 1; }\n" for path in paths})
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        with closing(indexer.db()) as c:
+            indexed = {p for (p,) in c.execute(
+                "select path from files where root=?", (str(repo),)
+            )}
+            self.assertTrue(set(paths) <= indexed)
+            result = graph_trace.trace(c, str(repo), "file.ts", patterns=("a-policy",))
+            self.assertEqual(
+                [ep["path"] for ep in result["entry_points"]],
+                [f"{letter}/file.ts" for letter in "cdefg"],
+            )
+            excluded = graph_trace.trace(c, str(repo), "a-policy/file.ts", patterns=("a-policy",))
+            self.assertEqual(excluded["entry_points"], [])
+            fixture = graph_trace.trace(c, str(repo), "b/__fixtures__/file.ts")
+            self.assertEqual(
+                [(ep["path"], ep["role"]) for ep in fixture["entry_points"]],
+                [("b/__fixtures__/file.ts", "fixture")],
+            )
+
     def test_graph_trace_blast_radius_staleness_decisions_and_mcp_boundaries(self):
         repo = self.root / "work" / "payments"
         init_git(

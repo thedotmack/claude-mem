@@ -41,6 +41,15 @@ if (integration === 'cursor') {
   install = (dir) => cursor.registerCursorProject(path.basename(dir), dir);
   refresh = (dir) => cursor.updateCursorContextForProject(path.basename(dir));
   file = (dir) => path.join(dir, '.cursor', 'rules', 'claude-mem-context.mdc');
+} else if (integration === 'windsurf') {
+  const windsurf = await import('../../src/services/integrations/WindsurfHooksInstaller.js');
+  const { getProjectContext } = await import('../../src/utils/project-name.js');
+  install = (dir) => {
+    windsurf.registerWindsurfProject(dir);
+    windsurf.writeWindsurfContextFile(dir, 'initial context');
+  };
+  refresh = (dir) => windsurf.updateWindsurfContextForProject(getProjectContext(dir).primary);
+  file = (dir) => path.join(dir, '.windsurf', 'rules', 'claude-mem-context.md');
 } else {
   const grok = await import('../../src/services/integrations/GrokBuildRules.js');
   const { getProjectContext } = await import('../../src/utils/project-name.js');

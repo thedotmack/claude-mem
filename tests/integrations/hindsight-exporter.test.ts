@@ -97,13 +97,28 @@ describe('hindsight url and bank id', () => {
     expect(normalizeHindsightBaseUrl('  http://localhost:8888  ')).toBe('http://localhost:8888');
   });
 
-  it('rejects non-http schemes, paths, userinfo, queries, and garbage', () => {
+  it('rejects non-http schemes, paths, userinfo, queries, fragments, and garbage', () => {
     expect(normalizeHindsightBaseUrl('')).toBeNull();
     expect(normalizeHindsightBaseUrl('ftp://localhost:8888')).toBeNull();
     expect(normalizeHindsightBaseUrl('http://localhost:8888/v1')).toBeNull();
     expect(normalizeHindsightBaseUrl('http://user:pass@localhost:8888')).toBeNull();
     expect(normalizeHindsightBaseUrl('http://localhost:8888/?x=1')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888#section')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888/#section')).toBeNull();
+    expect(normalizeHindsightBaseUrl('https://hindsight.example.com#section')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888?')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888/?')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888#')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888/#')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888?#')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://localhost:8888/#/')).toBeNull();
+    expect(normalizeHindsightBaseUrl('http://[::1]:8888#frag')).toBeNull();
     expect(normalizeHindsightBaseUrl('not a url')).toBeNull();
+  });
+
+  it('normalizes valid IPv6 and default-port origins', () => {
+    expect(normalizeHindsightBaseUrl('http://[::1]:8888/')).toBe('http://[::1]:8888');
+    expect(normalizeHindsightBaseUrl('http://localhost:80/')).toBe('http://localhost');
   });
 
   it('accepts conservative bank ids and rejects path-hostile ones', () => {
@@ -317,6 +332,18 @@ describe('hindsight exporter', () => {
     expect(calls.length).toBe(1);
     expect(errorSpy.mock.calls[0][1]).toContain('observation skipped');
     expect(errorSpy.mock.calls[0][2]).toMatchObject({ observationId: 42, reason: 'HTTP 400: bad item' });
+  });
+
+  it.each([
+    ['a validation list, without the content it echoes', [{ loc: ['body', 'items', 0, 'content'], msg: 'Too long', input: 'memory text' }], 'HTTP 422: body.items.0.content: Too long'],
+    ['an object', { code: 'invalid' }, 'HTTP 422'],
+  ])('reports a 422 whose detail is %s', async (_name, detail, reason) => {
+    const { exporter, calls } = harness(() => json({ detail }, 422));
+    exporter.enqueue(record());
+    await exporter.idle();
+
+    expect(calls.length).toBe(1);
+    expect(errorSpy.mock.calls[0][2]).toMatchObject({ observationId: 42, reason });
   });
 
   it('creates a missing bank on the first 404 and then retains', async () => {

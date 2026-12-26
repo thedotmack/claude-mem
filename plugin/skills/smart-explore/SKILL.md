@@ -156,13 +156,13 @@ contents outside its language support, use a text-search tool such as `rg`.
 | JavaScript | `.js`, `.mjs`, `.cjs` |
 | TypeScript | `.ts` |
 | TSX / JSX | `.tsx`, `.jsx` |
-| Python | `.py`, `.pyw` |
+| Python | `.py`, `.pyw`, `.pyi` |
 | Go | `.go` |
 | Rust | `.rs` |
 | Ruby | `.rb` |
 | Java | `.java` |
 | C | `.c`, `.h` |
-| C++ | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh` |
+| C++ | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx` |
 | Delphi / Pascal | `.pas`, `.dpr`, `.dpk`, `.lpr`, `.pp` |
 
 Files with unrecognized extensions do not produce structured symbols for

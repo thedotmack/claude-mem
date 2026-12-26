@@ -16,7 +16,7 @@ OMP-side plugin or modification is required.
 | `session_start` | — | — | Mint the session's `contentSessionId` |
 | `before_agent_start` | `POST /api/sessions/init` | `POST /v1/sessions/start` + `POST /v1/events?generate=false` (`user_prompt`) | Record every user prompt, in order (creates the claude-mem session on the first) |
 | `tool_result` | `POST /api/sessions/observations` | `POST /v1/events` | Record each tool call after its prompt (fire-and-forget; never posts an init) |
-| `context` | `GET /api/context/inject` | `POST /v1/context` | Inject memory from past sessions into the prompt (60s cache) |
+| `context` | `GET /api/context/inject` | `POST /v1/context` | Reuse a snapshot of past sessions for the current conversation |
 | `session_switch` / `session_branch` | `POST /api/sessions/summarize` | `POST /v1/events` + `POST /v1/sessions/:id/end` | Finalize the previous session after its prompts and observations, then mint a new id |
 | `session_clear` | — | — | Drop cached injected context and active turn rules in place after `/clear` (keeps session id) |
 | `session_shutdown` | `POST /api/sessions/summarize` | `POST /v1/events` + `POST /v1/sessions/:id/end` | Finalize the session summary |
@@ -43,7 +43,8 @@ Behavioral notes (matching the OpenClaw adapter's conventions):
   speaks `/v1` with `Authorization: Bearer <key>`. Otherwise it falls back to
   the local worker (`CLAUDE_MEM_WORKER_PORT` / `CLAUDE_MEM_WORKER_HOST`, then
   `settings.json` in `CLAUDE_MEM_DATA_DIR`, default `~/.claude-mem`, then the
-  per-user default port). Settings are re-read at every OMP session start and
+  per-user default port). A `CLAUDE_MEM_LOCAL_API_TOKEN` in `settings.json` is sent to a
+  worker on this machine, and to nothing else. Settings are re-read at every OMP session start and
   session switch.
 - With the worker, the hook never names the project: each request carries the
   session's `cwd`, and the worker resolves the project key with the same resolver
@@ -70,9 +71,14 @@ Behavioral notes (matching the OpenClaw adapter's conventions):
   worker did not record that prompt; one that arrives before any prompt is sent
   at once.
 - A session is finalized only after the worker recorded one of its prompts.
-- The `context` handler preserves the original conversation and inserts one
-  transient `custom` message (`claude-mem:context`) before the latest `user`
-  message (or first when there is none), without writing it to session history.
+- The first non-empty recall is placed before the latest `user` message (or
+  first when there is none). Later requests keep `claude-mem:context` in that
+  position with the same text, so new prompts and relative timestamps don't
+  invalidate the cached prefix. `/clear`, compaction, switching sessions or
+  changing directories starts a fresh snapshot. Use MCP search for newer
+  memories mid-session. In smart mode, prompt and file rules are separate
+  (`claude-mem:rules`) and still refresh before the current prompt.
+  Neither message is written to session history.
   OMP drops unsupported `system` conversation messages. It converts `custom`
   messages to developer content; framing the retrieved history as reference
   data is not a prompt-injection sandbox.
@@ -82,8 +88,8 @@ Behavioral notes (matching the OpenClaw adapter's conventions):
   can apply the central cross-host policy. A defined environment value, even
   empty, takes precedence over `settings.json`. The context cache includes this
   effective policy, so source-policy changes take effect on the next context
-  callback without waiting for its 60s TTL. This does not broaden the worker's
-  project scope or change capture's `platformSource`.
+  callback. This does not broaden the worker's project scope or change
+  capture's `platformSource`.
 
 ## Install
 

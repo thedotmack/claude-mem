@@ -246,7 +246,7 @@ export class TranscriptEventProcessor {
   ): Promise<void> {
     for (const event of schema.events) {
       if (event.action !== 'session_context' || !matchesRule(entry, event.match, schema)) continue;
-      await this.handleEvent(entry, watch, schema, event, sessionIdOverride ?? undefined, file);
+      await this.handleEvent(entry, watch, schema, event, sessionIdOverride ?? undefined, file, true);
     }
   }
 
@@ -303,12 +303,17 @@ export class TranscriptEventProcessor {
     schema: TranscriptSchema,
     event: SchemaEvent,
     sessionIdOverride?: string,
-    file?: TranscriptFileContext
+    file?: TranscriptFileContext,
+    priming = false
   ): Promise<void> {
-    const sessionId = this.resolveSessionId(entry, watch, schema, event, file?.sessionId ?? sessionIdOverride);
+    const fallbackId = file?.sessionId ?? sessionIdOverride;
+    const sessionId = this.resolveSessionId(entry, watch, schema, event, fallbackId);
     if (!sessionId) {
       logger.debug('TRANSCRIPT', 'Skipping event without sessionId', { event: event.name, watch: watch.name });
       return;
+    }
+    if (priming && file?.cwd && (!fallbackId || fallbackId === sessionId)) {
+      event = { ...event, fields: { ...event.fields, cwd: { value: file.cwd } } };
     }
     if (file) file.sessionId = sessionId;
 

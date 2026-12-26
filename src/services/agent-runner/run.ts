@@ -51,8 +51,9 @@ import { isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import type { ApiAgentLimits } from '../../shared/api-agent-limits.js';
 import { ApiProviderError, askApiTarget, resolveApiTarget } from './api-agent.js';
 import { WAITING_FOR_AGENT_REASON } from '../../shared/work-view-refresh-reasons.js';
+import { parseClaudeEffort } from '../../ui/provider-options.js';
 
-/** The model one step runs on: a Claude Code alias, a Codex model id (with reasoning effort) or a Gemini alias.
+/** The model one step runs on: a Claude Code alias or a Codex model id (each with an optional reasoning effort), or a Gemini alias.
  * A missing entry or field leaves that CLI's own default. */
 export { GEMINI_NO_MCP_SERVERS };
 
@@ -199,9 +200,11 @@ function claudeCodeAsk(agent: TaskAgent, task: AgentTask, dependencies: AgentRun
   return async (prompt, models) => {
     const env = await dependencies.buildEnv(agent.id);
     let stderr = '';
+    const effort = parseClaudeEffort(models['claude-code']?.reasoningEffort);
     const options: Options = {
       pathToClaudeCodeExecutable: agent.path!,
       model: models['claude-code']?.model,
+      ...(effort ? { effort } : {}),
       cwd: task.cwd,
       env,
       persistSession: false,

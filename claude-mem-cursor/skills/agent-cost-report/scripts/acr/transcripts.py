@@ -17,9 +17,10 @@ import re
 from . import snapshot
 from .period import PT, session_block
 
-# copied from parse_transcripts.py:16 and :40 (glob patterns)
-CLAUDE_GLOB = os.path.join("~", ".claude", "projects", "**", "*.jsonl")
-CODEX_GLOB = os.path.join("~", ".codex", "sessions", "**", "*.jsonl")
+# copied from parse_transcripts.py:16 and :40 (glob patterns); each tool keeps its transcripts under its own
+# config folder variable when that is set
+CLAUDE_GLOB = os.path.join(glob.escape(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")), "projects", "**", "*.jsonl")
+CODEX_GLOB = os.path.join(glob.escape(os.environ.get("CODEX_HOME") or os.path.join("~", ".codex")), "sessions", "**", "*.jsonl")
 CODEX_ID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", re.I)
 DEVICE = "local"  # the collector only ever sees the machine it runs on
 
@@ -39,7 +40,7 @@ def _project_dir(f, pattern):
     For a non-default glob root (tests) the first segment relative to the root is the same thing."""
     if "/.claude/projects/" in f:
         return f.split("/.claude/projects/")[1].split("/")[0]  # copied from parse_transcripts.py:20
-    root = os.path.expanduser(pattern).split("**")[0]
+    root = re.sub(r"\[([*?[])\]", r"\1", os.path.expanduser(pattern).split("**")[0])  # undo glob.escape
     return os.path.relpath(f, root).split(os.sep)[0]
 
 
@@ -57,8 +58,17 @@ def claude_files(s, pattern=CLAUDE_GLOB):
     return files
 
 
+def assistant_key(event, message, path, line_no):
+    """Keep streamed replies together without collapsing unrelated anonymous events."""
+    pair = (message.get("id"), event.get("requestId"))
+    if any(pair): return pair
+    uuid = event.get("uuid")
+    if isinstance(uuid, str) and uuid: return ("event:" + uuid, None)
+    return (f"line:{path}:{line_no}", None)
+
+
 def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
-    """Claude Code assistant lines in [s, e) deduped on (message.id, requestId).
+    """Claude Code assistant lines in [s, e) deduped by assistant_key.
 
     s/e: aware datetimes (end exclusive), or None when `session` is given (no period filter,
     plan 1.2). Returns (rows, stats)."""
@@ -69,7 +79,7 @@ def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
         proj = _project_dir(f, pattern)
         with open(f, encoding="utf-8", errors="ignore") as fh:
             # copied from parse_transcripts.py:21-38, with the extensions marked (+)
-            for line in fh:
+            for line_no, line in enumerate(fh, 1):
                 if '"usage"' not in line: continue
                 if session is not None and session not in line: continue  # (+) cheap --session prefilter
                 try: d = json.loads(line)
@@ -81,7 +91,7 @@ def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
                 if session is not None and sid != session: continue  # (+) --session filter
                 t = ts(d["timestamp"])
                 if s is not None and not (s <= t < e): continue
-                key = (m.get("id"), d.get("requestId"))
+                key = assistant_key(d, m, f, line_no)
                 if key in seen: dropped += 1; continue
                 seen.add(key)
                 cc = u.get("cache_creation") or {}
@@ -105,23 +115,34 @@ def codex_session_id(path):
     return m.group(1) if m else name
 
 
+def codex_fork_id(meta):
+    """The rollout's own thread id when it starts with history copied from the session it was forked from
+    (the same rule as codexForkThreadId in src/services/prompt-import/readers.ts), else None."""
+    v = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(meta.get("cli_version")))
+    return meta.get("id") if meta.get("forked_from_id") and v and tuple(map(int, v.groups())) >= (0, 154, 0) else None
+
+
 def collect_codex(s, e, session=None, pattern=CODEX_GLOB):
     """Codex: token_count events carry a cumulative total_token_usage per session file (parse_transcripts.py:39-57
     took the last one). Each event becomes one row holding the growth since the previous event, so usage before
     the window is subtracted and every day is charged its own tokens; a session that starts before the window
-    contributes only its in-window growth."""
+    contributes only its in-window growth. A fork repeats its parent's events with new timestamps; they only set
+    the starting count, because the parent's own file already charges them."""
     rows = []; files_seen = 0
     for f in glob.glob(os.path.expanduser(pattern), recursive=True):
         if s is not None and dt.datetime.fromtimestamp(os.path.getmtime(f), PT) < s: continue
         if session is not None and codex_session_id(f) != session: continue  # (+) --session filter
         files_seen += 1; sid = codex_session_id(f)
-        prev = dict(input_tokens=0, cached_input_tokens=0, output_tokens=0); model = None
+        prev = dict(input_tokens=0, cached_input_tokens=0, output_tokens=0); model = None; meta = None; fork = None
         with open(f, encoding="utf-8", errors="ignore") as fh:
             for line in fh:
                 try: d = json.loads(line)
                 except Exception: continue
                 p = d.get("payload") or {}
                 if d.get("type") == "turn_context": model = p.get("model", model)
+                if d.get("type") == "session_meta" and meta is None: meta = p; fork = codex_fork_id(p)
+                # The fork's own settings event ends the copied history.
+                if fork and p.get("type") == "thread_settings_applied" and p.get("thread_id") == fork: fork = None
                 if p.get("type") == "token_count" and p.get("info"):
                     u = p["info"].get("total_token_usage")
                     # An event without cumulative usage is not a counter reset.
@@ -129,7 +150,7 @@ def collect_codex(s, e, session=None, pattern=CODEX_GLOB):
                     t = ts(d["timestamp"])
                     cur = {k: int(u.get(k, 0) or 0) for k in prev}
                     delta = {k: max(cur[k] - prev[k], 0) for k in prev}; prev = cur       # cumulative counter: growth since the last event
-                    if not any(delta.values()) or (s is not None and not (s <= t < e)): continue
+                    if fork or not any(delta.values()) or (s is not None and not (s <= t < e)): continue
                     rows.append(dict(src="codex", file=f, dir="codex", cwd=None, session=sid, sidechain=False, model=model,
                         ts=t.astimezone(PT).isoformat(), input=max(delta["input_tokens"] - delta["cached_input_tokens"], 0),
                         output=delta["output_tokens"], cache_write=0, cache_write_1h=0, cache_write_5m=0, cache_read=delta["cached_input_tokens"],

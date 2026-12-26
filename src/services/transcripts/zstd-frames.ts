@@ -1,5 +1,5 @@
 import * as zlib from 'node:zlib';
-import { closeSync, openSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { logger } from '../../utils/logger.js';
 
@@ -120,7 +120,8 @@ export function scanZstdFramesInFile(
 ): ZstdScanResult {
   const fd = openSync(filePath, 'r');
   try {
-    const scan = scanFrames(start, end, maxBytes);
+    const limit = Math.min(end, fstatSync(fd).size);
+    const scan = scanFrames(start, limit, maxBytes);
     let step = scan.next();
     while (!step.done) {
       const { position, size } = step.value;
@@ -141,7 +142,8 @@ export function scanZstdFramesInFile(
 export async function scanZstdFramesInFileAsync(filePath: string, start: number, end: number): Promise<ZstdScanResult> {
   const file = await open(filePath, 'r');
   try {
-    const scan = scanFrames(start, end, Number.POSITIVE_INFINITY);
+    const limit = Math.min(end, (await file.stat()).size);
+    const scan = scanFrames(start, limit, Number.POSITIVE_INFINITY);
     let step = scan.next();
     while (!step.done) {
       const { position, size } = step.value;

@@ -2,10 +2,14 @@
 
 import { Database } from 'bun:sqlite';
 import path from 'path';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync, unlinkSync, readdirSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync, readdirSync } from 'fs';
+import { cleanSingleFile } from '../src/cli/claude-md-commands.js';
+import { findContextBlockRange } from '../src/utils/context-injection.js';
 import { execSync } from 'child_process';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { parseContextCountValue } from '../src/shared/context-count.js';
+import { epochMs } from '../src/shared/epoch-ms.js';
+import { asMs } from '../src/services/telemetry/common.js';
 import { DB_PATH, USER_SETTINGS_PATH } from '../src/shared/paths.js';
 
 const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
@@ -27,10 +31,12 @@ interface ObservationRow {
 }
 
 import { pageMatchingRows } from '../src/services/sqlite/stream-rows.js';
+import { projectReadKeys, projectScopeSql } from '../src/services/sqlite/project-read-keys.js';
 import { formatTime, groupByDate } from '../src/shared/timeline-formatting.js';
 import { isDirectChild, normalizePath } from '../src/shared/path-utils.js';
-import { replaceTaggedContent } from '../src/utils/claude-md-utils.js';
+import { getTargetFilename, replaceTaggedContent } from '../src/utils/claude-md-utils.js';
 import { toBmpSafe } from '../src/utils/bmp-safe.js';
+import { tableCellText } from '../src/services/worker/FormattingService.js';
 
 const TYPE_ICONS: Record<string, string> = {
   'bugfix': '🔴',
@@ -130,8 +136,22 @@ function hasDirectChildFile(obs: ObservationRow, folderPath: string): boolean {
   return checkFiles(obs.files_modified) || checkFiles(obs.files_read);
 }
 
-function findObservationsByFolder(db: Database, relativeFolderPath: string, project: string, limit: number): ObservationRow[] {
-  const params = [project];
+type ProjectScope = ReturnType<typeof projectScopeSql>;
+
+function observationScope(db: Database, project: string): ProjectScope {
+  // This standalone reader opens existing databases without running migrations.
+  const hasMergeColumn = (table: string) => db.query(
+    "SELECT 1 FROM pragma_table_info(?) WHERE name = 'merged_into_project'"
+  ).get(table);
+  const includeMerged = Boolean(hasMergeColumn('observations'));
+  const keys = includeMerged && hasMergeColumn('session_summaries')
+    ? projectReadKeys(db, [project], { includeStoredSpellings: false })
+    : [project];
+  return projectScopeSql('o', keys, { includeMerged });
+}
+
+function findObservationsByFolder(db: Database, relativeFolderPath: string, scope: ProjectScope, limit: number): ObservationRow[] {
+  const params = [...scope.params];
   let fileFilter = '(o.files_modified IS NOT NULL OR o.files_read IS NOT NULL)';
   if (relativeFolderPath !== '' && relativeFolderPath !== '.') {
     // On Windows the folder, and some recorded paths (escaped in the JSON), use backslashes.
@@ -143,8 +163,8 @@ function findObservationsByFolder(db: Database, relativeFolderPath: string, proj
   // Descendants match the SQL prefilter but must not use up the folder's page.
   return pageMatchingRows<ObservationRow>(db.prepare(`
     SELECT o.* FROM observations o
-    WHERE o.project = ? AND ${fileFilter}
-    ORDER BY o.created_at_epoch DESC, o.id DESC
+    WHERE ${scope.sql} AND ${fileFilter}
+    ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC
   `), params, obs => hasDirectChildFile(obs, relativeFolderPath), { limit });
 }
 
@@ -187,7 +207,7 @@ function formatObservationsForClaudeMd(observations: ObservationRow[], folderPat
     return '';
   }
 
-  // Rows arrive newest-first (ORDER BY created_at_epoch DESC); keep days in the same order.
+  // Rows arrive newest-first across epoch units. Keep days in the same order.
   const byDate = groupByDate(observations, obs => obs.created_at, { order: 'desc' });
 
   for (const [day, dayObs] of byDate) {
@@ -208,12 +228,12 @@ function formatObservationsForClaudeMd(observations: ObservationRow[], folderPat
 
       let lastTime = '';
       for (const obs of fileObs) {
-        const time = formatTime(obs.created_at_epoch);
+        const time = formatTime(epochMs(obs.created_at_epoch));
         const timeDisplay = time === lastTime ? '"' : time;
         lastTime = time;
 
         const icon = getTypeIcon(obs.type);
-        const title = obs.title || 'Untitled';
+        const title = tableCellText(obs.title || 'Untitled');
         const tokens = estimateTokens(obs);
 
         lines.push(`| #${obs.id} | ${timeDisplay} | ${icon} | ${title} | ~${tokens} |`);
@@ -231,7 +251,7 @@ function writeClaudeMdToFolderForRegenerate(folderPath: string, newContent: stri
 
   if (resolvedPath.includes('/.git/') || resolvedPath.includes('\\.git\\') || resolvedPath.endsWith('/.git') || resolvedPath.endsWith('\\.git')) return;
 
-  const claudeMdPath = path.join(folderPath, 'CLAUDE.md');
+  const claudeMdPath = path.join(folderPath, getTargetFilename(settings));
   const tempFile = `${claudeMdPath}.tmp`;
 
   mkdirSync(folderPath, { recursive: true });
@@ -251,7 +271,7 @@ function writeClaudeMdToFolderForRegenerate(folderPath: string, newContent: stri
 
 function cleanupAutoGeneratedFiles(workingDir: string, dryRun: boolean): void {
   console.log('=== CLAUDE.md Cleanup Mode ===\n');
-  console.log(`Scanning ${workingDir} for CLAUDE.md files with auto-generated content...\n`);
+  console.log(`Scanning ${workingDir} for CLAUDE.md and CLAUDE.local.md files with auto-generated content...\n`);
 
   const filesToProcess: string[] = [];
 
@@ -267,10 +287,10 @@ function cleanupAutoGeneratedFiles(workingDir: string, dryRun: boolean): void {
           if (!ignorePatterns.includes(entry.name)) {
             walkForClaudeMd(fullPath);
           }
-        } else if (entry.name === 'CLAUDE.md') {
+        } else if (entry.name === 'CLAUDE.md' || entry.name === 'CLAUDE.local.md') {
           try {
             const content = readFileSync(fullPath, 'utf-8');
-            if (content.includes('<claude-mem-context>')) {
+            if (findContextBlockRange(content)) {
               filesToProcess.push(fullPath);
             }
           } catch {
@@ -286,11 +306,11 @@ function cleanupAutoGeneratedFiles(workingDir: string, dryRun: boolean): void {
   walkForClaudeMd(workingDir);
 
   if (filesToProcess.length === 0) {
-    console.log('No CLAUDE.md files with auto-generated content found.');
+    console.log('No files with auto-generated content found.');
     return;
   }
 
-  console.log(`Found ${filesToProcess.length} CLAUDE.md files with auto-generated content:\n`);
+  console.log(`Found ${filesToProcess.length} files with auto-generated content:\n`);
 
   let deletedCount = 0;
   let cleanedCount = 0;
@@ -300,25 +320,12 @@ function cleanupAutoGeneratedFiles(workingDir: string, dryRun: boolean): void {
     const relativePath = path.relative(workingDir, file);
 
     try {
-      const content = readFileSync(file, 'utf-8');
-
-      const stripped = content.replace(/<claude-mem-context>[\s\S]*?<\/claude-mem-context>/g, '').trim();
-
-      if (stripped === '') {
-        if (dryRun) {
-          console.log(`  [DRY-RUN] Would delete (empty): ${relativePath}`);
-        } else {
-          unlinkSync(file);
-          console.log(`  Deleted (empty): ${relativePath}`);
-        }
+      const result = cleanSingleFile(file, relativePath, dryRun);
+      if (result === 'deleted') {
+        console.log(`  ${dryRun ? '[DRY-RUN] Would delete' : 'Deleted'} (empty): ${relativePath}`);
         deletedCount++;
       } else {
-        if (dryRun) {
-          console.log(`  [DRY-RUN] Would clean: ${relativePath}`);
-        } else {
-          writeFileSync(file, stripped);
-          console.log(`  Cleaned: ${relativePath}`);
-        }
+        console.log(`  ${dryRun ? '[DRY-RUN] Would clean' : 'Cleaned'}: ${relativePath}`);
         cleanedCount++;
       }
     } catch (error) {
@@ -341,11 +348,11 @@ function regenerateFolder(
   db: Database,
   absoluteFolder: string,
   relativeFolder: string,
-  project: string,
+  scope: ProjectScope,
   dryRun: boolean
 ): { success: boolean; observationCount: number; error?: string } {
   try {
-    const observations = findObservationsByFolder(db, relativeFolder, project, OBSERVATION_LIMIT);
+    const observations = findObservationsByFolder(db, relativeFolder, scope, OBSERVATION_LIMIT);
 
     if (observations.length === 0) {
       return { success: false, observationCount: 0, error: 'No observations for folder' };
@@ -404,6 +411,7 @@ async function main() {
 
   console.log('Opening database...');
   const db = new Database(DB_PATH, { readonly: true, create: false });
+  const scope = observationScope(db, project);
 
   if (dryRun) {
     console.log('[DRY RUN] Would regenerate the following folders:\n');
@@ -421,7 +429,7 @@ async function main() {
     const relativeFolder = path.relative(workingDir, absoluteFolder);
 
     if (dryRun) {
-      const observations = findObservationsByFolder(db, relativeFolder, project, OBSERVATION_LIMIT);
+      const observations = findObservationsByFolder(db, relativeFolder, scope, OBSERVATION_LIMIT);
       if (observations.length > 0) {
         console.log(`${progress} ${relativeFolder} (${observations.length} obs)`);
         successCount++;
@@ -431,7 +439,7 @@ async function main() {
       continue;
     }
 
-    const result = regenerateFolder(db, absoluteFolder, relativeFolder, project, dryRun);
+    const result = regenerateFolder(db, absoluteFolder, relativeFolder, scope, dryRun);
 
     if (result.success) {
       console.log(`${progress} ${relativeFolder} - ${result.observationCount} obs`);

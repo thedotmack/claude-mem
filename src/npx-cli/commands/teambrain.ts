@@ -11,9 +11,10 @@
  * writes the sync keys, the device name, the plan the sign-in reported and the
  * two TeamBrain keys, and nothing else.
  *
- * One sync account per install: an install that already syncs as another
- * account is refused, never switched, and a settings file this command cannot
- * read is never written over or moved aside.
+ * One sync account per install by default: switching an install that already
+ * syncs as another account requires explicit confirmation (interactive prompt
+ * or --switch-account), and a settings file this command cannot read is never
+ * written over or moved aside.
  */
 
 import * as p from '@clack/prompts';
@@ -48,6 +49,12 @@ import { backfillDays, clearTeamApps, isCutoffSaved, readTeamApps } from '../../
 import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { teamSharingUrl } from '../../shared/team-sharing.js';
 import { getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
+import {
+  describeHookStack,
+  hookStackFixHint,
+  hookStackProblems,
+  readHookStack,
+} from '../../shared/hook-stack.js';
 import { WORKER_REQUEST_TIMEOUT_MS } from '../install/browser-setup.js';
 import { readWorkerJson, restartWorkerForSyncChange } from '../install/worker-sync-restart.js';
 import { logger } from '../../utils/logger.js';
@@ -101,7 +108,7 @@ const USAGE = [
   `Usage: ${styleText('bold', 'npx claude-mem teambrain <command>')}`,
   '  join <invite-link>  Join a team: sign in, approve this device on the page, then choose which projects and',
   '                      connected apps to share, and whether context is added to those folders automatically',
-  '                      (without a terminal: --share <a,b> or --share-all, and --apps <a,b>)',
+  '                      (without a terminal: --share <a,b> or --share-all, --apps <a,b>, --switch-account)',
   '  start               Create a team on cmem.ai (opens the browser)',
   '  status              Show your teams and what this install shares (the default)',
   '  share               Choose again which projects you share (--share <a,b>, --share-all, --team <id>)',
@@ -188,7 +195,8 @@ export function differentSyncAccountRefusal(
   return [
     `This install already syncs memory as another cmem.ai account (user ${printable(other)}); you signed in as user ${printable(joiningUserId)}.`,
     'One install syncs one account, so nothing on this install was changed.',
-    'To join from here, run the join again and sign in with the account this install already syncs.',
+    `To switch this install to user ${printable(joiningUserId)}, run again with --switch-account (existing local memories stay on this machine and will not upload to the new account; only new memories created after switching sync to it; previous TeamBrain app choices are cleared).`,
+    'Or run the join again and sign in with the account this install already syncs.',
     `If the browser account was added to the team, you can leave it at ${origin}/teambrain/app.`,
   ].join('\n');
 }
@@ -574,7 +582,12 @@ function parseFlags<T>(parse: () => T): T | null {
 async function runJoin(argv: string[]): Promise<number> {
   const parsed = parseFlags(() => parseArgs({
     args: argv,
-    options: { share: { type: 'string' }, 'share-all': { type: 'boolean' }, apps: { type: 'string' } },
+    options: {
+      share: { type: 'string' },
+      'share-all': { type: 'boolean' },
+      apps: { type: 'string' },
+      'switch-account': { type: 'boolean' },
+    },
     allowPositionals: true,
     strict: true,
   }));
@@ -595,6 +608,7 @@ async function runJoin(argv: string[]): Promise<number> {
     log.error(settingsFileProblemMessage(settingsProblem, 'the join'));
     return 1;
   }
+  await warnMismatchedHookStack();
 
   const pairing = await startInstallerOAuthPairing({ source: 'teambrain_join', teamInvite: invite.token });
   if (!pairing) {
@@ -624,9 +638,32 @@ async function runJoin(argv: string[]): Promise<number> {
     [saved.CLAUDE_MEM_CLOUD_SYNC_USER_ID, effective.CLAUDE_MEM_CLOUD_SYNC_USER_ID],
     outcome.userId,
   );
+  let switchedAccount = false;
   if (refusal) {
-    log.error(refusal);
-    return 1;
+    const envUser = process.env.CLAUDE_MEM_CLOUD_SYNC_USER_ID?.trim() ?? '';
+    const envConflict = envUser !== '' && envUser !== outcome.userId;
+    if (envConflict) {
+      log.error(`${refusal}\nCLAUDE_MEM_CLOUD_SYNC_USER_ID is set in your environment to user ${printable(envUser)}; unset it before switching accounts.`);
+      return 1;
+    }
+    const previousUser = [saved.CLAUDE_MEM_CLOUD_SYNC_USER_ID, effective.CLAUDE_MEM_CLOUD_SYNC_USER_ID]
+      .map(id => id.trim())
+      .find(id => id !== '' && id !== outcome.userId) ?? '';
+    let switchConfirmed = parsed.values['switch-account'] === true;
+    if (!switchConfirmed && isInteractive) {
+      const answer = await p.confirm({
+        message: `This install currently syncs as user ${printable(previousUser)}. Switch this install to user ${printable(outcome.userId)}? Existing local memories stay on this machine and will not upload to the new account; only new memories created after switching sync to it.`,
+        initialValue: false,
+      });
+      switchConfirmed = !p.isCancel(answer) && answer === true;
+    }
+    if (!switchConfirmed) {
+      log.error(refusal);
+      return 1;
+    }
+    switchedAccount = true;
+    clearTeamApps();
+    log.info(`Switching this install from user ${printable(previousUser)} to user ${printable(outcome.userId)}. Existing local memories stay on this machine and will not upload to the new account; only new memories created after switching sync to it.`);
   }
   const teambrainUrl = resolveTeamBrainUrl(outcome.teambrainUrl);
   if (!teambrainUrl.ok) {
@@ -652,7 +689,23 @@ async function runJoin(argv: string[]): Promise<number> {
   }
 
   const restartNeeded = syncConnectionChanged(effective, outcome);
-  const writeProblem = writeSettings(buildTeamBrainJoinSettings(outcome, saved, { teambrainUrl: connection.teambrainUrl, teamId: team.id }));
+  const joinUpdates = buildTeamBrainJoinSettings(outcome, saved, { teambrainUrl: connection.teambrainUrl, teamId: team.id });
+  const previousUserAfterLeave = saved.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID.trim();
+  const existingUploadAfterEpoch = /^\d+$/.test(saved.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH.trim())
+    ? Number(saved.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH.trim())
+    : 0;
+  if (switchedAccount) {
+    joinUpdates.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH = String(Math.max(Date.now(), existingUploadAfterEpoch));
+    if (saved.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID) {
+      joinUpdates.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID = '';
+    }
+  } else if (previousUserAfterLeave !== '') {
+    if (previousUserAfterLeave !== outcome.userId) {
+      joinUpdates.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH = String(Math.max(Date.now(), existingUploadAfterEpoch));
+    }
+    joinUpdates.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID = '';
+  }
+  const writeProblem = writeSettings(joinUpdates);
   if (writeProblem) {
     log.error(`${writeProblem}. ${team.name} counts you as a member, but this install did not save the connection; fix the file and run the join again.`);
     return 1;
@@ -701,6 +754,7 @@ async function runShare(argv: string[]): Promise<number> {
   }
   const connection = requireJoined(readEffectiveSettings());
   if (!connection) return 1;
+  await warnMismatchedHookStack();
   const chosen = await chooseTeam(connection, parsed.values.team);
   if (!chosen) return 1;
 
@@ -747,6 +801,7 @@ async function runBackfill(argv: string[]): Promise<number> {
   }
   const connection = requireJoined(readEffectiveSettings());
   if (!connection) return 1;
+  await warnMismatchedHookStack();
   const chosen = await chooseTeam(connection, parsed.values.team);
   if (!chosen) return 1;
   const { team, teams } = chosen;
@@ -779,22 +834,41 @@ async function runBackfill(argv: string[]): Promise<number> {
   return 0;
 }
 
+async function printHookStack(): Promise<string[]> {
+  const stack = await readHookStack();
+  console.log(styleText('dim', describeHookStack(stack)));
+  const problems = hookStackProblems(stack);
+  if (problems.length > 0) {
+    console.log(styleText('yellow', `Hooks do not match: ${problems.join('; ')}. ${hookStackFixHint()}`));
+  }
+  return problems;
+}
+
+/** A warning, not a refusal: old hooks change what is captured, not who may join or share. */
+async function warnMismatchedHookStack(): Promise<void> {
+  const problems = hookStackProblems(await readHookStack());
+  if (problems.length > 0) log.warn(`This install's hooks do not match: ${problems.join('; ')}. ${hookStackFixHint()}`);
+}
+
 async function runStatus(): Promise<number> {
   const connection = teamBrainConnection(readEffectiveSettings());
   if (!connection) {
     console.log(`${styleText('bold', 'TeamBrain:')} not joined on this install`);
     console.log(`  Start a team:  ${styleText('cyan', 'npx claude-mem teambrain start')}`);
     console.log(`  Join a team:   ${styleText('cyan', 'npx claude-mem teambrain join <invite-link>')}`);
+    await printHookStack();
     return 0;
   }
   console.log(`${styleText('bold', 'TeamBrain:')} ${printable(connection.teambrainUrl)}`);
   const status = await fetchTeamBrainStatus(connection, TEAMBRAIN_REQUEST_TIMEOUT_MS);
   if (!status.ok) {
     console.error(styleText('red', `Could not read your teams: ${status.reason}`));
+    await printHookStack();
     return 1;
   }
   if (status.value.length === 0) {
     console.log('  This account is not in a team. Join one: npx claude-mem teambrain join <invite-link>');
+    await printHookStack();
     return 0;
   }
   for (const team of status.value) console.log(describeTeam(team, team.id === connection.teamId));
@@ -803,6 +877,7 @@ async function runStatus(): Promise<number> {
   const context = describeFolderContext(folderContextOf(readEffectiveSettings()));
   if (context) console.log(styleText('dim', context));
   console.log(describeSyncBacklog(await readSyncBacklog()));
+  await printHookStack();
   console.log(styleText('dim', 'Change what you share: npx claude-mem teambrain share'));
   return 0;
 }
@@ -855,7 +930,9 @@ async function settleInstallAfterLeave(
   }
 
   const seatOnly = settings.CLAUDE_MEM_PRO_PLAN.trim() === 'teambrain_seat';
-  if (!save(seatOnly ? { ...TEAMBRAIN_OFF, ...SYNC_DISCONNECTED } : TEAMBRAIN_OFF)) return 1;
+  if (!save(seatOnly
+    ? { ...TEAMBRAIN_OFF, ...SYNC_DISCONNECTED, CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: connection.syncUserId }
+    : TEAMBRAIN_OFF)) return 1;
   clearTeamApps();
   log.info('This account is in no team now, so TeamBrain is off on this install (CLAUDE_MEM_TEAMBRAIN_URL and CLAUDE_MEM_TEAMBRAIN_TEAM_ID cleared).');
   if (!seatOnly) {

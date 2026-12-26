@@ -11,9 +11,11 @@ import { basename, join } from 'path';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { mcpAppFromServer, mcpAppFromTool, type McpApp, type McpNames } from '../../shared/mcp-app.js';
-import { teamProjectKey } from '../../shared/teambrain.js';
+import { singleSegmentProjects, teamProjectFolderKey } from '../../shared/teambrain.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { listMcpToolUses, type McpToolUse } from '../sqlite/tool-uses.js';
+import { asMs } from '../telemetry/common.js';
+import { logger } from '../../utils/logger.js';
 
 export interface ConnectedApp extends McpApp {
   /** Project keys (teamProjectKey) the app was used in, most recent first. */
@@ -125,12 +127,44 @@ export function readMcpNames(sources: AppSources = THIS_COMPUTER()): McpNames {
   return { connectors, servers: registeredServers(sources).map(({ name }) => connectors.get(name) ?? name) };
 }
 
+/** Observation count and most recent timestamp per local project name. */
+export interface LocalProjectStat {
+  observationCount: number;
+  lastObservedAt: number | null;
+}
+
 /** What this computer knows about its folders and connected apps. */
 export interface LocalTeamWork {
   projects: string[];
   registered: readonly RegisteredServer[];
   used: McpToolUse[];
   connectorNames: ReadonlyMap<string, string>;
+  /** Undefined when the counts could not be read, so a failure is never shown as "0 notes". */
+  projectStats?: Record<string, LocalProjectStat>;
+}
+
+export function readLocalProjectStats(db: SessionStore['db']): Record<string, LocalProjectStat> | undefined {
+  const stats: Record<string, LocalProjectStat> = {};
+  try {
+    const rows = db.prepare(`
+      SELECT project, COUNT(*) AS observation_count, MAX(${asMs('created_at_epoch')}) AS last_observed_at
+      FROM observations
+      WHERE project IS NOT NULL AND project != ''
+      GROUP BY project
+    `).all() as Array<{ project: string; observation_count: number; last_observed_at: number | null }>;
+    for (const row of rows) {
+      stats[row.project] = {
+        observationCount: Number(row.observation_count ?? 0),
+        lastObservedAt: typeof row.last_observed_at === 'number' && Number.isFinite(row.last_observed_at)
+          ? row.last_observed_at
+          : null,
+      };
+    }
+  } catch (error) {
+    logger.warn('DB', 'Could not count notes per folder; the sharing page lists folders without counts', {}, error as Error);
+    return undefined;
+  }
+  return stats;
 }
 
 export function readLocalTeamWork(store: SessionStore): LocalTeamWork {
@@ -140,6 +174,7 @@ export function readLocalTeamWork(store: SessionStore): LocalTeamWork {
     registered: registeredServers(),
     used: listMcpToolUses(store.db),
     connectorNames,
+    projectStats: readLocalProjectStats(store.db),
   };
 }
 
@@ -148,6 +183,7 @@ export function connectedApps(
   registered: readonly RegisteredServer[],
   used: readonly McpToolUse[],
   connectorNames: ReadonlyMap<string, string>,
+  knownProjects: readonly string[] = [],
 ): ConnectedApp[] {
   const apps = new Map<string, ConnectedApp>();
   const row = (app: McpApp | null) => {
@@ -164,9 +200,10 @@ export function connectedApps(
     if (local) app.local = true;
   }
   const names: McpNames = { connectors: connectorNames, servers: registered.map(({ name }) => connectorNames.get(name) ?? name) };
+  const knownSingles = singleSegmentProjects([...knownProjects, ...used.map(use => use.project)]);
   const lastUsed = new Map<string, number>();
   for (const use of [...used].sort((a, b) => b.lastUsedAt - a.lastUsedAt)) {
-    const project = teamProjectKey(use.project);
+    const project = teamProjectFolderKey(use.project, knownSingles);
     const app = project ? row(mcpAppFromTool(use.toolName, names, use.platform)) : null;
     if (!app) continue;
     if (!app.projects.includes(project)) app.projects.push(project);

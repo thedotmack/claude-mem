@@ -9,7 +9,7 @@ import { ensureDir, OBSERVER_SESSIONS_DIR, paths } from '../shared/paths.js';
 // Moved to shared/ so kill-process-tree.ts can use it without closing an
 // import cycle (process-registry already imports kill-process-tree). Re-exported
 // here so every existing caller keeps its import path.
-import { captureProcessName, captureProcessStartToken, isSameProcess, isSameProcessName, isSameProcessStartToken, normalizeProcessName } from '../shared/process-identity.js';
+import { captureProcessName, captureProcessStartTimeMs, captureProcessStartToken, isSameProcess, isSameProcessName, isSameProcessStartToken, normalizeProcessName } from '../shared/process-identity.js';
 export { captureProcessName, captureProcessStartToken, isSameProcess, isSameProcessName, isSameProcessStartToken, normalizeProcessName };
 import { collectProcessGroupMembers, killProcessTree, type ProcessGroupMember } from '../shared/kill-process-tree.js';
 
@@ -17,6 +17,10 @@ const REAP_SESSION_SIGTERM_TIMEOUT_MS = 5_000;
 const REAP_SESSION_SIGKILL_TIMEOUT_MS = 1_000;
 
 const DEFAULT_REGISTRY_PATH = paths.supervisorRegistry();
+
+// Linux gives the boot time that start times count from in whole seconds, so a start time read there can be off by one.
+// The second is doubled for a clock corrected between the two reads.
+const START_TIME_TOLERANCE_MS = 2_000;
 
 export interface ManagedProcessInfo {
   pid: number;
@@ -290,11 +294,36 @@ export class ProcessRegistry {
       this.entries.clear();
     }
 
+    this.dropEntriesWhosePidWasReused();
     const removed = this.pruneDeadEntries();
     if (removed > 0) {
       logger.info('SYSTEM', 'Removed dead processes from supervisor registry', { removed });
     }
     this.persist();
+  }
+
+  /**
+   * Drop the records an earlier worker left on disk whose PID now belongs to another program (#8075).
+   *
+   * After a reboot or a crash the system gives those PIDs to unrelated processes. Everything that signals a registry
+   * record takes its start token at that time, so it would compare the unrelated process with itself and kill it, on
+   * Windows with all its children. A process is registered after it starts, so one that started after its record was
+   * written is not the one recorded. When the start time cannot be read the record is dropped too: a child left running
+   * is better than another program killed.
+   */
+  private dropEntriesWhosePidWasReused(): void {
+    for (const [id, info] of this.entries) {
+      if (!isPidAlive(info.pid)) continue;
+      const startedAtMs = captureProcessStartTimeMs(info.pid);
+      if (startedAtMs !== null && startedAtMs <= Date.parse(info.startedAt) + START_TIME_TOLERANCE_MS) continue;
+      this.entries.delete(id);
+      logger.warn('SYSTEM', 'Dropped a leftover process record: its PID now belongs to another program, or its start time could not be read', {
+        id,
+        pid: info.pid,
+        type: info.type,
+        recordedAt: info.startedAt,
+      });
+    }
   }
 
   /**

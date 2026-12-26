@@ -4,13 +4,126 @@ import type { Worker } from 'node:worker_threads';
 import type { ContentKind } from './CanonicalContent.js';
 import { createWorkViewReadWorker } from '../work-view/WorkViewReadWorkerClient.js';
 import { sharedWorkListSql } from '../work-view/shared-records.mjs';
+import { asMs } from '../telemetry/common.js';
 import { affectedByMutationSql, FROZEN_SCOPE, HEAD_MUTATION_SQL, mutationPrerequisiteSql, nativeScope, PENDING_MUTATIONS_SQL } from './SyncScheduling.js';
+
+export function hasSqliteTable(db: Database, tableName: string): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName) != null;
+}
+
+export function parseUploadAfterEpochMs(raw: string | null | undefined): number | null {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+export function readAccountUploadAfterEpochMs(db: Database, settingsEpochRaw?: string | null): number | null {
+  let effective = parseUploadAfterEpochMs(settingsEpochRaw);
+  if (hasSqliteTable(db, 'sync_state')) {
+    const row = db.prepare(
+      "SELECT v FROM sync_state WHERE k = 'account_upload_after_epoch' AND v GLOB '[0-9]*' AND v NOT GLOB '*[^0-9]*'"
+    ).get() as { v: string } | undefined;
+    const stored = parseUploadAfterEpochMs(row?.v);
+    if (stored !== null) {
+      effective = effective === null ? stored : Math.max(effective, stored);
+    }
+  }
+  return effective;
+}
+
+/** Whether the active account left this row unsent before an earlier switch, so it may send it now. */
+export function ownedByActiveAccountSql(kindSql: string, localIdSql: string): string {
+  return `EXISTS (
+    SELECT 1 FROM sync_account_exclusions AS own
+    JOIN sync_state AS active ON active.k = 'account_user_id' AND active.v = own.owner_user_id
+    WHERE own.kind = ${kindSql} AND own.origin_local_id = ${localIdSql}
+  )`;
+}
+
+function allowedOrOwnedSql(db: Database, clauses: string[], kind: ContentKind, localIdSql: string): string {
+  if (clauses.length === 0) return '1';
+  const allowed = clauses.join(' AND ');
+  return hasSqliteTable(db, 'sync_account_exclusions') && hasSqliteTable(db, 'sync_state')
+    ? `(${ownedByActiveAccountSql(`'${kind}'`, localIdSql)} OR (${allowed}))`
+    : allowed;
+}
+
+export function accountAllowedNativeSql(
+  db: Database,
+  kind: ContentKind,
+  alias: string,
+  uploadAfterEpochMs: number | null,
+): string {
+  const clauses: string[] = [];
+  if (hasSqliteTable(db, 'sync_account_exclusions')) {
+    clauses.push(`NOT EXISTS (
+      SELECT 1 FROM sync_account_exclusions AS acct
+      WHERE acct.kind = '${kind}'
+        AND acct.origin_local_id = CAST(${alias}.id AS TEXT)
+        AND (
+          LENGTH(acct.through_rev) > LENGTH(CAST(${alias}.sync_rev AS TEXT))
+          OR (
+            LENGTH(acct.through_rev) = LENGTH(CAST(${alias}.sync_rev AS TEXT))
+            AND acct.through_rev >= CAST(${alias}.sync_rev AS TEXT)
+          )
+        )
+    )`);
+  }
+  if (uploadAfterEpochMs !== null) {
+    clauses.push(`${asMs(`${alias}.created_at_epoch`)} > ${uploadAfterEpochMs}`);
+  }
+  return allowedOrOwnedSql(db, clauses, kind, `CAST(${alias}.id AS TEXT)`);
+}
+
+export function frozenAccountAllowedSql(
+  db: Database,
+  kind: ContentKind,
+  localTable: string,
+  outboxAlias: string,
+  uploadAfterEpochMs: number | null,
+): string {
+  const clauses: string[] = [];
+  if (hasSqliteTable(db, 'sync_account_exclusions')) {
+    clauses.push(`NOT EXISTS (
+      SELECT 1 FROM sync_account_exclusions AS acct
+      WHERE acct.kind = '${kind}'
+        AND acct.origin_local_id = ${outboxAlias}.origin_local_id
+        AND (
+          LENGTH(acct.through_rev) > LENGTH(${outboxAlias}.entity_rev)
+          OR (
+            LENGTH(acct.through_rev) = LENGTH(${outboxAlias}.entity_rev)
+            AND acct.through_rev >= ${outboxAlias}.entity_rev
+          )
+        )
+    )`);
+  }
+  if (uploadAfterEpochMs !== null) {
+    clauses.push(`(
+      (${outboxAlias}.deleted = 0 AND (
+        EXISTS (
+          SELECT 1 FROM ${localTable} AS t_acct
+          WHERE t_acct.id = ${outboxAlias}.origin_local_id
+            AND t_acct.origin_device_id IS NULL
+            AND ${asMs('t_acct.created_at_epoch')} > ${uploadAfterEpochMs}
+        )
+        OR (
+          NOT EXISTS (SELECT 1 FROM ${localTable} AS t_acct WHERE t_acct.id = ${outboxAlias}.origin_local_id)
+          AND ${asMs(`${outboxAlias}.created_at_epoch`)} > ${uploadAfterEpochMs}
+        )
+      ))
+      OR (${outboxAlias}.deleted = 1 AND ${asMs(`${outboxAlias}.created_at_epoch`)} > ${uploadAfterEpochMs})
+    )`);
+  }
+  return allowedOrOwnedSql(db, clauses, kind, `${outboxAlias}.origin_local_id`);
+}
 
 export interface SyncQueueFlags {
   deviceId: string;
   workspaceAccount?: string;
   sharedWorkWritesEnabled: boolean;
   workStateSupported: boolean;
+  uploadAfterEpochMs?: number | null;
 }
 
 export interface SyncQueueKindInventory {
@@ -65,10 +178,16 @@ export function readSyncQueueInventory(db: Database, flags: SyncQueueFlags): Syn
     const deviceSql = (db.prepare('SELECT quote(?) AS value').get(flags.deviceId) as { value: string }).value;
     const hasPromptOrigin = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('user_prompts') WHERE name = 'native_prompt_id'").get());
     const accountSql = workspaceAccountSql(db, flags.workspaceAccount);
+    const effectiveUploadAfterMs = readAccountUploadAfterEpochMs(
+      db,
+      flags.uploadAfterEpochMs == null ? undefined : String(flags.uploadAfterEpochMs),
+    );
     for (const [kind, table] of Object.entries(TABLES) as Array<[ContentKind, string]>) {
       const scope = nativeScope(kind);
       const nativeAlias = kind === 'prompt' ? 'up' : table;
       const nativeFrom = kind === 'prompt' ? `${table} up LEFT JOIN sdk_sessions s ON up.session_db_id = s.id` : table;
+      const accountNativeAllowed = accountAllowedNativeSql(db, kind, nativeAlias, effectiveUploadAfterMs);
+      const accountFrozenAllowed = frozenAccountAllowedSql(db, kind, table, 'o', effectiveUploadAfterMs);
       const nativeHeld = `EXISTS (SELECT 1 FROM ${PENDING_MUTATIONS_SQL} m WHERE ${affectedByMutationSql(scope, deviceSql)})`;
       const shared = kind === 'work_state' ? SHARED_LIST : '0';
       const kindAllowed = kind !== 'work_state' ? '1' : !flags.workStateSupported ? '0'
@@ -79,6 +198,7 @@ export function readSyncQueueInventory(db: Database, flags: SyncQueueFlags): Syn
           COALESCE(SUM(${shared}), 0) AS shared, COALESCE(SUM(${nativeHeld}), 0) AS mutationHeld,
           MIN(${nativeAlias}.created_at_epoch) AS oldest
         FROM ${nativeFrom} WHERE ${nativeAlias}.synced_at IS NULL AND ${nativeAlias}.origin_device_id IS NULL
+          AND ${accountNativeAllowed}
           ${kind === 'prompt' && hasPromptOrigin ? `AND ${syncablePromptSql('up.native_prompt_id', accountSql)}` : ''}
           AND (${scope.localId}, ${scope.rev}) NOT IN
             (SELECT origin_local_id, entity_rev FROM sync_content_outbox WHERE kind = ?)
@@ -99,12 +219,14 @@ export function readSyncQueueInventory(db: Database, flags: SyncQueueFlags): Syn
           MIN(CASE WHEN ${frozenAllowed} THEN o.created_at_epoch END) AS oldestEligible,
           MIN(CASE WHEN ${frozenHeld} THEN o.created_at_epoch END) AS oldestMutationHeld
         FROM sync_content_outbox o WHERE o.kind = ?
+          AND ${accountFrozenAllowed}
           ${kind === 'prompt' && hasPromptOrigin ? `AND (o.deleted = 1 OR EXISTS (SELECT 1 FROM user_prompts p
             WHERE p.id = o.origin_local_id AND p.origin_device_id IS NULL AND ${syncablePromptSql('p.native_prompt_id', accountSql)}))` : ''}
       `).get(kind) as Aggregate;
       const deleted = db.prepare(`
         SELECT COUNT(*) AS pending, COALESCE(SUM(${frozenAllowed}), 0) AS eligible,
           MIN(o.created_at_epoch) AS oldest FROM sync_content_outbox o WHERE o.kind = ? AND o.deleted = 1
+          AND ${accountFrozenAllowed}
       `).get(kind) as Aggregate;
       const pending = native.pending + frozen.pending;
       const eligible = native.eligible + frozen.eligible;
@@ -121,8 +243,10 @@ export function readSyncQueueInventory(db: Database, flags: SyncQueueFlags): Syn
       eligibleTombstones += deleted.eligible;
       if (deleted.oldest !== null) oldestTombstone = oldestTombstone === null ? deleted.oldest : Math.min(oldestTombstone, deleted.oldest);
     }
-    const mutations = db.prepare('SELECT COUNT(*) AS pending, MIN(created_at_epoch) AS oldestQueuedAt FROM sync_outbox')
-      .get() as SyncQueueInventory['mutations'];
+    const mutationsSql = effectiveUploadAfterMs === null
+      ? 'SELECT COUNT(*) AS pending, MIN(created_at_epoch) AS oldestQueuedAt FROM sync_outbox'
+      : `SELECT COUNT(*) AS pending, MIN(created_at_epoch) AS oldestQueuedAt FROM sync_outbox WHERE ${asMs('created_at_epoch')} > ${effectiveUploadAfterMs}`;
+    const mutations = db.prepare(mutationsSql).get() as SyncQueueInventory['mutations'];
     return { observedAt: Date.now(), kinds, mutations,
       tombstones: { pending: tombstones, eligiblePending: eligibleTombstones, oldestQueuedAt: oldestTombstone } };
   });
@@ -201,5 +325,9 @@ export class SyncQueueEvidenceReader {
 }
 
 function sameFlags(a: SyncQueueFlags, b: SyncQueueFlags): boolean {
-  return a.deviceId === b.deviceId && a.workspaceAccount === b.workspaceAccount && a.sharedWorkWritesEnabled === b.sharedWorkWritesEnabled && a.workStateSupported === b.workStateSupported;
+  return a.deviceId === b.deviceId
+    && a.workspaceAccount === b.workspaceAccount
+    && a.sharedWorkWritesEnabled === b.sharedWorkWritesEnabled
+    && a.workStateSupported === b.workStateSupported
+    && (a.uploadAfterEpochMs ?? null) === (b.uploadAfterEpochMs ?? null);
 }

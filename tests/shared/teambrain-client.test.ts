@@ -13,6 +13,7 @@ import {
   leaveTeamBrainTeam,
   markTeamBrainDiscoveryNoticeShown,
   searchTeamBrain,
+  teamProjectKey,
   TEAM_BRIEF_MAX_CHARS,
   TEAM_BRIEF_RESERVE_CHARS,
   TEAMBRAIN_DISCOVERY_NOTICE_MARKER,
@@ -110,6 +111,11 @@ describe('TeamBrain client requests', () => {
     mock.state.brief = { status: 404, body: { error: 'not_a_member' } };
     expect(await fetchTeamBrief(connection, 'my-app', 2_000)).toEqual({
       ok: false, kind: 'not_a_member', reason: 'this account is not in an active TeamBrain team', status: 404,
+    });
+
+    mock.state.brief = { status: 403, body: { error: 'not_a_member' } };
+    expect(await fetchTeamBrief(connection, 'my-app', 2_000)).toEqual({
+      ok: false, kind: 'not_a_member', reason: 'this account is not in an active TeamBrain team', status: 403,
     });
 
     mock.state.brief = { status: 503, body: { error: 'maintenance', message: 'Back soon' } };
@@ -218,6 +224,23 @@ describe('TeamBrain client requests', () => {
 
     await searchTeamBrain(connection, 'no limit', undefined, 2_000);
     expect(mock.requestsTo('/api/teambrain/search')[1].body).toEqual({ query: 'no limit' });
+
+    await searchTeamBrain(connection, 'auth', 10, 2_000, ' acme/web ');
+    expect(mock.requestsTo('/api/teambrain/search')[2].body).toEqual({ query: 'auth', limit: 10, project: 'acme/web' });
+  });
+
+  it('names a project as cmem.ai groups it: by its first segment, with the claude-mem alias', () => {
+    expect(teamProjectKey('thedotmack/claude-mem')).toBe('claude-mem');
+    expect(teamProjectKey('TheDotMack/Claude-Mem/wt-1')).toBe('claude-mem');
+    expect(teamProjectKey('Claude-Mem/fix-login')).toBe('claude-mem');
+    expect(teamProjectKey('thedotmack/claude-mem-extra')).toBe('thedotmack');
+    expect(teamProjectKey('acme/web')).toBe('acme');
+    expect(teamProjectKey('acme/api')).toBe('acme');
+    expect(teamProjectKey('acme/web/wt-1')).toBe('acme');
+    expect(teamProjectKey(' api ')).toBe('api');
+    expect(teamProjectKey('api/')).toBe('api');
+    expect(teamProjectKey('/abs')).toBe('');
+    expect(teamProjectKey('')).toBe('');
   });
 
   it('reads the status, and posts membership and leave bodies the server contract names', async () => {

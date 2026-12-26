@@ -150,6 +150,50 @@ final class ChatActivityLabelTests: XCTestCase {
     }
 }
 
+final class ChatNamesTests: XCTestCase {
+    func testInitialsComeFromFirstAndLastWords() {
+        XCTAssertEqual(ChatNames.initials(for: "Ana Ruiz"), "AR")
+        XCTAssertEqual(ChatNames.initials(for: "Ana"), "A")
+        XCTAssertEqual(ChatNames.initials(for: "AGI IRL"), "AI")
+        XCTAssertEqual(ChatNames.initials(for: "  ana   ruiz "), "AR")
+    }
+
+    func testPlaceholdersGetNoInitials() {
+        XCTAssertNil(ChatNames.initials(for: "Phone ending 1234"))
+        XCTAssertNil(ChatNames.initials(for: "ana@example.com"))
+        XCTAssertNil(ChatNames.initials(for: "+1 (415) 555-0134"))
+        XCTAssertNil(ChatNames.initials(for: ""))
+        XCTAssertTrue(ChatNames.isPlaceholder("Phone ending 1234"))
+        XCTAssertFalse(ChatNames.isPlaceholder("Ana Ruiz"))
+        XCTAssertFalse(ChatNames.isPlaceholder("Dinner @ Ana's"))
+    }
+
+    func testUnnamedCountCountsOnlyChatsWithoutAName() {
+        func chat(named: Bool, group: Bool) -> ChatItem {
+            ChatItem(guid: UUID().uuidString, name: named ? "Ana" : "Phone ending 1234", named: named,
+                     isGroup: group, service: "iMessage", members: [], messageCount: 1,
+                     lastMessageAt: nil, observed: false, focus: "", project: nil)
+        }
+        XCTAssertEqual(ChatNames.unnamedCount(in: []), 0)
+        XCTAssertEqual(ChatNames.unnamedCount(in: [chat(named: true, group: true), chat(named: true, group: false)]), 0)
+        XCTAssertEqual(ChatNames.unnamedCount(in: [chat(named: true, group: true), chat(named: false, group: false),
+                                                   chat(named: false, group: true)]), 2)
+    }
+
+    func testAPersonNamedByContactsHasAName() {
+        func chat(_ name: String, members: [String] = [], group: Bool = false) -> ChatItem {
+            ChatItem(guid: UUID().uuidString, name: name, named: false, isGroup: group, service: "iMessage",
+                     members: members, messageCount: 1, lastMessageAt: nil, observed: false, focus: "", project: nil)
+        }
+        XCTAssertFalse(ChatNames.lacksName(chat("Ana Ruiz")))
+        XCTAssertEqual(ChatNames.avatarLabel(for: chat("Ana Ruiz")), "Ana Ruiz")
+        XCTAssertEqual(ChatNames.avatarLabel(for: chat("Ana, Ben, Cy and 2 more", members: ["Ana"], group: true)), "")
+        XCTAssertTrue(ChatNames.lacksName(chat("Phone ending 1234")))
+        XCTAssertFalse(ChatNames.lacksName(chat("Ana, Ben", members: ["Ana", "Ben"], group: true)))
+        XCTAssertTrue(ChatNames.lacksName(chat("Ana, Phone ending 1234", members: ["Ana", "Phone ending 1234"], group: true)))
+    }
+}
+
 final class EventBox: @unchecked Sendable {
     private var events: [CommandEvent] = []
     private let lock = NSLock()

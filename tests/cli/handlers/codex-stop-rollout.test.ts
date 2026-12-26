@@ -30,6 +30,21 @@ async function stop(lines: string[], turn_id?: string, last_assistant_message?: 
 }
 
 describe('Codex Stop live fallback', () => {
+  const lines = [start('T'), row('turn_context', { turn_id: 'T', model: 'host-A' }), user('probe'), answer('done'), complete('T', 'done')];
+
+  it('reads the current model when Stop includes the answer', async () => {
+    expect(await stop(lines, 'T', 'done')).toMatchObject([{ lastAssistantMessage: 'done', observedModel: 'host-A' }]);
+  });
+
+  it('reads the current model when Stop omits the answer', async () => {
+    expect(await stop(lines, 'T')).toMatchObject([{ lastAssistantMessage: 'done', observedModel: 'host-A' }]);
+  });
+
+  it('keeps the inline answer without borrowing a model from a different turn', async () => {
+    const actual = await stop(lines, 'other', 'inline');
+    expect(actual).toMatchObject([{ lastAssistantMessage: 'inline', observedModel: undefined }]);
+  });
+
   it('uses the current multipart response when the hook omits the answer', async () => {
     const actual = await stop([
       start('old'), user('old'), answer('old'), start('live'), row('turn_context', { turn_id: 'live', model: 'test-model' }),
@@ -72,7 +87,7 @@ describe('Codex Stop live fallback', () => {
   });
 
   it('prefers an inline answer over any transcript fallback', async () => {
-    expect(await stop([complete('live', 'on disk')], 'live', 'inline')).toMatchObject([{ lastAssistantMessage: 'inline' }]);
+    expect(await stop(lines, 'T', 'inline')).toMatchObject([{ lastAssistantMessage: 'inline', observedModel: 'host-A' }]);
   });
 
   it('recognizes legacy unphased responses following a user boundary', async () => {

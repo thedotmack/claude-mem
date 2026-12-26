@@ -10,6 +10,7 @@ import { workerHttpRequest } from '../shared/worker-utils.js';
 import { paths } from '../shared/paths.js';
 import { expandHome } from '../shared/expand-home.js';
 import { matchesAnyGlob } from './project-filter.js';
+import { detectWorktree } from './worktree.js';
 import { toBmpSafe } from './bmp-safe.js';
 import { parseContextCountValue } from '../shared/context-count.js';
 import { findContextBlockRange, wrapInContextBlock } from './context-injection.js';
@@ -59,7 +60,7 @@ function isRootPath(folderPath: string, pathApi: typeof path.posix): boolean {
   return pathApi.dirname(resolved) === resolved;
 }
 
-function isContextFilename(basename: string, caseInsensitive: boolean): boolean {
+export function isContextFilename(basename: string, caseInsensitive: boolean): boolean {
   if (caseInsensitive) {
     const lower = basename.toLowerCase();
     return lower === CLAUDE_MD_FILENAME.toLowerCase() || lower === CLAUDE_LOCAL_MD_FILENAME.toLowerCase();
@@ -119,7 +120,10 @@ function isValidPathForClaudeMd(filePath: string, projectRoot?: string): boolean
     // ~/code/app/app does not reject every path.
     const from = normalizeForComparison(pathApi.dirname(normalizedRoot), caseInsensitive);
     const to = normalizeForComparison(resolved, caseInsensitive);
-    if (hasConsecutiveDuplicateSegments(pathApi.relative(from, to), pathApi.sep)) {
+    // A Python project usually holds a package of the same name (mysite/mysite),
+    // so a doubled folder that exists is a real one.
+    if (hasConsecutiveDuplicateSegments(pathApi.relative(from, to), pathApi.sep)
+      && !existsSync(pathApi.dirname(resolved))) {
       return false;
     }
   }
@@ -305,7 +309,7 @@ const EXCLUDED_UNSAFE_DIRECTORIES = new Set([
   '__pycache__'
 ]);
 
-function isExcludedUnsafeDirectory(folderPath: string, projectRoot?: string): boolean {
+export function isExcludedUnsafeDirectory(folderPath: string, projectRoot?: string): boolean {
   const pathApi = getPathApi(folderPath, projectRoot);
   const caseInsensitive = pathApi === path.win32;
   // Only directories inside the project count: a project checked out under
@@ -321,9 +325,13 @@ function isExcludedUnsafeDirectory(folderPath: string, projectRoot?: string): bo
   return segments.some(segment => EXCLUDED_UNSAFE_DIRECTORIES.has(segment));
 }
 
-function isProjectRoot(folderPath: string): boolean {
+function isProjectRoot(folderPath: string, projectRoot?: string): boolean {
   const gitPath = path.join(folderPath, '.git');
-  return existsSync(gitPath);
+  if (!existsSync(gitPath)) return false;
+  // A submodule is one of its superproject's folders, unless it is the project itself.
+  const { isSubmodule, isSubmoduleWorktree } = detectWorktree(folderPath);
+  return !isSubmodule || isSubmoduleWorktree === true
+    || (projectRoot !== undefined && getFolderComparisonKey(folderPath) === getFolderComparisonKey(projectRoot));
 }
 
 /**
@@ -331,7 +339,7 @@ function isProjectRoot(folderPath: string): boolean {
  * saved as a JSON list (`["/path"]`) as well as the JSON text of one (an env
  * override is always text). Anything else counts as an empty list.
  */
-function parseFolderListSetting(
+export function parseFolderListSetting(
   settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>,
   key: 'CLAUDE_MEM_FOLDER_MD_EXCLUDE' | 'CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST',
 ): string[] {
@@ -347,7 +355,7 @@ function parseFolderListSetting(
   return [];
 }
 
-function isExcludedFolder(folderPath: string, excludePaths: string[]): boolean {
+export function isExcludedFolder(folderPath: string, excludePaths: string[]): boolean {
   const folderPathApi = getPathApi(folderPath);
   const folderIsWin = folderPathApi === path.win32;
   const normalizedFolder = folderPathApi.resolve(folderPath);
@@ -469,7 +477,7 @@ export async function updateFolderClaudeMdFiles(
     const absoluteFilePath = resolveFilePath(filePath, projectRoot, pathApi);
     const folderPath = pathApi.dirname(absoluteFilePath);
     if (folderPath && folderPath !== '.' && !isRootPath(folderPath, pathApi)) {
-      if (isProjectRoot(folderPath)) {
+      if (isProjectRoot(folderPath, projectRoot)) {
         logger.debug('FOLDER_INDEX', 'Skipping project root CLAUDE.md', { folderPath });
         continue;
       }

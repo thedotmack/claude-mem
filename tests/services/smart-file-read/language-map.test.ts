@@ -15,6 +15,11 @@ describe('language-map', () => {
     expect(detectLanguage('/repo/src/Counter.pp')).toBe('pascal');
   });
 
+  it('maps Python stubs and .hxx headers like their sibling extensions', () => {
+    expect(detectLanguage('/repo/typings/api.pyi')).toBe('python');
+    expect(detectLanguage('/repo/include/widget.hxx')).toBe('cpp');
+  });
+
   it('answers unknown for an extension it has no grammar for', () => {
     expect(detectLanguage('/repo/package.json')).toBe('unknown');
     expect(detectLanguage('/repo/Makefile')).toBe('unknown');

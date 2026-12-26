@@ -53,7 +53,7 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | Field | Example | Description |
 |---|---|---|
 | event name | `observer_turn_rollup` | Which of the events below occurred |
-| `distinct_id` | `7f3c…` (random UUID) | Anonymous install ID — not derived from you or your machine |
+| `distinct_id` | `7f3c…` (random UUID) | Random install ID (or a second random ID for profile-less events) — not derived from you or your machine; linked to your verified cmem.ai account only if you explicitly opt in to account linking (default No) |
 | `version` | `13.4.2` | claude-mem version |
 | `os` | `darwin` | Operating system platform |
 | `os_version` | `10.0.22631` | OS kernel release string — distinguishes e.g. Windows 10 from 11 |
@@ -137,6 +137,11 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | `pre_latch_state` | `false` | Whether a claude-mem version older than the fail-loud latch (before 13.24.18) wrote the counter last. When `true`, `consecutive_failures` can include failures from that older version |
 | `shown_count` | `5` | On `top_of_mind_asked`: the day's total top-of-mind lines shown for that outcome (each prompt shows 0–3); `shown_count` ÷ `count` is the average per prompt — a count only, never the lines |
 | `wait_under_1s`, `wait_1_to_2s`, `wait_2_to_3s`, `wait_3_to_5s`, `wait_5_to_10s`, `wait_10s_plus` | `0`, `0`, `1`, `0`, `0`, `0` | On `top_of_mind_asked`: which band the question's wait fell in. Each event sets one band to `1`, so the daily sum is how many prompts waited that long |
+| `track` | `billing` | On the `cloud_sync_panel_*` events: which Cloud Sync panel it was — billing / connect |
+| `runway_bucket` | `d11_14` | On the `cloud_sync_panel_*` events: how long the trial has left — le_10d / d11_14 / gt_14d, never the date |
+| `memory_bucket` | `200_999` | On the `cloud_sync_panel_*` events: a band for how many memories the account has — 0 / 1_49 / 50_199 / 200_999 / 1000_plus, never the exact number |
+| `trial_era` | `pre_pr770` | On the `cloud_sync_panel_*` events: whether the trial ends before or after January 20, 2027 — pre_pr770 / post_pr770 |
+| `header_arm`, `cta_arm` | `H1`, `keep_syncing` | On the `cloud_sync_panel_*` events: which headline (H1 / H2) and button (keep_syncing / add_card) this install is shown |
 | `skill_id` | `mem-search` | Which bundled skill was invoked — a closed enum of `plugin/skills/` directory names, or `other`. Third-party skill names are never sent. |
 | `skill_source` | `first_party` | `first_party` (a shipped `plugin/skills/` skill) or `third_party` (collapsed to `skill_id: other`) |
 | `skill_trigger` | `tool` | How the skill was invoked: `tool` (host Skill tool) or `prompt` (typed `/skill` at session-init). Never the prompt body. |
@@ -214,6 +219,8 @@ One value is derived server-side rather than sent by the client: PostHog resolve
 | `mcp_tool_used` | An agent called an MCP tool. Summed per tool per day | `feature` (the tool name, or `other`), `outcome`, `duration_ms` |
 | `feature_used` | A worker route that is a feature of its own ran (settings, memory save, timeline, team search, My Work edits, and the rest of the coverage table). Summed per feature per day. Capture, search, corpus, setup, and work-state routes are not included; they already have events | `feature`, `outcome`, `duration_ms` |
 | `top_of_mind_asked` | The prompt hook asked whether anything in top of mind fits a new prompt. Summed per outcome per day. Not sent when top of mind is off, the list is empty, or the prompt is empty, and not for an agent's own `top_of_mind` tool call | `outcome` (answered / no_match / timed_out / cancelled / error / skipped_budget), `duration_ms` (the day's total wait for that outcome; ÷ `count` for the average), `shown_count` (the day's total lines shown), the `wait_*` band counts. Never the prompt, the rules or tools, their ids, the project, or the session |
+| `cloud_sync_panel_delivery` | After a compaction in the Claude or Codex desktop app, claude-mem checked whether to show the Cloud Sync trial panel. Sent only when this install has a Cloud Sync account set up. | `track`, `platform` (darwin / win32), `ide` (claude-code / codex), `runway_bucket`, `memory_bucket`, `trial_era`, `header_arm`, `cta_arm`, `outcome` (visible, or a fixed reason such as suppressed_ineligible, suppressed_cooldown, suppressed_cap or not_foreground), `error_category` (a fixed helper stage, only for helper_failed). Never the account id, email, trial date, or project |
+| `cloud_sync_panel_action` | The Cloud Sync trial panel closed | `track`, `platform` (darwin / win32), `ide` (claude-code / codex), `runway_bucket`, `memory_bucket`, `trial_era`, `header_arm`, `cta_arm`, `outcome` (cta / billing / dismiss / shown) |
 | `error_occurred` | The worker returns an HTTP 5xx | `error_category` |
 | `$exception` | A real error is captured for [error tracking](#error-tracking) — consent-gated and independently kill-switchable | Redacted `error_type` / `error_message` / `error_stack`, `occurrence_count`, plus whitelisted context. See [Error tracking](#error-tracking) for exactly what is kept vs. redacted |
 
@@ -538,7 +545,7 @@ With debug mode on (and telemetry enabled), every would-be event payload is prin
 
 ## Where the config lives
 
-Consent and the anonymous install ID are stored in `telemetry.json` inside the claude-mem data directory:
+Consent and the random install ID are stored in `telemetry.json` inside the claude-mem data directory:
 
 - Default: `~/.claude-mem/telemetry.json`
 - Or `$CLAUDE_MEM_DATA_DIR/telemetry.json` if you've overridden the data dir
@@ -552,6 +559,8 @@ Consent and the anonymous install ID are stored in `telemetry.json` inside the c
 ```
 
 The `enabled` field is only present once you've made an explicit choice (installer prompt, `telemetry enable`, or `telemetry disable`). A file with just an `installId` means no decision was recorded and the default (on) applies. Delete the file to reset completely — a fresh install ID is generated on next use.
+
+Linking your random `installId` to your verified cmem.ai Cloud Sync account is **opt-in (default No)**. Only an explicit yes to the account-linking question in `npx claude-mem telemetry enable` (recorded as `accountLink: { "version": 2, "at": "..." }`) permits linking; the installer never asks it, and a missing answer, an older config, or `telemetry disable` never links. Saying no or turning telemetry off stops new links, but a link that was already made stays in our analytics. High-volume profile-less events continue using the separate `anonymousId` and are never linked.
 
 An optional `noticeShownAt` timestamp remembers that the first-session disclosure
 was displayed. It does not enable or disable telemetry and does not create an

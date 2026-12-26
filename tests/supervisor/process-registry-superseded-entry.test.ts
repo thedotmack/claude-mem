@@ -144,7 +144,7 @@ describe('ProcessRegistry keeps a superseded live process reapable (#3301)', () 
   it('persists the retained record, so a restart can still reap it', () => {
     const { registry, registryPath } = makeRegistry();
 
-    registry.register('chroma-mcp', { pid: LIVE_PID, type: 'mcp', startedAt: '2026-03-15T00:00:00.000Z' });
+    registry.register('chroma-mcp', { pid: LIVE_PID, type: 'mcp', startedAt: new Date().toISOString() });
     registry.register('chroma-mcp', { pid: DEAD_PID, type: 'mcp', startedAt: '2026-03-15T00:00:05.000Z' });
 
     const persisted = JSON.parse(readFileSync(registryPath, 'utf-8')) as { processes: Record<string, { pid: number }> };

@@ -65,6 +65,15 @@ describe('Copilot CLI MCP config', () => {
     expect(existsSync(path.join(home, '.github', 'copilot', 'mcp.json'))).toBe(false);
   });
 
+  it('uninstall deletes a copilot-instructions.md that holds only the claude-mem section', () => {
+    const instructions = path.join(tmp, 'project', '.github', 'copilot-instructions.md');
+    expect(install()).toBe(0);
+    expect(existsSync(instructions)).toBe(true);
+
+    expect(uninstall()).toBe(0);
+    expect(existsSync(instructions)).toBe(false);
+  });
+
   it('copilot-vscode writes the same entry as copilot-cli, with tools exposed', () => {
     expect(run(`MCP_IDE_INSTALLERS['copilot-vscode']()`)).toBe(0);
     const viaVscode = readFileSync(configPath, 'utf-8');

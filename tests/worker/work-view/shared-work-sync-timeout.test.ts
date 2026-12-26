@@ -320,4 +320,52 @@ describe('shared work sync failure-triggered wake', () => {
     await Bun.sleep(350);
     expect(attempts).toBe(1);
   });
+
+  test('idle fallback sweep drops to 30s while commits still wake promptly', async () => {
+    const f = fixture();
+    const worker = new ScriptedWorker('reply-sync', true);
+    const sync = new SharedWorkSync(f.store.db, { ...f.options, intervalMs: undefined }, { createWorker: () => worker });
+    jest.useFakeTimers();
+    try {
+      sync.start();
+      await Promise.resolve();
+      expect(worker.requests.length).toBe(1);
+      for (let i = 0; i < 12; i++) {
+        jest.advanceTimersByTime(5_000);
+        await Promise.resolve();
+      }
+      // 1 initial reconcile + 2 fallback sweeps over 60s (at 30s and 60s).
+      expect(worker.requests.length).toBe(3);
+      for (let i = 0; i < 20; i++) sync.wakeExternalWriter(false, false);
+      jest.advanceTimersByTime(249);
+      expect(worker.requests.length).toBe(3);
+      jest.advanceTimersByTime(1);
+      expect(worker.requests.length).toBe(4);
+    } finally {
+      sync.close();
+      jest.useRealTimers();
+    }
+  });
+
+  test('a fallback sweep tick never enqueues a redundant pass behind an active worker pass', async () => {
+    const f = fixture();
+    const worker = new ScriptedWorker('reply', true);
+    const sync = new SharedWorkSync(f.store.db, { ...f.options, intervalMs: 1_000 }, { createWorker: () => worker });
+    jest.useFakeTimers();
+    try {
+      sync.start();
+      expect(worker.requests.length).toBe(1);
+      // Multiple ticks while the initial pass is still running must not queue nextPass.
+      jest.advanceTimersByTime(1_000);
+      jest.advanceTimersByTime(1_000);
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      expect(worker.requests.length).toBe(1);
+      // Once settled, the next sweep tick runs normally.
+      jest.advanceTimersByTime(1_000);
+      expect(worker.requests.length).toBe(2);
+    } finally {
+      sync.close();
+      jest.useRealTimers();
+    }
+  });
 });

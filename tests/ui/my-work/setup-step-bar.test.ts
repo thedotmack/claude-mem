@@ -32,7 +32,7 @@ const compiled = buildSync({
       export const renderBar = (step, flow) => renderToStaticMarkup(<SetupStepBar step={step} flow={flow} />);
       export const renderMark = (id, name) => renderToStaticMarkup(<ToolMark id={id} name={name} />);
       const noop = () => {};
-      const scan = (phase) => ({ agents: [], percent: 40, phase, done: phase === 'done', error: phase === 'failed' ? 'Failed to fetch' : null, improveProduct: true, uploadedAgents: null });
+      const scan = (phase) => ({ agents: [], percent: 40, phase, done: phase === 'done', error: phase === 'failed' ? 'Failed to fetch' : null, improveProduct: false, uploadedAgents: null });
       export const renderScan = (phase, { retrying = false, back = null } = {}) => renderToStaticMarkup(<ScanScreen scan={scan(phase)} back={back} onImproveProductChange={noop} onConfirmUpload={noop} preferenceError={null} onRetry={noop} retrying={retrying} retryError={null} onSkip={noop} onContinue={noop} />);
       export const renderCheckout = (checkout, asked, offer = {}) => renderToStaticMarkup(<CheckoutScreen checkout={checkout} asked={asked} installerStopped={false} back={{ onBack: noop, waitsFor: null }} onOpen={noop} onContinue={noop} {...offer} />);
       export const renderExistingCloudPlan = () => renderToStaticMarkup(<ChoiceScreen branch="go" alreadyPro onChoose={noop} />);
@@ -169,9 +169,10 @@ describe('setup scan bottom row', () => {
       expect(label.includes('disabled=""'), phase).toBe(phase === 'uploading' || phase === 'done');
     }
     expect(box(app.renderScan('done'))).toContain('The scan is done, and this choice was saved with it.');
-    expect(box(app.renderScan('reading'))).not.toContain('Shared with cmem.ai');
-    expect(box(app.renderScan('organizing'))).not.toContain('Shared with cmem.ai');
-    expect(box(app.renderScan('awaiting-consent'))).toContain('Shared with cmem.ai only when you include conversations.');
+    expect(box(app.renderScan('reading'))).toContain('Tied to this install’s identifier, not anonymous. Sent only when you include conversations.');
+    expect(box(app.renderScan('organizing'))).toContain('Tied to this install’s identifier, not anonymous. Sent only when you include conversations.');
+    expect(box(app.renderScan('awaiting-consent'))).toContain('Tied to this install’s identifier, not anonymous. Sent only when you include conversations.');
+    expect(box(app.renderScan('reading'))).not.toContain('checked=""');
   });
 
   it('dims "Continue with new work" while "Try again" is starting the scan, and only then', () => {
@@ -218,12 +219,13 @@ describe('setup checkout', () => {
   it('keeps an independent monthly trial available only when this computer cannot come along', () => {
     const setupFlowId = '11111111-1111-4111-8111-111111111111';
     // While the installer can attach this computer, the trial starts through its device link, never the bare page.
-    // (The quiet direct link for a tab that never opened appears only SLOW_OPEN_MS after the request.)
+    // A delayed tab must preserve approval of the same computer.
     for (const checkout of [null, { state: 'requested', error: null }, { state: 'waiting', error: null }] as const) {
       expect(app.renderCheckout(checkout, false, { setupFlowId })).not.toContain('flow=account_first');
     }
     for (const [checkout, installerStopped] of [[null, true], [{ state: 'failed', error: 'Device service unavailable' }, false], [{ state: 'failed', error: 'Device service unavailable' }, true]] as const) {
       const html = app.renderCheckout(checkout, false, { installerStopped, setupFlowId });
+      expect(html).toContain('Reopen the installer to connect this computer.')
       expect(html).toMatch(/<a class="primary" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*"[^>]*>Start your free trial/);
       expect(html).toContain('https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&amp;flow=account_first&amp;trial_entry=installer_terminal&amp;setup_flow_id=' + setupFlowId);
     }
@@ -317,9 +319,9 @@ describe('setup checkout', () => {
     const stopped = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT' }, true, { installerStopped: true });
     expect(stopped).not.toContain('Your device code');
     expect(stopped).not.toContain('K7QM-4XPT');
-    // A code past its expiry no longer connects this device: the wait shows, the dead code does not.
+    // Do not ask for approval of an expired code.
     const expired = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT', expiresAt: new Date(Date.now() - 1_000).toISOString() }, true);
-    expect(expired).toContain('Waiting for device approval…');
+    expect(expired).toContain('Code expired. Select Reopen Cloud Sync setup for a new code.');
     expect(expired).not.toContain('Your device code');
     expect(expired).not.toContain('K7QM-4XPT');
     const live = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT', expiresAt: new Date(Date.now() + 600_000).toISOString() }, true);

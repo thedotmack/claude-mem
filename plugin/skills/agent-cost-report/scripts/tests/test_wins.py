@@ -23,8 +23,8 @@ def usage_row(cs, ms, x1e6, out=100):
     return dict(session=cs, ts_ms=ms, x1e6=x1e6, input=1000, output=out, cache_write_5m=0, cache_write_1h=0, cache_read=0)
 
 
-def tool_lines(session, ms, cmd, result="", is_error=False, tid="toolu_1"):
-    a = dict(type="assistant", timestamp=iso(ms), sessionId=session, cwd="/w/p", message=dict(role="assistant", content=[dict(type="tool_use", id=tid, name="Bash", input=dict(command=cmd))]))
+def tool_lines(session, ms, cmd, result="", is_error=False, tid="toolu_1", tool="Bash"):
+    a = dict(type="assistant", timestamp=iso(ms), sessionId=session, cwd="/w/p", message=dict(role="assistant", content=[dict(type="tool_use", id=tid, name=tool, input=dict(command=cmd))]))
     u = dict(type="user", timestamp=iso(ms + 1000), sessionId=session, message=dict(role="user", content=[dict(type="tool_result", tool_use_id=tid, content=result, is_error=is_error)]),
              toolUseResult=dict(stdout=result, stderr=""))
     return [json.dumps(a), json.dumps(u)]
@@ -38,6 +38,14 @@ def fake_gh(table):
 
 
 class Commands(unittest.TestCase):
+    def test_variables_set_before_the_command(self):
+        c = wins.classify_command("cd /x && GH_TOKEN='a b' GH_REPO=o/r gh pr merge 12")
+        self.assertEqual((c["number"], c["repo"]), (12, "o/r"))
+        self.assertEqual(wins.classify_command("GH_REPO=o/r gh pr merge 12 -R o/other")["repo"], "o/other")
+        self.assertIsNone(wins.classify_command("NOTE='GH_REPO=o/r' gh pr merge 12")["repo"])
+        self.assertEqual(wins.classify_command('NPM_CONFIG_USERCONFIG="$HOME"/my\\ npmrc npm publish')["how"], "npm publish")
+        self.assertIsNone(wins.classify_command("NOTE='gh pr merge 12' echo done"))
+
     def test_classify(self):
         c = wins.classify_command("gh pr merge 12 --repo o/r --squash")
         self.assertEqual((c["kind"], c["number"], c["repo"]), ("pr", 12, "o/r"))
@@ -52,6 +60,21 @@ class Commands(unittest.TestCase):
         self.assertIsNone(wins.classify_command("grep -l 'gh pr merge' *.jsonl | head"))                 # quoted prose
         self.assertIsNone(wins.classify_command("cat > f.py <<'PY'\nnpm publish\ngh pr merge 1\nPY"))    # heredoc body
         self.assertIsNone(wins.classify_command("echo done"))
+
+    def test_options_and_their_values_are_not_the_pr_or_the_tag(self):
+        self.assertEqual(wins.classify_command("gh pr merge --squash --subject 'Fix 500 error' 12")["number"], 12)
+        self.assertEqual(wins.classify_command("cd /x && gh pr merge --subject 'Fix 500 & retry' --body 'a;\nb' 12; ls")["number"], 12)
+        self.assertEqual(wins.classify_command("# Don't forget\ngh pr merge 12 --subject 'Fix bug #3' --squash")["number"], 12)
+        c = wins.classify_command("gh pr merge 12 --body 'Details\nUse --repo other/project or github.com/a/b' --squash")
+        self.assertEqual((c["number"], c["repo"]), (12, None))
+        self.assertEqual(wins.classify_command(r"gh pr merge --body Fix\ #500 12 --squash")["number"], 12)
+        self.assertEqual(wins.classify_command("gh pr merge --body= 12 --squash # done")["number"], 12)
+        self.assertEqual(wins.classify_command("(cd /x && gh pr merge 12)")["number"], 12)
+        self.assertEqual(wins.classify_command("(\tgh pr merge 12)")["number"], 12)
+        self.assertEqual(wins.classify_command("gh pr merge 12 --repo=o/r")["repo"], "o/r")
+        self.assertEqual(wins.classify_command("gh pr merge -b 'closes 44' https://github.com/o/r/pull/5")["number"], 5)
+        self.assertEqual(wins.classify_command("gh release create --draft --title 'v1 notes' v1.2.0")["tag"], "v1.2.0")
+        self.assertEqual(wins.classify_command("gh release create --repo o/r v1.0.0")["tag"], "v1.0.0")
 
     def test_trailers(self):
         msg = "feat: x\n\nbody\n\nClaude-Session: 0e3f6cc9-3feb-4e4a-b20e-cc3704ef868d\nCo-Authored-By: x"
@@ -86,6 +109,17 @@ class Transcripts(unittest.TestCase):
         got = list(wins.scan_transcripts([f], S, E))
         self.assertEqual([(c["kind"], c.get("number")) for c in got], [("pr", 5), ("publish", None)])
         self.assertIn("claude-mem@13.25.3", got[1]["result"])
+
+    def test_scan_reads_the_powershell_tool_as_it_reads_bash(self):
+        f = self.write("a.jsonl", tool_lines("cs1", S + H, "Set-Location C:\\w\\p; gh pr merge 5 --repo o/r --squash", tid="t1", tool="PowerShell")
+                       + tool_lines("cs1", S + 2 * H, "npm publish", "+ claude-mem@13.25.3", tid="t2", tool="PowerShell")
+                       + tool_lines("cs1", S + 3 * H, "gh pr merge 6 --repo o/r", is_error=True, tid="t3", tool="PowerShell")
+                       + tool_lines("cs1", S + 4 * H, "gh pr merge 7 --repo o/r", tid="t4", tool="Write")
+                       + tool_lines("cs1", S + 5 * H, "gh pr merge 8 --repo o/r 2>&1; git status", "gh.exe : GraphQL: Pull Request is not mergeable", tid="t5", tool="PowerShell")
+                       + tool_lines("cs1", S + 6 * H, "git commit -m @'\nfix: don't lose the merge\n\ngh pr merge 9 broke it\n'@", tid="t6", tool="PowerShell")
+                       + tool_lines("cs1", S + 7 * H, "<#\ngh pr merge 10\n#>\ngit status", tid="t7", tool="PowerShell"))
+        got = list(wins.scan_transcripts([f], S, E))
+        self.assertEqual([(c["kind"], c.get("number")) for c in got], [("pr", 5), ("publish", None)])
 
 
 class Build(Transcripts):
@@ -184,6 +218,23 @@ class Build(Transcripts):
         self.assertEqual((keys["o/r#4200"]["sources"], keys["o/r#4200"]["title"], keys["o/r#4200"]["usd"], keys["o/r#4200"]["cost_status"]), ([wins.GH_SOURCE], "only on github", None, "unmeasured"))
         src = block["sources"][wins.GH_SOURCE]; self.assertEqual((src["status"], src["found"], src["repos"]["o/r"]["status"]), ("ok", 2, "ok"))
         self.assertEqual([d["count"] for d in by_day], [1, 1, 0])
+
+    def test_repository_case_does_not_split_a_merge_across_sources(self):
+        f = self.write("a.jsonl", tool_lines("cs1", S + H, "gh pr merge 17 --repo Org/Widget"))
+        calls = []
+
+        def lister(repo, start, end):
+            calls.append(repo)
+            return [dict(number=17, title="merged", url=f"https://github.com/{repo}/pull/17", ts_ms=S + 26 * H)], "ok"
+
+        block, by_day = self.build([f], gh_list=lister, repos=("org/widget", "ORG/Widget", "other/widget"))
+        self.assertEqual([d["count"] for d in by_day], [0, 2, 0])
+        self.assertEqual(calls, ["org/widget", "other/widget"])
+        self.assertEqual(block["sources"][wins.GH_SOURCE]["found"], 2)
+        first = block["items"][0]
+        self.assertEqual(first["key"], "Org/Widget#17")
+        self.assertEqual(first["sources"], ["transcript", wins.GH_SOURCE])
+        self.assertTrue(first["confirmed"])
 
     def test_gh_list_unavailable_never_zero_and_report_completes(self):
         f = self.write("a.jsonl", tool_lines("cs1", S + 2 * H, "gh pr merge 4125 --repo o/r"))

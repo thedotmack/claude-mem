@@ -174,6 +174,8 @@ import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { replaceObservationFileIndex } from '../sqlite/observations/files.js';
 import { hasTranscriptArchive } from '../sqlite/transcript-archive.js';
+import { asMs } from '../telemetry/common.js';
+import { ownedByActiveAccountSql } from './SyncQueueEvidence.js';
 import { DOC_KINDS } from '../vector/doc-kind.js';
 import {
   assertCanonicalDecimal,
@@ -485,6 +487,9 @@ export class SyncApply {
       this.setState('epoch', epoch);
       if (stored !== null) {
         this.setState('cursor', '0');
+        const hasAccountExclusions = this.db.prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_account_exclusions'"
+        ).get() != null;
         for (const { table, kind } of [
           { table: 'observations', kind: 'observation' },
           { table: 'session_summaries', kind: 'summary' },
@@ -508,7 +513,35 @@ export class SyncApply {
                     )
                   )
               )
-          `).run(kind).changes;
+              AND (${hasAccountExclusions ? `${ownedByActiveAccountSql(`'${kind}'`, `CAST(${table}.id AS TEXT)`)} OR (
+              NOT EXISTS (
+                SELECT 1
+                FROM sync_account_exclusions AS acct
+                WHERE acct.kind = ?
+                  AND acct.origin_local_id = CAST(${table}.id AS TEXT)
+                  AND (
+                    LENGTH(acct.through_rev) > LENGTH(CAST(${table}.sync_rev AS TEXT))
+                    OR (
+                      LENGTH(acct.through_rev) = LENGTH(CAST(${table}.sync_rev AS TEXT))
+                      AND acct.through_rev >= CAST(${table}.sync_rev AS TEXT)
+                    )
+                  )
+              ) AND ` : '('}(
+                NOT EXISTS (
+                  SELECT 1 FROM sync_state
+                  WHERE k = 'account_upload_after_epoch'
+                    AND v GLOB '[0-9]*'
+                    AND v NOT GLOB '*[^0-9]*'
+                )
+                OR ${asMs(`${table}.created_at_epoch`)} > CAST((
+                  SELECT v FROM sync_state
+                  WHERE k = 'account_upload_after_epoch'
+                    AND v GLOB '[0-9]*'
+                    AND v NOT GLOB '*[^0-9]*'
+                  LIMIT 1
+                ) AS INTEGER)
+              )))
+          `).run(...(hasAccountExclusions ? [kind, kind] : [kind])).changes;
         }
       }
     });

@@ -186,6 +186,13 @@ jobs:
           $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
           & $bun test tests/shared/kill-process-tree-identity.test.ts --timeout 120000
 
+      # A leftover registry record whose PID Windows gave to another program (#8075).
+      - name: Leftover process records after PID reuse
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
+          & $bun test tests/supervisor/registry-reused-pid.test.ts --timeout 60000
+
       - name: Installer Bun shim through Node
         shell: pwsh
         run: |

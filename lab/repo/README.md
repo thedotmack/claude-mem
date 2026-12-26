@@ -38,6 +38,8 @@ npx claude-mem repo-index refresh
 npx claude-mem repo-index disable --forget
 ```
 
+For a known file, search by its indexed filename (such as `file.ts`) or checkout-relative path (such as `src/file.ts`). Use the relative path to disambiguate files with the same name.
+
 Pause prompt recall and `repo_index_trace` at any time via **Settings → Privacy → Pause repository recall** (`CLAUDE_MEM_REPO_RECALL_PAUSED=true`).
 
 ## Attribution

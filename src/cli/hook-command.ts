@@ -7,6 +7,7 @@
  * stall or break the agent's session, so every failure path exits gracefully.
  */
 import { appendWrappedAnnouncement } from './wrapped-announcement.js';
+import { scheduleCloudSyncPanel } from './cloud-sync-panel.js';
 import { CODEX_POST_TOOL_USE_BUDGET_MS, withinHookDeadline } from './hook-deadline.js';
 import { readJsonFromStdin } from './stdin-reader.js';
 import { getPlatformAdapter } from './adapters/index.js';
@@ -38,6 +39,7 @@ import { loadFromFileOnce } from '../shared/hook-settings.js';
 import { isObserverCaptureEnabled } from '../shared/observer-capture.js';
 import { isPluginDisabledInCodexConfig } from '../shared/plugin-state.js';
 import { GROK_BUILD_PLATFORM_SOURCE } from '../shared/platform-source.js';
+import { healSessionLauncher } from './heal-session-launcher.js';
 
 export interface HookCommandOptions {
   skipExit?: boolean;
@@ -110,6 +112,7 @@ async function executeHookPipeline(
   try {
     result = await handler.execute(input);
     await appendWrappedAnnouncement(input, event, result);
+    scheduleCloudSyncPanel(input, event);
     // MODEL_CONTEXT: the only stdout JSON emit, via the platform adapter.
     emitModelContext(adapter, result, { event, deadlineAt: hookDeadlineAt });
     delivered = await waitForModelContext();
@@ -174,6 +177,10 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
   // src/shared/hook-io.ts. Direct process.stderr.write calls are buffered.
   const adapter = getPlatformAdapter(platform);
   const handler = getEventHandler(event);
+
+  // Codex, T3 Code and other hosts have no Claude SessionStart
+  // ensure-launcher hook. Refresh a stale launcher here, fail-open.
+  healSessionLauncher(platform, event);
 
   try {
     return await executeHookPipeline(adapter, handler, platform, event, options, hookDeadlineAt);

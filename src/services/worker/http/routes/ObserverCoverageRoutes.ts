@@ -102,6 +102,8 @@ export class ObserverCoverageRoutes extends BaseRouteHandler {
         const report = inspectSessionObserverCoverage(store.db, settings, {
           platformSource: q.platformSource ?? 'claude-code',
           contentSessionId: q.sessionId,
+          ...(q.project ? { project: q.project } : {}),
+          ...(q.sinceEpochMs !== undefined ? { sinceEpochMs: q.sinceEpochMs } : {}),
           ...(q.fromPrompt !== undefined ? { fromPrompt: q.fromPrompt } : {}),
           ...(q.toPrompt !== undefined ? { toPrompt: q.toPrompt } : {}),
           ...(q.limit !== undefined ? { limit: q.limit } : {}),

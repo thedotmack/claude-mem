@@ -1,5 +1,6 @@
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { join } from 'path';
 import { logger } from './logger.js';
 import { toBmpSafe } from './bmp-safe.js';
@@ -74,7 +75,9 @@ export function unregisterCursorProject(registryFile: string, projectName: strin
 export function writeContextFile(workspacePath: string, context: string): void {
   const rulesDir = join(workspacePath, '.cursor', 'rules');
   const rulesFile = join(rulesDir, 'claude-mem-context.mdc');
-  const tempFile = `${rulesFile}.tmp`;
+  // Random name + exclusive create, as in claude-md-utils: a checkout can ship
+  // a predictable `.tmp` sibling, even as a symlink, and it must not be written.
+  const tempFile = `${rulesFile}.${randomUUID()}.tmp`;
 
   mkdirSync(rulesDir, { recursive: true });
 
@@ -93,8 +96,13 @@ ${toBmpSafe(context)}
 *Updated after last session. Use claude-mem's MCP search tools for more detailed queries.*
 `;
 
-  writeFileSync(tempFile, content);
-  renameSync(tempFile, rulesFile);
+  writeFileSync(tempFile, content, { flag: 'wx' });
+  try {
+    renameSync(tempFile, rulesFile);
+  } catch (error) {
+    try { unlinkSync(tempFile); } catch { /* best effort */ }
+    throw error;
+  }
 }
 
 export function configureCursorMcp(mcpJsonPath: string, mcpServerScriptPath: string): void {

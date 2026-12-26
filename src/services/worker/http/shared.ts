@@ -186,9 +186,6 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   const platformSource = normalizePlatformSource(payload.platformSource);
   const cwd = typeof payload.cwd === 'string' ? payload.cwd : '';
   const projectContext = cwd.trim() ? getProjectContext(cwd) : null;
-  // Same fallback as session init: an empty project makes cloud sync quarantine
-  // every content line the session produces (#4772).
-  const project = projectContext?.primary || 'unknown';
 
   if (cwd && isProjectExcluded(cwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) {
     return { ok: true, status: 'skipped', reason: 'project_excluded' };
@@ -251,6 +248,14 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: agentSkip.reason };
   }
 
+  const store = dbManager.getSessionStore();
+  const knownSessionId = projectContext ? null
+    : store.findSessionDbIdByContentSessionId(payload.contentSessionId, platformSource);
+  const sessionProject = knownSessionId === null ? undefined : store.getSessionById(knownSessionId)?.project;
+  // Hosts without a checkout name their project at init. An empty project
+  // would make cloud sync quarantine the session's content (#4772).
+  const project = projectContext?.primary || sessionProject || 'unknown';
+
   // TeamBrain shares whole folders, so an app the person did not include is
   // not saved in a shared one: no tool_uses row, no media, no observation.
   const teamAppHold = await teamAppGate(payload.mcpToolName ?? payload.toolName, platformSource, project, settings);
@@ -261,8 +266,6 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   if (isSessionMemoryFileCall(filterToolName, payload.toolInput, platformSource)) {
     return { ok: true, status: 'skipped', reason: 'session_memory_meta' };
   }
-
-  const store = dbManager.getSessionStore();
 
   let sessionDbId: number;
   let promptNumber: number;
@@ -441,26 +444,21 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     }
   }
 
+  if (!cwd) {
+    const log = project === 'unknown' ? logger.error : logger.debug;
+    log.call(logger, 'INGEST', 'Missing cwd when ingesting observation', {
+      sessionId: sessionDbId,
+      toolName: payload.toolName,
+      project,
+    });
+  }
   const queuedMessageId = sessionManager.queueObservation(sessionDbId, {
     tool_name: payload.toolName,
     tool_input: cleanedToolInput,
     tool_response: cleanedToolResponse,
     prompt_number: promptNumber,
     userRequest: privacy.prompt,
-    cwd: cwd || (() => {
-      // A host with no checkout (ODS, other HTTP hosts) names its project at
-      // session init and never sends a cwd; that is expected. Without a
-      // project from init, a missing cwd is a capture fault.
-      const sessionProject = store.getSessionById(sessionDbId)?.project;
-      const hostHasNoCheckout = !!sessionProject && sessionProject !== 'unknown';
-      const log = hostHasNoCheckout ? logger.debug : logger.error;
-      log.call(logger, 'INGEST', 'Missing cwd when ingesting observation', {
-        sessionId: sessionDbId,
-        toolName: payload.toolName,
-        project: sessionProject,
-      });
-      return '';
-    })(),
+    cwd,
     agentId: typeof payload.agentId === 'string' ? payload.agentId : undefined,
     agentType: typeof payload.agentType === 'string' ? payload.agentType : undefined,
     toolUseId: typeof payload.toolUseId === 'string' ? payload.toolUseId : undefined,

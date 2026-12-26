@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DATA_DIR } from '../../src/shared/paths.js';
+import { DATA_DIR, paths } from '../../src/shared/paths.js';
+import { captureProcessStartToken } from '../../src/shared/process-identity.js';
+import { validateWorkerPidFile } from '../../src/supervisor/index.js';
 import {
   parseNetstatListeningPids,
   parsePidLines,
@@ -407,6 +409,47 @@ describe('reclaimWedgedOwnedWorker (via reclaimUnresponsiveWorkerPort)', () => {
     // Two health re-probes, spaced apart, before any signal.
     expect(healthProbes()).toBe(2);
     expect(sleeps).toHaveLength(1);
+  });
+
+  // #8128: right after SIGKILL the PID can still read as alive with the same
+  // start token. This process stands in for that worker, and the fake kill
+  // leaves it alive.
+  describe('the killed worker\'s PID file', () => {
+    const pidFile = paths.workerPid();
+    const record = (pid: number) => ({
+      pid, port: 37777, startedAt: new Date(NOW_MS - 3_600_000).toISOString(),
+      startToken: captureProcessStartToken(pid) ?? undefined,
+    });
+    async function reclaimStillAliveWorker(recordedPid: number, listenersAfter: number[]) {
+      const owned = record(process.pid);
+      writeFileSync(pidFile, JSON.stringify(record(recordedPid)));
+      const { deps } = wedgedDeps({
+        owned, listenersBefore: [process.pid], listenersAfter,
+        identity: { startToken: owned.startToken ?? null, cmdline: 'bun /x/scripts/worker-service.cjs --daemon' },
+      });
+      return reclaimUnresponsiveWorkerPort(37777, deps);
+    }
+
+    it('is removed once the port is free, so the replacement is not refused as a duplicate', async () => {
+      try {
+        expect((await reclaimStillAliveWorker(process.pid, [])).reclaimed).toBe(true);
+        expect(validateWorkerPidFile({ logAlive: false })).toBe('missing');
+      } finally { rmSync(pidFile, { force: true }); }
+    });
+
+    it('stays when the port is still bound', async () => {
+      try {
+        expect((await reclaimStillAliveWorker(process.pid, [process.pid])).reclaimed).toBe(false);
+        expect(existsSync(pidFile)).toBe(true);
+      } finally { rmSync(pidFile, { force: true }); }
+    });
+
+    it('stays when a successor has already written its own', async () => {
+      try {
+        expect((await reclaimStillAliveWorker(process.ppid, [])).reclaimed).toBe(true);
+        expect(existsSync(pidFile)).toBe(true);
+      } finally { rmSync(pidFile, { force: true }); }
+    });
   });
 
   it('reclaims a wedged worker we own on Windows too', async () => {

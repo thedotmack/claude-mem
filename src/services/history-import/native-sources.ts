@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, posix, win32 } from 'node:path';
 import { codexForkThreadId, CODEX_IMPORTED_TURN_PREFIX, CODEX_INJECTED_PREFIXES } from '../prompt-import/readers.js';
+import { isPrivatePrompt } from '../../shared/deliverables-transcript.js';
 import { localWorkspaceRoot } from '../../utils/project-name.js';
-import { stripMemoryTags, stripSystemReminderBlocks } from '../../utils/tag-stripping.js';
+import { stripEditorContext, stripMemoryTags, stripSystemReminderBlocks } from '../../utils/tag-stripping.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import {
   messageTime,
@@ -62,6 +63,9 @@ export function unseenReplyText(seen: Set<string>, text: string): string {
   return prefix ? text.slice(prefix.length).trim() : text;
 }
 
+const isCodexInjected = (text: string) => CODEX_INJECTED_PREFIXES.some((prefix) => text.trimStart().startsWith(prefix));
+
+/** A turn whose prompt is entirely private is left out with its replies, as live capture leaves no record of it. */
 export function nativeChats(value: unknown, fallback: string, excluded: string, acceptCwd?: (cwd: string) => boolean) {
   const rows = Array.isArray(value) ? value.map(record) : [];
   const meta = rows.find((row) => row.type === 'session_meta');
@@ -99,6 +103,7 @@ export function nativeChats(value: unknown, fallback: string, excluded: string, 
     // For older forks without an identifiable child boundary, copied parent evidence cannot be dated safely.
     if (header.forked_from_id && !awaitingChildSettings) return { chats: [], recognized: true, skipped: 1 };
     let importedTurn = '';
+    let privateTurn = false;
     let cwd = sourceCwd(header.cwd);
     for (const row of rows) {
       const p = record(row.payload);
@@ -120,14 +125,27 @@ export function nativeChats(value: unknown, fallback: string, excluded: string, 
         (p.role !== 'assistant' && p.role !== 'user')
       )
         continue;
-      if (acceptCwd && !acceptCwd(cwd)) continue;
       const role = p.role;
       const blocks = Array.isArray(p.content) ? p.content.map(record) : [];
       const visible = blocks
         .filter((b) => b.type === (role === 'user' ? 'input_text' : 'output_text'))
         .map((b) => string(b.text))
         .join('\n');
-      if (role === 'user' && CODEX_INJECTED_PREFIXES.some((prefix) => visible.trim().startsWith(prefix))) continue;
+      if (role === 'user') {
+        // Codex can put its own instructions and the prompt in blocks of one message.
+        const typed = blocks
+          .filter((b) => b.type === 'input_text' && !isCodexInjected(string(b.text)))
+          .map((b) => string(b.text))
+          .join('\n')
+          .trim();
+        if (typed || blocks.some((b) => b.type === 'input_image')) privateTurn = isPrivatePrompt(typed);
+        if (isCodexInjected(visible)) continue;
+      }
+      if (acceptCwd && !acceptCwd(cwd)) continue;
+      if (privateTurn) {
+        skipped++;
+        continue;
+      }
       const text = stripMemoryTags(stripSystemReminderBlocks(visible));
       const timestampMs = messageTime(row.timestamp);
       // Some native rollouts have no message ID. The dated, role-qualified full native message has a stable digest.
@@ -149,15 +167,30 @@ export function nativeChats(value: unknown, fallback: string, excluded: string, 
     rows.filter((row) => row.type === 'user' && record(row.origin).kind).map((row) => string(row.sessionId)),
   );
   const responseTexts = new Map<string, Set<string>>();
+  const privateTurns = new Set<string>();
   for (const row of rows) {
     const session = string(row.sessionId);
     const messageId = string(row.uuid);
     const role = visibleClaudeRole(row, taggedSessions.has(session));
     if (!role || !session || !messageId) continue;
-    const cwd = sourceCwd(row.cwd);
-    if (acceptCwd && !acceptCwd(cwd)) continue;
     const msg = record(row.message);
     const visible = typeof msg.content === 'string' ? msg.content : plainTextBlocks(msg.content);
+    if (role === 'user') {
+      // A prompt or command starts a turn, also one with only an image or document. Tool results have neither.
+      const typed = stripSystemReminderBlocks(visible).trim();
+      const hasMedia =
+        Array.isArray(msg.content) && msg.content.map(record).some((b) => b.type === 'image' || b.type === 'document');
+      if ((typed || hasMedia) && !/^<(?:local-command-(?:caveat|stdout)|task-notification)>/i.test(typed)) {
+        if (isPrivatePrompt(stripEditorContext(typed))) privateTurns.add(session);
+        else privateTurns.delete(session);
+      }
+    }
+    const cwd = sourceCwd(row.cwd);
+    if (acceptCwd && !acceptCwd(cwd)) continue;
+    if (privateTurns.has(session)) {
+      skipped++;
+      continue;
+    }
     // Legacy exports can lack origin.kind. Native command wrappers and system notifications
     // are machine events even when serialized with role=user.
     if (

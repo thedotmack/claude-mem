@@ -106,6 +106,7 @@ describe('SessionStart TeamBrain brief', () => {
     );
     const [request] = teamBrain.requestsTo('/api/teambrain/brief');
     expect(request.query.get('project')).toBe('repo-project');
+    expect(request.query.get('team_id')).toBe(MOCK_TEAM.id);
     expect(request.authorization).toBe(`Bearer ${MOCK_SEAT_SETUP_TOKEN}`);
     // The cacheable worker route is asked for the local block only.
     expect(workerPaths.every(path => path.startsWith('/api/context/inject?'))).toBe(true);
@@ -124,6 +125,7 @@ describe('SessionStart TeamBrain brief', () => {
         { teambrainUrl: teamBrain.origin, syncToken: MOCK_SEAT_SETUP_TOKEN, syncUserId: MOCK_SEAT_USER_ID, teamId: MOCK_TEAM.id },
         'repo-project',
         2_000,
+        MOCK_TEAM.id,
       ]);
       const context = result.hookSpecificOutput?.additionalContext;
       expect(teamBrainLines(context)).toEqual([
@@ -145,13 +147,15 @@ describe('SessionStart TeamBrain brief', () => {
     expect(lines[0]).toStartWith(`[claude-mem] TeamBrain brief unavailable: could not reach 127.0.0.1:${offline.port}`);
   });
 
-  it('names a membership the server no longer has', async () => {
+  it('names a membership the server no longer has (both 404 and 403)', async () => {
     settings = joined();
-    teamBrain.state.brief = { status: 404, body: { error: 'not_a_member' } };
-    const result = await sessionStart();
-    expect(teamBrainLines(result.hookSpecificOutput?.additionalContext)).toEqual([
-      '[claude-mem] TeamBrain brief unavailable: this account is not in an active TeamBrain team',
-    ]);
+    for (const status of [404, 403]) {
+      teamBrain.state.brief = { status, body: { error: 'not_a_member' } };
+      const result = await sessionStart();
+      expect(teamBrainLines(result.hookSpecificOutput?.additionalContext)).toEqual([
+        '[claude-mem] TeamBrain brief unavailable: this account is not in an active TeamBrain team',
+      ]);
+    }
   });
 
   it('asks for no brief in a folder chosen to start without it, and still shows no TeamBrain promotion there', async () => {

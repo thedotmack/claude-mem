@@ -2,13 +2,16 @@ import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { logger } from '../../../../utils/logger.js';
 import {
-  clearTeamApps, heldSince, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
+  clearTeamApps, heldSince, isTeamProject, mergeTeamAppChoices, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
 } from '../../../../shared/team-apps.js';
-import type { FolderContextAnswer, TeamSharing, TeamSharingChange } from '../../../../shared/team-sharing.js';
+import {
+  classifyTeamApp, isTempOrFixtureFolder,
+  type FolderContextAnswer, type TeamSharing, type TeamSharingChange, type TeamSharingFolder,
+} from '../../../../shared/team-sharing.js';
 import { folderContextOf, saveFolderContext } from '../../../../shared/folder-context.js';
 import type { SettingsDefaults } from '../../../../shared/SettingsDefaultsManager.js';
 import {
-  fetchTeamBrainStatus, teamBrainConnection, teamProjectKey, updateTeamBrainMembership,
+  fetchTeamBrainStatus, singleSegmentProjects, teamBrainConnection, teamProjectFolderKey, teamProjectKey, updateTeamBrainMembership,
   type TeamBrainConnection, type TeamBrainFailure, type TeamBrainMembership, type TeamBrainSettings,
 } from '../../../../shared/teambrain.js';
 import { connectedApps, type ConnectedApp, type LocalTeamWork } from '../../../teambrain/connected-apps.js';
@@ -50,7 +53,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const connection = teamBrainConnection(this.readSettings());
     if (!connection) { res.json({ configured: false } satisfies TeamSharing); return; }
     const found = await this.findTeam(res, connection, BaseRouteHandler.firstString(req.query.team_id) || connection.teamId);
-    if (found) res.json(this.describe(found.team, readTeamApps(), this.readLocalWork()));
+    if (found) res.json(this.describe(found.team, readTeamApps(), this.readLocalWork(), connection));
   });
 
   private handleSave = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -76,22 +79,41 @@ export class TeamSharingRoutes extends BaseRouteHandler {
 
     const broadcasting = change.projects === null || change.projects.length > 0;
     const team = { ...found.team, broadcasting, projects: change.projects };
+    const updatedTeams = found.teams.map(other => other.id === team.id ? team : other);
     const before = readTeamApps();
-    const after = withMemberships(before ?? NOTHING_CHOSEN, found.teams.map(other => other.id === team.id ? team : other));
-    after.apps = { ...after.apps, ...chosen };
-    after.heldSince = heldSince(before, after, after.checkedAt);
+    const after = withMemberships(before ?? NOTHING_CHOSEN, updatedTeams);
+    const existingByTeam: Record<string, TeamApps['apps']> = { ...(after.byTeam ?? {}) };
+    const teamExisting = existingByTeam[team.id] ?? (before?.teams.includes(team.id) && !before.byTeam ? before.apps : {});
+    const nextTeamChoices = { ...teamExisting, ...chosen };
+    const nextByTeam = { ...existingByTeam, [team.id]: nextTeamChoices };
+    const sharingIds = updatedTeams.filter(other => other.broadcasting).map(other => other.id);
+    after.teams = [...new Set([...after.teams, team.id])];
+    after.byTeam = nextByTeam;
+    after.teamProjects = Object.fromEntries(updatedTeams.filter(other => other.broadcasting).map(other => [other.id, other.projects]));
+    after.apps = sharingIds.length > 0 ? mergeTeamAppChoices(sharingIds, nextByTeam) : nextTeamChoices;
+    // An app already used in a shared folder and not answered about is held back only from this save on.
+    const unanswered = (choices: TeamApps['apps']) => this.apps(before, work, team.id).some(app =>
+      !Object.hasOwn(choices, app.key) && app.projects.some(project => isTeamProject(change.projects, project)));
+    const cutoff = (next: TeamApps, choices: TeamApps['apps']) =>
+      heldSince(before, next, after.checkedAt) ?? (unanswered(choices) ? after.checkedAt : undefined);
+    after.heldSince = cutoff(after, nextTeamChoices);
     // Someone who shared with this team before app choices existed keeps what they have until they make one.
     const sharedBefore = found.team.broadcasting && found.team.projects?.length !== 0;
     const keep = before !== null || change.apps !== undefined || !sharedBefore;
 
     // Hold back first, then share: from here on a newly shared folder already
     // leaves out every app that was not included before this save as well.
+    const duringTeamChoices = Object.fromEntries(
+      Object.entries(nextTeamChoices).filter(([key, app]) => !app.included || teamExisting[key]?.included),
+    );
+    const duringByTeam = { ...existingByTeam, [team.id]: duringTeamChoices };
     const during: TeamApps = {
       ...after,
       projects: after.projects && union(after.projects, sharedProjects(found.teams)),
-      apps: Object.fromEntries(Object.entries(after.apps).filter(([key, app]) => !app.included || before?.apps[key]?.included)),
+      byTeam: duringByTeam,
+      apps: sharingIds.length > 0 ? mergeTeamAppChoices(sharingIds, duringByTeam) : duringTeamChoices,
     };
-    during.heldSince = heldSince(before, during, after.checkedAt);
+    during.heldSince = cutoff(during, duringTeamChoices);
     if (keep) writeTeamApps(during);
     const result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects: change.projects }, this.timeoutMs);
     if (result.ok) {
@@ -102,7 +124,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         res.status(500).json({ error: `The folders were shared, but which of them get context automatically was not saved: ${context.reason}` });
         return;
       }
-      res.json(this.describe(team, readTeamApps(), work));
+      res.json(this.describe(team, readTeamApps(), work, connection));
       return;
     }
     if (keep) {
@@ -123,44 +145,93 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     return { team, teams };
   }
 
-  private apps(saved: TeamApps | null, { registered, used, connectorNames }: LocalTeamWork): ConnectedApp[] {
-    const apps = connectedApps(registered, used, connectorNames);
+  private apps(saved: TeamApps | null, { projects, registered, used, connectorNames }: LocalTeamWork, teamId?: string): ConnectedApp[] {
+    const apps = connectedApps(registered, used, connectorNames, projects);
+    const knownSingleSegments = singleSegmentProjects([...projects, ...used.map(use => use.project)]);
     // An app held since its first use was never logged, so its folder is known only from the question about it.
     for (const [key, ask] of Object.entries(saved?.asks ?? {})) {
-      const project = teamProjectKey(ask.project);
+      const project = teamProjectFolderKey(ask.project, knownSingleSegments);
       const app = apps.find(candidate => candidate.key === key);
       if (!app) apps.unshift({ key, label: ask.label, projects: [project], accounts: [], local: false });
       else if (!app.projects.includes(project)) app.projects.push(project);
     }
-    for (const [key, { label }] of Object.entries(saved?.apps ?? {})) {
+    const savedChoices = (teamId && saved?.byTeam?.[teamId]) || saved?.apps || {};
+    for (const [key, { label }] of Object.entries(savedChoices)) {
       if (!apps.some(app => app.key === key)) apps.push({ key, label, projects: [], accounts: [], local: false });
     }
     return apps;
   }
 
-  private describe(team: TeamBrainMembership, saved: TeamApps | null, work: LocalTeamWork): TeamSharing {
+  private describe(
+    team: TeamBrainMembership,
+    saved: TeamApps | null,
+    work: LocalTeamWork,
+    connection: TeamBrainConnection,
+  ): TeamSharing {
     const shared = team.broadcasting ? team.projects : [];
-    // cmem.ai counts a repository's worktrees (repo/branch) as the repository, so they are one folder here.
-    const folders = new Map<string, string>();
-    for (const name of [...work.projects, ...(shared ?? [])]) {
-      const key = teamProjectKey(name);
+    const allNames = [...work.projects, ...(shared ?? [])];
+    const knownSingleSegments = singleSegmentProjects(allNames);
+    const folderKeyOf = (name: string): string => teamProjectFolderKey(name, knownSingleSegments);
+    // Path-mode worktrees (<repo>/<worktree>) fold into <repo> when <repo> exists as a single-segment folder;
+    // git-remote slugs (<owner>/<repo>) remain distinct unless they match the legacy claude-mem alias.
+    const folders = new Map<string, { label: string; observationCount: number; lastObservedAt: number | null; order: number }>();
+    let order = 0;
+    const seenNames = new Set<string>();
+    for (const name of allNames) {
+      if (seenNames.has(name)) continue;
+      seenNames.add(name);
+      const key = folderKeyOf(name);
       if (!key) continue;
-      const label = folders.get(key);
+      const existing = folders.get(key);
       const repository = name.split('/')[0].trim();
-      // The label is sent back as the folder to share, so it must still stand for this one.
-      if (label === undefined) folders.set(key, name);
-      else if (label !== name && teamProjectKey(repository) === key) folders.set(key, repository);
+      const stat = work.projectStats?.[name];
+      if (!existing) {
+        folders.set(key, {
+          label: name,
+          observationCount: stat?.observationCount ?? 0,
+          lastObservedAt: stat?.lastObservedAt ?? null,
+          order: order++,
+        });
+      } else {
+        if (existing.label !== name && (name.trim().toLowerCase() === key || teamProjectKey(repository) === key)) {
+          existing.label = name.trim().toLowerCase() === key ? name : repository;
+        }
+        if (stat) {
+          existing.observationCount += stat.observationCount;
+          if (stat.lastObservedAt !== null && (existing.lastObservedAt === null || stat.lastObservedAt > existing.lastObservedAt)) {
+            existing.lastObservedAt = stat.lastObservedAt;
+          }
+        }
+      }
     }
+    const sortedFolders: TeamSharingFolder[] = [...folders]
+      .sort(([, a], [, b]) => {
+        if (a.lastObservedAt !== null && b.lastObservedAt !== null && a.lastObservedAt !== b.lastObservedAt) {
+          return b.lastObservedAt - a.lastObservedAt;
+        }
+        if (a.lastObservedAt !== null && b.lastObservedAt === null) return -1;
+        if (a.lastObservedAt === null && b.lastObservedAt !== null) return 1;
+        return a.order - b.order;
+      })
+      .map(([key, entry]) => ({
+        key,
+        label: entry.label,
+        ...(work.projectStats ? { observationCount: entry.observationCount, lastObservedAt: entry.lastObservedAt } : {}),
+        ...(isTempOrFixtureFolder(entry.label) ? { isTempOrFixture: true } : {}),
+      }));
+    const teamChoices = saved?.byTeam?.[team.id]
+      ?? (saved?.teams.includes(team.id) && !saved.byTeam ? saved.apps : undefined);
     return {
       configured: true,
       chosen: saved !== null,
       team: { id: team.id, name: team.name },
-      projects: shared && [...new Set(shared.map(teamProjectKey))],
-      folders: [...folders].map(([key, label]) => ({ key, label })),
-      apps: this.apps(saved, work).map(app => {
+      projects: shared && [...new Set(shared.map(folderKeyOf))],
+      folders: sortedFolders,
+      workspaceUrl: `${connection.teambrainUrl}/teambrain/app?team=${encodeURIComponent(team.id)}&view=projects`,
+      apps: this.apps(saved, work, team.id).map(app => {
         // Choices made for other teams are not this team's: saving for a new team starts over (withMemberships).
-        const choice = saved?.teams.includes(team.id) ? saved.apps[app.key] : undefined;
-        return { ...app, choice: choice ? (choice.included ? 'included' : 'left_out') : null };
+        const choice = teamChoices?.[app.key];
+        return { ...app, category: classifyTeamApp(app.key), choice: choice ? (choice.included ? 'included' : 'left_out') : null };
       }),
       context: folderContextOf(this.readSettings()),
     };

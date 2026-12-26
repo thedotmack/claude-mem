@@ -193,6 +193,7 @@ Save a decision you are comfortable syncing, then check Cloud Sync for its arriv
 | `CLAUDE_MEM_CLOUD_SYNC_WS` | `'true'` | Try live updates when the server supports the current Realtime grant protocol. `'false'` uses HTTP polling only; sync correctness does not depend on Realtime. |
 | `CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING` | `'false'` | `'true'` polls every 30 seconds even with no sessions or browser tabs, and disables idle suspension. Intended for replicas such as the hosted viewer. With the default `'false'`, ordinary idle polling is every 5 minutes and suspends after an hour without activity. |
 | `CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID` | `''` | Stable identity of this machine. A fresh UUID is minted and persisted on first start. Don't edit it: every row is attributed to its origin device. |
+| `CLAUDE_MEM_CLOUD_SYNC_PANEL` | on (macOS) | `'off'` stops the small trial panel the Claude and Codex desktop apps can show after a compaction. It appears only during a Cloud Sync trial with no card saved, at most 3 times per trial. |
 | `CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME` | machine hostname | Human-readable label for this device. |
 | `CLAUDE_MEM_CLOUD_SYNC_CONTENT_BATCH_SIZE` | `'40'` | Ops per content flush page. 200-op pages timed out at 30s under hub `projection_busy`. Max 500. |
 | `CLAUDE_MEM_CLOUD_SYNC_REQUEST_TIMEOUT_MS` | `'90000'` | Content-push `AbortSignal` timeout. Must exceed the hub's 45s projection fetch; default matches the 90s projection lease. |

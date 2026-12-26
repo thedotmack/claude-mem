@@ -74,6 +74,17 @@ class Backup(unittest.TestCase):
         snap2 = snapshot.snapshot(out, live=self.live)
         self.assertEqual(snap, snap2)
 
+    def test_reusing_snapshot_as_source_preserves_it_and_its_sidecars(self):
+        out = os.path.join(self.tmp, "out")
+        snap = Path(snapshot.snapshot(out, live=self.live))
+        before = snap.read_bytes()
+        journal = Path(str(snap) + "-journal")
+        journal.write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "source"):
+            snapshot.snapshot(out, live=os.path.join(out, ".", snap.name))
+        self.assertEqual(snap.read_bytes(), before)
+        self.assertEqual(journal.read_bytes(), b"keep")
+
     def test_env_resolution_used_when_live_not_given(self):
         with patch.dict(os.environ, CLAUDE_MEM_DATA_DIR=os.path.dirname(self.live)):
             snap = snapshot.snapshot(os.path.join(self.tmp, "out2"))

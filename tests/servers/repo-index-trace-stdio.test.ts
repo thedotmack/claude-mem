@@ -229,7 +229,9 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
     mkdirSync(join(repo, 'src'), { recursive: true });
 
     writeFileSync(join(repo, 'src', 'ledger.ts'), 'export function writeLedgerEntry(n: number) {\n  return n * 100;\n}\n');
-    writeFileSync(join(repo, 'src', 'controller.py'), 'def 隔振控制器(): return 1\n');
+    writeFileSync(join(repo, 'src', '隔振控制器.py'), 'def 隔振控制器(): return 1\n');
+    writeFileSync(join(repo, 'src', '启动'), '#!/bin/sh\necho start\n');
+    writeFileSync(join(repo, '隔振控制器'), '#!/bin/sh\necho controller\n');
     writeFileSync(join(repo, 'src', 'checkout.ts'), "import { writeLedgerEntry } from './ledger';\nexport function pay(n: number) {\n  return writeLedgerEntry(n);\n}\n");
     const gitEnv = {
       ...process.env,
@@ -287,8 +289,30 @@ with closing(indexer.db(Path(${JSON.stringify(riDir)}))) as c:
           arguments: { query: '隔振控制器' },
         }) as CallToolResult;
         expect(exact.isError).toBeFalsy();
-        expect(text(exact)).toContain('src/controller.py:1');
+        expect(text(exact)).toContain('src/隔振控制器.py:1');
         expect(text(exact)).toContain('1 | def 隔振控制器()');
+
+        const file = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: 'src/隔振控制器.py' },
+        }) as CallToolResult;
+        expect(file.isError).toBeFalsy();
+        expect(text(file)).toContain('### Entry Points\n- `src/隔振控制器.py`');
+
+        const extensionless = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: '启动' },
+        }) as CallToolResult;
+        expect(extensionless.isError).toBeFalsy();
+        expect(text(extensionless)).toContain('### Entry Points\n- `src/启动`');
+
+        const explicitFile = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: './隔振控制器' },
+        }) as CallToolResult;
+        expect(explicitFile.isError).toBeFalsy();
+        expect(text(explicitFile)).toContain('### Entry Points\n- `隔振控制器`');
+        expect(text(file)).toContain('1 | def 隔振控制器()');
       });
     } finally {
       rmSync(tmp, { recursive: true, force: true });

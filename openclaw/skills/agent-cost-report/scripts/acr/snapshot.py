@@ -51,9 +51,12 @@ def snapshot(outdir, live=None):
                                 f"(set CLAUDE_MEM_DATA_DIR if it lives elsewhere)")
     os.makedirs(outdir, exist_ok=True)
     snap = os.path.join(outdir, SNAPSHOT_FILE)
-    for ext in ("", "-wal", "-shm", "-journal"):  # drop a stale snapshot from an earlier run
-        if os.path.exists(snap + ext):
-            os.remove(snap + ext)
+    stale = [snap + ext for ext in ("", "-wal", "-shm", "-journal") if os.path.exists(snap + ext)]
+    # A previous snapshot can itself be the input to an offline report.
+    if any(os.path.samefile(live, path) for path in stale):
+        raise ValueError("Snapshot output would overwrite the source database. Choose a different output directory.")
+    for path in stale:
+        os.remove(path)
     # copied from /workspace/weekly-cost-workflow/weekly_report.py:17
     # src = sqlite3.connect(f"file:{LIVE}?mode=ro", uri=True); dst = sqlite3.connect(SNAP); src.backup(dst); dst.close(); src.close()
     src = sqlite3.connect(Path(live).absolute().as_uri() + "?mode=ro", uri=True)

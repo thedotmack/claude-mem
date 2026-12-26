@@ -236,7 +236,7 @@ describe('local TeamBrain workspace reads', () => {
     const url = workerUrl + '/api/teambrain/brief/scoped?team_id=' + teamId + '&project=';
     const team = { id: teamId, name: 'Same name' };
     for (const [project, projectKey] of [['Pilot/feature', 'pilot'], ['TheDotMack/Claude-Mem/main', 'claude-mem'],
-      ['thedotmack/claude-mem-extra', 'thedotmack'], ['A'.repeat(200), 'a'.repeat(200)]]) {
+      ['TheDotMack/Claude-Mem-Extra', 'thedotmack'], ['Acme/Web/wt-1', 'acme'], ['A'.repeat(200), 'a'.repeat(200)]]) {
       const body = { team, text: 'Private update', projectKey };
       upstream.state.brief = { body };
       expect(await (await fetch(url + project, { headers })).json()).toEqual(body);
@@ -256,6 +256,7 @@ describe('local TeamBrain workspace reads', () => {
   });
 
   it('binds one effective viewer per local read and never forwards its proof', async () => {
+    settings = { ...settings, CLAUDE_MEM_TEAMBRAIN_TEAM_ID: teamId };
     const { headers, ack } = proof();
     upstream.state.brief = { body: { team: { id: teamId, name: 'Workspace' }, text: 'Pilot', projectKey: 'pilot' } };
     for (const path of routes) {
@@ -344,7 +345,13 @@ describe('local TeamBrain workspace reads', () => {
 
   it('never advertises ambiguous memberships or unsupported roles to the workspace picker', async () => {
     const { headers } = proof();
-    for (const roles of [['owner', 'member'], ['member', 'owner'], ['member', 'member'], ['admin'], [null]]) {
+    for (const allowedRole of ['owner', 'admin', 'billing', 'member']) {
+      upstream.state.status = { body: { teams: [{ id: teamId, name: 'Workspace', role: allowedRole, broadcasting: false, projects: null }] } };
+      const response = await fetch(workerUrl + '/api/teambrain/status', { headers });
+      expect(response.status).toBe(200);
+      expect((await response.json()).teams[0].role).toBe(allowedRole);
+    }
+    for (const roles of [['owner', 'member'], ['member', 'owner'], ['member', 'member'], ['superuser'], [null]]) {
       const teams = roles.map(role => ({ id: teamId, name: 'Private workspace', role, broadcasting: false, projects: null }));
       upstream.state.status = { body: { teams } };
       const response = await fetch(workerUrl + '/api/teambrain/status', { headers });
@@ -535,7 +542,11 @@ describe('GET /api/teambrain/brief', () => {
     expect(request.authorization).toBe(`Bearer ${MOCK_SEAT_SETUP_TOKEN}`);
     expect(request.userId).toBe(MOCK_SEAT_USER_ID);
     expect(request.query.get('project')).toBe('my-app');
-    expect(request.query.has('team_id')).toBe(false);
+    expect(request.query.get('team_id')).toBe(MOCK_TEAM.id);
+
+    settings = { ...settings, CLAUDE_MEM_TEAMBRAIN_TEAM_ID: '' };
+    await getBrief('my-app');
+    expect(upstream.requestsTo('/api/teambrain/brief')[1].query.has('team_id')).toBe(false);
   });
 
   it('says so plainly when the team has nothing for the project', async () => {
@@ -575,11 +586,11 @@ describe('GET /api/teambrain/brief', () => {
 });
 
 describe('POST /api/teambrain/search', () => {
-  it('posts the query and limit and relays the server text', async () => {
+  it('posts the query, limit, and optional project and relays the server text', async () => {
     upstream.state.search = { body: { results: [{ title: 'Use Postgres' }], text: 'Use Postgres — decided by ana' } };
-    const result = await postSearch({ query: 'database', limit: 3 });
+    const result = await postSearch({ query: 'database', limit: 3, project: 'acme/web' });
     expect(result).toEqual({ status: 200, text: 'Use Postgres — decided by ana' });
-    expect(upstream.requestsTo('/api/teambrain/search')[0].body).toEqual({ query: 'database', limit: 3 });
+    expect(upstream.requestsTo('/api/teambrain/search')[0].body).toEqual({ query: 'database', limit: 3, project: 'acme/web' });
   });
 
   it('says when nothing matched', async () => {
@@ -589,6 +600,8 @@ describe('POST /api/teambrain/search', () => {
   it('validates the body before calling out', async () => {
     expect((await postSearch({ query: '   ' })).status).toBe(400);
     expect((await postSearch({ query: 'ok', limit: 0 })).status).toBe(400);
+    expect((await postSearch({ query: 'ok', project: '   ' })).status).toBe(400);
+    expect((await postSearch({ query: 'ok', project: 'x'.repeat(201) })).status).toBe(400);
     expect(upstream.requests).toHaveLength(0);
   });
 

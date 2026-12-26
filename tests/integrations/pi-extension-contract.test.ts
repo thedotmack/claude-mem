@@ -243,6 +243,84 @@ describe('native Pi capture', () => {
     ]);
   });
 
+  it('keeps capturing a turn whose prompt was compacted out of the request', async () => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'long-turn');
+    await emit('tool_result', { toolName: 'read', toolCallId: 'before-compaction', content: 'file text' });
+    await emit('message_end', { message: { role: 'assistant', content: 'Reading the file' } });
+    // Pi compacts between two requests of one run: the prompt's entry stays on
+    // the branch, but the request carries a summary in its place.
+    await emit('session_before_compact');
+    branch.push({ type: 'compaction', id: 'compaction-1' });
+    messages = [messages[0], { role: 'compactionSummary', timestamp: ++stamp }];
+    const result = await request();
+    expect(result.messages[0].content).toContain('Useful project memory');
+    await emit('tool_result', { toolName: 'bash', toolCallId: 'after-compaction', content: 'tests pass' });
+    await emit('message_end', { message: { role: 'assistant', content: 'The parser is refactored' } });
+    await emit('agent_end');
+    expect(inits()).toHaveLength(1);
+    expect(calls.filter(call => call.route === '/api/sessions/observations').map(call => call.body.tool_use_id))
+      .toEqual(['before-compaction', 'after-compaction']);
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['The parser is refactored']);
+  });
+
+  it.each(['agent_end', 'session_shutdown'])('summarizes a compacted turn interrupted before its next reply on %s', async (ending: string) => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'interrupted-turn');
+    await emit('message_end', { message: { role: 'assistant', content: 'Reading the file' } });
+    await emit('session_before_compact');
+    branch.push({ type: 'compaction', id: 'compaction-1' });
+    messages = [messages[0], { role: 'compactionSummary', timestamp: ++stamp }];
+    await request();
+    await emit('message_end', { message: { role: 'assistant', content: [], stopReason: 'aborted' } });
+    await emit(ending);
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['Reading the file']);
+  });
+
+  it.each(['error', 'length'])('summarizes the final answer after Pi retries a reply that ended with %s', async (stopReason: string) => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'retried-turn');
+    const failed = { role: 'assistant', content: [], stopReason };
+    await emit('message_end', { message: failed });
+    await emit('agent_end', { messages: [failed] });
+    await request();
+    const answer = { role: 'assistant', content: 'The parser is refactored', stopReason: 'stop' };
+    await emit('message_end', { message: answer });
+    await emit('agent_end', { messages: [answer] });
+    await emit('agent_settled');
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['The parser is refactored']);
+  });
+
+  it('summarizes once when Pi gives up on a failing reply', async () => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'failed-turn');
+    await emit('message_end', { message: { role: 'assistant', content: 'Reading the file', stopReason: 'toolUse' } });
+    const failed = { role: 'assistant', content: [], stopReason: 'error' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await emit('message_end', { message: failed });
+      await emit('agent_end', { messages: [failed] });
+    }
+    expect(calls.some(call => call.route === '/api/sessions/summarize')).toBe(false);
+    await emit('agent_settled');
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['Reading the file']);
+  });
+
+  it('keeps a private turn excluded after its prompt is compacted out', async () => {
+    await emit('session_start');
+    initResponse = async () => Response.json({ sessionDbId: 42, skipped: true, reason: 'private' });
+    await ask('<private>secret</private>', 'private-long-turn');
+    branch.push({ type: 'compaction', id: 'compaction-1' });
+    messages = [messages[0], { role: 'compactionSummary', timestamp: ++stamp }];
+    expect(await request()).toBeUndefined();
+    await emit('tool_result', { toolName: 'read', content: 'private result' });
+    await emit('agent_end');
+    expect(calls.filter(call => call.body).map(call => call.route)).toEqual(['/api/sessions/init']);
+  });
+
   it('suppresses all private-turn context and capture, then accepts a public turn', async () => {
     await emit('session_start');
     initResponse = async () => Response.json({ sessionDbId: 42, skipped: true, reason: 'private' });
@@ -590,5 +668,44 @@ describe('native Pi capture', () => {
     expect(observations).toHaveLength(1);
     expect(observations[0].tool_response).not.toContain(secret);
     expect(observations[0].tool_response).toContain("<redacted type='anthropic_key'/>");
+  });
+
+  it("scopes injected context to Pi's own memory by default", async () => {
+    // The worker filters observations by the platform that recorded them, so
+    // the source parameter decides what a session can see. Pi must ask for its
+    // own source unless the user opted into every source (#4251).
+    const originalAllSources = process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    writeFileSync(join(tempDataDir, 'settings.json'), JSON.stringify({}));
+    try {
+      await emit('session_start');
+      const inject = calls.find(call => call.route === '/api/context/inject');
+      expect(inject).toBeDefined();
+      expect(inject!.url.searchParams.get('platform_source')).toBe('pi');
+    } finally {
+      if (originalAllSources === undefined) delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+      else process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES = originalAllSources;
+    }
+  });
+
+  it('injects context from every source when CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES is true', async () => {
+    // The Claude Code hook path, the OpenCode plugin and the OMP hook honor
+    // this switch; the Pi extension must too, or a user who moves between
+    // harnesses sees their earlier memories disappear. The settings file is
+    // the switch under test, so the env var is cleared first.
+    const originalAllSources = process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    writeFileSync(join(tempDataDir, 'settings.json'), JSON.stringify({
+      CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: 'true',
+    }));
+    try {
+      await emit('session_start');
+      const inject = calls.find(call => call.route === '/api/context/inject');
+      expect(inject).toBeDefined();
+      expect(inject!.url.searchParams.get('platform_source')).toBeNull();
+    } finally {
+      if (originalAllSources === undefined) delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+      else process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES = originalAllSources;
+    }
   });
 });

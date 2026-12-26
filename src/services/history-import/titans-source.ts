@@ -78,7 +78,8 @@ function words(store: SessionStore, a: Anchor, candidate: Candidate) {
   }
   userText = stripMemoryTags(userText || a.prompt).trim();
   assistantText = stripMemoryTags(assistantText).trim();
-  if (!userText || normalizeStoredPromptText(userText) !== a.prompt) return;
+  // valid() already matched a native turn to the stored prompt.
+  if (!userText || (!candidate.native && normalizeStoredPromptText(userText) !== a.prompt)) return;
   if (!assistantText) {
     if (a.platformSource === 'claude' || a.platformSource === 'codex') candidate.missing?.add(sessionDbId);
     return;

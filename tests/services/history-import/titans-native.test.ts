@@ -67,6 +67,23 @@ test('Claude Code matches older hook prompts, keeps only visible replies and sto
   expect(await scan('app')).toHaveLength(0);
 });
 
+test('a VS Code prompt is matched whether or not the editor context was recorded with it, except when it is private', async () => {
+  const { promptId } = prepare('claude');
+  const openFile = '<ide_opened_file>The user opened the file /app/a.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>';
+  const selection = `<ide_selection>The user selected the lines 1 to 900 from /app/a.ts:\n${'x = 1;\n'.repeat(900)}</ide_selection>`;
+  const recordAndScan = (recorded: string, context: string, typed: string) => {
+    store.db.run('UPDATE user_prompts SET prompt_text=?', [recorded]);
+    write(join(claude, 'session.jsonl'), [
+      message('user', [{ type: 'text', text: context }, { type: 'text', text: typed }]), message('assistant', 'answer'),
+    ]);
+    return scan();
+  };
+  for (const [recorded, context] of [['ask', openFile], [openFile + '\nask', openFile], ['ask', selection]]) {
+    expect(await recordAndScan(recorded, context, 'ask')).toMatchObject([{ promptId, userText: 'ask', assistantText: 'answer' }]);
+  }
+  expect(await recordAndScan(openFile, openFile, '<private>secret</private>')).toHaveLength(0);
+});
+
 test('neither duplicate direction is accepted and machine or damaged input cannot lend an answer', async () => {
   const { id } = prepare('claude');
   const file = join(claude, 'session.jsonl');

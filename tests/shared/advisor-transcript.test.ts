@@ -69,6 +69,17 @@ describe('extractAdvisorCallsFromJsonl', () => {
     expect(calls[0].occurredAtEpoch).toBe(Date.parse('2026-07-06T05:00:01.000Z'));
   });
 
+  it('reads the question as typed, without the file open in VS Code', () => {
+    const question = (typed: string) => extractAdvisorCallsFromJsonl([
+      userLine('<ide_opened_file>The user opened the file /app/a.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>\n' + typed),
+      advisorCallLine('srvtoolu_001'),
+      advisorResultLine('srvtoolu_001', 'advice'),
+    ].join('\n'))[0].lastUserMessage;
+    expect(question('why is this failing?')).toBe('why is this failing?');
+    // isPrivatePrompt decides on this text whether the advice is kept.
+    expect(question('<private>plan the layoffs</private>')).toBe('<private>plan the layoffs</private>');
+  });
+
   it('starts a new image-only turn without replaying earlier advice or its prompt text', () => {
     const jsonl = [
       userLine('old question'), advisorCallLine('old'), advisorResultLine('old', 'old advice'),

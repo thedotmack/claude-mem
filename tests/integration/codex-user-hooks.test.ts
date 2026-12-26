@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import type { SpawnSyncReturns } from 'child_process';
@@ -362,6 +362,27 @@ describe('doctor: Codex hooks row', () => {
 
     expect(result?.status).toBe('ok');
     expect(result?.detail).toContain('/hooks');
+  });
+
+  it('warns when Codex is still running a launcher older than the installed plugin', () => {
+    enablePlugin();
+    const launcherPath = join(codexHome, 'bin', 'claude-mem');
+    mkdirSync(join(codexHome, 'bin'));
+    writeFileSync(launcherPath, '#!/bin/sh\necho 8\n');
+    chmodSync(launcherPath, 0o755);
+    registerCodexUserHooks({ codexHome, hookDefinitionsPath: HOOK_DEFINITIONS_PATH, launcherPath, platform: 'linux' });
+
+    const result = codexHooksCheck({
+      codexHome,
+      hookDefinitionsPath: HOOK_DEFINITIONS_PATH,
+      launcherPath,
+      platform: 'linux',
+      expectedProtocol: 9,
+    });
+
+    expect(result?.status).toBe('warn');
+    expect(result?.detail).toContain('speaks protocol 8');
+    expect(result?.detail).toContain('installed plugin expects 9');
   });
 
   it('warns when the launcher the registered hooks run is missing', () => {

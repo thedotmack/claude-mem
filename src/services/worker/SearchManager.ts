@@ -360,17 +360,20 @@ export class SearchManager {
    * `obs_type` (merged with any explicit obs_type), and scope the search to
    * observations — the only category obs_type applies to.
    */
-  private resolveTypeFilters(type: any, obs_type: any): { category: any; effectiveObsType: any } {
+  private resolveTypeFilters(type: any, obs_type: any, concepts?: string[], files?: string[]): { category: any; effectiveObsType: any } {
     const CATEGORY_TYPES = ['all', 'observations', 'sessions', 'prompts'];
     const obsTypeValues = this.obsTypeValues(obs_type);
 
     if (type == null) {
-      // obs_type only applies to observations. Without this scope it left the
-      // sessions and prompts collections on, so a bugfix filter returned every
-      // summary and prompt as well. `type` already did this since #3281.
-      return obsTypeValues.length > 0
-        ? { category: 'observations', effectiveObsType: obsTypeValues }
-        : { category: type, effectiveObsType: obs_type };
+      // obs_type and concepts only apply to observations. Without this scope they
+      // left the sessions and prompts collections on, so a bugfix filter returned
+      // every summary and prompt as well. `type` already did this since #3281.
+      // files applies to observations and summaries; prompts record no files.
+      return {
+        category: obsTypeValues.length > 0 || concepts?.length ? 'observations'
+          : files?.length ? ['observations', 'sessions'] : type,
+        effectiveObsType: obsTypeValues.length > 0 ? obsTypeValues : obs_type,
+      };
     }
 
     const typeValues = Array.isArray(type) ? type : [type];
@@ -536,7 +539,7 @@ export class SearchManager {
     // and returns nothing. Reconcile the two meanings: when `type` is not one
     // of the known categories, treat it as an alias for `obs_type` and scope
     // the search to observations, so the documented behavior actually holds.
-    const { category, effectiveObsType } = this.resolveTypeFilters(type, obs_type);
+    const { category, effectiveObsType } = this.resolveTypeFilters(type, obs_type, concepts, files);
     assertSearchHasQueryOrFilter({
       query,
       project: options.project ?? options.projects?.[0],

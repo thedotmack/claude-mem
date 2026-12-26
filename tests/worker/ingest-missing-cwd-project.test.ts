@@ -1,4 +1,4 @@
-// Issue #4772: when a hook payload arrives without a cwd, the observation and
+// Issue #4772: when neither cwd nor a project is available, the observation and
 // advisor-call ingest paths must register the session's project as 'unknown' —
 // the same fallback session init uses — instead of the empty string. Empty
 // project rows make cloud sync quarantine every content line they produce
@@ -76,7 +76,7 @@ afterEach(() => {
   store.close();
 });
 
-describe('ingest without a cwd registers the project as unknown (#4772)', () => {
+describe('project resolution during ingest (#4772)', () => {
   it.each([
     ['obs-no-cwd', undefined, 'toolu_obs_nocwd'],
     ['obs-blank-cwd', '   ', 'toolu_obs_blank'],
@@ -93,6 +93,33 @@ describe('ingest without a cwd registers the project as unknown (#4772)', () => 
 
     expect(result).toMatchObject({ ok: true });
     expect(projectOf(contentSessionId)).toBe('unknown');
+    expect(store.queryToolUses({ contentSessionId }).map(row => row.project)).toEqual(['unknown']);
+  });
+
+  it('still checks a blank cwd against wildcard project exclusions', async () => {
+    settingsSpies[0].mockImplementation(() => ({
+      ...SettingsDefaultsManager.getAllDefaults(),
+      CLAUDE_MEM_EXCLUDED_PROJECTS: '*',
+    }));
+    const result = await ingestObservation({
+      contentSessionId: 'excluded-blank', cwd: '   ', toolName: 'Bash', toolUseId: 'toolu_excluded',
+    });
+
+    expect(result).toEqual({ ok: true, status: 'skipped', reason: 'project_excluded' });
+    expect(projectOf('excluded-blank')).toBeUndefined();
+    expect(sessionManager.queueObservation).not.toHaveBeenCalled();
+  });
+
+  it('uses a valid cwd for the tool even when the session has a different project', async () => {
+    const contentSessionId = 'changed-checkout';
+    store.createSDKSession(contentSessionId, 'original', 'first prompt');
+    await ingestObservation({
+      contentSessionId, platformSource: 'claude', cwd: '/workspace/current-checkout',
+      toolName: 'Bash', toolUseId: 'toolu_current', toolInput: { command: 'ls' },
+    });
+
+    expect(store.queryToolUses({ contentSessionId }).map(row => row.project)).toEqual(['current-checkout']);
+    expect(projectOf(contentSessionId)).toBe('original');
   });
 
   it('advisor-call ingest falls back to unknown when the payload has no cwd', async () => {
@@ -214,24 +241,31 @@ describe('missing-cwd log level depends on whether the session has a project', (
     return spy.mock.calls.filter(call => String(call[1]).includes('Missing cwd'));
   }
 
-  it('a host with no checkout whose session init set the project logs at debug, not error', async () => {
+  it('uses the initialized project on the same platform and logs at debug without a checkout', async () => {
     // ODS and other HTTP hosts have no checkout: init names the project and
     // every observation arrives without a cwd. That is expected, not a fault.
-    store.createSDKSession('ods-no-checkout', 'ods/abc123', 'first prompt', undefined, 'ods');
+    const contentSessionId = 'ods-no-checkout';
+    store.createSDKSession(contentSessionId, 'other-project', 'other prompt', undefined, 'claude');
+    const sessionDbId = store.createSDKSession(contentSessionId, 'ods/abc123', 'first prompt', undefined, 'ods');
 
-    const result = await ingestObservation({
-      contentSessionId: 'ods-no-checkout',
+    const payload = {
+      contentSessionId,
       platformSource: 'ods',
       toolName: 'ODSConversation',
+      toolUseId: 'ods:turn-1:answer',
       toolInput: { request: 'x' },
       toolResponse: { answer: 'y' },
-    });
+    };
 
-    expect(result).toMatchObject({ ok: true });
+    expect(await ingestObservation(payload)).toEqual({ ok: true, sessionDbId });
     expect(sessionManager.queueObservation).toHaveBeenCalledTimes(1);
     expect(missingCwdCalls(loggerSpies[3])).toHaveLength(0);
     expect(missingCwdCalls(loggerSpies[0])).toHaveLength(1);
-    expect(projectOf('ods-no-checkout')).toBe('ods/abc123');
+    expect(store.getSessionById(sessionDbId)?.project).toBe('ods/abc123');
+    const projects = () => store.queryToolUses({ contentSessionId }).map(row => row.project);
+    expect(projects()).toEqual(['ods/abc123']);
+    await ingestObservation(payload);
+    expect(projects()).toEqual(['ods/abc123']);
   });
 
   it('a missing cwd with no project from init still logs an error', async () => {

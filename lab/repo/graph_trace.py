@@ -188,7 +188,6 @@ def trace(
 ):
     """One-shot structural trace combining graph traversal with reviewed checkout decisions."""
     idx = Index(c, root, query=query)
-    raw_rows = idx.rank(query, expand=False, include_stale=True)
 
     vis_cache = {}
 
@@ -196,6 +195,34 @@ def trace(
         if p not in vis_cache:
             vis_cache[p] = _safe_visible(root, p, patterns)
         return vis_cache[p]
+
+    # Explicit file queries must work even when the name yields no word
+    # postings (file.ts, id.py, or a non-ASCII name). Match only indexed paths,
+    # not arbitrary disk paths; keep the usual visibility and five-entry cap.
+    literal = query.strip()
+    if "/" in literal:
+        path = literal.removeprefix("./")
+        exact_paths = [path] if path in idx.stamps else []
+    elif "." in literal or not any(
+        visible(p) for p in idx.exact.get(literal.lower(), {})
+    ):
+        # Bare extensionless names can also be symbols. Keep an exact visible
+        # declaration ahead of a basename; "./name" explicitly selects a file.
+        exact_paths = [p for p in idx.stamps if p.rsplit("/", 1)[-1] == literal]
+    else:
+        exact_paths = []
+    if exact_paths:
+        raw_rows = []
+        for path in sorted(
+            exact_paths,
+            key=lambda p: (classify_file(p)[0] in ("generated", "fixture"), p),
+        ):
+            if visible(path):
+                raw_rows.append((path, None))
+                if len(raw_rows) == 5:
+                    break
+    else:
+        raw_rows = idx.rank(query, expand=False, include_stale=True)
 
     entry_points = []
     stale_files = []

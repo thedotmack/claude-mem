@@ -11,6 +11,7 @@ import {
   realpathSync
 } from 'fs';
 import { execSync } from 'child_process';
+import { randomUUID } from 'crypto';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { formatTime, groupByDate, parseJsonArray } from '../shared/timeline-formatting.js';
 import { epochMs } from '../shared/epoch-ms.js';
@@ -18,13 +19,22 @@ import { MILLIS_EPOCH_FLOOR } from '../services/telemetry/common.js';
 import { isDirectChild, normalizePath } from '../shared/path-utils.js';
 import { logger } from '../utils/logger.js';
 import { getProjectContext } from '../utils/project-name.js';
-import { replaceTaggedContent } from '../utils/claude-md-utils.js';
+import {
+  getTargetFilename,
+  isContextFilename,
+  isExcludedFolder,
+  isExcludedUnsafeDirectory,
+  parseFolderListSetting,
+  replaceTaggedContent
+} from '../utils/claude-md-utils.js';
 import { findContextBlockRange } from '../utils/context-injection.js';
 import { toBmpSafe } from '../utils/bmp-safe.js';
 import { ensureDirectoryExists, resolveSymlinkWriteTarget } from '../shared/atomic-json.js';
 import { paths } from '../shared/paths.js';
 import { streamRows } from '../services/sqlite/stream-rows.js';
+import { foldSqliteProjectKey, projectReadKeys } from '../services/sqlite/project-read-keys.js';
 import { parseContextCountValue } from '../shared/context-count.js';
+import { tableCellText } from '../services/worker/FormattingService.js';
 
 const DB_PATH = paths.database();
 const SETTINGS_PATH = paths.settings();
@@ -291,22 +301,45 @@ function findObservationsByFolders(
 }
 
 /**
- * Stream one project's observations newest first across both epoch units.
+ * Stream one project's observations newest first across both epoch units:
+ * its own rows and the rows merged into it, through every key the project
+ * reads (`projectReadKeys`: stored spellings, and whole merges followed down
+ * the chain, as the viewer and search read it).
  * Each prepared statement walks one indexed range (`>= MILLIS_EPOCH_FLOOR` or
  * `< MILLIS_EPOCH_FLOOR`) in `created_at_epoch DESC, id DESC` order; merging
- * the two heads by normalized time yields the true newest-first order while
- * still stopping as soon as the folder pages are full. Both statements are
+ * the heads by normalized time yields the true newest-first order while
+ * still stopping as soon as the folder pages are full. All statements are
  * finalized when the generator finishes, including on an early break.
  */
 function* mergeObservationsNewestFirst(db: Database, project: string): Generator<ObservationRow> {
-  const statements = [`>= ${MILLIS_EPOCH_FLOOR}`, `< ${MILLIS_EPOCH_FLOOR}`].map(range => db.prepare(`
+  // generate opens the database read-only without running migrations, so a
+  // database without merge stamps reads the project's own rows only.
+  const hasMergeStamps = ['observations', 'session_summaries'].every(table =>
+    db.query("SELECT 1 FROM pragma_table_info(?) WHERE name = 'merged_into_project'").get(table) !== null);
+  // One key per case-folded spelling: the queries compare COLLATE NOCASE, so
+  // two spellings of one key would stream the same rows twice.
+  const keys = hasMergeStamps
+    ? [...new Map(projectReadKeys(db, [project]).map(key => [foldSqliteProjectKey(key), key])).values()]
+    : [project];
+  const keyList = keys.map(() => '?').join(', ');
+  // Merged rows get their own statements: one `project IN (...) OR merged_into_project IN (...)`
+  // query cannot walk either index in order, so it would sort the whole project.
+  // A row stored under a read key is listed by its own key's statement only.
+  const scopes = keys.flatMap(key => [
+    { sql: 'o.project COLLATE NOCASE = ?', params: [key] },
+    ...(hasMergeStamps
+      ? [{ sql: `o.merged_into_project COLLATE NOCASE = ? AND o.project COLLATE NOCASE NOT IN (${keyList})`, params: [key, ...keys] }]
+      : []),
+  ]);
+  const ranges = [`>= ${MILLIS_EPOCH_FLOOR}`, `< ${MILLIS_EPOCH_FLOOR}`];
+  const statements = scopes.flatMap(scope => ranges.map(range => ({ params: scope.params, statement: db.prepare(`
     SELECT o.*
     FROM observations o
-    WHERE o.project COLLATE NOCASE = ? AND o.created_at_epoch ${range}
+    WHERE ${scope.sql} AND o.created_at_epoch ${range}
     ORDER BY o.created_at_epoch DESC, o.id DESC
-  `));
+  `) })));
   try {
-    const streams = statements.map(statement => (streamRows(statement, project) as Iterable<ObservationRow>)[Symbol.iterator]());
+    const streams = statements.map(({ statement, params }) => (streamRows(statement, ...params) as Iterable<ObservationRow>)[Symbol.iterator]());
     const heads = streams.map(stream => stream.next());
     while (true) {
       let pick = -1;
@@ -329,7 +362,7 @@ function* mergeObservationsNewestFirst(db: Database, project: string): Generator
       heads[pick] = streams[pick].next();
     }
   } finally {
-    for (const statement of statements) statement.finalize();
+    for (const { statement } of statements) statement.finalize();
   }
 }
 
@@ -370,7 +403,7 @@ function formatObservationsForClaudeMd(observations: FolderObservation[]): strin
         lastTime = time;
 
         const icon = getTypeIcon(obs.type);
-        const title = obs.title || 'Untitled';
+        const title = tableCellText(obs.title || 'Untitled');
         const tokens = estimateTokens(obs);
 
         lines.push(`| #${obs.id} | ${timeDisplay} | ${icon} | ${title} | ~${tokens} |`);
@@ -388,7 +421,7 @@ function writeClaudeMdToFolder(folderPath: string, newContent: string): void {
 
   if (resolvedPath.includes('/.git/') || resolvedPath.includes('\\.git\\') || resolvedPath.endsWith('/.git') || resolvedPath.endsWith('\\.git')) return;
 
-  const claudeMdPath = path.join(folderPath, 'CLAUDE.md');
+  const claudeMdPath = path.join(folderPath, getTargetFilename());
 
   if (!existsSync(folderPath)) {
     throw new Error(`Folder does not exist: ${folderPath}`);
@@ -406,9 +439,16 @@ function writeClaudeMdToFolder(folderPath: string, newContent: string): void {
   // A symlinked CLAUDE.md stays a symlink: write onto its final target.
   const writeTarget = resolveSymlinkWriteTarget(claudeMdPath);
   ensureDirectoryExists(path.dirname(writeTarget));
-  const tempFile = `${writeTarget}.tmp`;
-  writeFileSync(tempFile, finalContent);
-  renameSync(tempFile, writeTarget);
+  // Random name + exclusive create, as in claude-md-utils: a checkout can ship
+  // a predictable `.tmp` sibling, even as a symlink, and it must not be written.
+  const tempFile = `${writeTarget}.${randomUUID()}.tmp`;
+  writeFileSync(tempFile, finalContent, { flag: 'wx' });
+  try {
+    renameSync(tempFile, writeTarget);
+  } catch (error) {
+    try { unlinkSync(tempFile); } catch { /* best effort */ }
+    throw error;
+  }
 }
 
 function regenerateFolder(
@@ -461,7 +501,8 @@ function processAllFoldersForGeneration(
   workingDir: string,
   project: string,
   dryRun: boolean,
-  observationLimit: number
+  observationLimit: number,
+  excludePaths: string[]
 ): number {
   const foldersArray = Array.from(trackedFolders).sort();
   const relativeFolders = foldersArray.map(folder => path.relative(workingDir, folder));
@@ -472,10 +513,19 @@ function processAllFoldersForGeneration(
 
   let successCount = 0;
   let skipCount = 0;
+  let excludedCount = 0;
   let errorCount = 0;
 
   for (const [i, absoluteFolder] of foldersArray.entries()) {
     const relativeFolder = relativeFolders[i];
+
+    // Skipped here, not before the scan: without its folder in the scan, an
+    // excluded src/auth edit from another checkout would be filed under auth.
+    if (isExcludedUnsafeDirectory(absoluteFolder, workingDir) || isExcludedFolder(absoluteFolder, excludePaths)) {
+      logger.debug('CLAUDE_MD', `Skipping excluded folder: ${relativeFolder}`);
+      excludedCount++;
+      continue;
+    }
 
     const result = regenerateFolder(
       absoluteFolder,
@@ -504,6 +554,7 @@ function processAllFoldersForGeneration(
     totalFolders: foldersArray.length,
     withObservations: successCount,
     noObservations: skipCount,
+    excluded: excludedCount,
     errors: errorCount,
     dryRun
   });
@@ -515,6 +566,7 @@ export async function generateClaudeMd(dryRun: boolean): Promise<number> {
   const workingDir = process.cwd();
   const settings = SettingsDefaultsManager.loadFromFile(SETTINGS_PATH);
   const observationLimit = parseContextCountValue(settings.CLAUDE_MEM_CONTEXT_OBSERVATIONS) ?? 50;
+  const excludePaths = parseFolderListSetting(settings, 'CLAUDE_MEM_FOLDER_MD_EXCLUDE');
 
   logger.info('CLAUDE_MD', 'Starting CLAUDE.md generation', {
     workingDir,
@@ -538,7 +590,7 @@ export async function generateClaudeMd(dryRun: boolean): Promise<number> {
   }
 
   try {
-    return processAllFoldersForGeneration(trackedFolders, workingDir, project, dryRun, observationLimit);
+    return processAllFoldersForGeneration(trackedFolders, workingDir, project, dryRun, observationLimit, excludePaths);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     logger.error('CLAUDE_MD', 'Fatal error during CLAUDE.md generation', {
@@ -614,6 +666,8 @@ export async function cleanClaudeMd(dryRun: boolean): Promise<number> {
   });
 
   const filesToProcess: string[] = [];
+  // `generate` writes to every tracked folder, a committed `.vscode` or `dist` too.
+  const trackedFolders = getTrackedFolders(workingDir);
 
   function walkForClaudeMd(dir: string): void {
     const ignorePatterns = [
@@ -628,10 +682,10 @@ export async function cleanClaudeMd(dryRun: boolean): Promise<number> {
         const fullPath = path.join(dir, entry.name);
 
         if (entry.isDirectory()) {
-          if (!ignorePatterns.includes(entry.name)) {
+          if (!ignorePatterns.includes(entry.name) || trackedFolders.has(fullPath)) {
             walkForClaudeMd(fullPath);
           }
-        } else if (entry.name === 'CLAUDE.md') {
+        } else if (isContextFilename(entry.name, false)) {
           try {
             const content = readFileSync(fullPath, 'utf-8');
             if (findContextBlockRange(content)) {

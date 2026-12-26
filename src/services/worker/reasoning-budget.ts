@@ -189,7 +189,15 @@ function isMandatoryReasoningRejection(lower: string): boolean {
     || lower.includes('cannot disable')
     || lower.includes('does not support none')
     || lower.includes('reasoning is required')
-    || lower.includes('requires reasoning');
+    || lower.includes('requires reasoning')
+    // MiniMax M3.1/M4: "requires adaptive thinking; thinking.type=\"disabled\"
+    // (including reasoning.effort=none) is not allowed". The endpoint always
+    // thinks and refuses a request that asks it not to, so this is the same
+    // refusal as OpenRouter's "cannot be disabled" (#5265): the request is
+    // resent once without the field.
+    || lower.includes('requires adaptive thinking')
+    || lower.includes('thinking.type="disabled"')
+    || lower.includes("thinking.type='disabled'");
 }
 
 /**
@@ -220,7 +228,10 @@ export function isUnknownReasoningParameter(text: string): boolean {
  */
 export function isReasoningDisabledRejection(text: string): boolean {
   const lower = text.toLowerCase();
-  return lower.includes('reasoning') && isMandatoryReasoningRejection(lower);
+  // namesReasoning, not a bare "reasoning" substring: MiniMax reports the
+  // same refusal as "requires adaptive thinking; thinking.type=\"disabled\"",
+  // and an endpoint may name the field it refuses only as thinking.
+  return namesReasoning(text) && isMandatoryReasoningRejection(lower);
 }
 
 /**

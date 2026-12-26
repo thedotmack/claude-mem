@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-for (const integration of ['cursor', 'grok']) {
+for (const integration of ['cursor', 'grok', 'windsurf']) {
   describe(`${integration} context publication over HTTP`, () => {
     for (const [scenario, expected] of [
       ['reversed', 'newer snapshot'],

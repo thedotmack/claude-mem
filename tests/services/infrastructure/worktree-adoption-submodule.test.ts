@@ -221,6 +221,23 @@ it('still adopts a deinitialized submodule without recursing into its empty chec
   expect(result.orphanedWorktrees).toEqual(['react/peerless']);
 }, 30_000);
 
+it('finds the superproject from a submodule that is only live in a linked worktree, and keeps its rows (#7819)', async () => {
+  const fx = buildFixture();
+  git(fx.superproject, 'submodule', 'deinit', '--force', '--', 'peerless');
+  const worktree = path.join(tempRoot!, 'feature');
+  git(fx.superproject, 'worktree', 'add', '-b', 'feature', worktree);
+  git(worktree, '-c', 'protocol.file.allow=always', 'submodule', 'update', '--init');
+
+  const result = await adoptMergedWorktrees({
+    repoPath: path.join(worktree, 'peerless'),
+    dataDirectory: fx.dataDirectory
+  });
+
+  expect(result.repoPath).toBe(fx.superproject);
+  expect(result.orphanedWorktrees).toEqual([]);
+  expect(mergedInto(fx.dbPath, fx.obsId)).toBeNull();
+}, 30_000);
+
 it('keeps sessions and observations in distinct ..-prefixed submodule paths', async () => {
   const fx = buildFixture();
   const origin = path.join(tempRoot!, 'shared-origin');

@@ -25,6 +25,7 @@ import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/Set
 import { maxConcurrentAgents } from '../../shared/max-concurrent-agents.js';
 import { logger } from '../../utils/logger.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { resolveClaudeEffort } from '../../sdk/hardened-options.js';
 import { activeRuleStatements, dismissedRuleStatements, FOCUS_BATCH, groupingInput, preferenceRule, readGoals, readLedger, REFRESH_CLI_READ_COMMANDS, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type ActiveRuleSummary, type DismissedRule, type RefusedStoryPreference, type PreferenceRule, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
 import { OWNER_REFRESH_REASON } from './auto-refresh-worker.mjs';
 import { FOCUS_AUTO_PLACE_THRESHOLD, judgeFocusBatch, placesAlone, type FocusJudge, type FocusJudgement } from './focus-judge.mjs';
@@ -79,17 +80,22 @@ export const STEP_MODEL_SETTINGS = {
   api: 'CLAUDE_MEM_WORK_VIEW_API_MODEL',
 } as const satisfies Record<TaskAgentId, keyof SettingsDefaults>;
 
+/** The effort every Claude Code step asks for (#8040). Empty sends none. */
+export const CLAUDE_EFFORT_SETTING = 'CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT' as const satisfies keyof SettingsDefaults;
+
 /** The models each step runs on, read from settings at the start of every run so a change applies without a restart.
- * An override replaces only the model: Codex keeps each step's reasoning effort. */
+ * A model override replaces only the model: Codex keeps each step's reasoning effort. */
 export function resolveStepModels(dataDir: string): Record<Step, StepModels> {
   const settings = SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true });
   const overrides = (Object.entries(STEP_MODEL_SETTINGS) as Array<[TaskAgentId, keyof SettingsDefaults]>)
     .map(([agent, key]) => [agent, String(settings[key] ?? '').trim()] as const)
     .filter(([, model]) => model);
-  if (!overrides.length) return STEP_MODELS;
+  const claudeEffort = resolveClaudeEffort(settings[CLAUDE_EFFORT_SETTING], CLAUDE_EFFORT_SETTING);
+  if (!overrides.length && !claudeEffort) return STEP_MODELS;
   const withOverrides = (models: StepModels): StepModels => {
     const result: StepModels = { ...models };
     for (const [agent, model] of overrides) result[agent] = { ...models[agent], model };
+    if (claudeEffort) result['claude-code'] = { ...result['claude-code'], reasoningEffort: claudeEffort };
     return result;
   };
   return Object.fromEntries((Object.keys(STEP_MODELS) as Step[]).map(step => [step, withOverrides(STEP_MODELS[step])])) as Record<Step, StepModels>;

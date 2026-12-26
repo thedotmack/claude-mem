@@ -332,21 +332,22 @@ export function App() {
     }
   }, [projects, currentFilter]);
 
+  // The worker already scoped loaded pages to the selected project, including whole merge chains. A row names only
+  // the project it was merged into itself, so filtering those pages again by project would drop the chained rows.
   const allObservations = useMemo(() => {
     const live = observations.filter(matchesScope);
-    const paginated = paginatedObservations.filter(matchesScope);
+    const paginated = feedScope.session ? paginatedObservations.filter(matchesScope) : paginatedObservations;
     return mergeAndDeduplicateByProject(live, paginated);
-  }, [observations, paginatedObservations, matchesScope]);
+  }, [observations, paginatedObservations, feedScope.session, matchesScope]);
 
   const allSummaries = useMemo(() => {
     const live = summaries.filter(matchesScope);
-    const paginated = paginatedSummaries.filter(matchesScope);
+    const paginated = feedScope.session ? paginatedSummaries.filter(matchesScope) : paginatedSummaries;
     return mergeAndDeduplicateByProject(live, paginated);
-  }, [summaries, paginatedSummaries, matchesScope]);
+  }, [summaries, paginatedSummaries, feedScope.session, matchesScope]);
 
   const allPrompts = useMemo(() => {
     const live = prompts.filter(matchesScope);
-    // The worker already scoped these pages to the selected project, including merges.
     const paginated = feedScope.session ? paginatedPrompts.filter(matchesScope) : paginatedPrompts;
     return mergeAndDeduplicateByProject(live, paginated);
   }, [prompts, paginatedPrompts, feedScope.session, matchesScope]);

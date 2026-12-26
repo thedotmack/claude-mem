@@ -4,7 +4,7 @@ Step 1, owner-typed prompts, from the transcripts' own labels:
   Claude Code ($CLAUDE_CONFIG_DIR or ~/.claude, projects/*/*.jsonl): user messages with origin.kind == "human", entrypoint cli or
     claude-desktop, not sidechain, not meta. Agent-launched runs (claude -p, SDK, subagents, observers) never
     carry origin "human".
-  Codex (~/.codex/sessions): user messages from interactive sessions only. codex_exec runs and spawned
+  Codex ($CODEX_HOME or ~/.codex, sessions/*/*/*/*.jsonl): user messages from interactive sessions only. codex_exec runs and spawned
     subagents (whose source is an object) are agent-launched and skipped.
 
 Step 2, provenance: a prompt counts as agent-written when its opening text appears earlier in agent-authored
@@ -80,6 +80,8 @@ def iso_to_epoch(timestamp):
 
 # Claude Code keeps transcripts under CLAUDE_CONFIG_DIR when it is set, like claude-mem's own paths.ts.
 CLAUDE_PROJECTS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
+# Codex does the same with CODEX_HOME.
+CODEX_SESSION_FILES = os.path.join(glob.escape(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")), "sessions", "*", "*", "*", "*.jsonl")
 
 
 def text_of(content, text_types):
@@ -93,6 +95,13 @@ def normalize(text):
     return re.sub(r"[\W_]+", " ", text.lower()).strip()
 
 
+def codex_fork_id(meta):
+    """The rollout's own thread id when it starts with history copied from the thread it was forked from
+    (the same rule as codexForkThreadId in src/services/prompt-import/readers.ts), else None."""
+    version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(meta.get("cli_version")))
+    return meta.get("id") if meta.get("forked_from_id") and version and tuple(map(int, version.groups())) >= (0, 154, 0) else None
+
+
 def recent_files(pattern, cutoff_seconds):
     return [path for path in glob.glob(os.path.expanduser(pattern)) if os.path.getmtime(path) >= cutoff_seconds]
 
@@ -102,7 +111,7 @@ def read_owner_typed_prompts(cutoff_seconds):
     prompts, seen_keys = [], set()
     for transcript_path in recent_files(os.path.join(CLAUDE_PROJECTS, "*", "*.jsonl"), cutoff_seconds):
         project_folder = os.path.basename(os.path.dirname(transcript_path))
-        for line in open(transcript_path, errors="ignore"):
+        for line in open(transcript_path, encoding="utf-8", errors="ignore"):
             if not re.search(r'"type"\s*:\s*"user"', line):
                 continue
             try:
@@ -122,8 +131,8 @@ def read_owner_typed_prompts(cutoff_seconds):
             seen_keys.add(dedupe_key)
             prompts.append((iso_to_epoch(timestamp), "claude", project_folder, record.get("sessionId", ""), text, record.get("cwd") or ""))
 
-    for session_path in recent_files("~/.codex/sessions/*/*/*/*.jsonl", cutoff_seconds):
-        with open(session_path, errors="ignore") as session_file:
+    for session_path in recent_files(CODEX_SESSION_FILES, cutoff_seconds):
+        with open(session_path, encoding="utf-8", errors="ignore") as session_file:
             try:
                 meta = json.loads(session_file.readline()).get("payload", {})
             except ValueError:
@@ -133,14 +142,20 @@ def read_owner_typed_prompts(cutoff_seconds):
             if not is_interactive_session:
                 continue
             project_folder = os.path.basename(meta.get("cwd") or "?")
+            fork_id = codex_fork_id(meta)
             for line in session_file:
-                if not re.search(r'"role"\s*:\s*"user"', line):
+                if not (fork_id and '"thread_settings_applied"' in line) and not re.search(r'"role"\s*:\s*"user"', line):
                     continue
                 try:
                     record = json.loads(line)
                 except ValueError:
                     continue
                 payload = record.get("payload") or {}
+                if fork_id:
+                    # Copied prompts carry new timestamps; the fork's own settings event ends them.
+                    if payload.get("type") == "thread_settings_applied" and payload.get("thread_id") == fork_id:
+                        fork_id = None
+                    continue
                 if record.get("type") != "response_item" or payload.get("role") != "user":
                     continue
                 text = strip_memory_tags(text_of(payload.get("content"), {"input_text"}).strip())
@@ -162,7 +177,7 @@ def read_agent_authored_text(cutoff_seconds):
     claude_paths = (recent_files(os.path.join(CLAUDE_PROJECTS, "*", "*.jsonl"), cutoff_seconds)
                     + recent_files(os.path.join(CLAUDE_PROJECTS, "*", "*", "subagents", "*.jsonl"), cutoff_seconds))
     for path in claude_paths:
-        for line in open(path, errors="ignore"):
+        for line in open(path, encoding="utf-8", errors="ignore"):
             if not re.search(r'"type"\s*:\s*"assistant"', line):
                 continue
             try:
@@ -179,8 +194,8 @@ def read_agent_authored_text(cutoff_seconds):
                     pieces.append(json.dumps(block.get("input", {}), ensure_ascii=False).replace("\\n", "\n").replace('\\"', '"'))
             if pieces and record.get("timestamp"):
                 chunks.append((iso_to_epoch(record["timestamp"]), normalize(" ".join(pieces))))
-    for path in recent_files("~/.codex/sessions/*/*/*/*.jsonl", cutoff_seconds):
-        for line in open(path, errors="ignore"):
+    for path in recent_files(CODEX_SESSION_FILES, cutoff_seconds):
+        for line in open(path, encoding="utf-8", errors="ignore"):
             try:
                 record = json.loads(line)
             except ValueError:
@@ -218,12 +233,16 @@ def keep_out_of_git(out_dir):
             return
         if subprocess.run(["git", "-C", out_dir, "check-ignore", "-q", "."], capture_output=True).returncode == 0:
             return
-        top = subprocess.run(["git", "-C", out_dir, "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
-        exclude = subprocess.run(["git", "-C", out_dir, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True, check=True).stdout.strip()
+        top = subprocess.run(["git", "-C", out_dir, "rev-parse", "--show-toplevel"], capture_output=True, encoding="utf-8", check=True).stdout.strip()
+        exclude = subprocess.run(["git", "-C", out_dir, "rev-parse", "--git-path", "info/exclude"], capture_output=True, encoding="utf-8", check=True).stdout.strip()
         exclude = exclude if os.path.isabs(exclude) else os.path.join(out_dir, exclude)
-        relative = os.path.relpath(os.path.realpath(out_dir), os.path.realpath(top)).split(os.sep)[0]
+        relative = os.path.relpath(os.path.realpath(out_dir), os.path.realpath(top)).replace(os.sep, "/")
+        if relative == ".":  # ignoring the root would hide every new file in the project
+            print("--out is the root of a git repository, so git will list these files; use a subfolder to keep them out", file=sys.stderr)
+            return
+        relative = re.sub(r"[\\*?\[\]]", r"\\\g<0>", relative)  # a folder name is not a pattern
         os.makedirs(os.path.dirname(exclude), exist_ok=True)
-        with open(exclude, "a") as exclude_file:
+        with open(exclude, "a", encoding="utf-8") as exclude_file:
             exclude_file.write(f"\n/{relative}/\n")
         print(f"added /{relative}/ to {exclude} so the map stays out of git")
     except (OSError, subprocess.CalledProcessError) as error:
@@ -276,7 +295,7 @@ def main():
             new_since.append(owner_written[-1])
 
     def write(filename, title, sections):
-        with open(os.path.join(out_dir, filename), "w") as markdown_file:
+        with open(os.path.join(out_dir, filename), "w", encoding="utf-8") as markdown_file:
             markdown_file.write(f"# {title}\n\n{len(sections)} prompts, oldest first.\n\n" + "\n---\n\n".join(sections))
 
     # Only the local review page reads this index. Never include it in the model input.

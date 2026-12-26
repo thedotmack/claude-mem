@@ -29,10 +29,15 @@ import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, owne
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../../../work-view/work-state-limits.mjs';
 import { AGENT_LIFECYCLE_LIST, agentStopFields } from '../../../work-view/agent-lifecycle.mjs';
 import { getProjectContext } from '../../../../utils/project-name.js';
+import { claudeHumanCopyProvider } from '../../../work-view/claude-human-copy.js';
+import { hasClaudeSubscriptionLogin } from '../../../../shared/claude-fallback-readiness.js';
+import { hasClaudeExecutableCandidate } from '../../../../shared/find-claude-executable.js';
+import { resolveTierAlias } from '../../model-aliases.js';
 import { chatCompletionsHumanCopyProvider, HumanCopyWorker } from '../../../work-view/human-copy-worker.mjs';
 import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
 import { resolveOpenAICompatReasoning } from '../../reasoning-budget.js';
+import { parseClaudeEffort } from '../../../../ui/provider-options.js';
 import { AutoRefreshWorker, OWNER_REFRESH_REASON, refreshIntervalMs } from '../../../work-view/auto-refresh-worker.mjs';
 import { readNeedsOffThread, readRefreshOffThread, type RefreshReadRequest } from '../../../work-view/refresh-needs-reader.mjs';
 import { buildRefreshTask } from '../../../work-view/refresh-task.js';
@@ -60,6 +65,7 @@ import { readHistoryCounts, type HistoryImport } from '../../../setup/history-im
 import { createSetupTelemetry } from '../../../setup/telemetry.js';
 import { createSetupInstallerResumer } from '../../../setup/resume-installer.js';
 import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
+import { hasTeamBrainSeat } from '../../../../shared/teambrain.js';
 import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
 import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
 import {
@@ -470,6 +476,14 @@ function resolveConfiguredHumanCopyProvider(settingsPath: string): HumanCopyProv
   const selection = settings.CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER?.trim() || (settings.CLAUDE_MEM_PROVIDER === 'openrouter' ? 'openrouter' : '');
   const modelOverride = settings.CLAUDE_MEM_WORK_VIEW_COPY_MODEL?.trim();
 
+  if (selection === 'claude') {
+    const model = resolveTierAlias(modelOverride || settings.CLAUDE_MEM_MODEL.trim(), settings);
+    if (!model || !hasClaudeExecutableCandidate(settings.CLAUDE_CODE_PATH) || !hasClaudeSubscriptionLogin()) return null;
+    // Silent on a bad value: the config key is read on every observe, so a warning here would flood the log.
+    const effort = parseClaudeEffort(settings.CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT);
+    return withHumanCopyConfigKey(claudeHumanCopyProvider(model, effort),
+      ['claude', model, settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR, settings.CLAUDE_CODE_PATH, effort ?? '']);
+  }
   if (selection === 'openrouter') {
     const config = resolveOpenRouterConfig(settingsPath);
     const model = modelOverride || config.model;
@@ -1061,11 +1075,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     app.post('/api/setup/complete', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupCompleteBody), this.wrapHandler(this.completeSetup));
   }
 
-  private setupStateView(state: SetupStateFile = readSetupState(this.setupStatePath)): SetupStateView {
+  private setupStateView(state: SetupStateFile = readSetupState(this.setupStatePath)): SetupStateView & { teambrainSeat?: boolean } {
     const settings = SettingsDefaultsManager.loadFromFile(this.settingsPath, true, { readOnly: true }) as unknown as Record<string, unknown>;
     const historyImport = this.historyImport?.state() ?? null;
     const { history, memorySynced } = this.localMemoryFacts();
-    return { ...state, install: redactSetupInstall(state.install), checkout: redactSetupCheckout(state.checkout), alreadyPro: hasProConfiguration(settings), hostedObserver: hasHostedObserver(settings), history, memorySynced, historyImport, backgroundWorkRunning: this.backgroundWorkRunning({ countScanWaitingForUploadAnswer: true, failOnUnreadableRefresh: false }) };
+    return { ...state, install: redactSetupInstall(state.install), checkout: redactSetupCheckout(state.checkout), alreadyPro: hasProConfiguration(settings), hostedObserver: hasHostedObserver(settings), ...(hasTeamBrainSeat(settings) ? { teambrainSeat: true } : {}), history, memorySynced, historyImport, backgroundWorkRunning: this.backgroundWorkRunning({ countScanWaitingForUploadAnswer: true, failOnUnreadableRefresh: false }) };
   }
 
   /**

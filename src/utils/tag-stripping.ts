@@ -155,6 +155,18 @@ export function stripSystemReminderBlocks(text: string): string {
   return out + text.slice(pos);
 }
 
+const EDITOR_CONTEXT = /^\s*<(ide_opened_file|ide_selection)>[\s\S]*?<\/\1>\s*/;
+
+/**
+ * A Claude Code prompt as it was typed. In VS Code, Claude Code puts the path of
+ * the open file or the selected lines in front of it, both in the
+ * UserPromptSubmit `prompt` and in the transcript. Only that leading block goes:
+ * one quoted later in the prompt was typed.
+ */
+export function stripEditorContext(prompt: string): string {
+  return prompt.replace(EDITOR_CONTEXT, '');
+}
+
 const MAX_TAG_COUNT = 100;
 
 export function stripTags(input: string): { stripped: string; counts: Record<TagName, number> } {

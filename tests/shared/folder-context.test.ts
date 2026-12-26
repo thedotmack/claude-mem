@@ -31,6 +31,13 @@ describe('folder context settings', () => {
     expect(teamBriefOn(settings, 'web')).toBe(true);
   });
 
+  it('treats org/repo names as the one folder cmem.ai shares', () => {
+    const settings = { ...NOTHING_CHOSEN, CLAUDE_MEM_FOLDER_MD_PROJECTS: '["acme/web"]', CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '["acme/api"]' };
+    expect(folderFilesOn(settings, 'acme/web/wt-1')).toBe(true);
+    expect(teamBriefOn(settings, 'acme/api/wt-1')).toBe(false);
+    expect(teamBriefOn(settings, 'acme/web')).toBe(false);
+  });
+
   it('keeps folder files on everywhere when the global switch is on', () => {
     const settings = { ...NOTHING_CHOSEN, CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'true' };
     expect(folderFilesOn(settings, 'anything')).toBe(true);

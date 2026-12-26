@@ -1,6 +1,6 @@
 
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
-import { stripMemoryTags, stripMemoryTagsFromJsonStrings, isInternalProtocolPayload, isCodexInternalPrompt, isGrokBotInternalPrompt } from '../../src/utils/tag-stripping.js';
+import { stripEditorContext, stripMemoryTags, stripMemoryTagsFromJsonStrings, isInternalProtocolPayload, isCodexInternalPrompt, isGrokBotInternalPrompt } from '../../src/utils/tag-stripping.js';
 import { logger } from '../../src/utils/logger.js';
 
 let loggerSpies: ReturnType<typeof spyOn>[] = [];
@@ -418,6 +418,30 @@ describe('Tag Stripping Utilities', () => {
 
     it('returns true for the research query decomposition briefing', () => {
       expect(isGrokBotInternalPrompt('Break the JSON-encoded research query into focused research tasks.')).toBe(true);
+    });
+  });
+
+  describe('stripEditorContext', () => {
+    const openFile = '<ide_opened_file>The user opened the file /app/a.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>';
+    const selection = '<ide_selection>The user selected the lines 1 to 2 from c:\\app\\a.tsx:\r\nif (a < b)\r\n  return <b>hi</b>;\r\n\r\nThis may or may not be related to the current task.</ide_selection>';
+    const pasted = '<pasted_content id="52e6">\nerror log\n</pasted_content id="52e6">';
+
+    it.each<[string, string, string]>([
+      ['the open file', openFile + '\nfix the tests', 'fix the tests'],
+      ['the open file before pasted text', openFile + '\n\n\n' + pasted, pasted],
+      ['selected lines', selection + '\r\nexplain this', 'explain this'],
+      ['the open file with nothing typed', openFile, ''],
+      ['only the first of two', openFile + '\nwhy is ' + openFile + ' my title?', 'why is ' + openFile + ' my title?'],
+    ])('removes %s', (_name, prompt, typed) => {
+      expect(stripEditorContext(prompt)).toBe(typed);
+    });
+
+    it.each<[string, string]>([
+      ['a block that does not come first', 'why is ' + openFile + ' my title?'],
+      ['a tag that is never closed', '<ide_selection> has no closing tag, why?'],
+      ['any other prompt', '  <div> or <span>?\n'],
+    ])('keeps %s', (_name, prompt) => {
+      expect(stripEditorContext(prompt)).toBe(prompt);
     });
   });
 

@@ -70,6 +70,11 @@ export interface TeamBrainConnection {
   teamId: string;
 }
 
+/** Whether this install belongs to a TeamBrain seat: its plan says so, or it joined a team. */
+export function hasTeamBrainSeat(settings: Record<string, unknown>): boolean {
+  return settings.CLAUDE_MEM_PRO_PLAN === 'teambrain_seat' || teamBrainConnection(settings) !== null;
+}
+
 /** TeamBrain is on exactly when CLAUDE_MEM_TEAMBRAIN_URL is set. Null means off. */
 export function teamBrainConnection(settings: Partial<TeamBrainSettings>): TeamBrainConnection | null {
   const teambrainUrl = String(settings.CLAUDE_MEM_TEAMBRAIN_URL ?? '').trim().replace(/\/+$/, '');
@@ -250,7 +255,7 @@ function httpFailure(host: string, path: string, status: number, body: unknown):
   const code = isJsonObject(body) && typeof body.code === 'string' ? body.code : error;
   const message = isJsonObject(body) && typeof body.message === 'string' ? body.message : '';
   const detail = relayedLine(message || error || code);
-  if (status === 404 && code === 'not_a_member') {
+  if ((status === 404 || status === 403) && code === 'not_a_member') {
     return failure('not_a_member', 'this account is not in an active TeamBrain team', status);
   }
   if (status === 403 && code === 'team_inactive') {
@@ -364,11 +369,38 @@ export function parseTeamBrainTeamRef(value: unknown): TeamBrainTeamRef | null {
   return { id, name };
 }
 
-/** Match the hosted normalizeProject contract, including its qualified repository alias. */
+/**
+ * Match the hosted normalizeProject contract, including its qualified repository alias.
+ * cmem.ai groups folders by their first segment, so sharing acme/web shares acme/api too.
+ * Splitting them here first would show, and hold apps back for, only one of the two.
+ */
 export function teamProjectKey(project: string): string {
   const qualified = project.trim().toLowerCase();
   if (qualified === 'thedotmack/claude-mem' || qualified.startsWith('thedotmack/claude-mem/')) return 'claude-mem';
-  return project.split('/')[0].trim().toLowerCase();
+  return qualified.split('/')[0].trim();
+}
+
+/** Single-segment folder names (excluding org/repo slugs and empty entries) used for path-mode worktree folding. */
+export function singleSegmentProjects(names: readonly string[]): Set<string> {
+  return new Set(
+    names.map(name => name.trim().toLowerCase()).filter(name => name && !name.includes('/')),
+  );
+}
+
+/**
+ * Canonical project folder key: folds path-mode worktrees (`<repo>/<worktree>`) into `<repo>`
+ * only when `<repo>` exists as a single-segment project; keeps distinct `org/repo` keys separate.
+ */
+export function teamProjectFolderKey(project: string, knownSingleSegments: ReadonlySet<string>): string {
+  const canonical = teamProjectKey(project);
+  if (!canonical) return '';
+  if (canonical === 'claude-mem') return 'claude-mem';
+  const slash = canonical.indexOf('/');
+  if (slash > 0) {
+    const parent = canonical.slice(0, slash);
+    if (knownSingleSegments.has(parent)) return parent;
+  }
+  return canonical;
 }
 
 /** GET /api/teambrain/brief: what the team is doing that concerns `project`. */
@@ -419,11 +451,17 @@ export async function searchTeamBrain(
   query: string,
   limit: number | undefined,
   timeoutMs: number,
+  project?: string,
 ): Promise<TeamBrainResult<TeamBrainSearch>> {
+  const trimmedProject = project?.trim();
   const result = await callTeamBrain(connection, {
     method: 'POST',
     path: '/api/teambrain/search',
-    body: { query, ...(limit !== undefined ? { limit } : {}) },
+    body: {
+      query,
+      ...(limit !== undefined ? { limit } : {}),
+      ...(trimmedProject ? { project: trimmedProject } : {}),
+    },
   }, timeoutMs);
   if (!result.ok) return result;
   if (!Array.isArray(result.value.results) || typeof result.value.text !== 'string') {
@@ -473,7 +511,9 @@ export async function fetchTeamBrainStatus(
           row.projects.some(project => typeof project !== 'string' || !project.trim()))) return scopeMismatch();
       // The CLI and headerless reads only print the role, so a role added by the
       // host later must not fail their whole status reply. A bound client acts on it.
-      if (row.role !== 'owner' && row.role !== 'member') return unexpected(result.host, 'status');
+      if (row.role !== 'owner' && row.role !== 'admin' && row.role !== 'billing' && row.role !== 'member') {
+        return unexpected(result.host, 'status');
+      }
     }
   }
   const teams = result.value.teams.map(parseMembership);

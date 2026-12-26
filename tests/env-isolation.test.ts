@@ -1088,9 +1088,14 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
     const dataDirSpy = spyOn(paths, 'dataDir').mockImplementation(() => TEST_DATA_DIR);
     try {
       let unusableLogin: string | null = null;
-      const env = await buildIsolatedEnvWithFreshOAuth(true, { standIn, onUnusableLogin: reason => { unusableLogin = reason; } });
+      const cliRefreshes: Array<number | undefined> = [];
+      const env = await buildIsolatedEnvWithFreshOAuth(true, {
+        standIn,
+        onUnusableLogin: reason => { unusableLogin = reason; },
+        onCliRefresh: expiresAt => { cliRefreshes.push(expiresAt); },
+      });
       const warnings = warnSpy.mock.calls.map(call => String(call[1]));
-      return { env, warnings, unusableLogin };
+      return { env, warnings, unusableLogin, cliRefreshes };
     } finally {
       dataDirSpy.mockRestore();
       oauthSpy.mockRestore();
@@ -1099,13 +1104,14 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
   }
 
   it('an absent login is a WARN with the reason and the setup-token remedy, and is noted for the notice', async () => {
-    const { env, warnings, unusableLogin } = await spawnWith(absentStore);
+    const { env, warnings, unusableLogin, cliRefreshes } = await spawnWith(absentStore);
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     const warning = warnings.find(message => message.includes(UNREADABLE));
     expect(warning).toContain(absentStore.reason);
     expect(warning).toContain('claude setup-token');
     expect(warning).toContain('CLAUDE_CODE_OAUTH_TOKEN');
     expect(unusableLogin).toBe(absentStore.reason);
+    expect(cliRefreshes).toHaveLength(0);
   });
 
   it('no such WARN when the .env API key stands in for the missing login', async () => {
@@ -1127,6 +1133,7 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
     const alone = await spawnWith(lostKeychain);
     expect(alone.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(alone.unusableLogin).toBe(lostKeychain.reason);
+    expect(alone.cliRefreshes).toHaveLength(0);
     expect(alone.warnings.some(message => message.includes('/login'))).toBe(false);
     expect(fs.existsSync(marker)).toBe(false);
 
@@ -1140,6 +1147,7 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
     const alone = await spawnWith(endedStore);
     expect(alone.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(alone.unusableLogin).toBe(endedStore.reason);
+    expect(alone.cliRefreshes).toHaveLength(0);
 
     // An ended login has no refresh token left, so the CLI cannot renew it
     // the way it renews a lapsed one: the key it would have billed stays.
@@ -1157,7 +1165,8 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
   });
 
   it('a lapsed (not ended) login is left to the CLI refresh and is not reported', async () => {
-    const { unusableLogin } = await spawnWith({ kind: 'expired', reason: 'The Claude Code login in the credential store has expired', expiresAt: 1 });
+    const { unusableLogin, cliRefreshes } = await spawnWith({ kind: 'expired', reason: 'The Claude Code login in the credential store has expired', expiresAt: 1 });
     expect(unusableLogin).toBeNull();
+    expect(cliRefreshes).toEqual([1]);
   });
 });

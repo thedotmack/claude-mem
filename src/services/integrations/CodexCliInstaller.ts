@@ -12,6 +12,7 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
 } from 'fs';
 import { fileURLToPath } from 'url';
@@ -22,7 +23,7 @@ import { expandHome, paths } from '../../shared/paths.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommandCandidates, type SpawnSyncInvocation } from '../../shared/spawn.js';
 import { currentLauncherHostEnvironment, resolveLauncherBinaryPath } from '../../launcher/install-launcher.js';
-import { findTomlAssignmentInTable, readTomlBooleanInTable, setTomlValueInImplicitTable, stripTomlComment, tomlHeaderPath, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
+import { findTomlAssignmentInTable, readTomlBooleanInTable, scanTomlLines, setTomlValueInImplicitTable, stripTomlComment, tomlHeaderPath, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks, removeCodexUserHooks, type CodexUserHooksResult } from './codex-user-hooks.js';
 
 const CODEX_DIR = path.resolve(process.env.CODEX_HOME || path.join(homedir(), '.codex'));
@@ -41,6 +42,43 @@ const REQUIRED_MARKETPLACE_FILES = [
   path.join('plugin', 'skills', RUNTIME_SKILLS.memSearch, 'SKILL.md'),
 ];
 export { readTomlBooleanInTable };
+
+function enabledCodexPluginIds(homePath = CODEX_DIR): string[] {
+  try {
+    const content = readFileSync(path.join(homePath, 'config.toml'), 'utf8');
+    return [CODEX_PLUGIN_ID, ...LEGACY_CODEX_PLUGIN_IDS].filter(pluginId =>
+      readTomlBooleanInTable(content, `[plugins."${pluginId}"]`, 'enabled') === true,
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Versions of the enabled claude-mem plugin copies in this Codex home's plugin cache. */
+export function readInstalledCodexPluginVersions(homePath = CODEX_DIR): string[] {
+  const versions = new Set<string>();
+  const marketplaces = enabledCodexPluginIds(homePath)
+    .map(pluginId => pluginId.split('@')[1])
+    .filter((name): name is string => Boolean(name));
+  for (const marketplace of new Set(marketplaces)) {
+    const root = path.join(homePath, 'plugins', 'cache', marketplace, 'claude-mem');
+    let entries: string[];
+    try {
+      entries = readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      try {
+        const manifest = JSON.parse(readFileSync(path.join(root, entry, '.codex-plugin', 'plugin.json'), 'utf8')) as { version?: unknown };
+        if (typeof manifest.version === 'string') versions.add(manifest.version);
+      } catch {
+        // Not a readable plugin copy; the hooks row still reports capture health.
+      }
+    }
+  }
+  return [...versions];
+}
 
 export function hasDeprecatedCodexHooksFlag(configPath = CODEX_CONFIG_PATH): boolean {
   try {
@@ -385,8 +423,12 @@ function isClaudeMemMcpSearchBlock(block: string): boolean {
 export function removeLegacyCodexMcpSearchConfig(content: string): string {
   // Each line keeps its own line ending, so the lines that stay are unchanged.
   const lines = content.split(/(?<=\n)/);
-  const structuralLines = tomlStructuralLines(lines);
-  const headers = structuralLines.map(tomlHeaderPath);
+  const scanned = scanTomlLines(lines);
+  // Refuse destructive removal if an unclosed string/array/table prevents locating table boundaries.
+  if (scanned.unclosed) return content;
+  const headers = scanned.lines.map((entry) => (
+    entry.startedInMultiline || entry.startedInContainer ? null : tomlHeaderPath(entry.uncommented)
+  ));
   const legacyLines = new Set<number>();
   let removeLegacyMcpSearch = false;
 
@@ -398,8 +440,13 @@ export function removeLegacyCodexMcpSearchConfig(content: string): string {
     while (end < lines.length && headers[end] === null) end++;
     // Comments below the last setting are the user's notes on what follows.
     while (/^\s*(?:#|$)/.test(lines[end - 1])) end--;
-    // Without comments: one that names claude-mem does not make the server ours.
-    if (header?.length === 2 && isClaudeMemMcpSearchBlock(structuralLines.slice(start, end).join('\n'))) {
+    // Without comments or multiline-string continuations: a comment or prose block
+    // that mentions claude-mem does not make the server ours, while multiline args arrays still match.
+    const blockText = scanned.lines
+      .slice(start, end)
+      .map((entry) => (entry.startedInMultiline ? '' : entry.uncommented))
+      .join('\n');
+    if (header?.length === 2 && isClaudeMemMcpSearchBlock(blockText)) {
       removeLegacyMcpSearch = true;
     }
     let first = start;
