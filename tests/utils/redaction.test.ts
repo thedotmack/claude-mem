@@ -582,6 +582,22 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive('GOCSPX-your-client-secret', cfg).redacted).toBe('GOCSPX-your-client-secret');
   });
 
+  it('redacts Duffel API tokens, and leaves key names and placeholders alone', () => {
+    const token = 'duf' + 'fel_test_' + 'aBcDeFgHiJkLmNoPqRsTuV' + 'wXyZ0123456789_-aBcDe';
+    const marker = "<redacted type='duffel_token'/>";
+    for (const [input, expected] of [
+      [`DUFFEL_ACCESS_TOKEN=${token} tail`, `DUFFEL_ACCESS_TOKEN=${marker} tail`],
+      [`new Duffel({ token: '${token}' })`, `new Duffel({ token: '${marker}' })`],
+      [`{"headers":{"Authorization":"Bearer ${token}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+      [`DUFFEL_TOKEN=${token.replace('test', 'live')}`, `DUFFEL_TOKEN=${marker}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['duf' + 'fel_token: string', 'duf' + 'fel_example123', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it.each(['ya29.short', 'the ya29. prefix'])('leaves %s alone', (input) => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
   });
@@ -1697,6 +1713,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'google_api_key', input:'AIza' + 'a'.repeat(35) },
     { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
     { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
+    { name: 'duffel_token', input: 'duf' + 'fel_live_' + 'a'.repeat(43) },
     { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
     { name: 'huggingface_token', input: 'hf_' + 'a'.repeat(32) },
     { name: 'replicate_token', input: 'r8_' + 'a'.repeat(37) },

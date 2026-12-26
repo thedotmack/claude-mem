@@ -328,6 +328,7 @@ const SECRET_PATTERNS = [
   // model ids and short look-alikes out.
   /(?<=\\[nrt]|\b)ya29\.(?:c\.)?[A-Za-z0-9_-]{20,}(?!\w)/g,                     // Google OAuth access tokens
   /(?<=\\[nrt]|\b)GOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g, // Google OAuth client secrets
+  /(?<=\\[nrt]|\b)duffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g, // Duffel API tokens
   /(?<=\\[nrt]|\b)gl(?:dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g, // GitLab deploy, runner, CI job and other tokens (glpat- is above)
   /(?<=\\[nrt]|\b)hf_[A-Za-z0-9]{30,}\b/g,                                      // Hugging Face tokens
   /(?<=\\[nrt]|\b)r8_[A-Za-z0-9_-]{37}(?![\w-])/g,                              // Replicate API tokens
