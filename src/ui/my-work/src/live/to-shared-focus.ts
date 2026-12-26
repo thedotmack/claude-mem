@@ -8,6 +8,7 @@
 // area takes it off the page. Closed requests stay off, as they do on My Work. The owner's own words (quotes,
 // prompts, and any title, summary, next step, ask or goal that repeats them), terminal lines, evidence links, work product,
 // conversations and machine names never leave.
+import { retainTextHeadTail } from '../../../../shared/text-truncation.ts'
 import { OTHER_FOCUS_AREA_ID, type FocusArea, type NextStepKind, type NextStepMissing, type Request } from '../data.ts'
 import { underStatus } from './card-groups.ts'
 import { repeatsOwnerWords } from './prompt-echo.ts'
@@ -48,7 +49,7 @@ export interface SharedFocusPage {
   generatedAt: string
 }
 
-const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+const clip = (text: string, max: number) => (text.length > max ? `${retainTextHeadTail(text, max - 1, 0).head}…` : text)
 const UNTITLED = 'New request, title being written'
 /** In place of text that repeats the owner's own words (prompt-echo.ts), which stay on this computer. */
 const PRIVATE_TITLE = 'Untitled request'

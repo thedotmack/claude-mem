@@ -257,7 +257,7 @@ function promptQuote(value: unknown): string {
     .replace(/<(environment_context|instructions|system-reminder|AGENTS)\b[\s\S]*?<\/\1>/gi, ' ')
     .trim()
   if (!text || /^(?:AGENTS\.md instructions|You are (?:Codex|an AI)|[/{]["']?\w+["']?\s*:)/i.test(text)) return ''
-  return text.length > REQUEST_ASK_CHARS ? `${text.slice(0, REQUEST_ASK_CHARS - 1).trimEnd()}…` : text
+  return text.length > REQUEST_ASK_CHARS ? `${retainTextHeadTail(text, REQUEST_ASK_CHARS - 1, 0).head.trimEnd()}…` : text
 }
 
 /**

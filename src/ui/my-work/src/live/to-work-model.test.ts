@@ -703,6 +703,13 @@ test('the owner\'s words in a request\'s prompts keep their line breaks, code an
   assert.ok(long.startsWith(cut.prompts[0].quote.slice(0, -1)))
 })
 
+test('an older prompt cannot leave half an emoji before the ellipsis', () => {
+  const prefix = 'a'.repeat(REQUEST_ASK_CHARS - 2)
+  const original = { text: prefix + '🎯more', atEpoch: Date.UTC(2026, 9, 18) }
+  const [request] = toWorkModel(snapshotWith([{ ...syntheticRequest(), original }]), Date.UTC(2026, 9, 22)).requests
+  assert.equal(request.prompts[0].quote, prefix + '…')
+})
+
 for (const status of ['shipped', 'blocked']) {
   test(`a newer ${status} lifecycle hides an older partial review summary while retaining its readings`, () => {
     const raw = reviewedGroup()
