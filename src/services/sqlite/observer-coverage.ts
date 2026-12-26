@@ -19,7 +19,7 @@
  */
 
 import { createHash } from 'crypto';
-import type { Database } from 'bun:sqlite';
+import type { Database, Statement } from 'bun:sqlite';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { observationFieldMaxChars } from '../worker/context-window.js';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
@@ -102,15 +102,32 @@ interface RawToolUseRow {
   mcp_tool_name: string | null;
 }
 
-function tableExists(db: Database, name: string): boolean {
-  const row = db
-    .prepare(`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?`)
-    .get(name) as { found?: number } | null;
-  return row?.found === 1;
+interface CoverageReader {
+  prepare(sql: string): Statement;
+  schemaChecks?: Map<string, boolean>;
 }
 
-function columnExists(db: Database, table: string, column: string): boolean {
-  return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some(row => row.name === column);
+function readCached<T>(cache: Map<string, T> | undefined, key: string, read: () => T): T {
+  const cached = cache?.get(key);
+  if (cached !== undefined) return cached;
+  const value = read();
+  cache?.set(key, value);
+  return value;
+}
+
+function tableExists(db: CoverageReader, name: string): boolean {
+  return readCached(db.schemaChecks, name, () => {
+    const row = db
+      .prepare(`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?`)
+      .get(name) as { found?: number } | null;
+    return row?.found === 1;
+  });
+}
+
+function columnExists(db: CoverageReader, table: string, column: string): boolean {
+  return readCached(db.schemaChecks, `${table}.${column}`, () =>
+    (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some(row => row.name === column)
+  );
 }
 
 function parseToolInputForSkip(raw: string | null): unknown {
@@ -156,7 +173,7 @@ export function isToolUseCommitted(
   return false;
 }
 
-function loadCommittedSet(db: Database, platformSource: string, contentSessionId: string): Set<string> {
+function loadCommittedSet(db: CoverageReader, platformSource: string, contentSessionId: string): Set<string> {
   const set = new Set<string>();
   if (!tableExists(db, 'committed_observation_tool_uses')) return set;
   const normalized = normalizePlatformSource(platformSource);
@@ -173,7 +190,7 @@ function loadCommittedSet(db: Database, platformSource: string, contentSessionId
   return set;
 }
 
-function loadPrivateTurns(db: Database, sessionDbIds: number[]): Set<string> {
+function loadPrivateTurns(db: CoverageReader, sessionDbIds: number[]): Set<string> {
   const set = new Set<string>();
   if (sessionDbIds.length === 0 || !tableExists(db, 'private_prompt_turns')) return set;
   const placeholders = sessionDbIds.map(() => '?').join(', ');
@@ -190,7 +207,7 @@ function loadPrivateTurns(db: Database, sessionDbIds: number[]): Set<string> {
   return set;
 }
 
-function loadBlankPrompts(db: Database, contentSessionId: string): Set<number> {
+function loadBlankPrompts(db: CoverageReader, contentSessionId: string): Set<number> {
   const set = new Set<number>();
   if (!tableExists(db, 'user_prompts')) return set;
   const rows = db
@@ -283,7 +300,7 @@ export function coverageSessionKey(platformSource: string, contentSessionId: str
 type InFlightToolUseIds = ReadonlyMap<string, ReadonlySet<string>>;
 
 export function inspectSessionObserverCoverage(
-  db: Database,
+  db: CoverageReader,
   settings: SettingsDefaults,
   query: {
     platformSource: string;
@@ -415,7 +432,7 @@ export function inspectSessionObserverCoverage(
 }
 
 export function summarizeObserverGaps(
-  db: Database,
+  database: Database,
   settings: SettingsDefaults,
   query: {
     platformSource?: string;
@@ -426,6 +443,17 @@ export function summarizeObserverGaps(
     inFlightToolUseIds?: InFlightToolUseIds;
   } = {},
 ): ObserverGapsSummary {
+  const statements = new Map<string, Statement>();
+  using db = {
+    schemaChecks: new Map<string, boolean>(),
+    prepare(sql: string) {
+      return readCached(statements, sql, () => database.prepare(sql));
+    },
+    [Symbol.dispose]() {
+      for (const statement of statements.values()) statement.finalize();
+    },
+  };
+
   if (!tableExists(db, 'tool_uses')) {
     return {
       totalGapCount: 0,
