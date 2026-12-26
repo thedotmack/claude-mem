@@ -143,7 +143,7 @@ describe.skipIf(process.platform === 'win32' || !Bun.which('lsof'))('community s
     try {
       const cleaned = tempFiles('clean', runFolder);
       expect(cleaned.exitCode).toBe(1);
-      expect(cleaned.output).toContain(`KEPT worktree ${worktree}: process ${worker.pid} is working in it`);
+      expect(cleaned.output).toContain(`KEPT worktree ${worktree}: sleep (process ${worker.pid}) is working in it`);
       expect(existsSync(worktree)).toBe(true);
     } finally {
       worker.kill();

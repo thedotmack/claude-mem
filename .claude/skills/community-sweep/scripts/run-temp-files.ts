@@ -123,7 +123,7 @@ function listBranch(runFolder: string, name: string): string {
 function processWorkingIn(folder: string): string | undefined {
   let output: string;
   try {
-    output = run('lsof', ['-a', '-d', 'cwd', '-Fpn']);
+    output = run('lsof', ['-a', '-d', 'cwd', '-Fpcn']);
   } catch (error) {
     // lsof exits 1 when it could not read some process, and still lists the rest.
     output = (error as { stdout?: string }).stdout ?? '';
@@ -131,10 +131,12 @@ function processWorkingIn(folder: string): string | undefined {
   }
   const realFolder = realpathSync(folder);
   let pid = '';
+  let command = '';
   for (const line of output.split('\n')) {
     if (line.startsWith('p')) pid = line.slice(1);
+    if (line.startsWith('c')) command = line.slice(1);
     const cwd = line.startsWith('n') ? line.slice(1) : '';
-    if (cwd === realFolder || cwd.startsWith(realFolder + sep)) return pid;
+    if (cwd === realFolder || cwd.startsWith(realFolder + sep)) return `${command} (process ${pid})`;
   }
   return undefined;
 }
@@ -198,7 +200,7 @@ function removeEntry(runFolder: string, entry: ListEntry): string {
   }
   if (!pathExists(entry.target)) return ' (already gone)';
   const user = processWorkingIn(entry.target);
-  if (user) throw new Error(`process ${user} is working in it`);
+  if (user) throw new Error(`${user} is working in it`);
   if (entry.kind === 'worktree') return removeWorktree(runFolder, entry.target);
   rmSync(entry.target, { recursive: true, force: true });
   return '';

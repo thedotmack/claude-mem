@@ -78,7 +78,7 @@ Everything a run makes that isn't its record in `$RUN` is temporary, and the run
 bun "$TEMP_FILES" clean "$RUN"
 ```
 
-It removes what is on the list and nothing else. Work that would be lost (a commit that isn't on GitHub, a conflict you resolved, uncommitted changes outside `plugin/`) is saved first as `refs/sweep-saved/<name>`. Trial merges of main aren't work and aren't saved. It exits 1 and prints `KEPT` with the reason for anything it couldn't remove: fix the cause and run it again. Whatever is still kept goes in the report.
+It removes what is on the list and nothing else. Work that would be lost (a commit that isn't on GitHub, a conflict you resolved, uncommitted changes outside `plugin/`) is saved first as `refs/sweep-saved/<name>`. Trial merges of main aren't work and aren't saved. It exits 1 and prints `KEPT` with the reason for anything it couldn't remove: fix the cause and run it again. A background `git` process ends by itself in a few seconds. Whatever is still kept goes in the report.
 
 **Earlier runs that stopped before cleaning up:** `bun "$TEMP_FILES" leftovers "$STATE/runs"` names them and what they left. Once you've confirmed that a run is over (its report says complete, or its agent is gone or has been idle since before your run began), run `clean` on its folder.
 
