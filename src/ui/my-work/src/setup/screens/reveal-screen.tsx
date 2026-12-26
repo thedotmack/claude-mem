@@ -9,7 +9,7 @@ import { interpolate, useI18n } from '@/lib/i18n'
 import { focusOverview, type FocusOverviewRow } from '@/live/focus-overview'
 import type { RevealSets, SetupExtraction, SetupRecentPrompt, SetupScanAgent } from '../setup-data'
 import { promptStamp, recordedNextStepText } from '../setup-reveal'
-import { joinNames } from '../format'
+import { formatCount, joinNames } from '../format'
 import { PageHeading, SetupActions, SetupButton, ToolMark, type SetupBack } from './shared'
 
 // The rows below repeat My Work's overview selection (components/focus-overview.tsx:24-32: first areas, show all,
@@ -49,7 +49,7 @@ function NamedRequests({ requests, ...props }: { requests: Request[]; id?: strin
 
 /** No logged-in agent yet: the prompts themselves, counted per agent and quoted as typed. The cards follow in My Work. */
 function PromptsOnly({ agents, recentPrompts }: { agents: SetupScanAgent[]; recentPrompts: SetupRecentPrompt[] }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   return (
     <div className="reveal-sets">
       <section className="reveal-set is-landed" aria-labelledby="reveal-prompts">
@@ -60,7 +60,7 @@ function PromptsOnly({ agents, recentPrompts }: { agents: SetupScanAgent[]; rece
               <ToolMark id={agent.id} name={agent.label} />
               <div>
                 <p className="title">{agent.label}</p>
-                <p className="meta tabular">{interpolate(t('{count} messages'), { count: agent.prompts.toLocaleString('en-US') })}</p>
+                <p className="meta tabular">{interpolate(t('{count} messages'), { count: formatCount(agent.prompts, locale) })}</p>
               </div>
             </li>
           ))}
@@ -246,7 +246,7 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
 
   const leadText = promptCount > 0
     ? interpolate(t('{count} messages from {agents}'), {
-        count: promptCount.toLocaleString(locale === 'fr' ? locale : 'en-US'),
+        count: formatCount(promptCount, locale),
         agents: agentsJoined,
       })
     : undefined
