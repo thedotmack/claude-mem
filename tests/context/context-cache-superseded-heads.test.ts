@@ -34,10 +34,25 @@ const fixture = String.raw`
   service.recordLiveRender(newest, { body: 'NEWEST', cacheable: true }, Date.now(), undefined, service.beginRenderSequence());
   service.recordLiveRender(keysFor(head('main', 'a', 't19')), { body: 'SLOW', cacheable: true }, Date.now(), undefined, slowTicket);
   outcome.afterSlow = [service.knownVariantCount(), readContextCache(newest, Date.now())?.body];
+  // A background refresh of the old head that starts after the request for the current head does not outrank it.
+  const currentTicket = service.beginRenderSequence();
+  await save(service);
+  const current = keysFor(head('main', 'c', 't22'));
+  service.recordLiveRender(current, { body: 'CURRENT', cacheable: true }, Date.now(), undefined, currentTicket);
+  outcome.afterRefresh = [service.knownVariantCount(), readContextCache(current, Date.now())?.body];
+  // A head a session only warmed, whether new or already known, outranks an earlier request too.
+  const beforeWarm = service.beginRenderSequence();
+  const warmed = keysFor(head('main', 'd', 't23'));
+  service.warmVariant(warmed, ['repo'], service.beginRenderSequence());
+  service.warmVariant(current, ['repo'], beforeWarm);
+  const beforeRewarm = service.beginRenderSequence();
+  service.warmVariant(warmed, ['repo'], service.beginRenderSequence());
+  service.recordLiveRender(current, { body: 'SLOW', cacheable: true }, Date.now(), undefined, beforeRewarm);
+  outcome.afterWarm = [await save(service), readContextCache(current, Date.now())];
   // Everything else about a request still names its own variant.
   learn(service, keysFor(head('feature', 'b', 't20')));
   learn(service, keysFor(head('main', 'b', 't20', '/work/other')));
-  learn(service, keysFor(head('main', 'b', 't21'), 'codex'));
+  learn(service, keysFor(head('main', 'd', 't23'), 'codex'));
   learn(service, keysFor(undefined));
   outcome.distinct = service.knownVariantCount();
   service.stop();
@@ -66,7 +81,7 @@ describe('context cache variants of one checkout at earlier heads (#8154)', () =
       if (run.exitCode !== 0) throw new Error(new TextDecoder().decode(run.stderr));
       expect(JSON.parse(new TextDecoder().decode(run.stdout).trim().split('\n').at(-1)!)).toEqual({
         perMinute: 1, oldFile: null, newFile: 'LIVE', savedOnce: ['main:t19'],
-        afterCommit: 1, afterSlow: [1, 'NEWEST'], distinct: 5, restarted: ['main:t32'], restartedCount: 1,
+        afterCommit: 1, afterSlow: [1, 'NEWEST'], afterRefresh: [1, 'CURRENT'], afterWarm: [['main:t23'], null], distinct: 5, restarted: ['main:t32'], restartedCount: 1,
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });

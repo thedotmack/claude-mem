@@ -960,7 +960,7 @@ export class SearchRoutes extends BaseRouteHandler {
       try {
         const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode);
         if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
-          await this.contextCache.warmVariant(keys, rendered.readKeys);
+          await this.contextCache.warmVariant(keys, rendered.readKeys, renderSequenceAtStart);
         } else {
           await this.contextCache.recordLiveRender(
             keys,
