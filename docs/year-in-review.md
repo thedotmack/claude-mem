@@ -150,8 +150,11 @@ worker updates and popups. Keep those counts separate.
 message issued after a confirmed failure before display. Neither proves
 that the host displayed the text. Neither counts as a visible panel or
 joins the layout comparison. `context_full` means the hook could not
-reserve 512 bytes for a text message. That check leaves the response and
-reminder budget intact. A native panel can still launch independently.
+reserve room for a text message. [Claude measures each hook field separately](https://code.claude.com/docs/en/hooks#json-output).
+The hook reserves 512 characters in Claude's `systemMessage` even when
+`additionalContext` is full. Codex retains a 512-byte reserve in the
+serialized result. When space is tight the hook preserves the response
+and reminder budget. A native panel can still launch independently.
 
 For `outcome=stats_failed`, both the panel and text hook can include a
 fixed `error_category`. A missing file at the initial hook check still
