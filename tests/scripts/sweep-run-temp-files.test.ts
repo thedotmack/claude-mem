@@ -58,7 +58,7 @@ describe.skipIf(process.platform === 'win32' || !Bun.which('lsof'))('community s
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   it('removes everything the run made and nothing else', () => {
-    git('branch', 'owners-branch');
+    git('branch', 'pr-7');
     writeFileSync(join(root, 'system-temp', 'owners-file'), '');
     const tempDir = tempFiles('temp-dir', runFolder).output;
     expect(tempFiles('temp-dir', runFolder).output).toBe(tempDir);
@@ -66,19 +66,16 @@ describe.skipIf(process.platform === 'win32' || !Bun.which('lsof'))('community s
     const worktree = tempFiles('worktree', runFolder, 'pr-7', 'main').output;
     mkdirSync(join(worktree, 'node_modules'));
     writeFileSync(join(worktree, 'plugin', 'bundle.cjs'), 'rebuilt\n');
-    expect(tempFiles('track', runFolder, 'branch', 'pr-7').exitCode).toBe(0);
-    git('-C', worktree, 'checkout', '-q', '-b', 'pr-7');
-    const download = join(root, 'download');
-    expect(tempFiles('track', runFolder, 'path', download).exitCode).toBe(0);
-    mkdirSync(download);
+    const branch = tempFiles('branch', runFolder, 'pr-7').output;
+    git('-C', worktree, 'checkout', '-q', '-b', branch);
     expect(tempFiles('leftovers', runs).output).toContain('CS-1 (NO REPORT)');
 
     const cleaned = tempFiles('clean', runFolder);
 
-    expect(cleaned.output).toEndWith('4 removed, 0 kept');
+    expect(cleaned.output).toEndWith('3 removed, 0 kept');
     expect(cleaned.exitCode).toBe(0);
-    expect([tempDir, worktree, download].filter(existsSync)).toEqual([]);
-    expect(git('branch', '--format=%(refname:short)').split('\n')).toEqual(['main', 'owners-branch']);
+    expect([tempDir, worktree].filter(existsSync)).toEqual([]);
+    expect(git('branch', '--format=%(refname:short)').split('\n')).toEqual(['main', 'pr-7']);
     expect(readdirSync(join(root, 'system-temp'))).toEqual(['owners-file']);
     // Build output is not work, so there was nothing to save.
     expect(git('for-each-ref', 'refs/sweep-saved')).toBe('');
@@ -87,12 +84,12 @@ describe.skipIf(process.platform === 'win32' || !Bun.which('lsof'))('community s
   });
 
   it('refuses to list something that already exists', () => {
-    git('branch', 'owners-branch');
-    expect(tempFiles('track', runFolder, 'branch', 'owners-branch').exitCode).toBe(1);
-    expect(tempFiles('track', runFolder, 'path', checkout).exitCode).toBe(1);
-    expect(tempFiles('track', runFolder, 'path', 'relative/folder').exitCode).toBe(1);
+    git('branch', 'CS-1-taken');
+    mkdirSync(join(checkout, '.claude', 'worktrees', 'community-CS-1-taken'), { recursive: true });
+    expect(tempFiles('branch', runFolder, 'taken').exitCode).toBe(1);
+    expect(tempFiles('worktree', runFolder, 'taken', 'main').exitCode).toBe(1);
+    expect(tempFiles('worktree', runFolder, '../../..', 'main').exitCode).toBe(1);
     expect(tempFiles('clean', runFolder).output).toBe('0 removed, 0 kept');
-    expect(existsSync(join(checkout, 'source.ts'))).toBe(true);
   });
 
   it('saves work that is nowhere else before removing its worktree', () => {
@@ -105,7 +102,7 @@ describe.skipIf(process.platform === 'win32' || !Bun.which('lsof'))('community s
 
     expect(existsSync(worktree)).toBe(false);
     const saved = git('for-each-ref', '--format=%(refname)', 'refs/sweep-saved');
-    expect(saved).toBe('refs/sweep-saved/CS-1/community-CS-1-fix');
+    expect(saved).toBe('refs/sweep-saved/community-CS-1-fix');
     expect(git('show', `${saved}:source.ts`)).toBe('committed');
     expect(git('show', `${saved}:new.ts`)).toBe('never committed');
   });
@@ -136,7 +133,7 @@ describe.skipIf(process.platform === 'win32' || !Bun.which('lsof'))('community s
     expect(tempFiles('clean', runFolder).output).toEndWith('2 removed, 0 kept');
 
     const saved = git('for-each-ref', '--format=%(refname)', 'refs/sweep-saved');
-    expect(saved).toBe('refs/sweep-saved/CS-1/community-CS-1-resolved');
+    expect(saved).toBe('refs/sweep-saved/community-CS-1-resolved');
     expect(git('show', `${saved}:source.ts`)).toBe('both');
   });
 

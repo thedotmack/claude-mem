@@ -61,13 +61,13 @@ Everything a run makes that isn't its record in `$RUN` is temporary, and the run
 
 | You need | Do this |
 |---|---|
-| Scratch files, helper scripts, downloads, a throwaway install or clone | Put them in `$RUN_TMP`. Nothing else to do. |
+| Scratch files, helper scripts, downloads, a throwaway install or clone | Put them in `$RUN_TMP`, never anywhere else. |
 | A test, build or repro run | Start it with `TMPDIR="$RUN_TMP"`, so what the tests leave behind lands there too. |
 | A worktree | `WORKTREE="$(bun "$TEMP_FILES" worktree "$RUN" <name> [<commit>])"` makes it from `origin/main` and prints its path. |
-| A branch | `bun "$TEMP_FILES" track "$RUN" branch <name>`, then create it. |
-| A file or folder that has to be somewhere else | `bun "$TEMP_FILES" track "$RUN" path <absolute path>`, then create it. |
+| A branch | `BRANCH="$(bun "$TEMP_FILES" branch "$RUN" <name>)"` lists it and prints the name to give it. Then create it. |
 
-- **List first, create second.** The script refuses anything that already exists, because this run didn't make it. Don't work around a refusal: pick another name.
+- **List first, create second.** Every name carries the run's ID, so nobody else reuses it. The script refuses a name that already exists: pick another one.
+- **Only the orchestrator runs `clean`,** once no executor is still working. The run has one list, so an executor that cleans up takes away what the others are using.
 - **Write nothing in the checkout you started in,** not even in an ignored folder like `.scratch/`. Run tests in a worktree. One stray notes folder kept the 2026-12-26 05:00 workspace from being archived by every run after it.
 - **Keep what matters in `$RUN`** (logs, triage, evidence). Ignored files in a worktree and everything in `$RUN_TMP` go away with it.
 - Shell variables don't last from one command to the next. Give subagents the full paths of `$RUN`, `$RUN_TMP` and `$TEMP_FILES`. Always run the script from the checkout you started in, never a PR's copy.
@@ -78,7 +78,7 @@ Everything a run makes that isn't its record in `$RUN` is temporary, and the run
 bun "$TEMP_FILES" clean "$RUN"
 ```
 
-It removes what is on the list and nothing else. Work that would be lost (a commit that isn't on GitHub, a conflict you resolved, uncommitted changes outside `plugin/`) is saved first as `refs/sweep-saved/<run>/<name>`. Trial merges of main aren't work and aren't saved. It exits 1 and prints `KEPT` with the reason for anything it couldn't remove: fix the cause and run it again. Whatever is still kept goes in the report.
+It removes what is on the list and nothing else. Work that would be lost (a commit that isn't on GitHub, a conflict you resolved, uncommitted changes outside `plugin/`) is saved first as `refs/sweep-saved/<name>`. Trial merges of main aren't work and aren't saved. It exits 1 and prints `KEPT` with the reason for anything it couldn't remove: fix the cause and run it again. Whatever is still kept goes in the report.
 
 **Earlier runs that stopped before cleaning up:** `bun "$TEMP_FILES" leftovers "$STATE/runs"` names them and what they left. Once you've confirmed that a run is over (its report says complete, or its agent is gone or has been idle since before your run began), run `clean` on its folder.
 
@@ -110,7 +110,7 @@ For issues, skip the maintainer-authored ones: the `[plan-NN]` masters and the M
 
 On a first run, that is all of them.
 
-**Test baseline.** Take it once per run, before landing anything. Use a clean `origin/main` worktree and the same Bun as CI (`bun-version: 1.4.4` in `.github/workflows/ci.yml`; re-check the file in case the pin moves). A local Bun on a different version can fail subprocess tests that CI passes, or pass tests CI fails. If local Bun differs, run every suite in the run (baseline, per-PR and gate) as `npx -y bun@1.4.4 scripts/test-lanes.ts fast`. Run only the fast lane locally: the integration lane (all 70 real-Chrome browser tests, tree-sitter builds, end-to-end installs) runs in CI on every PR, and every merge already waits for CI. Outside CI the browser tests skip themselves unless `CLAUDE_MEM_BROWSER_TESTS=1` is set, so even a stray `bun test tests` never opens the owner's Chrome; never set it during a sweep.
+**Test baseline.** Take it once per run, before landing anything. Use a clean `origin/main` worktree and the same Bun as CI (`bun-version: 1.4.4` in `.github/workflows/ci.yml`; re-check the file in case the pin moves). A local Bun on a different version can fail subprocess tests that CI passes, or pass tests CI fails. If local Bun differs, run every suite in the run (baseline, per-PR and gate) with `npx -y bun@1.4.4` in place of `bun`, keeping `TMPDIR="$RUN_TMP"` in front. Run only the fast lane locally: the integration lane (all 70 real-Chrome browser tests, tree-sitter builds, end-to-end installs) runs in CI on every PR, and every merge already waits for CI. Outside CI the browser tests skip themselves unless `CLAUDE_MEM_BROWSER_TESTS=1` is set, so even a stray `bun test tests` never opens the owner's Chrome; never set it during a sweep.
 
 ```bash
 bun install && npm run build
@@ -213,8 +213,8 @@ Work in your own worktree, never the user's current one. Make it with `bun "$TEM
 ```bash
 gh pr view <N> --repo thedotmack/claude-mem --json state,isDraft,mergeable,baseRefName,headRefName,maintainerCanModify   # merged or closed meanwhile? ledger it `skipped`
 gh pr edit <N> --repo thedotmack/claude-mem --base main          # only if the base isn't main
-bun "$TEMP_FILES" track "$RUN" branch pr-<N>                      # refused? an earlier run left that branch: use another name, here and below
-gh pr checkout <N> --repo thedotmack/claude-mem --branch pr-<N>  # sets the push remote to their fork
+BRANCH="$(bun "$TEMP_FILES" branch "$RUN" pr-<N>)"                # <run>-pr-<N>, listed for cleanup
+gh pr checkout <N> --repo thedotmack/claude-mem --branch "$BRANCH"  # sets the push remote to their fork
 git merge --no-edit origin/main                                   # a merge commit; never rebase their commits
 ```
 
@@ -241,9 +241,10 @@ If the PR changed any of them, restore them with `git checkout origin/main -- <p
 **Push to their branch**, which is needed only if you merged main with conflicts or added commits. Never force-push.
 
 ```bash
-remote=$(git config branch.pr-<N>.pushRemote || git config branch.pr-<N>.remote)
-head=$(git config branch.pr-<N>.merge); head=${head#refs/heads/}
-git push "$remote" "HEAD:$head"    # a bare `git push` is refused: the local name pr-<N> differs from their branch
+BRANCH=$(git branch --show-current)
+remote=$(git config "branch.$BRANCH.pushRemote" || git config "branch.$BRANCH.remote")
+head=$(git config "branch.$BRANCH.merge"); head=${head#refs/heads/}
+git push "$remote" "HEAD:$head"    # a bare `git push` is refused: the local name differs from their branch
 ```
 
 If the push is rejected as non-fast-forward, they pushed meanwhile. Run `git pull --no-rebase "$remote" "$head"`, re-verify and push again. If their new head already does what you did, drop yours.
@@ -286,7 +287,7 @@ The author on main must be the contributor. If it isn't, stop merging and record
 - **Rehost.** Only when there's no edit access and the PR can't merge as-is: cherry-pick their commits with `git cherry-pick -x` onto a branch in `thedotmack/claude-mem` (that keeps their authorship). Open `<title> (rehost #<N>)` crediting `@author`, land it with `gh pr merge --rebase`, and close the original with thanks and a link.
 - **Fold another contributor's work in.**
   - Prefer landing a duplicate as its own trimmed PR. Close a PR only when nothing additive is left.
-  - When you do fold, run `git fetch origin pull/<M>/head:pr-<M>` and `git cherry-pick -x <sha>`. That keeps their authorship, and GitHub adds `Co-authored-by` to the squash.
+  - When you do fold, run `git fetch origin pull/<M>/head` (no local branch needed) and `git cherry-pick -x <sha>`. That keeps their authorship, and GitHub adds `Co-authored-by` to the squash.
   - For a partial adoption, add `Co-authored-by: <Name> <email from their commit>` to our commit message.
 - **Blocked PRs whose author came back.** Re-triage them from scratch on the new head.
 
@@ -361,14 +362,14 @@ Make them warm, specific and short: name the person, and say what changed for us
   Hold the lock for 5 minutes at most (a critical-fix release is the one exception, step 3). Never break someone else's lock; if it has been held for more than 20 minutes, tell the orchestrator.
 - **GitHub's API budget is shared:** 5,000 requests an hour each for REST and GraphQL. Poll CI no faster than every 60 seconds, batch fields into one `--json` call, and on a rate-limit error wait for the reset (`gh api rate_limit`) instead of retrying.
 - **Keep helper scripts in each executor's own subdirectory of `$RUN_TMP`.** During the sweep, shared helpers at a common root were overwritten by another executor.
-- **Stop cleanly on a spend or usage limit:** release the lock, stop making changes, clean up, and report what is mid-flight.
+- **Stop cleanly on a spend or usage limit:** release the lock, stop making changes, and report what is mid-flight. The orchestrator cleans up when every executor has stopped.
 - **Watch the disk:** with `bun install`, each worktree costs about 60 MB of real disk; check free space with `df -h /`, not `du`. If space runs short mid-run, `git worktree remove` a worktree you are done with; `clean` skips what is already gone.
 
 ## Never
 
 - Force-push, rebase, or rewrite a contributor's commits.
 - Land a contributor's onboarding change the owner hasn't approved, whatever it is labelled (the silo). An IDE adapter adding only its own host is fine.
-- Make a worktree, a branch, or a file outside `$RUN` and `$RUN_TMP` without listing it first.
+- Make a worktree or a branch that isn't on the run's list, or a file outside `$RUN`, `$RUN_TMP` and those worktrees.
 - Kill processes or delete branches or worktrees by pattern. Stop only a PID you started, and delete only branches and worktrees on a run's list, with `clean`, or by exact name if you created them. Broad `pkill` and `branch -D` globs hit other executors and the owner's own worker five times.
 - Override the squash author or body: no `--admin`, `--body` or `--author-email`.
 - Commit generated bundles or `docs/CHANGELOG.md` from a PR. Bump the version or publish only through the release skill (step 3).

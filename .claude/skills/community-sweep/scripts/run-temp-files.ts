@@ -7,23 +7,23 @@
  *
  *   temp-dir <run>                    make the run's temp folder (once) and print its path
  *   worktree <run> <name> [<commit>]  make a helper worktree (default origin/main) and print its path
- *   track <run> branch <name>         list a branch you are about to create
- *   track <run> path <absolute path>  list a file or folder you are about to create
+ *   branch <run> <name>               list a branch you are about to create and print the name to give it
  *   clean <run>                       remove everything on the run's list
  *   leftovers <runs folder>           print earlier runs that still have things on their list
  *
- * Things are listed BEFORE they are created, and something that already exists
- * is refused. So whatever is on the list was made by that run, and a later run
- * can clean up after one that crashed without guessing who owns what.
+ * Things are listed BEFORE they are created, something that already exists is
+ * refused, and every name carries the run's ID, so nobody else reuses it. So
+ * whatever is on the list was made by that run, and a later run can clean up
+ * after one that crashed without guessing who owns what.
  *
  * The list is `<run>/temp-files.jsonl`, append-only: the last line for a target wins.
  */
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 
-type TemporaryKind = 'temp-dir' | 'worktree' | 'branch' | 'path';
+type TemporaryKind = 'temp-dir' | 'worktree' | 'branch';
 interface ListEntry {
   at: string;
   kind: TemporaryKind;
@@ -95,28 +95,28 @@ function makeTempDir(runFolder: string): string {
   return folder;
 }
 
+function nameForRun(runFolder: string, name: string): string {
+  if (!/^[\w.-]+$/.test(name)) throw new Error(`"${name}" is not a plain name`);
+  return `${basename(runFolder)}-${name}`;
+}
+
+function branchExists(branch: string): boolean {
+  return succeeds('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
+}
+
 function makeWorktree(runFolder: string, name: string, commit: string): string {
-  if (!/^[\w.-]+$/.test(name)) throw new Error(`"${name}" is not a plain folder name`);
-  const path = join(mainCheckout(), '.claude', 'worktrees', `community-${basename(runFolder)}-${name}`);
+  const path = join(mainCheckout(), '.claude', 'worktrees', `community-${nameForRun(runFolder, name)}`);
   if (pathExists(path)) throw new Error(`${path} already exists`);
   record(runFolder, 'worktree', path, 'listed');
   run('git', ['worktree', 'add', '--detach', path, commit]);
   return path;
 }
 
-function track(runFolder: string, kind: string, target: string): void {
-  if (kind === 'branch') {
-    if (succeeds('git', ['show-ref', '--verify', '--quiet', `refs/heads/${target}`])) {
-      throw new Error(`branch ${target} already exists, so this run did not create it`);
-    }
-    record(runFolder, 'branch', target, 'listed');
-    return;
-  }
-  if (kind !== 'path') throw new Error(`cannot track a "${kind}": use branch or path`);
-  if (!isAbsolute(target)) throw new Error(`${target} is not an absolute path`);
-  const path = resolve(target);
-  if (pathExists(path)) throw new Error(`${path} already exists, so this run did not create it`);
-  record(runFolder, 'path', path, 'listed');
+function listBranch(runFolder: string, name: string): string {
+  const branch = nameForRun(runFolder, name);
+  if (branchExists(branch)) throw new Error(`branch ${branch} already exists`);
+  record(runFolder, 'branch', branch, 'listed');
+  return branch;
 }
 
 /** The first process whose current folder is `folder` or inside it. */
@@ -158,19 +158,17 @@ function isRecoverable(commit: string): boolean {
 
 /**
  * Keeps work that would be lost reachable after its worktree or branch is gone,
- * under refs/sweep-saved/<run>/<name>. When GitHub can't be asked, it saves.
+ * under refs/sweep-saved/<name>. When GitHub can't be asked, it saves.
  */
-function saveUnpushedCommit(runFolder: string, name: string, commit: string): string {
+function saveUnpushedCommit(name: string, commit: string): string {
   const alreadySaved = run('git', ['for-each-ref', '--points-at', commit, '--format=%(refname)', 'refs/sweep-saved']);
   if (alreadySaved || isRecoverable(commit)) return '';
-  const savedRef = `refs/sweep-saved/${basename(runFolder)}/${name}`;
+  const savedRef = `refs/sweep-saved/${name}`;
   run('git', ['update-ref', savedRef, commit]);
   return `, saved its unpushed work as ${savedRef}`;
 }
 
 function removeWorktree(runFolder: string, path: string): string {
-  const user = processWorkingIn(path);
-  if (user) throw new Error(`process ${user} is working in it`);
   let commit = run('git', ['-C', path, 'rev-parse', 'HEAD']);
   // plugin/ is left out: uncommitted changes there are build output (step 3 of the skill).
   const workFiles = ['--', '.', ':(exclude)plugin'];
@@ -185,7 +183,7 @@ function removeWorktree(runFolder: string, path: string): string {
       rmSync(index.GIT_INDEX_FILE, { force: true });
     }
   }
-  const saved = saveUnpushedCommit(runFolder, basename(path), commit);
+  const saved = saveUnpushedCommit(basename(path), commit);
   // --force because build output makes the worktree dirty. Git still refuses a locked one.
   run('git', ['worktree', 'remove', '--force', path]);
   return saved;
@@ -193,18 +191,15 @@ function removeWorktree(runFolder: string, path: string): string {
 
 function removeEntry(runFolder: string, entry: ListEntry): string {
   if (entry.kind === 'branch') {
-    const ref = `refs/heads/${entry.target}`;
-    if (!succeeds('git', ['show-ref', '--verify', '--quiet', ref])) return ' (already gone)';
-    const saved = saveUnpushedCommit(runFolder, entry.target, run('git', ['rev-parse', ref]));
+    if (!branchExists(entry.target)) return ' (already gone)';
+    const saved = saveUnpushedCommit(entry.target, run('git', ['rev-parse', `refs/heads/${entry.target}`]));
     run('git', ['branch', '-D', entry.target]);
     return saved;
   }
   if (!pathExists(entry.target)) return ' (already gone)';
+  const user = processWorkingIn(entry.target);
+  if (user) throw new Error(`process ${user} is working in it`);
   if (entry.kind === 'worktree') return removeWorktree(runFolder, entry.target);
-  if (lstatSync(entry.target).isDirectory()) {
-    const user = processWorkingIn(entry.target);
-    if (user) throw new Error(`process ${user} is working in it`);
-  }
   rmSync(entry.target, { recursive: true, force: true });
   return '';
 }
@@ -212,7 +207,7 @@ function removeEntry(runFolder: string, entry: ListEntry): string {
 /** Returns how many things could not be removed. */
 function clean(runFolder: string): number {
   // Worktrees go first: git won't delete a branch that one still has checked out.
-  const order: TemporaryKind[] = ['worktree', 'branch', 'path', 'temp-dir'];
+  const order: TemporaryKind[] = ['worktree', 'branch', 'temp-dir'];
   const listed = readList(runFolder).filter((entry) => entry.state === 'listed');
   listed.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
   let kept = 0;
@@ -241,12 +236,12 @@ function printLeftovers(runsFolder: string): void {
 
 function main([command, folder, ...args]: string[]): number {
   if (!command || !folder || !existsSync(folder)) {
-    throw new Error('usage: run-temp-files.ts <temp-dir|worktree|track|clean|leftovers> <existing folder> [args]');
+    throw new Error('usage: run-temp-files.ts <temp-dir|worktree|branch|clean|leftovers> <existing folder> [args]');
   }
   const absoluteFolder = resolve(folder);
   if (command === 'temp-dir') console.log(makeTempDir(absoluteFolder));
   else if (command === 'worktree' && args[0]) console.log(makeWorktree(absoluteFolder, args[0], args[1] ?? 'origin/main'));
-  else if (command === 'track' && args[0] && args[1]) track(absoluteFolder, args[0], args[1]);
+  else if (command === 'branch' && args[0]) console.log(listBranch(absoluteFolder, args[0]));
   else if (command === 'clean') return clean(absoluteFolder) > 0 ? 1 : 0;
   else if (command === 'leftovers') printLeftovers(absoluteFolder);
   else throw new Error(`cannot run "${[command, ...args].join(' ')}"`);
