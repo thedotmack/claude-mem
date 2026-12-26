@@ -91,6 +91,9 @@ describe('join account and settings rules', () => {
     const refusal = differentSyncAccountRefusal(['user_a', ''], 'user_b', 'https://cmem.ai');
     expect(refusal).toContain('already syncs memory as another cmem.ai account (user user_a)');
     expect(refusal).toContain('nothing on this install was changed');
+    expect(refusal).toContain('--switch-account');
+    expect(refusal).toContain('existing local memories stay on this machine and will not upload to the new account');
+    expect(refusal).toContain('only new memories created after switching sync to it');
     // An exported variable naming the joining account cannot hide the one settings.json syncs.
     expect(differentSyncAccountRefusal(['user_a', 'user_b'], 'user_b')).toContain('(user user_a)');
   });
@@ -396,6 +399,83 @@ describe('npx claude-mem teambrain join', () => {
     expect(readSettingsFile()).toEqual(otherAccount);
     expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
     expect(server.requestsTo('/api/admin/restart')).toHaveLength(0);
+  }, 30_000);
+
+  it('switches accounts when --switch-account is passed, clears teambrain-apps.json, and restarts the worker', async () => {
+    const otherAccount = {
+      ...OWN_OBSERVER,
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'other-token',
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user_other',
+      CLAUDE_MEM_CLOUD_SYNC_HUB_URL: MOCK_HUB_URL,
+      CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'old-device-id',
+      CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: 'old-device',
+    };
+    const staleApps = JSON.stringify({
+      version: 1, teams: ['old_team'], projects: ['old-proj'], checkedAt: 1,
+      apps: { slack: { label: 'Slack', included: false } }, asks: {},
+    });
+    const beforeSwitch = Date.now();
+    const { exitCode, output } = await runCli(
+      ['teambrain', 'join', MOCK_INVITE_TOKEN, '--switch-account'],
+      otherAccount,
+      {},
+      { 'teambrain-apps.json': staleApps },
+    );
+    const afterSwitch = Date.now();
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('Switching this install from user user_other to user');
+    expect(output).toContain('Existing local memories stay on this machine and will not upload to the new account; only new memories created after switching sync to it.');
+    expect(output).toContain('Joined Acme Eng');
+    const settings = readSettingsFile();
+    expect(settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe(MOCK_SEAT_USER_ID);
+    expect(settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe(MOCK_SEAT_SETUP_TOKEN);
+    expect(settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID).toBe('');
+    expect(settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe(MOCK_TEAM.id);
+    expect(settings.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH).toMatch(/^\d+$/);
+    expect(Number(settings.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH)).toBeGreaterThanOrEqual(beforeSwitch);
+    expect(Number(settings.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH)).toBeLessThanOrEqual(afterSwitch);
+    expect(existsSync(join(dataDir, 'teambrain-apps.json'))).toBe(false);
+    expect(server.requestsTo('/api/admin/restart')).toHaveLength(1);
+  }, 30_000);
+
+  it('persists upload boundary when joining as a different user after a seat-only leave, and omits it on same-user rejoin', async () => {
+    const afterLeaveOther = {
+      ...OWN_OBSERVER,
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
+      CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '',
+      CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: 'user_previous',
+    };
+    const diffJoin = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN], afterLeaveOther);
+    expect(diffJoin.exitCode, diffJoin.output).toBe(0);
+    const diffSettings = readSettingsFile();
+    expect(diffSettings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe(MOCK_SEAT_USER_ID);
+    expect(diffSettings.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH).toMatch(/^\d+$/);
+    expect(diffSettings.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID).toBe('');
+
+    const afterLeaveSame = {
+      ...OWN_OBSERVER,
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
+      CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '',
+      CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: MOCK_SEAT_USER_ID,
+    };
+    const sameJoin = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN], afterLeaveSame);
+    expect(sameJoin.exitCode, sameJoin.output).toBe(0);
+    const sameSettings = readSettingsFile();
+    expect(sameSettings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe(MOCK_SEAT_USER_ID);
+    expect(sameSettings.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH).toBeUndefined();
+    expect(sameSettings.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID).toBe('');
+  }, 30_000);
+
+  it('refuses --switch-account when CLAUDE_MEM_CLOUD_SYNC_USER_ID is overridden in the environment', async () => {
+    const { exitCode, output } = await runCli(
+      ['teambrain', 'join', MOCK_INVITE_TOKEN, '--switch-account'],
+      OWN_OBSERVER,
+      { CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'env_other_user' },
+    );
+    expect(exitCode).toBe(1);
+    expect(output).toContain('CLAUDE_MEM_CLOUD_SYNC_USER_ID is set in your environment');
   }, 30_000);
 
   it('refuses when settings.json names another account even if the environment names this one', async () => {
@@ -769,6 +849,16 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
       expect(sentDays()).toEqual([]);
     }, 30_000);
 
+    it('copies full days on Day 1 when zero apps were excluded', async () => {
+      const zeroExcluded = { 'teambrain-apps.json': JSON.stringify({
+        version: 1, teams: [MOCK_TEAM.id], projects: ['proj-a'], checkedAt: Date.now(), asks: {},
+        apps: { linear: { label: 'Linear', included: true } },
+      }) };
+      const { exitCode, output } = await backfill('30', zeroExcluded);
+      expect(exitCode, output).toBe(0);
+      expect(sentDays()).toEqual([30]);
+    }, 30_000);
+
     it('asks for a save when waiting alone would never help: the cutoff is unknown, unreadable, or misses a folder cmem.ai shares', async () => {
       for (const files of [
         choice({}),
@@ -813,6 +903,7 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     for (const key of ['CLAUDE_MEM_TEAMBRAIN_URL', 'CLAUDE_MEM_TEAMBRAIN_TEAM_ID', 'CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL', 'CLAUDE_MEM_PRO_PLAN']) {
       expect(settings[key]).toBe('');
     }
+    expect(settings.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID).toBe(MOCK_SEAT_USER_ID);
     expect(settings.CLAUDE_MEM_PROVIDER).toBe('gemini');
     expect(output).toContain('Cloud sync is off for this install too');
     expect(output).toContain('Your memory stays on this machine');

@@ -42,6 +42,7 @@ export function requireTeamBrainOrigin(req: Request, res: Response, next: NextFu
 const teamSearchSchema = z.object({
   query: z.string().trim().min(1).max(500),
   limit: z.number().int().min(1).max(50).optional(),
+  project: z.string().trim().min(1).max(200).optional(),
 });
 
 /**
@@ -203,7 +204,7 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     }
     const read = this.beginRead(req, res);
     if (!read) return;
-    const result = await fetchTeamBrief(read.connection, project, this.upstreamTimeoutMs);
+    const result = await fetchTeamBrief(read.connection, project, this.upstreamTimeoutMs, read.connection.teamId || undefined);
     if (!read.finish(result.ok)) return;
     if (!result.ok) {
       this.sendUpstreamFailure(res, 'brief', result, read.bound);
@@ -214,11 +215,11 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   });
 
   private handleSearch = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
-    const { query, limit } = req.body as z.infer<typeof teamSearchSchema>;
+    const { query, limit, project } = req.body as z.infer<typeof teamSearchSchema>;
     const connection = teamBrainConnection(this.readSettings());
     if (!connection) { this.notConfigured(res); return; }
 
-    const result = await searchTeamBrain(connection, query, limit, this.upstreamTimeoutMs);
+    const result = await searchTeamBrain(connection, query, limit, this.upstreamTimeoutMs, project);
     if (!result.ok) {
       this.sendUpstreamFailure(res, 'search', result);
       return;
@@ -243,7 +244,8 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     }
     const preserveDenial = ['status', 'board', 'memories', 'scoped brief'].includes(what)
       || (what === 'brief' && bound);
-    const status = failure.kind === 'timeout' ? 504 : failure.kind === 'not_a_member' ? 404
+    const status = failure.kind === 'timeout' ? 504
+      : failure.kind === 'not_a_member' ? (preserveDenial ? (failure.status ?? 404) : 404)
       : failure.kind === 'refused' && preserveDenial ? (failure.status ?? 403) : 502;
     res.status(status).json({
       error: bound ? `TeamBrain ${what} unavailable.` : `TeamBrain ${what} unavailable: ${failure.reason}`,

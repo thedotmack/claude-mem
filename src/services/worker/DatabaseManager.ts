@@ -4,7 +4,8 @@ import { SessionStore } from '../sqlite/SessionStore.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { openGuardedSqliteDatabase } from '../sqlite/connection.js';
 import { createMeaningSearchIndex, type MeaningSearchIndex } from '../vector/VectorIndexer.js';
-import { CloudSync, isCloudSyncConfigured } from '../sync/CloudSync.js';
+import { CloudSync, isCloudSyncConfigured, reconcileSyncAccountBoundary } from '../sync/CloudSync.js';
+import { parseUploadAfterEpochMs } from '../sync/SyncQueueEvidence.js';
 import { BackupManager, type BackupSettingKeys } from '../backup/BackupManager.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, DB_PATH, DATA_DIR, ensurePrivateDir } from '../../shared/paths.js';
@@ -79,6 +80,13 @@ export class DatabaseManager {
     });
     this.sessionSearch = new SessionSearch(this.db);
     this.mediaStore = new MediaStore(this.db, DATA_DIR);
+    if (cloudSyncConfigured) {
+      reconcileSyncAccountBoundary(this.db, {
+        userId: settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
+        uploadAfterEpochMs: parseUploadAfterEpochMs(settings.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH),
+        detectUserChange: true,
+      });
+    }
     const reconcileMedia = () => {
       // Cleanup rows stay durable on failure and are retried next interval.
       // Only the bounded code is logged: storage errors can contain paths.

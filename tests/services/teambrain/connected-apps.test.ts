@@ -95,6 +95,18 @@ describe('connected apps with the folders they were used in', () => {
       { key: 'granola', label: 'Granola', projects: [], accounts: [], local: false },
     ]);
   });
+
+  it('keeps distinct org/repo slugs separate while folding legacy claude-mem worktrees', () => {
+    const used = [
+      { project: 'acme/web', toolName: 'mcp__linear__get', lastUsedAt: 40 },
+      { project: 'acme/api', toolName: 'mcp__linear__list', lastUsedAt: 30 },
+      { project: 'acme/web/wt-1', toolName: 'mcp__linear__list', lastUsedAt: 20 },
+      { project: 'thedotmack/claude-mem/topic', toolName: 'mcp__linear__get', lastUsedAt: 10 },
+    ];
+    expect(connectedApps([{ name: 'Linear', local: true }], used, new Map())).toEqual([
+      { key: 'linear', label: 'Linear', projects: ['acme/web', 'acme/api', 'claude-mem'], accounts: [], local: true },
+    ]);
+  });
 });
 
 describe('readLocalProjectStats', () => {

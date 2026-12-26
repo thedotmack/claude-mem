@@ -14,7 +14,7 @@ import { USER_SETTINGS_PATH } from './paths.js';
 import type { SettingsDefaults } from './SettingsDefaultsManager.js';
 import { updateSettingsDocument } from './settings-document.js';
 import type { FolderContextAnswer, TeamSharingContext } from './team-sharing.js';
-import { teamProjectKey } from './teambrain.js';
+import { singleSegmentProjects, teamProjectFolderKey, teamProjectKey } from './teambrain.js';
 import { logger } from '../utils/logger.js';
 
 type FolderContextSettings = Pick<
@@ -52,12 +52,17 @@ function everyFolderHasFiles(settings: Partial<FolderContextSettings>): boolean 
 
 /** Whether claude-mem keeps CLAUDE.md files of recent work in this project's subfolders. */
 export function folderFilesOn(settings: Partial<FolderContextSettings>, project: string): boolean {
-  return everyFolderHasFiles(settings) || folderKeys(settings, 'CLAUDE_MEM_FOLDER_MD_PROJECTS').includes(teamProjectKey(project));
+  if (everyFolderHasFiles(settings)) return true;
+  const keys = folderKeys(settings, 'CLAUDE_MEM_FOLDER_MD_PROJECTS');
+  const key = teamProjectFolderKey(project, singleSegmentProjects(keys));
+  return Boolean(key) && keys.includes(key);
 }
 
 /** Whether sessions in this project start with the TeamBrain brief. */
 export function teamBriefOn(settings: Partial<FolderContextSettings>, project: string): boolean {
-  return !folderKeys(settings, 'CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE').includes(teamProjectKey(project));
+  const keys = folderKeys(settings, 'CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE');
+  const key = teamProjectFolderKey(project, singleSegmentProjects(keys));
+  return !key || !keys.includes(key);
 }
 
 /** What the sharing page and the terminal show as answered so far. */
@@ -76,8 +81,9 @@ export function folderContextUpdates(
 ): Record<FolderListKey, string> {
   const files = new Set(folderKeys(settings, 'CLAUDE_MEM_FOLDER_MD_PROJECTS'));
   const leftOut = new Set(folderKeys(settings, 'CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE'));
+  const knownSingles = singleSegmentProjects([...files, ...leftOut, ...Object.keys(answers)]);
   for (const [folder, answer] of Object.entries(answers)) {
-    const key = teamProjectKey(folder);
+    const key = teamProjectFolderKey(folder, knownSingles);
     if (!key) continue;
     if (answer.files) files.add(key);
     else files.delete(key);

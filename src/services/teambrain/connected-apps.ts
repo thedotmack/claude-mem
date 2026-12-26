@@ -11,7 +11,7 @@ import { basename, join } from 'path';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { mcpAppFromServer, mcpAppFromTool, type McpApp, type McpNames } from '../../shared/mcp-app.js';
-import { teamProjectKey } from '../../shared/teambrain.js';
+import { singleSegmentProjects, teamProjectFolderKey } from '../../shared/teambrain.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { listMcpToolUses, type McpToolUse } from '../sqlite/tool-uses.js';
 import { asMs } from '../telemetry/common.js';
@@ -183,6 +183,7 @@ export function connectedApps(
   registered: readonly RegisteredServer[],
   used: readonly McpToolUse[],
   connectorNames: ReadonlyMap<string, string>,
+  knownProjects: readonly string[] = [],
 ): ConnectedApp[] {
   const apps = new Map<string, ConnectedApp>();
   const row = (app: McpApp | null) => {
@@ -199,9 +200,10 @@ export function connectedApps(
     if (local) app.local = true;
   }
   const names: McpNames = { connectors: connectorNames, servers: registered.map(({ name }) => connectorNames.get(name) ?? name) };
+  const knownSingles = singleSegmentProjects([...knownProjects, ...used.map(use => use.project)]);
   const lastUsed = new Map<string, number>();
   for (const use of [...used].sort((a, b) => b.lastUsedAt - a.lastUsedAt)) {
-    const project = teamProjectKey(use.project);
+    const project = teamProjectFolderKey(use.project, knownSingles);
     const app = project ? row(mcpAppFromTool(use.toolName, names, use.platform)) : null;
     if (!app) continue;
     if (!app.projects.includes(project)) app.projects.push(project);

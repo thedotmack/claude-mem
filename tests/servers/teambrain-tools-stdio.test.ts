@@ -1,18 +1,21 @@
 import { describe, expect, it } from 'bun:test';
 import express from 'express';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS, mcpServerInstructions } from '../../src/shared/memory-instructions.js';
+import { renderRulesAndToolsFile } from '../../src/services/context/RulesAndToolsFile.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 
 // team_brief / team_search through the real stdio transport, against a stub
 // worker that records every request: whether a call reached the worker is
 // part of what is checked, not only what the server answered.
 async function withServer(
   env: Record<string, string>,
-  run: (client: Client, teamBrainHits: () => Array<{ path: string; query: unknown; body: unknown }>) => Promise<void>,
+  run: (client: Client, teamBrainHits: () => Array<{ path: string; query: unknown; body: unknown }>, dataDir: string) => Promise<void>,
 ): Promise<void> {
   const hits: Array<{ path: string; query: unknown; body: unknown }> = [];
   const app = express();
@@ -49,7 +52,7 @@ async function withServer(
   transport.stderr?.on('data', () => {});
   try {
     await client.connect(transport);
-    await run(client, () => hits.filter(hit => hit.path.startsWith('/api/teambrain/')));
+    await run(client, () => hits.filter(hit => hit.path.startsWith('/api/teambrain/')), dataDir);
   } finally {
     await client.close();
     await transport.close();
@@ -109,10 +112,65 @@ describe('team_brief / team_search MCP tools', () => {
       const defaulted = await client.callTool({ name: 'team_brief', arguments: {} }) as CallToolResult;
       expect(text(defaulted)).toStartWith('BRIEF for ');
 
+      const filteredSearch = await client.callTool({
+        name: 'team_search',
+        arguments: { query: 'auth', project: 'acme/web', limit: 5 },
+      }) as CallToolResult;
+      expect(filteredSearch.isError).toBeFalsy();
+
       const hits = teamBrainHits();
       expect(hits[0]).toMatchObject({ path: '/api/teambrain/brief', query: { project: 'my-app' } });
       expect(hits[1]).toMatchObject({ path: '/api/teambrain/search', body: { query: 'who owns the auth refactor' } });
       expect((hits[2].query as { project?: string }).project).toBeTruthy();
+      expect(hits[3]).toMatchObject({ path: '/api/teambrain/search', body: { query: 'auth', limit: 5, project: 'acme/web' } });
     });
   }, 20_000);
+
+  it('activates team_brief and team_search immediately after settings.json joins without restarting MCP', async () => {
+    await withServer({}, async (client, teamBrainHits, dataDir) => {
+      const before = (await client.listTools()).tools.map(tool => tool.name);
+      expect(before).not.toContain('team_brief');
+      expect(before).not.toContain('team_search');
+
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+        CLAUDE_MEM_TEAMBRAIN_URL: 'https://cmem.ai',
+        CLAUDE_MEM_TEAMBRAIN_TEAM_ID: 'team_1',
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-token',
+        CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-1',
+      }));
+
+      const afterJoin = (await client.listTools()).tools.map(tool => tool.name);
+      expect(afterJoin).toContain('team_brief');
+      expect(afterJoin).toContain('team_search');
+
+      const search = await client.callTool({ name: 'team_search', arguments: { query: 'live reload' } }) as CallToolResult;
+      expect(search.isError).toBeFalsy();
+      expect(text(search)).toBe('SEARCH for live reload');
+      expect(teamBrainHits()).toHaveLength(1);
+
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_TEAMBRAIN_URL: '' }));
+      const afterLeave = (await client.listTools()).tools.map(tool => tool.name);
+      expect(afterLeave).not.toContain('team_brief');
+      expect(afterLeave).not.toContain('team_search');
+    });
+  }, 20_000);
+
+  it('documents team_brief and team_search in mcpServerInstructions and RULES-AND-TOOLS within the host cap', () => {
+    ModeManager.getInstance().loadMode('code');
+    for (const language of [undefined, 'zh'] as const) {
+      const instructions = mcpServerInstructions({
+        runtime: 'worker',
+        language,
+        workStateEnabled: true,
+        memoryInstructionsEnabled: true,
+        repoIndexEnabled: true,
+      });
+      expect(instructions).toContain('team_brief');
+      expect(instructions).toContain('team_search');
+      expect(instructions.length).toBeLessThanOrEqual(CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS);
+    }
+    const rulesFile = renderRulesAndToolsFile(true);
+    expect(rulesFile).toContain('team_brief');
+    expect(rulesFile).toContain('team_search');
+  });
 });

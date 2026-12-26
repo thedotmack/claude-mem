@@ -86,9 +86,11 @@ describe('what stays out of a connected folder', () => {
     expect(teamAppHold(saved(), 'acme-web', granola)).toBe('undecided');
   });
 
-  it('matches a connected folder as cmem.ai does: any case, and its worktrees', () => {
+  it('matches a connected folder as cmem.ai does: any case, and its worktrees, without colliding org/repo siblings', () => {
     expect(teamAppHold(saved(), 'Acme-Web/feature-x', slack)).toBe('left_out');
     expect(teamAppHold(saved({ projects: null }), 'anything', slack)).toBe('left_out');
+    expect(teamAppHold(saved({ projects: ['acme/web'] }), 'acme/web/wt-1', slack)).toBe('left_out');
+    expect(teamAppHold(saved({ projects: ['acme/web'] }), 'acme/api', slack)).toBeNull();
   });
 
   it('leaves folders that are not connected alone', () => {
@@ -113,9 +115,19 @@ describe('following what cmem.ai says is shared', () => {
     expect(withMemberships(apps, [membership('team_1', false, null)], 5).projects).toEqual([]);
   });
 
-  it('never carries an included app over to a team it was not chosen for', () => {
+  it('never carries an included app over to a team it was not chosen for, while preserving prior teams', () => {
     const asked = saved({ asks: { granola: { label: 'Granola', project: 'a', told: true } } });
     expect(withMemberships(asked, [membership('team_9', true, ['a'])], 5)).toEqual(saved({ teams: ['team_9'], projects: ['a'], checkedAt: 5, apps: {}, heldSince: 5 }));
+
+    const multi = withMemberships(saved({ projects: ['acme-web'] }), [
+      membership('team_1', true, ['acme-web']),
+      membership('team_2', true, ['beta-api']),
+    ], 5);
+    expect(multi.byTeam?.team_1).toEqual(saved().apps);
+    expect(multi.byTeam?.team_2).toBeUndefined();
+    expect(teamAppHold(multi, 'acme-web', { key: 'linear', label: 'Linear' })).toBeNull();
+    expect(teamAppHold(multi, 'acme-web', { key: 'slack', label: 'Slack' })).toBe('left_out');
+    expect(teamAppHold(multi, 'beta-api', { key: 'linear', label: 'Linear' })).toBe('undecided');
   });
 });
 
@@ -159,6 +171,16 @@ describe('how far back a backfill may go', () => {
       const after = withMemberships(apps, shared, 20 * DAY);
       expect(isCutoffSaved(after, shared, 20 * DAY + 1)).toBe(true);
       expect(backfillDays(after, shared, 30, 21 * DAY)).toBe(1);
+    }
+  });
+
+  it('allows immediate Day-1 backfill and new-folder backfill when zero apps are excluded', () => {
+    const noApps = saved({ projects: ['a'], apps: {} });
+    const allIncluded = saved({ projects: ['a'], apps: { linear: { label: 'Linear', included: true } } });
+    for (const apps of [noApps, allIncluded]) {
+      expect(heldSince(null, apps, 10 * DAY)).toBeUndefined();
+      expect(isCutoffSaved(apps, shared, 10 * DAY)).toBe(true);
+      expect(backfillDays(apps, shared, 30, 10 * DAY)).toBe(30);
     }
   });
 });

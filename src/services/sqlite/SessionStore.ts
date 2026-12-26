@@ -124,6 +124,13 @@ const SYNC_LAUNCH_EXCLUSIONS_DDL = `
     through_rev TEXT NOT NULL,
     PRIMARY KEY (kind, origin_local_id)
   )`;
+export const SYNC_ACCOUNT_EXCLUSIONS_DDL = `
+  CREATE TABLE IF NOT EXISTS sync_account_exclusions (
+    kind TEXT NOT NULL CHECK (kind IN ('observation', 'summary', 'prompt', 'work_state')),
+    origin_local_id TEXT NOT NULL,
+    through_rev TEXT NOT NULL,
+    PRIMARY KEY (kind, origin_local_id)
+  )`;
 
 /**
  * Coerce a value to something bun:sqlite can bind. The cloud/export shape
@@ -1312,6 +1319,7 @@ export class SessionStore {
         UNIQUE(epoch, seq)
       )
     `);
+    this.db.run(SYNC_ACCOUNT_EXCLUSIONS_DDL);
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)')
       .run(44, new Date().toISOString());
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)')
