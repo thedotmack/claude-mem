@@ -127,12 +127,17 @@ search(query="database migration", type="bugfix", limit=5, orderBy="date_desc")
 Get a chronological view of observations around a specific point or query.
 
 **Parameters:**
-- `anchor` - Observation ID to center timeline around (optional if query provided)
+- `anchor` - Observation ID or worker session summary ID (optional if query provided)
 - `query` - Search query to find anchor automatically (optional if anchor provided)
 - `depth_before` - Number of observations before anchor (default: 3)
 - `depth_after` - Number of observations after anchor (default: 3)
 - `project` - Filter by project name
 - `projects` - Explicit project scope (array or comma-separated names, worker runtime)
+
+For a worker search hit like `#S42`, use `timeline(anchor="S42")` to read the
+saved summary. Only that row expands. Each nonempty field shows up to 1,000
+characters, with `[shortened]` on clipped text. Treat next steps as a record of
+what was pending at the time. Keep the S prefix, since `42` selects an observation.
 
 In the worker runtime, when no project scope is supplied, an observation or
 session-summary anchor limits the surrounding observations, summaries, and prompts

@@ -88,7 +88,7 @@ timeline(query="authentication", depth_before=3, depth_after=3, project="my-proj
 
 **Parameters:**
 
-- `anchor` (number, optional) - Observation ID to center around
+- `anchor` (number or string, optional) - Observation ID to center around. In worker runtime, open a session summary hit like `#S42` with `timeline(anchor="S42")`. Only the selected summary shows saved details. Check whether its recorded next steps still apply. Never pass summary IDs to `get_observations`.
 - `query` (string, optional) - Find anchor automatically if anchor not provided
 - `depth_before` (number, optional) - Items before anchor, default 5, max 20
 - `depth_after` (number, optional) - Items after anchor, default 5, max 20
