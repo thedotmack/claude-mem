@@ -542,7 +542,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     const choices = await evaluate(`['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_MODEL'].map(
       id => document.getElementById(id).selectedOptions[0].textContent
     )`);
-    expect(choices).toEqual(['Claude（アカウント認証）', 'haiku（最速）']);
+    expect(choices).toEqual(['Claude（アカウントログインに設定）', 'haiku（最速）']);
     await evaluate(`document.querySelector('.settings-categories a[href="#/settings/start"]').click()`);
     await settle();
     expect(await evaluate(`[...document.querySelectorAll('.settings-summary dd')].slice(0, 2).map(dd => dd.textContent)`)).toEqual(choices);
