@@ -10,7 +10,7 @@ import { upsertToolUse } from '../../../src/services/sqlite/tool-uses.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../../src/shared/observer-work-policy.js';
-import { inspectSessionObserverCoverage, isToolUseCommitted, summarizeObserverGaps } from '../../../src/services/sqlite/observer-coverage.js';
+import { coverageSessionKey, inspectSessionObserverCoverage, isToolUseCommitted, summarizeObserverGaps } from '../../../src/services/sqlite/observer-coverage.js';
 
 /** Run `claude-mem observer gaps --json ...` against a database file and return its parsed report. */
 async function observerGapsJson(args: string[], dbPath: string, settingsPath: string): Promise<any> {
@@ -109,7 +109,9 @@ describe('observer-coverage', () => {
     };
     const report = inspectSessionObserverCoverage(store.db, settings, {
       platformSource: 'claude-code', contentSessionId: 'sess-1', limit: 1, nowMs,
-      inFlightToolUseIds: new Set(['tu-inflight-6m']),
+      inFlightToolUseIds: new Map([
+        [coverageSessionKey('claude', 'sess-1'), new Set(['tu-inflight-6m', 'tu-committed', 'tu-legacy-obs'])],
+      ]),
     });
     expect(isToolUseCommitted(store.db, 'claude-code', 'sess-1', 'tu-legacy-obs')).toBe(true);
     expect(report.counts).toEqual({ committed: 2, pending: 2, policy_skipped: 9, source_incomplete: 2, unobserved_gap: 2 });
