@@ -165,6 +165,7 @@ final class ChatNamesTests: XCTestCase {
         XCTAssertNil(ChatNames.initials(for: ""))
         XCTAssertTrue(ChatNames.isPlaceholder("Phone ending 1234"))
         XCTAssertFalse(ChatNames.isPlaceholder("Ana Ruiz"))
+        XCTAssertFalse(ChatNames.isPlaceholder("Dinner @ Ana's"))
     }
 
     func testUnnamedCountCountsOnlyChatsWithoutAName() {
@@ -185,6 +186,8 @@ final class ChatNamesTests: XCTestCase {
                      members: members, messageCount: 1, lastMessageAt: nil, observed: false, focus: "", project: nil)
         }
         XCTAssertFalse(ChatNames.lacksName(chat("Ana Ruiz")))
+        XCTAssertEqual(ChatNames.avatarLabel(for: chat("Ana Ruiz")), "Ana Ruiz")
+        XCTAssertEqual(ChatNames.avatarLabel(for: chat("Ana, Ben, Cy and 2 more", members: ["Ana"], group: true)), "")
         XCTAssertTrue(ChatNames.lacksName(chat("Phone ending 1234")))
         XCTAssertFalse(ChatNames.lacksName(chat("Ana, Ben", members: ["Ana", "Ben"], group: true)))
         XCTAssertTrue(ChatNames.lacksName(chat("Ana, Phone ending 1234", members: ["Ana", "Phone ending 1234"], group: true)))

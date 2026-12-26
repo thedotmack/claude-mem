@@ -11,7 +11,7 @@ public enum ChatNames {
         let trimmed = label.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return true }
         if trimmed.lowercased().hasPrefix("phone ending") { return true }
-        if trimmed.contains("@") { return true }
+        if trimmed.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) != nil { return true }
         let phoneCharacters = CharacterSet(charactersIn: "+0123456789()-. ")
         return trimmed.unicodeScalars.allSatisfy { phoneCharacters.contains($0) }
             && trimmed.contains(where: \.isNumber)
@@ -35,6 +35,12 @@ public enum ChatNames {
         return chat.isGroup && !chat.members.isEmpty
             ? chat.members.contains(where: isPlaceholder)
             : isPlaceholder(chat.name)
+    }
+
+    /// The label an avatar takes initials from. An untitled group's label is
+    /// only a list of its members, so it gets the group icon instead.
+    public static func avatarLabel(for chat: ChatItem) -> String {
+        chat.isGroup && !chat.named ? "" : chat.name
     }
 
     /// Chats still showing a stand-in. Drives the "names aren't loaded"

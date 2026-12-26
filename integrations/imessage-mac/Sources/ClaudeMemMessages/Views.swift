@@ -325,14 +325,14 @@ struct ContactsNamesBanner: View {
 
     private var title: String {
         let count = model.unnamedChatCount
-        return count == 1 ? "1 chat has no name" : "\(count) chats have no name"
+        return count == 1 ? "1 chat is missing names" : "\(count) chats are missing names"
     }
 
     private var message: String {
         if model.contactsAccess == .denied {
-            return "Group names come from the chat itself. People's names come from Contacts, and Contacts access is off, so those chats show as \"Phone ending …\"."
+            return "People's names come from Contacts, and Contacts access is off, so you see a phone number or email address instead."
         }
-        return "Group names come from the chat itself. People's names come from Contacts, and they aren't loaded yet, so those chats show as \"Phone ending …\"."
+        return "People's names come from Contacts, and they aren't loaded yet, so you see a phone number or email address instead."
     }
 }
 
@@ -391,7 +391,7 @@ struct ChatRow: View {
                 .toggleStyle(.checkbox)
                 .labelsHidden()
                 .help(chat.observed ? "Stop observing this chat" : "Observe this chat")
-            ChatAvatar(label: chat.name, isGroup: chat.isGroup)
+            ChatAvatar(label: ChatNames.avatarLabel(for: chat), isGroup: chat.isGroup)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(chat.name).fontWeight(.semibold).lineLimit(1)
@@ -452,20 +452,23 @@ struct ChatDetail: View {
     ]
 
     private var unnamedMessage: String {
+        let missing = chat.isGroup ? "Some people here have no name" : "This chat has no name"
         if model.contactsAccess == .granted {
-            return "This chat has no name because the person isn't in Contacts. Add them there and the name shows up here."
+            return chat.isGroup
+                ? "\(missing) because they aren't in Contacts. Add them there and their names show up here."
+                : "\(missing) because the person isn't in Contacts. Add them there and the name shows up here."
         }
         if model.contactsAccess == .denied {
-            return "This chat has no name because Contacts access is off. People's names come from Contacts; group names come from the chat itself."
+            return "\(missing) because Contacts access is off. People's names come from Contacts."
         }
-        return "This chat has no name because people's names come from Contacts, and they aren't loaded yet. Group names come from the chat itself."
+        return "\(missing) because people's names come from Contacts, and they aren't loaded yet."
     }
 
     var body: some View {
         Form {
             Section {
                 HStack(spacing: 12) {
-                    ChatAvatar(label: chat.name, isGroup: chat.isGroup, size: 44)
+                    ChatAvatar(label: ChatNames.avatarLabel(for: chat), isGroup: chat.isGroup, size: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(chat.name).font(.title3.bold())
                         Text(chat.isGroup ? "Group chat" : "Conversation")
@@ -506,7 +509,7 @@ struct ChatDetail: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(member)
                                     .foregroundStyle(ChatNames.isPlaceholder(member) ? .secondary : .primary)
-                                if ChatNames.isPlaceholder(member) {
+                                if model.contactsAccess == .granted, ChatNames.isPlaceholder(member) {
                                     Text("No name in Contacts")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
