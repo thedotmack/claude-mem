@@ -897,7 +897,12 @@ export function claudeCodeInstallCommand(windows = IS_WINDOWS): string {
 
 async function installClaudeCode(): Promise<boolean> {
   const command = claudeCodeInstallCommand();
-  const installShell = IS_WINDOWS ? (process.env.ComSpec ?? 'cmd.exe') : '/bin/bash';
+  // ComSpec is attacker-controlled env; never use it as the shell interpreter
+  // for the Claude Code installer. Hardcode cmd.exe / bash so a hostile ComSpec
+  // cannot be executed during install.
+  const installShell = IS_WINDOWS
+    ? join(process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows', 'System32', 'cmd.exe')
+    : '/bin/bash';
 
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Installing Claude Code (this can take a few minutes — downloading the native build)…');
