@@ -1264,6 +1264,7 @@ export async function processAgentResponse(
           ? { platformSource: session.platformSource, contentSessionId: session.contentSessionId, toolUseIds: claimedToolUseIds }
           : undefined,
         summaryGitHead: gitHeads.summary,
+        includeTurnFiles: !!summaryForStore && claimedMessages.some(message => message.type === 'summarize'),
       }
     );
     // Events a skipped turn of this prompt left waiting link to this turn's

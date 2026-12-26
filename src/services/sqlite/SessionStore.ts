@@ -23,7 +23,7 @@ import {
 } from '../../types/database.js';
 import type { ObservationSearchResult, SessionSummarySearchResult } from './types.js';
 import { computeObservationContentHash, computeLegacyObservationContentHash, computeObservationDetailsHash, hasStorableTitle, type ObservationDetails } from './observations/store.js';
-import { parseFileList, replaceObservationFileIndex } from './observations/files.js';
+import { parseFileList, parseIndexedFilePaths, replaceObservationFileIndex } from './observations/files.js';
 import { seedReinforcement, reinforceObservation } from '../reinforcement/persist.js';
 import {
   createToolUsesSchema,
@@ -60,7 +60,7 @@ import {
   type DedupRuntimeConfig, type DedupCandidateStatus, type DedupCandidateVerdict,
 } from './dedup-store.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource, sortPlatformSources } from '../../shared/platform-source.js';
-import { isSubagentEvent } from '../../shared/subagent-predicate.js';
+import { isSubagentEvent, mainAgentRowSql } from '../../shared/subagent-predicate.js';
 import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord, getMainThreadPromptHistory, type ThreadPromptHistory } from './prompts/get.js';
 import { normalizeStoredPromptText, MEDIA_PROMPT_PLACEHOLDER } from './prompt-storage.js';
 import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
@@ -5117,6 +5117,8 @@ export class SessionStore {
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
       /** The checkout the summary was requested on; observations carry their own. */
       summaryGitHead?: { branch: string | null; commitSha: string | null } | null;
+      /** A Stop can arrive after the tool responses for its turn have already been committed. */
+      includeTurnFiles?: boolean;
     } = {}
   ): {
     observationIds: number[];
@@ -5329,8 +5331,32 @@ export class SessionStore {
       let summaryUpdated = false;
       if (summary) {
         const rolledUp = rollupObservationFileLists(observations);
-        const filesRead = summary.files_read ?? rolledUp.files_read;
-        const filesEdited = summary.files_edited ?? rolledUp.files_edited;
+        const read = new Set(summary.files_read ?? rolledUp.files_read);
+        const edited = new Set(summary.files_edited ?? rolledUp.files_edited);
+
+        // A Stop claims its own message. Recover only files already saved for
+        // this local turn, never a reused observation from an earlier prompt.
+        if (options.includeTurnFiles && promptNumber !== undefined && promptNumber > 0) {
+          // Without statistics SQLite can choose the project index and scan
+          // the entire project's history on every Stop.
+          const stmt = this.cachedStatement(`
+            SELECT o.files_read, o.files_modified, o.metadata
+            FROM observations o INDEXED BY idx_observations_sdk_session
+            WHERE o.memory_session_id = ? AND o.prompt_number = ? AND o.project = ?
+              AND o.origin_device_id IS NULL AND ${mainAgentRowSql('o')}
+              AND (o.branch IS NULL OR ? IS NULL OR o.branch = ? OR o.commit_sha = ?)
+            ORDER BY o.id`);
+          const { branch = null, commitSha = null } = options.summaryGitHead ?? {};
+          const rows = streamRows(stmt, memorySessionId, promptNumber, project, branch, branch, commitSha);
+          for (const raw of rows) {
+            const row = raw as { files_read: string | null; files_modified: string | null; metadata: string | null };
+            if (projectToolErrorQualification(row.metadata).hasToolError) continue;
+            for (const path of parseIndexedFilePaths(row.files_read)) read.add(path);
+            for (const path of parseIndexedFilePaths(row.files_modified)) edited.add(path);
+          }
+        }
+        const filesRead = [...read];
+        const filesEdited = [...edited];
 
         const existingSummary = promptNumber
           ? (this.cachedStatement(

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SessionManager } from '../../../src/services/worker/SessionManager.js';
 import { processAgentResponse, snapshotResponseContext } from '../../../src/services/worker/agents/ResponseProcessor.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
@@ -66,6 +67,76 @@ async function claimSummary(prompt = 1) {
   manager.queueSummarize(session.sessionDbId, 'Synthetic assistant response', prompt);
   expect((await messages.next()).value.type).toBe('summarize');
 }
+
+describe('files on a separate Stop response', () => {
+  it('finds the handoff by a file read or edited earlier in the same turn', async () => {
+    const search = new SessionSearch(store.db);
+    for (const [tool, path] of [['Read', 'src/login.ts'], ['Edit', 'src/auth.ts']]) {
+      manager.queueObservation(session.sessionDbId, {
+        tool_name: tool, tool_input: { file_path: path }, tool_response: 'ok', prompt_number: 1,
+        // The Stop itself need not have a checkout stamp.
+        branch: 'main', commitSha: 'a'.repeat(40),
+      });
+      expect((await messages.next()).value.type).toBe('observation');
+      session.lastGeneratorSource = 'ingest';
+      await respond(`<observation><type>change</type><title>${tool} ${path}</title></observation>`);
+      expect(manager.getTotalQueueDepth()).toBe(0);
+    }
+
+    // The SDK may have moved on. The reply still belongs to the first saved identity and prompt.
+    session.memorySessionId = 'fresh-sdk-id';
+    session.lastPromptNumber = 2;
+    session.lastGeneratorSource = 'summarize';
+    await claimSummary(1);
+    await respond('<summary><completed>Fixed login</completed><next_steps>Verify redirect</next_steps></summary>');
+    for (const path of ['src/login.ts', 'src/auth.ts']) {
+      const hits = search.findByFile(path, { project: session.project });
+      expect(hits.observations).toHaveLength(1);
+      expect(hits.sessions.map(s => s.next_steps)).toEqual(['Verify redirect']);
+    }
+
+    await claimSummary(1);
+    await respond('<summary><completed>Verified redirect</completed></summary>');
+    expect(store.db.query('SELECT files_read, files_edited, next_steps FROM session_summaries').all()).toEqual([
+      { files_read: '["src/login.ts"]', files_edited: '["src/auth.ts"]', next_steps: '' },
+    ]);
+  });
+
+  it('keeps only local main-agent files belonging to the stopped turn', async () => {
+    const other = store.createSDKSession('other-content', session.project, 'Another task');
+    store.ensureMemorySessionIdRegistered(other, 'other-memory');
+    const add = (path: string, { prompt = 2, project = session.project, memory = 'summary-memory', ...fields }: {
+      prompt?: number; project?: string; memory?: string; agent_id?: string; agent_type?: string; metadata?: string;
+    } = {}) =>
+      store.storeObservation(memory, project, {
+        type: 'discovery', title: path, subtitle: null, facts: [], narrative: null, concepts: [],
+        files_read: [path], files_modified: [], ...fields,
+      }, prompt);
+    add('earlier.ts', { prompt: 1 });
+    add('other-session.ts', { memory: 'other-memory' });
+    add('other-project.ts', { project: 'other-project' });
+    add('delegated.ts', { agent_id: 'child', agent_type: 'explore' });
+    add('denied.ts', { metadata: '{"is_error":true}' });
+    const replica = add('remote.ts');
+    store.db.query("UPDATE observations SET origin_device_id = 'another-device' WHERE id = ?").run(replica.id);
+    add('local.ts', { agent_type: 'reviewer' });
+    await claimSummary(2);
+    await respond('<summary><investigated>Reviewed login</investigated></summary>');
+    expect(store.db.query('SELECT files_read FROM session_summaries').get()).toEqual({ files_read: '["local.ts"]' });
+  });
+
+  it('keeps edits across commits on the same branch without importing another branch', async () => {
+    const head = { branch: 'main', commitSha: 'a'.repeat(40) };
+    store.storeObservations('summary-memory', session.project, ['main', 'experiment'].map(branch => ({
+      type: 'change', title: branch, subtitle: null, facts: [], narrative: null, concepts: [],
+      files_read: [], files_modified: [branch + '.ts'], branch, commit_sha: 'b'.repeat(40),
+    })), null, 1);
+    manager.queueSummarize(session.sessionDbId, 'Committed fix', 1, undefined, undefined, head);
+    expect((await messages.next()).value.type).toBe('summarize');
+    await respond('<summary><completed>Committed fix</completed></summary>');
+    expect(store.db.query('SELECT files_edited FROM session_summaries').get()).toEqual({ files_edited: '["main.ts"]' });
+  });
+});
 
 describe('generated summaries need progress content before storage', () => {
   for (const [name, body] of [
