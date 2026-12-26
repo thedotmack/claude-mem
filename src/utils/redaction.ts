@@ -238,6 +238,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   planetscale_token: (t) => t.includes('pscale_'),
   npm_token: (t) => t.includes('npm_'),
   docker_pat: (t) => t.includes('dckr_'),
+  onepassword_token: (t) => t.includes('ops_eyJ') || t.includes('A3-'),
   linear_key: (t) => t.includes('lin_api_'),
   notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
   sendgrid_key: (t) => t.includes('SG.'),
@@ -389,6 +390,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'planetscale_token', regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { name: 'docker_pat',     regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
+  // 1Password service account tokens (`ops_` + base64 JSON, so `ops_eyJ…`) and
+  // account Secret Keys (`A3-…`), per Gitleaks `1password-service-account-token`
+  // and `1password-secret-key`, which OP_SERVICE_ACCOUNT_TOKEN lines and
+  // `op account add --secret-key` print.
+  { name: 'onepassword_token', regex: /\bops_eyJ[A-Za-z0-9+/]{250,}={0,3}(?![\w+/=])|\bA3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?![\w-])/g },
   // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
   // integration tokens (`ntn_` + 46 alphanumerics, and the older `secret_` +
   // 43): what `LINEAR_API_KEY=…` / `NOTION_TOKEN=…` lines, MCP server configs

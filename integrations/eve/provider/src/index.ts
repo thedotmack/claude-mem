@@ -375,6 +375,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b)r8_[A-Za-z0-9_-]{37}(?![\w-])/g,                              // Replicate API tokens
   /(?<=\\[nrt]|\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g,         // PlanetScale tokens and database passwords
   /(?<=\\[nrt]|\b)dckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g,                       // Docker Hub personal and organization access tokens
+  /(?<=\\[nrt]|\b)(?:ops_eyJ[A-Za-z0-9+/]{250,}={0,3}(?![\w+/=])|A3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?![\w-]))/g, // 1Password service account tokens and secret keys
   /(?<=\\[nrt]|\b)lin_api_[A-Za-z0-9]{40}(?!\w)/g,                              // Linear API keys
   /(?<=\\[nrt]|\b)(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g,       // Notion integration tokens
   /(?<=\\[nrt]|\b)SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g,          // SendGrid API keys
