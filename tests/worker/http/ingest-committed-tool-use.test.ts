@@ -53,6 +53,20 @@ describe('ingestObservation committed tool-use marker', () => {
     ...overrides,
   });
 
+  it('sends the project resolved for a Codex checkout with the queued observation', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'capture-checkout-'));
+    try {
+      const toolUseId = 'codex-checkout';
+      const result = await ingestObservation(payload({ platformSource: 'codex', cwd, toolUseId }));
+      expect(result.ok).toBe(true);
+      const saved = store.db.query('SELECT project FROM tool_uses WHERE tool_use_id = ?').get(toolUseId) as { project: string };
+      expect(saved.project).toBeTruthy();
+      expect(queueObservation.mock.calls[0][1]).toMatchObject({ captureProject: saved.project });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('skips a tool use whose result already committed and does not queue it', async () => {
     store.markCommittedToolUses({
       platformSource: 'claude', contentSessionId: 'content-committed-1', toolUseIds: ['toolu_committed_01'],

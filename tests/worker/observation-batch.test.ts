@@ -48,6 +48,25 @@ describe('Codex observation batching', () => {
     expect(prompt).not.toContain('tool-8'); expect(prompt).toContain(String(first._originalTimestamp));
     expect(h.buffer.getPendingCount(1)).toBe(10);
   });
+  it('stores the checkout at enqueue time even when the active project has moved', async () => {
+    const h = harness();
+    for (const project of ['checkout-a', 'checkout-b']) {
+      h.manager.queueObservation(1, {
+        tool_name: 'Read', tool_input: {}, tool_response: 'fixture', prompt_number: 1,
+        captureProject: project, cwd: 'unchanged-path', toolUseId: project,
+      });
+    }
+    h.session.project = 'newer-session-project';
+    h.provider.query = async () => ({ content: '<skip_summary reason="noise" />' });
+    await h.process(h.first());
+    expect((h.store.mock.calls as unknown[][])[0]![1]).toBe('checkout-a');
+    expect(h.session.project).toBe('newer-session-project');
+    expect(h.buffer.getPendingCount(1)).toBe(1);
+    await h.process(h.first());
+    expect((h.store.mock.calls as unknown[][])[1]![1]).toBe('checkout-b');
+    expect(h.buffer.getPendingCount(1)).toBe(0);
+  });
+
   it('does not wait for more work', () => {
     const h = harness(); h.enqueue(); const prompt = h.render(h.first());
     expect(prompt).toContain('Read'); expect(h.session.claimedMessageIds).toHaveLength(1);

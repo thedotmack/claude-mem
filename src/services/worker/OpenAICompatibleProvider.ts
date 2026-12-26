@@ -771,6 +771,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     // A newer user prompt may arrive while the payload is being condensed.
     let responseContext = {
       ...snapshotResponseContext(session),
+      project: message.captureProject ?? session.project,
       promptNumber: message.prompt_number ?? session.lastPromptNumber,
     };
     const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);

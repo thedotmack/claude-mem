@@ -453,6 +453,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     });
   }
   const queuedMessageId = sessionManager.queueObservation(sessionDbId, {
+    ...(platformSource === 'codex' && projectContext?.primary ? { captureProject: project } : {}),
     tool_name: payload.toolName,
     tool_input: cleanedToolInput,
     tool_response: cleanedToolResponse,

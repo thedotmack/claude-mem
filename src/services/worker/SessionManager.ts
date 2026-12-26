@@ -798,6 +798,7 @@ export class SessionManager {
 
     const message: PendingMessage = {
       type: 'observation',
+      ...(data.captureProject ? { captureProject: data.captureProject } : {}),
       tool_name: data.tool_name,
       tool_input: data.tool_input,
       tool_response: data.tool_response,
