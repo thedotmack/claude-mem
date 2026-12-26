@@ -843,7 +843,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'timeline',
-    description: 'Step 2: Get context around an observation ID or query. Use an S-prefixed summary ID (e.g. S42) as anchor to read its recorded progress and next steps. Long fields are marked when shortened. Params: anchor OR query, depth_before, depth_after, project',
+    description: 'Step 2: Get context around an observation ID or query. Use an S-prefixed summary ID (e.g. S42) as anchor to read its recorded progress and next steps. Params: anchor OR query, depth_before, depth_after, project',
     inputSchema: {
       type: 'object',
       properties: {

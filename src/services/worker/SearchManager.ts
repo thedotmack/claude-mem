@@ -47,9 +47,7 @@ import { paths } from '../../shared/paths.js';
  */
 const TIMELINE_MAX_DEPTH = 50;
 
-// Budget fields separately so a long investigation cannot crowd out the recorded next steps.
-const SUMMARY_FIELD_CHARS = 1000;
-
+/** The saved fields in full: no other tool opens a summary, so text cut here could not be read. */
 function summaryAnchorDetails(summary: SessionSummarySearchResult): string[] {
   const lines: string[] = [];
   for (const [label, value] of [
@@ -61,8 +59,7 @@ function summaryAnchorDetails(summary: SessionSummarySearchResult): string[] {
   ] as const) {
     const text = value?.trim();
     if (!text) continue;
-    const { head } = retainTextHeadTail(text, SUMMARY_FIELD_CHARS, 0);
-    lines.push(`> ${label}: ${singleLineTitle(head)}${head.length < text.length ? ' [shortened]' : ''}`);
+    lines.push(`> ${label}: ${singleLineTitle(text)}`);
   }
   return lines;
 }

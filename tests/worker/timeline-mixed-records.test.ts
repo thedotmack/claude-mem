@@ -76,19 +76,17 @@ describe('timeline context outside observation history', () => {
     expect(await timeline(new Date(EPOCH).toISOString())).not.toContain('Run replay tests');
   });
 
-  it('marks shortened fields without dropping the remaining handoff or splitting Unicode', async () => {
+  it('shows long fields in full, on one line each, and leaves out empty ones', async () => {
     const owner = session();
     const id = store.storeSummary(owner.memory, PROJECT, {
-      request: 'Large summary', investigated: '', learned: '', completed: 'a' + '🧪'.repeat(5000),
+      request: 'Large summary', investigated: '', learned: '', completed: 'a\n' + '🧪'.repeat(5000) + ' END',
       next_steps: 'Verify the migration', notes: null,
     }, 1, 0, EPOCH).id;
     const body = await timeline(`S${id}`);
-    expect(body).toContain('[shortened]');
+    expect(body).toContain('> Completed: a ' + '🧪'.repeat(5000) + ' END');
     expect(body).not.toContain('Investigated:');
     expect(body).not.toContain('Notes:');
     expect(body).toContain('Next steps: Verify the migration');
-    expect(body.length).toBeLessThan(2000);
-    expect(Buffer.from(body).toString()).toBe(body);
   });
 
   it('includes nearby prompts and summaries around a summary when no observations exist', async () => {
