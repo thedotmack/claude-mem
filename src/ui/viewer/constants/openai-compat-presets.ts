@@ -57,6 +57,7 @@ export const OPENAI_COMPAT_PRESET_OPTIONS: readonly OpenAICompatPresetOption[] =
   { id: 'ollama', label: 'Ollama (local)', baseUrl: 'http://localhost:11434/v1', defaultModel: '' },
   { id: 'lmstudio', label: 'LM Studio (local)', baseUrl: 'http://localhost:1234/v1', defaultModel: '' },
   { id: 'rapidmlx', label: 'Rapid-MLX (local, Apple Silicon)', baseUrl: 'http://localhost:8000/v1', defaultModel: '' },
+  { id: 'dory2-metal', label: 'dory2-metal (local, Apple Silicon)', baseUrl: 'http://localhost:8427/v1', defaultModel: 'dory2-4b' },
   { id: 'vllm', label: 'vLLM (self-hosted)', baseUrl: 'http://localhost:8000/v1', defaultModel: '' },
   { id: 'custom', label: 'Custom OpenAI-compatible endpoint', baseUrl: '', defaultModel: '' },
 ];

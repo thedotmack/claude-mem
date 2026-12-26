@@ -159,6 +159,7 @@ endpoint or model you pinned yourself.
 | `ollama` | `http://localhost:11434/v1` | no |
 | `lmstudio` | `http://localhost:1234/v1` | no |
 | `rapidmlx` | `http://localhost:8000/v1` | no |
+| `dory2-metal` | `http://localhost:8427/v1` | no |
 | `vllm` | `http://localhost:8000/v1` | no |
 | `custom` | — set it yourself | no |
 
@@ -191,6 +192,26 @@ Get the loaded model id from `http://localhost:8000/v1/models` and set it in
 
 No API key is required by default. The preset uses `http://localhost:8000/v1`,
 the same default port as vLLM. Restart the worker after changing settings.
+
+## dory2-metal
+
+[dory2-metal](https://github.com/maralski/dory2-metal) runs NVIDIA's
+Dory2.0-4B on the GPU of an Apple Silicon Mac. Start the server:
+
+```bash
+dory serve
+```
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "dory2-metal"
+}
+```
+
+It needs neither a key nor a model id: the preset uses `dory2-4b`, the only model
+the server has. To trade speed for quality, set `CLAUDE_MEM_OPENAI_COMPAT_MODEL`
+to `dory2-4b-k1` (fastest) up to `dory2-4b-k4` (best, and the default).
 
 ## OpenCode Go and Zen
 

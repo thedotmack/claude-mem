@@ -286,6 +286,12 @@ function classifyRow(
   return 'unobserved_gap';
 }
 
+export function coverageSessionKey(platformSource: string, contentSessionId: string): string {
+  return JSON.stringify([normalizePlatformSource(platformSource), contentSessionId]);
+}
+
+type InFlightToolUseIds = ReadonlyMap<string, ReadonlySet<string>>;
+
 interface SessionCoverageQuery {
   platformSource: string;
   contentSessionId: string;
@@ -295,7 +301,7 @@ interface SessionCoverageQuery {
   sinceEpochMs?: number;
   limit?: number;
   nowMs?: number;
-  inFlightToolUseIds?: ReadonlySet<string>;
+  inFlightToolUseIds?: InFlightToolUseIds;
 }
 
 export function inspectSessionObserverCoverage(
@@ -380,6 +386,7 @@ function readSessionCoverage(db: Database, settings: SettingsDefaults, query: Se
   }
 
   const committedIds = loadCommittedSet(db, normalizedSource, query.contentSessionId);
+  const inFlightIds = query.inFlightToolUseIds?.get(coverageSessionKey(query.platformSource, query.contentSessionId));
   const privateTurns = loadPrivateTurns(db, Array.from(sessionDbIds));
   const prompts = loadSessionPrompts(db, normalizedSource, query.contentSessionId);
   const nowMs = query.nowMs ?? Date.now();
@@ -387,7 +394,7 @@ function readSessionCoverage(db: Database, settings: SettingsDefaults, query: Se
 
   const { counts, gaps } = report;
   for (const row of rows) {
-    const cls = classifyRow(row, settings, committedIds, privateTurns, prompts, nowMs, query.inFlightToolUseIds);
+    const cls = classifyRow(row, settings, committedIds, privateTurns, prompts, nowMs, inFlightIds);
     counts[cls] = Math.min(counts[cls] + 1, Number.MAX_SAFE_INTEGER);
     if (cls === 'unobserved_gap') {
       if (gaps.length < limit) {
@@ -416,7 +423,7 @@ export function summarizeObserverGaps(
     sinceEpochMs?: number;
     limit?: number;
     nowMs?: number;
-    inFlightToolUseIds?: ReadonlySet<string>;
+    inFlightToolUseIds?: InFlightToolUseIds;
   } = {},
 ): ObserverGapsSummary {
   if (!tableExists(db, 'tool_uses')) {
