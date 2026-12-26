@@ -315,6 +315,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_CODEX_PATH: string;
   CLAUDE_MEM_CODEX_REASONING_EFFORT: string;
   CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS: string;
+  CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: string;
   CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: string;
   CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE: string;
   CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: string;
@@ -702,6 +703,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_CODEX_PATH: 'codex',
     CLAUDE_MEM_CODEX_REASONING_EFFORT: 'low',
     CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS: '2',
+    CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: '0',  // 0 keeps field compression unchanged at every queue depth.
     CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: '8',
     CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: '32000',
     CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per Claude observer prompt (1-32). 1 = one event per prompt.

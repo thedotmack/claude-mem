@@ -300,6 +300,7 @@ Reinstalling without `--model` keeps the saved Codex model. On a first install t
 | `CLAUDE_MEM_CODEX_PATH` | `codex` | CLI executable or path. File or environment only; the viewer settings API cannot change it. |
 | `CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS` | `2` | App-server clients that serve requests in parallel (1–8). File only; restart the worker after changing it. |
 | `CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE` | `8` | Queued observations Codex may combine into one request (1–32). |
+| `CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG` | `0` | Optional live session depth (2–128) at which Codex keeps the head and tail of oversized fields to save model calls. This can omit details in the middle. Zero disables the threshold. Manual recovery is unaffected. |
 | `CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS` | `32000` | Character budget for one combined observation request (4000–128000). |
 
 The worker uses an isolated `codex app-server` session for observations and summaries. Codex CLI authentication must be a file-backed ChatGPT login; API-key login is not accepted. Each request uses the shared `CLAUDE_MEM_LLM_TIMEOUT_MS` deadline. See `docs/codex-provider.md` in the repository for how failures pause and recover.

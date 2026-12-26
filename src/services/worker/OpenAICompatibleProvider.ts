@@ -684,6 +684,11 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
    */
   protected readonly rejectAbortedObservation: boolean = false;
 
+  /** Whether this live request should skip optional field model calls. */
+  protected preferBoundedFields(_session: ActiveSession): boolean {
+    return false;
+  }
+
   /** Providers may extend an observation request with immediately available work. */
   protected observationTurnPrompt(session: ActiveSession, first: PendingMessageWithId, prompt: ObservationPromptParts): string {
     const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
@@ -785,7 +790,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       resolveFieldOptimizeTimeoutMs,
       session.observerContextWindowTokens,
       () => this.fieldCompressionMaxOutputTokens(),
-      resolveFieldCondenseEnabled,
+      () => !this.preferBoundedFields(session) && resolveFieldCondenseEnabled(),
     );
     // A cancelled field pass falls back to its raw value. Its ended session
     // must not turn that fallback into another paid observation request.

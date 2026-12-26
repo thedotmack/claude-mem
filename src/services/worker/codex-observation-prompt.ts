@@ -15,11 +15,11 @@ export function observationMetadata(message: PendingMessageWithId): string {
     agentId: message.agentId, agentType: message.agentType, toolUseId: message.toolUseId })}\n`;
 }
 
-export function queuedObservationPrompt(message: PendingMessageWithId): string {
+export function queuedObservationPrompt(message: PendingMessageWithId, fieldMaxChars?: number): string {
   return observationMetadata(message) + buildObservationPrompt({ id: message._persistentId,
     tool_name: message.tool_name!, tool_input: JSON.stringify(message.tool_input),
     tool_output: JSON.stringify(message.tool_response), created_at_epoch: message._originalTimestamp,
-    cwd: message.cwd });
+    cwd: message.cwd }, fieldMaxChars);
 }
 
 /** Keep structure and metadata; an exceptional oversized single item uses explicit elision. */
