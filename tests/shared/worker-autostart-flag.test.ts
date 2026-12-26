@@ -120,6 +120,16 @@ function hookFailureCount(): number {
 }
 
 describe('isWorkerAutostartDisabled', () => {
+  it('keeps discard-proxy launchers from taking over, leaving normal proxies and environment intact', () => {
+    const blocked = Object.freeze({HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY:'http://127.0.0.1:9/',
+      ALL_PROXY:'socks5://127.0.0.1:9'});
+    expect(isWorkerAutostartDisabled({CLAUDE_MEM_WORKER_AUTOSTART:'true'}, blocked)).toBe(true);
+    expect(isWorkerAutostartDisabled({}, {...blocked, ALL_PROXY:'http://127.0.0.1:7890'})).toBe(false);
+    expect(isWorkerAutostartDisabled({}, {ALL_PROXY:'http://127.0.0.1:9'})).toBe(false);
+    expect(isWorkerAutostartDisabled({}, {...blocked, HTTP_PROXY:'invalid'})).toBe(false);
+    expect(isWorkerAutostartDisabled({}, {})).toBe(false);
+    expect(isWorkerAutostartDisabled({CLAUDE_MEM_WORKER_AUTOSTART:'false'}, {})).toBe(true);
+  });
   it('is disabled only by an explicit false', () => {
     expect(isWorkerAutostartDisabled({ CLAUDE_MEM_WORKER_AUTOSTART: 'false' })).toBe(true);
     expect(isWorkerAutostartDisabled({ CLAUDE_MEM_WORKER_AUTOSTART: ' FALSE ' })).toBe(true);
@@ -175,6 +185,28 @@ describe('CLAUDE_MEM_WORKER_AUTOSTART opt-out in the hook path', () => {
     else process.env.CLAUDE_MEM_WORKER_SCRIPT_PATH = originalScript;
     rmSync(scriptDir, { recursive: true, force: true });
   });
+
+  for (const available of [true, false]) {
+    it(`keeps a discard-proxy hook read-only toward the daemon when available=${available}`, async () => {
+      const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'];
+      const saved = keys.map(key => process.env[key]);
+      try {
+        for (const key of keys) process.env[key] = 'http://127.0.0.1:9';
+        settings = { CLAUDE_MEM_WORKER_AUTOSTART: 'true' };
+        versionMatch = { matches: false, pluginVersion: '13.4.1', workerVersion: '13.3.0' };
+        workerUp = available;
+        const workerUtils = await importWorkerUtilsFresh();
+        expect(await workerUtils.ensureWorkerAliveOnce()).toBe(available);
+        expect(killCalls).toHaveLength(0);
+        expect(spawnCalls).toHaveLength(0);
+      } finally {
+        keys.forEach((key, i) => {
+          if (saved[i] === undefined) delete process.env[key];
+          else process.env[key] = saved[i];
+        });
+      }
+    });
+  }
 
   it('still uses a worker that is already running', async () => {
     settings = { CLAUDE_MEM_WORKER_AUTOSTART: 'false' };

@@ -63,7 +63,7 @@ import { runHistoricalBackfill } from './telemetry/backfill.js';
 import { runWorkerDependencyPreflight } from './worker/dependency-preflight.js';
 import { provisionTreeSitterCliForPluginRoot } from './worker/tree-sitter-cli-provisioning.js';
 import { IdleExitMonitor, idleExitWindowMs, parseIdleExitMs } from './worker/idle-exit-monitor.js';
-import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
+import { hasDiscardProxyEnvironment, isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
 import { runThenExitWorkerProcess } from './server/exitWorkerProcess.js';
 import {
   AUTO_UPDATE_FIRST_TICK_DELAY_MS,
@@ -2500,6 +2500,10 @@ export async function main() {
     }
 
     case 'restart': {
+      if (hasDiscardProxyEnvironment()) {
+        console.error('Restricted launcher cannot replace a shared worker.');
+        process.exit(1);
+      }
       // A local worker here would share this client's data directory and drain
       // the outbox that belongs to the worker at the URL, so never start one.
       const remoteWorkerUrl = explicitWorkerUrlOrExit();
@@ -2971,6 +2975,10 @@ export async function main() {
     // never a foreground worker (#5490).
     case undefined:
     case '--daemon': {
+      if (hasDiscardProxyEnvironment()) {
+        logger.warn('SYSTEM', 'Restricted launcher cannot own the shared worker');
+        process.exit(WORKER_BOOT_FAILED_EXIT_CODE);
+      }
       // Worker startup also migrates stale Antigravity hooks.json entries
       // left by an in-place upgrade (#5665); see the `hook` case.
       healStaleAntigravityHooksConfig();
