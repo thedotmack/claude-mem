@@ -28,8 +28,21 @@ export function recordRejectedOutput(session: ActiveSession): RejectedOutputDisp
   return session.consecutiveInvalidOutputs === 1 ? 'retry' : 'drop';
 }
 
+/**
+ * Count one billed output failure. Each one settles its batch at once, so the
+ * count runs across batches. True from the second in a row: the same two paid
+ * tries after which a rejected reply counts the provider as not serving.
+ */
+export function recordProviderOutputFailure(session: ActiveSession): boolean {
+  const failures = (session.consecutiveProviderOutputFailures ?? 0) + 1;
+  clearRejectedOutput(session);
+  session.consecutiveProviderOutputFailures = failures;
+  return failures >= 2;
+}
+
 /** A valid answer, or a dropped batch, ends the count. */
 export function clearRejectedOutput(session: ActiveSession): void {
+  session.consecutiveProviderOutputFailures = 0;
   session.consecutiveInvalidOutputs = 0;
   session.invalidOutputBatchKey = null;
 }

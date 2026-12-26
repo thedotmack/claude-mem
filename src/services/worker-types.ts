@@ -79,6 +79,8 @@ export interface ActiveSession {
   consecutiveInvalidOutputs: number;
   /** The claimed message ids `consecutiveInvalidOutputs` counts against. */
   invalidOutputBatchKey?: string | null;
+  /** Billed provider output failures in a row, across batches. A valid answer resets it (OutputRecovery). */
+  consecutiveProviderOutputFailures?: number;
   /**
    * Replies in a row that drifted off the observation schema and were salvaged
    * (#3461). Reaching ResponseProcessor's limit ends the generation so the next
