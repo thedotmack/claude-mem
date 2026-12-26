@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
 import { stripEditorContext, stripMemoryTags, stripMemoryTagsFromJsonStrings, isInternalProtocolPayload, isCodexInternalPrompt, isGrokBotInternalPrompt } from '../../src/utils/tag-stripping.js';
 import { logger } from '../../src/utils/logger.js';
+import { _resetRedactionConfigCache } from '../../src/utils/redaction.js';
 
 let loggerSpies: ReturnType<typeof spyOn>[] = [];
 
@@ -264,14 +265,24 @@ describe('Tag Stripping Utilities', () => {
         // scanner: no per-character lookup table, no second pass over the
         // whole string. 64 MiB is the shape Greptile measured; the bound is
         // generous so the test is about the fast path, not the machine.
+        // Secret redaction runs at the end of the same call and took nearly all
+        // of the time (about 360 ms of 362, against 2 ms here), so it is off.
         const content = 'x'.repeat(64 * 1024 * 1024);
+        const redactionSetting = process.env.CLAUDE_MEM_REDACT_ENABLED;
+        process.env.CLAUDE_MEM_REDACT_ENABLED = 'false';
+        _resetRedactionConfigCache();
+        try {
+          const startTime = Date.now();
+          const result = stripMemoryTags(content);
+          const duration = Date.now() - startTime;
 
-        const startTime = Date.now();
-        const result = stripMemoryTags(content);
-        const duration = Date.now() - startTime;
-
-        expect(result).toBe(content);
-        expect(duration).toBeLessThan(500);
+          expect(result).toBe(content);
+          expect(duration).toBeLessThan(500);
+        } finally {
+          if (redactionSetting === undefined) delete process.env.CLAUDE_MEM_REDACT_ENABLED;
+          else process.env.CLAUDE_MEM_REDACT_ENABLED = redactionSetting;
+          _resetRedactionConfigCache();
+        }
       });
     });
   });
