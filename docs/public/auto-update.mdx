@@ -151,6 +151,10 @@ claude-mem leaves you on a working version:
   the computer wakes, claude-mem retries no sooner than 1, 5 and 15 minutes
   later (after a restart the first retry runs at the first worker tick, up to
   5 minutes after boot) before it waits for the next daily check.
+- **Plugin dependencies could not be installed.** The automatic installer
+  prepares and checks them in a temporary folder before stopping the worker
+  or replacing your plugin. If preparation fails, your current version
+  keeps running and the next daily check can try again.
 - **Some files changed:** claude-mem marks the new version's folder so nothing
   uses it, reinstalls your previous version with that version's own installer,
   and checks that the worker starts on it. A version that failed this way is
