@@ -1213,6 +1213,15 @@ export class CodexAppServerClient {
   }
 
   private handleNotification(method: string, params: unknown): void {
+    // This process serves only the private observer. A hook can run before
+    // thread/start resolves, outside activeTurn. Never accept further output
+    // from that process, or include a hook command in the diagnostic.
+    if (method === 'hook/started' || method === 'hook/completed') {
+      if (method === 'hook/completed' && isObject(params) && isObject(params.run)
+          && params.run.status === 'skipped') return;
+      void this.invalidate(codexIsolationError('Codex observer unexpectedly ran a hook'));
+      return;
+    }
     const active = this.activeTurn;
     if (!active || !isObject(params)) return;
     if (typeof params.threadId === 'string' && params.threadId !== active.threadId) return;

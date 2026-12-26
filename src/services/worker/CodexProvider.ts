@@ -132,7 +132,7 @@ const CODEX_REQUEST_REMEDY =
   + "(leave them empty for Codex's defaults) and update the Codex CLI.";
 
 const CODEX_ISOLATION_REMEDY =
-  'Codex loaded instructions or MCP servers that the memory observer cannot switch off. Remove them from '
+  'Codex loaded instructions, hooks or MCP servers that the memory observer cannot switch off. Remove them from '
   + 'your Codex configuration, update the Codex CLI, or choose another observer provider.';
 
 /**

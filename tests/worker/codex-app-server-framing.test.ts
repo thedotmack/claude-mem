@@ -1,5 +1,37 @@
 import { describe, expect, it } from 'bun:test';
-import { CodexAppServerClient } from '../../src/services/worker/CodexAppServerClient.js';
+import { CODEX_ISOLATION_UNATTESTED_CODE, CodexAppServerClient } from '../../src/services/worker/CodexAppServerClient.js';
+
+describe('private observer hook isolation', () => {
+  for (const method of ['hook/started', 'hook/completed']) {
+    it(`rejects ${method} without retaining hook payload or dispatching later output`, () => {
+      const client = new CodexAppServerClient() as unknown as FramingDriver;
+      const child = {};
+      const errors: (Error & {code?: string})[] = [];
+      client.child = child;
+      client.invalidate = async error => { errors.push(error); client.child = null; };
+      const notification = {
+        method, params: { threadId: 'private', run: { status: 'completed', command: 'sensitive-fixture' } },
+      };
+      client.onStdout(child, JSON.stringify(notification) + '\nnot-json\n');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].code).toBe(CODEX_ISOLATION_UNATTESTED_CODE);
+      expect(errors[0].message).not.toContain('sensitive-fixture');
+    });
+  }
+
+  it('leaves skipped hooks and normal notifications alone', () => {
+    const client = new CodexAppServerClient() as unknown as FramingDriver;
+    const child = {};
+    const errors: Error[] = [];
+    client.child = child;
+    client.invalidate = async error => { errors.push(error); client.child = null; };
+    for (const method of ['hook/completed', 'thread/started']) {
+      client.onStdout(child, JSON.stringify({ method, params: { run: { status: 'skipped' } } }) + '\n');
+    }
+    expect(errors).toEqual([]);
+    expect(client.child).toBe(child);
+  });
+});
 
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 
