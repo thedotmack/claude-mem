@@ -146,7 +146,7 @@ The installer finds the agents on your machine and asks which ones to set up. Th
 
 Keep your memories on this computer, or [try Cloud Sync free for 30 days](https://cmem.ai/cloud-sync) to sync them across devices and see them in your private Work View. Your first trial needs no card. Add one later if you choose to continue at $12/month. Cloud Sync uses your current memory provider.
 
-Prefer to skip the sign-in? Pass an explicit `--provider` flag, set `CLAUDE_MEM_ONLINE_OPTIN=false`, or run in CI/non-interactive shells — the installer completes without any account interaction.
+Prefer to skip the sign-in? Pass `--provider claude` or `--provider host`, or save your own API key in `~/.claude-mem/settings.json` and pass `--provider gemini` or `--provider openrouter` — the installer completes without any account interaction. `--provider codex` needs a sign-in, so run it in an interactive terminal. Non-interactive installs without `--provider` don't ask for one either, and `CLAUDE_MEM_ONLINE_OPTIN=false` turns off the optional email question.
 
 Your memory lives in `~/.claude-mem` on your machine. Cloud sync is opt-in. Usage analytics are on by default, identified by a random install ID that is linked to your cmem.ai account only if you explicitly opt in; `npx claude-mem telemetry disable` turns them off ([what's collected](https://docs.claude-mem.ai/telemetry)). claude-mem also updates itself to the release its owner promotes, checking once a day. It waits until you are away, or installs anyway after a full day of busy time; set `CLAUDE_MEM_AUTO_UPDATE` to `false` in `~/.claude-mem/settings.json` to turn that off ([how it works](https://docs.claude-mem.ai/auto-update)).
 

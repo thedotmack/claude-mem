@@ -13,7 +13,13 @@ describe('provider account gate', () => {
     expect(providerNeedsAccount(undefined)).toBe(true);
   });
 
-  it('still treats openrouter, gemini and codex as account-backed providers', () => {
+  it('exempts openrouter and gemini once a personal key is saved, but not codex', () => {
+    expect(providerNeedsAccount('openrouter', true)).toBe(false);
+    expect(providerNeedsAccount('gemini', true)).toBe(false);
+    expect(providerNeedsAccount('codex', true)).toBe(true);
+  });
+
+  it('still treats openrouter, gemini and codex as account-backed providers without one', () => {
     expect(providerNeedsAccount('openrouter')).toBe(true);
     expect(providerNeedsAccount('gemini')).toBe(true);
     expect(providerNeedsAccount('codex')).toBe(true);
@@ -28,7 +34,8 @@ describe('install help text (#4131)', () => {
   // browser login the help never mentioned.
   it('says which providers need a cmem.ai sign-in, matching providerNeedsAccount', () => {
     expect(providerLine).toBeDefined();
-    expect(providerLine).toContain('codex, gemini and openrouter need a cmem.ai sign-in');
+    expect(providerLine).toContain('codex needs a cmem.ai sign-in');
+    expect(providerLine).toContain('gemini and openrouter until your own API key is saved');
     expect(providerLine).toContain('claude and host need no claude-mem account');
   });
 });

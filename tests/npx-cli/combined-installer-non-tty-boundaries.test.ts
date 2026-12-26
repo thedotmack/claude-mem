@@ -256,6 +256,89 @@ it('keeps a persisted OpenRouter account without making an OAuth request', async
   }
 });
 
+describe('non-TTY install without a cmem.ai account (#7796)', () => {
+  const settingsWith = (env: Record<string, string>) => {
+    const document = JSON.parse(original.toString());
+    for (const key of Object.keys(personalSettings)) {
+      if (/CLOUD_SYNC|_PROVIDER$|_API_KEY$|_BASE_URL$/.test(key)) document.env[key] = '';
+    }
+    Object.assign(document.env, env);
+    writeFileSync(settingsPath, JSON.stringify(document));
+  };
+  const personalKeys = {
+    openrouter: { CLAUDE_MEM_OPENROUTER_API_KEY: 'owned-personal-openrouter-key' },
+    gemini: { CLAUDE_MEM_GEMINI_API_KEY: 'owned-personal-gemini-key' },
+  };
+
+  for (const provider of ['openrouter', 'gemini'] as const) {
+    for (const choice of ['explicit', 'saved'] as const) {
+      it(`installs with ${choice} ${provider} and a personal key without a sign-in`, async () => {
+        allowInstall = true;
+        settingsWith({ ...personalKeys[provider], ...(choice === 'saved' ? { CLAUDE_MEM_PROVIDER: provider } : {}) });
+        await runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true, ...(choice === 'explicit' ? { provider } : {}) });
+        expect(lines.join('\n')).toContain('claude-mem installed successfully!');
+        expect(http).not.toHaveBeenCalled();
+        expect(JSON.parse(readFileSync(settingsPath, 'utf8')).env.CLAUDE_MEM_PROVIDER).toBe(provider);
+      });
+    }
+  }
+
+  for (const provider of ['openrouter', 'gemini'] as const) {
+    const vendor = provider.toUpperCase();
+    it(`installs with explicit ${provider} and keys only in the rotation pool`, async () => {
+      allowInstall = true;
+      settingsWith({ [`CLAUDE_MEM_${vendor}_API_KEYS`]: 'key-one\nkey-two' });
+      await runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true, provider });
+      expect(http).not.toHaveBeenCalled();
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8')).env.CLAUDE_MEM_PROVIDER).toBe(provider);
+    });
+
+    it(`installs with explicit ${provider} and a key only in .env, without copying it`, async () => {
+      allowInstall = true;
+      settingsWith({});
+      const envFile = process.env.CLAUDE_MEM_ENV_FILE!;
+      writeFileSync(envFile, `${vendor}_API_KEY=owned-env-key\n`);
+      try {
+        await runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true, provider });
+        expect(http).not.toHaveBeenCalled();
+        const settings = readFileSync(settingsPath, 'utf8');
+        expect(JSON.parse(settings).env.CLAUDE_MEM_PROVIDER).toBe(provider);
+        expect(settings).not.toContain('owned-env-key');
+      } finally {
+        rmSync(envFile, { force: true });
+      }
+    });
+  }
+
+  it('stops explicit codex at once instead of waiting for a browser', async () => {
+    allowInstall = true;
+    settingsWith({});
+    await expect(runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true, provider: 'codex' }))
+      .rejects.toThrow('EXIT_1');
+    expect(lines.join('\n')).toContain('`npx claude-mem install --provider codex` in an interactive terminal');
+    expect(http).not.toHaveBeenCalled();
+    expect(taskBoundaryCalls).toBe(0);
+    expect(runtimeTaskCalls).toBe(0);
+  });
+
+  it('keeps saved codex without a sign-in', async () => {
+    allowInstall = true;
+    settingsWith({ CLAUDE_MEM_PROVIDER: 'codex' });
+    await runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true });
+    expect(lines.join('\n')).toContain('claude-mem installed successfully!');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('does not take a CMEM gateway key for a personal one', async () => {
+    allowInstall = true;
+    settingsWith({ CLAUDE_MEM_OPENROUTER_API_KEY: 'cm_pro_test', CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1' });
+    await expect(runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true, provider: 'openrouter' }))
+      .rejects.toThrow('EXIT_1');
+    expect(lines.join('\n')).toContain('Save CLAUDE_MEM_OPENROUTER_API_KEY first');
+    expect(http).not.toHaveBeenCalled();
+  });
+});
+
 for (const provider of ['claude', 'openrouter']) {
   it(`updates ${provider} without an optional sign-in, setup prompts or runtime reset`, async () => {
     allowInstall = true;
