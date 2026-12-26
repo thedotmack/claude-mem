@@ -220,6 +220,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
   aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
   azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
+  readme_key: (t) => t.includes('rdme_'),
   github_pat: (t) => t.includes('_') && PREFILTER_GITHUB_PAT.test(t),
   openai_key: (t) => t.includes('sk-'),
   anthropic_key: (t) => t.includes('sk-ant-'),
@@ -329,6 +330,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Hubs and IoT Hub (32 bytes). The account and endpoint around it stay readable
   // (https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string).
   { name: 'azure_connection_key', regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:AccountKey|SharedAccessKey)`)}(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])`, 'gi') },
+  // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
+  // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
+  // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
+  { name: 'readme_key', regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
   { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
   // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
   // class that includes `-`. A closing `\b` after a `-` needs a word character

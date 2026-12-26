@@ -43,6 +43,7 @@ const SAMPLES: Record<string, Sample[]> = {
     { text: 'AccountName=acme;AccountKey=' + rep('k', 86) + '==', secret: rep('k', 86) },
     { text: 'SharedAccessKey=' + rep('K', 43) + '=', secret: rep('K', 43) },
   ],
+  readme_key: [{ text: 'rd' + 'me_' + rep('r', 70) }],
   github_pat: [{ text: 'ghp_' + rep('G', 36) }],
   openai_key: [{ text: 'sk-proj' + rep('O', 30) }],
   anthropic_key: [{ text: 'sk-ant-api03-' + rep('N', 30) }],
