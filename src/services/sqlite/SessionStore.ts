@@ -4757,11 +4757,12 @@ export class SessionStore {
     if (sessionDbId !== undefined && !alreadyImported) {
       const texts = [text, ...(prompt.hookTextVariants ?? []).map(normalizeStoredPromptText).filter(Boolean)];
       const hookRows = this.db.prepare(`SELECT id, created_at_epoch FROM user_prompts
-        WHERE session_db_id = ? AND native_prompt_id IS NULL AND origin_device_id IS NULL
+        WHERE session_db_id = ? AND origin_device_id IS NULL
+          AND (native_prompt_id IS NULL OR (? = 'codex' AND native_prompt_id GLOB 'codex-turn:*'))
           AND prompt_text IN (${texts.map(() => '?').join(', ')})
           AND ABS(${asMs('created_at_epoch')} - ?) <= ?
         ORDER BY ABS(${asMs('created_at_epoch')} - ?), id`)
-        .all(sessionDbId, ...texts, prompt.createdAtEpoch, prompt.hookMatchWindowMs, prompt.createdAtEpoch) as Array<{ id: number }>;
+        .all(sessionDbId, platformSource, ...texts, prompt.createdAtEpoch, prompt.hookMatchWindowMs, prompt.createdAtEpoch) as Array<{ id: number }>;
       const hookRow = hookRows.find(row => !prompt.claimedHookRowIds.has(row.id));
       if (hookRow) {
         prompt.claimedHookRowIds.add(hookRow.id);
@@ -4841,6 +4842,18 @@ export class SessionStore {
     return streamRows(this.db.prepare(`SELECT title, subtitle, narrative, facts, discovery_tokens FROM observations ORDER BY id`)) as Iterable<{
       title: string | null; subtitle: string | null; narrative: string | null; facts: string | null; discovery_tokens: number | null;
     }>;
+  }
+
+  /** Do not let a missed UserPromptSubmit attach a later turn to an older
+   * request. Never search backwards over a private or newer turn. Legacy
+   * rows without Codex turn identities still go through the privacy check. */
+  matchesCodexPrompt(sessionDbId: number, promptNumber: number, turnId: string): boolean {
+    if (promptNumber < 1) return false;
+    const row = this.db.prepare(`SELECT native_prompt_id FROM user_prompts
+      WHERE session_db_id = ? AND prompt_number = ? LIMIT 1`).get(sessionDbId, promptNumber) as
+      { native_prompt_id: string | null } | null;
+    if (!row?.native_prompt_id?.startsWith('codex-turn:')) return true;
+    return /^[\w-]{1,128}$/.test(turnId) && row.native_prompt_id.startsWith('codex-turn:' + turnId + ':');
   }
 
   /**

@@ -315,6 +315,7 @@ export const summarizeHandler: EventHandler = {
     const summary: SpooledSummarizePayload = {
       contentSessionId: sessionId,
       platformSource,
+      ...(platformSource === 'codex' && input.turnId ? { codexTurnId: input.turnId } : {}),
       lastAssistantMessage,
       observedModel,
       observedBilling,

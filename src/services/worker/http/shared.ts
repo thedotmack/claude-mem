@@ -127,6 +127,7 @@ export function logDeletedSessionSkip(
 }
 
 export interface ObservationPayload {
+  codexTurnId?: string;
   contentSessionId: string;
   toolName: string;
   /** Host spelling before semantic normalization, used only for exclusion matching. */
@@ -205,6 +206,10 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
       const telemetryStore = dbManager.getSessionStore();
       const knownSession = telemetryStore.findSessionDbIdByContentSessionId(payload.contentSessionId, platformSource);
       const promptNumber = telemetryStore.getPromptNumberFromUserPrompts(payload.contentSessionId, knownSession ?? undefined, payload.enqueuedAtEpochMs);
+      if (platformSource === 'codex' && payload.codexTurnId && (knownSession === null ||
+          !telemetryStore.matchesCodexPrompt(knownSession, promptNumber, payload.codexTurnId))) {
+        return { ok: true, status: 'skipped', reason: 'codex_prompt_unavailable' };
+      }
       // Missing prompt capture is not evidence that this turn is public.
       const publicPrompt = knownSession === null ? null
         : telemetryStore.getUserPrompt(payload.contentSessionId, promptNumber, knownSession);
@@ -288,6 +293,11 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: false, reason: message, status: 500 };
   }
 
+  if (platformSource === 'codex' && payload.codexTurnId &&
+      !store.matchesCodexPrompt(sessionDbId, promptNumber, payload.codexTurnId)) {
+    logger.warn('INGEST', 'Codex observation has no matching prompt', { sessionDbId, promptNumber });
+    return { ok: true, status: 'skipped', reason: 'codex_prompt_unavailable' };
+  }
   const privacy = PrivacyCheckValidator.checkUserPromptPrivacy(
     store,
     payload.contentSessionId,
@@ -495,6 +505,7 @@ export type SessionIngestOutcome =
   | { status: 'unknown_session' };
 
 export interface SummarizePayload {
+  codexTurnId?: string;
   transcriptTurn?: TranscriptTurn;
   contentSessionId: string;
   /** Already normalized (normalizePlatformSource). */
@@ -577,6 +588,11 @@ export async function ingestSummarize(
     // since started.
     { includePrivateTurns: payload.enqueuedAtEpochMs !== undefined });
 
+  if (platformSource === 'codex' && payload.codexTurnId &&
+      !store.matchesCodexPrompt(sessionDbId, promptNumber, payload.codexTurnId)) {
+    logger.warn('INGEST', 'Codex summary has no matching prompt', { sessionDbId, promptNumber });
+    return { status: 'skipped', reason: 'codex_prompt_unavailable' };
+  }
   const privacy = PrivacyCheckValidator.checkUserPromptPrivacy(
     store,
     contentSessionId,

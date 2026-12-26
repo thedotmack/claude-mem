@@ -2,6 +2,7 @@
 // HookResult and MUST NOT call process.stderr.write / process.stdout.write /
 // console.* / process.exit. logger.* calls are DIAGNOSTIC; thrown errors are
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
+import { createHash } from 'node:crypto';
 import { repositoryRecall } from '../../shared/repository-recall.js';
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import {
@@ -415,6 +416,12 @@ const sessionInit = {
         project,
         prompt,
         platformSource,
+        // A retry has the same turn and body. Steering can submit a different
+        // body in one turn, and separate turns may repeat exactly the same text.
+        ...(platformSource === 'codex' && input.turnId && /^[\w-]{1,128}$/.test(input.turnId)
+          ? { nativePromptId: 'codex-turn:' + input.turnId + ':' +
+              createHash('sha256').update(input.turnId).update('\0').update(prompt).digest('hex') }
+          : {}),
         telemetryPlatformSource: workStatePlatform(input.platform),
         telemetryPromptEpochMs,
         eventOccurredAtEpochMs,

@@ -957,6 +957,7 @@ export class SessionRoutes extends BaseRouteHandler {
 
     const result = await ingestObservation({
       contentSessionId,
+      codexTurnId: typeof req.body.codexTurnId === 'string' ? req.body.codexTurnId : undefined,
       toolName: tool_name,
       observerClaudeConfigDir: SessionRoutes.observerClaudeConfigDirFromBody(req.body),
       nativeToolName: native_tool_name,
@@ -997,6 +998,7 @@ export class SessionRoutes extends BaseRouteHandler {
     const { contentSessionId, last_assistant_message, agentId, observedModel, observedBilling, cwd } = req.body;
     const outcome = await ingestSummarize({
       contentSessionId,
+      codexTurnId: typeof req.body.codexTurnId === 'string' ? req.body.codexTurnId : undefined,
       platformSource: this.getPlatformSourceFromRequest(req),
       lastAssistantMessage: last_assistant_message,
       // The optional evidence cannot make an otherwise valid summary fail.
