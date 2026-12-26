@@ -480,6 +480,14 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
           },
         });
       } catch (error) {
+        // Acknowledging turn/interrupt does not prove the child can run a new turn.
+        // Retire it while the slot is still exclusively held. Caller cancellation
+        // and pool shutdown are not evidence of a stalled process.
+        if (attemptSignal.aborted && !admittedSignal.aborted) {
+          await client.recycle().catch(() => {
+            logger.warn('SDK', 'Timed-out Codex observer client cleanup failed');
+          });
+        }
         if (attemptSignal.aborted || isClassified(error)) throw error;
         throw classifyCodexError(error);
       }

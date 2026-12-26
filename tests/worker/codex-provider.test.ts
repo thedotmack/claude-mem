@@ -607,6 +607,37 @@ describe('Codex provider integration', () => {
     expect((turn.mock.calls[1] as any)[0].timeoutMs).toBe(9000);
   });
 
+  it('retires only a deadline-stalled client before its next job, without resending', async () => {
+    process.env.CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS = '1';
+    const provider = new CodexProvider(null as any, null as any) as any;
+    expect(provider.appServer.clients).toHaveLength(1);
+    const client = provider.appServer.clients[0];
+    const order: string[] = [];
+    client.recycle = mock(async () => {
+      await Bun.sleep(10);
+      order.push('retired');
+    });
+    client.runTurn = mock(async ({signal}: any) => {
+      if (order.length) {
+        order.push('next');
+        return { content: 'ok' };
+      }
+      order.push('stalled');
+      return new Promise((_, reject) => signal.addEventListener('abort',
+        () => reject(new Error('Codex app-server turn aborted')), { once: true }));
+    });
+    const { PaidSendBudget } = await import('../../src/services/worker/paid-send-budget.js');
+    const budget = new PaidSendBudget(1, 2);
+    const first = provider.query([{ role: 'user', content: 'input' }], config, undefined, 30, budget);
+    const next = provider.query([{ role: 'user', content: 'next' }], config);
+    await expect(first).rejects.toThrow('deadline');
+    await next;
+    expect(order).toEqual(['stalled', 'retired', 'next']);
+    expect(client.runTurn).toHaveBeenCalledTimes(2);
+    expect(budget.spentPaidSends).toBe(1);
+    await provider.close();
+  });
+
   for (const source of ['session', 'caller'] as const) {
     it(`cancels the native request when the ${source} signal aborts`, async () => {
       const provider = new CodexProvider(null as any, null as any) as any;
@@ -614,6 +645,8 @@ describe('Codex provider integration', () => {
       const c = { ...config };
       provider.prepareSessionExtras(s, c);
       const caller = new AbortController();
+      const recycled = mock(async () => {});
+      for (const client of provider.appServer.clients) client.recycle = recycled;
       let started!: () => void;
       let nativeSignal: AbortSignal | undefined;
       const ready = new Promise<void>(resolve => { started = resolve; });
@@ -628,6 +661,7 @@ describe('Codex provider integration', () => {
       else caller.abort(new Error('field deadline'));
       await expect(result).rejects.toThrow('Aborted');
       expect(nativeSignal?.aborted).toBe(true);
+      expect(recycled).not.toHaveBeenCalled();
     });
   }
 
