@@ -79,6 +79,7 @@ let bootstrapCalls = 0;
 let keyPersistenceCalls = 0;
 let taskBoundaryCalls = 0;
 let runtimeTaskCalls = 0;
+let failBun = false;
 let integrationCalls = 0;
 let httpCalls = 0;
 let allowInstall = false;
@@ -131,6 +132,13 @@ mock.module('../../src/npx-cli/install/setup-runtime.js', () => ({
   getBunPath: () => null,
   ensureBun: async () => {
     runtimeTaskCalls++;
+    if (failBun) {
+      const { installerError, createInstallSummary } = await import('../../src/npx-cli/install/error-reporter.js');
+      const { ErrorSeverity } = await import('../../src/npx-cli/install/error-taxonomy.js');
+      installerError(ErrorSeverity.ABORT, {
+        component: 'bun-install', phase: 'setup-runtime', cause: new Error('Bun executable not found after auto-install attempt'),
+      }, createInstallSummary());
+    }
     if (allowInstall) return { bunPath: process.execPath, version: '1.3.9' };
     throw new Error('Unexpected runtime setup');
   },
@@ -209,6 +217,36 @@ afterAll(() => {
     else process.env[key] = previous[key];
   }
   rmSync(fixture, { recursive: true, force: true });
+});
+
+describe('Bun setup aborts', () => {
+  for (const existing of [false, true]) {
+    it('reports the prior install state for a ' + (existing ? 'reinstall' : 'fresh install'), async () => {
+      allowInstall = true;
+      failBun = true;
+      const dir = join(installPaths.marketplaceDirectory(), 'plugin', '.claude-plugin');
+      const manifest = join(dir, 'plugin.json');
+      const previousManifest = existsSync(manifest) ? readFileSync(manifest) : undefined;
+      const telemetry = await import('../../src/services/telemetry/cli-telemetry.js');
+      const capture = spyOn(telemetry, 'captureCliEvent').mockResolvedValue(undefined);
+      try {
+        mkdirSync(dir, { recursive: true });
+        if (existing) writeFileSync(manifest, JSON.stringify({ version: '0.0.0-old' }));
+        else rmSync(manifest, { force: true });
+        await expect(runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true })).rejects.toThrow('EXIT_1');
+        const terminal = capture.mock.calls.filter(([name]) => name === 'install_failed' || name === 'install_completed');
+        expect(terminal).toEqual([['install_failed', expect.objectContaining({
+          error_category: 'bun-missing-after-install', phase: 'setup-runtime', is_update: existing,
+        }), { person: true }]]);
+        expect(http).not.toHaveBeenCalled();
+      } finally {
+        capture.mockRestore();
+        failBun = false;
+        if (previousManifest) writeFileSync(manifest, previousManifest);
+        else rmSync(manifest, { force: true });
+      }
+    });
+  }
 });
 
 describe('non-TTY public installer refusal before personal provider getters', () => {
