@@ -147,6 +147,7 @@ endpoint or model you pinned yourself.
 | `atlara` | `https://api.atlara.ai/v1` | yes |
 | `flatkey` | `https://router.flatkey.ai/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
+| `gmicloud` | `https://api.gmi-serving.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `qwencloud` | `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
@@ -1175,6 +1176,40 @@ When switching from another preset, clear any previous explicit base URL
 and model override. To choose a different model, use the same key to query
 `GET https://api.cheaperinference.com/v1/models` and set
 `CLAUDE_MEM_OPENAI_COMPAT_MODEL` to an ID that supports `/v1/chat/completions`.
+
+## GMI Cloud
+
+The `gmicloud` preset sends observer requests to
+`https://api.gmi-serving.com/v1/chat/completions` and defaults to
+[`deepseek-ai/DeepSeek-V4.1-Flash`](https://docs.gmicloud.ai/model-quickstarts/text/deepseek-ai-deepseek-v4-1-flash).
+Create a key under **Settings → API Keys** in the
+[GMI Cloud console](https://console.gmicloud.ai) and add these settings to
+`~/.claude-mem/settings.json`.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "gmicloud",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your GMI Cloud API key>"
+}
+```
+
+When switching providers, clear any previous base URL and model overrides
+to use the preset defaults. Check that any extra keys in
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` also belong to GMI Cloud.
+To choose another DeepSeek chat model, call
+[`GET https://api.gmi-serving.com/v1/models`](https://docs.gmicloud.ai/inference-engine/api-reference/llm-api-reference)
+with your key as a Bearer token. Copy the exact model ID, including its prefix
+and capitalization, into `CLAUDE_MEM_OPENAI_COMPAT_MODEL`.
+
+This is a paid, hosted service. The
+[console terms](https://www.gmicloud.ai/en/legal/console-terms-of-service)
+name GMI Cloud US Inc. (or the affiliate on your invoice) and specify New York
+law. Observer inputs can include code and tool output. GMI Cloud says it
+discards inputs after categorization unless you opt into prompt logging.
+Upstream model providers may retain inputs or use them for training. Review
+the [privacy policy](https://www.gmicloud.ai/en/legal/privacy) and the selected
+model's terms before sending sensitive data.
 
 ## QwenCloud
 
