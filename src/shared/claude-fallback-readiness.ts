@@ -46,13 +46,17 @@ export function hasClaudeCredentials(): boolean {
   return hasClaudeSubscriptionLogin();
 }
 
-/** Whether a Claude Code login (not a key) exists for the profile the next Claude spawn uses. */
-export function hasClaudeSubscriptionLogin(): boolean {
+/**
+ * Whether a Claude Code login (not a key) exists for the profile the next Claude spawn uses.
+ * `settings`: callers that must not write (the installer on a fresh machine) pass settings they read read-only;
+ * without them this reads settings.json the ordinary way, which creates a defaults file when there is none.
+ */
+export function hasClaudeSubscriptionLogin(settingsOverride?: { CLAUDE_MEM_CLAUDE_CONFIG_DIR?: string }): boolean {
   // A headless login: readClaudeOAuthToken serves this token too ('env-fallback').
   if (process.env.CLAUDE_CODE_OAUTH_TOKEN) return true;
   // A long-lived `claude setup-token` token in ~/.claude-mem/.env (plan-19).
   if (hasConfiguredClaudeOAuthToken()) return true;
-  const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
+  const settings = settingsOverride ?? SettingsDefaultsManager.loadFromFile(paths.settings());
   const profile = resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
   // Linux and Windows keep the login in the profile's credentials file; macOS
   // keeps it in the keychain, with the signed-in account recorded in
