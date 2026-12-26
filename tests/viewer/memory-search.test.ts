@@ -15,6 +15,18 @@ it('preserves text and finds literal case-insensitive and Japanese matches', () 
   expect(matches.filter(part => part.match).map(part => part.text)).toEqual(['BUILD', '記憶']);
 });
 
+it('keeps a long matching path intact so it can still be highlighted', () => {
+  const path = `src/${'components/'.repeat(13)}東京/📁/index.tsx`;
+  const item: FeedItem = {
+    itemType: 'summary', id: 8, project: 'alpha', session_id: 'a', platform_source: 'claude', created_at_epoch: 0,
+    request: 'Build report', learned: 'Tests passed', completed: `${'📁'.repeat(80)} ${path} ${'more '.repeat(40)}`,
+  };
+  const excerpt = searchExcerpt(item, path);
+  expect(highlightMatches(excerpt, path).filter(part => part.match).map(part => part.text)).toEqual([path]);
+  expect(Array.from(excerpt).length).toBeLessThanOrEqual(192);
+  expect(excerpt).toStartWith('…📁');
+});
+
 it('centers a bounded excerpt on a match from a summary section', () => {
   const item: FeedItem = {
     itemType: 'summary', id: 7, project: 'alpha', session_id: 'a', platform_source: 'claude', created_at_epoch: 0,

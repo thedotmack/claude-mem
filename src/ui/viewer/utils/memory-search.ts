@@ -125,13 +125,21 @@ export function searchExcerpt(item: FeedItem, query: string): string {
       : [item.prompt_text];
   const texts = sources.flatMap(text => typeof text === 'string' && text.trim() ? [text.trim().replace(/\s+/gu, ' ')] : []);
   const pattern = matchPattern(query);
-  const matched = pattern ? texts.map(text => ({ text, start: text.search(pattern) })).find(candidate => candidate.start >= 0) : undefined;
-  const text = matched?.text ?? texts[0] ?? '';
+  let matched: RegExpExecArray | null = null;
+  if (pattern) {
+    for (const candidate of texts) {
+      matched = pattern.exec(candidate);
+      if (matched) break;
+    }
+  }
+  const text = matched?.input ?? texts[0] ?? '';
   const excerptLength = 190;
   // Slice by code point so a clip never leaves half an emoji at either end.
   const chars = Array.from(text);
-  const matchAt = matched ? Array.from(text.slice(0, matched.start)).length : 0;
-  const start = Math.min(Math.max(0, matchAt - 55), Math.max(0, chars.length - excerptLength));
+  const matchAt = matched ? Array.from(text.slice(0, matched.index)).length : 0;
+  // Give up leading context before clipping a long match such as a file path.
+  const context = Math.min(55, Math.max(0, excerptLength - Array.from(matched?.[0] ?? '').length));
+  const start = Math.min(Math.max(0, matchAt - context), Math.max(0, chars.length - excerptLength));
   const end = start + excerptLength;
   let excerpt = chars.slice(start, end).join('');
   // Highlight runs on the clipped text. Don't turn a longer id into the requested one at the cut.
