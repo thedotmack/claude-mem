@@ -24,6 +24,16 @@ describe('prompt repeats', () => {
     expect(repeats.get('prompt-1')?.map(repeat => repeat.id)).toEqual([3, 5]);
   });
 
+  it('keeps separate runs in order when only an older repeat matches', () => {
+    const run = Array.from({ length: 100 }, (_, index) => prompt(index, 'continue'));
+    const items = [...run, prompt(100, 'pause'), prompt(101, 'continue'), prompt(102, 'continue')];
+    const { rows, repeats } = foldPromptRepeats(items, item => item.id === 99);
+    expect(rows).toEqual([run[0]]);
+    expect(repeats.get('prompt-0')).toEqual(run.slice(1));
+    expect(repeats.get('prompt-101')).toEqual([items[102]]);
+    expect(memoryCount(rows, repeats)).toBe(100);
+  });
+
   it('does not fold prompts that another prompt separates', () => {
     const { rows, repeats } = foldPromptRepeats([prompt(1, 'continue'), prompt(2, 'something else'), prompt(3, 'continue')]);
     expect(rows).toHaveLength(3);

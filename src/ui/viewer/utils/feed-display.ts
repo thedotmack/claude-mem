@@ -27,7 +27,9 @@ export function foldPromptRepeats(items: FeedItem[], matches?: (item: FeedItem) 
     if (item.itemType !== 'prompt') { rows.push(item); continue; }
     if (lastPrompt && promptWords(lastPrompt) === promptWords(item)) {
       const key = feedItemKey(lastPrompt);
-      repeats.set(key, [...(repeats.get(key) ?? []), item]);
+      const group = repeats.get(key);
+      if (group) group.push(item);
+      else repeats.set(key, [item]);
       continue;
     }
     lastPrompt = item;
