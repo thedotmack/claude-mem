@@ -25,7 +25,7 @@ import { UNBINDABLE_PORT_REMEDIATION } from '../shared/connection-errors.js';
 import { acquireSpawnLock, releaseSpawnLock } from '../shared/worker-spawn-gate.js';
 import { isPidAlive } from '../supervisor/process-registry.js';
 import { reclaimUnresponsiveWorkerPort } from '../shared/port-reclaim.js';
-import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
+import { hasDiscardProxyEnvironment, isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
 import { InvalidWorkerUrlError, normalizeWorkerBaseUrl } from '../shared/worker-url.js';
 
 /**
@@ -218,7 +218,12 @@ export async function ensureWorkerStarted(
       lastWorkerBootFailure = `no worker answered at ${explicitWorkerOrigin}`;
       return 'dead';
     }
-    logger.info('SYSTEM', 'CLAUDE_MEM_WORKER_AUTOSTART=false and no worker is running — not launching one');
+    if (hasDiscardProxyEnvironment()) {
+      lastWorkerBootFailure = 'No worker answered. The launcher has discard proxies and cannot own the shared worker.';
+      logger.info('SYSTEM', lastWorkerBootFailure);
+    } else {
+      logger.info('SYSTEM', 'CLAUDE_MEM_WORKER_AUTOSTART=false and no worker is running — not launching one');
+    }
     return 'dead';
   }
 

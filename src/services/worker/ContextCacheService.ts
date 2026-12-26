@@ -88,8 +88,8 @@ interface KnownVariant {
   learnedAtEpochMs: number;
   /** Lower-cased projectReadKeys of the last accepted body. */
   readKeys: Set<string>;
-  /** Additional projects a queued render is reading, until it finishes. */
-  renderReadKeys?: Set<string>;
+  /** Writes outside the old body's scope, to check against the scope the renderer returns. */
+  writesDuringRender?: Set<string>;
   /**
    * beginRenderSequence() of the last render whose result reached this
    * variant's file. A render that started earlier (lower sequence) finishing
@@ -330,14 +330,14 @@ export class ContextCacheService {
       // Restored or refreshing variants may not know their full read scope
       // yet. Closing a task needs the same immediate eviction as a removal.
       const unresolvedScope = dropsFiles && (variant.readKeys.size === 0 || this.activeVariantIds.has(variantId));
-      if (unresolvedScope || invalidation.scope === 'all' || invalidation.scope.projects.some(project => {
-        const key = project.toLowerCase();
-        return variant.readKeys.has(key) || variant.renderReadKeys?.has(key);
-      })) {
+      if (unresolvedScope || invalidation.scope === 'all' ||
+          invalidation.scope.projects.some(project => variant.readKeys.has(project.toLowerCase()))) {
         this.pendingVariantIds.add(variantId);
         // Synchronous: the writer's HTTP route responds only after this returns.
         if (dropsFiles) this.removeFile(variant.keys);
         matched++;
+      } else if (variant.writesDuringRender) {
+        for (const project of invalidation.scope.projects) variant.writesDuringRender.add(project.toLowerCase());
       }
     }
     if (matched === 0) return;
@@ -402,22 +402,26 @@ export class ContextCacheService {
       const removalGenerationAtStart = this.removalGeneration;
       const renderSequenceAtStart = this.beginRenderSequence();
       this.activeVariantIds.add(variantId);
+      variant.writesDuringRender = new Set();
       try {
-        const readKeys = await this.options.expandProjectReadKeys(variant.keys.projects);
-        if (this.stopped || this.variants.get(variantId) !== variant) continue;
-        // Writes to the pending render's scope still queue a later refresh,
-        // without replacing the scope needed to invalidate the body on disk.
-        variant.renderReadKeys = new Set([...variant.keys.projects, ...readKeys].map(project => project.toLowerCase()));
         const render = await this.options.renderVariant(variant.keys);
         // A queued render owns this exact registry entry. Teardown or eviction
         // can remove it while the renderer awaits, and a later live request
         // may already have learned a replacement with the same cache key.
         if (this.stopped || this.variants.get(variantId) !== variant) continue;
+        // The renderer already resolved the merged projects it read. Only a
+        // block without that scope (e.g. the welcome hint) needs a lookup.
+        const readKeys = render.readKeys ?? await this.options.expandProjectReadKeys(variant.keys.projects);
+        if (this.stopped || this.variants.get(variantId) !== variant) continue;
         if (removalGenerationAtStart !== this.removalGeneration) {
           this.requeueAfterRemoval(variantId);
           continue;
         }
-        this.persistRender(variant, variant.keys, { ...render, readKeys: render.readKeys ?? readKeys }, renderedAtEpochMs, renderSequenceAtStart);
+        if (!this.persistRender(variant, variant.keys, { ...render, readKeys }, renderedAtEpochMs, renderSequenceAtStart)) continue;
+        if ([...variant.writesDuringRender].some(project => variant.readKeys.has(project))) {
+          this.pendingVariantIds.add(variantId);
+          this.scheduleRender();
+        }
       } catch (error) {
         if (this.stopped) continue;
         // The old file would now be wrong; remove it so the hook takes the live path.
@@ -437,7 +441,7 @@ export class ContextCacheService {
           this.removeFile(variant.keys);
         }
       } finally {
-        variant.renderReadKeys = undefined;
+        variant.writesDuringRender = undefined;
         this.activeVariantIds.delete(variantId);
       }
     }
@@ -451,8 +455,7 @@ export class ContextCacheService {
     renderSequenceAtStart?: number,
   ): boolean {
     if (!this.claimRenderSequence(variant, renderSequenceAtStart)) return false;
-    // The reader may observe changed project mappings after the queue's
-    // preliminary lookup. Its returned scope describes the accepted body.
+    // Keep the scope of the accepted body until another render replaces it.
     variant.readKeys = new Set([...keys.projects, ...(render.readKeys ?? [])].map(project => project.toLowerCase()));
     if (!render.cacheable || !this.servable) {
       this.removeFile(keys);

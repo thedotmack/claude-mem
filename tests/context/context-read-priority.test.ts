@@ -30,7 +30,7 @@ class ReaderThread extends EventEmitter {
     events.emit('post');
     if (!background || holdRefresh) return;
     const results: Record<string, unknown> = {
-      readKeys: ['repo'], workState: [], hasObservations: true, render: { text: 'fresh', stats: null },
+      readKeys: ['repo'], workState: [], hasObservations: true, render: { text: 'fresh', stats: null, readKeys: ['repo'] },
     };
     this.answer(request.id, results[request.method]);
   }
@@ -65,11 +65,11 @@ beforeEach(async () => {
   reader = new ContextReadWorkerClient({ createWorker: () => new ReaderThread(), requestTimeoutMs: deadline });
   cache = new ContextCacheService({
     debounceMs: 60_000,
-    expandProjectReadKeys: projects => {
+    expandProjectReadKeys: projects => reader.readKeys(projects),
+    renderVariant: keys => {
       events.emit('refresh');
-      return reader.readKeys(projects);
+      return routes.renderContextVariant(keys);
     },
-    renderVariant: keys => routes.renderContextVariant(keys),
   });
   const routes = new SearchRoutes({ getSessionStore: () => ({ getLocalSyncDeviceId: () => '' }) } as any, cache, null, reader);
   cache.start();
@@ -133,9 +133,9 @@ describe('live context injection during a cache refresh', () => {
     const live = await inject('cwd=/checkout/small&full=true');
     expect(live.method).toBe('projectsForCwd');
     holdRefresh = false;
-    posts[0].thread.answer(posts[0].id, ['repo']);
+    posts[0].thread.answer(posts[0].id, []);
     await turn();
-    expect(backgroundReads()).toEqual(['readKeys']);
+    expect(backgroundReads()).toEqual(['workState']);
     const state = once(events, 'post');
     live.thread.answer(live.id, ['small']);
     await state;
@@ -144,7 +144,7 @@ describe('live context injection during a cache refresh', () => {
     live.thread.answer(posts.at(-1)!.id, []);
     await render;
     expect(posts.at(-1)?.method).toBe('render');
-    expect(backgroundReads()).toEqual(['readKeys']);
+    expect(backgroundReads()).toEqual(['workState']);
     live.thread.answer(posts.at(-1)!.id, { text: 'live', stats: null });
     expect(await (await live.response)?.text()).toBe('live');
     await flushed;
@@ -191,7 +191,7 @@ describe('live context injection during a cache refresh', () => {
     const firstDeadline = timers.get(2_000);
     const second = await inject();
     expect(timers.get(2_000)).toBe(firstDeadline);
-    const methods = ['readKeys', 'workState', 'hasObservations', 'render'];
+    const methods = ['workState', 'hasObservations', 'render'];
     for (let i = 0; i < methods.length; i++) {
       expect(backgroundReads()).toEqual(methods.slice(0, i));
       const tick = timers.get(2_000)!;
@@ -217,7 +217,7 @@ describe('live context injection during a cache refresh', () => {
     expect(backgroundReads()).toEqual([]);
     live.thread.answer(posts[1].id, ['small']);
     await turn();
-    expect(backgroundReads()).toEqual(['readKeys']);
+    expect(backgroundReads()).toEqual(['workState']);
     live.thread.emit('exit', 1);
     await Promise.all([flushed, burst, live.response]);
     expect(readContextCache(keys)?.body).toBe('fresh');

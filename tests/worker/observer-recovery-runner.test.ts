@@ -101,6 +101,30 @@ afterEach(() => {
 });
 
 describe('ObserverRecoveryRunner', () => {
+  it('reports a paid send while its first turn is still running, without claiming success', async () => {
+    setOpenAICompatEnv();
+    let acknowledge!: () => void;
+    const sent = new Promise<void>(resolve => { acknowledge = resolve; });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const h = createRunnerHarness(async () => { acknowledge(); await gate; });
+    const q = { platformSource: 'claude-code', contentSessionId: 'sess-1', nowMs: h.nowMs, maxPaidSends: 1 };
+    const preview = buildRecoveryManifest(h.store.db, SettingsDefaultsManager.getAllDefaults(), q);
+    const r = await h.runner.start({ ...q, previewToken: preview.previewToken });
+    if (!r.ok) throw new Error(r.code);
+    try {
+      await sent;
+      expect(h.runner.getRun(r.run.runId)).toMatchObject({ status: 'running', paidSends: 1, observed: 0 });
+      finish();
+      expect(await waitTerminal(h.runner, r.run.runId)).toMatchObject({ paidSends: 1, observed: 1 });
+      expect(h.getCalls()).toBe(1);
+    } finally {
+      finish();
+      await waitTerminal(h.runner, r.run.runId);
+      h.store.close();
+    }
+  });
+
   it('makes no sends when only another platform has a request for the selected turn', async () => {
     setOpenAICompatEnv();
     const { store, sessionDbId, nowMs, runner, getCalls } = createRunnerHarness();
@@ -284,6 +308,26 @@ describe('ObserverRecoveryRunner', () => {
     h.store.close();
   });
 
+  it('preserves source attribution and refuses a changed checkout after preview', async () => {
+    setOpenAICompatEnv();
+    const h = createRunnerHarness();
+    try {
+      const settings = SettingsDefaultsManager.getAllDefaults();
+      const q = { platformSource: 'claude-code', contentSessionId: 'sess-1', nowMs: h.nowMs, toPrompt: 1 };
+      const [id] = buildRecoveryManifest(h.store.db, settings, q).candidateIds;
+      h.store.db.prepare("UPDATE tool_uses SET cwd='/checkout/a', agent_id='helper' WHERE id=?").run(id);
+      const manifest = buildRecoveryManifest(h.store.db, settings, q);
+      const { loadRecoveryReconstructionContext } = await import('../../src/services/sqlite/observer-coverage.js');
+      const ctx = loadRecoveryReconstructionContext(h.store.db, manifest);
+      expect(ctx.turns[0].toolUses[0]).toMatchObject({ cwd: '/checkout/a', agentId: 'helper' });
+      h.store.db.prepare("UPDATE tool_uses SET cwd='/checkout/b' WHERE id=?").run(id);
+      expect(await h.runner.start({ ...q, previewToken: manifest.previewToken }))
+        .toEqual({ ok: false, code: 'stale_preview' });
+      expect(h.getCalls()).toBe(0);
+    } finally {
+      h.store.close();
+    }
+  });
   it('rejects unknown contentSessionId with unknown_session without creating an sdk_sessions row', async () => {
     setOpenAICompatEnv();
     const store = new SessionStore(':memory:');

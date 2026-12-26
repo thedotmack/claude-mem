@@ -32,6 +32,8 @@ STATE="$MAIN_CHECKOUT/.scratch/community"
 RUN_ID="CS-$(date -u +%F)"; n=1
 while [ -e "$STATE/runs/$RUN_ID" ]; do n=$((n+1)); RUN_ID="CS-$(date -u +%F)-$n"; done
 RUN="$STATE/runs/$RUN_ID"; mkdir -p "$RUN"
+TEMP_FILES="$(git rev-parse --show-toplevel)/.claude/skills/community-sweep/scripts/run-temp-files.ts"
+RUN_TMP="$(bun "$TEMP_FILES" temp-dir "$RUN")"
 ```
 
 A new run always gets a fresh folder. Two runs on 10-25 and 12-07 shared one and overwrote each other's snapshots. Executors and a resumed run reuse the orchestrator's `RUN_ID`.
@@ -41,6 +43,7 @@ A new run always gets a fresh folder. Two runs on 10-25 and 12-07 shared one and
 | `$STATE/ledger.tsv` | One row per outcome. The last row for a number wins. It is the source of truth for what already happened; never redo a number it shows as done. |
 | `$STATE/ROSTER.md` | Every human with a merged PR or a co-author credit, kept for the owner's outreach. It holds emails, so never commit it, upload it, or quote it. |
 | `$RUN/` | This run's snapshots, triage reports, test baseline and `REPORT.md`. |
+| `$RUN/temp-files.jsonl` | The list of everything temporary this run made. `run-temp-files.ts` writes it; never edit it by hand. |
 
 To append a ledger row (tab-separated; PR and issue numbers share one namespace):
 
@@ -51,6 +54,33 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" <number> "$RUN_ID
 - **Actions for PRs:** `merged`, `closed`, `blocked`, `skipped`, `siloed`; for the owner's PRs, also `experimental`, and `approved`, which the owner writes to take a PR out of experimental. Older runs also wrote `held`, and `approved` for owner sign-offs.
 - **Actions for issues:** `issue-closed`, `issue-answered`, `issue-routed`. Older runs also wrote `issue-held`.
 - **New ledger:** if `ledger.tsv` doesn't exist, create it with the header `ts pr phase action merge_sha pr_author coauthors note` (tab-separated).
+
+## Temporary files: list them, then remove them
+
+Everything a run makes that isn't its record in `$RUN` is temporary, and the run removes it before it ends. `run-temp-files.ts` keeps the list, so cleaning up never depends on memory, and a later run can clean up after one that crashed. By 2026-12-26 runs had left 701 `pr-<N>` branches and about 3 GB of test folders behind, because nothing recorded who made them.
+
+| You need | Do this |
+|---|---|
+| Scratch files, helper scripts, downloads, a throwaway install or clone | Put them in `$RUN_TMP`, never anywhere else. |
+| A test, build or repro run | Start it with `TMPDIR="$RUN_TMP"`, so what the tests leave behind lands there too. |
+| A worktree | `WORKTREE="$(bun "$TEMP_FILES" worktree "$RUN" <name> [<commit>])"` makes it from `origin/main` and prints its path. |
+| A branch | `BRANCH="$(bun "$TEMP_FILES" branch "$RUN" <name>)"` lists it and prints the name to give it. Create it only if that worked: join the commands with `&&`. |
+
+- **List first, create second.** Every name carries the run's ID, so nobody else reuses it. The script refuses a name that already exists: pick another one.
+- **Only the orchestrator runs `clean`,** once no executor is still working. The run has one list, so an executor that cleans up takes away what the others are using.
+- **Write nothing in the checkout you started in,** not even in an ignored folder like `.scratch/`. Run tests in a worktree. One stray notes folder kept the 2026-12-26 05:00 workspace from being archived by every run after it.
+- **Keep what matters in `$RUN`** (logs, triage, evidence). Ignored files in a worktree and everything in `$RUN_TMP` go away with it.
+- Shell variables don't last from one command to the next. Give subagents the full paths of `$RUN`, `$RUN_TMP` and `$TEMP_FILES`. Always run the script from the checkout you started in, never a PR's copy.
+
+**Clean up** in step 7, and also whenever the run stops early (blocked, a usage limit, an error). Stop the processes you started, `cd` out of the worktrees, then:
+
+```bash
+bun "$TEMP_FILES" clean "$RUN"
+```
+
+It removes what is on the list and nothing else. Work that would be lost (a commit that isn't on GitHub, a conflict you resolved, uncommitted changes outside `plugin/`) is saved first as `refs/sweep-saved/<name>`. Trial merges of main aren't work and aren't saved. It exits 1 and prints `KEPT` with the reason for anything it couldn't remove: fix the cause and run it again. A background `git` process ends by itself in a few seconds. Whatever is still kept goes in the report.
+
+**Earlier runs that stopped before cleaning up:** `bun "$TEMP_FILES" leftovers "$STATE/runs"` names them and what they left. Once you've confirmed that a run is over (its report says complete, or its agent is gone or has been idle since before your run began), run `clean` on its folder.
 
 ## 1. Take stock
 
@@ -80,11 +110,11 @@ For issues, skip the maintainer-authored ones: the `[plan-NN]` masters and the M
 
 On a first run, that is all of them.
 
-**Test baseline.** Take it once per run, before landing anything. Use a clean `origin/main` worktree and the same Bun as CI (`bun-version: 1.4.4` in `.github/workflows/ci.yml`; re-check the file in case the pin moves). A local Bun on a different version can fail subprocess tests that CI passes, or pass tests CI fails. If local Bun differs, run every suite in the run (baseline, per-PR and gate) as `npx -y bun@1.4.4 scripts/test-lanes.ts fast`. Run only the fast lane locally: the integration lane (all 70 real-Chrome browser tests, tree-sitter builds, end-to-end installs) runs in CI on every PR, and every merge already waits for CI. Outside CI the browser tests skip themselves unless `CLAUDE_MEM_BROWSER_TESTS=1` is set, so even a stray `bun test tests` never opens the owner's Chrome; never set it during a sweep.
+**Test baseline.** Take it once per run, before landing anything. Use a clean `origin/main` worktree and the same Bun as CI (`bun-version: 1.4.4` in `.github/workflows/ci.yml`; re-check the file in case the pin moves). A local Bun on a different version can fail subprocess tests that CI passes, or pass tests CI fails. If local Bun differs, run every suite in the run (baseline, per-PR and gate) with `npx -y bun@1.4.4` in place of `bun`, keeping `TMPDIR="$RUN_TMP"` in front. Run only the fast lane locally: the integration lane (all 70 real-Chrome browser tests, tree-sitter builds, end-to-end installs) runs in CI on every PR, and every merge already waits for CI. Outside CI the browser tests skip themselves unless `CLAUDE_MEM_BROWSER_TESTS=1` is set, so even a stray `bun test tests` never opens the owner's Chrome; never set it during a sweep.
 
 ```bash
 bun install && npm run build
-env -u CLAUDE_MEM_LLM_TIMEOUT_MS bun scripts/test-lanes.ts fast > "$RUN/baseline-suite.log" 2>&1; echo "suite exit $?"
+env -u CLAUDE_MEM_LLM_TIMEOUT_MS TMPDIR="$RUN_TMP" bun scripts/test-lanes.ts fast > "$RUN/baseline-suite.log" 2>&1; echo "suite exit $?"
 grep -E '^\(fail\)' "$RUN/baseline-suite.log" | sed -E 's/ \[[0-9.]+m?s\]$//' | sort -u > "$RUN/baseline-failures.txt"
 grep -E '^\[test-lanes\]|^Ran [0-9]+ tests across [0-9]+ files' "$RUN/baseline-suite.log"
 ```
@@ -176,15 +206,16 @@ The local observer is live-only. The owner set this on 2026-11-03, and `AGENTS.m
 
 ## 3. Land as the contributor
 
-Work in your own worktree, never the user's current one: an Agent with `isolation: "worktree"`, or `git worktree add --detach "$MAIN_CHECKOUT/.claude/worktrees/community-<name>" origin/main`. Then run `bun install`.
+Work in your own worktree, never the user's current one. Make it with `bun "$TEMP_FILES" worktree "$RUN" pr-<N>`, so it is on the run's list, then run `bun install` in it.
 
 **Install with `bun install`, one per worktree.** On macOS, Bun copies packages from its global cache as copy-on-write clones, so a worktree's `node_modules` takes about 60 MB of real disk instead of about 1.3 GB with `npm install` (measured 2026-11-18 with `df`; `du` still reports the full 1.3 GB, so judge disk with `df`). It reads the same `package.json`, and `trustedDependencies` there already decides which postinstalls run. The full suite matches the `npm install` baseline. Never symlink one shared `node_modules` into several worktrees: it goes stale as soon as main adds a dependency, which on 2026-11-17 broke every test importing `typescript-compiler-api`. After `git merge origin/main`, or on a PR that changes `package.json`, run `bun install` again.
 
 ```bash
 gh pr view <N> --repo thedotmack/claude-mem --json state,isDraft,mergeable,baseRefName,headRefName,maintainerCanModify   # merged or closed meanwhile? ledger it `skipped`
 gh pr edit <N> --repo thedotmack/claude-mem --base main          # only if the base isn't main
-gh pr checkout <N> --repo thedotmack/claude-mem --branch pr-<N>  # sets the push remote to their fork
-git merge --no-edit origin/main                                   # a merge commit; never rebase their commits
+BRANCH="$(bun "$TEMP_FILES" branch "$RUN" pr-<N>)" &&              # <run>-pr-<N>, listed for cleanup
+gh pr checkout <N> --repo thedotmack/claude-mem --branch "$BRANCH" &&  # sets the push remote to their fork
+git merge --no-edit origin/main                                       # a merge commit; never rebase their commits
 ```
 
 **Generated bundles never land from a PR**; they're rebuilt at release. The generated set is what `scripts/build-hooks.js` and `scripts/build-viewer.js` write. If the list below looks stale, re-read those two scripts:
@@ -201,8 +232,8 @@ If the PR changed any of them, restore them with `git checkout origin/main -- <p
 **Verify on the exact head you will merge:**
 1. Run `npm run typecheck`.
 2. Commit everything first. Then run `npm run build` (the bundle-size guardrail) and leave its output in place for steps 3–5, so tests that load built bundles run the PR's code, not main's.
-3. Run the PR's targeted tests.
-4. For any non-trivial change, run `env -u CLAUDE_MEM_LLM_TIMEOUT_MS bun scripts/test-lanes.ts fast` and compare it with `$RUN/baseline-failures.txt`. For a failure that isn't in the baseline, re-run that file alone first. If it passes alone and in CI, it was load from parallel suites. If it still fails, it's the PR's to fix.
+3. Run the PR's targeted tests, with `TMPDIR="$RUN_TMP"`.
+4. For any non-trivial change, run `env -u CLAUDE_MEM_LLM_TIMEOUT_MS TMPDIR="$RUN_TMP" bun scripts/test-lanes.ts fast` and compare it with `$RUN/baseline-failures.txt`. For a failure that isn't in the baseline, re-run that file alone first. If it passes alone and in CI, it was load from parallel suites. If it still fails, it's the PR's to fix.
 5. If `openclaw/` is touched, run `bun test openclaw`.
 6. Then run `git checkout -- plugin/` and `git clean -fd -- plugin/`, so build output is never committed. Do this before any further commit too. The checkout alone leaves untracked output behind, such as `plugin/scripts/work-view-read-worker.cjs` and `plugin/ui/work-view/assets/*`. Stage files by name, not with `git add -A`.
 7. A PR that adds a SessionStore migration takes the next free schema version on main at merge time. Two PRs raced for one version during the sweep.
@@ -210,9 +241,10 @@ If the PR changed any of them, restore them with `git checkout origin/main -- <p
 **Push to their branch**, which is needed only if you merged main with conflicts or added commits. Never force-push.
 
 ```bash
-remote=$(git config branch.pr-<N>.pushRemote || git config branch.pr-<N>.remote)
-head=$(git config branch.pr-<N>.merge); head=${head#refs/heads/}
-git push "$remote" "HEAD:$head"    # a bare `git push` is refused: the local name pr-<N> differs from their branch
+BRANCH=$(git branch --show-current)
+remote=$(git config "branch.$BRANCH.pushRemote" || git config "branch.$BRANCH.remote")
+head=$(git config "branch.$BRANCH.merge"); head=${head#refs/heads/}
+git push "$remote" "HEAD:$head"    # a bare `git push` is refused: the local name differs from their branch
 ```
 
 If the push is rejected as non-fast-forward, they pushed meanwhile. Run `git pull --no-rebase "$remote" "$head"`, re-verify and push again. If their new head already does what you did, drop yours.
@@ -246,7 +278,7 @@ If the push is rejected as non-fast-forward, they pushed meanwhile. Run `git pul
 
 The author on main must be the contributor. If it isn't, stop merging and record it as an incident in the report. Then comment (step 6), ledger the merge with the full SHA, and close any issue the PR fixed that GitHub didn't auto-close (step 5).
 
-**Ship critical fixes.** Once a critical fix (philosophy 7) is merged and main's CI is green, cut a patch release with the `claude-mem:release` skill. Run it from a fresh worktree of main (`git fetch origin`, then `git worktree add --detach "$MAIN_CHECKOUT/.claude/worktrees/community-release" origin/main`), never from a PR landing worktree, whose HEAD is a PR branch. Hold `merge.lock` from the fetch until the release commit and tag are pushed, so no merge lands mid-release, then release it and remove the worktree. This is the one hold allowed past 5 minutes. Don't wait for the run to end or for the owner. If more critical fixes are landing in the same run, release once after the last of them. The release includes the X post from `@Claude_Memory` (version-bump step 14). Post it at any hour without asking. Then follow the release with `claude-mem:childhood` until the published package carries the fix. Tell the reporter which version has it (step 5). Non-critical merges ride along in the next release.
+**Ship critical fixes.** Once a critical fix (philosophy 7) is merged and main's CI is green, cut a patch release with the `claude-mem:release` skill. Run it from a fresh worktree of main (`git fetch origin`, then `bun "$TEMP_FILES" worktree "$RUN" release`), never from a PR landing worktree, whose HEAD is a PR branch. Hold `merge.lock` from the fetch until the release commit and tag are pushed, so no merge lands mid-release, then release it. This is the one hold allowed past 5 minutes. Don't wait for the run to end or for the owner. If more critical fixes are landing in the same run, release once after the last of them. The release includes the X post from `@Claude_Memory` (version-bump step 14). Post it at any hour without asking. Then follow the release with `claude-mem:childhood` until the published package carries the fix. Tell the reporter which version has it (step 5). Non-critical merges ride along in the next release.
 
 ## 4. Help the PRs that aren't ready
 
@@ -255,7 +287,7 @@ The author on main must be the contributor. If it isn't, stop merging and record
 - **Rehost.** Only when there's no edit access and the PR can't merge as-is: cherry-pick their commits with `git cherry-pick -x` onto a branch in `thedotmack/claude-mem` (that keeps their authorship). Open `<title> (rehost #<N>)` crediting `@author`, land it with `gh pr merge --rebase`, and close the original with thanks and a link.
 - **Fold another contributor's work in.**
   - Prefer landing a duplicate as its own trimmed PR. Close a PR only when nothing additive is left.
-  - When you do fold, run `git fetch origin pull/<M>/head:pr-<M>` and `git cherry-pick -x <sha>`. That keeps their authorship, and GitHub adds `Co-authored-by` to the squash.
+  - When you do fold, run `git fetch origin pull/<M>/head` (no local branch needed) and `git cherry-pick -x <sha>`. That keeps their authorship, and GitHub adds `Co-authored-by` to the squash.
   - For a partial adoption, add `Co-authored-by: <Name> <email from their commit>` to our commit message.
 - **Blocked PRs whose author came back.** Re-triage them from scratch on the new head.
 
@@ -305,18 +337,20 @@ Make them warm, specific and short: name the person, and say what changed for us
    - `git log <run-start>..origin/main --format='%an' | sort | uniq -c` shows contributors, not only the maintainer.
 
    Fix any regression forward in our own PR, test-first.
-4. **Report.** Write `$RUN/REPORT.md`, then post a short version in chat:
+4. **Clean up.** Once every executor is done, run `bun "$TEMP_FILES" clean "$RUN"` (see "Temporary files"). It must end with `0 kept`.
+5. **Report.** Write `$RUN/REPORT.md`, then post a short version in chat:
    - a table of outcomes `| # | author | verdict | outcome | merge SHA | author on main | note |`;
    - the issue actions;
    - **what you decided:** every boundary or product call, with one line on why, and new activity on experimental PRs;
    - siloed onboarding PRs, with any new activity;
    - post-plans owed, follow-ups, incidents;
+   - the cleanup: the last line `clean` printed, anything kept and why, and any earlier run you cleaned up;
    - the roster delta (new authors, new PRs, totals).
 
 ## Scaling up (more than about 8 PRs)
 
 - **Triage in parallel** with read-only subagents, about 5 PRs each, grouped by area. Give each one step 2 of this skill and its PR list. Its only writable file is `$RUN/triage/<group>.md`, and it returns a compact table: `| # | author | verdict | conf | one-line reason | canModify | mergeable | CI |`. If an agent has written nothing for 30 minutes, it is stuck: stop it and split its group. Twice an agent sat for about 2 hours, and the split halves finished in about 6 minutes each.
-- **Land in parallel** with executor subagents (`isolation: "worktree"`), one per group. Merges into main stay serialized by a lock:
+- **Land in parallel** with executor subagents, one per group. Each one makes its worktrees with `run-temp-files.ts`, not with `isolation: "worktree"`, which isn't on the run's list. Merges into main stay serialized by a lock:
 
   ```bash
   until mkdir "$STATE/merge.lock" 2>/dev/null; do sleep 20; done
@@ -327,15 +361,16 @@ Make them warm, specific and short: name the person, and say what changed for us
 
   Hold the lock for 5 minutes at most (a critical-fix release is the one exception, step 3). Never break someone else's lock; if it has been held for more than 20 minutes, tell the orchestrator.
 - **GitHub's API budget is shared:** 5,000 requests an hour each for REST and GraphQL. Poll CI no faster than every 60 seconds, batch fields into one `--json` call, and on a rate-limit error wait for the reset (`gh api rate_limit`) instead of retrying.
-- **Keep helper scripts in each executor's own subdirectory.** During the sweep, shared helpers at a common root were overwritten by another executor.
-- **Stop cleanly on a spend or usage limit:** release the lock, stop making changes, and report what is mid-flight.
-- **Watch the disk:** with `bun install`, each worktree costs about 60 MB of real disk; check free space with `df -h /`, not `du`. Remove run worktrees when the run ends.
+- **Keep helper scripts in each executor's own subdirectory of `$RUN_TMP`.** During the sweep, shared helpers at a common root were overwritten by another executor.
+- **Stop cleanly on a spend or usage limit:** release the lock, stop making changes, and report what is mid-flight. The orchestrator cleans up when every executor has stopped.
+- **Watch the disk:** with `bun install`, each worktree costs about 60 MB of real disk; check free space with `df -h /`, not `du`. If space runs short mid-run, `git worktree remove` a worktree you are done with; `clean` skips what is already gone.
 
 ## Never
 
 - Force-push, rebase, or rewrite a contributor's commits.
 - Land a contributor's onboarding change the owner hasn't approved, whatever it is labelled (the silo). An IDE adapter adding only its own host is fine.
-- Kill processes or delete branches or worktrees by pattern. Stop only a PID you started, and delete only branches and worktrees you created, by exact name. Broad `pkill` and `branch -D` globs hit other executors and the owner's own worker five times.
+- Make a worktree or a branch that isn't on the run's list, or a file outside `$RUN`, `$RUN_TMP` and those worktrees.
+- Kill processes or delete branches or worktrees by pattern. Stop only a PID you started, and delete only branches and worktrees on a run's list, with `clean`, or by exact name if you created them. Broad `pkill` and `branch -D` globs hit other executors and the owner's own worker five times.
 - Override the squash author or body: no `--admin`, `--body` or `--author-email`.
 - Commit generated bundles or `docs/CHANGELOG.md` from a PR. Bump the version or publish only through the release skill (step 3).
 - Ask the owner a question or hand them a decision. Decide, do it, and report it.

@@ -573,6 +573,8 @@ export interface RecoveryTurnBatch {
     toolInput: string | null;
     toolResponse: string | null;
     cwd: string | null;
+    agentId?: string;
+    agentType?: string;
     createdAtEpoch: number;
   }>;
 }
@@ -648,6 +650,18 @@ function truncateUtf8Bytes(text: string, maxBytes: number): string {
 function boundField(raw: string | null, maxChars: number): string | null {
   if (raw === null) return null;
   return raw.length > maxChars ? retainTextHeadTail(raw, maxChars, 0).head : raw;
+}
+
+interface RecoverySource {
+  cwd: string | null;
+  agent_id: string | null;
+  agent_type: string | null;
+}
+
+function recoverySourceColumns(db: Database): string {
+  return ['cwd', 'agent_id', 'agent_type']
+    .map(name => columnExists(db, 'tool_uses', name) ? name : 'NULL AS ' + name)
+    .join(', ');
 }
 
 export function buildRecoveryManifest(
@@ -729,7 +743,7 @@ export function buildRecoveryManifest(
 
   const payloadDigests: Array<{ id: number; toolUseId: string; digest: string }> = [];
   if (candidateIds.length > 0 && tableExists(db, 'tool_uses')) {
-    const payloadRows: Array<{
+    const payloadRows: Array<RecoverySource & {
       id: number;
       tool_use_id: string | null;
       tool_name: string;
@@ -740,13 +754,13 @@ export function buildRecoveryManifest(
       const chunk = candidateIds.slice(offset, offset + RECOVERY_SQL_VARIABLE_CHUNK);
       const placeholders = chunk.map(() => '?').join(', ');
       payloadRows.push(...db
-        .prepare(`SELECT id, tool_use_id, tool_name, tool_input, tool_response FROM tool_uses WHERE id IN (${placeholders}) ORDER BY id ASC`)
+        .prepare(`SELECT id, tool_use_id, tool_name, tool_input, tool_response, ${recoverySourceColumns(db)} FROM tool_uses WHERE id IN (${placeholders}) ORDER BY id ASC`)
         .all(...chunk) as typeof payloadRows);
     }
     payloadRows.sort((a, b) => a.id - b.id);
     for (const row of payloadRows) {
       const digest = createHash('sha256')
-        .update(`${row.tool_name}\0${row.tool_input ?? ''}\0${row.tool_response ?? ''}`)
+        .update(JSON.stringify([row.tool_name, row.tool_input, row.tool_response, row.cwd, row.agent_id, row.agent_type]))
         .digest('hex');
       payloadDigests.push({ id: row.id, toolUseId: row.tool_use_id ?? '', digest });
     }
@@ -817,7 +831,7 @@ export function loadRecoveryReconstructionContext(
 
   const maxChars = observationFieldMaxChars(undefined);
   const prompts = loadSessionPrompts(db, manifest.platformSource, manifest.contentSessionId);
-  const rows: Array<{
+  const rows: Array<RecoverySource & {
     id: number;
     tool_use_id: string | null;
     tool_name: string;
@@ -832,7 +846,7 @@ export function loadRecoveryReconstructionContext(
     rows.push(...db
       .prepare(`
         SELECT id, tool_use_id, tool_name, tool_input, tool_response, prompt_number,
-               ${asMs('created_at_epoch')} AS created_at_epoch
+               ${recoverySourceColumns(db)}, ${asMs('created_at_epoch')} AS created_at_epoch
         FROM tool_uses
         WHERE id IN (${placeholders})
         ORDER BY prompt_number ASC, ${asMs('created_at_epoch')} ASC, id ASC
@@ -860,7 +874,9 @@ export function loadRecoveryReconstructionContext(
       toolName: row.tool_name,
       toolInput: boundField(row.tool_input, maxChars),
       toolResponse: boundField(row.tool_response, maxChars),
-      cwd: null,
+      cwd: row.cwd,
+      ...(row.agent_id ? { agentId: row.agent_id } : {}),
+      ...(row.agent_type ? { agentType: row.agent_type } : {}),
       createdAtEpoch: row.created_at_epoch,
     });
   }

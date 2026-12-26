@@ -118,10 +118,35 @@ function resetMocks(): void {
   // The spawner reads CLAUDE_MEM_DATA_DIR at call time, so point it at the
   // throwaway tree for every test (another suite file may have changed it).
   process.env.CLAUDE_MEM_DATA_DIR = TEST_DATA_DIR;
+  // The previous synthetic launch failure may have armed Windows' two-minute
+  // cooldown. Keep this test's marker separate from the next test's assertion.
+  rmSync(join(TEST_DATA_DIR, '.worker-start-attempted'), { force: true });
   rmSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), { force: true });
 }
 
 describe('ensureWorkerStarted startup readiness', () => {
+  it('never reclaims or launches from a discard-proxy context', async () => {
+    resetMocks();
+    const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'];
+    const saved = keys.map(key => process.env[key]);
+    try {
+      for (const key of keys) process.env[key] = 'http://127.0.0.1:9';
+      healthMonitor.waitForHealth.mockResolvedValue(false);
+      healthMonitor.isPortInUse.mockResolvedValue(true);
+      expect(await ensureWorkerStarted(39008, import.meta.filename)).toBe('dead');
+      expect(getLastWorkerBootFailure()).toContain('discard proxies');
+      expect(portReclaim.reclaimUnresponsiveWorkerPort).not.toHaveBeenCalled();
+      expect(processManager.spawnDaemon).not.toHaveBeenCalled();
+      expect(processManager.removePidFileIfOwner).not.toHaveBeenCalled();
+      expect(existsSync(join(TEST_DATA_DIR, '.worker-start-attempted'))).toBe(false);
+    } finally {
+      keys.forEach((key, i) => {
+        if (saved[i] === undefined) delete process.env[key];
+        else process.env[key] = saved[i];
+      });
+    }
+  });
+
   it('waits for the full readiness budget for a live PID', async () => {
     resetMocks();
     const port = 39001;

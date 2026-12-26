@@ -63,6 +63,9 @@ export async function loadSessionStartContext(
   session: ActiveSession,
   cwd?: string,
 ): Promise<string> {
+  // The recovery manifest already supplied the permitted prior context.
+  // Never mix today's project-wide brief into a selected historical turn.
+  if (session.isTransientRecovery) return '';
   try {
     const context = await generateContext({
       cwd: cwd ?? process.cwd(),
