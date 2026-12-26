@@ -274,6 +274,7 @@ Keyword matching of observations and session summaries reads the query as plain 
 - **Every word must appear** somewhere in the record, in any order and in any field. `query="security deprecated"` finds records that mention both.
 - **`AND`, `OR`, `NOT`, quotes, parentheses and `field:` prefixes are ordinary words.** `query="security NOT deprecated"` requires "not" and "deprecated" too, and `query='"database migration"'` is not a phrase search: the two words can appear anywhere. To narrow results, use the `obs_type`, `project`, `dateStart` and `dateEnd` parameters.
 - **Case does not matter. Punctuation inside a word splits it into parts that must appear together, in order**, so `query="worker-service.ts"` finds that file name, but not a record that only mentions "worker", "service" and "ts" apart.
+- **A file name also matches the files an observation read or changed.** `query="worker-service.ts"` finds an observation that changed `src/services/worker-service.ts` without mentioning it, after those that do mention it. Use the whole name with its extension, or the end of the path: `query="services/worker-service.ts"`.
 - **Words can match inside longer words when nothing matches whole words.** If no record contains every whole word, each word must still appear, but may be part of a longer one, so `query="migrat"` finds "migration". Text in scripts written without spaces between words (Chinese, Japanese, Korean, Thai and others) is always matched this way.
 
 ```

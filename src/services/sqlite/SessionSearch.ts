@@ -1,5 +1,5 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
-import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
+import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubstringClause, matchNamedFiles, substringTerms, viewerRecordIdText } from './search-query.js';
 import {
   SEARCH_STOP_WORDS, computeWorkspaceCommonTokens, conceptSiblings, countMatchedTopicTerms,
   foldDiacritics, isPriorDecisionQuery, queryTopicTerms, reorderDecisionChains,
@@ -876,7 +876,10 @@ export class SessionSearch {
     offset: number,
   ): ObservationSearchResult[] {
     const { viewerSearch = false } = filters;
-    const match = indexedMemorySubstringClause(this.db, 'observations', 'o', query, viewerSearch);
+    // The viewer's columns include the file lists. A query with non-ASCII case is rechecked against the text alone.
+    const named = viewerSearch || hasUnicodeCase(query) ? null
+      : matchNamedFiles(query, words => indexedMemorySubstringClause(this.db, 'observations', 'o', words));
+    const match = named ?? indexedMemorySubstringClause(this.db, 'observations', 'o', query, viewerSearch);
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
     const relevance = this.substringRelevanceOrder(query, 'o', filters, orderBy, { title: 3, subtitle: 2, narrative: 1, facts: 1, text: 0.5 });
@@ -999,13 +1002,23 @@ export class SessionSearch {
       }
 
       const isRelevance = orderBy === 'relevance';
+      const named = matchNamedFiles(query, words => ({
+        clause: 'o.id IN (SELECT rowid FROM observations_fts WHERE observations_fts MATCH ?)',
+        params: [SessionSearch.buildFTSMatchQuery(words)],
+      }));
+      // Text matches keep their rank. Observations that only read or changed a named file follow, newest first.
+      const readRows = (count: number, start: number) => (named
+        ? this.searchFtsWithSubstrings(
+            'observations_fts', 'observations o', 'o', named,
+            filterClause, params, isRelevance ? undefined : orderClause, count, start,
+          ) ?? []
+        : this.db.prepare(sql).all(...params, count, start)) as Array<ObservationSearchResult & { metadata?: unknown }>;
 
       let exactRows: Array<ObservationSearchResult & { metadata?: unknown }> | null;
       try {
         if (isRelevance) {
-          exactRows = this.queryWithDecisionChainOrdering<ObservationSearchResult & { metadata?: unknown }>(
-            sql,
-            params,
+          exactRows = this.queryWithDecisionChainOrdering(
+            readRows,
             limit,
             offset,
             headRows => reorderDecisionChains(
@@ -1015,8 +1028,8 @@ export class SessionSearch {
             ).map(entry => entry.row),
           );
         } else {
-          const rows = this.db.prepare(sql).all(...params, limit, offset) as Array<ObservationSearchResult & { metadata?: unknown }>;
-          exactRows = (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...params, 1, 0).length > 0))
+          const rows = readRows(limit, offset);
+          exactRows = (rows.length > 0 || (offset > 0 && readRows(1, 0).length > 0))
             ? rows
             : null;
         }
@@ -1256,8 +1269,7 @@ export class SessionSearch {
    * with zero missed or duplicated rows. Returns null when the query matches nothing.
    */
   private queryWithDecisionChainOrdering<T extends ObservationSearchResult & { metadata?: unknown }>(
-    sql: string,
-    queryParams: readonly any[],
+    readRows: (count: number, start: number) => T[],
     limit: number,
     offset: number,
     reorder: (rows: T[]) => T[],
@@ -1267,8 +1279,8 @@ export class SessionSearch {
     const windowSize = SessionSearch.DECISION_CHAIN_REORDER_WINDOW;
 
     if (start >= windowSize) {
-      const tailRows = this.db.prepare(sql).all(...queryParams, take, start) as T[];
-      if (tailRows.length > 0 || this.db.prepare(sql).all(...queryParams, 1, 0).length > 0) {
+      const tailRows = readRows(take, start);
+      if (tailRows.length > 0 || readRows(1, 0).length > 0) {
         return tailRows;
       }
       return null;
@@ -1277,7 +1289,7 @@ export class SessionSearch {
     // One statement reads the window and whatever the page needs past it, so a note saved meanwhile
     // cannot shift a row between two reads and repeat or drop it within the page.
     const end = start + take;
-    const rows = this.db.prepare(sql).all(...queryParams, Math.max(windowSize, end), 0) as T[];
+    const rows = readRows(Math.max(windowSize, end), 0);
     if (rows.length === 0) return null;
 
     const head = rows.slice(0, windowSize);
@@ -1320,8 +1332,7 @@ export class SessionSearch {
       const topicParams = [kept.map(term => `"${term.replace(/"/g, '""')}"`).join(' OR '), ...params.slice(1)];
       if (isRelevance) {
         const reordered = this.queryWithDecisionChainOrdering<T>(
-          sql,
-          topicParams,
+          (count, start) => this.db.prepare(sql).all(...topicParams, count, start) as T[],
           limit,
           offset,
           headRows => reorderDecisionChains(
