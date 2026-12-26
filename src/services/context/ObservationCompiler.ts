@@ -249,16 +249,20 @@ export function hasContextMemory(db: DatabaseOwner, requestedProjects: string[],
   const projects = projectReadKeys(db.db, requestedProjects);
   if (projects.length === 0) return false;
   // Reuse the same bindings in each branch. An all-projects request may have
-  // many keys, and the first matching row is enough.
-  const projectParams = projects.map((_, index) => `?${index + 1}`).join(',');
+  // many keys, and the first matching row is enough. CROSS JOIN keeps the keys as
+  // the outer loop, so each one is an index seek. With `project IN (…)`, or an OR
+  // over both columns, SQLite scans the whole table once the database has planner
+  // statistics and the request has more than a few keys.
+  const projectKeys = projects.map((_, index) => `(?${index + 1})`).join(',');
   const sourceParam = `?${projects.length + 1}`;
-  const branches = ['observations', 'session_summaries'].map(table => `
-    SELECT 1 FROM ${table} m
+  const branches = ['observations', 'session_summaries'].flatMap(table => PROJECT_KEY_COLUMNS.map(column => `
+    SELECT 1 FROM project_keys k
+    CROSS JOIN ${table} m ON m.${column} COLLATE NOCASE = k.key
     LEFT JOIN sdk_sessions s ON m.memory_session_id = s.memory_session_id
-    WHERE (m.project COLLATE NOCASE IN (${projectParams})
-       OR m.merged_into_project COLLATE NOCASE IN (${projectParams}))
-      AND (${sourceParam} IS NULL OR s.platform_source = ${sourceParam})`);
-  const statement = db.db.prepare(`${branches.join(' UNION ALL ')} LIMIT 1`);
+    WHERE (${sourceParam} IS NULL OR s.platform_source = ${sourceParam})`));
+  const statement = db.db.prepare(`
+    WITH project_keys(key) AS (VALUES ${projectKeys})
+    ${branches.join(' UNION ALL ')} LIMIT 1`);
   try {
     return Boolean(statement.get(...projects, platformSource ?? null));
   } finally {
