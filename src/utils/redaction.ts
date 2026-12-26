@@ -201,6 +201,7 @@ const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
 const PREFILTER_AZURE_KEY = /accountkey|sharedaccesskey/i;
 const PREFILTER_GITHUB_PAT =/gh[oprsu]_|github_pat_/;
 const PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
+const PREFILTER_INFISICAL = /st\.[0-9a-f]{8}-[0-9a-f]{4}-/;
 const PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
 const PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
 const PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
@@ -208,6 +209,7 @@ const PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]key/i;
 const PREFILTER_AUTHORIZATION = /authorization/i;
 const PREFILTER_BEARER = /bearer/i;
 const PREFILTER_BASIC = /basic/i;
+const PREFILTER_RESEND = /re_[1-9A-HJ-NP-Za-km-z]{8}_/;
 
 // Necessary-condition guards for each built-in and generic pattern. Returning
 // false proves the full regex cannot match; omitting a key fails safe by always
@@ -218,18 +220,23 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   url_credentials: (t) => t.includes('://') && t.includes('@'),
   aws_access_key: (t) => t.includes('AKIA') || t.includes('ASIA'),
   aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+  posthog_key: (t) => t.includes('phx_'),
   aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
   azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
   github_pat: (t) => t.includes('_') && PREFILTER_GITHUB_PAT.test(t),
   openai_key: (t) => t.includes('sk-'),
+  resend_key: (t) => PREFILTER_RESEND.test(t),
   anthropic_key: (t) => t.includes('sk-ant-'),
   slack_token: (t) => t.includes('xox') || t.includes('xapp-'),
+  sourcegraph_token: (t) => t.includes('sgp_') || t.includes('slk_'),
   telegram_bot_token: (t) => t.includes(':A'),
   jwt: (t) =>t.includes('eyJ'),
+  langsmith_key: (t) => t.includes('lsv2_'),
   private_key_pem: (t) => t.includes('PRIVATE KEY'),
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
   square_token: (t) => t.includes('EAAA') || t.includes('sq0'),
   google_api_key: (t) => t.includes('AIza'),
+  pinecone_key: (t) => t.includes('pcsk_'),
   google_oauth_token: (t) => t.includes('ya29.'),
   google_oauth_secret: (t) => t.includes('GOCSPX-'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
@@ -237,20 +244,27 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   apify_token: (t) => t.includes('apify_api_'),
   replicate_token: (t) => t.includes('r8_'),
   planetscale_token: (t) => t.includes('pscale_'),
+  contentful_token: (t) => t.includes('CFPAT-'),
   npm_token: (t) => t.includes('npm_'),
   docker_pat: (t) => t.includes('dckr_'),
   linear_key: (t) => t.includes('lin_api_'),
   notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
+  buildkite_token: (t) => t.includes('bkua_'),
   sendgrid_key: (t) => t.includes('SG.'),
   brevo_key: (t) => t.includes('sib-'),
   digitalocean_token: (t) => t.includes('_v1_'),
   shopify_token: (t) => t.includes('shp') && t.includes('_'),
+  circleci_token: (t) => t.includes('CCIPAT_'),
   pypi_token: (t) => t.includes('pypi-AgE'),
   rubygems_key: (t) => t.includes('rubygems_'),
+  frameio_token: (t) => t.includes('fio-u-'),
   databricks_token: (t) => t.includes('dapi'),
+  clojars_token: (t) => t.includes('CLOJARS_'),
   vault_token: (t) => t.includes('hvs.') || t.includes('hvb.'),
+  terraform_cloud_token: (t) => t.includes('.atlasv1.'),
   nvidia_nim_key: (t) => t.includes('nvapi-'),
   runcrate_key: (t) => t.includes('rc_live_'),
+  infracost_key: (t) => t.includes('ico-'),
   cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
   netlify_token: (t) => t.includes('nfp_') || t.includes('nfc_') || t.includes('nfo_'),
   vercel_token: (t) => t.includes('vc') && t.includes('_'),
@@ -264,12 +278,16 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   sentry_token: (t) => t.includes('sntry'),
   grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
   postman_key: (t) => t.includes('PMAK-'),
+  sonar_token: (t) => t.includes('sqa_') || t.includes('sqp_') || t.includes('squ_') || t.includes('sqco_'),
   new_relic_key: (t) => t.includes('NRAK-'),
   figma_token: (t) => t.includes('figd_'),
+  scalingo_token: (t) => t.includes('tk-us-'),
   airtable_token: (t) => t.includes('pat'),
   pulumi_token: (t) => t.includes('pul-'),
+  infisical_token: (t) => PREFILTER_INFISICAL.test(t),
   doppler_token: (t) => t.includes('dp.'),
   heroku_key: (t) => t.includes('HRKU-AA'),
+  prefect_key: (t) => t.includes('pnu_'),
   atlassian_token: (t) => t.includes('ATATT3'),
   slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
   discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
@@ -319,6 +337,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // export-credentials` JSON, which prints it beside the ASIA key ID and the
   // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
   { name: 'aws_secret_key',  regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, 'gi') },
+  // PostHog personal API keys (`phx_` + 43-48 characters, the format TruffleHog's
+  // posthog detector matches), which POSTHOG_PERSONAL_API_KEY / POSTHOG_CLI_API_KEY
+  // lines, `personalApiKey` SDK options and `Authorization: Bearer` headers print.
+  // `phc_` project keys are public and stay readable.
+  { name: 'posthog_key',     regex: /\bphx_[A-Za-z0-9_]{43,48}(?!\w)/g },
   // The session token of temporary credentials (STS, SSO, `aws configure
   // export-credentials`) grants access together with the key pair, so it is
   // anchored to its key names the same way: `AWS_SESSION_TOKEN=…` in env
@@ -338,15 +361,30 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // others left their final `-` in the stored text. `(?!\w)` is the same
   // "the token ends here" check without that gap.
   { name: 'openai_key',      regex: /\bsk-(?!ant-)[A-Za-z0-9_-]{20,}(?!\w)/g },
+  // Resend API keys (`re_` + 8 base58 characters + `_` + 24, the format
+  // TruffleHog's resend detector matches), which RESEND_API_KEY lines,
+  // `resend … --api-key` commands, `new Resend('…')` calls and
+  // `Authorization: Bearer` headers print.
+  { name: 'resend_key',      regex: /\bre_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}(?!\w)/g },
   { name: 'anthropic_key',   regex: /\bsk-ant-[A-Za-z0-9_-]{20,}(?!\w)/g },
   // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
   // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
   { name: 'slack_token',     regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
+  // Sourcegraph access tokens (`sgp_` + 40 hex, optionally with a 16-hex or
+  // `local` instance part) and Cody Gateway keys (`slk_` + 64 hex), per Gitleaks
+  // and TruffleHog, which SRC_ACCESS_TOKEN lines and `Authorization: token`
+  // headers print. Bare 40-hex legacy tokens look like git SHAs and are kept.
+  { name: 'sourcegraph_token', regex: /\b(?:sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|slk_[a-f0-9]{64})(?!\w)/g },
   // Telegram bot tokens (`<bot id>:A` + 34 characters), which
   // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
   // URLs print; the `bot` in the URL is kept.
   { name: 'telegram_bot_token', regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
   { name: 'jwt',            regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
+  // LangSmith personal access tokens (`lsv2_pt_`) and service keys (`lsv2_sk_`),
+  // 32 hex + `_` + 10 hex (the format TruffleHog's langsmith detector matches),
+  // which LANGSMITH_API_KEY / LANGCHAIN_API_KEY lines, `--api-key` flags,
+  // `Client(api_key=…)` calls and `x-api-key` headers print.
+  { name: 'langsmith_key',   regex: /\blsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}(?!\w)/g },
   // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
   // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
   // -5 key.pem`, a tool's own limit) still holds key material, so without an END
@@ -362,6 +400,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `=` next to an `EAAA…` run means it is part of a longer base64 text.
   { name: 'square_token',    regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
   { name: 'google_api_key',  regex: /\bAIza[0-9A-Za-z_-]{35}(?!\w)/g },
+  // Pinecone API keys (`pcsk_` + 5-6 characters + `_` + 63, the format
+  // TruffleHog's pinecone detector matches), which PINECONE_API_KEY lines,
+  // `pc auth configure --api-key` commands, `Pinecone(api_key=…)` calls and
+  // `Api-Key` headers print.
+  { name: 'pinecone_key',    regex: /\bpcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g },
   // Google OAuth 2.0 access tokens: `ya29.` + a base64url body, plus the
   // `ya29.c.` form the GCE metadata server hands out. `gcloud auth
   // print-access-token`, `curl -H "Authorization: Bearer …"` lines and token
@@ -393,6 +436,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `mysql -p…` commands take as an argument with no key name next to them. mysql
   // wants its password joined to `-p`, where there is no word boundary.
   { name: 'planetscale_token', regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
+  // Contentful personal access tokens (`CFPAT-` + 43 characters, the format
+  // TruffleHog's contentfulpersonalaccesstoken detector matches), which
+  // CONTENTFUL_MANAGEMENT_TOKEN lines, `contentful … --management-token`
+  // commands, SDK `accessToken` options and `Authorization: Bearer` headers print.
+  { name: 'contentful_token', regex: /\bCFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { name: 'docker_pat',     regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
   // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
@@ -402,6 +450,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `secret_` words and short look-alikes out.
   { name: 'linear_key',      regex: /\blin_api_[A-Za-z0-9]{40}(?!\w)/g },
   { name: 'notion_token',    regex: /\b(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g },
+  // Buildkite API access tokens (`bkua_` + 40 characters, the format TruffleHog's
+  // buildkite v2 detector matches), which BUILDKITE_API_TOKEN lines,
+  // `bk configure … --token` commands, MCP server configs and
+  // `Authorization: Bearer` headers print.
+  { name: 'buildkite_token', regex: /\bbkua_[a-z0-9]{40}(?!\w)/g },
   // Brevo (formerly Sendinblue) API keys (`xkeysib-`) and SMTP keys
   // (`xsmtpsib-`), both + 64 hex + `-` + 16 alphanumerics, which BREVO_API_KEY
   // lines, mailer configs and `curl -H 'api-key: …'` commands print.
@@ -414,6 +467,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'sendgrid_key',    regex: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g },
   { name: 'digitalocean_token', regex: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
   { name: 'shopify_token',   regex: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
+  // CircleCI personal API tokens (`CCIPAT_` + 22 characters + `_` + 40 hex, the
+  // format TruffleHog's circleci v2 detector matches), which CIRCLECI_CLI_TOKEN
+  // lines, `circleci setup --no-prompt --host https://circleci.com --token …` commands,
+  // MCP server configs and `Circle-Token` headers print.
+  { name: 'circleci_token',  regex: /\bCCIPAT_[A-Za-z0-9]{22}_[a-fA-F0-9]{40}(?!\w)/g },
   // PyPI API tokens: `pypi-` + a base64url macaroon whose header always
   // starts `AgE` (pypi.org and test.pypi.org alike), printed by `twine`,
   // `uv publish` and `~/.pypirc` dumps. Real tokens run past 150 characters.
@@ -421,6 +479,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // RubyGems API keys (`rubygems_` + 48 hex, as rubygems.org generates them),
   // which GEM_HOST_API_KEY lines and `~/.gem/credentials` dumps print.
   { name: 'rubygems_key',    regex: /\brubygems_[a-f0-9]{48}(?!\w)/g },
+  // Frame.io developer tokens (`fio-u-` + 64 characters, the shape in Gitleaks
+  // `frameio-api-token` and TruffleHog's `frameio` detector), which
+  // FRAMEIO_TOKEN lines and `Authorization: Bearer` headers print.
+  { name: 'frameio_token', regex: /\bfio-u-[A-Za-z0-9_=-]{64}(?![\w=-])/g },
   // Databricks personal access tokens (`dapi` + 32 hex, sometimes with a
   // `-<digit>` suffix) that DATABRICKS_TOKEN, `~/.databrickscfg` and
   // `databricks tokens create` print, and HashiCorp Vault service and batch
@@ -428,7 +490,16 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // VAULT_TOKEN, `~/.vault-token` and `vault login` / `vault token create`
   // print.
   { name: 'databricks_token', regex: /\bdapi[a-f0-9]{32}(?:-\d)?(?!\w)/g },
+  // Clojars deploy tokens (`CLOJARS_` + 60 alphanumerics, the shape in Gitleaks
+  // `clojars-api-token`), which CLOJARS_PASSWORD lines, Leiningen credentials
+  // and Maven settings.xml print.
+  { name: 'clojars_token', regex: /\bCLOJARS_[A-Za-z0-9]{60}(?!\w)/g },
   { name: 'vault_token',     regex: /\b(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g },
+  // HCP Terraform / Terraform Cloud API tokens (14 characters + `.atlasv1.` + 67,
+  // the format TruffleHog's terraformcloudpersonaltoken detector matches), which
+  // TF_TOKEN_app_terraform_io lines, `credentials.tfrc.json` dumps, `token = …`
+  // CLI config and `Authorization: Bearer` headers print.
+  { name: 'terraform_cloud_token', regex: /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9]{67}(?!\w)/g },
   // Two OpenAI-compatible providers this project onboards users for
   // (src/shared/openai-compat-presets.ts): NVIDIA NIM issues `nvapi-` keys and
   // Runcrate issues `rc_live_` keys. Both presets tell the user the prefix in
@@ -437,6 +508,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // verbatim. 32+ trailing chars keeps short placeholders out.
   { name: 'nvidia_nim_key',  regex: /\bnvapi-[A-Za-z0-9_-]{32,}(?!\w)/g },
   { name: 'runcrate_key',    regex: /\brc_live_[A-Za-z0-9_-]{24,}(?!\w)/g },
+  // Infracost API keys (`ico-` + 32 alphanumerics, the shape in Gitleaks
+  // `infracost-api-token`), which INFRACOST_API_KEY lines, `infracost configure
+  // get api_key` and ~/.config/infracost/credentials.yml print.
+  { name: 'infracost_key', regex: /\bico-[A-Za-z0-9]{32}(?![\w-])/g },
   // Cloudflare global API keys (`cfk_`), user API tokens (`cfut_`) and account
   // API tokens (`cfat_`): 40 characters plus a checksum
   // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
@@ -498,6 +573,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // POSTMAN_API_KEY lines and `newman` / `postman` CLI commands print.
   { name: 'grafana_token',   regex: /\b(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+\/]{32,400}={0,2}(?![\w+\/=]))/g },
   { name: 'postman_key',     regex: /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g },
+  // SonarQube tokens (`squ_` user, `sqa_` global and `sqp_` project analysis,
+  // + 40 hex) and SonarCloud `sqco_` tokens (+ 59 characters), the formats
+  // TruffleHog's sonarqube and sonarcloud v2 detectors match, which SONAR_TOKEN
+  // lines, `-Dsonar.token=…` scanner flags and `curl -u <token>:` commands print.
+  { name: 'sonar_token',     regex: /\b(?:sq[apu]_[0-9a-f]{40}|sqco_[A-Za-z0-9]{59})(?!\w)/g },
   // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
   // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
   { name: 'new_relic_key', regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
@@ -505,6 +585,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
   // headers print.
   { name: 'figma_token', regex: /\bfigd_[A-Za-z0-9_-]{40,}(?!\w)/g },
+  // Scalingo API tokens (`tk-us-` + 48 characters, the shape in Gitleaks
+  // `scalingo-api-token`), which SCALINGO_API_TOKEN lines and
+  // `scalingo login --api-token` print.
+  { name: 'scalingo_token', regex: /\btk-us-[\w-]{48}(?![\w-])/g },
   // Airtable personal access tokens (`pat` + 14 alphanumerics + `.` + 64 hex),
   // which AIRTABLE_API_KEY lines and Airtable MCP server configs print.
   { name: 'airtable_token', regex: /\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g },
@@ -514,12 +598,22 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // https://docs.doppler.com/reference/auth-token-formats lists; a service
   // token (`dp.st.`) can name its config before the body.
   { name: 'pulumi_token',    regex: /\bpul-[a-f0-9]{40}(?!\w)/g },
+  // Infisical service tokens (`st.` + a UUID + `.` + 32 hex, often followed by
+  // another `.` + 32 hex; the format TruffleHog's infisical detector matches),
+  // which INFISICAL_TOKEN lines, `infisical run --token=…` commands, SDK configs
+  // and `Authorization: Bearer` headers print.
+  { name: 'infisical_token', regex: /\bst\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9a-f]{32}(?:\.[0-9a-f]{32})?(?!\w|\.\w)/g },
   { name: 'doppler_token',   regex: /\bdp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g },
   // Heroku API keys in the current format (`HRKU-AA` + 58 characters), which
   // HEROKU_API_KEY lines, `heroku auth:token` output and ~/.netrc dumps print.
   // Atlassian API tokens (`ATATT3` + 186 characters), which JIRA_API_TOKEN /
   // CONFLUENCE_API_TOKEN lines and `acli` / `curl -u user:token` commands print.
   { name: 'heroku_key',      regex: /\bHRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g },
+  // Prefect Cloud API keys (`pnu_` + 36 alphanumerics, the format Gitleaks'
+  // prefect-api-token rule and TruffleHog's prefect detector match), which
+  // PREFECT_API_KEY lines, `prefect cloud login -k` commands, profiles.toml
+  // dumps and `Authorization: Bearer` headers print.
+  { name: 'prefect_key',     regex: /\bpnu_[A-Za-z0-9]{36}(?!\w)/g },
   { name: 'atlassian_token', regex: /\bATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g },
   // Incoming webhook URLs carry their secret in the path, so anyone holding
   // one can post to the channel: Slack (`hooks.slack.com/services/T…/B…/…`,

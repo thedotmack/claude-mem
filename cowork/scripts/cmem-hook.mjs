@@ -293,19 +293,24 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)(?:Bearer|Basic|Token)[ \t]+[A-Za-z0-9._~+/=-]{16,512}(?!\w)/gi, // auth scheme credentials
   /(?<=["'])(?=[^\s=;"'\\<]+=)(?<=(?:(?:(?<=\\[nrt])|\b)[Cc][Uu][Rr][Ll]\b(?:(?<=[\\/].{4})(?:\.[Ee][Xx][Ee])?\\{0,3}[\"'](?=(?:\s|\\{1,3}[nrt])))?(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b|(?:(?<![\\^])[;|&]|(?<![\\^`](?:\\r|\r)?)(?:\\n|\n)))(?:[^'"]|(?<=\\)'(?!\s|\\{1,3}[nrt]))|(?:\$'(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)(?!(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))'))*(?:(?<!\\)'|(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))|(?<!\$)(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)'(?!\s|\\{1,3}[nrt])))*(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))|"(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)[^"])*"))*(?:(?:\s|\\{1,3}[nrt])(?=-[A-Zac-z]{0,8}b)(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b|(?:(?<![\\^])[;|&]|(?<![\\^`](?:\\r|\r)?)(?:\\n|\n)))(?:[^'"]|(?<=\\)'(?!\s|\\{1,3}[nrt]))|(?:\$'(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)(?!(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))'))*(?:(?<!\\)'|(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))|(?<!\$)(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)'(?!\s|\\{1,3}[nrt])))*(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))|"(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)[^"])*"))*){0,2}(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){0,8}|--cookie(?:=|(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){1,8}))[$^]?\\{0,3}["'])[^\\\n\r"'`<]{4,}|(?<=-[A-Zac-z]{0,8}b(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){0,8}|--cookie(?:=|(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){1,8}))(?=[^\s=;"'\\<$^])(?<=(?:(?<=\\[nrt])|\b)[Cc][Uu][Rr][Ll]\b(?:(?<=[\\/].{4})(?:\.[Ee][Xx][Ee])?\\{0,3}[\"'](?=(?:\s|\\{1,3}[nrt])))?(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b|(?:(?<![\\^])[;|&]|(?<![\\^`](?:\\r|\r)?)(?:\\n|\n)))(?:[^'"]|(?<=\\)'(?!\s|\\{1,3}[nrt]))|(?:\$'(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)(?!(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))'))*(?:(?<!\\)'|(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))|(?<!\$)(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)'(?!\s|\\{1,3}[nrt])))*(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))|"(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)[^"])*"))*(?:(?:\s|\\{1,3}[nrt])(?=-[A-Zac-z]{0,8}b)(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b|(?:(?<![\\^])[;|&]|(?<![\\^`](?:\\r|\r)?)(?:\\n|\n)))(?:[^'"]|(?<=\\)'(?!\s|\\{1,3}[nrt]))|(?:\$'(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)(?!(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))'))*(?:(?<!\\)'|(?<=\\\\)'(?=(?:\s|\\{1,3}[nrt])(?:[-\\$'"]|https?:|[^\s'"\\]+(?:\s|\\{1,3}[nrt])-)))|(?<!\$)(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)(?:[^']|(?<=\\)'(?!\s|\\{1,3}[nrt])))*(?:(?<!\\)'|(?<=\\)'(?=\s|\\{1,3}[nrt]))|"(?:(?!(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b)[^"])*"))*){0,2}(?:\s|\\{1,3}[nrt])-[A-Zac-z]{0,8}b(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){0,8}|--cookie(?:=|(?:[ \t]|\\{1,3}t|(?:\\{1,2}|[\^`])(?:\r?\n|(?:\\r)?\\n)){1,8}))(?=[^\s=;"'\\<$^]+=)(?:[^\\\s"'`<;&|]|(?<=\^)[;&|]|(?:;+[^\s=;&|"'\\<]+)+=){4,}/g, // cookies passed to curl with -b/--cookie
   /(?<=\\[nrt]|\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWTs
+  /(?<=\\[nrt]|\b)lsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}(?!\w)/g,             // LangSmith personal access tokens and service keys
   /(?<=\\[nrt]|\b)sk-(?:ant-)?[A-Za-z0-9_-]{16,}\b/g,                           // OpenAI/Anthropic-style keys
+  /(?<=\\[nrt]|\b)re_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}(?!\w)/g,  // Resend API keys
   /(?<=\\[nrt]|\b)(?:[sprk]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{32,})\b/g, // Stripe-style keys and webhook signing secrets
   /(?<=\\[nrt]|\b)(?<![+/])EAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|(?<=\\[nrt]|\b)sq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g, // Square access tokens and application secrets
   /(?<=\\[nrt]|\b)gh[pousr]_[A-Za-z0-9]{20,}\b/g,                              // GitHub tokens
   /(?<=\\[nrt]|\b)github_pat_[A-Za-z0-9_]{20,}\b/g,                             // GitHub fine-grained PATs
   /(?<=\\[nrt]|\b)glpat-[A-Za-z0-9_-]{20,}\b/g,                                 // GitLab PATs
   /(?<=\\[nrt]|\b)(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g,              // Slack tokens, incl. refresh (xoxe-) and app-level (xapp-)
+  /(?<=\\[nrt]|\b)(?:sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|slk_[a-f0-9]{64})(?!\w)/g, // Sourcegraph access tokens and Cody keys
   /(?<=\\[nrt]|\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g,              // Telegram bot tokens, bare or in api.telegram.org/bot<token>/ URLs
   /(?<=\\[nrt]|\b)(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b/g, // AWS access key ids
   /(?<=(?:aws_secret_access_key|SecretAccessKey)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])/gi, // AWS secret access keys
+  /(?<=\\[nrt]|\b)phx_[A-Za-z0-9_]{43,48}(?!\w)/g,                                    // PostHog personal API keys
   /(?<=(?:aws_session_token|SessionToken)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])/gi, // AWS session tokens
   /(?<=(?:AccountKey|SharedAccessKey)(?:\\{0,3}["'])?\s{0,8}[=:]\s{0,8}(?:\\{0,3}["'])?)(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])/gi, // keys in Azure connection strings
   /(?<=\\[nrt]|\b)AIza[0-9A-Za-z_-]{35}\b/g,                                    // Google API keys
+  /(?<=\\[nrt]|\b)pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g,                // Pinecone API keys
   /(?<=\\[nrt]|\b)npm_[A-Za-z0-9]{36}\b/g,                                      // npm tokens
   // Vendor provider keys, matching the worker's redaction set
   // (src/utils/redaction.ts): NVIDIA NIM, Runcrate, Groq, xAI and Perplexity
@@ -314,6 +319,7 @@ const SECRET_PATTERNS = [
   // "the token ends here" check the worker uses (\b cannot follow a `-`).
   /(?<=\\[nrt]|\b)nvapi-[A-Za-z0-9_-]{32,}(?!\w)/g,                             // NVIDIA NIM keys
   /(?<=\\[nrt]|\b)rc_live_[A-Za-z0-9_-]{24,}(?!\w)/g,                           // Runcrate keys
+  /(?<=\\[nrt]|\b)ico-[A-Za-z0-9]{32}(?![\w-])/g, // Infracost API keys
   /(?<=\\[nrt]|\b)cf(?:k|ut|at)_[A-Za-z0-9_-]{40,}(?!\w)/g,                     // Cloudflare global keys and API tokens
   /(?<=\\[nrt]|\b)nf[cop]_(?=[A-Za-z_]{0,35}\d)[A-Za-z0-9_]{36}(?!\w)/g,        // Netlify access, CLI and OAuth tokens
   /(?<=\\[nrt]|\b)vc[ipark]_[A-Za-z0-9]{24,}(?!\w)/g,                           // Vercel tokens and AI Gateway keys
@@ -333,28 +339,38 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)apify_api_[A-Za-z0-9]{36}(?!\w)/g,                          // Apify API tokens
   /(?<=\\[nrt]|\b)r8_[A-Za-z0-9_-]{37}(?![\w-])/g,                              // Replicate API tokens
   /(?<=\\[nrt]|\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g,         // PlanetScale tokens and database passwords
+  /(?<=\\[nrt]|\b)CFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g,                           // Contentful personal access tokens
   /(?<=\\[nrt]|\b)dckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g,                       // Docker Hub personal and organization access tokens
   /(?<=\\[nrt]|\b)lin_api_[A-Za-z0-9]{40}(?!\w)/g,                              // Linear API keys
   /(?<=\\[nrt]|\b)(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g,       // Notion integration tokens
+  /(?<=\\[nrt]|\b)bkua_[a-z0-9]{40}(?!\w)/g,                                    // Buildkite API access tokens
   /(?<=\\[nrt]|\b)SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g,          // SendGrid API keys
   /(?<=\\[nrt]|\b)x(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g,        // Brevo API and SMTP keys
   /(?<=\\[nrt]|\b)do[opr]_v1_[a-f0-9]{64}\b/g,                                  // DigitalOcean access/OAuth/refresh tokens
   /(?<=\\[nrt]|\b)shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g,                       // Shopify admin/app/shared-secret tokens
+  /(?<=\\[nrt]|\b)CCIPAT_[A-Za-z0-9]{22}_[a-fA-F0-9]{40}(?!\w)/g,               // CircleCI personal API tokens
   /(?<=\\[nrt]|\b)pypi-AgE[A-Za-z0-9_-]{50,}(?!\w)/g,                           // PyPI API tokens
   /(?<=\\[nrt]|\b)rubygems_[a-f0-9]{48}(?!\w)/g,                                // RubyGems API keys
+  /(?<=\\[nrt]|\b)fio-u-[A-Za-z0-9_=-]{64}(?![\w=-])/g, // Frame.io API tokens
   /(?<=\\[nrt]|\b)dapi[a-f0-9]{32}(?:-\d)?(?!\w)/g,                             // Databricks personal access tokens
+  /(?<=\\[nrt]|\b)CLOJARS_[A-Za-z0-9]{60}(?!\w)/g, // Clojars deploy tokens
   /(?<=\\[nrt]|\b)(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g,        // HashiCorp Vault service/batch tokens
   /(?<=\\[nrt]|\b)napi_[A-Za-z0-9]{64}(?!\w)/g,                              // Neon API keys
+  /(?<=\\[nrt]|\b)[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9]{67}(?!\w)/g,            // HCP Terraform / Terraform Cloud API tokens
   /(?<=\\[nrt]|\b)(?:sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{20,})(?!\w)/g,    // Supabase access tokens and secret keys
   /(?<=\\[nrt]|\b)(?:sntryu_[a-f0-9]{64}(?!\w)|sntrys_[A-Za-z0-9+/]{20,}={0,2}_[A-Za-z0-9+/]{43}(?![\w+/]))/g, // Sentry auth tokens
   /(?<=\\[nrt]|\b)(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+/]{32,400}={0,2}(?![\w+/=]))/g, // Grafana service account / Cloud tokens
   /(?<=\\[nrt]|\b)PMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g,                     // Postman API keys
+  /(?<=\\[nrt]|\b)(?:sq[apu]_[0-9a-f]{40}|sqco_[A-Za-z0-9]{59})(?!\w)/g,        // SonarQube / SonarCloud tokens
   /(?<=\\[nrt]|\b)NRAK-[A-Za-z0-9]{27}(?!\w)/g,                                    // New Relic user API keys
   /(?<=\\[nrt]|\b)figd_[A-Za-z0-9_-]{40,}(?!\w)/g, // Figma personal access tokens
+  /(?<=\\[nrt]|\b)tk-us-[\w-]{48}(?![\w-])/g, // Scalingo API tokens
   /(?<=\\[nrt]|\b)pat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g,                      // Airtable personal access tokens
   /(?<=\\[nrt]|\b)pul-[a-f0-9]{40}(?!\w)/g,                                     // Pulumi access tokens
+  /(?<=\\[nrt]|\b)st\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9a-f]{32}(?:\.[0-9a-f]{32})?(?!\w|\.\w)/g, // Infisical service tokens
   /(?<=\\[nrt]|\b)dp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g, // Doppler tokens
   /(?<=\\[nrt]|\b)HRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g,                          // Heroku API keys
+  /(?<=\\[nrt]|\b)pnu_[A-Za-z0-9]{36}(?!\w)/g,                                  // Prefect Cloud API keys
   /(?<=\\[nrt]|\b)ATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g,                        // Atlassian API tokens
   /(?<=\\[nrt]|\b)cmem_[A-Za-z0-9_-]{32,}(?!\w)/g,                              // claude-mem server API keys
   /(?<=\\[nrt]|\b)cm_pro_[A-Za-z0-9_-]{8,}(?!\w)/g,                             // claude-mem Pro memory keys

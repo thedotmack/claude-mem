@@ -42,18 +42,23 @@ Some commands print a credential with no key name next to it, so no pattern can 
 |---|---|
 | `aws_access_key` | `AKIA…` and temporary `ASIA…` key IDs (16 trailing alphanumerics) |
 | `aws_secret_key` | 40-char base64 anchored to `AWS_SECRET_ACCESS_KEY=…` in any letter case, as in `~/.aws/credentials`, JSON `"SecretAccessKey": "…"` (`aws sts` output), or the argument after the key name (`aws configure set aws_secret_access_key …`, `setx`) |
+| `posthog_key` | `phx_…` PostHog personal API keys (43-48 trailing chars). Public `phc_…` project keys are kept |
 | `aws_session_token` | 100+ char base64 anchored to `AWS_SESSION_TOKEN=…`, `aws_session_token = …`, JSON `"SessionToken": "…"` or the argument after the key name (temporary STS/SSO credentials) |
 | `azure_connection_key` | The key in an Azure connection string: `AccountKey=…` (Storage, Cosmos DB) and `SharedAccessKey=…` (Service Bus, Event Hubs, IoT Hub) |
 | `github_pat` | `ghp_…`, `gho_…`, `ghu_…`, `ghs_…`, `ghr_…`, `github_pat_…` |
 | `openai_key` | `sk-…` (≥20 chars) |
+| `resend_key` | `re_…` Resend API keys (8 chars + `_` + 24 chars) |
 | `anthropic_key` | `sk-ant-…` (≥20 chars) |
 | `slack_token` | `xoxb-…`, `xoxp-…`, `xoxa-…`, `xoxr-…`, `xoxs-…`, `xoxe-…` (refresh), `xapp-…` (app-level) |
+| `sourcegraph_token` | `sgp_…` Sourcegraph access tokens (40 hex chars, with or without an instance part) and `slk_…` Cody keys (64 hex chars) |
 | `telegram_bot_token` | `<bot id>:A…` Telegram bot tokens (35 characters after the colon), bare or inside an `api.telegram.org/bot<token>/…` URL |
 | `jwt` | `eyJ…[.]eyJ…[.]…` three-segment tokens |
+| `langsmith_key` | `lsv2_pt_…` LangSmith personal access tokens and `lsv2_sk_…` service keys (32 hex + `_` + 10 hex) |
 | `private_key_pem` | `-----BEGIN [RSA\|DSA\|EC\|OPENSSH\|PGP\|ENCRYPTED\|]PRIVATE KEY[ BLOCK]-----` blocks, also when the output was cut before the `END` line |
 | `stripe_key` | `sk_live_…`, `pk_live_…`, `rk_test_…`, `whsec_…` |
 | `square_token` | `EAAA…` (60 trailing chars) and `sq0atp-…` Square access tokens, and `sq0csp-…` / `sq0csb-…` application secrets |
 | `google_api_key` | `AIza…` (35 trailing chars) |
+| `pinecone_key` | `pcsk_…` Pinecone API keys (5-6 chars + `_` + 63 chars) |
 | `google_oauth_token` | `ya29.…` Google OAuth access tokens, including the `ya29.c.…` metadata-server form (≥20 trailing chars) |
 | `google_oauth_secret` | `GOCSPX-…` Google OAuth client secrets (28 trailing chars) |
 | `gitlab_token` | `glpat-…`, `gldt-…` and `glrt-…` GitLab personal, project, group, deploy and runner access tokens, and the other prefixes GitLab documents, such as `glcbt-…` CI/CD job and `glptt-…` trigger tokens (≥20 chars, routable `.`-segments included) |
@@ -61,20 +66,27 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `apify_token` | `apify_api_…` Apify API tokens (36 trailing chars) |
 | `replicate_token` | `r8_…` Replicate API tokens (37 trailing chars) |
 | `planetscale_token` | `pscale_tkn_…`, `pscale_oauth_…` and `pscale_pw_…` PlanetScale service tokens, OAuth tokens and database passwords (≥32 trailing chars) |
+| `contentful_token` | `CFPAT-…` Contentful personal access tokens (43 trailing chars) |
 | `npm_token` | `npm_…` npm access tokens (36 trailing alphanumerics) |
 | `docker_pat` | `dckr_pat_…` and `dckr_oat_…` Docker Hub personal and organization access tokens (≥27 trailing chars) |
 | `linear_key` | `lin_api_…` Linear personal API keys (40 trailing alphanumerics) |
 | `notion_token` | `ntn_…` Notion integration tokens (46 trailing alphanumerics) and the older `secret_…` form (43) |
+| `buildkite_token` | `bkua_…` Buildkite API access tokens (40 trailing chars) |
 | `sendgrid_key` | `SG.…` SendGrid API keys (`SG.` + 22 + `.` + 43 chars) |
 | `brevo_key` | `xkeysib-…` and `xsmtpsib-…` Brevo (Sendinblue) API and SMTP keys (64 hex + `-` + 16 alphanumerics) |
 | `digitalocean_token` | `dop_v1_…`, `doo_v1_…`, `dor_v1_…` DigitalOcean personal access, OAuth and refresh tokens (64 hex chars) |
 | `shopify_token` | `shpat_…`, `shpca_…`, `shppa_…`, `shpss_…` Shopify access tokens and shared secrets (32 hex chars) |
+| `circleci_token` | `CCIPAT_…` CircleCI personal API tokens (22 chars + `_` + 40 hex) |
 | `pypi_token` | `pypi-AgE…` PyPI API tokens (≥50 trailing chars) |
 | `rubygems_key` | `rubygems_…` RubyGems API keys (48 hex chars) |
+| `frameio_token` | `fio-u-…` Frame.io developer tokens (64 trailing chars) |
 | `databricks_token` | `dapi…` Databricks personal access tokens (32 hex chars, optional `-<digit>` suffix) |
+| `clojars_token` | `CLOJARS_…` Clojars deploy tokens (60 trailing alphanumerics) |
 | `vault_token` | `hvs.…` HashiCorp Vault service tokens (90-120 trailing chars) and `hvb.…` batch tokens (138-300 trailing chars) |
+| `terraform_cloud_token` | `….atlasv1.…` HCP Terraform / Terraform Cloud API tokens (14 chars + `.atlasv1.` + 67 chars) |
 | `nvidia_nim_key` | `nvapi-…` NVIDIA NIM keys from build.nvidia.com (≥32 trailing chars) |
 | `runcrate_key` | `rc_live_…` Runcrate keys (≥24 trailing chars) |
+| `infracost_key` | `ico-…` Infracost API keys (32 trailing alphanumerics) |
 | `cloudflare_token` | `cfk_…`, `cfut_…` and `cfat_…` Cloudflare global API keys, user API tokens and account API tokens (40 chars plus a checksum). Older keys and tokens have no prefix, so only the generic patterns catch them |
 | `netlify_token` | `nfp_…`, `nfc_…` and `nfo_…` Netlify personal access, CLI and OAuth tokens (36 trailing chars) |
 | `vercel_token` | `vcp_…`, `vci_…`, `vca_…`, `vcr_…` and `vck_…` Vercel personal access, integration, app access, app refresh and AI Gateway tokens (≥24 trailing alphanumerics). Older tokens have no prefix, so only the generic patterns catch them |
@@ -87,12 +99,16 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `sentry_token` | `sntryu_…` Sentry personal auth tokens (64 hex chars) and `sntrys_…` organization auth tokens |
 | `grafana_token` | `glsa_…` Grafana service account tokens (32 chars + `_` + 8 hex checksum) and `glc_…` Grafana Cloud tokens |
 | `postman_key` | `PMAK-…` Postman API keys (24 hex + `-` + 34 hex) |
+| `sonar_token` | `squ_…`, `sqa_…`, `sqp_…` SonarQube tokens (40 hex chars) and `sqco_…` SonarCloud tokens (59 chars) |
 | `new_relic_key` | `NRAK-…` New Relic user API keys (27 trailing characters) |
 | `figma_token` | `figd_…` Figma personal access tokens (≥40 trailing chars) |
+| `scalingo_token` | `tk-us-…` Scalingo API tokens (48 trailing chars) |
 | `airtable_token` | `pat….…` Airtable personal access tokens (`pat` + 14 alphanumerics + `.` + 64 hex chars) |
 | `pulumi_token` | `pul-…` Pulumi access tokens (40 hex chars) |
+| `infisical_token` | `st.…` Infisical service tokens (UUID + `.` + 32 hex, optionally `.` + 32 hex) |
 | `doppler_token` | `dp.pt.…`, `dp.st.…`, `dp.ct.…`, `dp.sa.…`, `dp.said.…`, `dp.scim.…` and `dp.audit.…` Doppler personal, service, CLI, service account, SCIM and audit tokens (40-44 trailing alphanumerics) |
 | `heroku_key` | `HRKU-AA…` Heroku API keys (58 trailing chars) |
+| `prefect_key` | `pnu_…` Prefect Cloud API keys (36 trailing alphanumerics) |
 | `atlassian_token` | `ATATT3…` Atlassian API tokens for Jira, Confluence and Bitbucket (186 trailing chars). A token sent base64-encoded in an `Authorization: Basic` header hides the prefix, so only the generic `basic_auth` pattern (`CLAUDE_MEM_REDACT_GENERIC_ENABLED`) catches it |
 | `slack_webhook` | the secret of Slack incoming webhook URLs (`hooks.slack.com/services/T…/B…/…`, workflow and trigger URLs); the host and ids are kept |
 | `discord_webhook` | the token of Discord webhook URLs (`discord.com/api/webhooks/<id>/<token>`, `discordapp.com` too); the host and id are kept |
