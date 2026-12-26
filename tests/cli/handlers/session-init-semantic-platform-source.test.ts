@@ -140,8 +140,9 @@ describe('sessionInitHandler semantic injection platform source', () => {
       if (body.q !== ${JSON.stringify(prompt)} || body.limit !== '7' || body.platformSource !== 'codex') {
         throw new Error('semantic body mismatch: ' + JSON.stringify(body));
       }
-      const expectedOptions = JSON.stringify({ workerStartupTimeoutMs: 15000, timeoutMs: 2000 });
-      if (JSON.stringify(initCall.options) !== expectedOptions || JSON.stringify(semanticCall.options) !== expectedOptions) {
+      const expectedOptions = { workerStartupTimeoutMs: 15000, timeoutMs: 2000 };
+      if (JSON.stringify(initCall.options) !== JSON.stringify({ ...expectedOptions, interruptedPrompt: 'silent' })
+          || JSON.stringify(semanticCall.options) !== JSON.stringify(expectedOptions)) {
         throw new Error('Codex hook options mismatch: ' + JSON.stringify(workerCallLog));
       }
     `;
