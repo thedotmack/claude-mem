@@ -197,7 +197,8 @@ function memoryDetails(payload: unknown): string {
 }
 /** Raw I/O is disclosed only by the explicit get_tool_uses tool, with a bounded tree rather than a database dump. */
 function ioTree(value: unknown, depth = 0): string {
-  const parsed = parseStored(value);
+  // Only the stored column is encoded. Nested strings can be literal JSON file contents.
+  const parsed = depth === 0 ? parseStored(value) : value;
   if (parsed === null || parsed === undefined) return '(not recorded)';
   if (typeof parsed === 'string') return bounded(parsed, 8000);
   if (typeof parsed === 'number' || typeof parsed === 'boolean') return String(parsed);
