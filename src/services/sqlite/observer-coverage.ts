@@ -19,7 +19,7 @@
  */
 
 import { createHash } from 'crypto';
-import type { Database } from 'bun:sqlite';
+import type { Database, Statement } from 'bun:sqlite';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { observationFieldMaxChars } from '../worker/context-window.js';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
@@ -102,15 +102,29 @@ interface RawToolUseRow {
   mcp_tool_name: string | null;
 }
 
-function tableExists(db: Database, name: string): boolean {
+interface CoverageReader {
+  prepare(sql: string): Statement;
+  schemaChecks?: Map<string, boolean>;
+}
+
+function tableExists(db: CoverageReader, name: string): boolean {
+  const cached = db.schemaChecks?.get(name);
+  if (cached !== undefined) return cached;
   const row = db
     .prepare(`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?`)
     .get(name) as { found?: number } | null;
-  return row?.found === 1;
+  const found = row?.found === 1;
+  db.schemaChecks?.set(name, found);
+  return found;
 }
 
-function columnExists(db: Database, table: string, column: string): boolean {
-  return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some(row => row.name === column);
+function columnExists(db: CoverageReader, table: string, column: string): boolean {
+  const key = `${table}.${column}`;
+  const cached = db.schemaChecks?.get(key);
+  if (cached !== undefined) return cached;
+  const found = (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some(row => row.name === column);
+  db.schemaChecks?.set(key, found);
+  return found;
 }
 
 function parseToolInputForSkip(raw: string | null): unknown {
@@ -156,7 +170,7 @@ export function isToolUseCommitted(
   return false;
 }
 
-function loadCommittedSet(db: Database, platformSource: string, contentSessionId: string): Set<string> {
+function loadCommittedSet(db: CoverageReader, platformSource: string, contentSessionId: string): Set<string> {
   const set = new Set<string>();
   if (!tableExists(db, 'committed_observation_tool_uses')) return set;
   const normalized = normalizePlatformSource(platformSource);
@@ -173,7 +187,7 @@ function loadCommittedSet(db: Database, platformSource: string, contentSessionId
   return set;
 }
 
-function loadPrivateTurns(db: Database, sessionDbIds: number[]): Set<string> {
+function loadPrivateTurns(db: CoverageReader, sessionDbIds: number[]): Set<string> {
   const set = new Set<string>();
   if (sessionDbIds.length === 0 || !tableExists(db, 'private_prompt_turns')) return set;
   const placeholders = sessionDbIds.map(() => '?').join(', ');
@@ -190,7 +204,7 @@ function loadPrivateTurns(db: Database, sessionDbIds: number[]): Set<string> {
   return set;
 }
 
-function loadBlankPrompts(db: Database, contentSessionId: string): Set<number> {
+function loadBlankPrompts(db: CoverageReader, contentSessionId: string): Set<number> {
   const set = new Set<number>();
   if (!tableExists(db, 'user_prompts')) return set;
   const rows = db
@@ -283,7 +297,7 @@ export function coverageSessionKey(platformSource: string, contentSessionId: str
 type InFlightToolUseIds = ReadonlyMap<string, ReadonlySet<string>>;
 
 export function inspectSessionObserverCoverage(
-  db: Database,
+  db: CoverageReader,
   settings: SettingsDefaults,
   query: {
     platformSource: string;
@@ -414,17 +428,43 @@ export function inspectSessionObserverCoverage(
   };
 }
 
+interface ObserverGapsQuery {
+  platformSource?: string;
+  project?: string;
+  sinceEpochMs?: number;
+  limit?: number;
+  nowMs?: number;
+  inFlightToolUseIds?: InFlightToolUseIds;
+}
+
 export function summarizeObserverGaps(
   db: Database,
   settings: SettingsDefaults,
-  query: {
-    platformSource?: string;
-    project?: string;
-    sinceEpochMs?: number;
-    limit?: number;
-    nowMs?: number;
-    inFlightToolUseIds?: InFlightToolUseIds;
-  } = {},
+  query: ObserverGapsQuery = {},
+): ObserverGapsSummary {
+  const statements = new Map<string, Statement>();
+  const reader: CoverageReader = {
+    schemaChecks: new Map(),
+    prepare(sql) {
+      let statement = statements.get(sql);
+      if (!statement) {
+        statement = db.prepare(sql);
+        statements.set(sql, statement);
+      }
+      return statement;
+    },
+  };
+  try {
+    return summarizeWithReader(reader, settings, query);
+  } finally {
+    for (const statement of statements.values()) statement.finalize();
+  }
+}
+
+function summarizeWithReader(
+  db: CoverageReader,
+  settings: SettingsDefaults,
+  query: ObserverGapsQuery,
 ): ObserverGapsSummary {
   if (!tableExists(db, 'tool_uses')) {
     return {
