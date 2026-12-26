@@ -228,6 +228,7 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
           { event: parsed.event, distinctId: anon.id, properties: parsed.properties },
           options.env ?? process.env,
           options.posthogFetch ?? fetch,
+          request.headers.get('DNT') !== '1' && request.headers.get('Sec-GPC') !== '1',
         );
       } catch {
         // The page does not retry on a failed ingest; answering 204 keeps the viewer quiet.

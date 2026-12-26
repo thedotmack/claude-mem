@@ -30,6 +30,7 @@ if (!process.env.CLAUDE_MEM_DATA_DIR) {
 // The suite asserts each capture at the call. Production leaves this unset and
 // holds the high-volume events for the daily file (src/services/telemetry/daily-volume.ts).
 process.env.CLAUDE_MEM_TELEMETRY_IMMEDIATE = '1';
+delete process.env.CLAUDE_MEM_TELEMETRY_MIRROR_TOKEN;
 // Unit and worker fixture tests opt into vector search only with injected
 // embeddings. A fixture that saves memory must never download model weights.
 process.env.CLAUDE_MEM_SEARCH_BY_MEANING ??= 'false';
