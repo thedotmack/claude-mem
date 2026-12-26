@@ -619,6 +619,43 @@ function ownsPlugin(): boolean {
   return isDeepStrictEqual(manifest, MANIFEST);
 }
 
+const LOCAL_PLUGIN_COMPONENTS = [
+  'plugin.json',
+  'hooks.json',
+  'mcp_config.json',
+  MCP_RECEIPT,
+  'rules',
+  'skills',
+  'skills/mem-search',
+  ...Object.keys(PLUGIN_GUIDANCE),
+];
+
+function findLinkedPluginComponent(pluginDir = PLUGIN_DIR): string | null {
+  for (const name of LOCAL_PLUGIN_COMPONENTS) {
+    const file = path.join(pluginDir, name);
+    if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return file;
+  }
+  return null;
+}
+
+/** Whether an owned, non-linked Antigravity plugin copy is installed here. */
+export function hasInstalledAntigravityPlugin(manifestPath = PLUGIN_MANIFEST): boolean {
+  try {
+    const pluginDir = path.dirname(manifestPath);
+    const directory = lstatSync(pluginDir, { throwIfNoEntry: false });
+    if (!directory || directory.isSymbolicLink() || !directory.isDirectory()) return false;
+    const file = lstatSync(manifestPath, { throwIfNoEntry: false });
+    if (!file || file.isSymbolicLink() || !file.isFile()) return false;
+    if (findLinkedPluginComponent(pluginDir)) return false;
+    const parsed = parseJsonWithBom<unknown>(readFileSync(manifestPath, 'utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const { version: _installedVersion, ...manifest } = parsed as Record<string, unknown>;
+    return isDeepStrictEqual(manifest, MANIFEST);
+  } catch {
+    return false;
+  }
+}
+
 /** The owned Antigravity plugin copy's version, or null when it is absent or user-managed. */
 export function readInstalledAntigravityPluginVersion(manifestPath = PLUGIN_MANIFEST): string | null {
   try {
@@ -694,12 +731,9 @@ function publishPlugin(
 // A link inside an existing plugin could redirect even a staged write into
 // a live config or a user file. Leave linked components entirely alone.
 function assertLocalPluginFiles() {
-  for (const name of ['plugin.json', 'hooks.json', 'mcp_config.json', MCP_RECEIPT,
-    'rules', 'skills', 'skills/mem-search', ...Object.keys(PLUGIN_GUIDANCE)]) {
-    const file = path.join(PLUGIN_DIR, name);
-    if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw new Error(`Refusing to modify linked plugin component ${file}`);
-    }
+  const linked = findLinkedPluginComponent();
+  if (linked) {
+    throw new Error(`Refusing to modify linked plugin component ${linked}`);
   }
 }
 

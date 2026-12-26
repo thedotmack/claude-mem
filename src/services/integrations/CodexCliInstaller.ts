@@ -54,6 +54,11 @@ function enabledCodexPluginIds(homePath = CODEX_DIR): string[] {
   }
 }
 
+/** Whether a current or legacy claude-mem plugin is enabled in this Codex home. */
+export function hasInstalledCodexPlugin(homePath = CODEX_DIR): boolean {
+  return enabledCodexPluginIds(homePath).length > 0;
+}
+
 /** Versions of the enabled claude-mem plugin copies in this Codex home's plugin cache. */
 export function readInstalledCodexPluginVersions(homePath = CODEX_DIR): string[] {
   const versions = new Set<string>();
@@ -215,6 +220,19 @@ export function resolveCodexCommand(
   if (platform === 'win32') return windowsLookup() ?? 'codex.cmd';
   if (platform === 'darwin') return macOSLookup() ?? 'codex';
   return 'codex';
+}
+
+export function isCodexCommandAvailable(
+  platform: NodeJS.Platform = process.platform,
+  windowsLookup: () => string | null = lookupCodexOnWindows,
+  macOSLookup: () => string | null = lookupCodexOnMacOS,
+  exists: (command: string) => boolean = commandExists,
+): boolean {
+  if (platform === 'win32') {
+    const candidate = windowsLookup();
+    return candidate ? exists(candidate) : exists('codex.cmd');
+  }
+  return exists(resolveCodexCommand(platform, windowsLookup, macOSLookup));
 }
 
 export function resolveCodexSpawnInvocation(
