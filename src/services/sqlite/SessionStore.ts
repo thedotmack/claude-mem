@@ -3995,7 +3995,7 @@ export class SessionStore {
 
   getObservationsByIds(
     ids: number[],
-    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[]; hasToolError?: boolean; omitMetadata?: boolean } = {}
+    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[]; hasToolError?: boolean; omitMetadata?: boolean; branchScope?: BranchScope | null } = {}
   ): ObservationSearchResult[] {
     if (ids.length === 0) return [];
 
@@ -4015,6 +4015,12 @@ export class SessionStore {
     if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
+    }
+
+    const branchFilter = branchScopeSql('o.commit_sha', options.branchScope);
+    if (branchFilter) {
+      additionalConditions.push(branchFilter.sql);
+      params.push(...branchFilter.params);
     }
 
     if (platformSource) {

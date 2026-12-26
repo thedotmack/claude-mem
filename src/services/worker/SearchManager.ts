@@ -925,7 +925,7 @@ export class SearchManager {
     const { anchor, query, depth_before, depth_after, project, projects, platformSource, branchHead } = normalized;
     const branchScope = await this.branchScopeFor(branchHead);
     const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
-    const scope = { project, projects: readKeys, platformSource };
+    const scope = { project, projects: readKeys, platformSource, branchScope };
     // A record anchor supplies the default project for its surrounding context.
     // Explicit scopes win; timestamp-only anchors have no project to infer.
     const readKeysForAnchor = (anchorProject: string): string[] => readKeys.length > 0
