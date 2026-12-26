@@ -64,7 +64,7 @@ Everything a run makes that isn't its record in `$RUN` is temporary, and the run
 | Scratch files, helper scripts, downloads, a throwaway install or clone | Put them in `$RUN_TMP`, never anywhere else. |
 | A test, build or repro run | Start it with `TMPDIR="$RUN_TMP"`, so what the tests leave behind lands there too. |
 | A worktree | `WORKTREE="$(bun "$TEMP_FILES" worktree "$RUN" <name> [<commit>])"` makes it from `origin/main` and prints its path. |
-| A branch | `BRANCH="$(bun "$TEMP_FILES" branch "$RUN" <name>)"` lists it and prints the name to give it. Then create it. |
+| A branch | `BRANCH="$(bun "$TEMP_FILES" branch "$RUN" <name>)"` lists it and prints the name to give it. Create it only if that worked: join the commands with `&&`. |
 
 - **List first, create second.** Every name carries the run's ID, so nobody else reuses it. The script refuses a name that already exists: pick another one.
 - **Only the orchestrator runs `clean`,** once no executor is still working. The run has one list, so an executor that cleans up takes away what the others are using.
@@ -213,9 +213,9 @@ Work in your own worktree, never the user's current one. Make it with `bun "$TEM
 ```bash
 gh pr view <N> --repo thedotmack/claude-mem --json state,isDraft,mergeable,baseRefName,headRefName,maintainerCanModify   # merged or closed meanwhile? ledger it `skipped`
 gh pr edit <N> --repo thedotmack/claude-mem --base main          # only if the base isn't main
-BRANCH="$(bun "$TEMP_FILES" branch "$RUN" pr-<N>)"                # <run>-pr-<N>, listed for cleanup
-gh pr checkout <N> --repo thedotmack/claude-mem --branch "$BRANCH"  # sets the push remote to their fork
-git merge --no-edit origin/main                                   # a merge commit; never rebase their commits
+BRANCH="$(bun "$TEMP_FILES" branch "$RUN" pr-<N>)" &&              # <run>-pr-<N>, listed for cleanup
+gh pr checkout <N> --repo thedotmack/claude-mem --branch "$BRANCH" &&  # sets the push remote to their fork
+git merge --no-edit origin/main                                       # a merge commit; never rebase their commits
 ```
 
 **Generated bundles never land from a PR**; they're rebuilt at release. The generated set is what `scripts/build-hooks.js` and `scripts/build-viewer.js` write. If the list below looks stale, re-read those two scripts:
