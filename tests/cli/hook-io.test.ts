@@ -5,6 +5,7 @@ import {
   emitModelContext,
   exitGraceful,
   resetHookIoState,
+  waitForModelContext,
   HookStdoutError,
   isHookStdoutClosed,
 } from '../../src/shared/hook-io.js';
@@ -201,6 +202,22 @@ describe('exitGraceful', () => {
     } finally {
       buffer.restore();
       real.restore();
+    }
+  });
+
+  it('resolves cleanly when stdout fails with EPIPE during graceful exit', async () => {
+    const originalWrite = process.stdout.write;
+    process.stdout.write = ((_chunk: string, callback?: (err?: Error | null) => void): boolean => {
+      const err = Object.assign(new Error('EPIPE'), { code: 'EPIPE' });
+      callback?.(err);
+      return false;
+    }) as typeof process.stdout.write;
+    try {
+      emitModelContext(fakeAdapter, { systemMessage: 'hi' });
+      await expect(exitGraceful({ skipExit: true })).resolves.toBeUndefined();
+      await expect(waitForModelContext()).rejects.toBeInstanceOf(HookStdoutError);
+    } finally {
+      process.stdout.write = originalWrite;
     }
   });
 

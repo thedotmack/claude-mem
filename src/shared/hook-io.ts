@@ -206,7 +206,13 @@ export async function exitGraceful(options: ExitOptions = {}): Promise<void> {
   if (bufferedChunks) {
     bufferedChunks = [];
   }
-  await pendingModelContext;
+  try {
+    await pendingModelContext;
+  } catch (error) {
+    if (!isHookStdoutClosed(error)) {
+      throw error;
+    }
+  }
   if (!options.skipExit) {
     process.exit(0);
   }
