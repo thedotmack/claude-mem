@@ -468,6 +468,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Local Apple Silicon server. Set the model id from /v1/models.',
   },
   {
+    id: 'dory2-metal',
+    label: 'dory2-metal (local, Apple Silicon)',
+    baseUrl: 'http://localhost:8427/v1',
+    defaultModel: 'dory2-4b',
+    requiresApiKey: false,
+    hint: 'Local Dory2.0-4B on Apple Silicon. dory2-4b-k1 to dory2-4b-k4 trade speed for quality.',
+  },
+  {
     id: 'vllm',
     label: 'vLLM (self-hosted)',
     baseUrl: 'http://localhost:8000/v1',

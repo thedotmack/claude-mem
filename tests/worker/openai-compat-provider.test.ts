@@ -92,6 +92,13 @@ describe('openai-compatible presets', () => {
     }
   });
 
+  it('gives dory2-metal its one model as the default, because the server runs no other', () => {
+    const preset = resolveOpenAICompatPreset('dory2-metal');
+    expect(preset.baseUrl).toBe('http://localhost:8427/v1');
+    expect(preset.defaultModel).toBe('dory2-4b');
+    expect(preset.requiresApiKey).toBe(false);
+  });
+
   it('gives every hosted preset a base URL', () => {
     for (const preset of OPENAI_COMPAT_PRESETS) {
       if (preset.id === 'custom') continue;
@@ -1839,6 +1846,11 @@ describe('isOpenAICompatAvailable', () => {
   it.each(['ollama', 'lmstudio', 'rapidmlx', 'vllm'])('is unavailable for local preset %s with no model — a model is not guessable', (id) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     expect(isOpenAICompatAvailable()).toBe(false);
+  });
+
+  it('is available for dory2-metal with neither a key nor a model', () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = 'dory2-metal';
+    expect(isOpenAICompatAvailable()).toBe(true);
   });
 
   it('is unavailable for a bare custom preset', () => {
