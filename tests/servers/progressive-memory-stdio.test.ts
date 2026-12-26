@@ -37,7 +37,7 @@ describe('built local MCP Dumb search stdio integration', () => {
       facts: [], concepts: [], files_read: [], files_modified: [],
     }, 1, 0, Date.now());
     const summary = store.storeSummary(memory, project, {
-      request: 'Authentication session summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+      request: 'Authentication session summary', investigated: '', learned: '', completed: 'Fixed expiry', next_steps: 'Test renewal', notes: null,
     }, 1, 0, Date.now());
     const promptSession = store.createSDKSession('stdio-prompt-content', project, 'Authentication prompt');
     const promptId = store.saveUserPrompt('stdio-prompt-content', 1, 'Authentication prompt', promptSession);
@@ -91,10 +91,18 @@ describe('built local MCP Dumb search stdio integration', () => {
         } }) as CallToolResult);
         expect(index).toContain(`#${saved.id}`);
         expect(index).toContain(`#S${summary.id}`);
+        expect(index).not.toContain('Test renewal');
         expect(index).toContain(`#P${promptId}`);
         expect(index).not.toContain('PRIVATE_STDIO_BODY');
         if (format === 'json') expect(index).toContain('never pass S/P IDs');
       }
+      const selected = modelText(await client.callTool({ name: 'timeline', arguments: { anchor: `S${summary.id}`, project } }) as CallToolResult);
+      expect(selected).toContain('Completed: Fixed expiry');
+      expect(selected).toContain('Next steps: Test renewal');
+      expect(selected).not.toContain('PRIVATE_STDIO_BODY');
+      const nearby = modelText(await client.callTool({ name: 'timeline', arguments: { anchor: saved.id, project } }) as CallToolResult);
+      expect(nearby).toContain(`#S${summary.id}`);
+      expect(nearby).not.toContain('Test renewal');
       const flash = modelText(await client.callTool({ name: 'dumb_search', arguments: { query: 'authentication', project } }) as CallToolResult);
       expect(flash).toStartWith('dumb-search — selected details');
       expect(flash).toContain('PRIVATE_STDIO_BODY');

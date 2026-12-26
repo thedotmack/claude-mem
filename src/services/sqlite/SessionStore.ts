@@ -5854,8 +5854,11 @@ export class SessionStore {
         memory_session_id: s.memory_session_id,
         project: s.project,
         request: s.request,
+        investigated: s.investigated,
+        learned: s.learned,
         completed: s.completed,
         next_steps: s.next_steps,
+        notes: s.notes,
         branch: s.branch ?? null,
         created_at: s.created_at,
         created_at_epoch: s.created_at_epoch
