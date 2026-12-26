@@ -229,14 +229,14 @@ describe('TeamBrain client requests', () => {
     expect(mock.requestsTo('/api/teambrain/search')[2].body).toEqual({ query: 'auth', limit: 10, project: 'acme/web' });
   });
 
-  it('canonicalizes project keys while keeping sibling org/repo slugs distinct', () => {
+  it('names a project as cmem.ai groups it: by its first segment, with the claude-mem alias', () => {
     expect(teamProjectKey('thedotmack/claude-mem')).toBe('claude-mem');
     expect(teamProjectKey('TheDotMack/Claude-Mem/wt-1')).toBe('claude-mem');
     expect(teamProjectKey('Claude-Mem/fix-login')).toBe('claude-mem');
-    expect(teamProjectKey('thedotmack/claude-mem-extra')).toBe('thedotmack/claude-mem-extra');
-    expect(teamProjectKey('acme/web')).toBe('acme/web');
-    expect(teamProjectKey('acme/api')).toBe('acme/api');
-    expect(teamProjectKey('acme/web/wt-1')).toBe('acme/web');
+    expect(teamProjectKey('thedotmack/claude-mem-extra')).toBe('thedotmack');
+    expect(teamProjectKey('acme/web')).toBe('acme');
+    expect(teamProjectKey('acme/api')).toBe('acme');
+    expect(teamProjectKey('acme/web/wt-1')).toBe('acme');
     expect(teamProjectKey(' api ')).toBe('api');
     expect(teamProjectKey('api/')).toBe('api');
     expect(teamProjectKey('/abs')).toBe('');

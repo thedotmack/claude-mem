@@ -297,6 +297,78 @@ describe('Cross-account switch isolation', () => {
     expect(JSON.stringify(hubB.pushedEnvelopes)).toContain('B-new-work');
   });
 
+  it('keeps memories one account had not sent yet, and sends them only when that account is active again', async () => {
+    const switchTo = (userId: string, uploadAfterEpochMs: number | null) =>
+      reconcileSyncAccountBoundary(db, { userId, uploadAfterEpochMs, detectUserChange: true });
+    switchTo('user-A', null);
+    const sess = seedSession('sess-a-pending', 'mem-a-pending');
+    seedAllNativeTables('A-pending', PRE_SWITCH_MS, {
+      sessionDbId: sess, memoryId: 'mem-a-pending', contentId: 'sess-a-pending', promptNumber: 1,
+    });
+
+    const boundaryB = { CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-B', CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: String(SWITCH_MS) };
+    switchTo('user-B', SWITCH_MS);
+    const hubB = makeMockHub('2');
+    const syncB = makeSync(hubB.impl, boundaryB);
+    const sessB = seedSession('sess-b', 'mem-b');
+    seedAllNativeTables('B-sent', POST_SWITCH_MS, { sessionDbId: sessB, memoryId: 'mem-b', contentId: 'sess-b', promptNumber: 1 });
+    await syncB.statusWithHubProbe();
+    await syncB.flush();
+    syncB.stop();
+    expect(hubB.pushedEnvelopes).toHaveLength(4);
+    expect(JSON.stringify(hubB.pushedEnvelopes)).not.toContain('A-pending');
+    seedAllNativeTables('B-pending', POST_SWITCH_MS + 1, { sessionDbId: sessB, memoryId: 'mem-b', contentId: 'sess-b', promptNumber: 2 });
+
+    const switchBackMs = POST_SWITCH_MS + 10_000;
+    switchTo('user-A', switchBackMs);
+    const hubA = makeMockHub('3');
+    const syncA = makeSync(hubA.impl, {
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-A', CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: String(switchBackMs),
+    });
+    await syncA.statusWithHubProbe();
+    expect(syncA.status().pending).toMatchObject({ observations: 1, summaries: 1, prompts: 1, workState: 1 });
+    await syncA.flush();
+    syncA.stop();
+    expect(hubA.pushedEnvelopes).toHaveLength(4);
+    expect(JSON.stringify(hubA.pushedEnvelopes)).toContain('A-pending-obs');
+    expect(JSON.stringify(hubA.pushedEnvelopes)).not.toMatch(/B-(sent|pending)/);
+
+    // The second account's unsent memories are held the same way.
+    switchTo('user-B', switchBackMs + 1);
+    const hubB2 = makeMockHub('4');
+    const syncB2 = makeSync(hubB2.impl, { ...boundaryB, CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: String(switchBackMs + 1) });
+    await syncB2.statusWithHubProbe();
+    await syncB2.flush();
+    expect(hubB2.pushedEnvelopes).toHaveLength(4);
+    expect(JSON.stringify(hubB2.pushedEnvelopes)).toContain('B-pending-obs');
+    expect(JSON.stringify(hubB2.pushedEnvelopes)).not.toContain('A-pending');
+  });
+
+  it('never gives one account the held memories of an account it cannot name', async () => {
+    const sess = seedSession('sess-unknown', 'mem-unknown');
+    seedAllNativeTables('unknown', PRE_SWITCH_MS, { sessionDbId: sess, memoryId: 'mem-unknown', contentId: 'sess-unknown', promptNumber: 1 });
+    // No account was recorded before this boundary, so nobody owns the rows.
+    for (const [index, userId] of ['user-B', 'user-A', 'user-B'].entries()) {
+      const boundary = SWITCH_MS + index;
+      reconcileSyncAccountBoundary(db, { userId, uploadAfterEpochMs: boundary, detectUserChange: true });
+      const hub = makeMockHub(String(index + 1));
+      const sync = makeSync(hub.impl, { CLAUDE_MEM_CLOUD_SYNC_USER_ID: userId, CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH: String(boundary) });
+      await sync.statusWithHubProbe();
+      await sync.flush();
+      sync.stop();
+      expect(hub.pushedEnvelopes).toHaveLength(0);
+    }
+  });
+
+  it('gives an install that is already past v44 the account table when it opens', () => {
+    db.run('DROP TABLE sync_account_exclusions');
+    db.run('DELETE FROM schema_versions WHERE version >= 82');
+    new SessionStore(db);
+    const columns = (db.query('PRAGMA table_info(sync_account_exclusions)').all() as Array<{ name: string }>).map(column => column.name);
+    expect(columns).toEqual(['kind', 'origin_local_id', 'through_rev', 'owner_user_id']);
+    expect(db.query('SELECT 1 FROM schema_versions WHERE version = 82').get()).not.toBeNull();
+  });
+
   it('handles CloudSync.queueDelete locally without pushing tombstones for pre-switch excluded rows, while post-switch deletes push tombstones', async () => {
     const sess = seedSession('sess-del', 'mem-del');
     const preIds = seedAllNativeTables('pre-del', PRE_SWITCH_MS, {

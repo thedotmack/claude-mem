@@ -175,6 +175,7 @@ import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/p
 import { replaceObservationFileIndex } from '../sqlite/observations/files.js';
 import { hasTranscriptArchive } from '../sqlite/transcript-archive.js';
 import { asMs } from '../telemetry/common.js';
+import { ownedByActiveAccountSql } from './SyncQueueEvidence.js';
 import { DOC_KINDS } from '../vector/doc-kind.js';
 import {
   assertCanonicalDecimal,
@@ -512,8 +513,8 @@ export class SyncApply {
                     )
                   )
               )
-              ${hasAccountExclusions ? `
-              AND NOT EXISTS (
+              AND (${hasAccountExclusions ? `${ownedByActiveAccountSql(`'${kind}'`, `CAST(${table}.id AS TEXT)`)} OR (
+              NOT EXISTS (
                 SELECT 1
                 FROM sync_account_exclusions AS acct
                 WHERE acct.kind = ?
@@ -525,8 +526,7 @@ export class SyncApply {
                       AND acct.through_rev >= CAST(${table}.sync_rev AS TEXT)
                     )
                   )
-              )` : ''}
-              AND (
+              ) AND ` : '('}(
                 NOT EXISTS (
                   SELECT 1 FROM sync_state
                   WHERE k = 'account_upload_after_epoch'
@@ -540,7 +540,7 @@ export class SyncApply {
                     AND v NOT GLOB '*[^0-9]*'
                   LIMIT 1
                 ) AS INTEGER)
-              )
+              )))
           `).run(...(hasAccountExclusions ? [kind, kind] : [kind])).changes;
         }
       }

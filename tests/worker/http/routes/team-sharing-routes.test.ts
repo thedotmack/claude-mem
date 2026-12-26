@@ -61,7 +61,7 @@ describe('reading what a TeamBrain gets from this computer', () => {
     expect(await read()).toEqual({
       configured: true, chosen: false, team: { id: 'team_1', name: 'Acme' }, projects: [],
       workspaceUrl: `${upstream.origin}/teambrain/app?team=team_1&view=projects`,
-      folders: [{ key: 'acme-web', label: 'acme-web' }, { key: 'acme-api', label: 'Acme-API' }, { key: 'personal-site', label: 'personal-site' }, { key: 'owner/repo', label: 'owner/repo' }],
+      folders: [{ key: 'acme-web', label: 'acme-web' }, { key: 'acme-api', label: 'Acme-API' }, { key: 'personal-site', label: 'personal-site' }, { key: 'owner', label: 'owner/repo' }],
       apps: [
         { key: 'linear', label: 'Linear', projects: ['acme-web'], accounts: ['me@example.com'], local: false, category: 'dev', choice: null },
         { key: 'slack', label: 'slack', projects: ['acme-api'], accounts: [], local: false, category: 'other', choice: null },
@@ -161,14 +161,13 @@ describe('saving what a TeamBrain gets', () => {
     expect(teamAppHold(readTeamApps(), 'acme-web', slack)).toBe('undecided');
   });
 
-  it('shares the folder the page shows when it is known by two names, keeping org/repo siblings distinct', async () => {
+  it('shares the folder the page shows when it is known by two names, one folder per owner as cmem.ai shares it', async () => {
     upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: ['thedotmack/claude-mem', 'owner/web', 'owner/api'] }];
     folders.push('claude-mem');
     try {
       const { folders: shown } = await read() as Extract<TeamSharing, { configured: true }>;
       for (const { key, label } of shown) expect(teamProjectKey(label)).toBe(key);
-      expect(shown.some(f => f.key === 'owner/web')).toBe(true);
-      expect(shown.some(f => f.key === 'owner/api')).toBe(true);
+      expect(shown.filter(f => f.key.startsWith('owner'))).toHaveLength(1);
     } finally { folders.pop(); }
   });
 
@@ -189,6 +188,17 @@ describe('saving what a TeamBrain gets', () => {
     expect(teamAppHold(savedApps, 'acme-web', { key: 'linear', label: 'Linear' })).toBeNull();
     expect(teamAppHold(savedApps, 'personal-site', { key: 'linear', label: 'Linear' })).toBe('undecided');
     expect(teamAppHold(savedApps, 'personal-site', slack)).toBeNull();
+  });
+
+  it('lets older days be copied on day one only when every app used there was answered about and included', async () => {
+    const cutoffAfter = async (apps?: Record<string, boolean>) => {
+      clearTeamApps();
+      await save({ teamId: 'team_1', projects: ['acme-web'], ...(apps ? { apps } : {}) });
+      return readTeamApps()!.heldSince;
+    };
+    expect(await cutoffAfter({ linear: true })).toBeUndefined();
+    expect(await cutoffAfter()).toBeGreaterThan(0);
+    expect(await cutoffAfter({ linear: false })).toBeGreaterThan(0);
   });
 
   it('already holds apps back while cmem.ai is being told to share', async () => {

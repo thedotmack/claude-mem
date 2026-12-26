@@ -71,6 +71,7 @@ import {
   accountAllowedNativeSql,
   frozenAccountAllowedSql,
   hasSqliteTable,
+  ownedByActiveAccountSql,
   parseUploadAfterEpochMs,
   readAccountUploadAfterEpochMs,
   SyncQueueEvidenceReader,
@@ -328,14 +329,6 @@ const ACCOUNT_ISOLATION_TARGETS: ReadonlyArray<{ kind: RowKind; table: string }>
   { kind: 'work_state', table: 'work_state_entries' },
 ];
 
-const SYNC_ACCOUNT_EXCLUSIONS_DDL = `
-  CREATE TABLE IF NOT EXISTS sync_account_exclusions (
-    kind TEXT NOT NULL CHECK (kind IN ('observation', 'summary', 'prompt', 'work_state')),
-    origin_local_id TEXT NOT NULL,
-    through_rev TEXT NOT NULL,
-    PRIMARY KEY (kind, origin_local_id)
-  )`;
-
 export interface AccountBoundaryReconcileInput {
   userId: string;
   uploadAfterEpochMs: number | null;
@@ -397,18 +390,18 @@ export function reconcileSyncAccountBoundary(
       return { triggered: false, userChanged: false, epochTriggered: false, excludedRows: 0 };
     }
 
-    db.run(SYNC_ACCOUNT_EXCLUSIONS_DDL);
     const now = (input.now ?? Date.now)();
     const epochScopedOnly = !userChanged && input.uploadAfterEpochMs !== null;
     const epochClause = epochScopedOnly ? ` AND ${asMs('created_at_epoch')} <= ?` : '';
     const epochArgs = epochScopedOnly ? [input.uploadAfterEpochMs!] : [];
 
+    // An unsent row stays unsent and keeps the account it was written under; a row already excluded keeps its owner.
     let excludedRows = 0;
     for (const { kind, table } of ACCOUNT_ISOLATION_TARGETS) {
       if (!hasSqliteTable(db, table)) continue;
       const inserted = db.prepare(`
-        INSERT INTO sync_account_exclusions (kind, origin_local_id, through_rev)
-        SELECT ?, CAST(id AS TEXT), CAST(sync_rev AS TEXT)
+        INSERT INTO sync_account_exclusions (kind, origin_local_id, through_rev, owner_user_id)
+        SELECT ?, CAST(id AS TEXT), CAST(sync_rev AS TEXT), CASE WHEN synced_at IS NULL THEN ? END
         FROM ${table}
         WHERE origin_device_id IS NULL${epochClause}
         ON CONFLICT(kind, origin_local_id) DO UPDATE SET
@@ -419,13 +412,8 @@ export function reconcileSyncAccountBoundary(
             THEN excluded.through_rev
             ELSE sync_account_exclusions.through_rev
           END
-      `).run(kind, ...epochArgs);
+      `).run(kind, storedUserId, ...epochArgs);
       excludedRows += inserted.changes;
-
-      db.prepare(`
-        UPDATE ${table} SET synced_at = ?
-        WHERE origin_device_id IS NULL AND synced_at IS NULL${epochClause}
-      `).run(now, ...epochArgs);
     }
 
     if (hasSqliteTable(db, 'sync_outbox')) {
@@ -1056,7 +1044,7 @@ export class CloudSync {
       reconcileSyncAccountBoundary(db, {
         userId: this.userId,
         uploadAfterEpochMs: parseUploadAfterEpochMs(this.settingsUploadAfterEpochRaw),
-        detectUserChange: false,
+        detectUserChange: true,
       });
     }
     this.accountSql = workspaceAccountSql(db, this.workspaceSyncAccount());
@@ -1703,7 +1691,11 @@ export class CloudSync {
         && local != null
         && local.created_at_ms <= effectiveUploadAfterMs;
 
-      if (excludedByLedger || excludedByEpoch) {
+      const ownedByActiveAccount = acctExclusion != null && this.db.prepare(
+        `SELECT 1 WHERE ${ownedByActiveAccountSql('?', '?')}`
+      ).get(kind, originLocalId) != null;
+
+      if ((excludedByLedger || excludedByEpoch) && !ownedByActiveAccount) {
         localOnlyDelete = true;
         entityRev = local?.entity_rev ?? acctExclusion?.through_rev ?? '0';
         this.db.prepare('DELETE FROM sync_content_outbox WHERE entity_id = ?').run(entityId);
@@ -2850,7 +2842,7 @@ export class CloudSync {
   private countPendingTombstones(): number {
     try {
       const effectiveUploadAfterMs = this.effectiveUploadAfterEpochMs();
-      const clauses = ['o.deleted = 1'];
+      const clauses: string[] = [];
       if (hasSqliteTable(this.db, 'sync_account_exclusions')) {
         clauses.push(`NOT EXISTS (
           SELECT 1 FROM sync_account_exclusions AS acct
@@ -2865,8 +2857,10 @@ export class CloudSync {
       if (effectiveUploadAfterMs !== null) {
         clauses.push(`${asMs('o.created_at_epoch')} > ${effectiveUploadAfterMs}`);
       }
+      const allowed = clauses.length === 0 ? '1' : clauses.join(' AND ');
+      const owned = hasSqliteTable(this.db, 'sync_account_exclusions') ? ownedByActiveAccountSql('o.kind', 'o.origin_local_id') : '0';
       return (this.db.prepare(
-        `SELECT COUNT(*) AS n FROM sync_content_outbox o WHERE ${clauses.join(' AND ')}`
+        `SELECT COUNT(*) AS n FROM sync_content_outbox o WHERE o.deleted = 1 AND (${owned} OR (${allowed}))`
       ).get() as { n: number }).n;
     } catch {
       return 0;

@@ -129,6 +129,7 @@ export const SYNC_ACCOUNT_EXCLUSIONS_DDL = `
     kind TEXT NOT NULL CHECK (kind IN ('observation', 'summary', 'prompt', 'work_state')),
     origin_local_id TEXT NOT NULL,
     through_rev TEXT NOT NULL,
+    owner_user_id TEXT,
     PRIMARY KEY (kind, origin_local_id)
   )`;
 
@@ -419,6 +420,7 @@ export class SessionStore {
     this.ensurePrivatePromptTurnsTable();
     this.ensureHistoryReplayProjects();
     this.ensureBranchScopeColumns();
+    this.ensureSyncAccountExclusionsTable();
     this.ensureObservationAccessColumn();
     this.ensureObservationOpensTable();
     ensureMediaSchema(this.db);
@@ -1319,7 +1321,6 @@ export class SessionStore {
         UNIQUE(epoch, seq)
       )
     `);
-    this.db.run(SYNC_ACCOUNT_EXCLUSIONS_DDL);
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)')
       .run(44, new Date().toISOString());
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)')
@@ -2913,6 +2914,18 @@ export class SessionStore {
     this.db.run('CREATE INDEX IF NOT EXISTS idx_session_summaries_project_commit ON session_summaries(project, commit_sha) WHERE commit_sha IS NOT NULL');
 
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(81, new Date().toISOString());
+  }
+
+  // v82 — which local rows a sync account switch keeps from the new account.
+  // owner_user_id names the account an unsent row belongs to, so it uploads
+  // when that account is active again. NULL is a row no account may send.
+  private ensureSyncAccountExclusionsTable(): void {
+    this.db.run(SYNC_ACCOUNT_EXCLUSIONS_DDL);
+    const cols = this.db.query('PRAGMA table_info(sync_account_exclusions)').all() as TableColumnInfo[];
+    if (!cols.some(c => c.name === 'owner_user_id')) {
+      this.db.run('ALTER TABLE sync_account_exclusions ADD COLUMN owner_user_id TEXT');
+    }
+    this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(82, new Date().toISOString());
   }
 
   // v53 — sdk_sessions.cwd. Worktree adoption discovers repos from this;
