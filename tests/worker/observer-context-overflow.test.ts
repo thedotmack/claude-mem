@@ -9,9 +9,10 @@ import type { ProviderQueryResult } from '../../src/services/worker/OpenAICompat
 
 // bun's mock.module is process-global and sticky; snapshot and restore it.
 const actualContextGenerator = { ...(await import('../../src/services/context-generator.js')) };
+const generateBrief = mock(async () => '');
 mock.module('../../src/services/context-generator.js', () => ({
   ...actualContextGenerator,
-  generateContext: async () => '',
+  generateContext: generateBrief,
 }));
 afterAll(() => {
   mock.module('../../src/services/context-generator.js', () => actualContextGenerator);
@@ -389,6 +390,57 @@ class RecordingProvider extends OpenAICompatibleProvider<{ apiKey: string; model
 describe('a 16k-window model (the #3868 field report)', () => {
   const WINDOW_TOKENS = 16_384;
   const CHARS_PER_TOKEN = 4;
+
+  it('does not mix a current project brief into a historical request', async () => {
+    const { loadSessionStartContext } = await import('../../src/services/worker/session/recycle-conversation.js');
+    const session = makeSession();
+    generateBrief.mockClear();
+    await loadSessionStartContext(session);
+    expect(generateBrief).toHaveBeenCalledTimes(1);
+    session.isTransientRecovery = true;
+    expect(await loadSessionStartContext(session)).toBe('');
+    expect(generateBrief).toHaveBeenCalledTimes(1);
+  });
+
+  it('retires a full transient frame before sending, retaining the queue and fixed budget', async () => {
+    const { TransientRecoveryQueue } = await import('../../src/services/worker/session/TransientRecoveryQueue.js');
+    const { PaidSendBudget } = await import('../../src/services/worker/paid-send-budget.js');
+    contextWindowSetting = String(WINDOW_TOKENS);
+    const session = makeSession();
+    const budget = new PaidSendBudget(0, 8);
+    const queue = new TransientRecoveryQueue(
+      Array.from({length: 10}, (_, i) => ({
+        ...observation(i, 6000), type: 'observation' as const,
+        _persistentId: i + 1, _originalTimestamp: Date.now(), toolUseId: 'selected-' + i,
+      })),
+      { canClaimNext: () => budget.hasRemainingPaidSend() });
+    session.isTransientRecovery = true;
+    session.transientMessageSource = queue;
+    session.fixedPaidSendBudget = budget;
+    queue.attachSession(session);
+    const responses = await import('../../src/services/worker/agents/ResponseProcessor.js');
+    spies.push(spyOn(responses, 'processAgentResponse').mockImplementation(async () => {
+      queue.confirmClaimedMessages();
+      return null;
+    }));
+    const frames = new Set<string>();
+    class CountedProvider extends RecordingProvider {
+      protected async query(history: ConversationMessage[]) {
+        expect(session.fixedPaidSendBudget).toBe(budget);
+        expect(history[0].framing).toBe(true);
+        frames.add(session.observerGenerationId);
+        budget.recordPaidSend();
+        return super.query(history);
+      }
+    }
+    const provider = new CountedProvider({} as never, makeQueue(session, []) as never);
+    await provider.startSession(session);
+    expect(session.abortController.signal.aborted).toBe(false);
+    expect(budget.spentPaidSends).toBe(8);
+    expect(provider.requestChars).toHaveLength(8);
+    expect(frames.size).toBeGreaterThan(1);
+    expect(queue.remainingCount).toBe(2);
+  });
 
   it('keeps every request inside the window: generations retire at half of it', async () => {
     contextWindowSetting = String(WINDOW_TOKENS);

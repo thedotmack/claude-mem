@@ -739,15 +739,29 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     // Retire a full generation BEFORE sending, so the request that would cross
     // the ceiling is never paid for. The batch is preserved and drained by the
     // fresh generation the next ingest starts (#3800).
-    if (shouldRecycleConversation(session.conversationHistory, this.conversationMaxChars(session), session.lastContextTokens)) {
-      await recycleObserverConversation(
-        session,
-        this.sessionManager,
-        worker,
-        'budget',
-        describeGenerationUsage(session.conversationHistory, session.lastContextTokens),
-      );
-      return true;
+    const maxChars = this.conversationMaxChars(session);
+    if (shouldRecycleConversation(session.conversationHistory, maxChars, session.lastContextTokens)) {
+      // Transient runs cannot resume after a generator exit. Before paying for
+      // the next batch, reopen just the approved frame of this same turn.
+      // Keep the original queue, abort signal, admission and fixed budget.
+      // A rejected request still takes the ordinary failure path.
+      const frame = session.conversationHistory[0];
+      if (session.isTransientRecovery && session.transientMessageSource && session.fixedPaidSendBudget
+          && session.conversationHistory.length > 1 && frame?.framing && frame.role === 'user'
+          && session.observerPromptNumber === session.lastPromptNumber
+          && message.prompt_number === session.lastPromptNumber
+          && !shouldRecycleConversation([frame], maxChars)) {
+        openObserverGeneration(session, frame.content);
+      } else {
+        await recycleObserverConversation(
+          session,
+          this.sessionManager,
+          worker,
+          'budget',
+          describeGenerationUsage(session.conversationHistory, session.lastContextTokens),
+        );
+        return true;
+      }
     }
 
     // An oversized payload is condensed by a bounded model pass before the
