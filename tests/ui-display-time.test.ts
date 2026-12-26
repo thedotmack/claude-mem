@@ -157,6 +157,17 @@ describe('displayTime', () => {
     }
   });
 
+  it('keeps impossible single days as written instead of rolling them into another month', () => {
+    for (const locale of ['en', 'fr', 'ja'] as const) {
+      setLocale(locale);
+      for (const stamp of ['Jan 0', 'Apr 31', 'Feb 30, 3:45 pm']) {
+        expect(displayTime(stamp)).toBe(stamp);
+      }
+      const day = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' });
+      expect(displayTime('Feb 29')).toBe(day.format(new Date(2024, 1, 29)));
+    }
+  });
+
   it('preserves unrelated headings, cross-month ranges, clock separators, and invalid ranges', () => {
     const writtenAtIso = '2026-11-17T02:12:00Z';
     const pinnedNow = Date.parse(PINNED_NOW);
