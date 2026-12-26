@@ -150,7 +150,10 @@ export class ObserverRecoveryRunner {
 
   getRun(runId: string): RecoveryRunSnapshot | null {
     const snap = this.runs.get(runId);
-    return snap ? { ...snap } : null;
+    if (!snap) return null;
+    // A turn can send several requests before it returns and updates the snapshot.
+    const budget = this.activeRuns.get(runId)?.activeTransientSession?.fixedPaidSendBudget;
+    return { ...snap, paidSends: budget?.spentPaidSends ?? snap.paidSends };
   }
 
   abortAll(): void {

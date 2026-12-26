@@ -101,6 +101,30 @@ afterEach(() => {
 });
 
 describe('ObserverRecoveryRunner', () => {
+  it('reports a paid send while its first turn is still running, without claiming success', async () => {
+    setOpenAICompatEnv();
+    let acknowledge!: () => void;
+    const sent = new Promise<void>(resolve => { acknowledge = resolve; });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const h = createRunnerHarness(async () => { acknowledge(); await gate; });
+    const q = { platformSource: 'claude-code', contentSessionId: 'sess-1', nowMs: h.nowMs, maxPaidSends: 1 };
+    const preview = buildRecoveryManifest(h.store.db, SettingsDefaultsManager.getAllDefaults(), q);
+    const r = await h.runner.start({ ...q, previewToken: preview.previewToken });
+    if (!r.ok) throw new Error(r.code);
+    try {
+      await sent;
+      expect(h.runner.getRun(r.run.runId)).toMatchObject({ status: 'running', paidSends: 1, observed: 0 });
+      finish();
+      expect(await waitTerminal(h.runner, r.run.runId)).toMatchObject({ paidSends: 1, observed: 1 });
+      expect(h.getCalls()).toBe(1);
+    } finally {
+      finish();
+      await waitTerminal(h.runner, r.run.runId);
+      h.store.close();
+    }
+  });
+
   it('makes no sends when only another platform has a request for the selected turn', async () => {
     setOpenAICompatEnv();
     const { store, sessionDbId, nowMs, runner, getCalls } = createRunnerHarness();
