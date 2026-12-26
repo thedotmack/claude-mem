@@ -242,6 +242,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
   sendgrid_key: (t) => t.includes('SG.'),
   brevo_key: (t) => t.includes('sib-'),
+  age_secret_key: (t) => t.includes('AGE-SECRET-KEY-1'),
   digitalocean_token: (t) => t.includes('_v1_'),
   shopify_token: (t) => t.includes('shp') && t.includes('_'),
   pypi_token: (t) => t.includes('pypi-AgE'),
@@ -400,6 +401,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // (`xsmtpsib-`), both + 64 hex + `-` + 16 alphanumerics, which BREVO_API_KEY
   // lines, mailer configs and `curl -H 'api-key: …'` commands print.
   { name: 'brevo_key',       regex: /\bx(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g },
+  // age secret keys (`AGE-SECRET-KEY-1` + 58 Bech32 characters, the shape in
+  // Gitleaks `age-secret-key`), which `age-keygen`, `cat keys.txt` and
+  // SOPS_AGE_KEY lines print. Public `age1…` recipients are kept.
+  { name: 'age_secret_key', regex: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![\w-])/g },
   // SendGrid API keys (`SG.` + 22 + `.` + 43 base64url chars), DigitalOcean
   // personal access, OAuth and refresh tokens (`dop_v1_`/`doo_v1_`/`dor_v1_` +
   // 64 hex) and Shopify Admin API, app and shared-secret tokens (`shpat_`,

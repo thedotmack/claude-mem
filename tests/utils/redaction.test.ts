@@ -559,6 +559,22 @@ describe('redactSensitive built-in patterns', () => {
       .toBe("BREVO_KEY=<redacted type='brevo_key'/> tail");
   });
 
+  it('redacts age encryption secret keys, and leaves key names and placeholders alone', () => {
+    const key = 'AGE-SECRET-' + 'KEY-1' + 'QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L'.repeat(2).slice(0, 58);
+    const marker = "<redacted type='age_secret_key'/>";
+    for (const [input, expected] of [
+      [`SOPS_AGE_KEY=${key} tail`, `SOPS_AGE_KEY=${marker} tail`],
+      [`# public key: age1example\n${key}`, `# public key: age1example\n${marker}`],
+      [`echo ${key} | age-keygen -y`, `echo ${marker} | age-keygen -y`],
+      [`{"ageKey":"${key}"}`, `{"ageKey":"${marker}"}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['AGE-SECRET-' + 'KEY-1: string', 'AGE-SECRET-' + 'KEY-1EXAMPLE123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // Google OAuth 2.0 access tokens (`ya29.`), what `gcloud auth
   // print-access-token` and the metadata server print. Split for push
   // protection like the fixtures above.
@@ -1707,6 +1723,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'notion_token', input: 'ntn_' + 'a'.repeat(46) + ' secret_' + 'b'.repeat(43) },
     { name: 'sendgrid_key', input: 'SG.' + 'a'.repeat(22) + '.' + 'b'.repeat(43) },
     { name: 'brevo_key', input: 'xkeysib-' + 'a'.repeat(64) + '-' + 'b'.repeat(16) },
+    { name: 'age_secret_key', input: 'AGE-SECRET-' + 'KEY-1' + 'Q'.repeat(58) },
     { name: 'digitalocean_token', input: 'dop_v1_' + 'a'.repeat(64) },
     { name: 'shopify_token', input: 'shpat_' + 'a'.repeat(32) },
     { name: 'pypi_token', input: 'pypi-AgE' + 'a'.repeat(55) },
