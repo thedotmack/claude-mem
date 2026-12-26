@@ -44,7 +44,8 @@ RUN --mount=type=bind,source=src/services/smart-file-read,target=/opt/tree-sitte
  && /app/plugin/node_modules/tree-sitter-cli/tree-sitter --version
 
 COPY --from=plugin-files /plugin ./plugin
-COPY services/viewer-host/src ./viewer-host/src
+COPY src/shared/telemetry-mirror.ts ./src/shared/telemetry-mirror.ts
+COPY services/viewer-host/src ./services/viewer-host/src
 
 ENV PORT=8080
 ENV CLAUDE_MEM_DATA_DIR=/data/claude-mem
@@ -53,4 +54,4 @@ ENV CLAUDE_MEM_WORKER_SCRIPT=/app/plugin/scripts/worker-service.cjs
 ENV CLAUDE_MEM_AUTO_UPDATE=false
 EXPOSE 8080
 
-CMD ["bun", "run", "viewer-host/src/index.ts"]
+CMD ["bun", "run", "services/viewer-host/src/index.ts"]
