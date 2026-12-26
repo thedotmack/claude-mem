@@ -101,6 +101,23 @@ afterEach(() => {
 });
 
 describe('ObserverRecoveryRunner', () => {
+  it('makes no sends when only another platform has a request for the selected turn', async () => {
+    setOpenAICompatEnv();
+    const { store, sessionDbId, nowMs, runner, getCalls } = createRunnerHarness();
+    try {
+      const beta = store.createSDKSession('sess-1', 'beta', 'second', undefined, 'codex');
+      store.db.prepare('DELETE FROM user_prompts WHERE session_db_id = ? AND prompt_number = 1').run(sessionDbId);
+      store.saveUserPrompt('sess-1', 1, 'beta-request', beta);
+      const query = { platformSource: 'claude-code', contentSessionId: 'sess-1', fromPrompt: 1, toPrompt: 1 };
+      const manifest = buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), { ...query, nowMs });
+      expect(manifest.counts.boundary_missing).toBe(1);
+      expect(await runner.start({ ...query, previewToken: manifest.previewToken })).toEqual({ ok: false, code: 'no_candidates' });
+      expect(getCalls()).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+
   it('enforces stale_preview, live session collision (session_busy), and active quota breaker with 0 calls', async () => {
     setOpenAICompatEnv();
     const h = createRunnerHarness();
