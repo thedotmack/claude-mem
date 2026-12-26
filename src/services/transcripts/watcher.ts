@@ -180,7 +180,11 @@ async function readFirstLine(filePath: string, isZstd: boolean, limit: number): 
     }
     return null;
   }
-  const text = (await readByteRange(filePath, 0, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
+  return readJsonlLine(filePath, 0, limit);
+}
+
+async function readJsonlLine(filePath: string, start: number, limit = FIRST_LINE_MAX_BYTES): Promise<string | null> {
+  const text = (await readByteRange(filePath, start, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
   const newline = text.indexOf('\n');
   return newline < 0 ? null : stripUtf8Bom(text.slice(0, newline));
 }
@@ -306,8 +310,7 @@ class FileTailer {
     initialFrameLinesDone = 0,
     initialFileIdentity?: string,
     initialCheckpointFingerprint?: string,
-    // Called when the file is read again from byte 0 (replaced or truncated).
-    private onReset?: () => void,
+    private onReopen?: (offset: number) => void,
     initialPartialBytes?: string
   ) {
     this.fileIdentity = initialFileIdentity;
@@ -340,6 +343,19 @@ class FileTailer {
 
   poke(): void {
     this.requestRead();
+  }
+
+  static async inspectPrefix(filePath: string, limit: number, onLine: (line: string) => Promise<void>): Promise<void> {
+    const reader = new FileTailer(filePath, 0, onLine, () => {});
+    while (reader.tailState.readOffset < limit) {
+      const before = reader.tailState.readOffset;
+      await reader.readPass(limit);
+      if (reader.tailState.readOffset === before) break;
+    }
+    if (!reader.isZstd && reader.pendingRecordBytes) {
+      const line = await readJsonlLine(filePath, reader.tailState.offset);
+      if (line) await onLine(line).catch(() => undefined);
+    }
   }
 
   /** True when the file ends past the bytes already read. A missing file does not. */
@@ -398,6 +414,7 @@ class FileTailer {
         this.tailState.readOffset = this.tailState.offset;
         this.pendingRecordParts = [];
         this.pendingRecordBytes = 0;
+        this.onReopen?.(this.tailState.offset);
       } else {
         replaced = true;
       }
@@ -406,7 +423,7 @@ class FileTailer {
 
     const reset = replaced || size < this.tailState.readOffset;
     if (reset) {
-      this.onReset?.();
+      this.onReopen?.(0);
       this.tailState.offset = 0;
       this.tailState.readOffset = 0;
       this.tailState.partial = '';
@@ -422,11 +439,11 @@ class FileTailer {
       return;
     }
 
-    if (this.isZstd) {
-      await this.readNewZstdFrames(size);
-    } else {
-      await this.readNewJsonl(size);
-    }
+    await this.readPass(size);
+  }
+
+  private readPass(size: number): Promise<void> {
+    return this.isZstd ? this.readNewZstdFrames(size) : this.readNewJsonl(size);
   }
 
   /** Durable checkpoint: record and persist where the next pass (or a restart) resumes. */
@@ -1017,6 +1034,7 @@ export class TranscriptWatcher {
     delete this.state.pendingTools?.[filePath];
     delete this.state.cwds?.[filePath];
     delete this.state.headerFingerprints?.[filePath];
+    delete this.state.codexForkStarted?.[filePath];
   }
 
   private rememberHeader(filePath: string, fileContext: TranscriptFileContext, line: string): void {
@@ -1179,7 +1197,7 @@ export class TranscriptWatcher {
     }
 
     const sessionIdOverride = this.extractSessionIdFromPath(filePath);
-    const needsHeader = Boolean(schema.sessionIdPath || watch.subagentSource);
+    const needsHeader = Boolean(schema.name === 'codex' || schema.sessionIdPath || watch.subagentSource);
     // The session's working directory and outstanding tool calls, restored
     // for a watcher that resumes past the lines that reported them.
     const fileContext = this.getFileContext(filePath);
@@ -1267,9 +1285,10 @@ export class TranscriptWatcher {
     // skipped). A tail that resumes past that line reads it once, before the
     // first new one, for its context only. A header-based identity is learned
     // even when a saved cwd exists; a UUID in the path may omit the host prefix.
+    let initialFrameLines = this.state.frameLines?.[filePath] ?? 0;
     let firstLinePending = offset > 0
       ? needsHeader || !fileContext.cwd
-      : needsHeader && !this.state.frameLines?.[filePath];
+      : needsHeader && (!initialFrameLines || schema.name === 'codex');
     const tailer = new FileTailer(
       filePath,
       offset,
@@ -1277,7 +1296,7 @@ export class TranscriptWatcher {
         try {
           if (firstLinePending) {
             firstLinePending = false;
-            if (offset === 0) this.rememberHeader(filePath, fileContext, line);
+            if (offset === 0 && !initialFrameLines) this.rememberHeader(filePath, fileContext, line);
             else await this.primeFromFirstLine(filePath, offset, watch, schema, sessionIdOverride, fileContext);
           }
           await this.handleLine(line, watch, schema, filePath, sessionIdOverride, fileContext);
@@ -1300,6 +1319,9 @@ export class TranscriptWatcher {
             delete this.state.checkpointFingerprints[filePath];
           }
           this.state.offsets[filePath] = newOffset;
+          if (fileContext.codexForkStarted !== undefined) {
+            (this.state.codexForkStarted ??= {})[filePath] = fileContext.codexForkStarted;
+          }
           if (partial) {
             (this.state.partials ??= {})[filePath] = partial;
           } else if (this.state.partials) {
@@ -1317,13 +1339,15 @@ export class TranscriptWatcher {
         saveWatchState(this.statePath, this.state);
       },
       this.state.partials?.[filePath] ?? '',
-      this.state.frameLines?.[filePath] ?? 0,
+      initialFrameLines,
       this.state.fileIdentities?.[filePath],
       this.state.checkpointFingerprints?.[filePath],
-      () => {
-        offset = 0;
+      resumedAt => {
+        if (resumedAt > 0 && schema.name !== 'codex') return;
+        offset = resumedAt;
+        initialFrameLines = 0;
         firstLinePending = needsHeader;
-        this.forgetReplacedTranscript(filePath, fileContext);
+        if (resumedAt === 0) this.forgetReplacedTranscript(filePath, fileContext);
       },
       this.state.partialBytes?.[filePath]
     );
@@ -1359,10 +1383,16 @@ export class TranscriptWatcher {
     fileContext: TranscriptFileContext
   ): Promise<void> {
     try {
-      const firstLine = await readFirstLine(filePath, filePath.endsWith(ZSTD_TRANSCRIPT_SUFFIX), resumedAt);
+      const isZstd = filePath.endsWith(ZSTD_TRANSCRIPT_SUFFIX);
+      const firstLine = await readFirstLine(filePath, isZstd, schema.name === 'codex' ? FIRST_LINE_MAX_BYTES : resumedAt);
       if (firstLine === null) return;
-      if (schema.sessionIdPath || watch.subagentSource) this.rememberHeader(filePath, fileContext, firstLine);
-      await this.processor.primeSessionContext(JSON.parse(firstLine), watch, schema, sessionIdOverride, fileContext);
+      if (schema.name === 'codex' || schema.sessionIdPath || watch.subagentSource) this.rememberHeader(filePath, fileContext, firstLine);
+      const header = JSON.parse(firstLine);
+      const readContext = this.processor.restoreCodexFork(
+        header, fileContext, watch, schema, this.state.codexForkStarted?.[filePath]
+      );
+      if (readContext) await FileTailer.inspectPrefix(filePath, resumedAt, readContext);
+      await this.processor.primeSessionContext(header, watch, schema, sessionIdOverride, fileContext);
     } catch (error: unknown) {
       logger.debug('TRANSCRIPT', 'Could not read the first line of a resumed transcript', {
         watch: watch.name,

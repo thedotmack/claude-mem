@@ -15,6 +15,7 @@ export interface TranscriptWatchState {
    */
   checkpointFingerprints?: Record<string, string>;
   headerFingerprints?: Record<string, string>;
+  codexForkStarted?: Record<string, boolean>;
   /**
    * Each file's tool calls still waiting for their results, by session key
    * and tool id, so a result retried after a restart keeps its tool's name and
@@ -77,6 +78,8 @@ export function loadWatchState(statePath: string): TranscriptWatchState {
     if (parsed.fileIdentities !== undefined) state.fileIdentities = continuation(normalizeMap(parsed.fileIdentities, text));
     if (parsed.checkpointFingerprints !== undefined) state.checkpointFingerprints = continuation(normalizeMap(parsed.checkpointFingerprints, text));
     if (parsed.headerFingerprints !== undefined) state.headerFingerprints = continuation(normalizeMap(parsed.headerFingerprints, text));
+    if (parsed.codexForkStarted !== undefined) state.codexForkStarted = continuation(normalizeMap(parsed.codexForkStarted,
+      (value): value is boolean => typeof value === 'boolean'));
     if (parsed.pendingTools !== undefined) {
       const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
       const tool = (value: unknown): value is { toolName: string; toolInput?: unknown } =>
