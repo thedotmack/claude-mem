@@ -19,6 +19,13 @@ describe('Find work', () => {
     assert.equal(matchesWords('goal', 'A name', null, undefined), false)
   })
 
+  it('matches equivalent spellings in both the query and the loaded work', () => {
+    assert.equal(matchesWords('istemci café', 'İstemci', 'Cafe\u0301'), true)
+    assert.equal(matchesWords('I\u0307stemci Cafe\u0301', 'istemci', 'Café'), true)
+    assert.equal(matchesWords('ガイド', 'カ\u3099イド'), true)
+    assert.equal(matchesWords('cafe', 'Café'), false)
+  })
+
   it('finds focus areas by name and goal, requests by title and summary, and only rules in use', () => {
     const [area] = MODEL.focusAreas.filter((entry) => entry.status === 'kept' && entry.goal)
     const byGoal = findWork(area.goal!, MODEL)
