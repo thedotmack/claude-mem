@@ -45,6 +45,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `posthog_key` | `phx_…` PostHog personal API keys (43-48 trailing chars). Public `phc_…` project keys are kept |
 | `aws_session_token` | 100+ char base64 anchored to `AWS_SESSION_TOKEN=…`, `aws_session_token = …`, JSON `"SessionToken": "…"` or the argument after the key name (temporary STS/SSO credentials) |
 | `azure_connection_key` | The key in an Azure connection string: `AccountKey=…` (Storage, Cosmos DB) and `SharedAccessKey=…` (Service Bus, Event Hubs, IoT Hub) |
+| `readme_key` | `rdme_…` ReadMe API keys (70 lowercase alphanumerics) |
 | `github_pat` | `ghp_…`, `gho_…`, `ghu_…`, `ghs_…`, `ghr_…`, `github_pat_…` |
 | `openai_key` | `sk-…` (≥20 chars) |
 | `resend_key` | `re_…` Resend API keys (8 chars + `_` + 24 chars) |
@@ -56,11 +57,13 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `langsmith_key` | `lsv2_pt_…` LangSmith personal access tokens and `lsv2_sk_…` service keys (32 hex + `_` + 10 hex) |
 | `private_key_pem` | `-----BEGIN [RSA\|DSA\|EC\|OPENSSH\|PGP\|ENCRYPTED\|]PRIVATE KEY[ BLOCK]-----` blocks, also when the output was cut before the `END` line |
 | `stripe_key` | `sk_live_…`, `pk_live_…`, `rk_test_…`, `whsec_…` |
+| `shippo_token` | `shippo_live_…` and `shippo_test_…` Shippo API tokens (40 hex chars) |
 | `square_token` | `EAAA…` (60 trailing chars) and `sq0atp-…` Square access tokens, and `sq0csp-…` / `sq0csb-…` application secrets |
 | `google_api_key` | `AIza…` (35 trailing chars) |
 | `pinecone_key` | `pcsk_…` Pinecone API keys (5-6 chars + `_` + 63 chars) |
 | `google_oauth_token` | `ya29.…` Google OAuth access tokens, including the `ya29.c.…` metadata-server form (≥20 trailing chars) |
 | `google_oauth_secret` | `GOCSPX-…` Google OAuth client secrets (28 trailing chars) |
+| `duffel_token` | `duffel_test_…` and `duffel_live_…` Duffel API tokens (43 trailing chars) |
 | `gitlab_token` | `glpat-…`, `gldt-…` and `glrt-…` GitLab personal, project, group, deploy and runner access tokens, and the other prefixes GitLab documents, such as `glcbt-…` CI/CD job and `glptt-…` trigger tokens (≥20 chars, routable `.`-segments included) |
 | `huggingface_token` | `hf_…` Hugging Face access tokens |
 | `apify_token` | `apify_api_…` Apify API tokens (36 trailing chars) |
@@ -69,11 +72,13 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `contentful_token` | `CFPAT-…` Contentful personal access tokens (43 trailing chars) |
 | `npm_token` | `npm_…` npm access tokens (36 trailing alphanumerics) |
 | `docker_pat` | `dckr_pat_…` and `dckr_oat_…` Docker Hub personal and organization access tokens (≥27 trailing chars) |
+| `onepassword_token` | `ops_eyJ…` 1Password service account tokens (≥250 chars after `ops_eyJ`) and `A3-…` account Secret Keys |
 | `linear_key` | `lin_api_…` Linear personal API keys (40 trailing alphanumerics) |
 | `notion_token` | `ntn_…` Notion integration tokens (46 trailing alphanumerics) and the older `secret_…` form (43) |
 | `buildkite_token` | `bkua_…` Buildkite API access tokens (40 trailing chars) |
 | `sendgrid_key` | `SG.…` SendGrid API keys (`SG.` + 22 + `.` + 43 chars) |
 | `brevo_key` | `xkeysib-…` and `xsmtpsib-…` Brevo (Sendinblue) API and SMTP keys (64 hex + `-` + 16 alphanumerics) |
+| `age_secret_key` | `AGE-SECRET-KEY-1…` age secret keys (58 trailing chars). Public `age1…` recipients are kept |
 | `digitalocean_token` | `dop_v1_…`, `doo_v1_…`, `dor_v1_…` DigitalOcean personal access, OAuth and refresh tokens (64 hex chars) |
 | `shopify_token` | `shpat_…`, `shpca_…`, `shppa_…`, `shpss_…` Shopify access tokens and shared secrets (32 hex chars) |
 | `circleci_token` | `CCIPAT_…` CircleCI personal API tokens (22 chars + `_` + 40 hex) |

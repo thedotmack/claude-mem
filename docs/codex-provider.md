@@ -54,6 +54,18 @@ When testing from source, build the worker with `node scripts/build-hooks.js`
 before starting it. The installer requires a release that includes the Codex
 worker bundle.
 
+### Check command capture offline
+
+The observer gap report starts with rows already in `tool_uses`. To check the earlier step, run this from a source checkout with Bun and one explicitly selected Codex rollout.
+
+```sh
+bun scripts/compare-codex-capture.ts --db "$DB" --rollout "$ROLLOUT" --session "$SESSION_ID"
+```
+
+Optional `--since` and `--until` take epoch milliseconds. The interval includes the start and excludes the end. The script reads the files locally, prints counts only and never requests inference or recovery.
+
+It counts unique successful `CommandExecution` completions in the selected thread. `unmatched` counts IDs without a Codex tool row in that session. Filters, ongoing handoffs or deleted rows can explain a difference. `recorded` counts captured commands with a committed receipt or a legacy observation link. `withoutReceipt` can include work still in flight. Check `malformedLines` and the live observer gap report before drawing conclusions. An older rollout without these events cannot establish capture coverage.
+
 ### Concurrent requests
 
 `CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS` defaults to `2` (integer 1-8; invalid values use 2). Set it in settings.json; the settings API does not expose this key. Restart the worker after changing it. Requests enter a FIFO pool of exclusive app-server clients, each with its own private workspace and process. Queued cancellation does not send a request; shutdown cancels work and closes every client. Quota/setup admission is checked immediately before sending, and failures publish cooldowns before the slot is reused. Already admitted concurrent requests may still finish after a quota failure.
@@ -61,5 +73,7 @@ worker bundle.
 ### Observation backlog batching
 
 Codex immediately combines up to `CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE=8` observations (integer 1-32). The rendered observation turn is capped by `CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS=32000` (integer 4000-128000); invalid settings use defaults. This budget excludes prior conversation history. There is no wait to fill a batch. FIFO summaries, prompt numbers, working directories, and agent attribution changes stop a batch. Each input retains its timestamp, tool fields, tool-use ID and pending ID. Oversized next items run separately through existing field compression; an oversized first item uses explicit field elision after compression to respect the cap (if even its metadata does not fit, both fields are elided).
+
+To reduce optional model calls during a live backlog, set `CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG` to a session depth from 2 to 128 in `settings.json`. The default is `0` (off). For example, `4` counts the current input and three more live inputs in the same session. At or above that depth, oversized fields keep their beginning and end instead of using a separate model call. Details in the middle can be lost. This allows consecutive observations to share a request when their rendered text fits. The usual batch limits still apply. Below the threshold the normal field setting applies. Manual recovery is unchanged.
 
 Only included items are claimed, and the existing response/storage path acknowledges them after an accepted response (including an explicit `<skip_summary />`). A reply that is neither XML nor the skip sentinel asks for the whole batch once more, like any provider's. Quota and transport pauses, aborts and conversation recycling retain buffered work. Other providers keep single-observation requests. The queue remains in RAM: process crashes still require transcript replay.

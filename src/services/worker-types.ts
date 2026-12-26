@@ -320,6 +320,8 @@ export interface ActiveSession {
 }
 
 export interface PendingMessage {
+  /** Captured project, frozen before a live session can change checkout. */
+  captureProject?: string;
   /** Privacy-checked at ingest, before a newer prompt can replace session.userPrompt. */
   userRequest?: string;
   mediaRefs?: MediaAttachmentRef[];
@@ -347,6 +349,7 @@ export interface PendingMessageWithId extends PendingMessage {
 }
 
 export interface ObservationData {
+  captureProject?: string;
   userRequest?: string;
   mediaRefs?: MediaAttachmentRef[];
   mediaEventKey?: string;

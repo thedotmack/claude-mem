@@ -16,8 +16,9 @@ function observation(m: PendingMessageWithId) {
   return { id: m._persistentId, tool_name: m.tool_name!, tool_input: JSON.stringify(m.tool_input),
     tool_output: JSON.stringify(m.tool_response), created_at_epoch: m._originalTimestamp, cwd: m.cwd };
 }
-function harness(count = 8, chars = 32000) {
+function harness(count = 8, chars = 32000, backlog = 0) {
   SettingsDefaultsManager.loadFromFile = (() => ({ ...SettingsDefaultsManager.getAllDefaults(),
+    CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: String(backlog),
     CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: String(count), CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: String(chars),
   })) as any;
   const manager = new SessionManager(null as any);
@@ -48,6 +49,25 @@ describe('Codex observation batching', () => {
     expect(prompt).not.toContain('tool-8'); expect(prompt).toContain(String(first._originalTimestamp));
     expect(h.buffer.getPendingCount(1)).toBe(10);
   });
+  it('stores the checkout at enqueue time even when the active project has moved', async () => {
+    const h = harness();
+    for (const project of ['checkout-a', 'checkout-b']) {
+      h.manager.queueObservation(1, {
+        tool_name: 'Read', tool_input: {}, tool_response: 'fixture', prompt_number: 1,
+        captureProject: project, cwd: 'unchanged-path', toolUseId: project,
+      });
+    }
+    h.session.project = 'newer-session-project';
+    h.provider.query = async () => ({ content: '<skip_summary reason="noise" />' });
+    await h.process(h.first());
+    expect((h.store.mock.calls as unknown[][])[0]![1]).toBe('checkout-a');
+    expect(h.session.project).toBe('newer-session-project');
+    expect(h.buffer.getPendingCount(1)).toBe(1);
+    await h.process(h.first());
+    expect((h.store.mock.calls as unknown[][])[1]![1]).toBe('checkout-b');
+    expect(h.buffer.getPendingCount(1)).toBe(0);
+  });
+
   it('does not wait for more work', () => {
     const h = harness(); h.enqueue(); const prompt = h.render(h.first());
     expect(prompt).toContain('Read'); expect(h.session.claimedMessageIds).toHaveLength(1);
@@ -58,6 +78,46 @@ describe('Codex observation batching', () => {
       h.render(h.first()); expect(h.session.claimedMessageIds).toEqual([id]);
     });
   }
+  it('keeps oversized additions separate by default, below the threshold and during recovery', () => {
+    for (const [threshold, depth, fixed] of [[0, 4, false], [4, 3, false], [4, 4, true], [-1, 4, false], [129, 4, false]] as const) {
+      const h = harness(8, 64000, threshold);
+      const id = h.enqueue();
+      h.enqueue({ tool_response: 'x'.repeat(18000) });
+      for (let i = 2; i < depth; i++) h.enqueue();
+      if (fixed) h.session.fixedPaidSendBudget = {};
+      h.render(h.first());
+      expect(h.session.claimedMessageIds).toEqual([id]);
+    }
+  });
+
+  it('can bound a live backlog without extra calls and confirms only what fits', async () => {
+    const h = harness(8, 54000, 4);
+    const sends: string[] = [];
+    h.provider.query = async (history: any[]) => {
+      sends.push(history.at(-1).content);
+      return { content: '<skip_summary reason="noise" />' };
+    };
+    for (const id of ['one', 'two', 'three', 'four']) {
+      h.enqueue({ toolUseId: id, tool_response: 'x'.repeat(85000) + 'end-of-output' });
+    }
+    await h.process(h.first());
+    expect(sends).toHaveLength(1);
+    expect(sends[0]!.length).toBeLessThanOrEqual(54000);
+    expect(sends[0]).toContain('end-of-output');
+    expect(sends[0]).toContain('"toolUseId":"three"');
+    expect(sends[0]).not.toContain('"toolUseId":"four"');
+    expect(h.buffer.getPendingCount(1)).toBe(1);
+    expect(h.first().toolUseId).toBe('four');
+  });
+
+  it('keeps a queued image in its own turn under load', () => {
+    const h = harness(8, 64000, 4);
+    const id = h.enqueue();
+    h.enqueue({ mediaRefs: [{}] } as Partial<PendingMessage>); h.enqueue(); h.enqueue();
+    h.render(h.first());
+    expect(h.session.claimedMessageIds).toEqual([id]);
+  });
+
   it('enforces aggregate character cap without claiming the item that does not fit', () => {
     const h = harness(8, 4000); h.enqueue({ tool_response: 'a'.repeat(1500) }); h.enqueue({ tool_response: 'b'.repeat(1500) });
     expect(h.render(h.first()).length).toBeLessThanOrEqual(4000);

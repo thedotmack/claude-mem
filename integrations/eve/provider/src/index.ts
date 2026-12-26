@@ -348,6 +348,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b)sk-(?:ant-)?[A-Za-z0-9_-]{16,}\b/g,                           // OpenAI/Anthropic-style keys
   /(?<=\\[nrt]|\b)re_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}(?!\w)/g,  // Resend API keys
   /(?<=\\[nrt]|\b)(?:[sprk]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{32,})\b/g, // Stripe-style keys and webhook signing secrets
+  /(?<=\\[nrt]|\b)shippo_(?:live|test)_[a-fA-F0-9]{40}(?!\w)/g, // Shippo API tokens
   /(?<=\\[nrt]|\b)(?<![+/])EAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|(?<=\\[nrt]|\b)sq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g, // Square access tokens and application secrets
   /(?<=\\[nrt]|\b)gh[pousr]_[A-Za-z0-9]{20,}\b/g,                              // GitHub tokens
   /(?<=\\[nrt]|\b)github_pat_[A-Za-z0-9_]{20,}\b/g,                             // GitHub fine-grained PATs
@@ -360,6 +361,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b)phx_[A-Za-z0-9_]{43,48}(?!\w)/g,                                    // PostHog personal API keys
   /(?<=(?:aws_session_token|SessionToken)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])/gi, // AWS session tokens
   /(?<=(?:AccountKey|SharedAccessKey)(?:\\{0,3}["'])?\s{0,8}[=:]\s{0,8}(?:\\{0,3}["'])?)(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])/gi, // keys in Azure connection strings
+  /(?<=\\[nrt]|\b)rdme_[a-z0-9]{70}(?!\w)/g, // ReadMe API keys
   /(?<=\\[nrt]|\b)AIza[0-9A-Za-z_-]{35}\b/g,                                    // Google API keys
   /(?<=\\[nrt]|\b)pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g,                // Pinecone API keys
   /(?<=\\[nrt]|\b)npm_[A-Za-z0-9]{36}\b/g,                                      // npm tokens
@@ -376,6 +378,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b)pplx-[A-Za-z0-9]{48}(?!\w)/g,                                 // Perplexity keys
   /(?<=\\[nrt]|\b)ya29\.(?:c\.)?[A-Za-z0-9_-]{20,}(?!\w)/g,                     // Google OAuth access tokens
   /(?<=\\[nrt]|\b)GOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g, // Google OAuth client secrets
+  /(?<=\\[nrt]|\b)duffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g, // Duffel API tokens
   /(?<=\\[nrt]|\b)gl(?:dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g, // GitLab deploy, runner, CI job and other tokens (glpat- is above)
   /(?<=\\[nrt]|\b)hf_[A-Za-z0-9]{30,}\b/g,                                      // Hugging Face tokens
   /(?<=\\[nrt]|\b)apify_api_[A-Za-z0-9]{36}(?!\w)/g,                          // Apify API tokens
@@ -383,11 +386,13 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g,         // PlanetScale tokens and database passwords
   /(?<=\\[nrt]|\b)CFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g,                           // Contentful personal access tokens
   /(?<=\\[nrt]|\b)dckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g,                       // Docker Hub personal and organization access tokens
+  /(?<=\\[nrt]|\b)(?:ops_eyJ[A-Za-z0-9+/]{250,}={0,3}(?![\w+/=])|A3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?![\w-]))/g, // 1Password service account tokens and secret keys
   /(?<=\\[nrt]|\b)lin_api_[A-Za-z0-9]{40}(?!\w)/g,                              // Linear API keys
   /(?<=\\[nrt]|\b)(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g,       // Notion integration tokens
   /(?<=\\[nrt]|\b)bkua_[a-z0-9]{40}(?!\w)/g,                                    // Buildkite API access tokens
   /(?<=\\[nrt]|\b)SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g,          // SendGrid API keys
   /(?<=\\[nrt]|\b)x(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g,        // Brevo API and SMTP keys
+  /(?<=\\[nrt]|\b)AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![\w-])/g, // age encryption secret keys
   /(?<=\\[nrt]|\b)do[opr]_v1_[a-f0-9]{64}\b/g,                                  // DigitalOcean access/OAuth/refresh tokens
   /(?<=\\[nrt]|\b)shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g,                       // Shopify admin/app/shared-secret tokens
   /(?<=\\[nrt]|\b)CCIPAT_[A-Za-z0-9]{22}_[a-fA-F0-9]{40}(?!\w)/g,               // CircleCI personal API tokens

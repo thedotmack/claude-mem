@@ -33,6 +33,8 @@ import {
 import { OBS_PROMPT_FIELD_MAX_CHARS, type ObservationPromptParts } from '../../sdk/prompts.js';
 import { observationMetadata, queuedObservationPrompt, boundObservationPrompt } from './codex-observation-prompt.js';
 import { extendObservationPrompt } from './observation-batch.js';
+import { LIVE_OBSERVER_MAX_SESSION_MESSAGES } from '../../shared/observer-work-policy.js';
+import { observationFieldMaxChars } from './context-window.js';
 import { logger } from '../../utils/logger.js';
 
 interface CodexConfig {
@@ -317,6 +319,16 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     return undefined;
   }
 
+  // Behind a slow turn, optional per-field model calls can consume the
+  // five-minute live window before the next FIFO batch gets a chance. Use
+  // the ordinary bounded, image-stripped head/tail rendering under pressure.
+  // Keep manual recovery and its previewed paid-send budget unchanged.
+  protected override preferBoundedFields(session: ActiveSession, settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)): boolean {
+    if (session.transientMessageSource || session.fixedPaidSendBudget) return false;
+    const depth = boundedInteger(settings.CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG, 0, LIVE_OBSERVER_MAX_SESSION_MESSAGES);
+    return depth >= 2 && this.sessionManager.getPendingMessageCount(session.sessionDbId) >= depth;
+  }
+
   /**
    * A Codex backlog would pay one round trip, and one full history replay on
    * a fresh ephemeral thread, per observation. Claim the queued observations
@@ -329,19 +341,26 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     const configuredChars = boundedInteger(settings.CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS, 32_000, 128_000);
     const maxChars = configuredChars >= 4_000 ? configuredChars : 32_000;
+    const bounded = this.preferBoundedFields(session, settings);
+    const fieldLimit = bounded ? observationFieldMaxChars(session.observerContextWindowTokens) : OBS_PROMPT_FIELD_MAX_CHARS;
     return extendObservationPrompt(first, {
       count: boundedInteger(settings.CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE, 8, 32),
       firstPrompt: boundObservationPrompt(prompt, maxChars, observationMetadata(first)),
       claim: accepts => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
         : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
-      render: queuedObservationPrompt,
-      // Do not add an oversized field that would need its own compression pass.
-      needsOwnPass: candidate => [candidate.tool_input, candidate.tool_response].some(field =>
-        (JSON.stringify(field, null, 2) ?? '').length > OBS_PROMPT_FIELD_MAX_CHARS),
-      fits: (addition, combined, candidate) =>
-        Math.max(JSON.stringify([candidate.tool_input, candidate.tool_response]).length, addition.length)
-          + combined.length + 2 <= maxChars,
+      render: candidate => queuedObservationPrompt(candidate, fieldLimit),
+      // Keep media isolated. A bounded addition must still fit the batch.
+      needsOwnPass: candidate => {
+        if (bounded) return !!candidate.mediaRefs?.length;
+        return [candidate.tool_input, candidate.tool_response].some(field =>
+          (JSON.stringify(field, null, 2) ?? '').length > OBS_PROMPT_FIELD_MAX_CHARS);
+      },
+      fits: (addition, combined, candidate) => {
+        const size = bounded ? addition.length
+          : Math.max(JSON.stringify([candidate.tool_input, candidate.tool_response]).length, addition.length);
+        return size + combined.length + 2 <= maxChars;
+      },
     });
   }
 

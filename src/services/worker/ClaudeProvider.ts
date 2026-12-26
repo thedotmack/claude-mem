@@ -1816,6 +1816,7 @@ export class ClaudeProvider {
         // A newer user prompt may arrive while the payload is being condensed.
         activeResponseContext.current = {
           ...snapshotResponseContext(session),
+          project: message.captureProject ?? session.project,
           promptNumber: message.prompt_number ?? session.lastPromptNumber,
         };
         const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);

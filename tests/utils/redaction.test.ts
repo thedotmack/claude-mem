@@ -155,6 +155,24 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual([name]);
   });
 
+  it('redacts 1Password service account tokens and account secret keys, and leaves key names and placeholders alone', () => {
+    const token = 'op' + 's_ey' + 'J' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ'.repeat(10) + '==';
+    const secretKey = 'A' + '3-ABC123-DEFGHJ-KLMNP-QRSTV-WXYZ2-34567';
+    const joined = 'A' + '3-ABC123-DEFGHJKLMNP-QRSTV-WXYZ2-34567';
+    const marker = "<redacted type='onepassword_token'/>";
+    for (const [input, expected] of [
+      [`OP_SERVICE_ACCOUNT_TOKEN=${token} tail`, `OP_SERVICE_ACCOUNT_TOKEN=${marker} tail`],
+      [`op account add --address acme.1password.com --secret-key ${secretKey}`, `op account add --address acme.1password.com --secret-key ${marker}`],
+      [`{"secretKey":"${joined}"}`, `{"secretKey":"${marker}"}`],
+      [`{"headers":{"Authorization":"Bearer ${token}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['op' + 's_token: string', 'op' + 's_eyJexample123', secretKey + 'extra', token + '_extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it('redacts a Replicate API token', () => {
     const token = 'r' + '8_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789a';
     expect(redactSensitive(`REPLICATE_API_TOKEN=${token} tail`, cfg).redacted)
@@ -372,6 +390,22 @@ describe('redactSensitive built-in patterns', () => {
       expect(redactSensitive(`SQUARE_KEY=${secret} tail`, cfg).redacted).toBe("SQUARE_KEY=<redacted type='square_token'/> tail");
     }
     for (const text of ['sq0idp-' + body.slice(0, 22), `iVBOR/${access}`, `${access}+Zm9v`]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts Shippo API tokens, and leaves key names and placeholders alone', () => {
+    const token = 'ship' + 'po_live_' + '0123456789abcdef0123' + '456789abcdef01234567';
+    const marker = "<redacted type='shippo_token'/>";
+    for (const [input, expected] of [
+      [`SHIPPO_API_KEY=${token} tail`, `SHIPPO_API_KEY=${marker} tail`],
+      [`curl -H "Authorization: ShippoToken ${token}" https://api.goshippo.com/shipments`, `curl -H "Authorization: ShippoToken ${marker}" https://api.goshippo.com/shipments`],
+      [`new Shippo({ apiKeyHeader: "${token}" })`, `new Shippo({ apiKeyHeader: "${marker}" })`],
+      [`SHIPPO_TOKEN=${token.replace('live', 'test')}`, `SHIPPO_TOKEN=${marker}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['ship' + 'po_token: string', 'ship' + 'po_example123', token + 'extra']) {
       expect(redactSensitive(text, cfg).redacted).toBe(text);
     }
   });
@@ -824,6 +858,22 @@ describe('redactSensitive built-in patterns', () => {
       .toBe("BREVO_KEY=<redacted type='brevo_key'/> tail");
   });
 
+  it('redacts age encryption secret keys, and leaves key names and placeholders alone', () => {
+    const key = 'AGE-SECRET-' + 'KEY-1' + 'QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L'.repeat(2).slice(0, 58);
+    const marker = "<redacted type='age_secret_key'/>";
+    for (const [input, expected] of [
+      [`SOPS_AGE_KEY=${key} tail`, `SOPS_AGE_KEY=${marker} tail`],
+      [`# public key: age1example\n${key}`, `# public key: age1example\n${marker}`],
+      [`echo ${key} | age-keygen -y`, `echo ${marker} | age-keygen -y`],
+      [`{"ageKey":"${key}"}`, `{"ageKey":"${marker}"}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['AGE-SECRET-' + 'KEY-1: string', 'AGE-SECRET-' + 'KEY-1EXAMPLE123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // Google OAuth 2.0 access tokens (`ya29.`), what `gcloud auth
   // print-access-token` and the metadata server print. Split for push
   // protection like the fixtures above.
@@ -845,6 +895,22 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(`gcloud login ${secret} tail`, cfg).redacted).toBe(`gcloud login ${marker} tail`);
     expect(redactSensitive(JSON.stringify(`id\n${secret}`), cfg).redacted).toBe(JSON.stringify(`id\n${marker}`));
     expect(redactSensitive('GOCSPX-your-client-secret', cfg).redacted).toBe('GOCSPX-your-client-secret');
+  });
+
+  it('redacts Duffel API tokens, and leaves key names and placeholders alone', () => {
+    const token = 'duf' + 'fel_test_' + 'aBcDeFgHiJkLmNoPqRsTuV' + 'wXyZ0123456789_-aBcDe';
+    const marker = "<redacted type='duffel_token'/>";
+    for (const [input, expected] of [
+      [`DUFFEL_ACCESS_TOKEN=${token} tail`, `DUFFEL_ACCESS_TOKEN=${marker} tail`],
+      [`new Duffel({ token: '${token}' })`, `new Duffel({ token: '${marker}' })`],
+      [`{"headers":{"Authorization":"Bearer ${token}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+      [`DUFFEL_TOKEN=${token.replace('test', 'live')}`, `DUFFEL_TOKEN=${marker}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['duf' + 'fel_token: string', 'duf' + 'fel_example123', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   it('redacts Pinecone API keys, and leaves key names and placeholders alone', () => {
@@ -1127,6 +1193,22 @@ text after`;
     expect(redactSensitive(storage('aB3+/xYz'.repeat(10) + 'aB3+/x=='), cfg).redacted).toBe(storage(marker));
     expect(redactSensitive(bus('aB3+/xYz'.repeat(5) + 'aB3='), cfg).redacted).toBe(bus(marker));
     expect(redactSensitive(storage('myAccountKey'), cfg).redacted).toBe(storage('myAccountKey'));
+  });
+
+  it('redacts ReadMe API keys, and leaves key names and placeholders alone', () => {
+    const key = 'rd' + 'me_' + 'abcdefghij0123456789'.repeat(3) + 'klmnopqrst';
+    const marker = "<redacted type='readme_key'/>";
+    for (const [input, expected] of [
+      [`README_API_KEY=${key} tail`, `README_API_KEY=${marker} tail`],
+      [`rdme openapi upload openapi.json --key=${key}`, `rdme openapi upload openapi.json --key=${marker}`],
+      [`curl -u ${key}: https://dash.readme.com/api/v1`, `curl -u ${marker}: https://dash.readme.com/api/v1`],
+      [`{"headers":{"Authorization":"Bearer ${key}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['rd' + 'me_key: string', 'rd' + 'me_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   describe('AWS session token in structured payloads (generic patterns off)', () => {
@@ -1983,6 +2065,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'posthog_key', input: 'ph' + 'x_' + 'a'.repeat(47) },
     { name: 'aws_session_token', input: 'SESSIONTOKEN=' + 'A'.repeat(100) },
     { name: 'azure_connection_key', input: 'ACCOUNTKEY=' + 'a'.repeat(86) + '==;SharedAccessKey=' + 'b'.repeat(43) + '=' },
+    { name: 'readme_key', input: 'rd' + 'me_' + 'a'.repeat(70) },
     { name: 'github_pat', input:'ghp_' + 'a'.repeat(36) + ' github_pat_' + 'b'.repeat(82) },
     { name: 'openai_key', input: 'sk-' + 'a'.repeat(24) },
     { name: 'resend_key', input: 'r' + 'e_' + 'a'.repeat(8) + '_' + 'b'.repeat(24) },
@@ -1994,11 +2077,13 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'langsmith_key', input: 'ls' + 'v2_sk_' + 'a'.repeat(32) + '_' + 'b'.repeat(10) },
     { name: 'private_key_pem', input: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----' },
     { name: 'stripe_key', input: 'sk_live_' + 'a'.repeat(24) + ' whsec_' + 'b'.repeat(32) },
+    { name: 'shippo_token', input: 'ship' + 'po_live_' + 'a'.repeat(40) },
     { name: 'square_token', input: 'EAAA' + 'a'.repeat(60) + ' sq0csp-' + 'b'.repeat(43) },
     { name: 'google_api_key', input:'AIza' + 'a'.repeat(35) },
     { name: 'pinecone_key', input: 'pc' + 'sk_' + 'a'.repeat(5) + '_' + 'b'.repeat(63) },
     { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
     { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
+    { name: 'duffel_token', input: 'duf' + 'fel_live_' + 'a'.repeat(43) },
     { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
     { name: 'huggingface_token', input: 'hf_' + 'a'.repeat(32) },
     { name: 'apify_token', input: 'apify' + '_api_' + 'a'.repeat(36) },
@@ -2007,11 +2092,13 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'contentful_token', input: 'CF' + 'PAT-' + 'a'.repeat(43) },
     { name: 'npm_token', input: 'npm_' + 'a'.repeat(36) },
     { name: 'docker_pat', input: 'dckr_pat_' + 'a'.repeat(27) },
+    { name: 'onepassword_token', input: 'op' + 's_eyJ' + 'a'.repeat(250) + ' A' + '3-ABC123-DEFGHJKLMNP-QRSTV-WXYZ2-34567' },
     { name: 'linear_key', input: 'lin_api_' + 'a'.repeat(40) },
     { name: 'notion_token', input: 'ntn_' + 'a'.repeat(46) + ' secret_' + 'b'.repeat(43) },
     { name: 'buildkite_token', input: 'bk' + 'ua_' + 'a'.repeat(40) },
     { name: 'sendgrid_key', input: 'SG.' + 'a'.repeat(22) + '.' + 'b'.repeat(43) },
     { name: 'brevo_key', input: 'xkeysib-' + 'a'.repeat(64) + '-' + 'b'.repeat(16) },
+    { name: 'age_secret_key', input: 'AGE-SECRET-' + 'KEY-1' + 'Q'.repeat(58) },
     { name: 'digitalocean_token', input: 'dop_v1_' + 'a'.repeat(64) },
     { name: 'shopify_token', input: 'shpat_' + 'a'.repeat(32) },
     { name: 'circleci_token', input: 'CCI' + 'PAT_' + 'a'.repeat(22) + '_' + 'b'.repeat(40) },

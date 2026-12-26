@@ -223,6 +223,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   posthog_key: (t) => t.includes('phx_'),
   aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
   azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
+  readme_key: (t) => t.includes('rdme_'),
   github_pat: (t) => t.includes('_') && PREFILTER_GITHUB_PAT.test(t),
   openai_key: (t) => t.includes('sk-'),
   resend_key: (t) => PREFILTER_RESEND.test(t),
@@ -234,11 +235,13 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   langsmith_key: (t) => t.includes('lsv2_'),
   private_key_pem: (t) => t.includes('PRIVATE KEY'),
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
+  shippo_token: (t) => t.includes('shippo_'),
   square_token: (t) => t.includes('EAAA') || t.includes('sq0'),
   google_api_key: (t) => t.includes('AIza'),
   pinecone_key: (t) => t.includes('pcsk_'),
   google_oauth_token: (t) => t.includes('ya29.'),
   google_oauth_secret: (t) => t.includes('GOCSPX-'),
+  duffel_token: (t) => t.includes('duffel_'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
   apify_token: (t) => t.includes('apify_api_'),
@@ -247,11 +250,13 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   contentful_token: (t) => t.includes('CFPAT-'),
   npm_token: (t) => t.includes('npm_'),
   docker_pat: (t) => t.includes('dckr_'),
+  onepassword_token: (t) => t.includes('ops_eyJ') || t.includes('A3-'),
   linear_key: (t) => t.includes('lin_api_'),
   notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
   buildkite_token: (t) => t.includes('bkua_'),
   sendgrid_key: (t) => t.includes('SG.'),
   brevo_key: (t) => t.includes('sib-'),
+  age_secret_key: (t) => t.includes('AGE-SECRET-KEY-1'),
   digitalocean_token: (t) => t.includes('_v1_'),
   shopify_token: (t) => t.includes('shp') && t.includes('_'),
   circleci_token: (t) => t.includes('CCIPAT_'),
@@ -354,6 +359,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Hubs and IoT Hub (32 bytes). The account and endpoint around it stay readable
   // (https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string).
   { name: 'azure_connection_key', regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:AccountKey|SharedAccessKey)`)}(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])`, 'gi') },
+  // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
+  // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
+  // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
+  { name: 'readme_key', regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
   { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
   // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
   // class that includes `-`. A closing `\b` after a `-` needs a word character
@@ -394,6 +403,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
   // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
   { name: 'stripe_key',      regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
+  // Shippo API tokens (`shippo_live_` / `shippo_test_` + 40 hex, the shape in
+  // Gitleaks `shippo-api-token`), which SHIPPO_API_TOKEN lines and
+  // `Authorization: ShippoToken` headers print.
+  { name: 'shippo_token', regex: /\bshippo_(?:live|test)_[a-fA-F0-9]{40}(?!\w)/g },
   // Square access tokens (`EAAA…`, older ones `sq0atp-…`) and OAuth application
   // secrets (`sq0csp-…`, `sandbox-sq0csb-…`), with the lengths Gitleaks and
   // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
@@ -413,6 +426,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Google OAuth client secrets (`GOCSPX-` + 28 base64url chars), which
   // `client_secret_*.json` files, `.env` lines and token requests print.
   { name: 'google_oauth_secret', regex: /\bGOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g },
+  // Duffel API tokens (`duffel_test_` / `duffel_live_` + 43 characters, the shape
+  // in Gitleaks `duffel-api-token`), which DUFFEL_ACCESS_TOKEN lines and
+  // `Authorization: Bearer` headers print.
+  { name: 'duffel_token', regex: /\bduffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g },
   // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
   // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
   // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
@@ -443,6 +460,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'contentful_token', regex: /\bCFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { name: 'docker_pat',     regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
+  // 1Password service account tokens (`ops_` + base64 JSON, so `ops_eyJ…`) and
+  // account Secret Keys (`A3-…`), per Gitleaks `1password-service-account-token`
+  // and `1password-secret-key`, which OP_SERVICE_ACCOUNT_TOKEN lines and
+  // `op account add --secret-key` print.
+  { name: 'onepassword_token', regex: /\bops_eyJ[A-Za-z0-9+/]{250,}={0,3}(?![\w+/=])|\bA3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?![\w-])/g },
   // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
   // integration tokens (`ntn_` + 46 alphanumerics, and the older `secret_` +
   // 43): what `LINEAR_API_KEY=…` / `NOTION_TOKEN=…` lines, MCP server configs
@@ -459,6 +481,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // (`xsmtpsib-`), both + 64 hex + `-` + 16 alphanumerics, which BREVO_API_KEY
   // lines, mailer configs and `curl -H 'api-key: …'` commands print.
   { name: 'brevo_key',       regex: /\bx(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g },
+  // age secret keys (`AGE-SECRET-KEY-1` + 58 Bech32 characters, the shape in
+  // Gitleaks `age-secret-key`), which `age-keygen`, `cat keys.txt` and
+  // SOPS_AGE_KEY lines print. Public `age1…` recipients are kept.
+  { name: 'age_secret_key', regex: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![\w-])/g },
   // SendGrid API keys (`SG.` + 22 + `.` + 43 base64url chars), DigitalOcean
   // personal access, OAuth and refresh tokens (`dop_v1_`/`doo_v1_`/`dor_v1_` +
   // 64 hex) and Shopify Admin API, app and shared-secret tokens (`shpat_`,
