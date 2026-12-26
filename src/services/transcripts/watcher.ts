@@ -8,7 +8,6 @@ import { expandHomePath } from './config.js';
 import { loadWatchState, saveWatchState, type TranscriptWatchState } from './state.js';
 import type { TranscriptWatchConfig, TranscriptSchema, WatchTarget } from './types.js';
 import {
-  codexForkChild,
   TranscriptEventProcessor,
   type TranscriptFileContext,
   type TranscriptObservationTransport,
@@ -184,7 +183,7 @@ async function readFirstLine(filePath: string, isZstd: boolean, limit: number): 
   return readJsonlLine(filePath, 0, limit);
 }
 
-async function readJsonlLine(filePath: string, start: number, limit: number): Promise<string | null> {
+async function readJsonlLine(filePath: string, start: number, limit = FIRST_LINE_MAX_BYTES): Promise<string | null> {
   const text = (await readByteRange(filePath, start, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
   const newline = text.indexOf('\n');
   return newline < 0 ? null : stripUtf8Bom(text.slice(0, newline));
@@ -350,12 +349,11 @@ class FileTailer {
     const reader = new FileTailer(filePath, 0, onLine, () => {});
     while (reader.tailState.readOffset < limit) {
       const before = reader.tailState.readOffset;
-      if (reader.isZstd) await reader.readNewZstdFrames(limit);
-      else await reader.readNewJsonl(limit);
+      await reader.readPass(limit);
       if (reader.tailState.readOffset === before) break;
     }
     if (!reader.isZstd && reader.pendingRecordBytes) {
-      const line = await readJsonlLine(filePath, reader.tailState.offset, FIRST_LINE_MAX_BYTES);
+      const line = await readJsonlLine(filePath, reader.tailState.offset);
       if (line) await onLine(line).catch(() => undefined);
     }
   }
@@ -441,11 +439,11 @@ class FileTailer {
       return;
     }
 
-    if (this.isZstd) {
-      await this.readNewZstdFrames(size);
-    } else {
-      await this.readNewJsonl(size);
-    }
+    await this.readPass(size);
+  }
+
+  private readPass(size: number): Promise<void> {
+    return this.isZstd ? this.readNewZstdFrames(size) : this.readNewJsonl(size);
   }
 
   /** Durable checkpoint: record and persist where the next pass (or a restart) resumes. */
@@ -1287,10 +1285,10 @@ export class TranscriptWatcher {
     // skipped). A tail that resumes past that line reads it once, before the
     // first new one, for its context only. A header-based identity is learned
     // even when a saved cwd exists; a UUID in the path may omit the host prefix.
-    let resumedInFrame = Boolean(this.state.frameLines?.[filePath]);
+    let initialFrameLines = this.state.frameLines?.[filePath] ?? 0;
     let firstLinePending = offset > 0
       ? needsHeader || !fileContext.cwd
-      : needsHeader && (!resumedInFrame || schema.name === 'codex');
+      : needsHeader && (!initialFrameLines || schema.name === 'codex');
     const tailer = new FileTailer(
       filePath,
       offset,
@@ -1298,7 +1296,7 @@ export class TranscriptWatcher {
         try {
           if (firstLinePending) {
             firstLinePending = false;
-            if (offset === 0 && !resumedInFrame) this.rememberHeader(filePath, fileContext, line);
+            if (offset === 0 && !initialFrameLines) this.rememberHeader(filePath, fileContext, line);
             else await this.primeFromFirstLine(filePath, offset, watch, schema, sessionIdOverride, fileContext);
           }
           await this.handleLine(line, watch, schema, filePath, sessionIdOverride, fileContext);
@@ -1341,13 +1339,13 @@ export class TranscriptWatcher {
         saveWatchState(this.statePath, this.state);
       },
       this.state.partials?.[filePath] ?? '',
-      this.state.frameLines?.[filePath] ?? 0,
+      initialFrameLines,
       this.state.fileIdentities?.[filePath],
       this.state.checkpointFingerprints?.[filePath],
       resumedAt => {
         if (resumedAt > 0 && schema.name !== 'codex') return;
         offset = resumedAt;
-        resumedInFrame = false;
+        initialFrameLines = 0;
         firstLinePending = needsHeader;
         if (resumedAt === 0) this.forgetReplacedTranscript(filePath, fileContext);
       },
@@ -1390,13 +1388,10 @@ export class TranscriptWatcher {
       if (firstLine === null) return;
       if (schema.name === 'codex' || schema.sessionIdPath || watch.subagentSource) this.rememberHeader(filePath, fileContext, firstLine);
       const header = JSON.parse(firstLine);
-      const child = schema.name === 'codex' && codexForkChild(header);
-      if (child) {
-        fileContext.codexForkStarted = this.state.codexForkStarted?.[filePath];
-        if (fileContext.codexForkStarted === undefined) {
-          await FileTailer.inspectPrefix(filePath, resumedAt, this.processor.codexForkContextReader(child, fileContext, watch, schema));
-        }
-      }
+      const readContext = this.processor.restoreCodexFork(
+        header, fileContext, watch, schema, this.state.codexForkStarted?.[filePath]
+      );
+      if (readContext) await FileTailer.inspectPrefix(filePath, resumedAt, readContext);
       await this.processor.primeSessionContext(header, watch, schema, sessionIdOverride, fileContext);
     } catch (error: unknown) {
       logger.debug('TRANSCRIPT', 'Could not read the first line of a resumed transcript', {

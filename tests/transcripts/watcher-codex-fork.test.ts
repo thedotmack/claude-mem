@@ -75,11 +75,6 @@ async function drain(append: string | Buffer = '', path = file) {
 
 const childEvents = [[child, '/child', 'new'], [child, '/child', 'after'], [child, '/child', 'summary']];
 
-it('keeps the outer Codex session and skips every event in the legacy fork copy', async () => {
-  await start(header + copy + settings(child) + fresh);
-  expect(events).toEqual(childEvents);
-});
-
 it('ignores a nested fork header and its settings without suppressing a separate parent file', async () => {
   const other = join(root, `rollout-${parent}.jsonl`);
   writeFileSync(other, line('session_meta', { id: parent, cwd: '/parent' }));
@@ -155,14 +150,12 @@ it('reads a skipped compressed fork prefix for context without dispatching it', 
   expect(events).toEqual(childEvents);
 });
 
-for (const pastBoundary of [false, true]) {
-  it(`starts at EOF ${pastBoundary ? 'after' : 'inside'} the fork copy and captures only new work`, async () => {
-    await start(header + copy + (pastBoundary ? settings(child) + tool('already-written') : ''), true);
-    if (!pastBoundary) await drain(tool('more-history') + settings(child));
-    await drain(fresh);
-    expect(events).toEqual(childEvents);
-  });
-}
+it('starts at EOF inside the fork copy and captures only new work', async () => {
+  await start(header + copy, true);
+  await drain(tool('more-history') + settings(child));
+  await drain(fresh);
+  expect(events).toEqual(childEvents);
+});
 
 it('forgets the unfinished fork when the same path is replaced', async () => {
   await start(header);

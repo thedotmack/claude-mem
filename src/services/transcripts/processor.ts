@@ -73,7 +73,7 @@ export interface TranscriptFileContext {
   sessions?: Map<string, string>;
 }
 
-export function codexForkChild(entry: unknown): string | undefined {
+function codexForkChild(entry: unknown): string | undefined {
   if (getValueByPath(entry, 'type') !== 'session_meta' || !getValueByPath(entry, 'payload.forked_from_id')) return;
   const id = getValueByPath(entry, 'payload.id');
   if (typeof id === 'string' && id) return id;
@@ -185,12 +185,22 @@ export class TranscriptEventProcessor {
     return new Set([...Object.keys(file.pendingTools ?? {}), ...(this.fileSessionKeys.get(file) ?? [])]);
   }
 
-  codexForkContextReader(child: string, file: TranscriptFileContext, watch: WatchTarget, schema: TranscriptSchema) {
+  restoreCodexFork(
+    header: unknown,
+    file: TranscriptFileContext,
+    watch: WatchTarget,
+    schema: TranscriptSchema,
+    started?: boolean
+  ) {
+    if (schema.name !== 'codex') return;
+    const child = codexForkChild(header);
+    if (!child) return;
+    file.codexForkStarted = started ?? false;
+    if (started !== undefined) return;
+
     const key = this.getSessionKey(watch, child);
     const pending = file.pendingTools?.[key];
-    const tools = schema.events.filter(event => event.action === 'tool_use');
     file.pendingTools = {};
-    file.codexForkStarted = false;
     file.cwd = undefined;
     return async (line: string) => {
       if (!file.codexForkStarted) {
@@ -204,7 +214,7 @@ export class TranscriptEventProcessor {
       }
       const id = entry?.payload?.call_id;
       if (pending && typeof id === 'string' && Object.hasOwn(pending, id)
-        && tools.some(event => matchesRule(entry, event.match, schema))) {
+        && schema.events.some(event => event.action === 'tool_use' && matchesRule(entry, event.match, schema))) {
         (file.pendingTools![key] ??= {})[id] = pending[id];
       }
     };
