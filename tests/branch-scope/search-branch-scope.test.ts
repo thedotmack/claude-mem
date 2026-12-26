@@ -94,6 +94,29 @@ describe('search with a branch head', () => {
 });
 
 describe('timeline with a branch head', () => {
+  it('does not build a timeline around an observation hidden on this branch', async () => {
+    const [hidden] = new SessionSearch(store.db).searchObservations('feature', { project: PROJECT });
+    const anchor = `#${hidden.id}`;
+    const scoped = await manager.timeline({ anchor, project: PROJECT, ...head() });
+    expect(scoped.content[0].text).toBe(`Observation #${hidden.id} not found`);
+
+    const unscoped = await manager.timeline({ anchor, project: PROJECT });
+    expect(unscoped.content[0].text).toContain('Widget cache on feature');
+  });
+
+  it('does not use a hidden summary as a timestamp anchor', async () => {
+    const request = git(repo, 'log', '-1', '--format=%s', featureSha);
+    const { summaryId } = store.storeObservations('mem-1', PROJECT, [], {
+      request, investigated: null, learned: null, completed: request, next_steps: null, notes: null,
+    }, 1, 0, Date.UTC(2026, 0, 1), undefined, { summaryGitHead: { branch: 'feature', commitSha: featureSha } });
+    const anchor = `S${summaryId}`;
+    const scoped = await manager.timeline({ anchor, project: PROJECT, ...head() });
+    expect(scoped.content[0].text).toBe(`Session #${summaryId} not found`);
+
+    const unscoped = await manager.timeline({ anchor, project: PROJECT });
+    expect(unscoped.content[0].text).toContain(request);
+  });
+
   it('leaves the other branch\'s rows out of the window', async () => {
     const result = await manager.timeline({ query: 'widget', project: PROJECT, depth_before: 5, depth_after: 5, ...head() });
     const text = result.content.map((item: any) => item.text).join('\n');
