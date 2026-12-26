@@ -630,6 +630,88 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         md = graph_trace.format_trace_markdown(traced)
         self.assertIn("(partial)", md)
 
+    def test_character_budget_snippet_reports_only_returned_source_lines(self):
+        repo = self.root / "work" / "long-lines"
+        body_lines = [
+            "// preamble", "", "// declaration starts on line 4",
+            "export function wideWorkflow() {",
+        ]
+        body_lines.extend(f"  // {i:02}: " + "x" * 470 for i in range(50))
+        body_lines.append("}")
+        init_git(repo, {"src/wide.ts": "\n".join(body_lines) + "\n"})
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            traced = graph_trace.trace(c, str(repo), "wideWorkflow")
+
+        snippet = traced["snippets"][0]
+        self.assertTrue(snippet["truncated"])
+        self.assertEqual(snippet["start_line"], 4)
+        self.assertLess(snippet["end_line"], 38)  # 35-line cap alone is not enough.
+        numbered = snippet["content"].split("\n")[:-1]
+        self.assertEqual(
+            numbered,
+            [
+                f"{i:4d} | {body_lines[i - 1]}"
+                for i in range(snippet["start_line"], snippet["end_line"] + 1)
+            ],
+        )
+        self.assertLessEqual(len(snippet["content"]), 12000)
+        next_line = snippet["end_line"] + 1
+        self.assertGreater(
+            len(snippet["content"]) + 1 + len(f"{next_line:4d} | {body_lines[next_line - 1]}"),
+            12000,
+        )
+        self.assertIn("character budget", snippet["content"])
+        self.assertIn(
+            f"`src/wide.ts:4-{snippet['end_line']}` (partial)",
+            graph_trace.format_trace_markdown(traced),
+        )
+
+    def test_single_oversize_line_is_marked_partial_and_keeps_its_line_number(self):
+        repo = self.root / "work" / "one-wide-line"
+        body = "export const wideValue = '" + "x" * 13000 + "';"
+        init_git(repo, {"src/value.ts": body + "\nexport const end = 1;\n"})
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            traced = graph_trace.trace(c, str(repo), "src/value.ts")
+        snippet = traced["snippets"][0]
+        self.assertEqual((snippet["start_line"], snippet["end_line"]), (1, 1))
+        self.assertTrue(snippet["truncated"])
+        partial, marker = snippet["content"].split("\n")
+        self.assertTrue(("   1 | " + body).startswith(partial))
+        self.assertLess(len(partial), len(body))
+        self.assertIn("within line 1", marker)
+        self.assertEqual(len(snippet["content"]), 12000)
+
+    def test_character_budget_is_shared_and_exact_fit_is_not_truncated(self):
+        repo = self.root / "work" / "shared-budget"
+        a = ["// " + "a" * 350 for _ in range(12)]
+        b = ["// " + "b" * 350 for _ in range(30)]
+        init_git(
+            repo,
+            {"a/sample.ts": "\n".join(a) + "\n", "b/sample.ts": "\n".join(b) + "\n"},
+        )
+        a_numbered = "\n".join(f"{i:4d} | {line}" for i, line in enumerate(a, 1))
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            exact = graph_trace.trace(
+                c, str(repo), "a/sample.ts", max_chars=len(a_numbered)
+            )["snippets"][0]
+            shared = graph_trace.trace(c, str(repo), "sample.ts")["snippets"]
+        self.assertEqual(exact["content"], a_numbered)
+        self.assertFalse(exact["truncated"])
+        self.assertEqual(exact["end_line"], len(a))
+        self.assertEqual(len(shared), 2)
+        self.assertEqual(shared[0], exact)
+        second = shared[1]
+        self.assertTrue(second["truncated"])
+        self.assertLess(second["end_line"], len(b))
+        self.assertEqual(
+            second["content"].split("\n")[:-1],
+            [f"{i:4d} | {b[i - 1]}" for i in range(1, second["end_line"] + 1)],
+        )
+        self.assertLessEqual(sum(len(s["content"]) for s in shared), 12000)
+
     def test_local_only_decision_stays_local_in_mcp_trace_but_visible_in_cli(self):
         repo = self.root / "work" / "local-only-check"
         init_git(

@@ -143,6 +143,18 @@ describe('purpose-specific model responses', () => {
     expect(result.content[0].text).toContain('Response:\ncontent: selected file');
     expect(JSON.stringify(result)).not.toContain('PRIVATE_SESSION');
   });
+  it('keeps JSON file contents literal inside stored tool inputs and responses', () => {
+    const content = '{"id":9007199254740993,"items":[]}';
+    const result = formatMcpPayload('tool-uses', [{
+      id: 2, tool_name: 'Edit',
+      tool_input: JSON.stringify({ old_string: content, new_string: '[]' }),
+      tool_response: JSON.stringify({ originalFile: content }),
+    }]);
+    const text = result.content[0].text;
+    expect(text).toContain('old_string: ' + content);
+    expect(text).toContain('new_string: []');
+    expect(text).toContain('originalFile: ' + content);
+  });
   it('selects corpus state and answers without model prompts or session payloads', () => {
     const corpus = { name: 'auth', description: 'Auth knowledge', stats: { observation_count: 12, token_estimate: 340 }, session_id: null, system_prompt: 'PRIVATE_PROMPT', observations: [{ narrative: 'PRIVATE_CORPUS_BODY' }] };
     expect(formatMcpPayload('corpus-build', corpus).content[0].text).toContain('12 observations; 340 estimated tokens; not primed');

@@ -1,6 +1,7 @@
 // Find work (design pass Phase 4; Codex D02, Claude D14): what the words typed in Find match among the work already
 // loaded in the browser. Pure, with .ts imports, so `node --test` loads it. It asks nothing of the worker and never
 // searches memory: Memory's own search is one link away (src/ui/app-places.ts memoryFindAddress).
+import { foldCase } from '../../../../shared/fold-case.ts'
 import type { Request } from '../data.ts'
 import type { OwnerRule } from '../data-rules.ts'
 import { focusOverview, type FocusOverviewRow } from './focus-overview.ts'
@@ -28,9 +29,9 @@ export interface FindResults {
  * finds "Keep the remote pro viewer in sync". Words are split on white space; none typed matches nothing.
  */
 export function matchesWords(words: string, ...texts: (string | null | undefined)[]): boolean {
-  const wanted = words.toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const wanted = foldCase(words).split(/\s+/).filter(Boolean)
   if (wanted.length === 0) return false
-  const haystack = texts.filter(Boolean).join('\n').toLocaleLowerCase()
+  const haystack = foldCase(texts.filter(Boolean).join('\n'))
   return wanted.every((word) => haystack.includes(word))
 }
 
