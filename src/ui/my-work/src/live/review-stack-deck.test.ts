@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ReviewStackSnapshot } from '../../../../shared/review-stack.ts'
-import { readReviewStack, originalHttps, privateReviewThumbnail, localReviewOriginal } from './review-stack-client.ts'
+import { ReviewStackHttpError, readReviewStack, originalHttps, privateReviewThumbnail, localReviewOriginal } from './review-stack-client.ts'
 import { reviewAreaOptions, reviewDeck, horizontalTravel, milestoneCrossed } from './review-stack-deck.ts'
 import { readReviewManifest, importReviewManifest } from './review-stack-import.ts'
 
@@ -68,6 +68,25 @@ test('a stale cursor restarts the read before publishing any partially assembled
   const result = await readReviewStack(new AbortController().signal, async url => { calls.push(String(url)); return responses.shift()! })
   assert.deepEqual(result.cards.map(item => item.id), ['new', 'other'])
   assert.equal(result.revision, 'r2'); assert.match(calls[3], /cursor=a%26b$/)
+})
+
+test('a missing original in the second batch fails before the first send', async () => {
+  const cards = Array.from({ length: 13 }, (_, index) => card('original-' + index))
+  const manifest = (last: object) => new File([JSON.stringify({ cards: [...cards.slice(0, 12), last] })], 'cards.json')
+  await assert.rejects(readReviewManifest([manifest({ ...cards[12], excerpt: '   ' })]), /Card 13.*excerpt/)
+  const image = new File(['image'], 'proof.png')
+  const job = await readReviewManifest([manifest({ ...cards[12], excerpt: undefined, imageFile: image.name }), image])
+  assert.equal(job.cards.length, 13)
+})
+
+test('a server error names the card in the whole manifest', async () => {
+  const cards = Array.from({ length: 13 }, (_, index) => card('original-' + index))
+  const job = await readReviewManifest([new File([JSON.stringify({ cards })], 'cards.json')])
+  await assert.rejects(importReviewManifest(job, () => {}, async () => '', async batch => {
+    if (batch.length === 1) throw new ReviewStackHttpError(400, 'Card 1. Invalid title.')
+    return { added: batch.length, existing: 0, firstId: batch[0].key }
+  }), /Card 13. Invalid title/)
+  assert.equal(job.offset, 12)
 })
 
 test('an interrupted manifest keeps receipts and retries the uncertain batch with its original key', async () => {
