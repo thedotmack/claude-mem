@@ -322,8 +322,11 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     worker.reportSetup({ checkout: { state: 'paid', error: null }, alreadyPro: true });
-    // The confirmed trial goes straight on to Finish Setup: the hosted offer waits for Work View.
+    // The page advances immediately. Keep approval and the first memory instruction on the next screen.
     await page.atStep('finish-setup');
+    const finish = await page.browser.evaluate<string>('document.body.innerText');
+    expect(finish).toContain('Device approved. Finish setup, then save a memory with your agent.');
+    expect(finish).not.toContain('Cloud Sync connected.');
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice']);
     expect(worker.telemetry().filter(e => e.event === 'setup_step_viewed').map(e => e.step)).not.toContain('choice');

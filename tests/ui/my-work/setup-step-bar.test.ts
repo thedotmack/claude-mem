@@ -261,7 +261,7 @@ describe('setup checkout', () => {
     expect(buttons(asked)).toContain('Opening Cloud Sync…');
     expect(buttons(app.renderCheckout({ state: 'waiting', error: null }, false))).toContain('Reopen Cloud Sync setup');
     const fresh = app.renderCheckout(null, false);
-    expect(fresh).not.toContain('Waiting for this device to connect…');
+    expect(fresh).not.toContain('Waiting for device approval…');
     expect(buttons(fresh)).toContain('Start your free trial');
     expect(fresh).not.toContain('flow=account_first');
   });
@@ -270,7 +270,7 @@ describe('setup checkout', () => {
     for (const [checkout, asked] of [[null, true], [{ state: 'requested', error: null }, true], [{ state: 'waiting', error: null }, false]] as const) {
       for (const offer of [{}, { cloudSyncOffer: 'cloud_sync_annual' }]) {
         const stopped = app.renderCheckout(checkout, asked, { installerStopped: true, ...offer });
-        for (const words of ['Opening Cloud Sync…', 'Waiting for this device to connect…', 'Opening secure checkout…', 'Waiting for checkout to finish…']) {
+        for (const words of ['Opening Cloud Sync…', 'Waiting for device approval…', 'Opening secure checkout…', 'Waiting for checkout to finish…']) {
           expect(stopped).not.toContain(words);
         }
         expect(stopped).not.toContain('data-slot="spinner"');
@@ -279,13 +279,14 @@ describe('setup checkout', () => {
     }
     // A paid checkout still reads as finished, with its Continue.
     const paid = app.renderCheckout({ state: 'paid', error: null }, true, { installerStopped: true });
-    expect(paid).toContain('Cloud Sync connected.');
+    expect(paid).toContain('Device approved. Finish setup, then save a memory with your agent.');
     expect(buttons(paid)).toContain('Continue');
   });
 
   it('shows the device code cmem.ai asks for beside the wait, with a way to copy it, only while checkout waits', () => {
     const waiting = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT' }, true);
-    expect(waiting).toContain('Waiting for this device to connect…');
+    expect(waiting).toContain('Waiting for device approval…');
+    expect(waiting).toContain('Start your free trial in the new tab. Enter the code below when cmem.ai asks to approve this device.');
     expect(waiting).toContain('Your device code');
     // The code itself follows its label.
     expect(waiting.indexOf('Your device code')).toBeGreaterThan(-1);
@@ -317,16 +318,25 @@ describe('setup checkout', () => {
     expect(stopped).not.toContain('K7QM-4XPT');
     // A code past its expiry no longer connects this device: the wait shows, the dead code does not.
     const expired = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT', expiresAt: new Date(Date.now() - 1_000).toISOString() }, true);
-    expect(expired).toContain('Waiting for this device to connect…');
+    expect(expired).toContain('Waiting for device approval…');
     expect(expired).not.toContain('Your device code');
     expect(expired).not.toContain('K7QM-4XPT');
     const live = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT', expiresAt: new Date(Date.now() + 600_000).toISOString() }, true);
     expect(live).toContain('K7QM-4XPT');
   });
 
+  it('reserves device approval instructions for the monthly Cloud Sync setup', () => {
+    const paid = { state: 'paid', error: null };
+    for (const offer of [{ legacyHosted: true }, { cloudSyncOffer: 'cloud_sync_annual' }]) {
+      expect(app.renderCheckout(paid, true, offer)).not.toContain('Device approved');
+    }
+  });
+
   it('goes on from a paid checkout without asking for checkout again', () => {
     const paid = app.renderCheckout({ state: 'paid', error: null }, true);
-    expect(paid).toContain('Cloud Sync connected.');
+    expect(paid).toContain('Device approved. Finish setup, then save a memory with your agent.');
+    expect(paid).not.toContain('Enter the code below');
+    expect(paid).not.toContain('Cloud Sync connected.');
     // The one way on is Continue (the page wires it to Finish Setup); nothing on the screen opens checkout again.
     expect(buttons(paid)).not.toContain('Reopen Cloud Sync setup');
     expect(buttons(paid)).not.toContain('Open Cloud Sync setup');
