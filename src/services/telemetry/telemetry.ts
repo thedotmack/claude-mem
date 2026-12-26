@@ -7,7 +7,7 @@ import {
   getOrCreateAnonymousDistinctId,
   isErrorTelemetryEnabled,
   installIdLinkAllowed,
-  recordLinkedCloudSyncUserId,
+  claimCloudSyncAlias,
 } from './consent.js';
 import { observeTelemetryVolume, telemetryVolumeIsImmediate, __resetTelemetryVolumeForTests, type PendingTelemetryEvent } from './daily-volume.js';
 import { scrubProperties } from './scrub.js';
@@ -43,7 +43,7 @@ const CLOUD_SYNC_USER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
  * Supabase user UUID so local install/worker milestones join server-side trial
  * and billing funnels in PostHog.
  *
- * - Runs at most once per (install, Cloud Sync account) via `telemetry.json`.
+ * - Runs at most once per install, even when a shared machine switches accounts.
  * - Never aliases `anonymousId` (high-volume profile-less worker/plugin events
  *   remain unbilled as identified).
  * - Strictly gated by telemetry consent; accepts UUIDs only; never throws.
@@ -55,9 +55,9 @@ export function linkCloudSyncIdentity(cloudSyncUserId: string): boolean {
     if (isShutdown) return false;
     const current = loadTelemetryConfig();
     if (!installIdLinkAllowed(process.env, current)) return false;
-    if (current?.linkedCloudSyncUserId === normalized) return false;
+    if (!current?.installId || current.linkedCloudSyncUserId) return false;
 
-    const installId = getOrCreateInstallId();
+    const installId = current.installId;
     if (installId === normalized) return false;
 
     if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG === '1') {
@@ -65,8 +65,10 @@ export function linkCloudSyncIdentity(cloudSyncUserId: string): boolean {
       return false;
     }
 
-    getClient().alias({ distinctId: normalized, alias: installId });
-    return recordLinkedCloudSyncUserId(normalized);
+    const client = getClient();
+    if (!claimCloudSyncAlias(installId, normalized)) return false;
+    client.alias({ distinctId: normalized, alias: installId });
+    return true;
   } catch {
     return false;
   }
