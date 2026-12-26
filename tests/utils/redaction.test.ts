@@ -229,6 +229,22 @@ describe('redactSensitive built-in patterns', () => {
     }
   });
 
+  it('redacts Shippo API tokens, and leaves key names and placeholders alone', () => {
+    const token = 'ship' + 'po_live_' + '0123456789abcdef0123' + '456789abcdef01234567';
+    const marker = "<redacted type='shippo_token'/>";
+    for (const [input, expected] of [
+      [`SHIPPO_API_KEY=${token} tail`, `SHIPPO_API_KEY=${marker} tail`],
+      [`curl -H "Authorization: ShippoToken ${token}" https://api.goshippo.com/shipments`, `curl -H "Authorization: ShippoToken ${marker}" https://api.goshippo.com/shipments`],
+      [`new Shippo({ apiKeyHeader: "${token}" })`, `new Shippo({ apiKeyHeader: "${marker}" })`],
+      [`SHIPPO_TOKEN=${token.replace('live', 'test')}`, `SHIPPO_TOKEN=${marker}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['ship' + 'po_token: string', 'ship' + 'po_example123', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it('redacts Tailscale keys, and leaves placeholders alone', () => {
     const key = 'ts' + 'key-auth-k123456CNTRL-' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345';
     expect(redactSensitive(`tailscale up --auth-key=${key} --ssh`, cfg).redacted)
@@ -1693,6 +1709,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'jwt', input: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456' },
     { name: 'private_key_pem', input: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----' },
     { name: 'stripe_key', input: 'sk_live_' + 'a'.repeat(24) + ' whsec_' + 'b'.repeat(32) },
+    { name: 'shippo_token', input: 'ship' + 'po_live_' + 'a'.repeat(40) },
     { name: 'square_token', input: 'EAAA' + 'a'.repeat(60) + ' sq0csp-' + 'b'.repeat(43) },
     { name: 'google_api_key', input:'AIza' + 'a'.repeat(35) },
     { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },

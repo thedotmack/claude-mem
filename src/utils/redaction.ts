@@ -228,6 +228,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   jwt: (t) =>t.includes('eyJ'),
   private_key_pem: (t) => t.includes('PRIVATE KEY'),
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
+  shippo_token: (t) => t.includes('shippo_'),
   square_token: (t) => t.includes('EAAA') || t.includes('sq0'),
   google_api_key: (t) => t.includes('AIza'),
   google_oauth_token: (t) => t.includes('ya29.'),
@@ -354,6 +355,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
   // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
   { name: 'stripe_key',      regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
+  // Shippo API tokens (`shippo_live_` / `shippo_test_` + 40 hex, the shape in
+  // Gitleaks `shippo-api-token`), which SHIPPO_API_TOKEN lines and
+  // `Authorization: ShippoToken` headers print.
+  { name: 'shippo_token', regex: /\bshippo_(?:live|test)_[a-fA-F0-9]{40}(?!\w)/g },
   // Square access tokens (`EAAA…`, older ones `sq0atp-…`) and OAuth application
   // secrets (`sq0csp-…`, `sandbox-sq0csb-…`), with the lengths Gitleaks and
   // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
