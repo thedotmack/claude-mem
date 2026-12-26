@@ -192,6 +192,9 @@ export class ContextCacheService {
     if (this.stopped) return;
     const variantId = contextCacheVariantId(keys);
     if (!this.variants.has(variantId)) {
+      // A slow request for an earlier head must not displace the head a later one learned.
+      if (renderSequenceAtStart !== undefined && this.otherHeads(keys)
+        .some(([, other]) => other.lastPersistedRenderSequence > renderSequenceAtStart)) return;
       this.dropSupersededHeads(keys);
       this.variants.set(variantId, { keys, learnedAtEpochMs: this.now(), readKeys: new Set(), lastPersistedRenderSequence: 0 });
       this.evictOldestVariants();
@@ -492,12 +495,15 @@ export class ContextCacheService {
    * are no longer asked for, but every save in the project re-rendered them all (#8154).
    */
   private dropSupersededHeads(keys: ContextCacheKeys): void {
-    if (!keys.branchHead) return;
+    for (const [variantId, variant] of this.otherHeads(keys)) this.evictVariant(variantId, variant);
+  }
+
+  /** Known variants of the same checkout and branch at another head. */
+  private otherHeads(keys: ContextCacheKeys): Array<[string, KnownVariant]> {
+    if (!keys.branchHead) return [];
     const variantId = contextCacheVariantId(keys);
     const checkoutId = checkoutVariantId(keys);
-    for (const [otherId, other] of this.variants) {
-      if (otherId !== variantId && checkoutVariantId(other.keys) === checkoutId) this.evictVariant(otherId, other);
-    }
+    return [...this.variants].filter(([otherId, other]) => otherId !== variantId && checkoutVariantId(other.keys) === checkoutId);
   }
 
   private evictVariant(variantId: string, variant: KnownVariant): void {

@@ -28,10 +28,16 @@ const fixture = String.raw`
   outcome.savedOnce = await save(service);
   learn(service, keysFor(head('main', 'b', 't20')));
   outcome.afterCommit = service.knownVariantCount();
+  // A slow request for the earlier head that finishes after the newer head was learned.
+  const slowTicket = service.beginRenderSequence();
+  const newest = keysFor(head('main', 'b', 't21'));
+  service.recordLiveRender(newest, { body: 'NEWEST', cacheable: true }, Date.now(), undefined, service.beginRenderSequence());
+  service.recordLiveRender(keysFor(head('main', 'a', 't19')), { body: 'SLOW', cacheable: true }, Date.now(), undefined, slowTicket);
+  outcome.afterSlow = [service.knownVariantCount(), readContextCache(newest, Date.now())?.body];
   // Everything else about a request still names its own variant.
   learn(service, keysFor(head('feature', 'b', 't20')));
   learn(service, keysFor(head('main', 'b', 't20', '/work/other')));
-  learn(service, keysFor(head('main', 'b', 't20'), 'codex'));
+  learn(service, keysFor(head('main', 'b', 't21'), 'codex'));
   learn(service, keysFor(undefined));
   outcome.distinct = service.knownVariantCount();
   service.stop();
@@ -60,7 +66,7 @@ describe('context cache variants of one checkout at earlier heads (#8154)', () =
       if (run.exitCode !== 0) throw new Error(new TextDecoder().decode(run.stderr));
       expect(JSON.parse(new TextDecoder().decode(run.stdout).trim().split('\n').at(-1)!)).toEqual({
         perMinute: 1, oldFile: null, newFile: 'LIVE', savedOnce: ['main:t19'],
-        afterCommit: 1, distinct: 5, restarted: ['main:t32'], restartedCount: 1,
+        afterCommit: 1, afterSlow: [1, 'NEWEST'], distinct: 5, restarted: ['main:t32'], restartedCount: 1,
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
