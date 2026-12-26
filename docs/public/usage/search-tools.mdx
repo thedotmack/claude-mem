@@ -358,7 +358,9 @@ search(query="API", project="my-app", limit=15)
 
 ### Pagination
 
-With the default relevance order, `offset` skips rows in the combined index of observations, session summaries, and prompts. For example, if the first page shows 10 results across those categories, use `offset=10` for the next page.
+In the combined text index, `offset` skips rows across observations, summaries, and prompts. This works in the default relevance order and in date order (`date_desc` or `date_asc`), even when only keyword matches are available. If the first page shows 10 rows in all, use `offset=10` for the next page.
+
+When you sort a query by date across multiple kinds of results, search by meaning uses up to 100 of the closest matches of each kind. That set stays the same as you page through the results. Keyword matches beyond those 100 still appear in date order. If any kind reaches 100 matches by meaning, the reply tells you, even on an empty page. Try a narrower date range or sort by relevance to explore more matches by meaning.
 
 ```
 # First page
