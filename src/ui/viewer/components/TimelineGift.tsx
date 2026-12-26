@@ -34,8 +34,8 @@ export function TimelineGift({ onDismiss }: { onDismiss: () => void }) {
       <div className="mem-gift-body">
         <h2 className="mem-gift-title" id="timeline-gift-title"><span aria-hidden="true">🎁 </span>{t('A gift for Claude-Mem users')}</h2>
         <p className="mem-gift-text">{t('Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.')}</p>
-        <a className="mem-textbtn" href="https://cmem.ai/sync?utm_source=timeline_gift&utm_campaign=holiday_cloud_sync" target="_blank" rel="noopener noreferrer">
-          cmem.ai/sync<ArrowRightIcon size={18} />
+        <a className="mem-textbtn" href="https://cmem.ai/gift" target="_blank" rel="noopener noreferrer">
+          cmem.ai/gift<ArrowRightIcon size={18} />
         </a>
       </div>
       <button type="button" className="mem-iconbtn" onClick={onDismiss} aria-label={t('Dismiss the Cloud Sync offer')}>
