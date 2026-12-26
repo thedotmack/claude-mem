@@ -222,9 +222,17 @@ export class SearchOrchestrator {
       if (current) allowedIds.set('summary', current);
     }
     const ids: Record<DocKind, number[]> = { observation: [], summary: [], prompt: [] };
+    const distances: Record<DocKind, Map<number, number>> = {
+      observation: new Map(),
+      summary: new Map(),
+      prompt: new Map(),
+    };
     for (const hit of hits) {
       if (kinds.includes(hit.kind) && (allowedIds.get(hit.kind)?.has(hit.id) ?? true)
-        && acceptsSemanticDistance(hit.distance, this.maxDistance)) ids[hit.kind].push(hit.id);
+        && acceptsSemanticDistance(hit.distance, this.maxDistance)) {
+        ids[hit.kind].push(hit.id);
+        distances[hit.kind].set(hit.id, hit.distance);
+      }
     }
 
     // Cloud Sync may change a row while the query is being embedded, so the
@@ -250,6 +258,11 @@ export class SearchOrchestrator {
     const { indexed, total, quarantined = 0 } = this.vectorSearch.status();
     const base = {
       usedVector: true, strategy: 'vector' as const,
+      semanticDistances: {
+        observations: distances.observation,
+        sessions: distances.summary,
+        prompts: distances.prompt,
+      },
       // A quarantined record stays out until its text is edited, so it does not keep the index "still being built".
       ...(indexed + quarantined < total && { semanticIncomplete: true }),
     };
@@ -409,6 +422,12 @@ export class SearchOrchestrator {
       usedVector: true,
       strategy: !keywordRows ? 'vector' : !semanticRows ? 'sqlite' : 'hybrid',
       ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
+      ...(vectorResult.semanticDistances && { semanticDistances: vectorResult.semanticDistances }),
+      keywordMatchIds: {
+        observations: new Set(keyword.results.observations.map(row => row.id)),
+        sessions: new Set(keyword.results.sessions.map(row => row.id)),
+        prompts: new Set(keyword.results.prompts.map(row => row.id)),
+      },
     };
   }
 
@@ -477,6 +496,11 @@ export class SearchOrchestrator {
     });
 
     const mergedResults: SearchResults = { ...vectorResult.results };
+    const keywordMatchIds: Record<SearchCategory, Set<number>> = {
+      observations: new Set(),
+      sessions: new Set(),
+      prompts: new Set(),
+    };
     let supplemented = false;
     for (const category of refillCategories) {
       const semanticRows = vectorResult.results[category];
@@ -487,6 +511,7 @@ export class SearchOrchestrator {
         ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
       const sqliteResult = await this.sqliteStrategy.search({ ...options, dateRange, searchType: category });
       if (sqliteResult.results[category].length > 0) {
+        for (const row of sqliteResult.results[category]) keywordMatchIds[category].add(row.id);
         if (semanticRows.length === 0) {
           copyCategory(mergedResults, sqliteResult.results, category);
         } else {
@@ -511,6 +536,8 @@ export class SearchOrchestrator {
       ? {
           results: mergedResults, usedVector: true, strategy: 'hybrid',
           ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
+          ...(vectorResult.semanticDistances && { semanticDistances: vectorResult.semanticDistances }),
+          keywordMatchIds,
         }
       : vectorResult;
   }

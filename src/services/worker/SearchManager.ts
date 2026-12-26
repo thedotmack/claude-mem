@@ -459,6 +459,9 @@ export class SearchManager {
     if (args.deep !== undefined && ![true, false, 'true', 'false'].includes(args.deep)) {
       throw new AppError('deep must be true or false', 400, 'INVALID_SEARCH_REQUEST');
     }
+    if (args.includeScores !== undefined && ![true, false, 'true', 'false'].includes(args.includeScores)) {
+      throw new AppError('includeScores must be true or false', 400, 'INVALID_SEARCH_REQUEST');
+    }
     const state: ObservationSearchState = { status: 'not_requested' };
     const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer, vectorDeadlineMs);
     if (args.deep !== true && args.deep !== 'true') return result;
@@ -529,8 +532,11 @@ export class SearchManager {
     let strategy: SearchTelemetryEnvelope['search_strategy'] = query ? 'fts' : 'filter_only';
     let fallbackReason: SearchFallbackReason = 'none';
     let semanticMatches: SearchResults | undefined;
+    let semanticDistances: Record<SearchCategory, Map<number, number>> | undefined;
+    let keywordMatchIds: Record<SearchCategory, Set<number>> | undefined;
     let semanticIncomplete = false;
     let windowNotice = '';
+    const includeScores = args.includeScores === true || args.includeScores === 'true';
 
     // `type` historically doubles as a document-category selector
     // ('observations' | 'sessions' | 'prompts'). But it is documented in the
@@ -646,6 +652,8 @@ export class SearchManager {
             keepSemanticWindow: limit === undefined,
           });
         ({ observations, sessions, prompts } = supplemented.results);
+        semanticDistances = supplemented.semanticDistances ?? vectorResult.semanticDistances;
+        keywordMatchIds = supplemented.keywordMatchIds;
         strategy = supplemented.strategy === 'sqlite' ? 'fts' : supplemented.strategy === 'hybrid' ? 'hybrid' : 'vector';
         // In relevance order 'hybrid' means both legs ranked rows; in date order
         // it means keywords refilled a category search by meaning left empty.
@@ -765,8 +773,25 @@ export class SearchManager {
               };
             })
           : observations;
+        const attachScores = <T extends { id: number }>(category: SearchCategory, rows: T[]) => {
+          if (!includeScores) return rows;
+          const distMap = semanticDistances?.[category];
+          const kwSet = keywordMatchIds?.[category];
+          return rows.map(row => {
+            const rawDist = distMap?.get(row.id);
+            const hasSemantic = typeof rawDist === 'number' && Number.isFinite(rawDist);
+            const hasKeyword = !vectorUsed || (kwSet?.has(row.id) ?? false);
+            // Round to six decimal places so cosine distances serialize cleanly without float noise.
+            const semanticDistance = hasSemantic ? Math.round(rawDist * 1_000_000) / 1_000_000 : null;
+            const matchedBy = hasSemantic && hasKeyword ? 'both' : hasSemantic ? 'meaning' : 'keyword';
+            return { ...row, semanticDistance, matchedBy };
+          });
+        };
         return {
-          observations: exportedObservations, sessions, prompts, totalResults, query: query || '',
+          observations: attachScores('observations', exportedObservations),
+          sessions: attachScores('sessions', sessions),
+          prompts: attachScores('prompts', prompts),
+          totalResults, query: query || '',
           ...(keywordFailed && { keywordFailures }),
           ...(keywordFallback && { keywordFallback }),
         };
