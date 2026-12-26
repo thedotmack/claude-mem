@@ -136,8 +136,15 @@ export function toFocusModel(raw: readonly WorkViewFocusArea[] | undefined, mine
       area.latestAt = item.latestAt
       latestRecordedAt.set(area.id, item.latestRecordedAt)
     }
-    const seen = new Set(area.quotes.map((quote) => `${quoteTimeKey(quote)}\u0000${quote.quote}`))
-    area.quotes = [...area.quotes, ...item.quotes.filter((quote) => !seen.has(`${quoteTimeKey(quote)}\u0000${quote.quote}`))].sort((a, b) => quoteTimeKey(b).localeCompare(quoteTimeKey(a)))
+    const keyOf = (quote: Quote) => `${quoteTimeKey(quote)}\u0000${quote.quote}`
+    const seen = new Set(area.quotes.map(keyOf))
+    for (const quote of item.quotes) {
+      const key = keyOf(quote)
+      if (seen.has(key)) continue
+      seen.add(key)
+      area.quotes.push(quote)
+    }
+    area.quotes.sort((a, b) => quoteTimeKey(b).localeCompare(quoteTimeKey(a)))
   }
   const otherAsks: FocusAsk[] = []
   for (const ask of minedAsks) {
