@@ -799,6 +799,20 @@ export class SearchRoutes extends BaseRouteHandler {
   }
 
   private handleContextInject = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const finish = this.contextReader?.beginInjection?.();
+    if (!finish) return this.injectContext(req, res);
+    req.once('aborted', finish);
+    res.once('close', finish);
+    try {
+      await this.injectContext(req, res);
+    } finally {
+      req.off('aborted', finish);
+      res.off('close', finish);
+      finish();
+    }
+  });
+
+  private async injectContext(req: Request, res: Response): Promise<void> {
     // `cwd` below is resolved through getProjectContext, which runs `git` in it
     // (findGitRepoRoot), so another browser page must not choose it, even with
     // a no-cors fetch that sends no Origin. Hooks, the CLI and the MCP tool
@@ -975,7 +989,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.send(fillContextPlaceholders(rendered.body, respondedAtEpochMs));
-  });
+  }
 
   /**
    * Re-render one cached variant (ContextCacheService). Same body the live

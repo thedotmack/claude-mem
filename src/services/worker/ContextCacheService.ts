@@ -45,7 +45,7 @@ import {
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { onContextInvalidation, type ContextInvalidation } from '../../shared/context-invalidation.js';
 import { isSessionStartWorkStateList } from '../context/sections/WorkStateRenderer.js';
-import { ContextReadPausedError, ContextReadTimeoutError } from '../context/ContextReadWorkerClient.js';
+import { ContextReadPausedError, ContextReadTimeoutError, runContextRefresh } from '../context/ContextReadWorkerClient.js';
 import { logger } from '../../utils/logger.js';
 
 export const CONTEXT_CACHE_RENDER_DEBOUNCE_MS = 2_000;
@@ -108,6 +108,7 @@ export class ContextCacheService {
   private readonly activeVariantIds = new Set<string>();
   private renderTimer: ReturnType<typeof setTimeout> | null = null;
   private renderChain: Promise<void> = Promise.resolve();
+  private readonly shutdown = new AbortController();
   private unsubscribe: (() => void) | null = null;
   private stopped = false;
   /** Bumped by every 'removal' invalidation; a render that saw it change mid-flight is not persisted. */
@@ -154,6 +155,7 @@ export class ContextCacheService {
 
   stop(): void {
     this.stopped = true;
+    this.shutdown.abort();
     this.unsubscribe?.();
     this.unsubscribe = null;
     if (this.renderTimer) clearTimeout(this.renderTimer);
@@ -359,7 +361,7 @@ export class ContextCacheService {
   }
 
   private enqueuePendingRender(): void {
-    this.renderChain = this.renderChain.then(() => this.renderPending());
+    this.renderChain = this.renderChain.then(() => runContextRefresh(this.shutdown.signal, () => this.renderPending()));
   }
 
   private async renderPending(): Promise<void> {
@@ -397,6 +399,7 @@ export class ContextCacheService {
         }
         this.persistRender(variant, variant.keys, { ...render, readKeys: render.readKeys ?? readKeys }, renderedAtEpochMs, renderSequenceAtStart);
       } catch (error) {
+        if (this.stopped) continue;
         // The old file would now be wrong; remove it so the hook takes the live path.
         const failure = error instanceof Error ? error : new Error(String(error));
         if (failure instanceof ContextReadTimeoutError) {
