@@ -217,6 +217,19 @@ export function resolveCodexCommand(
   return 'codex';
 }
 
+/**
+ * Whether a `codex` CLI can be resolved right now. Update paths use it to
+ * skip a configured Codex integration instead of failing the whole update
+ * when the CLI has been removed since the install (#8041).
+ */
+export function isCodexCommandAvailable(
+  platform: NodeJS.Platform = process.platform,
+  windowsLookup: () => string | null = lookupCodexOnWindows,
+  macOSLookup: () => string | null = lookupCodexOnMacOS,
+): boolean {
+  return commandExists(resolveCodexCommand(platform, windowsLookup, macOSLookup));
+}
+
 export function resolveCodexSpawnInvocation(
   args: string[],
   platform: NodeJS.Platform = process.platform,
@@ -363,6 +376,25 @@ export function readRegisteredMarketplace(
     if (typeMatch) sourceType = typeMatch[1];
   }
   return { source, sourceType };
+}
+
+/**
+ * On-disk evidence that Codex is currently set up with claude-mem: the
+ * claude-mem plugin entry read `enabled = true` from config.toml, which is
+ * what performCodexInstall writes. Update paths use it to refresh an existing
+ * Codex plugin copy without opting in machines where Codex was never
+ * configured (#8041), and without resurrecting an integration the user
+ * uninstalled or disabled — claude-mem's own uninstall and Codex's plugin
+ * toggle both leave `enabled = false` behind. A missing or unreadable config
+ * counts as not set up.
+ */
+export function hasCodexClaudeMemSetup(configPath = CODEX_CONFIG_PATH): boolean {
+  try {
+    const content = readFileSync(configPath, 'utf-8');
+    return readTomlBooleanInTable(content, `[plugins."${CODEX_PLUGIN_ID}"]`, 'enabled') === true;
+  } catch {
+    return false;
+  }
 }
 
 /**

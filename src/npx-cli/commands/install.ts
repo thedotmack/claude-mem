@@ -17,6 +17,8 @@ import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { loadClaudeMemEnv, saveClaudeMemEnv } from '../../shared/EnvManager.js';
 import { ensureWorkerStarted, getLastWorkerBootFailure, type WorkerStartResult } from '../../services/worker-spawner.js';
 import { getInstalledPluginPath } from '../../services/integrations/OpenCodeInstaller.js';
+import { hasCodexClaudeMemSetup, isCodexCommandAvailable } from '../../services/integrations/CodexCliInstaller.js';
+import { hasInstalledAntigravityPlugin } from '../../services/integrations/AntigravityCliHooksInstaller.js';
 import { clearPortCache, formatHostForUrl, workerAuthHeaders } from '../../shared/worker-utils.js';
 import {
   ensureBun,
@@ -3630,10 +3632,13 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     const savedAgents = savedSetup.install?.selection?.agents ?? [];
     const savedTools = (savedSetup.tools ?? []).map(tool => FINISH_SETUP_LOCAL_TOOL_IDES[tool]).filter(Boolean);
     selectedIDEs = [...new Set([...savedAgents, ...savedTools].map(canonicalIntegrationId))];
-    // With no recorded agents, refresh the shared plugin and any existing OpenCode copy.
+    // With no recorded agents, refresh the shared plugin and any existing
+    // OpenCode, Codex or Antigravity copy (#8041).
     if (!selectedIDEs.length) {
       selectedIDEs = ['claude-code'];
       if (existsSync(getInstalledPluginPath())) selectedIDEs.push('opencode');
+      if (hasCodexClaudeMemSetup() && isCodexCommandAvailable()) selectedIDEs.push('codex-cli');
+      if (hasInstalledAntigravityPlugin()) selectedIDEs.push('antigravity');
     }
     options.dshProfile ??= savedSetup.install?.selection?.dshProfile;
   } else if (process.stdin.isTTY) {
