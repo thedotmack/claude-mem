@@ -50,7 +50,7 @@ describe('restarting the worker after Cloud Sync is approved during install', ()
     clearPortCache();
     server.requests.length = 0;
     Object.assign(server.state, {
-      health: null, restart: null, setupState: null, localApiToken: null, workerPid: 100, syncConfigured: false, syncConfiguredAfterRestart: true,
+      health: null, restart: null, syncStatus: null, setupState: null, localApiToken: null, workerPid: 100, syncConfigured: false, syncConfiguredAfterRestart: true,
     });
   });
   afterEach(() => {
@@ -80,9 +80,25 @@ describe('restarting the worker after Cloud Sync is approved during install', ()
     expect(confirmed).toBe(true);
     expect(order).toEqual(['waited', 'restart:true']);
     expect(server.requestsTo('/api/admin/restart')).toHaveLength(1);
-    expect(lines).toContainEqual({ level: 'success', message: 'Cloud sync is on: this install syncs to your account.' });
+    expect(lines).toContainEqual({ level: 'success', message: 'Cloud sync is on. The worker reached Cloud Sync.' });
     expect(lines.map(line => line.message)).not.toContain(CLOUD_SYNC_NOT_PICKED_UP_WARNING);
   });
+
+  for (const hub of [undefined, null, { reachable: null }, { reachable: 'true' }, { reachable: false, error: 'private-fixture-error' }]) {
+    it('reports settings pickup without claiming a connection for ' + JSON.stringify(hub), async () => {
+      server.state.syncStatus = { status: 200, body: { configured: true, hub } };
+      const { lines, log } = recordingLog();
+      // The return value controls restarts. Loaded settings must not trigger another restart.
+      expect(await quickRestart(true, log)).toBe(true);
+      expect(server.requestsTo('/api/admin/restart')).toHaveLength(1);
+      expect(lines).toHaveLength(1);
+      expect(lines[0].level).toBe('warn');
+      expect(lines[0].message).toContain(hub?.reachable === false
+        ? 'The worker loaded your settings but could not reach Cloud Sync.'
+        : 'The worker loaded your settings. A connection to Cloud Sync is still unconfirmed.');
+      expect(lines[0].message).not.toContain('private-fixture-error');
+    });
+  }
 
   it('sends the local API token with the background work read and the restart (#5141)', async () => {
     const token = 'local-api-token-fixture';
