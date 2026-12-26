@@ -6,19 +6,21 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
-import type { SessionCoverageReport } from '../../../../src/services/sqlite/observer-coverage.js';
+import type { ObserverGapsSummary, SessionCoverageReport } from '../../../../src/services/sqlite/observer-coverage.js';
+import type { SessionManager } from '../../../../src/services/worker/SessionManager.js';
+import { SessionMessageBuffer } from '../../../../src/services/worker/SessionMessageBuffer.js';
 import { ObserverCoverageRoutes } from '../../../../src/services/worker/http/routes/ObserverCoverageRoutes.js';
 import { runObserverCommand } from '../../../../src/cli/observer-gaps.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../../../src/shared/observer-work-policy.js';
 import { createLoopbackRequestMock } from './loopback-request-mock.js';
 
-function mountGapRoutes(store: SessionStore) {
+function mountGapRoutes(store: SessionStore, sessionManager?: SessionManager) {
   const routes: Record<string, Array<(req: Request, res: Response, next: () => void) => unknown>> = {};
   const app = {
     get: (path: string, ...stack: any[]) => { routes[`GET ${path}`] = stack; },
     post: (path: string, ...stack: any[]) => { routes[`POST ${path}`] = stack; },
   };
-  new ObserverCoverageRoutes({ getSessionStore: () => store } as never).setupRoutes(app as never);
+  new ObserverCoverageRoutes({ getSessionStore: () => store } as never, sessionManager).setupRoutes(app as never);
   return async (key: string, opts: { query?: Record<string, string>; headers?: Record<string, string>; remoteAddress?: string } = {}) => {
     let status = 200;
     let body: unknown = null;
@@ -39,6 +41,56 @@ function mountGapRoutes(store: SessionStore) {
 }
 
 describe('ObserverCoverageRoutes & observer gaps CLI', () => {
+  for (const [platformSource, contentSessionId, expectedGaps, pending] of [
+    ['claude', 'other', ['old', 'same', 'bb'], 0],
+    ['codex', 'resumed', ['old', 'same', 'bb'], 0],
+    ['claude', 'resumed', ['old', 'bb'], 1],
+    ['claude-code', 'resumed', ['old', 'bb'], 1],
+  ] as const) {
+    it(`scopes gaps for claude/resumed when ${platformSource}/${contentSessionId} claims same`, async () => {
+      const store = new SessionStore(':memory:');
+      try {
+        const time = Date.now() - 3_600_000;
+        const insert = store.db.prepare(`
+          INSERT INTO tool_uses (tool_use_id, content_session_id, project, platform_source, tool_name,
+            tool_input, tool_response, created_at, created_at_epoch)
+          VALUES (?, 'resumed', 'alpha', 'claude', 'Edit', '{}', 'ok', ?, ?)
+        `);
+        for (const id of ['old', 'same', 'bb']) insert.run(id, new Date(time).toISOString(), time);
+
+        const buffer = new SessionMessageBuffer();
+        const session = { sessionDbId: 1, platformSource, contentSessionId, claimedMessageIds: [] as number[] };
+        const call = mountGapRoutes(store, {
+          getActiveSessions: () => [session],
+          getMessageBuffer: () => buffer,
+        } as SessionManager);
+
+        async function check(gaps: readonly string[], pendingCount: number) {
+          const detail = await call('GET /api/observer/gaps', { query: { sessionId: 'resumed' } });
+          const summary = await call('GET /api/observer/gaps');
+          expect(detail.status).toBe(200);
+          expect(summary.status).toBe(200);
+          const report = detail.body as SessionCoverageReport;
+          const totals = summary.body as ObserverGapsSummary;
+          expect(totals.totalGapCount).toBe(gaps.length);
+          expect(totals.sessions).toMatchObject([{ gapCount: gaps.length, pendingCount }]);
+          expect(report.counts).toMatchObject({ unobserved_gap: gaps.length, pending: pendingCount });
+          expect(report.gaps.map(gap => gap.toolUseId)).toEqual([...gaps]);
+        }
+
+        const messageId = buffer.enqueue(session.sessionDbId, {
+          type: 'observation', tool_name: 'Edit', tool_input: {}, tool_response: 'ok', toolUseId: 'same',
+        });
+        await check(['old', 'same', 'bb'], 0);
+        expect(buffer.claimNextMatching(session.sessionDbId, () => true)?._persistentId).toBe(messageId);
+        session.claimedMessageIds.push(messageId);
+        await check(expectedGaps, pending);
+      } finally {
+        store.close();
+      }
+    });
+  }
+
   it('filters session gaps by project and inclusive start time before counting and limiting', async () => {
     const dir = mkdtempSync(join(process.env.CLAUDE_MEM_DATA_DIR!, 'session-gaps-'));
     const dbPath = join(dir, 'claude-mem.db');
