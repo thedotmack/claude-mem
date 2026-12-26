@@ -197,7 +197,7 @@ describe('installerError decision logic', () => {
 
   it('install and repair clear the record only after their run finishes', () => {
     const source = readFileSync(join(import.meta.dir, '..', 'src', 'npx-cli', 'commands', 'install.ts'), 'utf-8');
-    expect(source).toMatch(/await runInstallCommandInner\(options, summary\);\r?\n\s*clearLastInstallError\(\);/);
+    expect(source).toMatch(/await runInstallCommandInner\(options, summary, alreadyInstalled\);\r?\n\s*clearLastInstallError\(\);/);
     expect(source).toMatch(/await runRepairCommandInner\(summary\);\r?\n\s*clearLastInstallError\(\);/);
   });
 

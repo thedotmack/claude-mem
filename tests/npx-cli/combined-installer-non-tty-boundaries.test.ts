@@ -79,10 +79,10 @@ let bootstrapCalls = 0;
 let keyPersistenceCalls = 0;
 let taskBoundaryCalls = 0;
 let runtimeTaskCalls = 0;
+let failBun = false;
 let integrationCalls = 0;
 let httpCalls = 0;
 let allowInstall = false;
-let failBun = false;
 const lines: string[] = [];
 // Keep source-vs-bundle version lookup from masking the provider getter path.
 const installPaths = { ...await import('../../src/npx-cli/utils/paths.js') };
