@@ -234,6 +234,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   google_oauth_secret: (t) => t.includes('GOCSPX-'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
+  apify_token: (t) => t.includes('apify_api_'),
   replicate_token: (t) => t.includes('r8_'),
   planetscale_token: (t) => t.includes('pscale_'),
   npm_token: (t) => t.includes('npm_'),
@@ -378,6 +379,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
   { name: 'gitlab_token',    regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
   { name: 'huggingface_token', regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
+  // Apify API tokens (`apify_api_` + 36 alphanumerics, the length TruffleHog
+  // uses), which APIFY_TOKEN lines, `apify login -t …`, Apify MCP server
+  // configs and `?token=` API URLs print.
+  { name: 'apify_token',     regex: /\bapify_api_[A-Za-z0-9]{36}(?!\w)/g },
   // Replicate API tokens (`r8_`, 40 characters in all;
   // https://replicate.com/docs/topics/security/api-tokens), which
   // REPLICATE_API_TOKEN lines and `curl -H "Authorization: …"` commands print.
