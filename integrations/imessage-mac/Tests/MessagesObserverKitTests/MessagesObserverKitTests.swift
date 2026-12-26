@@ -178,6 +178,17 @@ final class ChatNamesTests: XCTestCase {
         XCTAssertEqual(ChatNames.unnamedCount(in: [chat(named: true, group: true), chat(named: false, group: false),
                                                    chat(named: false, group: true)]), 2)
     }
+
+    func testAPersonNamedByContactsHasAName() {
+        func chat(_ name: String, members: [String] = [], group: Bool = false) -> ChatItem {
+            ChatItem(guid: UUID().uuidString, name: name, named: false, isGroup: group, service: "iMessage",
+                     members: members, messageCount: 1, lastMessageAt: nil, observed: false, focus: "", project: nil)
+        }
+        XCTAssertFalse(ChatNames.lacksName(chat("Ana Ruiz")))
+        XCTAssertTrue(ChatNames.lacksName(chat("Phone ending 1234")))
+        XCTAssertFalse(ChatNames.lacksName(chat("Ana, Ben", members: ["Ana", "Ben"], group: true)))
+        XCTAssertTrue(ChatNames.lacksName(chat("Ana, Phone ending 1234", members: ["Ana", "Phone ending 1234"], group: true)))
+    }
 }
 
 final class EventBox: @unchecked Sendable {

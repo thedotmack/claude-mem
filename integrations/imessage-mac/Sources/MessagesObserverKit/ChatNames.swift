@@ -28,9 +28,18 @@ public enum ChatNames {
         return (String(first) + String(letters[letters.count - 1])).uppercased()
     }
 
-    /// Chats with no real name yet: unnamed groups and people Contacts has
-    /// not named. Drives the "names aren't loaded" banner in the chat list.
+    /// True when the chat still shows a stand-in for someone. `named` only says
+    /// the chat has its own title; Contacts names a person through the label.
+    public static func lacksName(_ chat: ChatItem) -> Bool {
+        guard !chat.named else { return false }
+        return chat.isGroup && !chat.members.isEmpty
+            ? chat.members.contains(where: isPlaceholder)
+            : isPlaceholder(chat.name)
+    }
+
+    /// Chats still showing a stand-in. Drives the "names aren't loaded"
+    /// banner in the chat list.
     public static func unnamedCount(in chats: [ChatItem]) -> Int {
-        chats.filter { !$0.named }.count
+        chats.filter(lacksName).count
     }
 }

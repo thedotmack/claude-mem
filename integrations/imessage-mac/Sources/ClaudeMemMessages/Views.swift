@@ -434,7 +434,7 @@ struct ChatRow: View {
         if chat.isGroup { return chat.members.joined(separator: ", ") }
         // An unnamed person is just a number ending; the service and count
         // are what tell two of those rows apart.
-        if !chat.named { return "\(chat.service) · \(chat.messageCount) messages" }
+        if ChatNames.lacksName(chat) { return "\(chat.service) · \(chat.messageCount) messages" }
         return "\(chat.messageCount) messages"
     }
 }
@@ -483,7 +483,7 @@ struct ChatDetail: View {
                     }
                 }
                 .padding(.vertical, 4)
-                if !chat.named {
+                if ChatNames.lacksName(chat) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(unnamedMessage)
                             .font(.callout)
