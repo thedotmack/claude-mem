@@ -199,7 +199,7 @@ function show(outcome, endpoint) {
   const preview = livePreview(uri, endpoint);
   const open = launch(preview) || (preview !== uri && launch(uri));
   const msg = outcome.empty
-    ? 'No memories are available for your 2026 recap in this profile.'
+    ? 'No memories are available for your 2026 recap in this profile. Check whether Claude-Mem saved memories in the profile where you worked.'
     : open
       ? 'Your 2026 recap is opening. Pick a card to share at the end.'
       : 'Your 2026 recap is ready. Pick a card to share at the end.';
