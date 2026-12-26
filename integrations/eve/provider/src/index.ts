@@ -385,6 +385,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b)rubygems_[a-f0-9]{48}(?!\w)/g,                                // RubyGems API keys
   /(?<=\\[nrt]|\b)dapi[a-f0-9]{32}(?:-\d)?(?!\w)/g,                             // Databricks personal access tokens
   /(?<=\\[nrt]|\b)(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g,        // HashiCorp Vault service/batch tokens
+  /(?<=\\[nrt]|\b)napi_[A-Za-z0-9]{64}(?!\w)/g,                              // Neon API keys
   /(?<=\\[nrt]|\b)(?:sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_-]{20,})(?!\w)/g,    // Supabase access tokens and secret keys
   /(?<=\\[nrt]|\b)(?:sntryu_[a-f0-9]{64}(?!\w)|sntrys_[A-Za-z0-9+/]{20,}={0,2}_[A-Za-z0-9+/]{43}(?![\w+/]))/g, // Sentry auth tokens
   /(?<=\\[nrt]|\b)(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+/]{32,400}={0,2}(?![\w+/=]))/g, // Grafana service account / Cloud tokens

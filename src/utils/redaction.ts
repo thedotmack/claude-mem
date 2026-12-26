@@ -258,6 +258,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   groq_key: (t) => t.includes('gsk_'),
   xai_key: (t) => t.includes('xai-'),
   perplexity_key: (t) => t.includes('pplx-'),
+  neon_api_key: (t) => t.includes('napi_'),
   supabase_token: (t) => t.includes('sbp_') || t.includes('sb_secret_'),
   sentry_token: (t) => t.includes('sntry'),
   grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
@@ -471,6 +472,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // openai_key, and Perplexity model ids share it (`pplx-embed-v1-4b`), so
   // the fixed 48-char alphanumeric body keeps the model ids out.
   { name: 'perplexity_key',  regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
+  // Neon API keys (`napi_` + 64 characters, the format
+  // https://neon.com/docs/manage/api-keys documents), which NEON_API_KEY lines,
+  // `neonctl … --api-key`, Neon MCP server configs and `Authorization: Bearer`
+  // headers print.
+  { name: 'neon_api_key',    regex: /\bnapi_[A-Za-z0-9]{64}(?!\w)/g },
   // Supabase personal access tokens (`sbp_` + 40 hex, what `supabase login`
   // stores and SUPABASE_ACCESS_TOKEN holds), Supabase project secret keys
   // (`sb_secret_`, which replace the service_role JWT; `sb_publishable_` keys

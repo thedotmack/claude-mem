@@ -86,6 +86,7 @@ const SAMPLES: Record<string, Sample[]> = {
   groq_key: [{ text: 'gsk_' + rep('q', 52) }],
   xai_key: [{ text: 'xai-' + rep('X', 80) }],
   perplexity_key: [{ text: 'pplx-' + rep('P', 48) }],
+  neon_api_key: [{ text: 'na' + 'pi_' + rep('N', 64) }],
   supabase_token: [{ text: 'sbp_' + rep('e', 40) }, { text: 'sb_secret_' + rep('F', 31) }],
   sentry_token: [{ text: 'sntryu_' + rep('c', 64) }],
   grafana_token: [{ text: 'glsa_' + rep('G', 32) + '_' + rep('a', 8) }, { text: 'glc_' + rep('Q', 40) + '==' }],

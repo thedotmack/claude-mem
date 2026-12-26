@@ -389,6 +389,22 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
   });
 
+  it('redacts Neon API keys, and leaves key names and placeholders alone', () => {
+    const key = 'na' + 'pi_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345' + '6789abcdefghijklmnopqrstuvwxyz01';
+    const marker = "<redacted type='neon_api_key'/>";
+    for (const [input, expected] of [
+      [`NEON_API_KEY=${key} tail`, `NEON_API_KEY=${marker} tail`],
+      [`neonctl projects list --api-key ${key}`, `neonctl projects list --api-key ${marker}`],
+      [`npx @neondatabase/mcp-server-neon start ${key}`, `npx @neondatabase/mcp-server-neon start ${marker}`],
+      [`{"headers":{"Authorization":"Bearer ${key}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['na' + 'pi_key: string', 'na' + 'pi_examplekey123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // Supabase and Sentry tokens; split for push protection too.
   const SUPABASE_BODY = '0123456789abcdef0123' + '456789abcdef01234567';
   const SENTRY_USER_BODY = '0123456789abcdef0123456789abcdef' + '0123456789abcdef0123456789abcdef';
@@ -1723,6 +1739,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
     { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
     { name: 'perplexity_key', input: 'pplx-' + 'a'.repeat(48) },
+    { name: 'neon_api_key', input: 'na' + 'pi_' + 'a'.repeat(64) },
     { name: 'supabase_token', input: 'sbp_' + 'a'.repeat(40) },
     { name: 'sentry_token', input: 'sntryu_' + 'a'.repeat(64) + ' sntrys_' + 'A'.repeat(24) + '_' + 'B'.repeat(43) },
     { name: 'grafana_token', input: 'glsa_' + 'a'.repeat(32) + '_1234abcd glc_' + 'A'.repeat(40) },
