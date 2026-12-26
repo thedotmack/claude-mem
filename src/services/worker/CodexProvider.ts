@@ -12,7 +12,7 @@ import {
   type CodexAppServerTurnResult,
 } from './CodexAppServerClient.js';
 import { CodexAppServerPool, boundedInteger } from './CodexAppServerPool.js';
-import { ClassifiedProviderError, CODEX_AUTH_FROM_EXIT_TEXT_CODE, CODEX_COOLDOWN_REFUSAL_CODE, CODEX_LOGIN_REQUIRED_CODE, isClassified } from './provider-errors.js';
+import { ClassifiedProviderError, CODEX_AUTH_FROM_EXIT_TEXT_CODE, CODEX_COOLDOWN_REFUSAL_CODE, CODEX_LOGIN_REQUIRED_CODE, isClassified, type PaidSendOutcome } from './provider-errors.js';
 import type { PaidSendBudget } from './paid-send-budget.js';
 import { resolveLlmTimeoutMs, withRetry } from './retry.js';
 import {
@@ -167,6 +167,7 @@ export function classifyCodexError(cause: unknown): ClassifiedProviderError {
   let kind: CodexErrorKind = 'transient';
   let action: string | undefined;
   let verdictCode: string | undefined;
+  let paidSendOutcome: PaidSendOutcome | undefined;
   const decidingText = codexDecidingText(message);
   if (code === CODEX_NO_AGENT_MESSAGE_CODE || code === CODEX_MALFORMED_OUTPUT_CODE) {
     // A completed, billed turn whose output was missing or malformed: an
@@ -182,6 +183,9 @@ export function classifyCodexError(cause: unknown): ClassifiedProviderError {
   } else if (code === CODEX_ISOLATION_UNATTESTED_CODE) {
     kind = 'setup_required';
     action = CODEX_ISOLATION_REMEDY;
+    // A setup error normally means nothing was sent, which refunds the paid
+    // send. A turn already under way must keep its charge.
+    if ((cause as { turnMayBeBilled?: unknown }).turnMayBeBilled === true) paidSendOutcome = 'ambiguous';
   } else if (structuredKind && structuredKind !== CODEX_REFUSED_REQUEST) {
     kind = structuredKind;
   } else if (isCodexSignaledExit(cause, message)) {
@@ -227,6 +231,7 @@ export function classifyCodexError(cause: unknown): ClassifiedProviderError {
   }
   return new ClassifiedProviderError(codexStoredMessage(message), {
     kind, cause, ...(action ? { action } : {}), ...(verdictCode ? { code: verdictCode } : {}),
+    ...(paidSendOutcome ? { paidSendOutcome } : {}),
   });
 }
 

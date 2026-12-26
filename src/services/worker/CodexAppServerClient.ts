@@ -1219,7 +1219,11 @@ export class CodexAppServerClient {
     if (method === 'hook/started' || method === 'hook/completed') {
       if (method === 'hook/completed' && isObject(params) && isObject(params.run)
           && params.run.status === 'skipped') return;
-      void this.invalidate(codexIsolationError('Codex observer unexpectedly ran a hook'));
+      void this.invalidate(Object.assign(
+        codexIsolationError('Codex observer unexpectedly ran a hook'),
+        // Once a turn is active its request may already have been billed.
+        this.activeTurn ? { turnMayBeBilled: true } : {},
+      ));
       return;
     }
     const active = this.activeTurn;

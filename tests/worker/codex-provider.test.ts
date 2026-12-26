@@ -590,6 +590,32 @@ describe('Codex provider integration', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  for (const [stage, charged] of [['thread/start', 0], ['turn/start', 1]] as const) {
+    it(`charges ${charged} paid sends when a hook runs during ${stage}`, async () => {
+      const provider = new CodexProvider(null as any, null as any) as any;
+      const sent = stubCompletedAppServerTurns(provider, ['unused']);
+      for (const client of provider.appServer.clients) {
+        const answer = client.request;
+        client.request = (method: string) => {
+          if (method !== stage) return answer(method);
+          sent.push(method);
+          return new Promise((resolve, reject) => {
+            client.pending.set(1, { resolve, reject });
+            client.handleNotification('hook/started', { run: { status: 'running' } });
+          });
+        };
+      }
+      const { PaidSendBudget } = await import('../../src/services/worker/paid-send-budget.js');
+      const budget = new PaidSendBudget(1, 2);
+      const error = await provider.query([{ role: 'user', content: 'input' }], config, undefined, undefined, budget)
+        .catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ kind: 'setup_required' });
+      expect(sent.filter(method => method === stage)).toHaveLength(1);
+      expect(budget.spentPaidSends).toBe(charged);
+      await provider.close();
+    });
+  }
+
   it('uses the shared LLM deadline, or the caller\'s own (the field pass)', async () => {
     const provider = new CodexProvider(null as any, null as any) as any;
     const turn = mock(async () => ({ content: 'ok' }));
