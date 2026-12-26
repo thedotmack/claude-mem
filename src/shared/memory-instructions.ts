@@ -38,15 +38,30 @@ const chineseRepoIndexTraceRule = [
   '当 repo_index_trace 可用时，在已登记仓库中完成所需的记忆搜索后调用 repo_index_trace({query})，再运行 Grep、Glob 或读取文件：一次调用即可返回已审核的当前决策、入口点、依赖与影响范围及带行号的代码片段（若文件标注为已变更或片段标注为已截断，请读取磁盘上的剩余内容后再修改）。如果它提示当前目录未登记，跳过该工具并直接使用内置文件工具。',
 ].join('\n');
 
+const EXTERNAL_WORKER_RESTART_LINE =
+  "When a claude-mem notice says to restart claude-mem, do not run a restart command yourself: this worker is managed externally, so ask the user to restart it with their service manager or external host. When a notice says not to restart, don't.";
+
+const chineseExternalWorkerRestartLine =
+  '如果 claude-mem 通知要求重启 claude-mem，请勿自行运行重启命令：当前 worker 由外部托管，请告知用户通过其服务管理器或外部主机重启。如果通知要求不要重启，就不要重启。';
+
 /**
  * Match the available tools and corpus; server recall must never fall through to the local worker.
  * Each runtime drops only the other runtime's line. The CMEM Pro and hosted-search lines stay in
  * both: a local session can also have the hosted Claude-Mem connector.
  */
-export function memoryInstructionsForRuntime(runtime: 'worker' | 'server', language?: string): string {
+export function memoryInstructionsForRuntime(
+  runtime: 'worker' | 'server',
+  language?: string,
+  options?: { workerManagedExternally?: boolean },
+): string {
   const instructions = language === 'zh' ? chineseMemoryInstructions : MEMORY_PLUGIN_INSTRUCTIONS;
   const otherRuntimePrefix = runtime === 'server' ? 'Worker ' : 'Server ';
-  return instructions.split('\n').filter((line) => !line.startsWith(otherRuntimePrefix)).join('\n');
+  const externalRestartLine = language === 'zh' ? chineseExternalWorkerRestartLine : EXTERNAL_WORKER_RESTART_LINE;
+  return instructions
+    .split('\n')
+    .filter((line) => !line.startsWith(otherRuntimePrefix))
+    .map((line) => (options?.workerManagedExternally && line.includes('`npx claude-mem restart`') ? externalRestartLine : line))
+    .join('\n');
 }
 
 export const WORK_STATE_RULE = [
@@ -87,12 +102,17 @@ export function mcpServerInstructions(options: {
   workStateEnabled: boolean;
   memoryInstructionsEnabled: boolean;
   repoIndexEnabled?: boolean;
+  workerManagedExternally?: boolean;
 }): string {
   const workStateRule = options.language === 'zh' ? chineseWorkStateRule : WORK_STATE_RULE;
   const repoIndexRule = options.language === 'zh' ? chineseRepoIndexTraceRule : REPO_INDEX_TRACE_RULE;
   return [
     options.workStateEnabled ? workStateRule : '',
-    options.memoryInstructionsEnabled ? memoryInstructionsForRuntime(options.runtime, options.language) : '',
+    options.memoryInstructionsEnabled
+      ? memoryInstructionsForRuntime(options.runtime, options.language, {
+        workerManagedExternally: options.workerManagedExternally,
+      })
+      : '',
     options.runtime === 'worker' && options.repoIndexEnabled ? repoIndexRule : '',
   ].filter(Boolean).join('\n\n');
 }

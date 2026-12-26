@@ -19,6 +19,7 @@ import { spoolWorkStateMcpInstruction, spoolWorkStateMcpResult } from '../cli/wo
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../shared/work-state-fields.js';
 import { ModeManager } from '../services/domain/ModeManager.js';
 import { SEARCH_FIRST_HINT } from '../shared/search-first.js';
+import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
 import { mcpServerInstructions } from '../shared/memory-instructions.js';
 import { claudeCodeAlreadyLoadsInstructions } from '../shared/claude-code-rules-import.js';
 
@@ -1583,13 +1584,15 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     isWorkStateBatchEnabled(loadFromFileOnce().CLAUDE_MEM_WORK_STATE_BATCH_ENABLED) ? 'true' : 'false'
   ];
   const runtime = selectRuntime();
-  const memoryInstructionsEnabled = loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false';
+  const settings = loadFromFileOnce();
+  const memoryInstructionsEnabled = settings.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false';
   const toolInstructions = mcpServerInstructions({
-    language: ModeManager.getInstance().languageForMode(loadFromFileOnce().CLAUDE_MEM_MODE),
+    language: ModeManager.getInstance().languageForMode(settings.CLAUDE_MEM_MODE),
     runtime,
     workStateEnabled: workStateRuleIncluded,
     memoryInstructionsEnabled,
     repoIndexEnabled: runtime === 'worker' && repoIndexTraceEnabled(),
+    workerManagedExternally: isWorkerAutostartDisabled(settings),
   });
   const instructions = claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions;
   const server = new Server(
