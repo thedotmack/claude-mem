@@ -23,6 +23,7 @@ import { executableFingerprint } from '../../shared/executable-fingerprint.js';
 import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommand, spawnHidden } from '../../shared/spawn.js';
 import { CODEX_DEFAULT_COMMAND, resolveCodexExecutable } from './codex-executable.js';
+import { isMissingStoreCli, lookupWindowsStoreCodex } from './codex-windows-store.js';
 import { ENV_PROXY_VARS, sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import { logger } from '../../utils/logger.js';
@@ -164,19 +165,24 @@ export function buildCodexAppServerArgs(): string[] {
  * The executable the app-server runs, before any cmd.exe wrapper. A bare
  * `codex` resolves through `lookupWindowsCommand` (a `where.exe` spawn) on
  * Windows and through PATH plus the usual install locations on POSIX (#7281).
- * An explicit setting is used as given. This is also what the restart
- * fingerprint reads, so a configured `codex.cmd` is fingerprinted itself and
- * never as cmd.exe.
+ * The Windows Store can move the bundled CLI on update. Only a missing
+ * package path can follow that move. Fingerprint the resolved executable
+ * or shim itself, never cmd.exe.
  */
 export function resolveCodexAppServerCommand(
   codexPath: string,
   platform: NodeJS.Platform = process.platform,
   findCommand: (command: string) => string | null = lookupWindowsCommand,
   findPosixCommand: (command: string) => string = command => resolveCodexExecutable(command, { platform }),
+  findStoreCommand: () => string | null = lookupWindowsStoreCodex,
 ): string {
-  if (codexPath !== CODEX_DEFAULT_COMMAND) return codexPath;
+  if (codexPath !== CODEX_DEFAULT_COMMAND) {
+    return platform === 'win32' && isMissingStoreCli(codexPath)
+      ? findStoreCommand() ?? codexPath
+      : codexPath;
+  }
   return platform === 'win32'
-    ? findCommand(CODEX_DEFAULT_COMMAND) ?? 'codex.cmd'
+    ? findCommand(CODEX_DEFAULT_COMMAND) ?? findStoreCommand() ?? 'codex.cmd'
     : findPosixCommand(codexPath);
 }
 
@@ -185,9 +191,10 @@ export function buildCodexAppServerLaunch(
   platform: NodeJS.Platform = process.platform,
   findCommand: (command: string) => string | null = lookupWindowsCommand,
   findPosixCommand: (command: string) => string = command => resolveCodexExecutable(command, { platform }),
+  findStoreCommand: () => string | null = lookupWindowsStoreCodex,
 ): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
   return buildResolvedCodexAppServerLaunch(
-    resolveCodexAppServerCommand(codexPath, platform, findCommand, findPosixCommand),
+    resolveCodexAppServerCommand(codexPath, platform, findCommand, findPosixCommand, findStoreCommand),
     platform,
   );
 }

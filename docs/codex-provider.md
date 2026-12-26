@@ -20,7 +20,7 @@ Optional settings:
 | --- | --- | --- |
 | `CLAUDE_MEM_CODEX_MODEL` | empty | Use Codex's default model, or name a model available to your subscription. |
 | `CLAUDE_MEM_CODEX_REASONING_EFFORT` | `low` | Reasoning effort. Override in `settings.json` or the environment when the selected model supports a different effort. |
-| `CLAUDE_MEM_CODEX_PATH` | `codex` | CLI executable, resolved through PATH unless an explicit path is supplied. Set it in `settings.json` or the environment; the settings API does not accept executable paths. |
+| `CLAUDE_MEM_CODEX_PATH` | `codex` | CLI executable. On Windows the default checks PATH first, then the registered Codex desktop package. If a Store update removes a configured versioned Codex package path, the next app-server launch looks up the installed version. Other explicit paths stay pinned. Set this in `settings.json` or the environment. The settings API does not accept executable paths. |
 
 Each request uses the observer's shared deadline, `CLAUDE_MEM_LLM_TIMEOUT_MS`
 (180 seconds by default); oversized-field condensation uses
