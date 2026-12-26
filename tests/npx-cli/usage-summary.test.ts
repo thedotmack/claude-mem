@@ -57,6 +57,9 @@ describe('buildUsageSummary (pure)', () => {
   it('drops invalid rows and floors fractional counts', () => {
     const s = buildUsageSummary([
       { d: '2026-02-30', obs: 1, tokens: 1 },   // not a real date
+      { d: '2026-13-01', obs: 1, tokens: 1 },
+      { d: '2026-00-10', obs: 1, tokens: 1 },
+      { d: '2026-09-32', obs: 1, tokens: 1 },
       { d: '2026/09/10', obs: 1, tokens: 1 },   // wrong format
       { d: 20260910, obs: 1, tokens: 1 },       // not a string
       { d: '2026-09-11', obs: -1, tokens: 1 },  // negative
