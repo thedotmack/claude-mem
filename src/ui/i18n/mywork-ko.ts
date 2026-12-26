@@ -1355,4 +1355,10 @@ export const myworkKo: Record<string, string> = {
   'Personal app · off by default': '개인 앱 · 기본값 꺼짐',
   'Developer tools': '개발 도구',
   'Personal apps (excluded by default)': '개인 앱 (기본적으로 제외됨)',
+  '{count} collision': '충돌 {count}건',
+  '{count} collisions': '충돌 {count}건',
+  'No open tasks': '진행 중인 작업 없음',
+  '{count} team alert': '팀 알림 {count}건',
+  '{count} team alerts': '팀 알림 {count}건',
+  'Page {page} of {total}': '{page} / {total}페이지',
 };

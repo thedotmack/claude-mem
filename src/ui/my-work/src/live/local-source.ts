@@ -11,8 +11,8 @@ import { ruleVersion } from './rule-actions.ts'
 import { getConnectionStatus, LOCAL_FEED_STALE_AFTER_MS, type ConnectionStatus } from './connection-status.ts'
 import { browserHostname, browserVisibility, isServedFromCloud, type PageVisibility } from './served-from.ts'
 import { conflictReason, readReviewResponse, readSaveReceipt, type ReviewResult } from './review-response.ts'
-import { toWorkModel } from './to-work-model.ts'
-import type { ConversationContinuationEvent, MappedWorkModel, RuleSaveResult, WorkDataSource, WorkModel } from './work-data-source.ts'
+import { toTeamBoardSnapshot, toWorkModel, type TeamBrainBoardInput } from './to-work-model.ts'
+import type { ConversationContinuationEvent, MappedWorkModel, RuleSaveResult, TeamBoardSnapshot, WorkDataSource, WorkModel } from './work-data-source.ts'
 import { applySseFrame } from './parse-sse-frame.ts'
 import {
   ConversationSendRefusedError, conversationRouteFailureSentence, isConversationSendRefusal,
@@ -39,6 +39,8 @@ export interface LocalSourceOptions {
   visibility?: PageVisibility
   /** Where the browser says the page is being unloaded, with 'pagehide' (default `window`). See openConversationInApp. */
   pageUnload?: PageUnload
+  /** Controls optional TeamBrain board polling in local mode (enabled by default in browser, disabled in headless tests unless opted in). */
+  teamBoardOptions?: { enabled?: boolean; timeoutMs?: number; pollIntervalMs?: number }
 }
 
 /** What fires 'pagehide' as this page is unloaded: a reload, a closed tab, or a navigation away. */
@@ -74,10 +76,15 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
   const WORK_VIEW_STOP_CONVERSATION_CONTINUATION_URL = '/api/work-view/conversations/stop'
   const WORK_VIEW_OPEN_CONVERSATION_IN_APP_URL = '/api/work-view/conversations/open-in-app'
   const WORK_VIEW_STOP_OPENING_CONVERSATION_IN_APP_URL = '/api/work-view/conversations/open-in-app/stop'
+  const TEAMBRAIN_STATUS_URL = '/api/teambrain/status'
+  const TEAMBRAIN_BOARD_URL = '/api/teambrain/board'
   const CONTENT_FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/
   const CONNECTION_TICK_MS = 1000
   const sharedOwner = options.sharedOwner ?? sharedViewerOwner()
   const SOURCE_KIND = sharedOwner || isServedFromCloud(options.hostname ?? browserHostname() ?? 'localhost') ? 'cloud' : 'local'
+  const teamBoardEnabled = SOURCE_KIND === 'local' && !sharedOwner && (options.teamBoardOptions?.enabled ?? browserWindow() !== undefined)
+  const teamBoardTimeoutMs = options.teamBoardOptions?.timeoutMs ?? 5_000
+  const teamBoardPollIntervalMs = options.teamBoardOptions?.pollIntervalMs ?? 30_000
   const AGING_TICK_MS = 60_000
   /** The worker's SSE `retry: 1000`. */
   const STREAM_REOPEN_AFTER_MS = 1000
@@ -105,6 +112,8 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
   /** The newest snapshot accepted, kept so the aging timer can re-map it as time passes. */
   let latestSnapshot: WorkViewSnapshot | null = null
   let latestModel: MappedWorkModel | null = null
+  let latestTeamBoard: TeamBoardSnapshot | undefined = undefined
+  let teamBoardInFlight: Promise<void> | null = null
   let latestOverviewSignature: string | null = null
   let latestCloudRevision: string | null = null
   let legacyMode = false
@@ -124,10 +133,19 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
   // Accepted models are immutable. Connection-only wrappers share their content signature,
   // so bootstrap and publication do not serialize the same request list again.
   const modelSignatures = new WeakMap<object, string>()
+  function withTeamBoard(mapped: MappedWorkModel, board: TeamBoardSnapshot | undefined): MappedWorkModel {
+    if (!board) {
+      if (!mapped.teamBoard) return mapped
+      const { teamBoard: _removed, ...rest } = mapped
+      return rest
+    }
+    return mapped.teamBoard === board ? mapped : { ...mapped, teamBoard: board }
+  }
+
   function modelSignature(model: MappedWorkModel | WorkViewOverviewModel): string {
     let signature = modelSignatures.get(model)
     if (signature === undefined) {
-      signature = JSON.stringify([model.agents, model.devices, model.people, model.requests, model.requestReadErrors, model.unlinkedWorkCount, model.sourceHealth, model.focusAreas, model.otherAsks, model.currentPeriod, model.pastPeriods, model.goalsReadError, model.lastRuns, model.refresh, model.rules, model.ruleScopes, model.rulesLearning, model.rulesFile, model.rulesReadError, model.buildStory, model.sharedState])
+      signature = JSON.stringify([model.agents, model.devices, model.people, model.requests, model.requestReadErrors, model.unlinkedWorkCount, model.sourceHealth, model.focusAreas, model.otherAsks, model.currentPeriod, model.pastPeriods, model.goalsReadError, model.lastRuns, model.refresh, model.rules, model.ruleScopes, model.rulesLearning, model.rulesFile, model.rulesReadError, model.buildStory, model.sharedState, model.teamBoard])
       modelSignatures.set(model, signature)
     }
     return signature
@@ -137,8 +155,9 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
     getConnectionStatus({ ...connectionEvidence, now: performance.now(), wallNow: Date.now(), where: SOURCE_KIND })
 
   const withConnection = (mapped: MappedWorkModel): WorkModel => {
-    const model: WorkModel = { ...mapped, sourceKind: SOURCE_KIND, connection: currentConnectionStatus() }
-    modelSignatures.set(model, modelSignature(mapped))
+    const withBoard = withTeamBoard(mapped, latestTeamBoard)
+    const model: WorkModel = { ...withBoard, sourceKind: SOURCE_KIND, connection: currentConnectionStatus() }
+    modelSignatures.set(model, modelSignature(withBoard))
     return model
   }
 
@@ -170,7 +189,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
     modelVersion++
     latestSnapshot = snapshot
     latestOverviewSignature = null
-    latestModel = toWorkModel(snapshot, Date.now())
+    latestModel = withTeamBoard(toWorkModel(snapshot, Date.now()), latestTeamBoard)
     if (sharedOwner || fromEvent || connectionEvidence.lastEventAt === null) recordSourceHealth(snapshot.source, snapshot.generatedAt)
     recordSync(snapshot.sync, expectedSyncVersion)
     return withConnection(latestModel)
@@ -184,10 +203,11 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
     recordSync(overview.sync, expectedSyncVersion)
     // A transport revision does not include clock-derived labels. Compare the actual
     // compact content, before allocating the full request shapes and empty detail arrays.
-    const signature = `overview:${modelSignature(overview.model)}`
+    const teamBoardSig = latestTeamBoard ? JSON.stringify(latestTeamBoard) : ''
+    const signature = `overview:${modelSignature(overview.model)}:${teamBoardSig}`
     if (latestModel && signature === latestOverviewSignature) return withConnection(latestModel)
     latestOverviewSignature = signature
-    latestModel = expandWorkViewOverview(overview)
+    latestModel = withTeamBoard(expandWorkViewOverview(overview), latestTeamBoard)
     modelSignatures.set(latestModel, signature)
     const live = new Map(latestModel.requests.map((request) => [request.id, request.detailRevision ?? request.contentFingerprint ?? '']))
     for (const [id, cached] of detailCache) if (live.get(id) !== cached.fingerprint) detailCache.delete(id)
@@ -389,6 +409,78 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
     },
   }
 
+  /** Bounded, fail-open TeamBrain fetch: never blocks or fails local My Work load. */
+  async function fetchJsonBounded(url: string): Promise<{ ok: boolean; status: number; body: unknown } | null> {
+    const controller = new AbortController()
+    activeReads.add(controller)
+    const timer = setTimeout(() => controller.abort(new DOMException('TeamBrain request timed out.', 'TimeoutError')), teamBoardTimeoutMs)
+    try {
+      const response = await fetchImpl(url, { cache: 'no-store', signal: controller.signal })
+      let body: unknown = null
+      try { body = await response.json() } catch { /* Non-JSON response leaves body null. */ }
+      return { ok: response.ok, status: response.status, body }
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+      activeReads.delete(controller)
+    }
+  }
+
+  function applyTeamBoardUpdate(nextBoard: TeamBoardSnapshot | undefined, generation: number) {
+    if (generation !== streamGeneration) return
+    if (JSON.stringify(nextBoard) === JSON.stringify(latestTeamBoard)) return
+    latestTeamBoard = nextBoard
+    latestOverviewSignature = null
+    if (!latestModel) return
+    latestModel = withTeamBoard(latestModel, latestTeamBoard)
+    publishModel?.(withConnection(latestModel))
+  }
+
+  function refreshTeamBoard(): Promise<void> {
+    if (!teamBoardEnabled) return Promise.resolve()
+    if (teamBoardInFlight) return teamBoardInFlight
+    const generation = streamGeneration
+    const pending = (async () => {
+      const statusAnswer = await fetchJsonBounded(TEAMBRAIN_STATUS_URL)
+      if (!statusAnswer || generation !== streamGeneration) return
+      if (!statusAnswer.ok) {
+        if (statusAnswer.status === 403 || statusAnswer.status === 404 || statusAnswer.status === 409) {
+          applyTeamBoardUpdate(undefined, generation)
+        }
+        return
+      }
+      const statusBody = statusAnswer.body as { configured?: unknown; selectedTeamId?: unknown; teams?: unknown } | null
+      if (!statusBody || statusBody.configured !== true || !Array.isArray(statusBody.teams)) {
+        applyTeamBoardUpdate(undefined, generation)
+        return
+      }
+      const teams = statusBody.teams.filter((entry): entry is { id: string; name?: unknown } =>
+        typeof entry === 'object' && entry !== null && typeof (entry as { id?: unknown }).id === 'string' && (entry as { id: string }).id.length > 0)
+      const selectedId = typeof statusBody.selectedTeamId === 'string' ? statusBody.selectedTeamId.trim().toLowerCase() : ''
+      const activeTeam = (selectedId ? teams.find((team) => team.id.toLowerCase() === selectedId) : undefined) ?? teams[0]
+      if (!activeTeam) {
+        applyTeamBoardUpdate(undefined, generation)
+        return
+      }
+      const boardAnswer = await fetchJsonBounded(`${TEAMBRAIN_BOARD_URL}?team_id=${encodeURIComponent(activeTeam.id)}`)
+      if (!boardAnswer || generation !== streamGeneration) return
+      if (!boardAnswer.ok) {
+        if (boardAnswer.status === 403 || boardAnswer.status === 404 || boardAnswer.status === 409) {
+          applyTeamBoardUpdate(undefined, generation)
+        }
+        return
+      }
+      const boardBody = boardAnswer.body as { lists?: unknown; findings?: unknown } | null
+      if (!boardBody || !Array.isArray(boardBody.lists) || !Array.isArray(boardBody.findings)) return
+      const teamName = typeof activeTeam.name === 'string' && activeTeam.name.trim() ? activeTeam.name.trim() : activeTeam.id
+      const mappedBoard = toTeamBoardSnapshot({ id: activeTeam.id, name: teamName }, boardBody as TeamBrainBoardInput)
+      applyTeamBoardUpdate(mappedBoard, generation)
+    })().finally(() => { if (teamBoardInFlight === pending) teamBoardInFlight = null })
+    teamBoardInFlight = pending
+    return pending
+  }
+
   const localSource: WorkDataSource = {
     sourceKind: SOURCE_KIND,
     ...conversationContinuation,
@@ -399,6 +491,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
 
     /** app.js `refresh`: when an SSE snapshot arrived while this read was in flight, the event's newer model wins. */
     async loadWorkModel() {
+      void refreshTeamBoard()
       if (!initialRead) {
         const waiting = firstEvent
         const generation = streamGeneration
@@ -737,7 +830,10 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
           if (currentStream.readyState === 2 /* EventSource.CLOSED */) scheduleReconnect(currentStream)
         }
       }
-      if (!pageHidden()) openStream()
+      if (!pageHidden()) {
+        openStream()
+        void refreshTeamBoard()
+      }
 
       // Cloud only. Hidden: close the stream and cancel a pending reopen (so none can open while hidden);
       // the local label-aging timer below also skips its work. Shown: reopen the stream, whose first event is the current overview
@@ -775,6 +871,9 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
       const agingTimer = setInterval(() => {
         if (!pageHidden() && latestSnapshot) sendIfChanged(withConnection(toWorkModel(latestSnapshot, Date.now())))
       }, AGING_TICK_MS)
+      const teamBoardTimer = teamBoardEnabled && teamBoardPollIntervalMs > 0
+        ? setInterval(() => { if (!pageHidden() && generation === streamGeneration) void refreshTeamBoard() }, teamBoardPollIntervalMs)
+        : undefined
 
       return () => {
         waiting.resolve(null)
@@ -783,6 +882,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
         stream?.close()
         clearInterval(connectionTimer)
         clearInterval(agingTimer)
+        if (teamBoardTimer !== undefined) clearInterval(teamBoardTimer)
         stopActivity()
         if (generation !== streamGeneration) return
         streamGeneration++
