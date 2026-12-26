@@ -352,6 +352,18 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     reasoningOff: 'effort-none',
   },
   {
+    id: 'voight',
+    label: 'Voight (voight.xyz)',
+    baseUrl: 'https://gateway.voight.xyz/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids carry a maker prefix and are passed verbatim.
+    defaultModel: 'qwen/qwen4-35b-a3b',
+    requiresApiKey: true,
+    hint: 'Key from dashboard.voight.xyz/keys; default model qwen/qwen4-35b-a3b (131K context), live catalog with prices at GET gateway.voight.xyz/v1/models, no key needed.',
+    // `reasoning_effort: "none"` turns thinking off on the default model.
+    reasoningOff: 'effort-none',
+  },
+  {
     id: 'cheaper-inference',
     label: 'Cheaper Inference',
     baseUrl: 'https://api.cheaperinference.com/v1',

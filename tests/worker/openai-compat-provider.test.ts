@@ -165,6 +165,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['atlara', 'https://api.atlara.ai/v1', 'DeepSeek-V4.1-Flash'],
     ['flatkey', 'https://router.flatkey.ai/v1', 'deepseek-v4-1-flash-1214'],
     ['gmicloud', 'https://api.gmi-serving.com/v1', 'deepseek-ai/DeepSeek-V4.1-Flash'],
+    ['voight', 'https://gateway.voight.xyz/v1', 'qwen/qwen4-35b-a3b'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
@@ -191,6 +192,11 @@ describe('resolveOpenAICompatConfig', () => {
 
   it('turns thinking off on Flatkey with the effort value its default model follows', () => {
     expect(openAICompatReasoningBody(resolveOpenAICompatPreset('flatkey').reasoningOff))
+      .toEqual({ reasoning_effort: 'none' });
+  });
+
+  it('turns thinking off on Voight with the effort value its default model follows', () => {
+    expect(openAICompatReasoningBody(resolveOpenAICompatPreset('voight').reasoningOff))
       .toEqual({ reasoning_effort: 'none' });
   });
 

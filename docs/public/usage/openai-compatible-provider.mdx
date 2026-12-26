@@ -146,6 +146,7 @@ endpoint or model you pinned yourself.
 | `sidehop` | `https://api.sidehop.com/v1` | yes |
 | `atlara` | `https://api.atlara.ai/v1` | yes |
 | `flatkey` | `https://router.flatkey.ai/v1` | yes |
+| `voight` | `https://gateway.voight.xyz/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `gmicloud` | `https://api.gmi-serving.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
@@ -1152,6 +1153,40 @@ and 9 of its [privacy policy](https://flatkey.ai/privacy).
 preset sends `reasoning_effort: "none"`. Models that always think, such as
 `glm-5.4`, do not accept that value: set `CLAUDE_MEM_OPENAI_COMPAT_REASONING` to
 `on` for them.
+
+## Voight
+
+[Voight](https://voight.xyz) is an AI gateway: one OpenAI-compatible API key for
+open and commercial models from Qwen, Z.ai, Google, Mistral, Meta and others, at
+`https://gateway.voight.xyz/v1`. Model ids carry a maker prefix, such as
+`qwen/qwen4-35b-a3b` (the preset's default) or `z-ai/glm-5.3-flash`, and are
+passed verbatim. The list with prices is at
+[voight.xyz/models](https://voight.xyz/models), no account needed. Billing is
+per token from a prepaid balance. Keys come from
+[API keys](https://dashboard.voight.xyz/keys); setup notes are in
+[the Voight docs](https://docs.voight.xyz/gateway/quickstart).
+
+Voight is operated by Galaxyhub Labs Inc., a Delaware corporation, and its
+[terms](https://docs.voight.xyz/legal/terms) are governed by Delaware law.
+Observer inputs can include code and tool output. They go through the gateway to
+the service that runs the model, which handles them under its own policies.
+Voight records the numbers of each call (model, tokens, cost, timing) and its
+error message if it fails, not the content of prompts or answers. See the
+[privacy policy](https://docs.voight.xyz/legal/privacy).
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "voight",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Voight key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen/qwen4-35b-a3b"
+}
+```
+
+`qwen/qwen4-35b-a3b` thinks before it answers unless told not to, so the preset
+sends `reasoning_effort: "none"`. Models that always think, such as
+`z-ai/glm-5.3-flash`, do not accept that value: set
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING` to `on` for them.
 
 ## Cheaper Inference
 

@@ -44,6 +44,7 @@ export const OPENAI_COMPAT_PRESET_OPTIONS: readonly OpenAICompatPresetOption[] =
   { id: 'sidehop', label: 'Sidehop (sidehop.com)', baseUrl: 'https://api.sidehop.com/v1', defaultModel: 'minimax-m3.1-flash' },
   { id: 'atlara', label: 'Atlara (atlara.ai)', baseUrl: 'https://api.atlara.ai/v1', defaultModel: 'DeepSeek-V4.1-Flash' },
   { id: 'flatkey', label: 'Flatkey (flatkey.ai)', baseUrl: 'https://router.flatkey.ai/v1', defaultModel: 'deepseek-v4-1-flash-1214' },
+  { id: 'voight', label: 'Voight (voight.xyz)', baseUrl: 'https://gateway.voight.xyz/v1', defaultModel: 'qwen/qwen4-35b-a3b' },
   { id: 'cheaper-inference', label: 'Cheaper Inference', baseUrl: 'https://api.cheaperinference.com/v1', defaultModel: 'gpt-5.4-mini' },
   { id: 'gmicloud', label: 'GMI Cloud (gmicloud.ai)', baseUrl: 'https://api.gmi-serving.com/v1', defaultModel: 'deepseek-ai/DeepSeek-V4.1-Flash' },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
