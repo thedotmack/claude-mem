@@ -944,6 +944,8 @@ export interface OpenAICompatCheckStatus {
   model?: string;
   /** Active named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES, when one resolved. */
   profileName?: string;
+  /** Resolved same-endpoint fallback models for the active named profile (names only, never credentials). */
+  fallbackModels?: readonly string[];
   /** Aggregated parser or selector warning when the primary profile did not resolve cleanly. */
   profileWarning?: string;
 }
@@ -1229,12 +1231,15 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
     if (compat.requiresKey && !compat.hasKey) {
       return { name, status: 'warn', detail: missingKeyDetail, required: false };
     }
+    const fallbackSuffix = compat.fallbackModels && compat.fallbackModels.length > 0
+      ? `, fallbacks: ${compat.fallbackModels.join(', ')}`
+      : '';
     return {
       name,
       status: 'ok',
       detail: (compat.profileName
-        ? `openai-compatible (profile: ${compat.profileName}, ${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`
-        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`) + profileWarning,
+        ? `openai-compatible (profile: ${compat.profileName}, ${compat.model}${fallbackSuffix} via ${compat.endpointUrl || 'configured endpoint'})`
+        : `openai-compatible (${compat.model}${fallbackSuffix} via ${compat.endpointUrl || 'configured endpoint'})`) + profileWarning,
       required: false,
     };
   }
@@ -1726,6 +1731,9 @@ export async function runDoctorCommand(): Promise<void> {
       model: compatModel,
       ...(compatEffective.fromProfile && compatEffective.profileName
         ? { profileName: compatEffective.profileName }
+        : {}),
+      ...(compatEffective.fromProfile && compatEffective.fallbackModels && compatEffective.fallbackModels.length > 0
+        ? { fallbackModels: compatEffective.fallbackModels }
         : {}),
       ...(compatEffective.warning ? { profileWarning: compatEffective.warning } : {}),
     },

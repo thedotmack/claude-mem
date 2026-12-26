@@ -204,6 +204,8 @@ export interface OpenAICompatConfig {
   profileName?: string;
   /** Internal: explicit keyIndexes bound to this named profile, for failover identity checks. */
   profileKeyIndexes?: readonly number[];
+  /** Internal: same-endpoint fallback models declared on the active named profile. */
+  profileFallbackModels?: readonly string[];
   /**
    * Internal: this endpoint was usable, but every model candidate it had was
    * an id it had already refused, so `model` is empty. Not set when nothing was
@@ -1392,6 +1394,7 @@ export function resolveOpenAICompatConfig(
     ...(extraBody ? { extraBody } : {}),
     ...(!useOverride && effective.profileName ? { profileName: effective.profileName } : {}),
     ...(!useOverride && effective.keyIndexes ? { profileKeyIndexes: effective.keyIndexes } : {}),
+    ...(!useOverride && effective.fallbackModels !== undefined ? { profileFallbackModels: effective.fallbackModels } : {}),
     ...(allModelsRefused ? { allModelsRefused: true } : {}),
     ...(explicitModelRefused ? { explicitModelRefused: true } : {}),
     ...(defaultDisabled ? { defaultDisabled: true } : {}),
