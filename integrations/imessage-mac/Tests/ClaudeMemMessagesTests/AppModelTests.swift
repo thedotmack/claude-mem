@@ -307,6 +307,27 @@ final class AppModelTests: XCTestCase {
     }
 
     @MainActor
+    func testContactsBannerShowsUntilNamesLoadOrEveryChatIsNamed() throws {
+        let suite = "ClaudeMemMessagesTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults)
+        // The helper names groups and leaves people unnamed, like the real
+        // list before Contacts names are loaded.
+        model.chats = [chat("group", "AGI IRL", group: true), chat("person", "Phone ending 1234")]
+        XCTAssertEqual(model.unnamedChatCount, 1)
+        model.contactsAccess = .unknown
+        XCTAssertTrue(model.showsContactsBanner)
+        model.contactsAccess = .denied
+        XCTAssertTrue(model.showsContactsBanner)
+        model.contactsAccess = .granted
+        XCTAssertFalse(model.showsContactsBanner)
+        model.contactsAccess = .unknown
+        model.chats = [chat("group", "AGI IRL", group: true)]
+        XCTAssertFalse(model.showsContactsBanner)
+    }
+
+    @MainActor
     private func chat(_ guid: String, _ name: String, group: Bool = false, observed: Bool = false, at: String? = nil, members: [String] = []) -> ChatItem {
         ChatItem(guid: guid, name: name, named: group, isGroup: group, service: "iMessage",
                  members: members, messageCount: at == nil ? 0 : 1, lastMessageAt: at,
