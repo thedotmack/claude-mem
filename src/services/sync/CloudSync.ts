@@ -846,12 +846,13 @@ export function nativeContentSpec(
   kind: ContentKind,
   account?: string,
   uploadAfterEpochMs?: number | null,
+  applyTopOfMindPushGate = true,
 ) {
   const effectiveUploadAfterMs = readAccountUploadAfterEpochMs(
     db,
     uploadAfterEpochMs == null ? undefined : String(uploadAfterEpochMs),
   );
-  const exclusions = accountExclusionsForDb(db, effectiveUploadAfterMs);
+  const exclusions = accountExclusionsForDb(db, effectiveUploadAfterMs, applyTopOfMindPushGate);
   const specs = contentKindSpecs(kind === 'prompt' ? workspaceAccountSql(db, account) : undefined, exclusions);
   const spec = specs.find(item => item.kind === kind);
   if (!spec) throw new Error('Unsupported content kind');
