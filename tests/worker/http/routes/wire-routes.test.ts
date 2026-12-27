@@ -12,33 +12,12 @@ import { renderRulesFile, type SavedRule } from '../../../../src/services/work-v
 
 // POST /api/wire/tool-observations (wire gateway Endless Mode), driven through
 // the route's own validation middleware and handler against an in-memory store.
-function capturePostChain(routes: WireRoutes, targetPath: string): (req: Request, res: Response) => void {
-  let middleware: ((req: Request, res: Response, next: () => void) => void) | undefined;
-  let handler: ((req: Request, res: Response) => void) | undefined;
-  const app = {
-    get: mock(() => {}),
-    post: mock((path: string, ...rest: any[]) => {
-      if (path !== targetPath) return;
-      middleware = rest[0];
-      handler = rest[1];
-    }),
-  };
-  routes.setupRoutes(app as any);
-  if (!handler || !middleware) throw new Error(`Handler not registered for ${targetPath}`);
-  return (req: Request, res: Response): void => {
-    let nextCalled = false;
-    middleware!(req, res, () => { nextCalled = true; });
-    if (nextCalled) handler!(req, res);
-  };
-}
-
-function captureGetChain(routes: WireRoutes, targetPath: string): (req: Request, res: Response) => void {
+function captureChain(method: 'get' | 'post', routes: WireRoutes, targetPath: string): (req: Request, res: Response) => void {
   let handlers: Array<(req: Request, res: Response, next: () => void) => void> = [];
-  const app = {
-    get: mock((path: string, ...rest: any[]) => { if (path === targetPath) handlers = rest; }),
-    post: mock(() => {}),
-  };
-  routes.setupRoutes(app as any);
+  const register = (registered: string) => mock((path: string, ...rest: any[]) => {
+    if (registered === method && path === targetPath) handlers = rest;
+  });
+  routes.setupRoutes({ get: register('get'), post: register('post') } as any);
   if (handlers.length === 0) throw new Error(`Handler not registered for ${targetPath}`);
   return (req: Request, res: Response): void => {
     for (const handler of handlers) {
@@ -67,13 +46,13 @@ describe('POST /api/wire/tool-observations', () => {
     store.close();
   });
 
-  function lookup(body: Record<string, unknown>): { status: number; body: any } {
+  function lookup(body: Record<string, unknown>, requestHeaders: Record<string, string> = {}): { status: number; body: any } {
     const routes = new WireRoutes({ getSessionStore: () => store } as any);
-    const handler = capturePostChain(routes, '/api/wire/tool-observations');
+    const handler = captureChain('post', routes, '/api/wire/tool-observations');
     let status = 200;
     const json = mock((payload: unknown) => payload);
     const statusMock = mock((code: number) => { status = code; return { json }; });
-    handler({ path: '/api/wire/tool-observations', query: {}, body } as any, { json, status: statusMock } as any);
+    handler({ path: '/api/wire/tool-observations', query: {}, body, header: (name: string) => requestHeaders[name.toLowerCase()] } as any, { json, status: statusMock } as any);
     return { status, body: json.mock.calls.at(-1)?.[0] };
   }
 
@@ -83,6 +62,17 @@ describe('POST /api/wire/tool-observations', () => {
       toolInput: '{"path":"a.ts"}', toolResponse: 'x'.repeat(50_000),
     });
   }
+
+  it('refuses a browser page, which could otherwise read the observations through CORS', () => {
+    toolUse('call_1');
+    const body = { platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: ['call_1'] };
+    for (const requestHeaders of [{ origin: 'http://localhost:3000' }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site' }]) {
+      const refused = lookup(body, requestHeaders as Record<string, string>);
+      expect(refused.status).toBe(403);
+      expect(refused.body).toEqual({ error: 'This route is not served to browser pages.' });
+    }
+    expect(lookup(body).body.captured).toEqual(['call_1']);
+  });
 
   it('answers each linked tool use with its observation, never the tool bodies, and leaves unlinked ones out', () => {
     toolUse('call_1');
@@ -264,7 +254,7 @@ describe('GET /api/wire/header', () => {
     } = {},
   ): Promise<{ status: number; body: any }> {
     const routes = new WireRoutes({ getSessionStore: () => { throw new Error('not used'); } } as any, { rulesFilePath, contextReader });
-    const handler = captureGetChain(routes, '/api/wire/header');
+    const handler = captureChain('get', routes, '/api/wire/header');
     let status = 200;
     const json = mock((payload: unknown) => payload);
     const statusMock = mock((code: number) => { status = code; return { json }; });

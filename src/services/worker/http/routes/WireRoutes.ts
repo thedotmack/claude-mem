@@ -69,7 +69,8 @@ export class WireRoutes extends BaseRouteHandler {
   }
 
   setupRoutes(app: express.Application): void {
-    app.post('/api/wire/tool-observations', validateBody(toolObservationsSchema), this.handleToolObservations.bind(this));
+    // Saved observations are private too. The gateway and the Claude Code mod ask from outside a browser.
+    app.post('/api/wire/tool-observations', refuseBrowserPages, validateBody(toolObservationsSchema), this.handleToolObservations.bind(this));
     // The owner's rules are private: only this computer may read them, and never a browser page on it.
     app.get('/api/wire/header', workViewLoopbackOnly, refuseBrowserPages, this.handleHeader.bind(this));
   }
@@ -136,12 +137,12 @@ export class WireRoutes extends BaseRouteHandler {
 
 /**
  * 403 for any browser request: a page on this computer could otherwise read
- * the rules through CORS. The gateway calls this route server-side, with no
- * Origin header.
+ * the rules and the observations through CORS. The gateway and the Claude Code
+ * mod call these routes server-side, with no Origin header.
  */
 function refuseBrowserPages(req: Request, res: Response, next: NextFunction): void {
   if (req.header('origin') !== undefined || req.header('sec-fetch-site') === 'cross-site') {
-    res.status(403).json({ error: 'The wire header is not served to browser pages.' });
+    res.status(403).json({ error: 'This route is not served to browser pages.' });
     return;
   }
   next();
