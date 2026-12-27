@@ -3,6 +3,8 @@ import { dirname } from 'path';
 import { logger } from '../../utils/logger.js';
 import { readJsonFileWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 
+export type PendingToolCall = { toolName: string; toolInput?: unknown; cwd?: string };
+
 export interface TranscriptWatchState {
   offsets: Record<string, number>;
   /** Device/inode pair belonging to each checkpoint; absent in legacy state. */
@@ -18,11 +20,10 @@ export interface TranscriptWatchState {
   codexForkStarted?: Record<string, boolean>;
   /**
    * Each file's tool calls still waiting for their results, by session key
-   * and tool id, so a result retried after a restart keeps its tool's name and
-   * input. An input larger than MAX_SAVED_TOOL_INPUT_BYTES is saved as the name
-   * alone.
+   * and tool id. Only a call made outside the file's current directory needs
+   * its own cwd on disk. Inputs larger than MAX_SAVED_TOOL_INPUT_BYTES are omitted.
    */
-  pendingTools?: Record<string, Record<string, Record<string, { toolName: string; toolInput?: unknown }>>>;
+  pendingTools?: Record<string, Record<string, Record<string, PendingToolCall>>>;
   /**
    * zstd files only: the unterminated JSONL prefix a durable offset has
    * advanced past. zstd frames are only resumable at frame boundaries, so when
@@ -80,19 +81,27 @@ export function loadWatchState(statePath: string): TranscriptWatchState {
     if (parsed.headerFingerprints !== undefined) state.headerFingerprints = continuation(normalizeMap(parsed.headerFingerprints, text));
     if (parsed.codexForkStarted !== undefined) state.codexForkStarted = continuation(normalizeMap(parsed.codexForkStarted,
       (value): value is boolean => typeof value === 'boolean'));
+    if (parsed.cwds !== undefined) state.cwds = continuation(normalizeMap(parsed.cwds, text));
     if (parsed.pendingTools !== undefined) {
       const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-      const tool = (value: unknown): value is { toolName: string; toolInput?: unknown } =>
+      const tool = (value: unknown): value is PendingToolCall =>
         record(value) && typeof value.toolName === 'string' && value.toolName.length > 0;
+      const restoreCalls = (file: string, tools: unknown) => {
+        const calls = normalizeMap(tools, tool);
+        // Resolve the checkpoint's directory before a new turn can replace it.
+        for (const call of Object.values(calls)) {
+          if (!text(call.cwd) || !call.cwd.trim()) call.cwd = state.cwds?.[file];
+        }
+        return calls;
+      };
       state.pendingTools = Object.fromEntries(
         Object.entries(continuation(normalizeMap(parsed.pendingTools, record))).map(([file, sessions]) => [
           file, Object.fromEntries(Object.entries(normalizeMap(sessions, record)).map(([session, tools]) => [
-            session, normalizeMap(tools, tool),
+            session, restoreCalls(file, tools),
           ])),
         ]),
       );
     }
-    if (parsed.cwds !== undefined) state.cwds = continuation(normalizeMap(parsed.cwds, text));
     return state;
   } catch (error) {
     logger.warn('TRANSCRIPT', 'Failed to load watch state, starting fresh', {
@@ -106,27 +115,27 @@ export function loadWatchState(statePath: string): TranscriptWatchState {
 /** A pending tool call's input is saved only up to this many bytes of JSON (a Write's input is the whole file). */
 const MAX_SAVED_TOOL_INPUT_BYTES = 64 * 1024;
 
-type PendingToolCall = { toolName: string; toolInput?: unknown };
 const savedToolCalls = new WeakMap<PendingToolCall, PendingToolCall>();
 
-/** What the state file keeps of a pending tool call: all of it, or its name alone when its input is large. */
-function savedToolCall(tool: PendingToolCall): PendingToolCall {
+/** Cache the bounded input independently of the file's changing directory. */
+function savedToolCall(tool: PendingToolCall, fileCwd?: string): PendingToolCall {
   let saved = savedToolCalls.get(tool);
   if (!saved) {
     const inputBytes = tool.toolInput === undefined ? 0 : Buffer.byteLength(JSON.stringify(tool.toolInput) ?? '');
-    saved = inputBytes <= MAX_SAVED_TOOL_INPUT_BYTES ? tool : { toolName: tool.toolName };
+    saved = { toolName: tool.toolName };
+    if (inputBytes <= MAX_SAVED_TOOL_INPUT_BYTES) saved.toolInput = tool.toolInput;
     savedToolCalls.set(tool, saved);
   }
-  return saved;
+  return tool.cwd && tool.cwd !== fileCwd ? { ...saved, cwd: tool.cwd } : saved;
 }
 
-function savedPendingTools(pendingTools: NonNullable<TranscriptWatchState['pendingTools']>): NonNullable<TranscriptWatchState['pendingTools']> {
+function savedPendingTools(pendingTools: NonNullable<TranscriptWatchState['pendingTools']>, cwds: TranscriptWatchState['cwds']): NonNullable<TranscriptWatchState['pendingTools']> {
   const saved: NonNullable<TranscriptWatchState['pendingTools']> = {};
   for (const [file, sessions] of Object.entries(pendingTools)) {
     saved[file] = {};
     for (const [session, tools] of Object.entries(sessions)) {
       saved[file][session] = {};
-      for (const [id, tool] of Object.entries(tools)) saved[file][session][id] = savedToolCall(tool);
+      for (const [id, tool] of Object.entries(tools)) saved[file][session][id] = savedToolCall(tool, cwds?.[file]);
     }
   }
   return saved;
@@ -138,7 +147,7 @@ export function saveWatchState(statePath: string, state: TranscriptWatchState): 
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });
     }
-    const saved = state.pendingTools ? { ...state, pendingTools: savedPendingTools(state.pendingTools) } : state;
+    const saved = state.pendingTools ? { ...state, pendingTools: savedPendingTools(state.pendingTools, state.cwds) } : state;
     // Pending tool inputs may contain credentials: keep both new and replaced
     // state files private from the first byte written.
     writeJsonFileAtomic(statePath, saved, { mode: 0o600 });
