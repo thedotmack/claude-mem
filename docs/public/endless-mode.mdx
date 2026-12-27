@@ -1,0 +1,101 @@
+---
+title: "Endless Mode"
+description: "Keep long sessions small: finished tool work leaves the conversation and one timeline line per observation stands in its place"
+---
+
+# Endless Mode
+
+A coding agent resends every tool call and result of a session on every
+request. Endless Mode takes finished tool work out of the conversation once
+claude-mem has written an observation for it, and leaves that observation's
+timeline line in its place. The full observation is still in memory, and the
+agent can open it by its id.
+
+Endless Mode is off until you turn it on.
+
+| Your agent | How it runs | How to turn it on |
+|---|---|---|
+| Claude Code | inside Claude Code, as part of the claude-mem plugin; nothing sits between Claude Code and its provider | `CLAUDE_MEM_ENDLESS_MODE_ENABLED` (this page) |
+| Codex, and other agents | in the Wire Gateway, a local relay the agent sends its requests through | [Wire Gateway: Endless Mode](/wire-gateway#endless-mode) |
+
+## Turn it on in Claude Code
+
+In `~/.claude-mem/settings.json`:
+
+```json
+{
+  "CLAUDE_MEM_ENDLESS_MODE_ENABLED": "true"
+}
+```
+
+A change applies from the end of your next turn. The setting is read again
+each time, so `false` stops it the same way. It needs an interactive session on
+Claude Code 2.1.347 or later. `claude -p` and the Agent SDK keep their
+conversation as it is.
+
+## What happens after a turn
+
+1. Claude finishes its answer.
+2. claude-mem's observer writes its observations, usually within seconds. Endless
+   Mode looks for them 3, 10, 30 and 60 seconds after the turn, and stops at the
+   first look that finds all of the turn's work covered. The last look folds
+   what is covered by then.
+3. The covered tool calls and their results leave the conversation. What stands
+   there instead is a short block:
+
+```
+<claude-mem-timeline>
+#4512 3:04p 🔵 calc.py gained power(a, b)
+#4513 3:04p 🟢 test_power added; 5 tests pass
+</claude-mem-timeline>
+```
+
+Your messages and Claude's words stay word for word. If you send your next
+message first, the fold waits until that turn ends.
+
+## The rules
+
+- **Only observed work folds.** The latest tool call with an observation is the
+  boundary: every call up to it folds, and the ones the observer skipped go with
+  no line. Work after it stays whole.
+- **No model is called for it.** Endless Mode uses Claude Code's own compaction and
+  answers it itself, so no summary is written. Your `/compact` and Claude Code's
+  automatic compaction work as before.
+- **What came before keeps its cache.** The bytes in front of the first folded call
+  stay the same, so the provider's prompt cache still reads them. What comes
+  after is read once more on your next message.
+- **Claude's earlier thinking leaves with the work.** A thinking block is only valid
+  while everything before it is unchanged, so from the first folded call on,
+  Claude's messages keep their words without it.
+- **SessionStart hooks do not run for a fold.** Claude Code runs them after a
+  compaction so that plugins can put their context back. A fold takes none of it
+  away.
+- **Nothing on your side is lost.** After a fold, Endless Mode compares the
+  conversation with what it was. If Claude Code dropped a text beside the tool
+  results (hook context, or words you typed while Claude worked), it goes back in,
+  at the end of the conversation and marked as added by claude-mem. A picture or
+  file you sent while Claude worked can't be put back that way, so a conversation
+  that holds one is left as it is.
+- **A fork keeps its parent's work whole.** Tool calls from before `/branch` or
+  `--fork-session` belong to the parent session, and stay.
+- **Your transcript stays complete on disk.** Claude Code keeps the whole session
+  file, and claude-mem keeps the observations.
+
+## When it stays off
+
+- Claude Code is connected to the Wire Gateway (`claude-mem wire connect`): the
+  gateway has its own Endless Mode, and only one of them may fold a conversation.
+- Your settings name a claude-mem worker on another computer.
+- `CLAUDE_MEM_HOOKS_MODULE_DISABLED` is `true`.
+- Your organization's security default passes claude-mem's hooks module by (Team
+  and Enterprise accounts; see [Hook architecture](/hooks-architecture)). Endless
+  Mode waits until Claude Code has passed a session start through the module. If a
+  compaction still goes past it, it says so in the transcript and stays off until
+  Claude Code restarts.
+
+## Does it save money?
+
+It depends on the session. A long session full of tool output shrinks a lot. A
+short one can cost more, because the part after a fold is read once more
+and the observer has its own cost. Compare a few of your own sessions with it on
+and off before you leave it on.

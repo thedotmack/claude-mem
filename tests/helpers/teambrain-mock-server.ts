@@ -56,6 +56,7 @@ export interface TeamBrainMockState {
   localApiToken: string | null;
   teams: Array<Record<string, unknown>>;
   brief: MockReply;
+  rejectedTeamId?: string;
   search: MockReply;
   board: MockReply;
   memories: MockReply;
@@ -183,6 +184,9 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
           });
         }
         if (route === 'GET /api/teambrain/brief') {
+          if (state.rejectedTeamId && url.searchParams.get('team_id') === state.rejectedTeamId) {
+            return json({ error: 'not_a_member' }, 404);
+          }
           return reply(state.brief, { team: MOCK_TEAM, text: `Brief for ${url.searchParams.get('project')}` });
         }
         if (route === 'POST /api/teambrain/search') return reply(state.search, { results: [], text: '' });

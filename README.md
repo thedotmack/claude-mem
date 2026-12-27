@@ -59,7 +59,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
   </a>
   <a href="package.json">
-    <img src="https://img.shields.io/badge/version-17.20.9-green.svg" alt="Version">
+    <img src="https://img.shields.io/badge/version-17.21.0-green.svg" alt="Version">
   </a>
   <a href="package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">
@@ -325,6 +325,7 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 - ✨ **[Replay your 2026](docs/year-in-review.md).** Try `/2026` in Claude Code or Grok Build, `$2026` in Codex (fallback `$claude-mem:2026`), or `npx claude-mem@latest 2026` in a local terminal. Your recap plays automatically and ends with three shareable cards. No account needed.
 - 🔍 **Find anything you worked on.** The mem-search skill searches your project history in three steps (index, timeline, details), so the agent spends tokens only on what it opens.
 - 👥 **Share with your team, if you want.** TeamBrain is an optional shared workspace beside My Work, with real team work lists, member attribution and linked findings. Each person chooses which folders to share and which connected apps (Linear, Slack, Granola and other MCP connections) are part of them. When you join, every app starts left out until you include it. Copying older notes to the team (`teambrain backfill`) goes back only to when those choices took effect, on the computer where you made them. Personal requests and review notes stay separate. [Set up a team](https://cmem.ai/teambrain/start).
+  - If you no longer belong to the saved team, `npx claude-mem teambrain status` switches to your only remaining team. If you belong to several teams, it leaves the choice to you. Your sharing settings stay the same.
 - 💻 **Search from Claude Desktop.** Search your memory from Claude Desktop conversations.
 - 🔒 **Keep secrets out of automatic capture.** `<private>` blocks in prompt text, tool inputs and tool results are removed before storage, search and Cloud Sync. On the local worker (the default runtime), explicit saves keep the text as sent.
 - 🖼️ **Screenshots, kept by default.** Keep converted copies of tool screenshots under `~/.claude-mem/media-v1/` and show them in My Work, upload them to cmem.ai only when Cloud Sync is on, and send them to the observer model only when image inference is separately enabled. Turn it off with the "Keep images" switch in Settings ([details](https://docs.claude-mem.ai/configuration#screenshots-and-images)).

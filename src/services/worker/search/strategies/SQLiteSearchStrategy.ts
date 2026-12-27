@@ -82,6 +82,7 @@ export class SQLiteSearchStrategy {
     // reader used by SearchManager's keyword-only path.
     const reader = this.keywordReader;
     const keywordWidened: Partial<Record<SearchCategory, boolean>> = {};
+    let decisionChains: number[][] | undefined;
     const mayWiden = typeof query === 'string'
       && (query.match(/\S+/g) ?? []).filter(token => /[\p{L}\p{N}]/u.test(token)).length >= 3;
     const read = async <T>(
@@ -91,9 +92,12 @@ export class SQLiteSearchStrategy {
       rows: 'searchObservations' | 'searchSessions' | 'searchUserPrompts',
     ): Promise<T[]> => {
       const source: any = reader ?? this.sessionSearch;
-      if (mayWiden && withMatch && typeof source[withMatch] === 'function') {
+      // A one-word subject such as "cache" can carry a decision order too.
+      const readDecisions = category === 'observations' && options.orderBy === 'relevance';
+      if ((mayWiden || readDecisions) && withMatch && typeof source[withMatch] === 'function') {
         const result = await source[withMatch](query, options);
-        if (result.widened) keywordWidened[category] = true;
+        if (mayWiden && result.widened) keywordWidened[category] = true;
+        if (readDecisions) decisionChains = result.decisionChains;
         return result.rows;
       }
       return await source[rows](query, options);
@@ -113,6 +117,7 @@ export class SQLiteSearchStrategy {
       usedVector: false,
       strategy: 'sqlite',
       ...(Object.keys(keywordWidened).length > 0 && { keywordWidened }),
+      ...(decisionChains && { decisionChains }),
     };
   }
 

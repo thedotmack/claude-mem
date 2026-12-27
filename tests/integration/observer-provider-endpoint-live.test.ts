@@ -434,6 +434,9 @@ describe('a refused model on a mapped endpoint', () => {
     // The same live session again: the refused id is not sent a second time,
     // and the configured fallback serves on the mapped endpoint it came from —
     // translated by the same map, because B does not serve the global id.
+    // Direct provider calls bypass GeneratorRunner, which renews the signal after a refusal.
+    expect(session.abortController.signal.aborted).toBe(true);
+    session.abortController = new AbortController();
     await h.provider.startSession(session);
     expect(h.requests.map(request => ({ endpoint: request.endpoint, model: request.model }))).toEqual([
       { endpoint: 'b', model: ENDPOINT_MODEL_B },
@@ -615,6 +618,9 @@ describe('keys and refusals on a mapped endpoint', () => {
     }));
     // The refused provider's next turn goes to the configured endpoint, and
     // nothing from the discarded batch is sent to B again.
+    // Direct provider calls bypass GeneratorRunner, which renews the signal after a refusal.
+    expect(session.abortController.signal.aborted).toBe(true);
+    session.abortController = new AbortController();
     await h.provider.startSession(session);
 
     expect(h.requests.filter(request => request.endpoint === 'b')).toHaveLength(toBAtRefusal);

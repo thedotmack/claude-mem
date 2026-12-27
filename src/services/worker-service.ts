@@ -143,7 +143,7 @@ import { runProjectMergeCommand } from './infrastructure/ProjectMerge.js';
 
 import { Server } from './server/Server.js';
 import { INIT_PHASE_STATUS_DETAIL, INIT_PHASE_STATUS_HEADLINE, InitPhaseTracker, readInitPhaseFromHealth } from './server/init-phase.js';
-import { buildWorkerOriginPolicy, uiStaticPaths } from './worker/http/middleware.js';
+import { buildWorkerOriginPolicy, uiStaticPaths, type WorkerOriginPolicy } from './worker/http/middleware.js';
 import { BetterAuthRoutes } from '../server/auth/BetterAuthRoutes.js';
 import {
   createServerApiKey,
@@ -215,6 +215,7 @@ import { startDeliverableReviewMaintenance } from './work-view/automatic-deliver
 import { setIngestContext, attachIngestGeneratorStarter } from './worker/http/shared.js';
 import { DEFAULT_CONFIG_PATH, DEFAULT_STATE_PATH, expandHomePath, scopeNativeHookBackedCodexWatches, loadTranscriptWatchConfig } from './transcripts/config.js';
 import { TranscriptWatcher } from './transcripts/watcher.js';
+import { ensureWireGatewayRunning } from './wire-gateway/gateway-lifecycle.js';
 import { runMemoryCommand } from './memory/cli.js';
 import { SyncApply } from './sync/SyncApply.js';
 import { ContextCacheService } from './worker/ContextCacheService.js';
@@ -247,6 +248,8 @@ import { SettingsRoutes } from './worker/http/routes/SettingsRoutes.js';
 import { LogsRoutes } from './worker/http/routes/LogsRoutes.js';
 import { MessagesTelemetryRoutes } from './worker/http/routes/MessagesTelemetryRoutes.js';
 import { MemoryRoutes } from './worker/http/routes/MemoryRoutes.js';
+import { WireRoutes } from './worker/http/routes/WireRoutes.js';
+import { WireViewerRoutes } from './worker/http/routes/WireViewerRoutes.js';
 import { MemoryFileWatcher } from './memory/file-watcher.js';
 import { parseMemoryWatchRoots } from './memory/config.js';
 import { saveMemory } from './memory/save-memory.js';
@@ -382,6 +385,8 @@ export class WorkerService implements WorkerRef {
   private previousUptimeSeconds: number | null = null;
   // Whether the local API token guard is mounted, resolved once in the constructor.
   private localApiTokenEnabled: boolean = false;
+  /** Which browser pages are the viewer's own (CLAUDE_MEM_ALLOWED_ORIGINS, CLAUDE_MEM_PUBLIC_URL); read once at boot. */
+  private readonly originPolicy: WorkerOriginPolicy;
   private mcpClient: Client;
   /** How long the loopback self-check waits for the MCP child to answer. */
   private mcpLoopbackTimeoutMs: number = 60000;
@@ -519,6 +524,7 @@ export class WorkerService implements WorkerRef {
     // Read once at boot; restart to change.
     const localApiToken = readLocalApiToken();
     this.localApiTokenEnabled = localApiToken !== '';
+    this.originPolicy = buildWorkerOriginPolicy(workerSettings);
 
     this.server = new Server({
       getInitializationComplete: () => this.initializationCompleteFlag,
@@ -550,7 +556,7 @@ export class WorkerService implements WorkerRef {
       ...(localApiToken ? { localApiToken: { getToken: () => localApiToken, openStaticPaths: uiStaticPaths() } } : {}),
       // Browser access: same-host and CLAUDE_MEM_ALLOWED_ORIGINS for CORS, plus
       // the DNS-rebinding Host check. Read once at boot; restart to change it.
-      originPolicy: buildWorkerOriginPolicy(workerSettings),
+      originPolicy: this.originPolicy,
     });
 
     this.publicViewerUrl = workerSettings.CLAUDE_MEM_PUBLIC_URL;
@@ -1170,6 +1176,8 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(this.logsRoutes);
     this.server.registerRoutes(new MessagesTelemetryRoutes());
     this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));
+    this.server.registerRoutes(new WireRoutes(this.dbManager, { contextReader: getContextReadWorker() }));
+    this.server.registerRoutes(new WireViewerRoutes({ originPolicy: this.originPolicy }));
     this.server.registerRoutes(new MemoryIngestRoutes(this.dbManager));
     this.server.registerRoutes(new DedupRoutes(this.dbManager));
     this.server.registerRoutes(new ServerV1Routes({
@@ -1749,6 +1757,12 @@ export class WorkerService implements WorkerRef {
       });
 
       await this.startTranscriptWatcher(settings);
+      // Wired agents' model traffic needs the wire gateway, which runs as its
+      // own daemon (plan D2/D14). Fire-and-forget like ensureWorkerStarted's
+      // spawn: a slow or failed gateway start never holds up the worker.
+      ensureWireGatewayRunning(path.join(__dirname, 'wire-gateway-service.cjs')).catch(error => {
+        logger.error('WIRE', 'Wire gateway autostart failed (non-blocking)', {}, error instanceof Error ? error : new Error(String(error)));
+      });
       try {
         const roots = parseMemoryWatchRoots(settings.CLAUDE_MEM_MEMORY_WATCH_ROOTS);
         if (roots.length) {

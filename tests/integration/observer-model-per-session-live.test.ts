@@ -279,6 +279,9 @@ describe('a session model the observer endpoint does not serve', () => {
       expect(h.requests.map(request => request.model)).toEqual([MISSING_MODEL]);
 
       // The same live session again (a summarize rescue pass runs on it).
+      // Direct provider calls bypass GeneratorRunner, which renews the signal after a refusal.
+      expect(first.abortController.signal.aborted).toBe(true);
+      first.abortController = new AbortController();
       await h.provider.startSession(first);
       expect(h.requests.map(request => request.model)).toEqual([MISSING_MODEL, GLOBAL_MODEL]);
 

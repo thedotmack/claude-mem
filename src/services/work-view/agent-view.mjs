@@ -11,6 +11,7 @@ import { observationMediaFromMetadata } from '../media/feed.js';
 import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { appliedLabel, workStateItems } from './work-state-labels.mjs';
 import { GROK_BUILD_PLATFORM_SOURCE } from '../../shared/platform-source.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 const PROJECT_KEY = (value) => String(value ?? '').replace(/[A-Z]/g, (c) => c.toLowerCase());
 // Live Gemini CLI hooks record `gemini`; the Gemini CLI importer records `gemini-cli`. Both are one host.
 const PLATFORMS = { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini CLI', 'gemini-cli': 'Gemini CLI', 'antigravity-cli': 'Antigravity CLI', [GROK_BUILD_PLATFORM_SOURCE]: 'Grok Build', kimi: 'Kimi', 'hermes-cli': 'Hermes', 'pi-agent': 'Pi' };
@@ -24,7 +25,7 @@ const lifecycleKey = (platform, session, agent) => JSON.stringify([platform ?? n
 export function compactText(value, max = 260) {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return null;
   const text = String(value).replace(/\s+/g, ' ').trim();
-  return text ? text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text : null;
+  return text ? text.length > max ? `${retainTextHeadTail(text, max - 1, 0).head.trimEnd()}…` : text : null;
 }
 
 function fieldText(fields, names, max = 260) {
@@ -173,22 +174,36 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
 // The parent's Agent (formerly Task) calls, by [platform, content session, agent id].
 // A foreground call's PostToolUse fires when the subagent returns, so its row
 // is a recorded finish; an async launch only says the subagent started.
-export function readAgentLaunches(rows) {
+export function readAgentLaunches(rows, history = null) {
   const launches = new Map();
   for (const row of rows) {
     const agentId = typeof row.agent_id === 'string' && row.agent_id ? row.agent_id : null;
     if (!agentId || !row.content_session_id) continue;
     const key = lifecycleKey(row.platform_source, row.content_session_id, agentId);
-    if (launches.has(key)) continue;
+    if (!history && launches.has(key)) continue;
     const isAsync = row.is_async === 1 || row.is_async === true || row.status === 'async_launched';
-    launches.set(key, {
+    const launch = {
       toolUseId: row.id, promptNumber: row.prompt_number ?? null, launchedAtEpoch: row.created_at_epoch,
       shared: row.shared === true,
       isAsync, returnedAtEpoch: !isAsync && row.status === 'completed' ? row.created_at_epoch : null,
       description: compactText(row.description, 160), prompt: compactText(row.prompt, 500),
-    });
+    };
+    if (!launches.has(key)) launches.set(key, launch);
+    if (history) {
+      if (!history.has(key)) history.set(key, []);
+      history.get(key).push(launch);
+    }
   }
   return launches;
+}
+
+// Rows are newest first. A later resume must not relabel an earlier write.
+// A foreground Agent row records the return, so its time can follow the write.
+function launchForWrite(history, call) {
+  return history?.find(launch => {
+    if (call.prompt_number != null && launch.promptNumber != null && launch.promptNumber > call.prompt_number) return false;
+    return !launch.isAsync || launch.launchedAtEpoch == null || call.created_at_epoch == null || launch.launchedAtEpoch <= call.created_at_epoch;
+  });
 }
 
 function launchRequest(launch) {
@@ -201,7 +216,8 @@ export const DEFAULT_RECENT_ACTIVITY_MS = 15 * 60 * 1000;
 
 export function buildAgentView(state, records, { now = Date.now(), workLimit = 240, activityLimit = 160, recentMs = DEFAULT_RECENT_ACTIVITY_MS, titleCache = {}, ledger = null, onProductFile = null, workStateLabels = null, localFiles = true, getProjectRoot } = {}) {
   const { calls = [], observations = [], summaries = [], sessions = [], prompts = [], agentLaunches = [], agentToolActivity = [] } = records;
-  const launches = readAgentLaunches(agentLaunches);
+  const launchHistory = new Map();
+  const launches = readAgentLaunches(agentLaunches, launchHistory);
   const lastToolEpochs = new Map(agentToolActivity.map((row) => [lifecycleKey(row.platform_source, row.content_session_id, row.agent_id), Number(row.last_epoch) || 0]));
   const stops = readAgentStops(state);
   const sessionsById = new Map(sessions.map((session) => [session.id, session]));
@@ -284,6 +300,10 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     const id = session ? agentKey(platform, session.id, agentId) : JSON.stringify([owner ? 'owner' : 'unassigned', PROJECT_KEY(project), owner, agentId]);
     if (!groups.has(id)) {
       const label = platformLabel(platform);
+      const lifecycle = session && agentId ? lifecycleKey(platform, session.content_session_id, agentId) : null;
+      // Claude Code sets agent_id only inside a subagent. Other hosts (Codex)
+      // also tag the main thread, so their groups keep the per-prompt layout.
+      const isSubagent = Boolean(lifecycle && platform === 'claude');
       groups.set(id, {
         id, kind: session ? 'session' : owner ? 'recorded-owner' : 'unassigned',
         label: session ? label : owner ? compactText(owner, 70) : 'Unassigned work',
@@ -293,13 +313,10 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
         project, projects: [project], inCurrentScope: scopes.has(PROJECT_KEY(project)),
         identityEvidence: session ? 'captured-session' : owner ? 'explicit-owner-field' : agentId ? 'recorded-agent-id' : 'no-attribution',
         presence: { status: 'unknown', isLive: null, evidence: 'recorded-activity-only', lastActivityAt: null },
-        // A subagent works inside its parent's conversation; only its own
-        // captured tool calls and observations are credited to it. Claude Code
-        // sets agent_id only inside a subagent; other hosts (Codex) also tag
-        // the main thread, so their groups keep the per-prompt layout.
-        isSubagent: Boolean(session && agentId && platform === 'claude'),
-        launch: session && agentId ? launches.get(lifecycleKey(platform, session.content_session_id, agentId)) ?? null : null,
-        work: [], activity: [], lastActivityEpoch: 0,
+        isSubagent, launch: launches.get(lifecycle) ?? null,
+        work: [], activity: [],
+        // A tool call can resume a subagent before its next observation.
+        lastActivityEpoch: isSubagent ? lastToolEpochs.get(lifecycle) ?? 0 : 0,
       });
     }
     const group = groups.get(id);
@@ -357,8 +374,14 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     const group = getGroup({ session, agentId: call?.agent_id ?? null, agentType: call?.agent_type ?? null, owner, project: item.list.project });
     if (session) linkedWork++; else if (owner) ownerWork++; else unattributedWork++;
     const explicitRequest = fieldText(item.fields, ['request', 'human_request', 'user_request'], 500);
-    const requestKey = confirmedRequestKey(session, call?.prompt_number);
-    const request = { ...(explicitRequest ?? requestFor(session, call?.prompt_number) ?? { text: compactText(item.name, 500), source: item.recordKind === 'task' ? 'task-label' : 'list-label', sourceId: item.id, url: null }), key: requestKey };
+    // A background subagent writes under the parent's current prompt number,
+    // just like its observations. Only its launch ties it to a parent request.
+    const launch = group.isSubagent
+      ? launchForWrite(launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)), call)
+      : null;
+    const requestKey = confirmedRequestKey(session, group.isSubagent ? launch?.promptNumber : call?.prompt_number);
+    const inferred = group.isSubagent ? launchRequest(launch) : requestFor(session, call?.prompt_number);
+    const request = { ...(explicitRequest ?? inferred ?? { text: compactText(item.name, 500), source: item.recordKind === 'task' ? 'task-label' : 'list-label', sourceId: item.id, url: null }), key: requestKey };
     // Jev's label (work-state-labels.mjs) names the field an agent used when none of the usual names holds it,
     // and the state its notes describe when the recorded status is a claim a quiet agent left behind.
     const labeled = appliedLabel(item, workStateLabels?.labels);
@@ -451,13 +474,11 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
   // conversation ended.) Any captured
   // tool call or observation after that evidence means the agent resumed.
   function subagentFinish(group) {
-    const lastToolEpoch = lastToolEpochs.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)) ?? 0;
-    const lastActive = Math.max(group.lastActivityEpoch, lastToolEpoch);
     const evidence = [];
     const stop = agentStopFor(stops, group.platformSource, group.contentSessionId, group.agentId);
     if (stop) evidence.push({ evidence: stop.source, atEpoch: stop.stoppedAtEpoch, sourceRef: { kind: 'work-state', id: stop.entryId } });
     if (group.launch?.returnedAtEpoch) evidence.push({ evidence: 'agent-call-returned', atEpoch: group.launch.returnedAtEpoch, sourceRef: group.launch.shared ? null : { kind: 'tool-use', id: group.launch.toolUseId } });
-    return evidence.filter((entry) => entry.atEpoch >= lastActive).sort((a, b) => b.atEpoch - a.atEpoch)[0] ?? null;
+    return evidence.filter((entry) => entry.atEpoch >= group.lastActivityEpoch).sort((a, b) => b.atEpoch - a.atEpoch)[0] ?? null;
   }
 
   // A session whose only loaded evidence is its asks — its observations aged

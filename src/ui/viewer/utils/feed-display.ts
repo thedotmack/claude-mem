@@ -1,4 +1,5 @@
 import type { FeedItem, UserPrompt } from '../types';
+import { foldCase } from '../../../shared/fold-case.js';
 import { CATEGORY_ORDER, type Category } from './category';
 import { hasEveryWord } from './search';
 import { parseStoredStringList } from './stored-string-list';
@@ -7,7 +8,7 @@ export const feedItemKey = (item: FeedItem): string => `${item.itemType}-${item.
 
 type PromptItem = UserPrompt & { itemType: 'prompt' };
 
-const promptWords = (prompt: UserPrompt) => prompt.prompt_text.trim().replace(/\s+/g, ' ').toLowerCase();
+const promptWords = (prompt: UserPrompt) => foldCase(prompt.prompt_text.trim().replace(/\s+/g, ' '));
 
 /**
  * Fold a prompt typed several times in a row into one row. "In a row" means no

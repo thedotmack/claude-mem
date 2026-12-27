@@ -8,6 +8,7 @@
  * This file is the part with no Claude Code API in it (register.ts has the
  * hooks): which sessions get a card, and the banner text as styled lines.
  */
+import { isClaudeCodeAtLeast } from '../claude-code-version.js';
 import { SESSION_START_CARD_SOURCES, type SessionStartCardSlot } from '../../shared/session-start-card-slot.js';
 
 /**
@@ -30,13 +31,7 @@ export const SESSION_START_CARD_MINIMUM_VERSION = [2, 1, 326] as const;
 
 /** Whether a Claude Code version (`2.1.326`, `2.1.326-dev…`) has every call the card makes. */
 export function supportsSessionStartCard(version: string | undefined): boolean {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');
-  if (!match) return false;
-  for (let i = 0; i < SESSION_START_CARD_MINIMUM_VERSION.length; i += 1) {
-    const part = Number(match[i + 1]);
-    if (part !== SESSION_START_CARD_MINIMUM_VERSION[i]) return part > SESSION_START_CARD_MINIMUM_VERSION[i];
-  }
-  return true;
+  return isClaudeCodeAtLeast(version, SESSION_START_CARD_MINIMUM_VERSION);
 }
 
 export function isSessionStartCardSource(source: unknown): boolean {
