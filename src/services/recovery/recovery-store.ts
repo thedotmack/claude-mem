@@ -1,7 +1,8 @@
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import type { SessionStore } from '../sqlite/SessionStore.js';
-import type { WorkStateFields } from '../sqlite/work-state.js';
+import { foldSqliteProjectKey } from '../sqlite/project-read-keys.js';
+import { scopeWorkStateEntries, type WorkStateEntry, type WorkStateFields } from '../sqlite/work-state.js';
 
 export function createWorkStateRecoverySchema(db: Database): void {
   db.run(`
@@ -49,7 +50,7 @@ export type ExistingRecoveryCheck =
   | { kind: 'new' }
   | { kind: 'already_recovered'; entryId: number | null }
   | { kind: 'digest_mismatch' }
-  | { kind: 'already_present'; entryId: number };
+  | { kind: 'already_present'; entryId: number | null };
 
 export interface CommitRecoveredEntryInput {
   sourceKey: string;
@@ -64,10 +65,33 @@ export interface CommitRecoveredEntryInput {
   createdAtEpoch: number;
 }
 
+function plannedKey(project: string, listName: string, canonicalFields: string): string {
+  return JSON.stringify([foldSqliteProjectKey(project), listName, canonicalFields]);
+}
+
 export class WorkStateRecoveryStore {
   private schemaReady = false;
+  private readonly planned = new Map<string, WorkStateEntry>();
 
   constructor(private readonly store: SessionStore) {}
+
+  // Each preview has its own store. Its earlier selections must be visible to
+  // both duplicate detection and the write guard without inserting a row.
+  planEntry(project: string, listName: string, fields: WorkStateFields, createdAtEpoch: number): void {
+    this.planned.set(plannedKey(project, listName, canonicalFieldsJson(fields)), {
+      id: 0, project, list_name: listName, fields, created_at_epoch: createdAtEpoch,
+    });
+  }
+
+  getGuardEntries(projects: string[], listName: string): WorkStateEntry[] {
+    const saved = this.store.getWorkStateEntries(projects, listName);
+    if (!this.planned.size) return saved;
+    const keys = new Set(this.store.getProjectReadKeys(projects).map(foldSqliteProjectKey));
+    const pending = [...this.planned.values()].filter(entry =>
+      entry.list_name === listName && keys.has(foldSqliteProjectKey(entry.project)));
+    return saved.concat(scopeWorkStateEntries(pending, projects))
+      .sort((left, right) => left.created_at_epoch - right.created_at_epoch);
+  }
 
   private hasReceiptsTable(): boolean {
     if (this.schemaReady) return true;
@@ -117,6 +141,10 @@ export class WorkStateRecoveryStore {
     const match = existingEntries.find(entry => canonicalFieldsJson(entry.fields) === targetCanonical);
     if (match) {
       return { kind: 'already_present', entryId: match.id };
+    }
+    if (this.planned.size && this.store.getProjectReadKeys(scopeProjects).some(key =>
+      this.planned.has(plannedKey(key, listName, targetCanonical)))) {
+      return { kind: 'already_present', entryId: null };
     }
 
     return { kind: 'new' };
