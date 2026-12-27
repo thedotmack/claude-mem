@@ -116,8 +116,8 @@ class Meter:
 
     def _reserve(self, trial: str, role: str, size: int) -> float | None:
         """Writes down the most this request can cost, or returns None when that would pass the limit."""
-        # A token is seldom under three bytes.
-        most = size / 3 * self.price[0] + MAX_OUTPUT_TOKENS * self.price[1]
+        # No token is shorter than a byte.
+        most = size * self.price[0] + MAX_OUTPUT_TOKENS * self.price[1]
         with self._lock:
             if self.ledger.total + most > self.max_usd:
                 self.stopped = True

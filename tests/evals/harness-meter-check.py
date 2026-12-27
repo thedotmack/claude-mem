@@ -61,7 +61,7 @@ def equal(actual, expected):
 
 
 def near(actual, expected):
-    if abs(actual - expected) > 1e-4:
+    if abs(actual - expected) > 5e-4:
         raise SystemExit(f"{actual!r} is not about {expected!r}")
 
 

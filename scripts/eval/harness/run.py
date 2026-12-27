@@ -49,6 +49,8 @@ MEMORY_SECONDS = 300
 
 PLAIN_IMAGE = """\
 FROM {base}
+# The checks need Python and git. This Node image has both; a slimmer one would stop here.
+RUN python3 --version && git --version
 RUN npm install -g @anthropic-ai/claude-code @openai/codex && claude --version && codex --version
 RUN git config --global user.name dev && git config --global user.email dev@example.com && git config --global init.defaultBranch main
 WORKDIR /app
