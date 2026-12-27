@@ -30,7 +30,8 @@ import {
 	INVALID_OPS_PREFIX,
 	PROJECTION_ERROR_PREFIX,
 	TOP_OF_MIND_ONLY,
-	hasTopOfMindListsCapability,
+	TOP_OF_MIND_OBSERVATIONS_ONLY,
+	topOfMindPullFor,
 	type PushOp,
 	type RepairRequest,
 	type TopOfMindPull,
@@ -279,14 +280,13 @@ async function handleGetChanges(
 	if (!CANONICAL_DECIMAL.test(sinceRaw)) {
 		return errorResponse(400, "since must be a canonical unsigned decimal string");
 	}
-	if (only !== null && only !== TOP_OF_MIND_ONLY) {
-		return errorResponse(400, `only must be ${TOP_OF_MIND_ONLY}`);
+	// Top-of-mind rows reach only clients that keep them out of their lists, and
+	// top-of-mind observations only clients that keep them out of search
+	// (docs/architecture/top-of-mind.md): two capabilities, decided apart.
+	const topOfMind: TopOfMindPull | null = topOfMindPullFor(only, capabilities);
+	if (topOfMind === null) {
+		return errorResponse(400, `only must be ${TOP_OF_MIND_ONLY} or ${TOP_OF_MIND_OBSERVATIONS_ONLY}`);
 	}
-	// Top-of-mind rows reach only clients that keep them out of their lists
-	// (docs: the shared top-of-mind contract).
-	const topOfMind: TopOfMindPull = only !== null
-		? "only"
-		: hasTopOfMindListsCapability(capabilities) ? "include" : "hold";
 	let limit = 500;
 	if (limitRaw !== null) {
 		const parsedLimit = parseBoundedPositiveInteger(limitRaw, 500);

@@ -44,7 +44,9 @@ import {
 	SOCKET_AUTH_DEADLINE_HEADER,
 	SyncHub,
 	TOP_OF_MIND_ONLY,
-	hasTopOfMindListsCapability,
+	TOP_OF_MIND_OBSERVATIONS_ONLY,
+	HUB_CAPABILITIES,
+	topOfMindPullFor,
 	type TopOfMindPull,
 } from "./do/SyncHub";
 import { readKillSwitch, SYNC_MODE_HEADER, SYNC_MODE_POLL } from "./kill-switch";
@@ -718,14 +720,11 @@ async function handleGetChanges(
 	if (!CANONICAL_DECIMAL.test(sinceRaw)) {
 		return errorResponse(400, "since must be a canonical unsigned decimal string");
 	}
-	if (only !== null && only !== TOP_OF_MIND_ONLY) {
-		return errorResponse(400, `only must be ${TOP_OF_MIND_ONLY}`);
+	// Two capabilities, decided apart (docs/architecture/top-of-mind.md). Same as services/sync-api.
+	const topOfMind: TopOfMindPull | null = topOfMindPullFor(only, capabilities);
+	if (topOfMind === null) {
+		return errorResponse(400, `only must be ${TOP_OF_MIND_ONLY} or ${TOP_OF_MIND_OBSERVATIONS_ONLY}`);
 	}
-	// Top-of-mind rows reach only clients that keep them out of their lists
-	// (docs: the shared top-of-mind contract). Same as services/sync-api.
-	const topOfMind: TopOfMindPull = only !== null
-		? "only"
-		: hasTopOfMindListsCapability(capabilities) ? "include" : "hold";
 	let limit = 500;
 	if (limitRaw !== null) {
 		const parsedLimit = parseBoundedPositiveInteger(limitRaw, 500);
@@ -757,7 +756,8 @@ async function handleGetStatus(
 		const result = await stub.getStatus(deviceId, deviceName);
 		if ("refused" in result) return errorResponse(409, result.error);
 		// `content_kinds`: the client pushes a kind only once this list names it.
-		return json(200, { ...result, content_kinds: CONTENT_KIND_NAMES });
+		// `capabilities`: what this hub does that clients wait for (top-of-mind observations held back from older clients).
+		return json(200, { ...result, content_kinds: CONTENT_KIND_NAMES, capabilities: HUB_CAPABILITIES });
 	} catch (e) {
 		return mapHubError(e);
 	}

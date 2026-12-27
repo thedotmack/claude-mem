@@ -10,13 +10,16 @@ import { describe, expect, it } from "vitest";
 import {
 	hasTopOfMindListsCapability,
 	mayBeTopOfMindOpBody,
+	topOfMindPullFor,
 	TOP_OF_MIND_HELD_BACK,
+	TOP_OF_MIND_OBSERVATIONS_CAPABILITY,
+	TOP_OF_MIND_OBSERVATIONS_HELD_BACK,
 	TOP_OF_MIND_PROJECT,
 	type ChangesOutcome,
 	type PushOutcome,
 	type SyncHub,
 } from "../src/do/SyncHub";
-import { observationOp, workStateOp, workStateTombstoneOp } from "./content-v2-helpers";
+import { observationOp, tombstoneOp, workStateOp, workStateTombstoneOp } from "./content-v2-helpers";
 
 const base = "https://sync-hub.test";
 
@@ -75,7 +78,9 @@ describe("top-of-mind holdback", () => {
 		expect(mayBeTopOfMindOpBody((await workStateOp("10", TOP_OF_MIND_PROJECT, "top-of-mind:items")).body)).toBe(true);
 		expect(mayBeTopOfMindOpBody((await workStateTombstoneOp("11")).body)).toBe(true);
 		expect(mayBeTopOfMindOpBody((await workStateOp("11", "/real/project", "todo")).body)).toBe(false);
-		expect(mayBeTopOfMindOpBody((await observationOp("1", "1", "dev-a", { project: TOP_OF_MIND_PROJECT })).body)).toBe(false);
+		// Version 2: a top-of-mind observation is held back too (docs/architecture/top-of-mind.md).
+		expect(mayBeTopOfMindOpBody((await observationOp("1", "1", "dev-a", { project: TOP_OF_MIND_PROJECT })).body)).toBe(true);
+		expect(mayBeTopOfMindOpBody((await observationOp("1")).body)).toBe(false);
 		expect(mayBeTopOfMindOpBody("not json")).toBe(false);
 	});
 
@@ -199,5 +204,74 @@ describe("top-of-mind holdback", () => {
 		await seededHub(userId);
 		const { status } = await changes(userId, "since=0&only=everything", "top-of-mind-lists");
 		expect(status).toBe(400);
+	});
+});
+
+// Top of mind version 2 (docs/architecture/top-of-mind.md): top-of-mind observations are held back
+// from any pull without `top-of-mind-observations`, decided apart from the lists. Same as sync-api.
+describe("top-of-mind observation holdback", () => {
+	const LISTS = "quarantine-unknown-kinds,top-of-mind-lists";
+	const BOTH = "quarantine-unknown-kinds,top-of-mind-lists,top-of-mind-observations";
+
+	/** Log: 1 observation, 2 top-of-mind marker, 3 top-of-mind observation, 4 ordinary observation. */
+	async function seeded(userId: string) {
+		const ops = [
+			await observationOp("1"),
+			await workStateOp("10", TOP_OF_MIND_PROJECT, "top-of-mind:items"),
+			await observationOp("3", "1", "dev-a", { project: TOP_OF_MIND_PROJECT, type: "top_of_mind" }),
+			await observationOp("4"),
+		];
+		const stub = env.SYNC_HUB.getByName(userId);
+		pushed(await stub.pushOps("dev-a", ops));
+		return { stub, ops };
+	}
+
+	it("decides the pull from both capabilities", () => {
+		expect(topOfMindPullFor(null, BOTH)).toBe("include");
+		expect(topOfMindPullFor(null, LISTS)).toBe("hold-observations");
+		expect(topOfMindPullFor(null, null)).toBe("hold");
+		expect(topOfMindPullFor("top-of-mind-observations", BOTH)).toBe("only-observations");
+		expect(topOfMindPullFor("everything", BOTH)).toBeNull();
+	});
+
+	it("gives a 17.20.x client the lists and a stand-in for the observation", async () => {
+		const userId = "user-tom-obs-lists";
+		const { ops } = await seeded(userId);
+		const { page } = await changes(userId, "since=0", LISTS);
+		expect(page.ops.map((op) => [op.seq, op.held_back ?? null])).toEqual([
+			["1", null], ["2", null], ["3", TOP_OF_MIND_OBSERVATIONS_HELD_BACK], ["4", null],
+		]);
+		expect(page.ops[1].body).toBe(ops[1].body);
+		expect(page.ops[2].body).toBe("");
+	});
+
+	it("gives both kinds to a client with both, and a stand-in of each kind to a client with neither", async () => {
+		const userId = "user-tom-obs-both";
+		const { ops } = await seeded(userId);
+		const both = await changes(userId, "since=0", BOTH);
+		expect(both.page.ops.map((op) => op.body)).toEqual(ops.map((op) => op.body));
+		const neither = await changes(userId, "since=0", "quarantine-unknown-kinds");
+		expect(neither.page.ops.map((op) => [op.seq, op.held_back ?? null])).toEqual([
+			["1", null], ["2", TOP_OF_MIND_HELD_BACK], ["3", TOP_OF_MIND_OBSERVATIONS_HELD_BACK], ["4", null],
+		]);
+	});
+
+	it("holds a tombstone of a top-of-mind observation, and pages each catch-up apart", async () => {
+		const userId = "user-tom-obs-tombstone";
+		const { stub } = await seeded(userId);
+		pushed(await stub.pushOps("dev-a", [await tombstoneOp("3", "2"), await tombstoneOp("4", "2")]));
+		const { page } = await changes(userId, "since=4", LISTS);
+		expect(page.ops.map((op) => [op.seq, op.held_back ?? null])).toEqual([["5", TOP_OF_MIND_OBSERVATIONS_HELD_BACK], ["6", null]]);
+		const lists = await changes(userId, "since=0&only=top-of-mind", BOTH);
+		expect(lists.page.ops.map((op) => op.seq)).toEqual(["2"]);
+		const observations = await changes(userId, "since=0&only=top-of-mind-observations", BOTH);
+		expect(observations.status).toBe(200);
+		expect(observations.page.ops.map((op) => op.seq)).toEqual(["3", "5"]);
+	});
+
+	it("lists the capability in its status record", async () => {
+		const res = await SELF.fetch(`${base}/v1/sync/status`, { headers: headers("user-tom-obs-status", "dev-b") });
+		const status = await res.json() as { capabilities?: string[] };
+		expect(status.capabilities).toEqual([TOP_OF_MIND_OBSERVATIONS_CAPABILITY]);
 	});
 });
