@@ -219,7 +219,7 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
       <p>{firstArea ? interpolate(t('Pick up {area} in another agent or on another device.'), { area: firstArea })
         : hasResults || promptCount > 0 ? t('Pick up this work in another agent or on another device.')
         : nextSessionCopy}</p>
-      <small>{noCardWording ? t('No card needed for your first 30 days. Continue for $12/month if you choose.') : t('Your first 30 days are free. Continue for $12/month if you choose.')}{' '}
+      <small>{noCardWording ? t('No card needed for your first 30 days. Continue for $12/month if you choose.') : t('Your first 30 days are free, then $12/month. Cancel anytime.')}{' '}
         {t('Sync saved prompts, memories and summaries to your private account, along with Work View groups, progress, reviews and published links.')}</small>
       <SetupActions back={back}>
         <SetupButton busy={busy} onClick={onStartTrial}>{t('Try Cloud Sync free for 30 days')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
