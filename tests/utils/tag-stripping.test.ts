@@ -327,6 +327,24 @@ describe('Tag Stripping Utilities', () => {
       expect(isInternalProtocolPayload('<system-reminder>hi</system-reminder>')).toBe(false);
     });
 
+    it('returns true for a bare agent-message or cross-session-message block', () => {
+      expect(isInternalProtocolPayload('<agent-message from="Explore">report</agent-message>')).toBe(true);
+      expect(isInternalProtocolPayload('<agent-message>report</agent-message>')).toBe(true);
+      expect(isInternalProtocolPayload('<cross-session-message>relay</cross-session-message>')).toBe(true);
+    });
+
+    it('returns true for a protocol block followed by a system-reminder', () => {
+      expect(isInternalProtocolPayload(
+        '<task-notification><summary>1</summary></task-notification>\n<system-reminder>2</system-reminder>',
+      )).toBe(true);
+    });
+
+    it('returns false when a reminder only edges user text', () => {
+      expect(isInternalProtocolPayload(
+        '<system-reminder>2</system-reminder>\nplease fix the build',
+      )).toBe(false);
+    });
+
     it('returns false for over-large input', () => {
       const huge = '<task-notification>' + 'a'.repeat(300 * 1024);
       expect(isInternalProtocolPayload(huge)).toBe(false);
