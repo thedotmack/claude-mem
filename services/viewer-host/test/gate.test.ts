@@ -101,6 +101,17 @@ describe('policy', () => {
       expect(isAllowed('POST', path)).toBe(false);
     }
   });
+
+  it('blocks the observer recovery reads the worker marks local-only, keeping observer usage', () => {
+    // requireRecoveryLocal on ObserverCoverageRoutes; this gate rewrites Host to
+    // loopback and strips proxy headers, so the worker's own check cannot stop them.
+    for (const path of ['/api/observer/gaps', '/api/observer/recovery', '/api/observer/recovery/abc', '/API/Observer/Recovery/abc']) {
+      expect(isAllowed('GET', path)).toBe(false);
+    }
+    // The viewer's usage panel reads this one and it is not recovery-local.
+    expect(isAllowed('GET', '/api/observer/usage')).toBe(true);
+    expect(isAllowed('GET', '/api/observer/gap')).toBe(true);
+  });
 });
 
 describe('gate', () => {
