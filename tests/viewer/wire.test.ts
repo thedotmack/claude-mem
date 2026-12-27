@@ -69,6 +69,17 @@ describe('mergeTraceCalls', () => {
 });
 
 describe('formatting', () => {
+  it('uses the rounded count to choose the token unit and precision', () => {
+    expect(formatTokenCount(9_949)).toBe('9.9k');
+    expect(formatTokenCount(9_950)).toBe('10k');
+    expect(formatTokenCount(10_000)).toBe('10k');
+    expect(formatTokenCount(999_499)).toBe('999k');
+    expect(formatTokenCount(999_500)).toBe('1.0M');
+    expect(formatTokenCount(999_999)).toBe('1.0M');
+    expect(formatTokenCount(1_000_000)).toBe('1.0M');
+    expect(formatTokenCount(1_150_000)).toBe('1.2M');
+  });
+
   it('formats token counts and cache ratios', () => {
     expect(formatTokenCount(950)).toBe('950');
     expect(formatTokenCount(1500)).toBe('1.5k');
