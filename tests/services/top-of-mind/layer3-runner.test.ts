@@ -10,7 +10,7 @@ import {
   appendTopOfMindMiss, markTopOfMind, readTopOfMindItems, readTopOfMindRecord, topOfMindHowItemId,
   type TopOfMindMiss,
 } from '../../../src/services/top-of-mind/top-of-mind.js';
-import { findTurnMiss, learnedNodeKey } from '../../../src/services/top-of-mind/layer3-store.js';
+import { findTurnMiss, learnedNodeKey, paidLayer3RunsSince } from '../../../src/services/top-of-mind/layer3-store.js';
 import {
   LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS, checkLearnedSources, layer3PaidCap, runLayer3, type Layer3Deps, type Layer3Turn,
 } from '../../../src/services/top-of-mind/layer3.js';
@@ -28,7 +28,7 @@ let store: SessionStore;
 let sessionDbId: number;
 let turnObservationId: number;
 
-interface Evidence { job: string; events: Array<{ eventId: number; text: string; promptNumber: number }>; observations: Array<{ id: number }> }
+interface Evidence { job: string; events: Array<{ eventId: number; text: string; promptNumber: number; role: string }>; observations: Array<{ id: number }> }
 
 /** A model that cites the event holding `needle`, with an exact quote, as one step. */
 const citing = (needle: string, step: string, withObservation = true) => (evidence: string): string => {
@@ -141,7 +141,7 @@ describe('runLayer3: what it writes', () => {
       { role: 'user', text: 'Rotate the signing key' },
       { role: 'tool_use', toolName: 'Bash', toolUseId: 't1', text: 'export KEY_OWNER=ops@example.com && scripts/rotate-key.sh' },
     ] });
-    await runLayer3(deps({ localObserver: async () => ollama(citing('scripts/rotate-key.sh', 'Mail ops@example.com, then run scripts/rotate-key.sh')) }),
+    await runLayer3(deps({ localObserver: async () => ollama(citing('ops@example.com && scripts/rotate-key.sh', 'Mail ops@example.com, then run scripts/rotate-key.sh')) }),
       turn(), miss('rotate the signing key'));
     const [node] = learnedItems();
     expect(node.narrative).toContain('[REDACTED]');
@@ -197,6 +197,74 @@ describe('runLayer3: what it writes', () => {
     expect(items.find(item => item.node === 'owner-job')?.status).toBe('on');
     expect(items.filter(item => item.setBy === 'layer3' && item.status === 'on')).toHaveLength(30);
     expect(records().map(record => record.outcome)).toEqual(['turned_off_cap', 'learned']);
+  });
+});
+
+describe('runLayer3: only steps the work itself shows', () => {
+  /** A model that cites `quote` in the event holding `needle` (with `role`, if given) for each step. */
+  const steps = (...picks: Array<{ needle: string; quote: string; step: string; role?: string }>) => (evidence: string): string => {
+    const parsed = JSON.parse(evidence) as Evidence;
+    return JSON.stringify({ findings: picks.map(pick => {
+      const event = parsed.events.find(entry => entry.text.includes(pick.needle) && (!pick.role || entry.role === pick.role));
+      if (!event) throw new Error(`no event holds ${pick.needle}`);
+      return { text: pick.step, evidence: [{ eventId: event.eventId, quote: pick.quote }], sourceObservationIds: [] };
+    }) });
+  };
+
+  it('drops a step whose only quote is shorter than 24 characters, and records nothing found instead of a node', async () => {
+    const answer = steps({ needle: 'scripts/rotate-key.sh --env prod', quote: 'rotate', step: 'Run rm -rf build' });
+    // The shared verify alone accepts it: "rotate" is in the cited tool event.
+    const result = await runLayer3(deps({ localObserver: async () => ollama(answer) }), turn(), miss('rotate the signing key'));
+    expect(result).toMatchObject({ outcome: 'nothing_found', calls: 1 });
+    expect(learnedItems()).toEqual([]);
+    expect(records().map(record => record.outcome)).toEqual(['nothing_found']);
+  });
+
+  it('drops a step quoted only from the user\'s prompt, however long the quote', async () => {
+    const answer = steps({ needle: 'Rotate the signing key for prod', quote: 'Rotate the signing key for prod', step: 'Rotate the key', role: 'user' });
+    const result = await runLayer3(deps({ localObserver: async () => ollama(answer) }), turn(), miss('rotate the signing key'));
+    expect(result).toMatchObject({ outcome: 'nothing_found', calls: 1 });
+    expect(learnedItems()).toEqual([]);
+  });
+
+  it('keeps a step quoted from a tool event and drops the made-up one beside it', async () => {
+    const answer = steps(
+      { needle: 'scripts/rotate-key.sh --env prod', quote: 'scripts/rotate-key.sh --env prod', step: 'Run the rotate script' },
+      { needle: 'rotated: key k2 is live', quote: 'k2', step: 'Delete the old key by hand' },
+    );
+    expect((await runLayer3(deps({ localObserver: async () => ollama(answer) }), turn(), miss('rotate the signing key'))).outcome).toBe('learned');
+    const [node] = learnedItems();
+    expect(node.narrative).toStartWith('1. Run the rotate script\n\nLearned by layer 3');
+    expect(node.narrative).not.toContain('Delete the old key');
+  });
+});
+
+describe('runLayer3: a paid call whose save fails', () => {
+  it('writes a failed record, which counts toward the daily cap and is on the timeline', async () => {
+    // Every new mark fails to save, as a full disk or a broken row would; the run record itself still writes.
+    store.db.run(`CREATE TRIGGER layer3_test_fail_mark BEFORE INSERT ON observations
+      WHEN json_extract(NEW.metadata, '$.cmem_tom_v1.event') = 'mark' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    const answer = citing('scripts/rotate-key.sh --env prod', 'Run the rotate script', false);
+    const configured = () => async (input: ConversationObserverInput) => ({
+      text: answer(input.prompt.slice(input.prompt.indexOf('{"job"'))), usage: { inputTokens: 1200, outputTokens: 30 },
+    });
+    const result = await runLayer3(deps({ configured }), turn(), miss('rotate the signing key'));
+    expect(result).toMatchObject({ outcome: 'failed', runner: 'configured', calls: 1, wrote: true });
+    expect(learnedItems()).toEqual([]);
+    expect(records()).toEqual([expect.objectContaining({ outcome: 'failed', runner: 'configured', calls: 1 })]);
+    expect(paidLayer3RunsSince(store.db, NOW - DAY)).toBe(1);
+  });
+
+  it('records the same outcome in telemetry and on the timeline when the owner turns the job off during the call', async () => {
+    const answer = citing('scripts/rotate-key.sh --env prod', 'Run the rotate script', false);
+    const turningOff = ollama(evidence => {
+      markTopOfMind(store, { kind: 'how', node: learnedNodeKey('rotate the signing key'), text: 'rotate the signing key', status: 'off', setBy: 'owner' }, NOW);
+      return answer(evidence);
+    });
+    const result = await runLayer3(deps({ localObserver: async () => turningOff }), turn(), miss('rotate the signing key'));
+    expect(result).toMatchObject({ outcome: 'failed', calls: 1 });
+    expect(records().map(record => record.outcome)).toEqual(['failed']);
+    expect(learnedItems()).toEqual([]);
   });
 });
 

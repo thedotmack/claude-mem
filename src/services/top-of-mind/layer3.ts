@@ -46,6 +46,8 @@ const LAYER3_MAX_EVENT_CHARS = 3_000;
 const LAYER3_MIN_EVENT_CHARS = 200;
 /** Earlier archived turns searched for the job's words. */
 const LAYER3_SEARCH_HITS = 5;
+/** A learned step must carry a quote at least this long from the work itself (an assistant reply or a tool event). */
+export const LAYER3_MIN_QUOTE_CHARS = 24;
 /** Titles of the turns' own observations, as hints. */
 const LAYER3_MAX_TITLES = 8;
 /** At most this many learned nodes are on at once: every how node is in every question. */
@@ -281,6 +283,22 @@ function jsonOf(reply: string): string {
 
 const day = (epoch: number) => new Date(epoch).toISOString().slice(0, 10);
 
+/** Roles whose text shows how the job was done; the user's prompt only restates it. */
+const WORK_ROLES: ReadonlySet<string> = new Set(['assistant', 'tool_use', 'tool_result']);
+
+/**
+ * Layer 3's own bar on top of the shared verify: a step stays only if one of
+ * its checked quotes is at least 24 characters long and comes from an
+ * assistant reply or a tool event. A one-word quote, or one from the user's
+ * prompt alone, shows nothing about how the job was done.
+ */
+export function groundedFindings<T extends { evidence: Array<{ eventId: number; quote: string }> }>(
+  findings: readonly T[], events: readonly ArchiveEvent[],
+): T[] {
+  return findings.filter(finding => finding.evidence.some(({ eventId, quote }) => quote.trim().length >= LAYER3_MIN_QUOTE_CHARS
+    && events.some(event => event.eventId === eventId && WORK_ROLES.has(event.role) && event.text.includes(quote))));
+}
+
 /**
  * One layer 3 run for one real miss. Skips first, at no cost: a job the owner
  * turned off, a job learned or searched with nothing found in the last 7 days,
@@ -366,7 +384,7 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   }
   let findings: ReturnType<typeof verify>;
   try {
-    findings = verify(jsonOf(reply.text), page.events, page.titles, true);
+    findings = groundedFindings(verify(jsonOf(reply.text), page.events, page.titles, true), page.events);
   } catch (error) {
     if (!(error instanceof DreamError)) throw error;
     writeRunRecord(store, { ...base, outcome: 'failed' }, (deps.now ?? Date.now)());
@@ -392,30 +410,45 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   }))].map(id => observationDocIdForLocalId(db, id, deviceId)).filter((id): id is string => !!id).slice(0, 20);
 
   let learnedItemId: string | null = null;
-  db.transaction(() => {
-    // Re-read under the write lock: another write may have landed during the call.
-    const current = readTopOfMindItems(db, deviceId);
-    const place = learnedTarget(current, miss.job);
-    if ('ownerOff' in place) return;
-    const existing = current.find(item => item.kind === 'how' && item.node === place.node);
-    const learnedOn = current.filter(item => isLearned(item) && item.status === 'on' && item.node !== place.node);
-    if (learnedOn.length >= LAYER3_MAX_LEARNED_NODES && existing?.status !== 'on') {
-      const oldest = oldestShownLearned(db, deviceId, learnedOn);
-      if (oldest) { turnOff(store, oldest, 'turned_off_cap', at); turnedOff.push('turned_off_cap'); }
+  const capOff: Layer3Result['turnedOff'] = [];
+  try {
+    db.transaction(() => {
+      // Re-read under the write lock: another write may have landed during the call.
+      const current = readTopOfMindItems(db, deviceId);
+      const place = learnedTarget(current, miss.job);
+      if ('ownerOff' in place) return;
+      const existing = current.find(item => item.kind === 'how' && item.node === place.node);
+      const learnedOn = current.filter(item => isLearned(item) && item.status === 'on' && item.node !== place.node);
+      if (learnedOn.length >= LAYER3_MAX_LEARNED_NODES && existing?.status !== 'on') {
+        const oldest = oldestShownLearned(db, deviceId, learnedOn);
+        if (oldest) { turnOff(store, oldest, 'turned_off_cap', at); capOff.push('turned_off_cap'); }
+      }
+      const marked = markTopOfMind(store, {
+        kind: 'how', node: place.node, parent: null, text: job, title: job, narrative, sources, key: `layer3:${key}`,
+        status: 'on', setBy: 'layer3', event: 'mark',
+        layer3: { miss_event_ids: missEventIds, source_event_ids: sourceEventIds, source_turns: sourceTurns, runner },
+      }, at);
+      if (!marked.ok) throw new Error(marked.error);
+      learnedItemId = marked.item.itemId;
+      writeRunRecord(store, { ...base, outcome: 'learned' satisfies TopOfMindLayer3Outcome, learned_item_id: learnedItemId }, at);
+    }).immediate();
+  } catch (error) {
+    // The paid call happened but its writes rolled back: a `failed` record still counts it toward the cap and keeps it on the timeline.
+    learnedItemId = null;
+    logger.warn('WORKER', 'top of mind layer 3: the learned node could not be saved; recording the run as failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    try { writeRunRecord(store, { ...base, outcome: 'failed' }, at); }
+    catch (recordError) {
+      logger.warn('WORKER', 'top of mind layer 3: the failed run could not be recorded', { error: recordError instanceof Error ? recordError.message : String(recordError) });
     }
-    const marked = markTopOfMind(store, {
-      kind: 'how', node: place.node, parent: null, text: job, title: job, narrative, sources, key: `layer3:${key}`,
-      status: 'on', setBy: 'layer3', event: 'mark',
-      layer3: { miss_event_ids: missEventIds, source_event_ids: sourceEventIds, source_turns: sourceTurns, runner },
-    }, at);
-    if (!marked.ok) throw new Error(marked.error);
-    learnedItemId = marked.item.itemId;
-    writeRunRecord(store, { ...base, outcome: 'learned' satisfies TopOfMindLayer3Outcome, learned_item_id: learnedItemId }, at);
-  }).immediate();
+    return result('failed', { ...sized, runner, calls: 1, usage: reply.usage, wrote: true });
+  }
+  turnedOff.push(...capOff);
   if (!learnedItemId) {
-    // The owner turned the job off while the call ran: nothing is written but the paid call's record.
+    // The owner turned the job off while the call ran: nothing is written but the paid call's record, `failed` on the timeline and in telemetry alike.
     writeRunRecord(store, { ...base, outcome: 'failed' }, at);
-    return result('skipped_owner_off', { ...sized, runner, calls: 1, usage: reply.usage, wrote: true });
+    return result('failed', { ...sized, runner, calls: 1, usage: reply.usage, wrote: true });
   }
   return result('learned', { ...sized, runner, calls: 1, usage: reply.usage, wrote: true });
 }
@@ -428,6 +461,8 @@ export const LAYER3_MAX_WAITS = 3;
 export const LAYER3_MAX_WAITING = 64;
 /** At most this many turns with a real miss queue to run; a new one past that is dropped. Turns with no miss never queue. */
 export const LAYER3_MAX_PENDING = 8;
+/** The free deleted-sources check runs from a turn's Stop at most this often (and before every run). */
+export const LAYER3_SOURCES_CHECK_MS = 3_600_000;
 
 export interface Layer3Settings {
   CLAUDE_MEM_TOP_OF_MIND?: unknown;
@@ -468,12 +503,22 @@ export class TopOfMindLayer3Service {
   private readonly queue: Layer3Turn[] = [];
   private running = false;
   private drained: Promise<void> = Promise.resolve();
+  private sourcesCheckedAt = -Infinity;
 
   constructor(private readonly deps: Layer3ServiceDeps) {}
 
   /** Turns waiting, queued or running. The idle exit counts them as queued work, so it never drops a waiting run. */
   pendingCount(): number {
-    return this.waiting.size + this.queue.length + (this.running ? 1 : 0);
+    return this.waiting.size + this.activeCount();
+  }
+
+  /**
+   * Turns with a real miss, queued or running: what the auto-update quiet
+   * check counts. A turn still waiting out its 30 to 120 s delay (most have
+   * no miss) does not hold an update back.
+   */
+  activeCount(): number {
+    return this.queue.length + (this.running ? 1 : 0);
   }
 
   private enabled(settings: Layer3Settings): boolean {
@@ -493,10 +538,34 @@ export class TopOfMindLayer3Service {
     catch { return null; }
   }
 
+  /**
+   * The deleted-sources check, at most hourly, off the Stop's own path: a
+   * learned node whose sessions or prompts were all deleted gets its `off`
+   * mark without waiting for a new miss, even with layer 3 turned off. No
+   * model call; at most one indexed read per learned node.
+   */
+  private checkSourcesHourly(): void {
+    const now = (this.deps.now ?? Date.now)();
+    if (now - this.sourcesCheckedAt < LAYER3_SOURCES_CHECK_MS) return;
+    this.sourcesCheckedAt = now;
+    setImmediate(() => {
+      try {
+        if (this.deps.isShuttingDown()) return;
+        const off = checkLearnedSources(this.deps.store(), (this.deps.now ?? Date.now)());
+        if (off === 0) return;
+        for (let n = 0; n < off; n++) this.capture({ outcome: 'turned_off_sources', runner: 'none' });
+        this.deps.afterWrite?.();
+      } catch (error) {
+        logger.debug('WORKER', 'top of mind layer 3: the deleted-sources check did not run', { error: error instanceof Error ? error.message : String(error) });
+      }
+    });
+  }
+
   /** A turn's archive is complete: schedule one check of it. Never throws, never waits. */
   onTurnArchived(turn: Layer3Turn): void {
     try {
       if (this.deps.isShuttingDown()) return;
+      this.checkSourcesHourly();
       const key = `${turn.sessionDbId}:${turn.promptNumber}`;
       if (this.waiting.has(key) || this.queue.some(queued => `${queued.sessionDbId}:${queued.promptNumber}` === key)) return;
       if (!this.enabled(this.deps.settings())) {

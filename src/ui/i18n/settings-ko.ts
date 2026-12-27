@@ -6,7 +6,7 @@ export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   "Learn missing how-to steps": "빠진 방법 단계 배우기",
   "When a prompt asks for a job your how-to graph does not cover, re-read that turn and earlier ones after it ends with one model call, and save the steps it finds as a how-to node marked as learned. Turn this off to never re-read.": "프롬프트가 방법 그래프에 없는 작업을 요청하면, 해당 턴이 끝난 뒤 그 턴과 이전 턴을 모델 호출 한 번으로 다시 읽고, 찾은 단계를 학습됨으로 표시한 방법 노드로 저장합니다. 끄면 다시 읽지 않습니다.",
   "Paid learning runs per day": "하루 유료 학습 횟수",
-  "Local Ollama is used first and costs nothing. Without it, at most this many runs a day use your own memory provider, one request each ({min}-{max}; 0 means Ollama only).": "로컬 Ollama를 먼저 사용하며 비용이 들지 않습니다. Ollama가 없으면 하루에 최대 이 횟수만큼 내 메모리 제공자를 사용하며, 한 번에 요청 하나입니다({min}-{max}, 0은 Ollama만 사용).",
+  "Local Ollama is used first and costs nothing. Without it, at most this many runs a day on this computer use your own memory provider, one request each ({min}-{max}; 0 means Ollama only). Each computer has its own count.": "로컬 Ollama를 먼저 사용하며 비용이 들지 않습니다. Ollama가 없으면 이 컴퓨터에서 하루에 최대 이 횟수만큼 내 메모리 제공자를 사용하며, 한 번에 요청 하나입니다({min}-{max}, 0은 Ollama만 사용). 횟수는 컴퓨터마다 따로 셉니다.",
   'Pause repository recall': '저장소 검색 결과 삽입 일시 중지',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': '모델 프롬프트에 로컬 경로와 기호를 추가하지 않습니다. 색인 생성은 계속됩니다. claude-mem repo-index setup으로 폴더를 등록하거나 claude-mem repo-index disable로 유지 관리를 중지하세요.',
   'never': '없음',

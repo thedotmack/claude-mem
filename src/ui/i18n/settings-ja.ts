@@ -6,7 +6,7 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   "Learn missing how-to steps": "足りない手順を学ぶ",
   "When a prompt asks for a job your how-to graph does not cover, re-read that turn and earlier ones after it ends with one model call, and save the steps it finds as a how-to node marked as learned. Turn this off to never re-read.": "ハウツーグラフにない作業をプロンプトが求めたとき、そのターンが終わってから、そのターンと以前のターンをモデルへの1回の呼び出しで読み直し、見つかった手順を「学習済み」と印を付けたハウツーノードとして保存します。オフにすると読み直しません。",
   "Paid learning runs per day": "1日の有料学習回数",
-  "Local Ollama is used first and costs nothing. Without it, at most this many runs a day use your own memory provider, one request each ({min}-{max}; 0 means Ollama only).": "ローカルのOllamaを最初に使い、費用はかかりません。Ollamaがない場合は、1日にこの回数まで自分の記憶用プロバイダーを使い、1回につき1リクエストです（{min}-{max}、0はOllamaのみ）。",
+  "Local Ollama is used first and costs nothing. Without it, at most this many runs a day on this computer use your own memory provider, one request each ({min}-{max}; 0 means Ollama only). Each computer has its own count.": "ローカルのOllamaを最初に使い、費用はかかりません。Ollamaがない場合は、このコンピューターで1日にこの回数まで自分の記憶用プロバイダーを使い、1回につき1リクエストです（{min}-{max}、0はOllamaのみ）。回数はコンピューターごとに数えます。",
   'Pause repository recall': 'リポジトリ検索結果の挿入を一時停止',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'モデルのプロンプトへのローカルパスとシンボルの追加を停止します。インデックス作成は続行されます。claude-mem repo-index setup でフォルダーを登録するか、claude-mem repo-index disable でメンテナンスを停止してください。',
   'Search by meaning': '意味で探す',

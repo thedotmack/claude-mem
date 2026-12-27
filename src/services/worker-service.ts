@@ -945,7 +945,8 @@ export class WorkerService implements WorkerRef {
         hasSessionActivitySince: (cutoffMs) => this.sessionManager.hasSessionActivitySince(cutoffMs),
         // getSessionStore throws 'Database not initialized' until initializeBackground opens it.
         getNewestCapturedActivityAt: () => this.dbManager.getSessionStore().getNewestCapturedActivityEpoch(),
-        getQueueDepth: () => this.sessionManager.getTotalQueueDepth() + (this.topOfMindLayer3?.pendingCount() ?? 0),
+        // Only layer 3 turns with a real miss (queued or running); a turn still waiting out its delay does not hold an update.
+        getQueueDepth: () => this.sessionManager.getTotalQueueDepth() + (this.topOfMindLayer3?.activeCount() ?? 0),
         getInFlightRequestCount: () => this.server.getInFlightRequestCount(),
         // My Work's routes are null until mounted: no My Work stream is open
         // then, and counting none leaves the most requests counted as busy.
@@ -1008,7 +1009,7 @@ export class WorkerService implements WorkerRef {
     if (this.workViewRoutes.cardWordingRequestsRunning() > 0) running.push('my-work-card-wording');
     if (this.corpusRoutes.corpusBuildsRunning() > 0) running.push('corpus-build');
     if (this.sessionManager.getSessionWrapupsInFlight() > 0) running.push('telegram-session-wrapup');
-    if ((this.topOfMindLayer3?.pendingCount() ?? 0) > 0) running.push('top-of-mind-layer3');
+    if ((this.topOfMindLayer3?.activeCount() ?? 0) > 0) running.push('top-of-mind-layer3');
     return running;
   }
 

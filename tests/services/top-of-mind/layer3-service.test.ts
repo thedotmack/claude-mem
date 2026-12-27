@@ -5,9 +5,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { saveArchivedTurn } from '../../../src/services/sqlite/transcript-archive.js';
-import { appendTopOfMindMiss, writeTopOfMindObservation } from '../../../src/services/top-of-mind/top-of-mind.js';
+import { appendTopOfMindMiss, readTopOfMindItems, writeTopOfMindObservation } from '../../../src/services/top-of-mind/top-of-mind.js';
 import { topOfMindJobKey } from '../../../src/services/top-of-mind/layer3-store.js';
-import { LAYER3_MAX_PENDING, LAYER3_MAX_WAITING, TopOfMindLayer3Service, type Layer3ServiceDeps } from '../../../src/services/top-of-mind/layer3.js';
+import {
+  LAYER3_MAX_PENDING, LAYER3_MAX_WAITING, LAYER3_SOURCES_CHECK_MS, TopOfMindLayer3Service, type Layer3ServiceDeps,
+} from '../../../src/services/top-of-mind/layer3.js';
 import type { ChatObserver } from '../../../src/services/history-import/replay.js';
 
 const CONTENT = 'content-svc';
@@ -58,7 +60,7 @@ const miss = (promptNumber: number, job = 'rotate the signing key', at = Date.no
 
 const learnsTheScript = (evidence: string) => {
   const event = (JSON.parse(evidence) as { events: Array<{ eventId: number; text: string }> }).events.find(entry => entry.text.includes('scripts/rotate-key.sh'))!;
-  return JSON.stringify({ findings: [{ text: 'Run scripts/rotate-key.sh', evidence: [{ eventId: event.eventId, quote: 'scripts/rotate-key.sh' }], sourceObservationIds: [] }] });
+  return JSON.stringify({ findings: [{ text: 'Run scripts/rotate-key.sh', evidence: [{ eventId: event.eventId, quote: 'Ran scripts/rotate-key.sh and it worked' }], sourceObservationIds: [] }] });
 };
 const outcomes = () => captured.map(props => props.outcome);
 
@@ -233,5 +235,43 @@ describe('TopOfMindLayer3Service', () => {
     await layer3.runNow();
     expect(outcomes()).toEqual(['skipped_recent', 'nothing_found']);
     expect(calls).toBe(1);
+  });
+  it('turns off a learned node whose sources were deleted at a later Stop, at most hourly, with no new miss and layer 3 off', async () => {
+    let now = Date.now();
+    let settings: Record<string, string> = ON;
+    archivedTurn(1);
+    miss(1);
+    answer = learnsTheScript;
+    const layer3 = service({ now: () => now, settings: () => settings });
+    layer3.onTurnArchived(turn(1));
+    await layer3.runNow();
+    await Bun.sleep(5);
+    expect(outcomes()).toEqual(['learned']);
+    const learnedStatus = () => readTopOfMindItems(store.db, 'device-a').find(item => item.setBy === 'layer3')?.status;
+    expect(learnedStatus()).toBe('on');
+
+    // The session's turn is deleted (its archive goes with it), and the user turns layer 3 off.
+    store.db.prepare('DELETE FROM transcript_events WHERE session_db_id = ? AND prompt_number = 1').run(sessionDbId);
+    settings = { ...ON, CLAUDE_MEM_TOP_OF_MIND_LAYER3: 'false' };
+    // Within the hour: the check already ran at the first Stop, so nothing changes yet.
+    layer3.onTurnArchived(turn(2));
+    await Bun.sleep(5);
+    expect(learnedStatus()).toBe('on');
+    // An hour on, any Stop runs the free check: no model call, no miss needed.
+    now += LAYER3_SOURCES_CHECK_MS;
+    layer3.onTurnArchived(turn(3));
+    await Bun.sleep(5);
+    expect(learnedStatus()).toBe('off');
+    expect(outcomes()).toEqual(['learned', 'turned_off_sources']);
+    expect(calls).toBe(1);
+    expect(wrote).toBe(2);
+  });
+
+  it('counts a turn waiting out its delay for the idle exit, but not for the update check', () => {
+    const layer3 = service({ delayMs: 60_000 });
+    layer3.onTurnArchived(turn(1));
+    expect(layer3.pendingCount()).toBe(1);
+    expect(layer3.activeCount()).toBe(0);
+    layer3.stop();
   });
 });

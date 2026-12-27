@@ -198,8 +198,12 @@ When a prompt asked for a job no how node covers, the ask writes one `miss`
   titles of those turns' observations.
 - **One call.** "How was this job done, with exact quotes." The answer is the
   archive's findings format, checked by the archive's own `verify`: every quote
-  must be in a cited event. Anything unverifiable writes a `failed` record and
-  nothing else. No retries.
+  must be in a cited event. Then layer 3's own bar: a step stays only if one
+  of its quotes is at least 24 characters from an assistant reply or a tool
+  event, not the user's prompt; with no step left the run is `nothing_found`.
+  Anything unverifiable, or a save that fails after the call, writes a
+  `failed` record (it still counts toward the cap) and nothing else. No
+  retries.
 - **What it writes.** A learned how node: `kind: how`, `set_by: layer3`, node
   `learned-<words>-<6 hex>` from the job's words (the same on every device),
   `text`/`title` the job, the narrative the verified steps (never the quotes;
@@ -208,7 +212,8 @@ When a prompt asked for a job no how node covers, the ask writes one `miss`
   every other top-of-mind row and the corpus appends the node.
 - **Spend.** Local Ollama first (loopback only, cloud models refused): free.
   Else the user's own configured observer (TITANS' request path, summary tier),
-  only while today's paid runs are under
+  only while today's paid runs on this computer (counted per device, from its own
+  run records, so the cap holds across restarts) are under
   `CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY` (default 5, 0 to 50; 0 means
   Ollama only) and observer health is fine. One request of about 3,750 tokens
   in, a few hundred out.
@@ -218,8 +223,10 @@ When a prompt asked for a job no how node covers, the ask writes one `miss`
   A node the owner turned off is never re-learned.
 - **Bounded.** At most 30 learned nodes are on; the 31st turns off the one
   shown longest ago (never an owner node). A learned node whose archived
-  sources are all deleted on the device that learned it is turned off at that
-  device's next run. Both offs sync. One run at a time, at most 8 turns
+  sources are all deleted on the device that learned it is turned off by a free
+  check (no model call) that runs before every run and, at most hourly, after
+  any turn's Stop, even with layer 3 off. An off keeps the row; it does not
+  erase it. Both offs sync. One run at a time, at most 8 turns
   waiting; nothing is persisted for replay and nothing runs at startup.
 - **Confirming.** Any later mark of the node by the owner or an agent removes
   the "not confirmed" label and keeps the steps. `status: off` takes it out.

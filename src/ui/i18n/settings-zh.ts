@@ -6,7 +6,7 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   "Learn missing how-to steps": "学习缺失的步骤",
   "When a prompt asks for a job your how-to graph does not cover, re-read that turn and earlier ones after it ends with one model call, and save the steps it finds as a how-to node marked as learned. Turn this off to never re-read.": "当提示要求做一件你的操作图没有覆盖的工作时，在该轮结束后用一次模型调用重读这一轮和之前的轮次，并把找到的步骤保存为标记为“已学习”的操作节点。关闭后不再重读。",
   "Paid learning runs per day": "每天付费学习次数",
-  "Local Ollama is used first and costs nothing. Without it, at most this many runs a day use your own memory provider, one request each ({min}-{max}; 0 means Ollama only).": "优先使用本地 Ollama，不产生费用。没有 Ollama 时，每天最多这么多次使用你自己的记忆提供方，每次一个请求（{min}-{max}；0 表示只用 Ollama）。",
+  "Local Ollama is used first and costs nothing. Without it, at most this many runs a day on this computer use your own memory provider, one request each ({min}-{max}; 0 means Ollama only). Each computer has its own count.": "优先使用本地 Ollama，不产生费用。没有 Ollama 时，这台电脑每天最多这么多次使用你自己的记忆提供方，每次一个请求（{min}-{max}；0 表示只用 Ollama）。每台电脑分别计数。",
   'Pause repository recall': '暂停代码仓库召回',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': '停止向模型提示中添加本地路径和符号。索引仍会继续。使用 claude-mem repo-index setup 添加文件夹，或使用 claude-mem repo-index disable 停止维护。',
   'never': '从未',

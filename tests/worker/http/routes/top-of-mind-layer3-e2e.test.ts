@@ -80,7 +80,7 @@ beforeEach(async () => {
         const event = events.find(entry => entry.text.includes('scripts/rotate-key.sh --env prod'));
         return JSON.stringify({ findings: event ? [
           { text: 'Run scripts/rotate-key.sh --env prod', evidence: [{ eventId: event.eventId, quote: 'scripts/rotate-key.sh --env prod' }], sourceObservationIds: [] },
-          { text: 'Restart the gateway', evidence: [{ eventId: event.eventId, quote: 'restart gateway' }], sourceObservationIds: [] },
+          { text: 'Restart the gateway', evidence: [{ eventId: event.eventId, quote: 'scripts/rotate-key.sh --env prod && restart gateway' }], sourceObservationIds: [] },
         ] : [] });
       },
     }),
