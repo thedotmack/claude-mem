@@ -13,7 +13,7 @@ import { OTHER_FOCUS_AREA_ID, type FocusArea, type NextStepKind, type NextStepMi
 import { underStatus } from './card-groups.ts'
 import { repeatsOwnerWords } from './prompt-echo.ts'
 import { durationIn, type DurationUnit } from './running-time.ts'
-import { resolveFocusAreaId } from './to-focus-model.ts'
+import { createFocusAreaResolver } from './to-focus-model.ts'
 import { LEGACY_SHIP_STEP, LEGACY_START_NOT_RECORDED, LEGACY_UNBLOCK_PREFIX, NEXT_STEP_NOT_RECORDED, NO_WORK_YET, nextStepShown, recordedStart } from './to-work-model.ts'
 import type { WorkModel } from './work-data-source.ts'
 
@@ -122,7 +122,8 @@ function sharedRunningFor(request: Request): string {
 
 /** The requests in an area, as My Work lists them when the area is selected. */
 export function requestsInArea(model: Pick<WorkModel, 'requests' | 'focusAreas'>, focusAreaId: string): Request[] {
-  return model.requests.filter((request) => resolveFocusAreaId(request.focusAreaId, model.focusAreas) === focusAreaId)
+  const resolveArea = createFocusAreaResolver(model.focusAreas)
+  return model.requests.filter((request) => resolveArea(request.focusAreaId) === focusAreaId)
 }
 
 /** Whether an area can be shared: a live area the owner sees, not Other, a suggestion or a merged-away one. */

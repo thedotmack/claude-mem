@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { FocusArea } from '../data.ts'
-import { doneAreasInOrder, MONTH_ORDERS, monthsInOrder } from './past-focus.ts'
+import { doneAreasInOrder, MONTH_ORDERS, monthsInOrder, shippedCountsByArea } from './past-focus.ts'
 
 // Past focus (design pass Phase 7): the month list's two orders and the areas marked done after it.
 const [NEWEST, BUSIEST] = MONTH_ORDERS
@@ -29,4 +29,17 @@ test('the areas marked done come most recently done first, those with no day aft
     area('a-no-day', { doneAt: null }), area('suggested', { status: 'suggested' }),
   ]
   assert.deepEqual(doneAreasInOrder(areas).map((entry) => entry.id), ['newer', 'older', 'a-no-day', 'b-no-day'])
+})
+
+test('shipped counts follow merges and ignore unplaced or unfinished requests', () => {
+  const areas = [area('new'), area('old', { mergedInto: 'new' }), area('second'), area('gone', { status: 'dismissed' })]
+  const counts = shippedCountsByArea(areas, [
+    { state: 'shipped', focusAreaId: 'old' },
+    { state: 'shipped', focusAreaId: 'new' },
+    { state: 'shipped', focusAreaId: 'second' },
+    { state: 'working', focusAreaId: 'second' },
+    { state: 'shipped', focusAreaId: 'unknown' },
+    { state: 'shipped', focusAreaId: 'gone' },
+  ])
+  assert.deepEqual(counts, new Map([['new', 2], ['second', 1]]))
 })
