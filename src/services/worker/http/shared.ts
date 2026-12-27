@@ -601,6 +601,21 @@ export function logDeletedSessionSkip(
   });
 }
 
+/** How long after a tool use its live capture may still arrive. */
+const LIVE_CAPTURE_DELAY_MAX_MS = 60_000;
+
+/**
+ * When a tool use captured live happened, by the hook's own clock: the worker
+ * can store it a moment later, after the host has gone on, and the Wire Gateway
+ * finds a Codex script's calls by when they ran (getScriptCallObservations).
+ * Undefined, so the time of storing, for an older event (an imported transcript).
+ */
+export function liveEventTime(eventOccurredAtEpochMs: number | null | undefined, nowEpochMs: number): number | undefined {
+  if (typeof eventOccurredAtEpochMs !== 'number') return undefined;
+  const delayMs = nowEpochMs - eventOccurredAtEpochMs;
+  return delayMs >= 0 && delayMs <= LIVE_CAPTURE_DELAY_MAX_MS ? eventOccurredAtEpochMs : undefined;
+}
+
 export interface ObservationPayload {
   contentSessionId: string;
   toolName: string;
@@ -854,6 +869,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
         orGenerationId: typeof payload.orGenerationId === 'string' ? payload.orGenerationId : null,
         orSessionId: typeof payload.orSessionId === 'string' ? payload.orSessionId : null,
         mcpToolName: payload.mcpToolName ?? null,
+        createdAtEpoch: liveEventTime(payload.eventOccurredAtEpochMs, Date.now()),
       });
     } catch (error) {
       // A concurrent SQLite connection can delete the session after the

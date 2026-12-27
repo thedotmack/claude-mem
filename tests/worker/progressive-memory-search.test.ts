@@ -266,12 +266,17 @@ describe('worker Dumb search with real SQLite fixtures', () => {
     await new Promise<void>(resolve => server.once('listening', resolve));
     try {
       const address = server.address() as { port: number };
-      const ask = async (body: Record<string, unknown>) => (await fetch(`http://127.0.0.1:${address.port}/api/dumb-search`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-      })).json();
+      const post = (body: Record<string, unknown>, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${address.port}/api/dumb-search`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+      });
+      const ask = async (body: Record<string, unknown>) => (await post(body)).json();
       const byFolder = await ask({ query: 'authentication', cwd: `/no/such/dir/${project}` });
       expect(byFolder).toEqual(progressiveSearchToolResult(await progressive.run({ query: 'authentication' }, [project])));
       expect(await ask({ query: 'authentication', cwd: '/no/such/dir/some-other-project' })).not.toEqual(byFolder);
+      // Resolving a folder runs git in it, so a page on another local port may not choose one.
+      const fromAnotherPage = { Origin: 'http://localhost:4999' };
+      expect((await post({ query: 'authentication', cwd: `/no/such/dir/${project}` }, fromAnotherPage)).status).toBe(403);
+      expect((await post({ query: 'authentication', project }, fromAnotherPage)).status).toBe(200);
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
