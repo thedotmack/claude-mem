@@ -18,9 +18,7 @@ import { ChevronRightIcon, MoreHorizontalIcon, TrashIcon } from './icons';
 
 type Translate = (english: string) => string;
 
-function stripProjectRoot(storedPath: string): string {
-  // Windows sessions record `C:\Users\…\src\app.ts`; shorten it like a `/` path.
-  const filePath = storedPath.replace(/\\/g, '/');
+function stripProjectRoot(filePath: string): string {
   const markers = ['/Scripts/', '/src/', '/plugin/', '/docs/'];
 
   for (const marker of markers) {
@@ -37,6 +35,25 @@ function stripProjectRoot(storedPath: string): string {
 
   const parts = filePath.split('/');
   return parts.length > 3 ? parts.slice(-3).join('/') : filePath;
+}
+
+// Two packages can both have src/index.ts. Add parent directories only where
+// the short labels collide, including across the read and modified lists.
+function fileLabels(paths: string[]) {
+  const labels = new Map(paths.map(path => [path, stripProjectRoot(path)] as const));
+  let expanded: boolean;
+  do {
+    expanded = false;
+    const counts = new Map<string, number>();
+    for (const label of labels.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
+    for (const [path, label] of labels) {
+      if (path === label || counts.get(label) === 1) continue;
+      const depth = label.split('/').length + 1;
+      labels.set(path, path.split('/').slice(-depth).join('/'));
+      expanded = true;
+    }
+  } while (expanded);
+  return (path: string) => labels.get(path);
 }
 
 /** A summary's sections, in the order an opened summary row shows them, with their headings. */
@@ -127,8 +144,12 @@ function ObservationDetails({ observation }: { observation: Observation }) {
   const body = observationBody(observation);
   const facts = parseStoredStringList(observation.facts);
   const concepts = parseStoredStringList(observation.concepts);
-  const filesRead = parseStoredStringList(observation.files_read).map(stripProjectRoot);
-  const filesModified = parseStoredStringList(observation.files_modified).map(stripProjectRoot);
+  const normalizePath = (path: string) => path.replace(/\\/g, '/');
+  const read = parseStoredStringList(observation.files_read).map(normalizePath);
+  const modified = parseStoredStringList(observation.files_modified).map(normalizePath);
+  const label = fileLabels([...read, ...modified]);
+  const filesRead = read.map(label);
+  const filesModified = modified.map(label);
   return (
     <>
       {observation.subtitle && <p className="mem-record-lead">{observation.subtitle}</p>}
