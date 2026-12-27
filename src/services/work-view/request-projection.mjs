@@ -79,7 +79,7 @@ export function humanRequestTitle(original) {
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^#{1,6}\s*/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
-  const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
+  const clause = line.split(/(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/)[0];
   if (clause.length <= 100) return clause;
   const cut = retainTextHeadTail(clause, 99, 0).head, boundary = cut.lastIndexOf(' ');
   return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}…`;
