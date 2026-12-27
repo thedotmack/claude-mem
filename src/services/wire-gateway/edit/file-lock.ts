@@ -194,7 +194,10 @@ export function withExclusiveFileLock<T>(lockedFilePath: string, mutate: (lock: 
     const verdict: HolderVerdict = judged && judged.content === content && content.length > 0 ? judged.verdict : judgeHolder(parseFileLockOwner(content), lockMtimeMs);
     judged = { content, verdict };
     if (verdict.gone) {
-      breakDeadLock(lockPath, content, owner.token);
+      // The holder may have released the lock and exited after we read it, and
+      // a live process may hold it now. A process that is gone releases
+      // nothing, so a lock that still reads the same was really left behind.
+      if (readLockContent(lockPath) === content) breakDeadLock(lockPath, content, owner.token);
       continue;
     }
     if (Date.now() >= deadline) {

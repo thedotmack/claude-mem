@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'bun:test';
+import { afterAll, describe, expect, it, spyOn } from 'bun:test';
 import {
   chmodSync,
   existsSync,
@@ -200,6 +200,39 @@ describe('editing a file in place and removeConfigFile', () => {
 
 describe('withExclusiveFileLock', () => {
   const editConfigModulePath = join(import.meta.dir, '../../src/services/wire-gateway/edit/file-lock.ts');
+
+  it('leaves a live lock alone when the holder it read released and exited meanwhile', () => {
+    if (IS_WINDOWS) return; // Rename and link times are read as ctime below.
+    const target = join(freshTestDir(), 'stash.json');
+    const lockPath = `${target}.lock`;
+    const lockOf = (token: string, pid: number) => JSON.stringify({ token, pid, host: hostname(), startToken: null });
+    const finishedPid = 999_999_991;
+    const livePid = 999_999_992;
+    writeFileSync(lockPath, lockOf('finished', finishedPid));
+    let ctimeWhenTaken: bigint | undefined;
+    let ctimeWhenNextJudged: bigint | undefined;
+    const kill = spyOn(process, 'kill').mockImplementation(((pid: number) => {
+      if (pid === finishedPid) {
+        // Between the read and this check, the holder released and another process took the lock.
+        rmSync(lockPath);
+        writeFileSync(lockPath, lockOf('live', livePid));
+        ctimeWhenTaken = statSync(lockPath, { bigint: true }).ctimeNs;
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      }
+      // The live holder is judged next; it finishes now, so the waiter can go on.
+      ctimeWhenNextJudged = statSync(lockPath, { bigint: true }).ctimeNs;
+      rmSync(lockPath);
+      return true;
+    }) as typeof process.kill);
+    try {
+      expect(withExclusiveFileLock(target, () => 'done')).toBe('done');
+    } finally {
+      kill.mockRestore();
+    }
+    expect(ctimeWhenTaken).toBeDefined();
+    // Moving the lock aside and back, even briefly, changes its ctime.
+    expect(ctimeWhenNextJudged).toBe(ctimeWhenTaken!);
+  });
 
   it('serializes read-modify-write across processes', async () => {
     const dir = freshTestDir();
