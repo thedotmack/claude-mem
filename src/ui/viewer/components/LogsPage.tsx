@@ -4,7 +4,7 @@ import { MEMORY_PLACE } from '../../app-places';
 import { renderUiMessage, uiMessage, type UiMessage } from '../../ui-message';
 import { formatCount, formatShortTime } from '../utils/formatters';
 import {
-  LOG_COMPONENT_KEYS, LOG_LEVEL_KEYS, LOG_SEVERITIES, LOGS_VIEW_STATE_WORDS, SEVERITY_LEVELS, countLevels, lineMatches,
+  LOG_COMPONENT_KEYS, LOG_LEVEL_KEYS, LOG_SEVERITIES, LOGS_VIEW_STATE_WORDS, SEVERITY_LEVELS, countLevels, logLineFilter,
   logFileName, logsViewState, parseLogText, severityCount, timeOfDay, type LogComponent, type LogLevel, type LogSeverity,
   type ParsedLogLine,
 } from '../utils/logs-display';
@@ -136,7 +136,7 @@ export function LogsPage() {
   const levelCounts = useMemo(() => countLevels(parsedLines), [parsedLines]);
   const shownLines = useMemo(() => {
     const filters = { levels: new Set(SEVERITY_LEVELS[severity]), components: activeComponents, alignmentOnly, query };
-    return parsedLines.filter(line => lineMatches(line, filters));
+    return parsedLines.filter(logLineFilter(filters));
   }, [parsedLines, severity, activeComponents, alignmentOnly, query]);
   const searching = query.trim() !== '';
   const viewState = logsViewState({ hasRead, readFailed, isLoading, lineCount: parsedLines.length, shownCount: shownLines.length, searching });
