@@ -1,6 +1,6 @@
 
 import { open, readdir } from "node:fs/promises";
-import { basename, extname, join, relative } from "node:path";
+import { basename, extname, join, normalize, relative } from "node:path";
 import { parseFilesBatch, formatFoldedView, qualifySymbolName, matchScore, docCommentSummary, type FoldedFile } from "./parser.js";
 import { detectLanguage } from "./language-map.js";
 import { logger } from "../../utils/logger.js";
@@ -320,16 +320,23 @@ export async function searchCodebase(
   // Path hits without a shown symbol are listed one line each, never folded,
   // because results go straight into an agent's context: a common word like
   // "store" or "worker" is a substring of hundreds of paths. Only literal
-  // substrings qualify; the fuzzy fallback stays for symbol names. Every
-  // literal hit scores the same on its full path, so rank by the file name:
-  // an exact name, then a name containing the query, then a directory hit.
+  // substrings qualify. Rank exact paths and names before scoring their parts.
+  // Otherwise the "ts" in "server.test.ts" can give another file's stem a
+  // higher score than the named file.
+  const queryPath = normalize(queryLower);
   const matchingFiles: FileMatch[] = queryParts.length === 0 ? [] : [...parsedFiles.values()]
     .filter(file => {
       const pathLower = file.filePath.toLowerCase();
       return !relevantFiles.has(file.filePath) && queryParts.every(part => pathLower.includes(part));
     })
-    .map(file => ({ file, nameScore: matchScore(basename(file.filePath, extname(file.filePath)).toLowerCase(), queryParts) }))
-    .sort((a, b) => b.nameScore - a.nameScore)
+    .map(file => {
+      const path = file.filePath.toLowerCase();
+      const name = basename(path);
+      const stem = basename(path, extname(path));
+      const exact = path === queryPath ? 3 : name === queryLower ? 2 : stem === queryLower ? 1 : 0;
+      return { file, exact, nameScore: matchScore(stem, queryParts) };
+    })
+    .sort((a, b) => b.exact - a.exact || b.nameScore - a.nameScore)
     .slice(0, maxResults)
     .map(({ file }) => ({
       filePath: file.filePath,
