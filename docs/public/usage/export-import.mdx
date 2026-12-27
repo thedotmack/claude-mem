@@ -58,6 +58,9 @@ if it has no commit, the local repository doesn't know the commit, or the
 worker cannot read the checkout. Re-importing a backup won't add missing
 branch information to memories you already restored.
 
+Newly imported prompts also keep which thread sent them, so the compaction
+note can still quote a restored session's own requests.
+
 Large files are sent in multiple requests within the worker's 5 MiB JSON body
 limit, measured in UTF-8 bytes. Parent sessions are imported first, and later
 requests use the local session identities returned by the worker. Use a worker

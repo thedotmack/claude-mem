@@ -6354,6 +6354,7 @@ export class SessionStore {
     created_at_epoch: number;
     native_prompt_id?: string | null;
     native_prompt_hash?: string | null;
+    submitted_by_agent_id?: string | null;
   }): { imported: boolean; id: number } {
     let sessionDbId: number | null = null;
     const normalizedPlatformSource = prompt.platform_source
@@ -6412,8 +6413,8 @@ export class SessionStore {
     const stmt = this.db.prepare(`
       INSERT INTO user_prompts (
         session_db_id, content_session_id, prompt_number, prompt_text,
-        created_at, created_at_epoch, native_prompt_id, native_prompt_hash
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        created_at, created_at_epoch, native_prompt_id, native_prompt_hash, submitted_by_agent_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const result = stmt.run(
@@ -6424,7 +6425,8 @@ export class SessionStore {
       prompt.created_at,
       prompt.created_at_epoch,
       prompt.native_prompt_id ?? null,
-      prompt.native_prompt_hash ?? null
+      prompt.native_prompt_hash ?? null,
+      prompt.submitted_by_agent_id ?? null
     );
 
     const id = Number(result.lastInsertRowid);
