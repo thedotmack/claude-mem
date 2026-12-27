@@ -4,6 +4,7 @@ import { commandInvocation, type CommandInvocation } from '../../shared/spawn.js
 import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { dirname, join } from 'path';
+import type { Dispatcher } from 'undici';
 import { gunzipSync, inflateRawSync } from 'zlib';
 import { classifyError, ErrorSeverity } from './error-taxonomy.js';
 import { installerError, type InstallSummary } from './error-reporter.js';
@@ -279,16 +280,41 @@ function runtimeStage<T>(stage: RuntimeFailureStage, action: () => T): T {
   }
 }
 
-/** One retry on transient server/network failures, within one shared deadline.
- * Never retry or bypass integrity verification, permanent HTTP or TLS errors. */
+// Bun already handles the proxy environment. npx runs on Node, where fetch
+// otherwise tries a direct connection even when npm used a corporate proxy.
 export async function downloadRuntimeAsset(url: string, timeoutMs: number): Promise<Buffer> {
   const deadline = timeoutMs === 0 ? undefined : Date.now() + timeoutMs;
+  const { http_proxy, HTTP_PROXY, https_proxy, HTTPS_PROXY } = process.env;
+  if (process.versions.bun || !(https_proxy || HTTPS_PROXY || http_proxy || HTTP_PROXY)) {
+    return fetchRuntimeAsset(url, deadline);
+  }
+
+  const { EnvHttpProxyAgent } = await import('undici');
+  let dispatcher: Dispatcher;
+  try {
+    dispatcher = new EnvHttpProxyAgent();
+  } catch {
+    // An invalid proxy URL may contain credentials. Never echo it or fall back to direct access.
+    throw new Error('Invalid HTTP_PROXY or HTTPS_PROXY configuration for runtime downloads');
+  }
+  try {
+    return await fetchRuntimeAsset(url, deadline, dispatcher);
+  } finally {
+    await dispatcher.destroy();
+  }
+}
+
+/** One retry on transient server/network failures, within one shared deadline.
+ * Never retry or bypass integrity verification, permanent HTTP or TLS errors. */
+async function fetchRuntimeAsset(url: string, deadline: number | undefined, dispatcher?: Dispatcher): Promise<Buffer> {
   for (let attempt = 0; ; attempt++) {
     const remaining = deadline === undefined ? 0 : deadline - Date.now();
     if (deadline !== undefined && remaining <= 0) throw new Error('Runtime asset download timed out');
     const signal = deadline === undefined ? undefined : AbortSignal.timeout(remaining);
     try {
-      const response = await fetch(url, { signal, redirect: 'follow' });
+      const options: RequestInit & { dispatcher?: Dispatcher } = { signal, redirect: 'follow' };
+      if (dispatcher) options.dispatcher = dispatcher;
+      const response = await fetch(url, options);
       if (!response.ok) {
         const transient = [500, 502, 503, 504].includes(response.status);
         await response.body?.cancel().catch(() => {});
