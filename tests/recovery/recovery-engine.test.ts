@@ -362,6 +362,63 @@ cat | grep -q '"alias-seed"' && echo '{"allowed":false,"reason":"blocked via ali
     }
   }, 30000);
 
+  test('a duplicate does not displace a later task from a limited preview', async () => {
+    const dir = createTempDir();
+    const hostDb = join(dir, 'opencode.db');
+    const first = { task: 'a', status: 'todo' };
+    seedDirectWorkStateCalls(hostDb, [
+      { input: { list: 'sprint', fields: first } },
+      { input: { list: 'sprint', items: [{ status: 'todo', task: 'a' }, { task: 'b' }] } },
+      { input: { list: 'other', fields: first } },
+      { input: { list: 'sprint', fields: { task: 'c' } } },
+    ]);
+    const store = new SessionStore(join(dir, 'claude-mem.db'));
+    try {
+      const options = { source: 'opencode', dbPath: hostDb, store, limit: 3, projectOverride: 'demo' };
+      const preview = await runWorkStateRecovery({ ...options, apply: false });
+      expect(store.getWorkStateEntries(['demo'])).toHaveLength(0);
+      const applied = await runWorkStateRecovery({ ...options, apply: true });
+      const planned = preview.outcomes.filter(item => item.kind === 'planned');
+      expect(planned.map(item => [item.listName, item.fields.task])).toEqual([
+        ['sprint', 'a'], ['sprint', 'b'], ['other', 'a'],
+      ]);
+      expect(planned.map(item => item.sourceKey)).toEqual(
+        applied.outcomes.filter(item => item.kind === 'applied').map(item => item.sourceKey),
+      );
+      expect(preview.skipsByReason).toEqual({ already_present: 1, limit_reached: 1 });
+    } finally {
+      store.close();
+    }
+  });
+
+  test('the write guard sees earlier planned items before spending the preview limit', async () => {
+    const dir = createTempDir();
+    const hostDb = join(dir, 'opencode.db');
+    const writeGuardPath = join(dir, 'guard.json');
+    writeFileSync(writeGuardPath, JSON.stringify({
+      version: 1, scopes: [{ project: 'demo', list: 'sprint' }],
+      command: [process.execPath, '-e', `
+        const { current } = JSON.parse(await Bun.stdin.text());
+        console.log(JSON.stringify({ allowed: current.status !== 'todo', reason: 'already queued' }));
+      `],
+    }));
+    seedDirectWorkStateCalls(hostDb, [
+      { input: { list: 'sprint', items: [{ task: 'a', status: 'todo' }, { task: 'a', status: 'doing' }, { task: 'b' }] } },
+    ]);
+    const store = new SessionStore(join(dir, 'claude-mem.db'));
+    try {
+      const options = { source: 'opencode', dbPath: hostDb, store, writeGuardPath, limit: 2, projectOverride: 'demo' };
+      for (const apply of [false, true]) {
+        const report = await runWorkStateRecovery({ ...options, apply });
+        expect(report.skipsByReason).toEqual({ write_guard_refused: 1 });
+        expect(report.outcomes.map(item => item.kind === 'skipped' ? item.skip.reason : item.fields.task))
+          .toEqual(['a', 'write_guard_refused', 'b']);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
   test('respects_limit_and_project_override', async () => {
     const dir = createTempDir();
     const hostDb = join(dir, 'opencode.db');

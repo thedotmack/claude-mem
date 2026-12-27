@@ -125,13 +125,15 @@ async function evaluateCandidateItem(
     return makeSkipOutcome(candidate, itemIndex, 'digest_mismatch', `Source payload changed since previous recovery for ${sourceKey}`);
   }
   if (existing.kind === 'already_present') {
-    return makeSkipOutcome(candidate, itemIndex, 'already_present', `Identical work_state entry already exists (#${existing.entryId})`);
+    return makeSkipOutcome(candidate, itemIndex, 'already_present', existing.entryId === null
+      ? 'Identical work_state entry already in this preview'
+      : `Identical work_state entry already exists (#${existing.entryId})`);
   }
 
   const scope = { project: checkout.primary, projects: checkout.allProjects, list: listName };
   const guard = await checkWorkStateWrite(writeGuardPath, scope, () =>
     buildWorkStateGuardContext(
-      options.store.getWorkStateEntries(checkout.allProjects, listName),
+      recoveryStore.getGuardEntries(checkout.allProjects, listName),
       scope,
       fields,
     ),
@@ -146,6 +148,7 @@ async function evaluateCandidateItem(
   remainingBudget.value--;
 
   if (!options.apply) {
+    recoveryStore.planEntry(checkout.primary, listName, fields, candidate.sourceEventEpoch);
     return {
       kind: 'planned',
       sourceKey,
