@@ -54,10 +54,13 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Install Fish and ripgrep for regression tests
+      # zsh: the Endless-mode harness scripts are zsh, and
+      # tests/scripts/endless-mode-validation.test.ts runs them.
+      - name: Install Fish, zsh and ripgrep for hook, harness and regression tests
         run: |
-          sudo apt-get update && sudo apt-get install -y fish ripgrep
+          sudo apt-get update && sudo apt-get install -y fish zsh ripgrep
           fish --version
+          zsh --version
           rg --version
 
       # Plugin installations execute the committed bundles directly. Check

@@ -112,6 +112,8 @@
           "configuration/custom-anthropic-backends",
           "modes",
           "telemetry",
+          "wire-gateway",
+          "wire-gateway-team",
           "auto-update",
           "development",
           "troubleshooting",
