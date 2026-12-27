@@ -55,7 +55,7 @@ export function accountAllowedNativeSql(
   kind: ContentKind,
   alias: string,
   uploadAfterEpochMs: number | null,
-  /** False only for a read that decides nothing about sending (reconcileAckedContent). */
+  /** False only for a read that decides nothing about sending (reconcileAckedContent, readLocalConflictEvidence). */
   applyTopOfMindPushGate = true,
 ): string {
   const clauses: string[] = [];

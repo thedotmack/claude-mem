@@ -9,6 +9,7 @@ import { writeAgentsMd } from '../../utils/agents-md-utils.js';
 import { getValueByPath, resolveFieldSpec, resolveFields, matchesRule, recordTimeEpochMs } from './field-utils.js';
 import { expandHomePath, shouldSuppressNativeCodexAgentsContext } from './config.js';
 import type { TranscriptSchema, WatchTarget, SchemaEvent } from './types.js';
+import type { PendingToolCall as PendingTool } from './state.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { projectsQueryString, projectsQueryValues } from '../../shared/project-list.js';
 import { spoolHookEvent } from '../../cli/spool-hook-event.js';
@@ -35,11 +36,6 @@ export function resolveWatchAgentId(watch: WatchTarget): string | undefined {
  */
 export type TranscriptObservationTransport = 'in-process' | 'spool';
 
-interface PendingTool {
-  toolName: string;
-  toolInput?: unknown;
-}
-
 interface SessionState {
   sessionId: string;
   platformSource: string;
@@ -65,7 +61,7 @@ export interface TranscriptFileContext {
   isCurrent?: () => boolean;
   cwd?: string;
   /** Outstanding tool calls by session key, then tool id: the file's newest MAX_PENDING_TOOLS_PER_FILE. */
-  pendingTools?: Record<string, Record<string, { toolName: string; toolInput?: unknown }>>;
+  pendingTools?: Record<string, Record<string, PendingTool>>;
   /** Real host identity from the header, including non-UUID session IDs. */
   sessionId?: string;
   codexForkStarted?: boolean;
@@ -585,7 +581,7 @@ export class TranscriptEventProcessor {
       }, eventOccurredAtEpochMs);
     } else if (toolName && toolId) {
       if (!session.pendingTools) session.pendingTools = new Map();
-      const tool: PendingTool = { toolName, toolInput };
+      const tool: PendingTool = { toolName, toolInput, cwd: session.cwd };
       if (file) this.pendingToolOwners.set(tool, file);
       session.pendingTools.set(toolId, tool);
     }
@@ -624,12 +620,14 @@ export class TranscriptEventProcessor {
     }
 
     if (toolName) {
+      // A turn or even another file can supply the result after the session
+      // moves on. Use the call's directory without rewinding the session.
       await this.sendObservation(session, watch, {
         toolName,
         toolInput,
         toolResponse,
         toolUseId: toolId,
-      }, eventOccurredAtEpochMs);
+      }, eventOccurredAtEpochMs, pending?.cwd);
       if (toolId) {
         if (session.pendingTools && session.pendingTools.get(toolId) === pending) session.pendingTools.delete(toolId);
         const ownerTools = owner?.pendingTools?.[this.getSessionKey(watch, session.sessionId)];
@@ -662,10 +660,10 @@ export class TranscriptEventProcessor {
     return buildQualifiedToolError(stripMemoryTags(rawText)) as unknown as Record<string, unknown>;
   }
 
-  private async sendObservation(session: SessionState, watch: WatchTarget, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null): Promise<void> {
+  private async sendObservation(session: SessionState, watch: WatchTarget, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null, cwd = session.cwd): Promise<void> {
     const rawToolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
     if (!rawToolName) return;
-    if (!session.cwd) {
+    if (!cwd) {
       this.skipWithoutCwd(session, 'observation');
       return;
     }
@@ -674,7 +672,7 @@ export class TranscriptEventProcessor {
     const toolInput = this.maybeParseJson(fields.toolInput);
     const payload = {
       contentSessionId: session.sessionId,
-      cwd: session.cwd,
+      cwd,
       toolName,
       ...(toolName !== rawToolName ? { nativeToolName: rawToolName } : {}),
       // Freeform patch calls need the same recognized field as structured

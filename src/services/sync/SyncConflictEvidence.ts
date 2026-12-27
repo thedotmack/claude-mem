@@ -50,7 +50,9 @@ export function listConflictEvidence(db: Database, limit: number) {
 /** Read metadata hashes, never retained canonical outbox/quarantine bodies. Runs off-thread for HTTP. */
 export function readLocalConflictEvidence(db: Database, deviceId: string, kind: ContentKind, originLocalId: string, options: { validateBodies: boolean; workspaceAccount?: string } = { validateBodies: true }): LocalConflictEvidence {
   return db.transaction(() => {
-    const spec = nativeContentSpec(db, kind, options.workspaceAccount);
+    // Whether the row exists, not whether it may be sent: a held-back
+    // top-of-mind record read as missing would be tombstoned after a repair.
+    const spec = nativeContentSpec(db, kind, options.workspaceAccount, undefined, false);
     assertCanonicalDecimal(originLocalId);
     const row = db.prepare(spec.selectOneSql).get(originLocalId) as Record<string, unknown> | null;
     if (row && row.origin_device_id != null) throw new SyncRecoveryError('native_origin_required', 403);
