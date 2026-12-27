@@ -8,6 +8,7 @@ import {
   TOP_OF_MIND_METADATA_KEY, TOP_OF_MIND_OBSERVATION_TYPE,
   appendTopOfMindEvents, markTopOfMind, observationDocIdForLocalId, rankTopOfMind, readTopOfMind, readTopOfMindForRanking,
   recordTopOfMindOpens, topOfMindItemId, topOfMindScore, writeTopOfMindObservation,
+  appendTopOfMindMiss, formatTopOfMindListing, rankTopOfMindHowNodes, topOfMindHowItemId, topOfMindKeyedItemId,
   type TopOfMindEvent, type TopOfMindItem,
 } from '../../../src/services/top-of-mind/top-of-mind.js';
 import { readWorkStateRows, reduceWorkState } from '../../../src/services/work-view/work-state-reduce.mjs';
@@ -308,5 +309,108 @@ describe('top of mind rows', () => {
     expect(isSessionStartWorkStateList(TOP_OF_MIND_EVENTS_LIST)).toBe(false);
     expect(parseWorkStateWriteArgs({ list: TOP_OF_MIND_ITEMS_LIST, fields: { task: 'x' } }).kind).toBe('error');
     expect(parseWorkStateWriteArgs({ list: TOP_OF_MIND_EVENTS_LIST, fields: { task: 'x' } }).kind).toBe('error');
+  });
+});
+
+describe('the how-to graph (kind how)', () => {
+  let store: SessionStore;
+
+  beforeEach(() => {
+    store = new SessionStore(':memory:', { syncOpsEnabled: false });
+    store.setLocalSyncDeviceId('device-a');
+  });
+  afterEach(() => store.close());
+
+  const how = (node: string, parent: string | null, text: string, at = NOW) =>
+    markTopOfMind(store, { kind: 'how', node, parent, text, setBy: 'owner' }, at);
+
+  it('names a node by its key, and keeps the id, history and score when it is re-pointed', () => {
+    const first = how('publish-a-blog-post', null, 'A choice comes first', NOW - 4 * DAY);
+    expect(first.ok && first.item.itemId).toBe(topOfMindHowItemId('publish-a-blog-post'));
+    expect(topOfMindHowItemId('publish-a-blog-post')).toBe(`tom_${createHash('sha256').update('how\npublish-a-blog-post').digest('hex').slice(0, 20)}`);
+    const moved = markTopOfMind(store, { kind: 'how', node: 'publish-a-blog-post', text: 'A choice comes first', links: ['plan'], event: 'mark' }, NOW - DAY);
+    expect(moved.ok && moved.item.itemId).toBe(topOfMindHowItemId('publish-a-blog-post'));
+    const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ links: ['plan'], firstMarkedAtEpoch: NOW - 4 * DAY, observation: null });
+    expect(rankTopOfMindHowNodes(items, events, NOW)[0].score).toBeCloseTo(0.5, 12);
+  });
+
+  it('keeps every node in and still cuts rules and tools at 20: 25 rules + 5 nodes rank as 20 + 5', () => {
+    for (let n = 0; n < 25; n++) {
+      markTopOfMind(store, { kind: 'rule', key: `rule/r${n}`, text: `Rule ${n}` }, NOW - (n + 1) * DAY);
+    }
+    for (let n = 0; n < 5; n++) how(`job-${n}`, null, `Job ${n}`, NOW - 300 * DAY);
+    markTopOfMind(store, { kind: 'how', node: 'job-0', text: 'Job 0', event: 'correction' }, NOW - DAY);
+    markTopOfMind(store, { kind: 'how', node: 'job-0', text: 'Job 0', event: 'correction' }, NOW - DAY);
+    const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
+    expect(rankTopOfMind(items, events, NOW)).toHaveLength(20);
+    const nodes = rankTopOfMindHowNodes(items, events, NOW);
+    expect(nodes).toHaveLength(5);
+    // A node scored below zero is still in: only status off takes one out.
+    expect(nodes.some(node => node.score <= 0)).toBe(true);
+    how('job-1', null, 'Job 1');
+    markTopOfMind(store, { kind: 'how', node: 'job-1', text: 'Job 1', status: 'off' }, NOW);
+    const after = readTopOfMindForRanking(store.db, 'device-a');
+    expect(rankTopOfMindHowNodes(after.items, after.events, NOW).map(node => node.node)).not.toContain('job-1');
+  });
+
+  it('refuses a cycle, a how without a node, a bad key and a rule with no target or key', () => {
+    expect(how('a', null, 'A').ok).toBe(true);
+    expect(how('a/b', 'a', 'B').ok).toBe(true);
+    const cycle = markTopOfMind(store, { kind: 'how', node: 'a', parent: 'a/b', text: 'A' }, NOW);
+    expect(cycle.ok).toBe(false);
+    expect(markTopOfMind(store, { kind: 'how', node: 'self', parent: 'self', text: 'S' }, NOW).ok).toBe(false);
+    expect(markTopOfMind(store, { kind: 'how', text: 'No node' }, NOW).ok).toBe(false);
+    expect(markTopOfMind(store, { kind: 'how', node: 'Not A Key', text: 'x' }, NOW).ok).toBe(false);
+    expect(markTopOfMind(store, { kind: 'rule', text: 'No target' }, NOW).ok).toBe(false);
+  });
+
+  it('is skipped by a 17.20.9 reader, which knows only rule and tool', () => {
+    // The 17.20.9 kind check (top-of-mind.ts parseItem): `isOneOf(['rule', 'tool'], fields.kind)`.
+    const kinds1720 = ['rule', 'tool'];
+    how('plan', null, 'Plan');
+    const record = JSON.parse((store.db.prepare('SELECT metadata FROM observations WHERE project = ?').get(TOP_OF_MIND_PROJECT) as { metadata: string }).metadata)[TOP_OF_MIND_METADATA_KEY];
+    expect(record.kind).toBe('how');
+    expect(kinds1720.includes(record.kind)).toBe(false);
+    // 17.20.9 reads only work_state markers, and a how node is never written there.
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM work_state_entries').get()).toEqual({ n: 0 });
+  });
+
+  it('lists the graph as a tree before the rules and tools', () => {
+    how('publish-a-blog-post', null, 'A choice comes first, because there are two blogs:');
+    markTopOfMind(store, { kind: 'how', node: 'publish-a-blog-post/signals', parent: 'publish-a-blog-post', title: 'Signals', text: 'a separate static site' }, NOW);
+    markTopOfMind(store, { kind: 'how', node: 'build', text: 'build', links: ['plan'] }, NOW);
+    markTopOfMind(store, { kind: 'rule', key: 'rule/x', text: 'A rule' }, NOW);
+    const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
+    const listing = formatTopOfMindListing(rankTopOfMind(items, events, NOW), rankTopOfMindHowNodes(items, events, NOW));
+    expect(listing).toBe([
+      'How-to graph (open a node with get_observations and its top-of-mind: link):',
+      '- build (top-of-mind:build)',
+      '  → top-of-mind:plan',
+      '- publish a blog post: A choice comes first, because there are two blogs: (top-of-mind:publish-a-blog-post)',
+      '  - Signals: a separate static site (top-of-mind:publish-a-blog-post/signals)',
+      '',
+      'Top of mind, highest first:',
+      '1. [rule] A rule',
+      `   score ${rankTopOfMind(items, events, NOW)[0].score.toFixed(3)} · item ${topOfMindKeyedItemId('rule', 'rule/x')} · key rule/x`,
+    ].join('\n'));
+  });
+
+  it('records an open when an agent opens a node through its link', () => {
+    const node = how('plan', null, 'Plan');
+    if (!node.ok || node.observationId === null) throw new Error('mark failed');
+    expect(recordTopOfMindOpens(store, [node.observationId], { atEpoch: NOW })).toBe(1);
+    expect(readTopOfMind(store.db, 'device-a').events.map(e => [e.event, e.itemId])).toEqual([['open', topOfMindHowItemId('plan')]]);
+  });
+
+  it('records a miss as its own observation, which moves no score', () => {
+    const id = appendTopOfMindMiss(store, { job: 'set up a podcast feed', contentSessionId: 's-1', promptNumber: 4, sourceProject: 'proj', platformSource: 'claude' }, NOW);
+    expect(id).toBeNumber();
+    const { items, misses } = readTopOfMind(store.db, 'device-a');
+    expect(items).toEqual([]);
+    expect(misses).toEqual([expect.objectContaining({ job: 'set up a podcast feed', contentSessionId: 's-1', promptNumber: 4, sourceProject: 'proj', platformSource: 'claude', atEpoch: NOW })]);
+    const row = store.db.prepare('SELECT prompt_number, type FROM observations WHERE id = ?').get(id!) as { prompt_number: number; type: string };
+    expect(row).toEqual({ prompt_number: 4, type: 'top_of_mind' });
   });
 });

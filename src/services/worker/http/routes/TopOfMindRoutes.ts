@@ -4,7 +4,8 @@
  * the mark an agent writes when the owner repeats a rule, corrects a reach or
  * names the tool for a job. The UserPromptSubmit hook calls /ask with what is
  * left of its budget; the top_of_mind and top_of_mind_mark MCP tools call all
- * three. Writes are work_state rows (top-of-mind.ts), nudged to Cloud Sync.
+ * three. Marks are top_of_mind observations and shown events work_state
+ * rows (top-of-mind.ts), nudged to Cloud Sync.
  */
 import express, { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
@@ -19,8 +20,9 @@ import { logger } from '../../../../utils/logger.js';
 import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import type { SessionStore } from '../../../sqlite/SessionStore.js';
 import {
-  TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_SET_BY, TOP_OF_MIND_STATUSES,
-  appendTopOfMindEventsWithoutWaiting, formatTopOfMindListing, markTopOfMind, rankTopOfMind, readTopOfMindForRanking,
+  TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_NARRATIVE_MAX_CHARS, TOP_OF_MIND_NODE_MAX_CHARS, TOP_OF_MIND_SET_BY,
+  TOP_OF_MIND_STATUSES, appendTopOfMindEventsWithoutWaiting, formatTopOfMindListing, markTopOfMind, rankTopOfMind,
+  rankTopOfMindHowNodes, readTopOfMindForRanking, topOfMindNodeLink,
   type RankedTopOfMindItem, type TopOfMindStore,
 } from '../../../top-of-mind/top-of-mind.js';
 import {
@@ -50,10 +52,19 @@ const askSchema = z.object({
   format: z.enum(['json', 'text']).optional(),
 }).passthrough();
 
+const nodeKey = z.string().trim().min(1).max(TOP_OF_MIND_NODE_MAX_CHARS);
+
 const markSchema = z.object({
-  observation: z.union([z.string().trim().min(1).max(200), z.number().int().positive()]),
+  // A rule or tool names the observation it marks; a how node may name none.
+  observation: z.union([z.string().trim().min(1).max(200), z.number().int().positive()]).optional(),
   kind: z.enum(TOP_OF_MIND_KINDS),
-  text: z.string().trim().min(1).max(2_000),
+  text: z.string().trim().max(2_000).default(''),
+  node: nodeKey.nullable().optional(),
+  parent: nodeKey.nullable().optional(),
+  links: z.array(nodeKey).max(20).optional(),
+  sources: z.array(z.string().trim().max(60)).max(20).optional(),
+  title: z.string().trim().max(200).nullable().optional(),
+  narrative: z.string().max(TOP_OF_MIND_NARRATIVE_MAX_CHARS).nullable().optional(),
   skill: z.string().max(2_000).nullable().optional(),
   status: z.enum(TOP_OF_MIND_STATUSES).optional(),
   event: z.enum(TOP_OF_MIND_MARK_EVENTS).optional(),
@@ -97,9 +108,14 @@ export class TopOfMindRoutes extends BaseRouteHandler {
   }
 
   private ranked(now = Date.now()): RankedTopOfMindItem[] {
+    return this.rankedWithGraph(now).ranked;
+  }
+
+  /** The ranked rules and tools, and every how node that is on (the graph's nodes are always in). */
+  private rankedWithGraph(now = Date.now()): { ranked: RankedTopOfMindItem[]; howNodes: RankedTopOfMindItem[] } {
     const store = this.store();
     const { items, events } = readTopOfMindForRanking(store.db, store.getLocalSyncDeviceId());
-    return rankTopOfMind(items, events, now);
+    return { ranked: rankTopOfMind(items, events, now), howNodes: rankTopOfMindHowNodes(items, events, now) };
   }
 
   /** The rows are a `work_state` sync op: nudge the push drain (none when sync is off). */
@@ -113,12 +129,12 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       res.status(403).json({ error: 'Forbidden', message: 'Top-of-mind reads from another browser page are not allowed' });
       return;
     }
-    const ranked = this.ranked();
+    const { ranked, howNodes } = this.rankedWithGraph();
     if (req.query.format === 'text') {
-      res.type('text/plain').send(formatTopOfMindListing(ranked));
+      res.type('text/plain').send(formatTopOfMindListing(ranked, howNodes));
       return;
     }
-    res.json({ items: ranked });
+    res.json({ items: ranked, howNodes });
   });
 
   /**
@@ -261,11 +277,14 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       return;
     }
     const body = req.body as z.infer<typeof markSchema>;
+    const strip = (value: string | null | undefined) => typeof value === 'string' ? stripMemoryTags(value) : value;
     const result = markTopOfMind(this.store(), {
       // Saved, synced and put in later questions, so private text and secrets come out first.
       observation: body.observation, kind: body.kind, text: stripMemoryTags(body.text),
-      skill: typeof body.skill === 'string' ? stripMemoryTags(body.skill) : body.skill, status: body.status,
+      skill: strip(body.skill), status: body.status,
       event: body.event, setBy: body.setBy, ruleId: body.ruleId,
+      node: body.node, parent: body.parent, links: body.links, sources: body.sources,
+      title: strip(body.title), narrative: strip(body.narrative),
     });
     if (!result.ok) {
       if (body.format === 'text') res.status(400).type('text/plain').send(`Not saved: ${result.error}`);
@@ -278,7 +297,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
         : result.created ? 'Marked as top of mind'
         : result.event === 'correction' ? 'Recorded a correction for'
         : result.event === 'repeat' ? 'Recorded a repeat of' : 'Back in top of mind';
-      res.type('text/plain').send(`${what}: [${result.item.kind}] ${result.item.text} (item ${result.item.itemId}, ${result.item.observation}).`);
+      const link = result.item.kind === 'how' && result.item.node ? topOfMindNodeLink(result.item.node) : result.item.observation;
+      res.type('text/plain').send(`${what}: [${result.item.kind}] ${result.item.text} (item ${result.item.itemId}${link ? `, ${link}` : ''}).`);
       return;
     }
     res.json(result);

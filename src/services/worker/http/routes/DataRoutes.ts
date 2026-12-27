@@ -42,6 +42,7 @@ import { parseStringListField } from '../../../sync/string-list-field.js';
 import type { DocKind } from '../../../vector/doc-kind.js';
 import { projectReadKeysFor } from '../../search/project-where-filter.js';
 import { recordTopOfMindOpens } from '../../../top-of-mind/top-of-mind.js';
+import { isTopOfMindReference, resolveTopOfMindReferences } from '../../../top-of-mind/observation-bodies.js';
 import { readTranscriptSegment } from '../../transcript-segment.js';
 import { eraseDeliverableReviews } from '../../../work-view/automatic-deliverable-reviews.js';
 import { withObservationMedia } from '../../../media/feed.js';
@@ -87,8 +88,32 @@ const stringArrayLike = z.preprocess((value) => {
 // `/v1/observations/batch` schema.
 const OBSERVATIONS_BATCH_MAX_IDS = 100;
 
+/**
+ * Integer ids, plus the two cross-device references top of mind hands out:
+ * `observation:<43>` doc ids and `top-of-mind:<node>` links
+ * (docs/architecture/top-of-mind.md). Digit strings stay integer ids.
+ */
+const observationReferenceArrayLike = z.preprocess((value) => {
+  const split = (input: unknown): unknown => {
+    if (typeof input !== 'string') return input;
+    const trimmed = input.trim();
+    return /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed;
+  };
+  if (Array.isArray(value)) return value.map(split);
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) return parsed.map(split);
+    } catch {
+      // not JSON, fall through to comma split
+    }
+    return value.split(',').map(split);
+  }
+  return value;
+}, z.array(z.union([z.number().int(), z.string().refine(isTopOfMindReference, 'an observation:<43> id or a top-of-mind:<node> link')])));
+
 const observationsBatchSchema = z.object({
-  ids: integerArrayLike.pipe(z.array(z.number().int()).max(OBSERVATIONS_BATCH_MAX_IDS)),
+  ids: observationReferenceArrayLike.pipe(z.array(z.union([z.number().int(), z.string()])).max(OBSERVATIONS_BATCH_MAX_IDS)),
   includeToolUseRefs: z.boolean().optional(),
   orderBy: z.enum(['date_desc', 'date_asc']).optional(),
   limit: z.number().int().positive().optional(),
@@ -370,14 +395,24 @@ export class DataRoutes extends BaseRouteHandler {
   });
 
   private handleGetObservationsByIds = this.wrapHandler((req: Request, res: Response): void => {
-    const { ids, orderBy, limit, project, projects, countAccess, contentSessionId, agentId } = req.body as z.infer<typeof observationsBatchSchema>;
+    const { ids: requested, orderBy, limit, project, projects, countAccess, contentSessionId, agentId } = req.body as z.infer<typeof observationsBatchSchema>;
 
-    if (ids.length === 0) {
+    if (requested.length === 0) {
       res.json([]);
       return;
     }
 
     const store = this.dbManager.getSessionStore();
+    // Top-of-mind references open the local row they name; one this device doesn't hold is reported, not an error.
+    const references = requested.filter((id): id is string => typeof id === 'string');
+    const resolved = references.length > 0
+      ? resolveTopOfMindReferences(store.db, references, store.getLocalSyncDeviceId())
+      : { ids: new Map<string, number>(), missing: [] as string[] };
+    const ids = [...new Set(requested.map(id => typeof id === 'number' ? id : resolved.ids.get(id)).filter((id): id is number => typeof id === 'number'))];
+    if (ids.length === 0) {
+      res.status(404).json({ error: `Not on this device: ${resolved.missing.join(', ')}` });
+      return;
+    }
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     const readKeys = projectReadKeysFor(store, project, projects);
     const observations = store.getObservationsByIds(ids, { orderBy, limit, project, projects: readKeys, platformSource });
