@@ -19,7 +19,8 @@ import type {
   MemTimelineRequest,
 } from './types.js'
 import { dedupeObservations, dedupeRenderedTable } from './dedupe.js'
-import { resolveHarnessAuthHeaders, withHarnessAuth } from '../harness-worker.js'
+import { branchHeadQuery, readBranchHead } from '../../utils/git-head.js'
+import { readHarnessBooleanSetting, resolveHarnessAuthHeaders, withHarnessAuth } from '../harness-worker.js'
 
 /** Resolved client limits. */
 export interface WorkerLimits {
@@ -144,7 +145,8 @@ export class WorkerClient {
     const projects = request.projects?.trim()
     const cwd = request.cwd?.trim()
     if (!projects && !cwd) throw new MemError('a project or cwd is required', 'MEM_INVALID_REQUEST')
-    const query = new URLSearchParams()
+    const head = cwd && readHarnessBooleanSetting('CLAUDE_MEM_BRANCH_SCOPED_MEMORY', true) ? readBranchHead(cwd) : null
+    const query = new URLSearchParams(branchHeadQuery(head))
     if (projects) query.set('projects', projects)
     // The checkout travels with a project override too, so the worker can
     // still apply CLAUDE_MEM_EXCLUDED_PROJECTS to it.
