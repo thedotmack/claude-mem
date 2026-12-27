@@ -673,23 +673,23 @@ export async function setupV2(
   };
 
   // Bounded per-session cache of whether a session is a spawned child subagent
-  // (`parentID` present). Only definitive answers (`true`/`false`) are cached so
-  // a transient `session.get()` timeout fails open without pinning a miss.
+  // (`parentID` present). A failed read leaves the last known identity intact,
+  // including one learned by another hook while this read was pending.
   const childSessionCache = new Map<string, boolean>();
-  const rememberChildSession = (sessionID: string, isChild: boolean | undefined): void => {
-    if (isChild === undefined) return;
+  const rememberChildSession = (sessionID: string, isChild: boolean | undefined): boolean => {
+    if (isChild === undefined) return childSessionCache.get(sessionID) === true;
     if (!childSessionCache.has(sessionID) && childSessionCache.size >= MAX_TRACKED_SESSIONS) {
       const oldest = childSessionCache.keys().next().value;
       if (oldest !== undefined) childSessionCache.delete(oldest);
     }
     childSessionCache.set(sessionID, isChild);
+    return isChild;
   };
   const resolveChildSession = async (sessionID: string): Promise<boolean> => {
     const cached = childSessionCache.get(sessionID);
     if (cached !== undefined) return cached;
     const meta = await readSessionMeta(sessionDomain, sessionID);
-    rememberChildSession(sessionID, meta.isChild);
-    return meta.isChild === true;
+    return rememberChildSession(sessionID, meta.isChild);
   };
 
   // The sessions this plugin captured a prompt or a tool for, each with the
@@ -864,8 +864,7 @@ export async function setupV2(
         // applies). Never send `providerID/model.id`: the provider id rides beside
         // the model.
         const meta = await readSessionMeta(sessionDomain, event.sessionID);
-        rememberChildSession(event.sessionID, meta.isChild);
-        const isChild = meta.isChild === true;
+        const isChild = rememberChildSession(event.sessionID, meta.isChild);
         if (!(isChild && skipObservations)) {
           trackSession(event.sessionID);
           await core.captureUserPrompt(event.sessionID, promptText, meta.model, meta.provider);
