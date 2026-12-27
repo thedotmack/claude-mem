@@ -87,14 +87,13 @@ export class WorkStateRecoveryStore {
     this.schemaReady = true;
   }
 
-  checkExisting(
-    sourceKey: string,
-    payloadDigest: string,
-    project: string,
-    projects: string[],
-    listName: string,
-    fields: WorkStateFields,
-  ): ExistingRecoveryCheck {
+  isRecoveredEntry(id: number): boolean {
+    return this.hasReceiptsTable() && !!this.store.db.query(
+      'SELECT 1 FROM work_state_recovery_receipts WHERE work_state_entry_id = ? LIMIT 1',
+    ).get(id);
+  }
+
+  checkReceipt(sourceKey: string, payloadDigest: string) {
     if (this.hasReceiptsTable()) {
       const receipt = this.store.db.query<
         { payload_digest: string; work_state_entry_id: number | null },
@@ -105,12 +104,26 @@ export class WorkStateRecoveryStore {
 
       if (receipt) {
         if (receipt.payload_digest !== payloadDigest) {
-          return { kind: 'digest_mismatch' };
+          return { kind: 'digest_mismatch' } as const;
         }
-        return { kind: 'already_recovered', entryId: receipt.work_state_entry_id };
+        return { kind: 'already_recovered', entryId: receipt.work_state_entry_id } as const;
       }
     }
+    return null;
+  }
 
+  checkExisting(
+    sourceKey: string,
+    payloadDigest: string,
+    project: string,
+    projects: string[],
+    listName: string,
+    fields: WorkStateFields,
+  ): ExistingRecoveryCheck {
+    return this.checkReceipt(sourceKey, payloadDigest) ?? this.checkFields(project, projects, listName, fields);
+  }
+
+  checkFields(project: string, projects: string[], listName: string, fields: WorkStateFields): ExistingRecoveryCheck {
     const targetCanonical = canonicalFieldsJson(fields);
     const scopeProjects = projects.length > 0 ? projects : [project];
     const existingEntries = this.store.getWorkStateEntries(scopeProjects, listName);
