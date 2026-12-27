@@ -20,7 +20,7 @@ import {
   armFailoverTargetCooldown,
   resetFailoverTargetCooldownsForTesting,
 } from '../../src/services/worker/openai-compat-failover.js';
-import { getReservedSlotCount, getParkedSlotWaiterCount } from '../../src/supervisor/process-registry.js';
+import { getReservedSlotCount, getParkedSlotWaiterCount, isSessionParkedForSlot } from '../../src/supervisor/process-registry.js';
 import { shouldRotateKey } from '../../src/shared/api-key-pool.js';
 import {
   ClassifiedProviderError,
@@ -3264,6 +3264,12 @@ class FailoverHarnessProvider extends OpenAICompatProvider {
   runQuery(config: OpenAICompatConfig, signal?: AbortSignal) {
     return this.query([{ role: 'user', content: 'obs' }], config, signal, undefined, undefined, { kind: 'observation', sessionId: 1 });
   }
+  /** The path live observer turns take: they pass no request signal. */
+  runObserverTurn(session: ActiveSession, config: OpenAICompatConfig): Promise<unknown> {
+    return (this as unknown as {
+      queryObserverTurn(s: ActiveSession, c: OpenAICompatConfig, budget: undefined, kind: 'observation'): Promise<unknown>;
+    }).queryObserverTurn(session, config, undefined, 'observation');
+  }
   getSummaryModel(config: OpenAICompatConfig, settings: SettingsDefaults) { return this.resolveSummaryModel(config, settings); }
   getSessionConfig(session: ActiveSession, host?: { cwd?: string }) { return this.configForSession(session, host); }
 }
@@ -3339,6 +3345,36 @@ describe('openai-compatible pre-work failover pool (C2+C3)', () => {
     }
     expect(getReservedSlotCount()).toBe(0);
     expect(next.calls).toHaveLength(1);
+  });
+
+  it('finds a parked observer turn by its session and cancels it when that session aborts', async () => {
+    process.env.CLAUDE_MEM_MAX_CONCURRENT_AGENTS = '1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'http://127.0.0.1:8080/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'local';
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const busy = new FailoverHarnessProvider(async () => { await blocked; return { content: 'busy' }; });
+    const parked = new FailoverHarnessProvider(async () => ({ content: 'sent after cancel' }));
+    const session = {
+      sessionDbId: 7, contentSessionId: 'parked-session', conversationHistory: [{ role: 'user', content: 'obs' }],
+      claimedMessageIds: [], abortController: new AbortController(),
+    } as unknown as ActiveSession;
+    const active = busy.runQuery(busy.getConfig());
+    try {
+      await Bun.sleep(0);
+      const outcome = parked.runObserverTurn(session, parked.getConfig()).then(() => 'sent', (error: Error) => error.name);
+      await Bun.sleep(0);
+      expect(isSessionParkedForSlot(7)).toBe(true);
+      session.abortController.abort();
+      expect(await Promise.race([outcome, Bun.sleep(500).then(() => 'still parked')])).toBe('AbortError');
+      expect(getParkedSlotWaiterCount()).toBe(0);
+    } finally {
+      release();
+      await active;
+    }
+    await Bun.sleep(0);
+    expect(parked.calls).toHaveLength(0);
+    expect(getReservedSlotCount()).toBe(0);
   });
 
   it('releases a failed local dispatch and leaves remote calls outside the agent pool', async () => {

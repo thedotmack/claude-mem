@@ -1473,10 +1473,19 @@ async function withLocalObserverSlot<T>(
   send: () => Promise<T>,
 ): Promise<T> {
   if (!isLoopbackHostname(new URL(apiUrl).hostname)) return send();
-  signal?.throwIfAborted();
-  const slot = await waitForSlot(() => maxConcurrentAgents(), signal, label?.sessionId);
+  // Observer turns pass no request signal, so the session's own abort has to
+  // end the wait. A request already sent is not cancelled by it.
+  const waitSignals = [signal, label?.slotOwner?.signal].filter((s): s is AbortSignal => s !== undefined);
+  const waitSignal = waitSignals.length > 0 ? AbortSignal.any(waitSignals) : undefined;
+  waitSignal?.throwIfAborted();
+  const slot = await waitForSlot(() => maxConcurrentAgents(), waitSignal, label?.slotOwner?.sessionDbId)
+    .catch((error: unknown) => {
+      // waitForSlot rejects with a plain Error; callers recognize an AbortError.
+      waitSignal?.throwIfAborted();
+      throw error;
+    });
   try {
-    signal?.throwIfAborted();
+    waitSignal?.throwIfAborted();
     return await send();
   } finally {
     slot.release();

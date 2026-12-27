@@ -99,6 +99,12 @@ export interface ObserverRequestLabel {
    */
   generationId?: string;
   onUsage?: (sample: ObserverUsageSample, servedModel: string | undefined) => void;
+  /**
+   * The live session behind the request, for a provider that waits for an
+   * agent slot before sending: its abort cancels the wait, and its database id
+   * is what SessionRoutes looks a parked session up by. Local only, never sent.
+   */
+  slotOwner?: { sessionDbId: number; signal: AbortSignal };
 }
 
 /**
@@ -117,6 +123,7 @@ function generationLabel(session: ActiveSession, kind: ObserverRequestLabel['kin
     kind,
     sessionId: anonymousSessionId(session.contentSessionId),
     generationId: session.observerGenerationId,
+    slotOwner: { sessionDbId: session.sessionDbId, signal: session.abortController.signal },
   };
 }
 

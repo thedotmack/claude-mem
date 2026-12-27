@@ -463,8 +463,6 @@ Claude Code hooks do not need Git Bash. Each hook runs `claude-mem` directly, an
 
 Settings are managed in `~/.claude-mem/settings.json` (auto-created with defaults on first run). Configure AI model, worker port, data directory, log level, and context injection settings.
 
-If your OpenAI-compatible endpoint runs on loopback (for example, `http://127.0.0.1:8080/v1`), observer requests share the Claude SDK agent limit. Set `CLAUDE_MEM_MAX_CONCURRENT_AGENTS` (default `2`) to bound simultaneous calls across sessions, especially when each call starts a local process. Remote endpoints are unaffected.
-
 To include observations from every harness in Claude Code and Codex SessionStart context, set `"CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES": "true"` in that file, or enable **Include all sources at session start** in the viewer settings. The default is `"false"`, which limits startup context to the current harness. The observation count limit still applies across the selected sources.
 
 See the **[Configuration Guide](https://docs.claude-mem.ai/configuration)** for all available settings and examples.
