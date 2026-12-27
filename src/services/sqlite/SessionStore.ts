@@ -29,7 +29,12 @@ import {
   createToolUsesSchema,
   upsertToolUse as upsertToolUseRow,
   linkToolUsesToObservation as linkToolUsesToObservationRows,
+  isToolUseLinkedToObservation as isToolUseLinkedToObservationRow,
   getToolUsesByIds as getToolUsesByIdsRows,
+  getToolUseObservations as getToolUseObservationsRows,
+  getScriptCallObservations as getScriptCallObservationRows,
+  getCapturedToolUseIds as getCapturedToolUseIdRows,
+  type ToolUseObservationRow,
   queryToolUses as queryToolUsesRows,
   queryToolUseIndex as queryToolUseIndexRows,
   countToolUses as countToolUsesRows,
@@ -3888,12 +3893,17 @@ export class SessionStore {
     return upsertToolUseRow(this.db, input);
   }
 
+  isToolUseLinkedToObservation(contentSessionId: string, toolUseId: string, platformSource?: string): boolean {
+    return isToolUseLinkedToObservationRow(this.db, contentSessionId, toolUseId, platformSource);
+  }
+
   linkToolUsesToObservation(params: {
     contentSessionId: string;
     platformSource?: string;
     toolUseIds: string[];
     observationId: number;
     memorySessionId?: string | null;
+    batchObservationIds?: number[];
   }): number {
     return linkToolUsesToObservationRows(this.db, params);
   }
@@ -3907,6 +3917,18 @@ export class SessionStore {
 
   queryToolUses(filters: ToolUseQueryFilters = {}): ToolUseRow[] {
     return queryToolUsesRows(this.db, filters);
+  }
+
+  getToolUseObservations(query: { contentSessionId: string; platformSource?: string; toolUseIds: string[] }): ToolUseObservationRow[] {
+    return getToolUseObservationsRows(this.db, query);
+  }
+
+  getCapturedToolUseIds(query: { contentSessionId: string; platformSource?: string; toolUseIds: string[] }): string[] {
+    return getCapturedToolUseIdRows(this.db, query);
+  }
+
+  getScriptCallObservations(query: Parameters<typeof getScriptCallObservationRows>[1]): ToolUseObservationRow[] {
+    return getScriptCallObservationRows(this.db, query);
   }
 
   queryToolUseIndex(filters: ToolUseQueryFilters = {}): ToolUseIndexRow[] {
@@ -4663,6 +4685,11 @@ export class SessionStore {
     emitContextInvalidation(session ? { projects: [session.project] } : 'all', reason, 'additive', { kinds: ['prompt'] });
   }
 
+  /**
+   * `createdAtEpoch` is for a prompt ingested after it was said (a hook
+   * spool entry): it is dated when the producer saw it, so observations
+   * spooled after it are attributed to it. Omitted, it is now.
+   */
   saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number, submittedByAgentId?: string): number {
     const now = new Date(createdAtEpoch ?? Date.now());
     const nowEpoch = now.getTime();

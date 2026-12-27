@@ -1,5 +1,6 @@
 import { commandInvocation, spawnHidden } from '../../shared/spawn.js';
-import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { sanitizeEnv, sanitizeEnvForUserAgentLaunch } from '../../supervisor/env-sanitizer.js';
+import { relaySignalsToInteractiveChild } from '../../shared/interactive-child-signals.js';
 import { existsSync } from 'fs';
 import { isAbsolute, join, resolve } from 'path';
 import { styleText } from 'node:util';
@@ -66,8 +67,9 @@ function packagePluginScriptPath(scriptName: string): string {
  * load sharp, which auto-install resolves to a wasm build that freezes on its
  * first decode (#5601).
  */
-function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureLabel = 'Bun'): void {
-  const env = sanitizeEnv(process.env);
+function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureLabel = 'Bun', hostsInteractiveChild = false): void {
+  // `wire run` hands this env down to the user's own agent, so it keeps the user's settings.
+  const env = hostsInteractiveChild ? sanitizeEnvForUserAgentLaunch(process.env) : sanitizeEnv(process.env);
   // Only the ingest client needs Claude Code's directory override to locate the caller's notes.
   if (args[1] === 'memory' && process.env.CLAUDE_CODE_PROJECT_DIR_NAME) {
     env.CLAUDE_CODE_PROJECT_DIR_NAME = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
@@ -79,6 +81,7 @@ function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureL
     cwd,
     env,
   });
+  if (hostsInteractiveChild) relaySignalsToInteractiveChild(child);
 
   child.on('error', (error) => {
     console.error(styleText('red', `Failed to start ${startFailureLabel}: ${error.message}`));
@@ -183,6 +186,25 @@ export function runServerStatusCommand(): void {
 // HTTP-only server replicas serve writes/reads.
 export function runServerWorkerStartCommand(): void {
   void spawnBunServerWithEmbedder('worker', ['start']);
+}
+
+/**
+ * `wire <sub>`: the installed plugin's own wire-gateway-service.cjs under Bun
+ * (plan D2: the gateway is a separate daemon, never part of the worker), from
+ * the plugin root, so `wire service install` and the worker's autostart name
+ * the same script. `hostsInteractiveChild`: `wire run`, whose agent owns the
+ * terminal (see shared/interactive-child-signals.ts).
+ */
+export function runWireGatewayCommand(extraArgs: string[], hostsInteractiveChild: boolean): void {
+  const pluginRoot = pluginRootOrExit();
+  const bunPath = resolveBunOrExit();
+  const wireScript = join(pluginRoot, 'scripts', 'wire-gateway-service.cjs');
+  if (!existsSync(wireScript)) {
+    console.error(styleText('red', `Wire gateway script not found at: ${wireScript}`));
+    console.error('The installation may be corrupted. Try: npx claude-mem install');
+    process.exit(1);
+  }
+  spawnPlugin(bunPath, [wireScript, ...extraArgs], pluginRoot, 'Bun', hostsInteractiveChild);
 }
 
 export function runStartCommand(): void {

@@ -18,7 +18,7 @@ export function renderAgentDayHeader(day: string): string[] {
 
 
 export function renderAgentTableRow(
-  obs: Observation,
+  obs: Pick<Observation, 'id' | 'type' | 'title'>,
   timeDisplay: string,
   config: ContextConfig
 ): string {
