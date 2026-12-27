@@ -26,6 +26,7 @@ A coding agent sends every tool call and result again on every request. Endless 
 - Two quick turns with the same words, such as `continue`, are kept as two prompts. (#8212 by @Puipipi)
 - An observation is saved under the project its work was captured in, even when the checkout changes before the answer arrives, and recovery does the same. (#8213 by @Puipipi, #8219 by @JennyMa11)
 - Recovery keeps the original folder and agent, stays within its budget when its context fills, shows what was sent while it runs, and counts gaps per app. (#8201, #8202, #8200 by @Puipipi, #8216 by @JennyMa11)
+- Recovery refuses to start when the text it would send changed after you previewed it, for example through a sync. (#8227 by @JennyMa11)
 - A timed-out observer client is replaced before its slot is used again, and hooks that fire inside the observer's own session are refused. (#8199, #8197 by @Puipipi)
 - The Codex CLI from the Windows Store is found again after a Store update. (#8196 by @Puipipi)
 - `CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG` lets a busy session skip shortening long fields. Off by default. (#8214 by @Puipipi)
@@ -46,6 +47,7 @@ A coding agent sends every tool call and result again on every request. Endless 
 
 ### Everything else
 
+- For people working on claude-mem: `npm run eval:retrieval` scores search, the timeline and top of mind for free, and `npm run eval:harness` compares Claude Code and Codex with and without claude-mem on six two-session coding tasks. (#8223)
 - A `voight` preset for the OpenAI-compatible provider. (#8192 by @Seenfinity)
 - An app that blocks outgoing connections can no longer start or replace the worker everyone else shares. (#8198 by @Puipipi)
 - My Work shows a repeated quote once, keeps Chinese and Japanese sentences whole, and never cuts a character in half. (#8189, #8190, #8191 by @liugedragon)
