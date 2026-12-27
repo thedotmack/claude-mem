@@ -1,5 +1,6 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
+import { getProjectContext } from '../../utils/project-name.js';
 import { logSafeToolSummary } from '../../utils/tag-stripping.js';
 import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData, SessionModeSource } from '../worker-types.js';
 import { SessionMessageBuffer } from './SessionMessageBuffer.js';
@@ -850,6 +851,11 @@ export class SessionManager {
       prompt_number: promptNumber ?? session.lastPromptNumber,
       userRequest,
       last_assistant_message: lastAssistantMessage,
+      // Codex can move to another checkout before the observer runs. A late
+      // Stop may already name a different checkout from the active prompt.
+      ...(session.platformSource === 'codex' ? {
+        captureProject: cwd?.trim() ? getProjectContext(cwd).primary : session.project,
+      } : {}),
       // Carry the checkout like an observation does: the generator resolves
       // the host/project model from the message's cwd, and a summary-only turn
       // has no observation to inherit one from.

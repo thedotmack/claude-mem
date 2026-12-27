@@ -1868,15 +1868,17 @@ export class ClaudeProvider {
         if (!(await this.awaitObserverAnswer(session, pacer, answeredBeforeSend, activeResponseContext))) return;
       } else if (message.type === 'summarize') {
         if (await stopIfCaptureDisabled()) return;
+        const project = message.captureProject ?? session.project;
         const summaryPrompt = buildSummaryPrompt({
           id: session.sessionDbId,
           memory_session_id: session.memorySessionId,
-          project: session.project,
+          project,
           user_prompt: session.userPrompt,
           last_assistant_message: message.last_assistant_message || ''
         }, mode);
         activeResponseContext.current = {
           ...snapshotResponseContext(session),
+          project,
           promptNumber: message.prompt_number ?? session.lastPromptNumber,
         };
 
