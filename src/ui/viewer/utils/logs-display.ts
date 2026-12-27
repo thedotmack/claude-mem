@@ -35,7 +35,7 @@ export interface ParsedLogLine {
   mark?: LogMessageMark;
 }
 
-const RECORD_PATTERN = /^\[([^\]]+)\]\s+\[(\w+)\s*\]\s+\[(\w+)\s*\]\s+(?:\[([^\]]+)\]\s+)?(.*)$/;
+const RECORD_PATTERN = /^\[([^\]]+)\]\s+\[(\w+)\s*\]\s+\[(\w+)\s*\]\s+(?:\[([^\]]+)\]\s+)?(.*)$/s;
 
 function messageMark(message: string): LogMessageMark | undefined {
   if (message.startsWith('→')) return 'dataIn';
