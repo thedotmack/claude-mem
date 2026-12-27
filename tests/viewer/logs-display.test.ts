@@ -23,6 +23,16 @@ const TEXT = [
 const allOn = (): LogFilters => ({ levels: new Set(LOG_LEVEL_KEYS), components: new Set(LOG_COMPONENT_KEYS), alignmentOnly: false, query: '' });
 
 describe('logs page: reading the log text', () => {
+  it('keeps errors with Unicode separators in their message separate from the preceding record', () => {
+    for (const message of ['failed\u2028retry', 'failed\u2029retry']) {
+      const lines = parseLogText([
+        record('18:12:41.118', 'INFO', 'HOOK', 'started'),
+        record('18:12:42.001', 'ERROR', 'DB', message),
+      ].join('\n'));
+      expect(lines[1]).toMatchObject({ level: 'ERROR', component: 'DB', message });
+    }
+  });
+
   it('reads CRLF and mixed line endings with the same record boundaries as LF', () => {
     const expected = parseLogText(TEXT);
     for (const text of [TEXT.replaceAll('\n', '\r\n'), TEXT.replace('locked\n', 'locked\r\n')]) {
