@@ -51,6 +51,13 @@ summaries from the export attach to that existing session. If it has no memory
 session ID yet, the import registers the exported ID before adding those memories.
 Re-importing the same export still skips the memories already restored.
 
+Newly imported observations and summaries keep their Git commit and branch
+when available. With branch-scoped memory on, work unique to an unmerged
+local branch stays out of searches on other branches. A memory stays visible
+if it has no commit, the local repository doesn't know the commit, or the
+worker cannot read the checkout. Re-importing a backup won't add missing
+branch information to memories you already restored.
+
 Large files are sent in multiple requests within the worker's 5 MiB JSON body
 limit, measured in UTF-8 bytes. Parent sessions are imported first, and later
 requests use the local session identities returned by the worker. Use a worker

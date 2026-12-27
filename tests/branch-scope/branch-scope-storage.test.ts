@@ -69,6 +69,32 @@ describe('branch scope columns', () => {
       .toEqual({ branch: null, commit_sha: SHA_B });
   });
 
+  it('validates optional checkout fields on import and leaves existing rows alone on replay', () => {
+    const { observationIds, summaryId } = store.storeObservations(session('source'), 'proj', [obs('Note')], summary(), 1, 0);
+    const [note] = store.getObservationsByIds(observationIds);
+    const [recap] = store.getSessionSummariesByIds([summaryId!]);
+    const unstamped = { branch: null, commit_sha: null };
+    const detached = { branch: null, commit_sha: SHA_A };
+    const cases = [
+      [{ branch: undefined, commit_sha: undefined }, unstamped],
+      [unstamped, unstamped],
+      [{ branch: 'feature', commit_sha: 'bad' }, unstamped],
+      [{ branch: 'bad\nname', commit_sha: SHA_A }, detached],
+      [detached, detached],
+    ] as const;
+    for (const [index, [input, expected]] of cases.entries()) {
+      const memory_session_id = session(`import-${index}`);
+      const fields = { memory_session_id, ...input };
+      const replay = { memory_session_id, branch: 'main', commit_sha: SHA_B };
+      const observation = store.importObservation({ ...note, ...fields });
+      const summaryRow = store.importSessionSummary({ ...recap, ...fields });
+      expect(store.importObservation({ ...note, ...replay })).toEqual({ imported: false, id: observation.id });
+      expect(store.importSessionSummary({ ...recap, ...replay })).toEqual({ imported: false, id: summaryRow.id });
+      expect(store.db.query('SELECT branch, commit_sha FROM observations WHERE id = ?').get(observation.id)).toEqual(expected);
+      expect(store.db.query('SELECT branch, commit_sha FROM session_summaries WHERE id = ?').get(summaryRow.id)).toEqual(expected);
+    }
+  });
+
   it('widens a Tier-0 merged row re-learned on another commit so it is never hidden', () => {
     const previous = process.env.CLAUDE_MEM_DEDUP_ENABLED;
     process.env.CLAUDE_MEM_DEDUP_ENABLED = 'true';
