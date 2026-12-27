@@ -4,7 +4,8 @@
  * the mark an agent writes when the owner repeats a rule, corrects a reach or
  * names the tool for a job. The UserPromptSubmit hook calls /ask with what is
  * left of its budget; the top_of_mind and top_of_mind_mark MCP tools call all
- * three. Writes are work_state rows (top-of-mind.ts), nudged to Cloud Sync.
+ * three. Marks are top_of_mind observations and shown events work_state
+ * rows (top-of-mind.ts), nudged to Cloud Sync.
  */
 import express, { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
@@ -19,14 +20,21 @@ import { logger } from '../../../../utils/logger.js';
 import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import type { SessionStore } from '../../../sqlite/SessionStore.js';
 import {
-  TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_SET_BY, TOP_OF_MIND_STATUSES,
-  appendTopOfMindEventsWithoutWaiting, formatTopOfMindListing, markTopOfMind, rankTopOfMind, readTopOfMindForRanking,
+  TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_NARRATIVE_MAX_CHARS, TOP_OF_MIND_NODE_MAX_CHARS, TOP_OF_MIND_SET_BY,
+  TOP_OF_MIND_STATUSES, appendTopOfMindEventsWithoutWaiting, formatTopOfMindListing, markTopOfMind, rankTopOfMind,
+  rankTopOfMindHowNodes, readTopOfMindForRanking, topOfMindNodeLink, appendTopOfMindMiss,
   type RankedTopOfMindItem, type TopOfMindStore,
 } from '../../../top-of-mind/top-of-mind.js';
 import {
-  TOP_OF_MIND_NOTHING_FITS, TOP_OF_MIND_NOT_CHECKED, formatTopOfMindMatches, isTopOfMindEnabled, parseTopOfMindAnswer, topOfMindQuestion,
+  TOP_OF_MIND_NOTHING_FITS, TOP_OF_MIND_NOT_CHECKED, formatTopOfMindNote, isTopOfMindEnabled, parseTopOfMindCorpusAnswer,
 } from '../../../top-of-mind/ask.js';
-import { askTopOfMindModel, type TopOfMindAsk } from '../../../top-of-mind/model.js';
+import {
+  askTopOfMindModel, type TopOfMindAsk, type TopOfMindAskAnswer, type TopOfMindAskPath, type TopOfMindUsage,
+} from '../../../top-of-mind/model.js';
+import { TopOfMindCorpusService } from '../../../top-of-mind/corpus-session.js';
+import { corpusPrefixHash, renderCorpusTail, renderShortLayout, topOfMindCorpusPath } from '../../../top-of-mind/corpus.js';
+import { DATA_DIR } from '../../../../shared/paths.js';
+import { importTopOfMindGraph, validateTopOfMindGraph } from '../../../top-of-mind/import-graph.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
 import { topOfMindAskProperties, type TopOfMindAskOutcome } from '../../../telemetry/usage.js';
 
@@ -47,13 +55,24 @@ const askSchema = z.object({
   agentId: optionalText(256),
   observerClaudeConfigDir: z.string().min(1).max(4096).nullable().optional(),
   budgetMs: z.number().int().positive().max(MAX_ASK_BUDGET_MS).optional(),
+  /** The prompt's number in its session: a miss records it. */
+  promptNumber: z.number().int().positive().max(1_000_000_000).optional(),
   format: z.enum(['json', 'text']).optional(),
 }).passthrough();
 
+const nodeKey = z.string().trim().min(1).max(TOP_OF_MIND_NODE_MAX_CHARS);
+
 const markSchema = z.object({
-  observation: z.union([z.string().trim().min(1).max(200), z.number().int().positive()]),
+  // A rule or tool names the observation it marks; a how node may name none.
+  observation: z.union([z.string().trim().min(1).max(200), z.number().int().positive()]).optional(),
   kind: z.enum(TOP_OF_MIND_KINDS),
-  text: z.string().trim().min(1).max(2_000),
+  text: z.string().trim().max(2_000).default(''),
+  node: nodeKey.nullable().optional(),
+  parent: nodeKey.nullable().optional(),
+  links: z.array(nodeKey).max(20).optional(),
+  sources: z.array(z.string().trim().max(60)).max(20).optional(),
+  title: z.string().trim().max(200).nullable().optional(),
+  narrative: z.string().max(TOP_OF_MIND_NARRATIVE_MAX_CHARS).nullable().optional(),
   skill: z.string().max(2_000).nullable().optional(),
   status: z.enum(TOP_OF_MIND_STATUSES).optional(),
   event: z.enum(TOP_OF_MIND_MARK_EVENTS).optional(),
@@ -61,6 +80,12 @@ const markSchema = z.object({
   ruleId: z.string().max(200).nullable().optional(),
   format: z.enum(['json', 'text']).optional(),
 }).passthrough();
+
+const importSchema = z.object({
+  // The parsed graph file; its shape is checked by validateTopOfMindGraph. The worker never opens a path.
+  graph: z.unknown(),
+  off: z.boolean().optional(),
+});
 
 export interface TopOfMindAskResult {
   /** The lines to show, or '' when nothing fits. */
@@ -72,34 +97,72 @@ export interface TopOfMindAskResult {
   shown: Array<{ itemId: string; kind: string; fit: number }>;
 }
 
+/** How the question was asked and what it cost, for telemetry (never the prompt, a job, an id or a project). */
+export interface TopOfMindAskTrace {
+  path: TopOfMindAskPath;
+  provider: string | null;
+  reason?: string;
+  usage?: TopOfMindUsage;
+  noteChars: number;
+}
+
 interface TopOfMindDatabaseManager {
   getSessionStore(): SessionStore;
   getCloudSync?(): { notify(): void } | null;
 }
 
 export class TopOfMindRoutes extends BaseRouteHandler {
+  private corpusService: TopOfMindCorpusService | null;
+
   constructor(
     private dbManager: TopOfMindDatabaseManager,
     private ask: TopOfMindAsk = askTopOfMindModel,
     private enabled: () => boolean = () => isTopOfMindEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_TOP_OF_MIND),
+    corpusService?: TopOfMindCorpusService | null,
   ) {
     super();
+    this.corpusService = corpusService === undefined
+      ? new TopOfMindCorpusService({
+        db: () => this.dbManager.getSessionStore().db,
+        localDeviceId: () => this.dbManager.getSessionStore().getLocalSyncDeviceId(),
+        path: topOfMindCorpusPath(DATA_DIR),
+        mayRun: () => this.enabled(),
+        // Counts and closed values only: never an entry, an id or a project.
+        onJob: job => captureEvent('top_of_mind_corpus', {
+          corpus_action: job.action, outcome: job.outcome === 'ok' ? 'ok' : 'error', duration_ms: Math.round(job.durationMs),
+          corpus_entries: job.entries, token_estimate: job.tokens, cache_write_tokens: job.cacheWriteTokens ?? 0,
+        }),
+      })
+      : corpusService;
+  }
+
+  /** The corpus every question is asked against; null only when a caller turned it off. */
+  corpus(): TopOfMindCorpusService | null {
+    return this.corpusService;
+  }
+
+  /** A top-of-mind record was written: the corpus catches up in the background. */
+  private noteWrite(): void {
+    try { this.corpusService?.noteWrite(); }
+    catch (error) { logger.debug('HTTP', 'top of mind: could not schedule the corpus', { error: error instanceof Error ? error.message : String(error) }); }
   }
 
   setupRoutes(app: express.Application): void {
     app.get('/api/top-of-mind', this.handleList);
     app.post('/api/top-of-mind/ask', validateBody(askSchema), this.handleAsk);
     app.post('/api/top-of-mind/mark', validateBody(markSchema), this.handleMark);
+    app.post('/api/top-of-mind/import', validateBody(importSchema), this.handleImport);
   }
 
   private store(): TopOfMindStore {
     return this.dbManager.getSessionStore();
   }
 
-  private ranked(now = Date.now()): RankedTopOfMindItem[] {
+  /** The ranked rules and tools, and every how node that is on (the graph's nodes are always in). */
+  private rankedWithGraph(now = Date.now()): { ranked: RankedTopOfMindItem[]; howNodes: RankedTopOfMindItem[] } {
     const store = this.store();
     const { items, events } = readTopOfMindForRanking(store.db, store.getLocalSyncDeviceId());
-    return rankTopOfMind(items, events, now);
+    return { ranked: rankTopOfMind(items, events, now), howNodes: rankTopOfMindHowNodes(items, events, now) };
   }
 
   /** The rows are a `work_state` sync op: nudge the push drain (none when sync is off). */
@@ -113,12 +176,12 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       res.status(403).json({ error: 'Forbidden', message: 'Top-of-mind reads from another browser page are not allowed' });
       return;
     }
-    const ranked = this.ranked();
+    const { ranked, howNodes } = this.rankedWithGraph();
     if (req.query.format === 'text') {
-      res.type('text/plain').send(formatTopOfMindListing(ranked));
+      res.type('text/plain').send(formatTopOfMindListing(ranked, howNodes));
       return;
     }
-    res.json({ items: ranked });
+    res.json({ items: ranked, howNodes });
   });
 
   /**
@@ -128,12 +191,12 @@ export class TopOfMindRoutes extends BaseRouteHandler {
    */
   async answer(body: z.infer<typeof askSchema>, signal?: AbortSignal): Promise<TopOfMindAskResult> {
     const startedAt = Date.now();
-    const { result, outcome } = await this.answerWithOutcome(body, signal);
+    const { result, outcome, trace } = await this.answerWithOutcome(body, signal);
     // Only the prompt hook sends a budget: an agent's own top_of_mind call is not a prompt's wait.
     if (outcome && body.budgetMs !== undefined) {
       const durationMs = Date.now() - startedAt;
       // After the reply is on its way: the prompt never waits for the telemetry file.
-      setImmediate(() => captureEvent('top_of_mind_asked', topOfMindAskProperties(outcome, durationMs, result.shown.length)));
+      setImmediate(() => captureEvent('top_of_mind_asked', topOfMindAskProperties(outcome, durationMs, result.shown.length, trace)));
     }
     return result;
   }
@@ -142,51 +205,87 @@ export class TopOfMindRoutes extends BaseRouteHandler {
   private async answerWithOutcome(
     body: z.infer<typeof askSchema>,
     signal?: AbortSignal,
-  ): Promise<{ result: TopOfMindAskResult; outcome: TopOfMindAskOutcome | null }> {
+  ): Promise<{ result: TopOfMindAskResult; outcome: TopOfMindAskOutcome | null; trace?: TopOfMindAskTrace }> {
     const nothing: TopOfMindAskResult = { context: '', asked: false, checked: true, shown: [] };
     // The hook strips its prompt already; the MCP tool sends what the agent typed. Private text never reaches a model.
     const prompt = stripMemoryTags(body.prompt ?? '').trim();
     if (!this.enabled()) return { result: { ...nothing, checked: false }, outcome: null };
     if (!prompt) return { result: nothing, outcome: null };
-    const ranked = this.ranked();
-    if (ranked.length === 0) return { result: nothing, outcome: null };
+    const { ranked, howNodes } = this.rankedWithGraph();
+    if (ranked.length === 0 && howNodes.length === 0) return { result: nothing, outcome: null };
     const budgetMs = Math.max(0, (body.budgetMs ?? DEFAULT_ASK_BUDGET_MS) - REPLY_MARGIN_MS);
     if (signal?.aborted) return { result: { ...nothing, checked: false }, outcome: 'cancelled' };
     if (budgetMs <= 0) return { result: { ...nothing, checked: false }, outcome: 'skipped_budget' };
+    // The corpus as last synced: the prompt path only reads it. New records reach it in the background.
+    const service = this.corpusService;
+    let corpus: Parameters<TopOfMindAsk>[4];
+    try {
+      if (service?.hasUnread()) service.noteWrite();
+      if (service) {
+        const snapshot = service.snapshot();
+        corpus = {
+          prefix: snapshot.prefix, entryCount: snapshot.entryCount, prefixHash: corpusPrefixHash(service.current()),
+          tail: renderCorpusTail({ ranked, howNodes, project: body.project, prompt }), service,
+        };
+      }
+    } catch (error) {
+      logger.debug('HTTP', 'top of mind: the corpus could not be read; asking the short layout', { error: error instanceof Error ? error.message : String(error) });
+      corpus = undefined;
+    }
     const deadline = Date.now() + budgetMs;
     const controller = new AbortController();
     const onCallerAbort = () => controller.abort(signal?.reason);
     signal?.addEventListener('abort', onCallerAbort, { once: true });
-    let answer: string | null = null;
+    let reply: string | TopOfMindAskAnswer | null = null;
     try {
       const work = Promise.resolve()
-        .then(() => this.ask(topOfMindQuestion(prompt, ranked), budgetMs, {
+        .then(() => this.ask(renderShortLayout(prompt, ranked, howNodes), budgetMs, {
           platformSource: body.platformSource,
           observerClaudeConfigDir: normalizeSessionObserverConfigDir(body.observerClaudeConfigDir),
-        }, controller.signal))
+        }, controller.signal, corpus))
         .catch((error) => {
           if (!controller.signal.aborted) {
             logger.debug('HTTP', 'top of mind: the question failed, showing nothing', { error: error instanceof Error ? error.message : String(error) });
           }
           return null;
         });
-      answer = await this.withDeadline(work, budgetMs, controller);
+      reply = await this.withDeadline(work, budgetMs, controller);
     } finally {
       signal?.removeEventListener('abort', onCallerAbort);
     }
+    const answer = typeof reply === 'string' || reply === null ? reply : reply.answer;
+    const trace: TopOfMindAskTrace = typeof reply === 'object' && reply !== null
+      ? { path: reply.path, provider: reply.provider, reason: reply.reason, usage: reply.usage, noteChars: 0 }
+      : { path: 'none', provider: null, noteChars: 0 };
     const unchecked: TopOfMindAskResult = { ...nothing, asked: true, checked: false };
     // The caller leaving aborts the controller too, so it is read first.
-    if (signal?.aborted) return { result: unchecked, outcome: 'cancelled' };
-    if (controller.signal.aborted || Date.now() > deadline) return { result: unchecked, outcome: 'timed_out' };
-    if (answer === null) return { result: unchecked, outcome: 'error' };
-    const matches = parseTopOfMindAnswer(answer, ranked);
-    if (matches === null) return { result: unchecked, outcome: 'error' };
-    if (matches.length === 0) return { result: { ...nothing, asked: true }, outcome: 'no_match' };
+    if (signal?.aborted) return { result: unchecked, outcome: 'cancelled', trace };
+    if (controller.signal.aborted || Date.now() > deadline) return { result: unchecked, outcome: 'timed_out', trace };
+    if (answer === null) return { result: unchecked, outcome: 'error', trace };
+    const parsed = parseTopOfMindCorpusAnswer(answer, [...ranked, ...howNodes]);
+    if (parsed === null) return { result: unchecked, outcome: 'error', trace: { ...trace, reason: 'unparseable' } };
+    // A job no how node covers (the parser drops the miss once a how node fit) is
+    // recorded for layer 3, even when a rule fit. Never the prompt itself.
+    const missed = parsed.miss !== '';
+    if (missed) {
+      try {
+        appendTopOfMindMiss(this.store(), {
+          job: parsed.miss, contentSessionId: body.contentSessionId, promptNumber: body.promptNumber,
+          sourceProject: body.project, platformSource: body.platformSource,
+        });
+        this.notifySync();
+        this.noteWrite();
+      } catch (error) {
+        logger.debug('HTTP', 'top of mind: could not record a miss', { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (parsed.matches.length === 0) return { result: { ...nothing, asked: true }, outcome: missed ? 'missed' : 'no_match', trace };
+    const note = formatTopOfMindNote(parsed.matches, howNodes);
     try {
       const readId = randomUUID();
       // Optional rows: never wait for another process's lock past the prompt's budget.
-      appendTopOfMindEventsWithoutWaiting(this.store(), matches.map((match, position) => ({
-        itemId: match.item.itemId, event: 'shown' as const,
+      appendTopOfMindEventsWithoutWaiting(this.store(), note.shown.map((itemId, position) => ({
+        itemId, event: 'shown' as const,
         context: { readId, position, contentSessionId: body.contentSessionId, sourceProject: body.project, platformSource: body.platformSource, agentId: body.agentId },
       })));
       this.notifySync();
@@ -195,12 +294,13 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     }
     return {
       result: {
-        context: formatTopOfMindMatches(matches),
+        context: note.text,
         asked: true,
         checked: true,
-        shown: matches.map(match => ({ itemId: match.item.itemId, kind: match.item.kind, fit: match.fit })),
+        shown: parsed.matches.map(match => ({ itemId: match.item.itemId, kind: match.item.kind, fit: match.fit })),
       },
       outcome: 'answered',
+      trace: { ...trace, noteChars: note.text.length },
     };
   }
 
@@ -261,11 +361,14 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       return;
     }
     const body = req.body as z.infer<typeof markSchema>;
+    const strip = (value: string | null | undefined) => typeof value === 'string' ? stripMemoryTags(value) : value;
     const result = markTopOfMind(this.store(), {
       // Saved, synced and put in later questions, so private text and secrets come out first.
       observation: body.observation, kind: body.kind, text: stripMemoryTags(body.text),
-      skill: typeof body.skill === 'string' ? stripMemoryTags(body.skill) : body.skill, status: body.status,
+      skill: strip(body.skill), status: body.status,
       event: body.event, setBy: body.setBy, ruleId: body.ruleId,
+      node: body.node, parent: body.parent, links: body.links, sources: body.sources,
+      title: strip(body.title), narrative: strip(body.narrative),
     });
     if (!result.ok) {
       if (body.format === 'text') res.status(400).type('text/plain').send(`Not saved: ${result.error}`);
@@ -273,14 +376,39 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       return;
     }
     this.notifySync();
+    this.noteWrite();
     if (body.format === 'text') {
       const what = result.item.status === 'off' ? 'Taken out of top of mind'
         : result.created ? 'Marked as top of mind'
         : result.event === 'correction' ? 'Recorded a correction for'
         : result.event === 'repeat' ? 'Recorded a repeat of' : 'Back in top of mind';
-      res.type('text/plain').send(`${what}: [${result.item.kind}] ${result.item.text} (item ${result.item.itemId}, ${result.item.observation}).`);
+      const link = result.item.kind === 'how' && result.item.node ? topOfMindNodeLink(result.item.node) : result.item.observation;
+      res.type('text/plain').send(`${what}: [${result.item.kind}] ${result.item.text} (item ${result.item.itemId}${link ? `, ${link}` : ''}).`);
       return;
     }
     res.json(result);
+  });
+
+  /**
+   * Import a how-to graph file the person passed to `npx claude-mem top-of-mind
+   * import <path>`. Local only, like the other routes; nothing else calls it.
+   */
+  private handleImport = this.wrapHandler((req: Request, res: Response): void => {
+    if (isForeignLoopbackBrowserWrite(req)) {
+      res.status(403).json({ error: 'Top-of-mind imports from a different localhost origin are not allowed' });
+      return;
+    }
+    const body = req.body as z.infer<typeof importSchema>;
+    const checked = validateTopOfMindGraph(body.graph);
+    if (!checked.ok) {
+      res.status(400).json({ error: checked.error });
+      return;
+    }
+    const counts = importTopOfMindGraph(this.store(), checked.graph, { off: body.off === true });
+    if (counts.added + counts.updated + counts.turnedOff > 0) {
+      this.notifySync();
+      this.noteWrite();
+    }
+    res.json({ graph: checked.graph.graph, version: checked.graph.version, ...counts });
   });
 }

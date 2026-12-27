@@ -7,6 +7,7 @@ import { DataRoutes } from '../../../../src/services/worker/http/routes/DataRout
 import { TopOfMindRoutes } from '../../../../src/services/worker/http/routes/TopOfMindRoutes.js';
 import { TOP_OF_MIND_PROMPT_MAX_CHARS, TOP_OF_MIND_SYSTEM_PROMPT } from '../../../../src/services/top-of-mind/ask.js';
 import { markTopOfMind, readTopOfMind } from '../../../../src/services/top-of-mind/top-of-mind.js';
+import { stableDocumentId } from '../../../../src/services/sync/CanonicalContent.js';
 import { __resetTelemetryForTests } from '../../../../src/services/telemetry/telemetry.js';
 import { postHogCaptureCalls } from '../../../preload';
 
@@ -105,7 +106,7 @@ describe('POST /api/top-of-mind/ask', () => {
       observation: ids[0], kind: 'tool', text: 'Deploys <private>ACME-HIDDEN</private>go here', skill: 'deploy <private>ACME-HIDDEN</private>skill',
     });
     expect(marked.status).toBe(200);
-    const tables = store.db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%work_state%'").all() as { name: string }[];
+    const tables = store.db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE '%work_state%' OR name = 'observations')").all() as { name: string }[];
     const saved = JSON.stringify(tables.map(({ name }) => store.db.query(`SELECT * FROM "${name}"`).all()));
     expect(saved).toContain('Deploys');
     expect(saved).not.toContain('ACME-HIDDEN');
@@ -375,6 +376,18 @@ describe('POST /api/top-of-mind/mark and GET /api/top-of-mind', () => {
     expect(text).toStartWith('Top of mind, highest first:\n1. [tool] Images: use the saved image credentials');
   });
 
+  it('marks a how node and lists the graph as a tree', async () => {
+    const top = await post('/api/top-of-mind/mark', { kind: 'how', node: 'plan', text: 'plan', setBy: 'owner', format: 'text' });
+    expect(await top.text()).toStartWith('Marked as top of mind: [how] plan (item tom_');
+    const child = await post('/api/top-of-mind/mark', { kind: 'how', node: 'plan/a-fresh-idea', parent: 'plan', title: 'a fresh idea', text: '/make-plan' });
+    expect(child.status).toBe(200);
+    const list = await (await fetch(`${base}/api/top-of-mind`)).json();
+    expect(list.howNodes.map((node: { node: string }) => node.node).sort()).toEqual(['plan', 'plan/a-fresh-idea']);
+    const text = await (await fetch(`${base}/api/top-of-mind?format=text`)).text();
+    expect(text).toContain('- plan (top-of-mind:plan)\n  - a fresh idea: /make-plan (top-of-mind:plan/a-fresh-idea)');
+    expect((await post('/api/top-of-mind/mark', { kind: 'how', node: 'plan', parent: 'plan/a-fresh-idea', text: 'plan' })).status).toBe(400);
+  });
+
   it('says an item turned back on is back, not a repeat', async () => {
     await post('/api/top-of-mind/mark', { observation: ids[0], kind: 'rule', text: 'A rule' });
     await post('/api/top-of-mind/mark', { observation: ids[0], kind: 'rule', text: 'A rule', status: 'off', format: 'text' });
@@ -387,6 +400,7 @@ describe('POST /api/top-of-mind/mark and GET /api/top-of-mind', () => {
     expect((await post('/api/top-of-mind/mark', { observation: 999_999, kind: 'rule', text: 'x' })).status).toBe(400);
     expect((await post('/api/top-of-mind/mark', { observation: ids[0], kind: 'habit', text: 'x' })).status).toBe(400);
     expect(store.db.prepare('SELECT COUNT(*) AS n FROM work_state_entries').get()).toEqual({ n: 0 });
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM observations WHERE project = '__top_of_mind__'").get()).toEqual({ n: 0 });
   });
 });
 
@@ -406,6 +420,24 @@ describe('opens of marked observations (POST /api/observations/batch)', () => {
     expect(events[0]).toMatchObject({ event: 'open', itemId: marked.ok ? marked.item.itemId : '', contentSessionId: 's-9', agentId: 'agent-2', sourceProject: 'proj' });
     const readIds = (store.db.prepare('SELECT DISTINCT read_id FROM observation_opens').all() as Array<{ read_id: string }>).map(row => row.read_id);
     expect(readIds).toEqual([events[0].readId!]);
+  });
+
+  it('opens a node by its top-of-mind: link and an observation by its doc id, counting one open each', async () => {
+    const node = markTopOfMind(store, { kind: 'how', node: 'publish-a-blog-post', text: 'A choice comes first' });
+    if (!node.ok) throw new Error('mark failed');
+    const res = await post('/api/observations/batch', { ids: ['top-of-mind:publish-a-blog-post', ids[0]] });
+    expect(res.status).toBe(200);
+    const rows = await res.json() as Array<{ id: number }>;
+    expect(rows.map(row => row.id).sort((a, b) => a - b)).toEqual([ids[0], node.observationId!].sort((a, b) => a - b));
+    for (let i = 0; i < 50 && eventsOf().length === 0; i++) await Bun.sleep(10);
+    expect(eventsOf().map(e => [e.event, e.itemId])).toEqual([['open', node.item.itemId]]);
+
+    const docId = stableDocumentId('observation', 'device-a', String(ids[1]));
+    const byDocId = await (await post('/api/observations/batch', { ids: [docId] })).json() as Array<{ id: number }>;
+    expect(byDocId.map(row => row.id)).toEqual([ids[1]]);
+    const missing = await post('/api/observations/batch', { ids: ['top-of-mind:not-on-this-device'] });
+    expect(missing.status).toBe(404);
+    expect((await missing.json()).error).toContain('Not on this device: top-of-mind:not-on-this-device');
   });
 
   it('records nothing with countAccess: false', async () => {

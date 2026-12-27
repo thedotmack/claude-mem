@@ -11,13 +11,24 @@ export const isTopOfMindList = (name) => name === TOP_OF_MIND_ITEMS_LIST || name
 
 // The one definition of every value a top-of-mind row carries (the shared contract). top-of-mind.ts types them and
 // the worker's request checks and the MCP tool schemas take them from here; none of them types the values again.
-/** What a marker points at: a standing rule, or the tool for a job. */
-export const TOP_OF_MIND_KINDS = ['rule', 'tool'];
+/**
+ * What a marker is: a standing rule, the tool for a job, or a how-to node of the
+ * owner's graph (`how`, written only as an observation; readers before it skip it).
+ */
+export const TOP_OF_MIND_KINDS = ['rule', 'tool', 'how'];
 /** `off` takes an item out of top of mind; its observation stays searchable. */
 export const TOP_OF_MIND_STATUSES = ['on', 'off'];
 /** Who wrote a marker. */
 export const TOP_OF_MIND_SET_BY = ['owner', 'agent', 'my-rules'];
-/** The timeline's events. */
-export const TOP_OF_MIND_EVENTS = ['open', 'repeat', 'correction', 'shown'];
+/** The timeline's events. `miss` is a prompt that asked for a job no how-to node covers; it moves no score. */
+export const TOP_OF_MIND_EVENTS = ['open', 'repeat', 'correction', 'shown', 'miss'];
 /** The events a mark can add for an item already marked. */
 export const TOP_OF_MIND_MARK_EVENTS = ['repeat', 'correction'];
+
+// Version 2 of the contract (docs/architecture/top-of-mind.md): marks, repeats, corrections and misses are written
+// as observations of this type under TOP_OF_MIND_PROJECT, with their structure under this metadata key. `shown` and
+// `open` stay work_state events. Readers fold both stores.
+export const TOP_OF_MIND_OBSERVATION_TYPE = 'top_of_mind';
+export const TOP_OF_MIND_METADATA_KEY = 'cmem_tom_v1';
+/** What one top-of-mind observation records. Every write is a new observation; none is ever edited. */
+export const TOP_OF_MIND_OBSERVATION_EVENTS = ['mark', 'repeat', 'correction', 'miss'];

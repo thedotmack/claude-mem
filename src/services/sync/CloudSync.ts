@@ -63,7 +63,11 @@ import {
   type CanonicalMutation,
   type ContentKind,
 } from './CanonicalContent.js';
-import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER } from './sync-capabilities.js';
+import {
+  HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY, SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER, TOP_OF_MIND_OBSERVATIONS_CAPABILITY,
+  topOfMindObservationPushGateSql,
+} from './sync-capabilities.js';
+import { TOP_OF_MIND_PROJECT } from '../work-view/top-of-mind-lists.mjs';
 import { PROMPT_TEXT_COLUMNS_SQL, clampPromptTextForSync } from './prompt-text-clamp.js';
 import { decodeLegacyListValue } from './string-list-field.js';
 import { SyncHistoryScopeReader } from './SyncHistoryScopeReader.js';
@@ -78,6 +82,7 @@ import {
   type SyncQueueEvidenceSnapshot,
   type SyncQueueFlags,
 } from './SyncQueueEvidence.js';
+import { recordEntityHeadsCleared } from './entity-heads-cleared.js';
 import { asMs } from '../telemetry/common.js';
 import { SyncRecovery, type RecoveryItem } from './SyncRecovery.js';
 import { reservedRepair } from './SyncRepairReservation.js';
@@ -457,6 +462,8 @@ export function reconcileSyncAccountBoundary(
 
     if (hasSqliteTable(db, 'sync_entity_heads')) {
       db.prepare('DELETE FROM sync_entity_heads').run();
+      // Rows acknowledged before now keep no head; top-of-mind doc-id lookups hash only those.
+      recordEntityHeadsCleared(db, now);
     }
 
     db.prepare(`
@@ -810,28 +817,42 @@ const contentKindSpecs = (accountSql?: string, exclusions?: Record<RowKind, stri
   },
 ];
 
-function accountExclusionsForDb(db: Database, uploadAfterEpochMs: number | null): Record<RowKind, string> {
+function accountExclusionsForDb(
+  db: Database,
+  uploadAfterEpochMs: number | null,
+  applyTopOfMindPushGate = true,
+): Record<RowKind, string> {
   return {
-    observation: accountAllowedNativeSql(db, 'observation', 'observations', uploadAfterEpochMs),
+    observation: accountAllowedNativeSql(db, 'observation', 'observations', uploadAfterEpochMs, applyTopOfMindPushGate),
     summary: accountAllowedNativeSql(db, 'summary', 'session_summaries', uploadAfterEpochMs),
     prompt: accountAllowedNativeSql(db, 'prompt', 'up', uploadAfterEpochMs),
     work_state: accountAllowedNativeSql(db, 'work_state', 'work_state_entries', uploadAfterEpochMs),
   };
 }
 
-/** Shared recovery/repair reader uses precisely the normal upload canonical mapping. */
-export const CONTENT_KIND_SPECS = contentKindSpecs();
+/**
+ * Shared recovery/repair reader uses precisely the normal upload canonical
+ * mapping, with the one gate every observation reader carries: top-of-mind
+ * observations wait until the hub holds them back from older clients.
+ */
+export const CONTENT_KIND_SPECS = contentKindSpecs(undefined, {
+  observation: topOfMindObservationPushGateSql('observations.project'),
+  summary: '1',
+  prompt: '1',
+  work_state: '1',
+});
 export function nativeContentSpec(
   db: Database,
   kind: ContentKind,
   account?: string,
   uploadAfterEpochMs?: number | null,
+  applyTopOfMindPushGate = true,
 ) {
   const effectiveUploadAfterMs = readAccountUploadAfterEpochMs(
     db,
     uploadAfterEpochMs == null ? undefined : String(uploadAfterEpochMs),
   );
-  const exclusions = accountExclusionsForDb(db, effectiveUploadAfterMs);
+  const exclusions = accountExclusionsForDb(db, effectiveUploadAfterMs, applyTopOfMindPushGate);
   const specs = contentKindSpecs(kind === 'prompt' ? workspaceAccountSql(db, account) : undefined, exclusions);
   const spec = specs.find(item => item.kind === kind);
   if (!spec) throw new Error('Unsupported content kind');
@@ -1070,6 +1091,9 @@ export class CloudSync {
     }
     this.accountSql = workspaceAccountSql(db, this.workspaceSyncAccount());
     this.contentKinds = this.getContentKinds();
+    // What a hub said about holding back top-of-mind observations is learned
+    // again from this hub's status, before any of them is pushed.
+    this.recordHubHoldsBackTopOfMindObservations(false);
     // Human-readable device label for the dashboard's Devices panel.
     this.deviceName = (settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME || hostname() || '').slice(0, 80);
     this.sharedWorkWritesEnabled = settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true';
@@ -1113,8 +1137,8 @@ export class CloudSync {
     return readAccountUploadAfterEpochMs(this.db, this.settingsUploadAfterEpochRaw);
   }
 
-  private getContentKinds(): KindSpec[] {
-    return contentKindSpecs(this.accountSql, accountExclusionsForDb(this.db, this.effectiveUploadAfterEpochMs()));
+  private getContentKinds(applyTopOfMindPushGate = true): KindSpec[] {
+    return contentKindSpecs(this.accountSql, accountExclusionsForDb(this.db, this.effectiveUploadAfterEpochMs(), applyTopOfMindPushGate));
   }
 
   /** Configured ⇔ token AND user id AND hub URL are all non-empty (isCloudSyncConfigured). */
@@ -1293,7 +1317,7 @@ export class CloudSync {
         this.flushAgainRequested = false;
         // One status GET learns which kinds this hub accepts (hubAcceptsKind)
         // before anything work_state is sent, saved snapshots included.
-        if (this.hasPendingWorkState() && this.shouldProbeContentKinds()) {
+        if ((this.hasPendingWorkState() || this.hasWaitingTopOfMindObservations()) && this.shouldProbeContentKinds()) {
           await this.probeHubStatus();
           if (this.stopped) return;
         }
@@ -1517,6 +1541,44 @@ export class CloudSync {
     return Date.now() - (this.hubStatus.checkedAt ?? 0) >= this.contentKindsReprobeMs;
   }
 
+  /**
+   * Top-of-mind observations wait, unpushed, until the hub's status lists
+   * `top-of-mind-observations` in `capabilities` (it holds them back from
+   * older clients). While any wait, the status is re-read like work_state's.
+   * A saved snapshot or a selected recovery item waits too, though its native
+   * row can already be stamped synced.
+   */
+  private hasWaitingTopOfMindObservations(): boolean {
+    try {
+      return this.db.prepare(`SELECT 1 FROM observations
+        WHERE project = '${TOP_OF_MIND_PROJECT}' AND origin_device_id IS NULL
+          AND (synced_at IS NULL OR CAST(id AS TEXT) IN
+            (SELECT origin_local_id FROM sync_content_outbox WHERE kind = 'observation' AND deleted = 0))
+          AND NOT EXISTS (SELECT 1 FROM sync_state WHERE k = ? AND v = '1')
+        LIMIT 1`).get(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY) !== null
+        || this.recovery.hasSelectedWaitingTopOfMindObservation();
+    } catch {
+      // [ANTI-PATTERN IGNORED]: a database without these tables has nothing waiting.
+      return false;
+    }
+  }
+
+  /** The hub's word on the top-of-mind holdback, kept where every upload reader's SQL reads it. */
+  private recordHubHoldsBackTopOfMindObservations(holds: boolean): void {
+    try {
+      if (holds) {
+        this.db.prepare('INSERT INTO sync_state (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
+          .run(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY, '1');
+      } else {
+        this.db.prepare('DELETE FROM sync_state WHERE k = ?').run(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY);
+      }
+    } catch (error) {
+      logger.debug('CLOUD_SYNC', 'Could not record the hub top-of-mind holdback', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   /** Native, frozen, and explicitly selected historical work-state all need capability discovery. */
   private hasPendingWorkState(): boolean {
     return this.countPending('work_state_entries') > 0
@@ -1534,13 +1596,15 @@ export class CloudSync {
 
   /**
    * An idle device runs no flush, so work_state waiting on a hub that does not
-   * list the kind would never be re-checked. After a successful flush that
-   * leaves work_state pending, arm the flush timer for the next hourly
+   * list the kind, or top-of-mind observations waiting on one that does not hold
+   * them back, would never be re-checked. After a successful flush that leaves
+   * either waiting, arm the flush timer for the next hourly
    * re-check; a write's notify() replaces it with its short debounce, and that
    * flush arms it again.
    */
   private scheduleContentKindsRecheck(): void {
-    if (this.stopped || this.debounceTimer || this.retryTimer || !this.hasPendingWorkState()) return;
+    if (this.stopped || this.debounceTimer || this.retryTimer
+      || !(this.hasPendingWorkState() || this.hasWaitingTopOfMindObservations())) return;
     const sinceCheckMs = Date.now() - (this.hubStatus.checkedAt ?? 0);
     this.armFlushTimer(Math.max(this.contentKindsReprobeMs - sinceCheckMs, 0));
   }
@@ -1651,6 +1715,11 @@ export class CloudSync {
       const contentKinds = Array.isArray(record.content_kinds)
         ? record.content_kinds.filter((kind): kind is string => typeof kind === 'string')
         : [];
+      // A hub without `capabilities` holds back nothing, so top-of-mind observations stay local.
+      const capabilities = Array.isArray(record.capabilities)
+        ? record.capabilities.filter((value): value is string => typeof value === 'string')
+        : [];
+      this.recordHubHoldsBackTopOfMindObservations(capabilities.includes(TOP_OF_MIND_OBSERVATIONS_CAPABILITY));
       this.hubStatus = {
         checkedAt,
         reachable: true,
@@ -2709,7 +2778,9 @@ export class CloudSync {
     now: number,
   ): void {
     if (body.kind === 'mutation' || body.origin_local_id === null) return;
-    const spec = this.getContentKinds().find(item => item.kind === body.kind);
+    // Without the push gate: a status probe can close it while the push is in
+    // flight, and a gated row would read as deleted and be tombstoned everywhere.
+    const spec = this.getContentKinds(false).find(item => item.kind === body.kind);
     if (!spec) return;
     const current = this.db.prepare(spec.selectOneSql).get(body.origin_local_id) as LocalRow | undefined;
 

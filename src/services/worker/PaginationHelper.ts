@@ -3,7 +3,7 @@ import { isAbsolute, win32 } from 'node:path';
 import type { Database, SQLQueryBindings } from 'bun:sqlite';
 import type { DatabaseManager } from './DatabaseManager.js';
 import { parseJsonArray } from '../../shared/timeline-formatting.js';
-import { OBSERVER_SESSIONS_PROJECT } from '../../shared/paths.js';
+import { hiddenDisplayProjectsSql } from '../../shared/hidden-projects.js';
 import { withObservationMedia } from '../media/feed.js';
 import { projectToolErrorQualification } from '../../shared/tool-error-qualification.js';
 import { projectScopeSql } from '../sqlite/project-read-keys.js';
@@ -215,8 +215,9 @@ export class PaginationHelper {
       conditions.push(scope.sql);
       params.push(...scope.params);
     } else {
-      conditions.push('o.project != ?');
-      params.push(OBSERVER_SESSIONS_PROJECT);
+      const hidden = hiddenDisplayProjectsSql('o.project');
+      conditions.push(hidden.sql);
+      params.push(...hidden.params);
     }
     if (platformSource) {
       conditions.push(`COALESCE(s.platform_source, 'claude') = ?`);
@@ -257,8 +258,9 @@ export class PaginationHelper {
       conditions.push(scope.sql);
       params.push(...scope.params);
     } else {
-      conditions.push('ss.project != ?');
-      params.push(OBSERVER_SESSIONS_PROJECT);
+      const hidden = hiddenDisplayProjectsSql('ss.project');
+      conditions.push(hidden.sql);
+      params.push(...hidden.params);
     }
 
     if (platformSource) {
@@ -299,8 +301,9 @@ export class PaginationHelper {
       conditions.push(scope.sql);
       params.push(...scope.params);
     } else {
-      conditions.push('s.project != ?');
-      params.push(OBSERVER_SESSIONS_PROJECT);
+      const hidden = hiddenDisplayProjectsSql('s.project');
+      conditions.push(hidden.sql);
+      params.push(...hidden.params);
     }
 
     if (platformSource) {

@@ -5,7 +5,7 @@ description: Keep the user's standing rules and the tools for their jobs in top 
 
 # Top of mind
 
-Top of mind is a short list of the user's rules and tools. Each one is a mark on the observation where they said it, so the evidence stays in memory and the mark only points at it. Before each prompt, Claude-Mem asks which items fit that prompt and hands the agent those lines, and nothing when none fit.
+Top of mind is a short list of the user's rules and tools, plus their how-to graph: the jobs they keep asking for and the steps of each. Each one is a mark on the observation where they said it, so the evidence stays in memory and the mark only points at it. Before each prompt, Claude-Mem asks which items fit that prompt and hands the agent those lines, and nothing when none fit.
 
 Items move on their own. When they say a rule again, or an agent opens the marked observation, the item moves up. When they correct a reach for it, it moves down, and one correction can take it off the list until they repeat it or an agent opens it. Time moves everything down, so something that never comes back fades out of the list. It stays searchable in memory.
 
@@ -24,15 +24,32 @@ One strong reaction is not a repeat. When they were angry once about something u
 `top_of_mind_mark` writes a mark:
 
 - `observation`: the observation where they said it. A local id from search works, as does an `observation:<43 characters>` id.
-- `kind`: `rule` or `tool`.
+- `kind`: `rule`, `tool` or `how`.
 - `text`: one line, at most 280 characters. For a rule, their own words. For a tool, what it is for.
 - `skill`: where the steps are, for a tool: a skill name, an `observation:<43>` id or an https link.
 - `status: "off"` takes an item out of top of mind when they say it no longer applies.
 - `event: "correction"` records that they corrected a reach for an item already marked. Marking an item again without it records a repeat.
+
+For a step of the how-to graph, use `kind: "how"` with:
+
+- `node`: its key, lower-case words joined by `-`, levels by `/`, like `publish-a-blog-post/newsletter`.
+- `parent`: the key of the node above it. Leave it out for a job at the top.
+- `text`: the step in one line. `narrative`: the full steps. `title`: a short name.
+- `links`: other node keys a step points to. `sources`: related `observation:<43>` ids.
+
+A how node needs no observation: it is its own record. Every step that is on is always checked, so add a node for a job they keep asking for, not for something they asked once.
 
 `top_of_mind` reads the list:
 
 - With `prompt`, it answers only the lines that fit that prompt, or says nothing fits. If it says top of mind was not checked, read the whole list instead. Use it on the task of a helper you are about to brief, and paste the lines into the brief.
 - Without a prompt, it lists everything in top of mind, highest first, with each item's score and ids.
 
-Top of mind syncs through Cloud Sync, so a mark made here reaches their other computers and cmem.ai.
+## The note on a prompt
+
+When a prompt asks for a job in the graph, the note names the job, its first step, and the choices under it, each with an `Open: top-of-mind:<node>` link. Pass that link to `get_observations` to read the full steps. When a prompt asks for a job the graph does not cover, nothing is shown and Claude-Mem records a miss, so the gap shows up in the list without a mark.
+
+## Importing a graph
+
+A whole graph can be imported from a JSON file with `npx claude-mem top-of-mind import <path>`. Importing the same file again changes only what changed, and `--off` takes out what that file added. Import a graph only when the user asks for it.
+
+Top of mind syncs through Cloud Sync, so a mark made here reaches their other computers and cmem.ai. Installs from before how-to steps arrived don't receive them.

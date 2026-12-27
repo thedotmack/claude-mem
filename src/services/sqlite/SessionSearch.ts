@@ -409,7 +409,8 @@ export class SessionSearch {
     filters: VectorScopeFilters,
     params: any[],
     tableAlias: string = 'o',
-    requireCriterion = false
+    requireCriterion = false,
+    excludeTopOfMind = true,
   ): string {
     const conditions: string[] = [];
 
@@ -500,6 +501,8 @@ export class SessionSearch {
     const scope = searchProjectScopeSql(tableAlias, {
       ...filters,
       viewerSearch: filters.viewerSearch && (!requireCriterion || conditions.length > 0),
+      // Outside the viewer only observations need it: top of mind writes no summaries or prompts.
+      defaultExclusion: (!requireCriterion || conditions.length > 0) && (filters.viewerSearch === true || (tableAlias === 'o' && excludeTopOfMind)),
     }, { includeMerged: true });
     if (scope) {
       conditions.push(scope.sql);
@@ -842,7 +845,8 @@ export class SessionSearch {
 
     const scoped = kind === 'summary' ? { ...filters, type: undefined, concepts: undefined } : filters;
     const alias = kind === 'summary' ? 's' : 'o';
-    const where = this.buildFilterClause(scoped, params, alias);
+    // Top of mind's observations are never embedded, so a vector scope needs no clause for them.
+    const where = this.buildFilterClause(scoped, params, alias, false, false);
     if (!where) return undefined;
     const table = kind === 'summary' ? 'session_summaries' : 'observations';
     return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
@@ -1719,7 +1723,8 @@ export class SessionSearch {
   }
 
   private addPromptScope(scopeFilters: VectorScopeFilters, conditions: string[], params: any[]): void {
-    const scope = searchProjectScopeSql('s', scopeFilters, { includeMerged: false });
+    // Top of mind writes no prompts, so only the viewer's exclusion applies here.
+    const scope = searchProjectScopeSql('s', { ...scopeFilters, defaultExclusion: scopeFilters.viewerSearch === true }, { includeMerged: false });
     if (scope) {
       conditions.push(scope.sql);
       params.push(...scope.params);

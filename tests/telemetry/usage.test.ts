@@ -79,6 +79,8 @@ describe('usage-shape properties', () => {
     expect(properties).toEqual({
       outcome: 'answered', duration_ms: 2451, shown_count: 2,
       wait_under_1s: 0, wait_1_to_2s: 0, wait_2_to_3s: 1, wait_3_to_5s: 0, wait_5_to_10s: 0, wait_10s_plus: 0,
+      ask_path: 'none', provider: 'none', error_reason: 'none', input_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0,
+      cache_cold: 0, ttft_ms: 0, note_chars: 0,
     });
     // Every key survives the whitelist, and exactly one wait band is set.
     expect(Object.keys(properties).sort()).toEqual(Object.keys(topOfMindAskProperties('no_match', 0)).sort());
@@ -91,6 +93,19 @@ describe('usage-shape properties', () => {
     expect(band(60_000)).toEqual(['wait_10s_plus']);
     expect(topOfMindAskProperties('error', -5, 9)).toMatchObject({ duration_ms: 0, shown_count: 3 });
     expect(topOfMindAskProperties('error', Number.NaN, Number.NaN)).toMatchObject({ duration_ms: 0, shown_count: 0 });
+  });
+
+  it('says how a top-of-mind question was asked and what it cost, in closed values and counts only', () => {
+    const fork = scrubProperties(topOfMindAskProperties('answered', 1200, 1, {
+      path: 'fork', provider: 'claude_plan', usage: { inputTokens: 9000, cacheReadTokens: 8800, cacheWriteTokens: 0, ttftMs: 640 }, noteChars: 450,
+    }));
+    expect(fork).toMatchObject({ ask_path: 'fork', provider: 'claude_plan', error_reason: 'none', input_tokens: 9000, cache_read_tokens: 8800, cache_cold: 0, ttft_ms: 640, note_chars: 450 });
+    const cold = topOfMindAskProperties('answered', 1200, 1, { path: 'fork', provider: 'claude_api_key', usage: { inputTokens: 9000, cacheReadTokens: 0, cacheWriteTokens: 9000 } });
+    expect(cold).toMatchObject({ cache_cold: 1, cache_write_tokens: 9000 });
+    expect(topOfMindAskProperties('missed', 900, 0, { path: 'api', provider: 'openrouter' })).toMatchObject({ outcome: 'missed', ask_path: 'api' });
+    // Anything outside the closed sets never leaves as itself.
+    expect(topOfMindAskProperties('error', 10, 0, { path: 'secret-path', provider: 'my-model-name', reason: 'the prompt text' }))
+      .toMatchObject({ ask_path: 'none', provider: 'other', error_reason: 'none' });
   });
 
   it('classifies corpus failures without keeping the error text', () => {

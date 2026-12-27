@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { formatTopOfMindMatches } from '../../../src/services/top-of-mind/ask.js';
-import { askClaudeOneShot, askTopOfMindModel, topOfMindProvider } from '../../../src/services/top-of-mind/model.js';
+import { askClaudeOneShot, askTopOfMindModel, isTopOfMindGatewayTarget, topOfMindProvider } from '../../../src/services/top-of-mind/model.js';
+import { TOP_OF_MIND_CORPUS_SYSTEM_PROMPT } from '../../../src/services/top-of-mind/corpus.js';
 import { resetQuotaFallbackStateForTesting } from '../../../src/services/worker/provider-dispatch.js';
 import { recordQuotaExhausted, resetQuotaCooldownsForTesting } from '../../../src/shared/quota-cooldown.js';
 
@@ -85,6 +86,57 @@ describe('which provider answers the top-of-mind question', () => {
     liveAbort.abort(new Error('client gone'));
     expect(await pending).toBeNull();
     expect(capturedSignal?.aborted).toBe(true);
+  });
+});
+
+describe('the API path with a corpus', () => {
+  const saved: Record<string, string | undefined> = {};
+  const originalFetch = globalThis.fetch;
+  let bodies: Array<Record<string, any>>;
+  const corpus = { prefix: 'CORPUS BYTES', tail: 'TAIL', prefixHash: 'corpus-head-hash', entryCount: 3 };
+
+  beforeEach(() => {
+    for (const [key, value] of Object.entries(SETTINGS)) { saved[key] = process.env[key]; process.env[key] = value; }
+    resetQuotaCooldownsForTesting();
+    resetQuotaFallbackStateForTesting();
+    bodies = [];
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({
+        choices: [{ message: { content: '{"matches":[],"miss":""}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5200, prompt_tokens_details: { cached_tokens: 5100 } },
+      });
+    }) as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    resetQuotaCooldownsForTesting();
+    resetQuotaFallbackStateForTesting();
+  });
+
+  it('sends OpenRouter the corpus as a fixed system message, the tail as the user message, and a sticky session id', async () => {
+    const first = await askTopOfMindModel('SHORT', 5_000, { platformSource: 'codex' }, undefined, corpus);
+    await askTopOfMindModel('SHORT', 5_000, { platformSource: 'codex' }, undefined, { ...corpus, tail: 'ANOTHER TAIL' });
+    expect(first).toMatchObject({ path: 'api', provider: 'openrouter', answer: '{"matches":[],"miss":""}', usage: { inputTokens: 5200, cacheReadTokens: 5100 } });
+    expect(bodies[0].messages[0]).toEqual({ role: 'system', content: `${TOP_OF_MIND_CORPUS_SYSTEM_PROMPT}\n\nCORPUS BYTES` });
+    expect(bodies[0].messages[1]).toEqual({ role: 'user', content: 'TAIL' });
+    expect(bodies[0].session_id).toBe('corpus-head-hash');
+    // Two prompts, byte-identical system messages.
+    expect(bodies[1].messages[0].content).toBe(bodies[0].messages[0].content);
+  });
+
+  it('lets the short layout answer a miss: its schema carries the field', async () => {
+    await askTopOfMindModel('SHORT', 5_000, { platformSource: 'codex' }, undefined, { ...corpus, entryCount: 0 });
+    expect(bodies[0].messages.at(-1)).toEqual({ role: 'user', content: 'SHORT' });
+    expect(bodies[0].response_format.json_schema.schema.properties.miss).toEqual({ type: 'string' });
+  });
+
+  it('keeps the cmem gateway on the short layout: it is OpenRouter at a cmem.ai URL', () => {
+    expect(isTopOfMindGatewayTarget('openrouter', { provider: 'openrouter', url: 'https://cmem.ai/api/inference/v1/chat/completions' })).toBe(true);
+    expect(isTopOfMindGatewayTarget('cmem', { provider: 'openrouter', url: 'https://openrouter.ai/api/v1/chat/completions' })).toBe(true);
+    expect(isTopOfMindGatewayTarget('openrouter', { provider: 'openrouter', url: 'https://openrouter.ai/api/v1/chat/completions' })).toBe(false);
+    expect(isTopOfMindGatewayTarget('openai-compatible', { provider: 'openai-compatible', url: 'https://example.test/v1/chat/completions' })).toBe(false);
   });
 });
 
