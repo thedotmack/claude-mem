@@ -43,10 +43,13 @@ A coding agent sends every tool call and result again on every request. Endless 
 - A session summary keeps the files its turn saved, so searching for a file finds it. (#8186 by @junnhwan, who also reported it in #8184)
 - When only some memories were merged into another project, search shows those and no others. Searching a project covers every project merged into it. (#8181 by @dark13b, #8218 by @JennyMa11)
 - A relative folder matches only itself. (#8221 by @rtmalikian, who also reported it in #8220)
+- Opening a file no longer brings up history from another, unmerged branch, and neither does the memory search beside it. (#8230 by @junnhwan, who also reported it in #8228)
+- In Claude Code and Cursor, a turn that ends without a written reply is no longer summarized with the previous turn's answer. (#8231 by @junnhwan, who also reported it in #8229)
 - With many worktrees of one repository, a save refreshes at most four of them, and a refresh no longer misses a write to a newly added project. This is the part of #8154 that was still open. (#8211, #8194 by @JennyMa11)
 
 ### Everything else
 
+- TeamBrain finds your team again when the saved one is a team you left and you are in only one other. (#8224 by @Screddyice)
 - For people working on claude-mem: `npm run eval:retrieval` scores search, the timeline and top of mind for free, and `npm run eval:harness` compares Claude Code and Codex with and without claude-mem on six two-session coding tasks. (#8223)
 - A `voight` preset for the OpenAI-compatible provider. (#8192 by @Seenfinity)
 - An app that blocks outgoing connections can no longer start or replace the worker everyone else shares. (#8198 by @Puipipi)
