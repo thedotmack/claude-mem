@@ -2,9 +2,10 @@
 // leave out what was learned on another live branch's unmerged commits. The
 // worker works the scope out from the head the client sends; a request can
 // never hand it a scope.
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { execFileSync } from 'child_process';
 import express from 'express';
+import * as branchVisibility from '../../src/services/git/branch-visibility.js';
 import { DataRoutes } from '../../src/services/worker/http/routes/DataRoutes.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -121,6 +122,16 @@ describe('file history with a branch head', () => {
       };
       expect(await read(file)).toEqual(['Existing checkout']);
       expect(await read('src/payment.ts')).toEqual([]);
+      // Every Read asks this, so a file with no stamped history must not start git.
+      const resolved = spyOn(branchVisibility, 'resolveBranchScope');
+      try {
+        expect(await read('src/never-observed.ts')).toEqual([]);
+        expect(resolved).not.toHaveBeenCalled();
+        await read(file);
+        expect(resolved).toHaveBeenCalledTimes(1);
+      } finally {
+        resolved.mockRestore();
+      }
       // A foreign browser cannot choose the checkout in which the worker runs git.
       expect(await read(file, { Origin: 'https://example.org' })).toEqual(['Experimental provider']);
     } finally {

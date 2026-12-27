@@ -22,7 +22,7 @@ import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { parseBranchHead } from '../../../../utils/git-head.js';
-import { resolveBranchScope } from '../../../git/branch-visibility.js';
+import { resolveBranchScope, type BranchScope } from '../../../git/branch-visibility.js';
 import { mergeProjectInto } from '../../../infrastructure/ProjectMerge.js';
 import { REJECTED_PARENT_REASON, promptHasRejectedParent, rejectedParentSessions } from '../../../../shared/import-session-rejections.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
@@ -365,13 +365,20 @@ export class DataRoutes extends BaseRouteHandler {
     const limit = Number.isFinite(parsedLimit) && parsedLimit! > 0 ? parsedLimit : undefined;
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
 
+    const db = this.dbManager.getSessionStore().db;
+    const lookup = (branchScope: BranchScope | null) =>
+      getObservationsByFilePath(db, candidatePaths, { projects, limit, platformSource, branchScope });
+    let observations = lookup(null);
     // As in search, another browser page must never choose a directory for git.
     const head = isForeignBrowserRead(req) ? null : parseBranchHead(req.query.headRepo, req.query.headBranch, req.query.headSha);
-    const branchScope = head ? await resolveBranchScope(null, {
-      head, setting: SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_BRANCH_SCOPED_MEMORY,
-    }) : null;
-    const db = this.dbManager.getSessionStore().db;
-    const observations = getObservationsByFilePath(db, candidatePaths, { projects, limit, platformSource, branchScope });
+    // The Read hook asks this for every file it opens. The filter only drops
+    // stamped rows, so without one there is nothing to ask git about.
+    if (head && observations.some(observation => observation.commit_sha)) {
+      const branchScope = await resolveBranchScope(null, {
+        head, setting: SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_BRANCH_SCOPED_MEMORY,
+      });
+      if (branchScope) observations = lookup(branchScope);
+    }
 
     res.json({ observations, count: observations.length });
   });
