@@ -4,17 +4,27 @@ import { fileURLToPath } from 'node:url';
 
 const command = fileURLToPath(new URL('../../src/npx-cli/commands/backup.ts', import.meta.url));
 
-function runBackup(status: number, body: object) {
+function runBackup(status: number, body: object, args = ['run']) {
   return spawnSync(process.execPath, ['-e', `
     import { runBackupCommand } from ${JSON.stringify(command)};
-    globalThis.fetch = async () => Response.json(${JSON.stringify(body)}, { status: ${status} });
-    await runBackupCommand(['run']);
+    globalThis.fetch = async () => {
+      console.log('worker contacted');
+      return Response.json(${JSON.stringify(body)}, { status: ${status} });
+    };
+    await runBackupCommand(${JSON.stringify(args)});
   `], {
     env: { ...process.env, CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:1' },
     encoding: 'utf8',
     timeout: 5_000,
   });
 }
+
+it.each(['--dry-run', 'status'])('rejects a trailing %s before requesting a snapshot', (extra) => {
+  const result = runBackup(200, {}, ['run', extra]);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('Usage: npx claude-mem backup');
+  expect(result.stdout).not.toContain('worker contacted');
+});
 
 it('fails when a backup request is rejected because another snapshot is running', () => {
   const result = runBackup(409, { error: 'A snapshot is already running' });
