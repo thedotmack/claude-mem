@@ -3,7 +3,7 @@
  * their level and component, the filters, the counts and what the list area shows.
  * Pure, so tests/viewer/logs-display.test.ts can check it without a browser.
  */
-import { hasEveryWord } from './search';
+import { matchesEveryWord } from './search';
 
 /** The logger's levels (src/utils/logger.ts), lowest first. */
 export const LOG_LEVEL_KEYS = ['DEBUG', 'INFO', 'WARN', 'ERROR'] as const;
@@ -128,15 +128,18 @@ export interface LogFilters {
   query: string;
 }
 
-export function lineMatches(line: ParsedLogLine, filters: LogFilters): boolean {
-  if (filters.alignmentOnly && !line.raw.includes('[ALIGNMENT]')) return false;
-  if (!line.level || !line.component) {
-    // A line with no record above it cannot be placed: it shows only while every level and component is on.
-    if (filters.levels.size !== LOG_LEVEL_KEYS.length || filters.components.size !== LOG_COMPONENT_KEYS.length) return false;
-  } else if (!filters.levels.has(line.level as LogLevel) || !filters.components.has(componentChip(line.component))) {
-    return false;
-  }
-  return hasEveryWord(line.raw, filters.query);
+export function logLineFilter(filters: LogFilters): (line: ParsedLogLine) => boolean {
+  const matchesQuery = matchesEveryWord(filters.query);
+  return line => {
+    if (filters.alignmentOnly && !line.raw.includes('[ALIGNMENT]')) return false;
+    if (!line.level || !line.component) {
+      // A line with no record above it cannot be placed: it shows only while every level and component is on.
+      if (filters.levels.size !== LOG_LEVEL_KEYS.length || filters.components.size !== LOG_COMPONENT_KEYS.length) return false;
+    } else if (!filters.levels.has(line.level as LogLevel) || !filters.components.has(componentChip(line.component))) {
+      return false;
+    }
+    return matchesQuery(line.raw);
+  };
 }
 
 /**
