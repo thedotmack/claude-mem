@@ -12,7 +12,7 @@ import { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../share
 export { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
 import { stripUtf8Bom } from '../../shared/atomic-json.js';
 import { createHash } from 'crypto';
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'fs';
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync, type Dirent } from 'fs';
 import { basename, join, resolve } from 'path';
 import { homedir } from 'os';
 import { pipeline, type Transform } from 'node:stream';
@@ -40,7 +40,7 @@ export interface TranscriptSource {
   path: string;
   bytes: number;
   mtimeMs: number;
-  /** False for files read only for agent-written text (Claude Code subagents). */
+  /** False for subagent files used only for authorship checks and token usage. */
   holdsPrompts: boolean;
 }
 
@@ -166,9 +166,11 @@ function fallbackId(...parts: string[]): string {
   return createHash('sha256').update(parts.join('\u0000')).digest('hex').slice(0, 32);
 }
 
-function listDirectory(path: string): string[] {
+function listDirectory(path: string): string[];
+function listDirectory(path: string, options: { withFileTypes: true }): Dirent[];
+function listDirectory(path: string, options?: { withFileTypes: true }): string[] | Dirent[] {
   try {
-    return readdirSync(path);
+    return options ? readdirSync(path, options) : readdirSync(path);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ENOTDIR') logger.warn('IMPORT', 'Skipped an unreadable transcript folder', { path, code });
@@ -506,6 +508,12 @@ export async function readGeminiChat(path: string, options: { includeDiscardedMe
   return { header: header ?? {}, messages: [...byId.values()] };
 }
 
+/** Nested files count only when Gemini identifies them as subagent sessions. */
+export async function readGeminiActivity(source: TranscriptSource) {
+  const chat = await readGeminiChat(source.path, { includeDiscardedMessages: true });
+  return source.holdsPrompts || chat.header.kind === 'subagent' ? chat : null;
+}
+
 function geminiTypedText(message: any): string | null {
   const display = message.displayContent;
   let text: string;
@@ -539,8 +547,14 @@ export function createGeminiCliReader(): AgentPromptReader {
       const sources: Array<TranscriptSource | null> = [];
       for (const project of listDirectory(tmp)) {
         const chats = join(tmp, project, 'chats');
-        for (const file of listDirectory(chats)) {
-          if (file.endsWith('.json') || file.endsWith('.jsonl')) sources.push(source(join(chats, file)));
+        for (const entry of listDirectory(chats, { withFileTypes: true })) {
+          const path = join(chats, entry.name);
+          if (entry.isDirectory()) {
+            // Gemini writes child conversations to chats/<parent session id>/<child id>.json[l].
+            for (const child of listDirectory(path, { withFileTypes: true })) {
+              if (child.isFile() && /\.jsonl?$/.test(child.name)) sources.push(source(join(path, child.name), false));
+            }
+          } else if (/\.jsonl?$/.test(entry.name)) sources.push(source(path));
         }
       }
       return { detected: existsSync(tmp), sources: presentSources(sources) };
@@ -571,8 +585,9 @@ export function createGeminiCliReader(): AgentPromptReader {
       }
     },
     async readAgentText(transcript, add) {
-      const { messages } = await readGeminiChat(transcript.path, { includeDiscardedMessages: true });
-      for (const message of messages) {
+      const chat = await readGeminiActivity(transcript);
+      if (!chat) return;
+      for (const message of chat.messages) {
         const at = isoToEpochMs(message.timestamp);
         if (message.type !== 'gemini' || at === null) continue;
         // Native Gemini history stores Part[] text as { text }, without a type discriminator.

@@ -363,6 +363,46 @@ class CorpusTraceDecisionTests(unittest.TestCase):
                 [("b/__fixtures__/file.ts", "fixture")],
             )
 
+    def test_ranked_trace_skips_deleted_files_before_entry_cap(self):
+        repo = self.root / "work" / "ranked-deleted"
+        paths = [f"src/{letter}.py" for letter in "abcdefghijk"]
+        init_git(repo, {path: "def computeWidget(): return 1\n" for path in paths})
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        # A checkout may change before a manual refresh. The first five ranked
+        # files no longer exist, but the next six are still available.
+        for path in paths[:5]:
+            (repo / path).unlink()
+        (repo / paths[5]).write_text("def computeWidget(): return 100\n")
+        with closing(indexer.db()) as c:
+            indexed = {p for (p,) in c.execute(
+                "select path from files where root=?", (str(repo),)
+            )}
+            self.assertEqual(indexed, set(paths))
+            for query in ("computeWidget", "compute widget"):
+                with self.subTest(query=query):
+                    traced = graph_trace.trace(c, str(repo), query)
+                    self.assertEqual([ep["path"] for ep in traced["entry_points"]], paths[5:10])
+                    self.assertTrue(traced["entry_points"][0]["stale"])
+                    self.assertEqual(traced["stale_files"], [paths[5]])
+                    self.assertEqual([s["path"] for s in traced["snippets"]], paths[6:8])
+
+        # Both public trace entry points must find a surviving declaration.
+        mcp = workspace.trace_mcp({"cwd": str(repo), "query": "computeWidget"})
+        with self.subTest(entry_point="MCP"):
+            self.assertEqual(mcp["status"], "ok")
+            self.assertIn("src/g.py:1", mcp["text"])
+            self.assertNotIn("src/a.py", mcp["text"])
+        prev = os.getcwd()
+        try:
+            os.chdir(repo)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                workspace.cli(["trace", "computeWidget", "--json"])
+        finally:
+            os.chdir(prev)
+        self.assertEqual([ep["path"] for ep in json.loads(out.getvalue())["entry_points"]], paths[5:10])
+
     def test_graph_trace_blast_radius_staleness_decisions_and_mcp_boundaries(self):
         repo = self.root / "work" / "payments"
         init_git(

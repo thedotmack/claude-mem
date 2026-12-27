@@ -228,6 +228,8 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     mkdirSync(join(repo, 'src'), { recursive: true });
 
+    const rankedPaths = Array.from({ length: 6 }, (_, i) => join(repo, 'src', `rank-${i}.py`));
+    for (const path of rankedPaths) writeFileSync(path, 'def computeWidget(): return 1\n');
     writeFileSync(join(repo, 'src', 'ledger.ts'), 'export function writeLedgerEntry(n: number) {\n  return n * 100;\n}\n');
     writeFileSync(join(repo, 'src', '隔振控制器.py'), 'def 隔振控制器(): return 1\n');
     const wideLines = Array.from({ length: 35 }, (_, i) => `// ${i + 1}: ${'x'.repeat(480)}`);
@@ -272,6 +274,8 @@ with closing(indexer.db(Path(${JSON.stringify(riDir)}))) as c:
     }, share=True, at=1766300000000)
 `], { env: { ...process.env, HOME: homeDir, CMEM_REPO_HOME: riDir, CLAUDE_MEM_DATA_DIR: dataDir } });
 
+    for (const path of rankedPaths.slice(0, 5)) rmSync(path);
+
     try {
       await withMcpServer({ homeDir, dataDir, cwd: repo }, async (client) => {
         const traced = await client.callTool({
@@ -303,6 +307,18 @@ with closing(indexer.db(Path(${JSON.stringify(riDir)}))) as c:
             `${String(i + 1).padStart(4)} | ${line}`),
         );
         expect(wideText).toContain('truncated by character budget');
+
+        // No-watch checkout changed after the scan: deleted hits cannot consume the cap.
+        for (const query of ['computeWidget', 'compute widget']) {
+          const ranked = await client.callTool({
+            name: 'repo_index_trace',
+            arguments: { query },
+          }) as CallToolResult;
+          expect(ranked.isError).toBeFalsy();
+          expect(text(ranked)).toContain('src/rank-5.py:1');
+          expect(text(ranked)).toContain('1 | def computeWidget()');
+          expect(text(ranked)).not.toContain('src/rank-0.py');
+        }
 
         const exact = await client.callTool({
           name: 'repo_index_trace',
