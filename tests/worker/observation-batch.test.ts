@@ -72,12 +72,16 @@ describe('Codex observation batching', () => {
     const h = harness(); h.enqueue(); const prompt = h.render(h.first());
     expect(prompt).toContain('Read'); expect(h.session.claimedMessageIds).toHaveLength(1);
   });
-  for (const barrier of [{ type: 'summarize' }, { prompt_number: 2 }, { agentId: 'other' }, { cwd: 'other' }]) {
+  for (const barrier of [{ type: 'summarize' }, { prompt_number: 2 }, { cwd: 'other' }]) {
     it(`stops before barrier ${JSON.stringify(barrier)}`, () => {
       const h = harness(); const id = h.enqueue(); h.enqueue(barrier as any); h.enqueue();
       h.render(h.first()); expect(h.session.claimedMessageIds).toEqual([id]);
     });
   }
+  it('passes over another agent\'s event and claims the next matching one', () => {
+    const h = harness(); const ids = [h.enqueue(), h.enqueue({ agentId: 'other' } as any), h.enqueue()];
+    h.render(h.first()); expect(h.session.claimedMessageIds).toEqual([ids[0], ids[2]]);
+  });
   it('keeps oversized additions separate by default, below the threshold and during recovery', () => {
     for (const [threshold, depth, fixed] of [[0, 4, false], [4, 3, false], [4, 4, true], [-1, 4, false], [129, 4, false]] as const) {
       const h = harness(8, 64000, threshold);

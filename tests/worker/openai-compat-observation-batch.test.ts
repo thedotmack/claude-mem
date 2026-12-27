@@ -130,7 +130,7 @@ describe('OpenAI-compatible observation batching (#4967)', () => {
     expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE).toBe('1');
   });
 
-  for (const barrier of [{ type: 'summarize' }, { prompt_number: 2 }, { agentId: 'other' },
+  for (const barrier of [{ type: 'summarize' }, { prompt_number: 2 },
     { agentType: 'other' }, { cwd: '/other-project' }]) {
     it(`does not cross or skip the FIFO barrier ${JSON.stringify(barrier)}`, () => {
       const h = harness(); const id = h.enqueue();
@@ -138,6 +138,39 @@ describe('OpenAI-compatible observation batching (#4967)', () => {
       h.render(h.first());
       expect(h.session.claimedMessageIds).toEqual([id]);
       expect(h.buffer.getPendingCount(h.session.sessionDbId)).toBe(3);
+    });
+  }
+
+  it('batches one subagent across interleaved parallel subagent events', () => {
+    const h = harness('4');
+    const ids = [
+      h.enqueue({ agentId: 'agent-a', agentType: 'general-purpose', tool_response: 'a-1' }),
+      h.enqueue({ agentId: 'agent-b', agentType: 'general-purpose', tool_response: 'b-1' }),
+      h.enqueue({ agentId: 'agent-a', agentType: 'general-purpose', tool_response: 'a-2' }),
+      h.enqueue({ agentId: 'agent-b', agentType: 'general-purpose', tool_response: 'b-2' }),
+    ];
+    const firstPrompt = h.render(h.first());
+    expect(h.session.claimedMessageIds).toEqual([ids[0], ids[2]]);
+    expect(firstPrompt).toContain('a-2');
+    expect(firstPrompt).not.toContain('b-1');
+
+    const secondPrompt = h.render(h.first());
+    expect(h.session.claimedMessageIds).toEqual([ids[0], ids[2], ids[1], ids[3]]);
+    expect(secondPrompt).toContain('b-2');
+    expect(secondPrompt).not.toContain('a-1');
+  });
+
+  // Behind another agent's event, the barriers that keep one agent's own work in order still hold.
+  for (const barrier of [{ type: 'summarize' }, { agentId: 'agent-a', prompt_number: 2 }, { agentId: 'agent-a', cwd: '/other-project' },
+    { agentId: 'agent-a', tool_response: 'x'.repeat(observationFieldMaxChars(10_000) + 1) }]) {
+    it(`stops at ${JSON.stringify(barrier).slice(0, 60)} even after passing over another agent`, () => {
+      const h = harness('4', 10_000);
+      const first = h.enqueue({ agentId: 'agent-a' });
+      h.enqueue({ agentId: 'agent-b' });
+      h.enqueue(barrier as Partial<PendingMessage>);
+      h.enqueue({ agentId: 'agent-a' });
+      h.render(h.first());
+      expect(h.session.claimedMessageIds).toEqual([first]);
     });
   }
 

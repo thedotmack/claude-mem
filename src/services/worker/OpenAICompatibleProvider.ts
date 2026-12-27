@@ -704,9 +704,9 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       // The first event keeps its normal condensation/rendering path: the
       // batch budget only bounds the events appended after it.
       firstPrompt: renderObservationPrompt(prompt),
-      claim: accepts => session.transientMessageSource
+      claim: (accepts, mayPassOver) => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
-        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts, mayPassOver),
       render: candidate => buildObservationPrompt({
         id: candidate._persistentId,
         tool_name: candidate.tool_name!,
