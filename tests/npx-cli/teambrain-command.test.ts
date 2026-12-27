@@ -568,6 +568,29 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id,
   });
 
+  it('status replaces only the stale team ID on disk when just one team remains', async () => {
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: false, projects: [] }];
+    const initial = { ...joinedSettings(), CLAUDE_MEM_TEAMBRAIN_TEAM_ID: 'departed' };
+    const { exitCode, output } = await runCli(['teambrain', 'status'], initial);
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('(this install)');
+    expect(readSettingsFile()).toEqual(joinedSettings());
+    expect(saved()).toEqual([]);
+  }, 30_000);
+
+  it('leaves a stale selection alone for multiple memberships, a status error or an environment override', async () => {
+    const initial = { ...joinedSettings(), CLAUDE_MEM_TEAMBRAIN_TEAM_ID: 'departed' };
+    server.state.teams.push({ ...server.state.teams[0], id: 'second' });
+    await runCli(['teambrain', 'status'], initial);
+    expect(readSettingsFile()).toEqual(initial);
+    server.state.teams.pop();
+    await runCli(['teambrain', 'status'], initial, { CLAUDE_MEM_TEAMBRAIN_TEAM_ID: 'explicit' });
+    expect(readSettingsFile()).toEqual(initial);
+    server.state.status = { status: 503, body: {} };
+    await runCli(['teambrain', 'status'], initial);
+    expect(readSettingsFile()).toEqual(initial);
+  }, 30_000);
+
   it('status lists the teams with what this install shares and the Cloud Sync state', async () => {
     server.state.syncConfigured = true;
     server.state.teams = [{ ...MOCK_TEAM, role: 'owner', broadcasting: true, projects: ['proj-a'], seats_used: 3, seat_limit: 10 }];
