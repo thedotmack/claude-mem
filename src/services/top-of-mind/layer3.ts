@@ -28,7 +28,13 @@ import {
   type TopOfMindItem, type TopOfMindLayer3Outcome, type TopOfMindLayer3Record, type TopOfMindLayer3Runner, type TopOfMindMiss,
   type TopOfMindStore,
 } from './top-of-mind.js';
-import { learnedNodeKey, missEventIdsWithKey, paidLayer3RunsSince, recentLayer3Runs, topOfMindJobKey } from './layer3-store.js';
+import {
+  findTurnMiss, layer3RunListsMiss, learnedNodeKey, missEventIdsWithKey, paidLayer3RunsSince, recentLayer3Runs, topOfMindJobKey,
+} from './layer3-store.js';
+import { isTopOfMindEnabled } from './ask.js';
+import { isTranscriptArchiveEnabled } from '../../shared/archived-turn.js';
+import { captureEvent } from '../telemetry/telemetry.js';
+import { topOfMindLayer3Properties, type TopOfMindLayer3Telemetry } from '../telemetry/usage.js';
 
 /** At most this many archived events go to the one call (the page dreamFromArchive reads). */
 export const LAYER3_MAX_EVENTS = 16;
@@ -380,4 +386,184 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
     return result('skipped_owner_off', { ...sized, runner, calls: 1, usage: reply.usage, wrote: true });
   }
   return result('learned', { ...sized, runner, calls: 1, usage: reply.usage, wrote: true });
+}
+
+/** A turn waits this long after its Stop, so its own observer and TITANS rows can land and be cited. */
+export const LAYER3_DELAY_MS = 30_000;
+/** While the turn's session still has observer work, a run waits again, at most this many times, then runs anyway. */
+export const LAYER3_MAX_WAITS = 3;
+/** At most this many turns wait or queue at once; a new one past that is dropped. */
+export const LAYER3_MAX_PENDING = 8;
+
+export interface Layer3Settings {
+  CLAUDE_MEM_TOP_OF_MIND?: unknown;
+  CLAUDE_MEM_TOP_OF_MIND_LAYER3?: unknown;
+  CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY?: unknown;
+  CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED?: unknown;
+  CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED?: unknown;
+  CLAUDE_MEM_OBSERVER_ENABLED?: unknown;
+}
+
+export interface Layer3ServiceDeps {
+  store: () => TopOfMindStore;
+  settings: () => Layer3Settings;
+  localObserver: () => Promise<ChatObserver>;
+  configured: () => ConversationObserverCall | null | undefined;
+  readHealth: () => ObserverHealthState | null;
+  /** Whether the turn's session still has observer work queued or running. */
+  hasActiveOrPendingWork: (sessionDbId: number) => boolean;
+  isShuttingDown: () => boolean;
+  /** After layer 3 wrote: the corpus catches up and Cloud Sync is nudged. */
+  afterWrite?: () => void;
+  capture?: (properties: Record<string, string | number>) => void;
+  delayMs?: number;
+  now?: () => number;
+}
+
+/**
+ * Layer 3 after each turn, in the background (docs/architecture/top-of-mind.md,
+ * "Layer 3"). The summarize ingest calls onTurnArchived once the turn's archive
+ * is complete, never awaited. The turn waits 30 seconds (longer while its
+ * session is busy), then the miss is looked up: a turn with no miss of its own
+ * makes no call and sends nothing. One run at a time; at most 8 turns pending;
+ * no retries, no startup sweep. A turn lost when the worker stops is lost, as
+ * live TITANS is.
+ */
+export class TopOfMindLayer3Service {
+  private readonly waiting = new Map<string, { turn: Layer3Turn; timer: ReturnType<typeof setTimeout> }>();
+  private readonly queue: Layer3Turn[] = [];
+  private running = false;
+  private drained: Promise<void> = Promise.resolve();
+
+  constructor(private readonly deps: Layer3ServiceDeps) {}
+
+  /** Turns waiting, queued or running. The idle exit counts them as queued work, so it never drops a waiting run. */
+  pendingCount(): number {
+    return this.waiting.size + this.queue.length + (this.running ? 1 : 0);
+  }
+
+  private enabled(settings: Layer3Settings): boolean {
+    return isTopOfMindEnabled(settings.CLAUDE_MEM_TOP_OF_MIND) && isLayer3Enabled(settings.CLAUDE_MEM_TOP_OF_MIND_LAYER3)
+      && isTranscriptArchiveEnabled(settings);
+  }
+
+  private capture(input: TopOfMindLayer3Telemetry): void {
+    const properties = topOfMindLayer3Properties(input);
+    try { (this.deps.capture ?? (props => captureEvent('top_of_mind_layer3', props)))(properties); }
+    catch (error) { logger.debug('WORKER', 'top of mind layer 3: telemetry not sent', { error: error instanceof Error ? error.message : String(error) }); }
+  }
+
+  /** The miss this turn wrote, if it already exists, for a decision made before the run (off, busy). */
+  private missNow(turn: Layer3Turn): TopOfMindMiss | null {
+    try { return findTurnMiss(this.deps.store().db, turn.contentSessionId, turn.promptNumber); }
+    catch { return null; }
+  }
+
+  /** A turn's archive is complete: schedule one check of it. Never throws, never waits. */
+  onTurnArchived(turn: Layer3Turn): void {
+    try {
+      if (this.deps.isShuttingDown()) return;
+      const key = `${turn.sessionDbId}:${turn.promptNumber}`;
+      if (this.waiting.has(key) || this.queue.some(queued => `${queued.sessionDbId}:${queued.promptNumber}` === key)) return;
+      if (!this.enabled(this.deps.settings())) {
+        if (this.missNow(turn)) this.capture({ outcome: 'skipped_disabled' });
+        return;
+      }
+      if (this.waiting.size + this.queue.length >= LAYER3_MAX_PENDING) {
+        if (this.missNow(turn)) this.capture({ outcome: 'skipped_busy' });
+        return;
+      }
+      this.arm(key, turn, 0);
+    } catch (error) {
+      logger.debug('WORKER', 'top of mind layer 3: could not schedule a turn', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  private arm(key: string, turn: Layer3Turn, waits: number): void {
+    const timer = setTimeout(() => this.fire(key, waits), this.deps.delayMs ?? LAYER3_DELAY_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.waiting.set(key, { turn, timer });
+  }
+
+  private fire(key: string, waits: number): void {
+    const entry = this.waiting.get(key);
+    if (!entry) return;
+    this.waiting.delete(key);
+    if (this.deps.isShuttingDown()) return;
+    let busy = false;
+    try { busy = this.deps.hasActiveOrPendingWork(entry.turn.sessionDbId); }
+    catch { busy = false; }
+    if (busy && waits < LAYER3_MAX_WAITS) {
+      this.arm(key, entry.turn, waits + 1);
+      return;
+    }
+    this.queue.push(entry.turn);
+    this.pump();
+  }
+
+  private pump(): void {
+    if (this.running) return;
+    this.running = true;
+    this.drained = (async () => {
+      try {
+        while (this.queue.length > 0 && !this.deps.isShuttingDown()) await this.runOne(this.queue.shift()!);
+      } finally {
+        this.queue.length = 0;
+        this.running = false;
+      }
+    })();
+  }
+
+  private async runOne(turn: Layer3Turn): Promise<void> {
+    const startedAt = Date.now();
+    try {
+      const store = this.deps.store();
+      // Looked up now, not at the Stop: a slow ask can write its miss after a short turn ended.
+      const miss = findTurnMiss(store.db, turn.contentSessionId, turn.promptNumber);
+      if (!miss || layer3RunListsMiss(store.db, miss.eventId)) return;
+      const settings = this.deps.settings();
+      if (!this.enabled(settings)) { this.capture({ outcome: 'skipped_disabled' }); return; }
+      const result = await runLayer3({
+        store, maxPaidPerDay: () => settings.CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY,
+        localObserver: this.deps.localObserver, configured: this.deps.configured, readHealth: this.deps.readHealth,
+        now: this.deps.now,
+      }, turn, miss);
+      for (const outcome of result.turnedOff) this.capture({ outcome, runner: 'none' });
+      this.capture({
+        outcome: result.outcome, runner: result.runner, durationMs: Date.now() - startedAt, calls: result.calls,
+        evidenceEvents: result.evidenceEvents, evidenceChars: result.evidenceChars, usage: result.usage,
+      });
+      if (result.wrote) {
+        try { this.deps.afterWrite?.(); }
+        catch (error) { logger.debug('WORKER', 'top of mind layer 3: could not schedule the corpus', { error: error instanceof Error ? error.message : String(error) }); }
+      }
+    } catch (error) {
+      logger.warn('WORKER', 'top of mind layer 3: the run stopped with an error; nothing more is tried for this turn', {
+        sessionId: turn.sessionDbId, promptNumber: turn.promptNumber,
+      }, error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /** For tests: run every waiting turn now, past its wait, and resolve once the queue is empty. */
+  async runNow(): Promise<void> {
+    for (const [key, entry] of [...this.waiting]) {
+      clearTimeout(entry.timer);
+      this.waiting.delete(key);
+      this.queue.push(entry.turn);
+    }
+    this.pump();
+    await this.drained;
+  }
+
+  /** Resolves once the current run and its queue are done (tests). */
+  idle(): Promise<void> {
+    return this.drained;
+  }
+
+  /** Drop every waiting turn (worker shutdown). A run in progress finishes or is lost with the process. */
+  stop(): void {
+    for (const entry of this.waiting.values()) clearTimeout(entry.timer);
+    this.waiting.clear();
+    this.queue.length = 0;
+  }
 }

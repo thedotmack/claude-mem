@@ -36,7 +36,7 @@ import { corpusPrefixHash, renderCorpusTail, renderShortLayout, topOfMindCorpusP
 import { DATA_DIR } from '../../../../shared/paths.js';
 import { importTopOfMindGraph, validateTopOfMindGraph } from '../../../top-of-mind/import-graph.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
-import { topOfMindAskProperties, type TopOfMindAskOutcome } from '../../../telemetry/usage.js';
+import { topOfMindAskProperties, topOfMindLayer3Properties, type TopOfMindAskOutcome } from '../../../telemetry/usage.js';
 
 /** An ask from a tool (no hook budget) may wait this long. */
 const DEFAULT_ASK_BUDGET_MS = 20_000;
@@ -279,6 +279,10 @@ export class TopOfMindRoutes extends BaseRouteHandler {
         });
         this.notifySync();
         this.noteWrite();
+        // Layer 3 re-reads the turn a miss came from. An agent's own top_of_mind call has none, so it is only counted.
+        if (!body.contentSessionId || body.promptNumber === undefined) {
+          setImmediate(() => captureEvent('top_of_mind_layer3', topOfMindLayer3Properties({ outcome: 'skipped_no_turn' })));
+        }
       } catch (error) {
         logger.debug('HTTP', 'top of mind: could not record a miss', { error: error instanceof Error ? error.message : String(error) });
       }
