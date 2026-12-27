@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import express from 'express';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -93,6 +93,36 @@ describe('prompts from VS Code', () => {
     expect(recorded('prompt_text', 'user_prompts')).toEqual([
       'why does the login page reject a valid password', 'explain this check', '/claude-mem:mem-search login',
     ]);
+  });
+
+  it('keeps the latest user request through internal Claude messages at both entry points', async () => {
+    await submit('Keep the draft private.');
+    const send = post;
+    const calls = mock(send);
+    post = calls;
+    const notification = '<task-notification><summary>Done</summary></task-notification>';
+    const report = '<agent-message from="Explore">Found the draft.</agent-message>';
+    const frames = [
+      notification,
+      notification + '\n<system-reminder>Check the task</system-reminder>',
+      report,
+      '<cross-session-message>Another session finished.</cross-session-message>',
+    ];
+    for (const prompt of frames) await submit(prompt);
+    expect(calls).not.toHaveBeenCalled();
+
+    // A client can post directly to the worker without running the hook.
+    for (const prompt of frames) {
+      expect(await send('/api/sessions/init', {
+        contentSessionId: 'vscode', platformSource: 'claude', cwd, prompt,
+      })).toEqual({ skipped: true, reason: 'internal_protocol' });
+    }
+    const history = store.getMainThreadPrompts('vscode', 'claude')!;
+    expect(history.prompts.map(row => row.text)).toEqual(['Keep the draft private.']);
+
+    const correction = `${report}\nWait for my review.\n${report}`;
+    await submit(OPEN_FILE + correction + '\n<system-reminder>Check the task</system-reminder>');
+    expect(recorded('prompt_text', 'user_prompts')).toEqual(['Keep the draft private.', correction]);
   });
 
   it('keeps a private prompt private while a file is open', async () => {

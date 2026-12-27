@@ -261,7 +261,7 @@ export function stripMemoryTagsFromJsonStrings<T>(value: T): T {
   return walk(value) as T;
 }
 
-const PROTOCOL_ONLY_TAGS = ['task-notification'] as const;
+const PROTOCOL_ONLY_TAGS = ['task-notification', 'agent-message', 'cross-session-message'] as const;
 
 const PROTOCOL_ONLY_REGEX = new RegExp(
   `^\\s*<(${PROTOCOL_ONLY_TAGS.join('|')})\\b[^>]*>(?:(?!<\\1\\b|</\\1\\b)[\\s\\S])*</\\1>\\s*$`,
@@ -278,7 +278,10 @@ const MAX_PROTOCOL_PAYLOAD_CODE_UNITS = 256 * 1024;
 export function isInternalProtocolPayload(text: string): boolean {
   if (!text) return false;
   if (text.length > MAX_PROTOCOL_PAYLOAD_CODE_UNITS) return false;
-  return PROTOCOL_ONLY_REGEX.test(text);
+  // Claude can attach reminders to a notification. The hook and worker must
+  // agree on whether the rest is a single frame or includes a person's words.
+  const payload = text.includes('<system-reminder') ? removeTagBlocks(text, ['system-reminder']) : text;
+  return PROTOCOL_ONLY_REGEX.test(payload);
 }
 
 /**
