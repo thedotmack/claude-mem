@@ -35,6 +35,8 @@ export interface ObservationRecord {
   concept?: string;
   prompt_number?: number;
   discovery_tokens?: number;
+  /** Commit the row was made on; null or absent when unstamped. */
+  commit_sha?: string | null;
 }
 
 export interface SessionSummaryRecord {

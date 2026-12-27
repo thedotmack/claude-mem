@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -24,6 +24,7 @@ import {
   updateTeamBrainMembership,
   type TeamBrainConnection,
 } from '../../src/shared/teambrain.js';
+import { recoverTeamDefault } from '../../src/shared/teambrain-default.js';
 import { relayedBlock } from '../../src/shared/relayed-text.js';
 import {
   MOCK_SEAT_SETUP_TOKEN,
@@ -56,6 +57,31 @@ beforeEach(() => {
 });
 
 describe('teamBrainConnection', () => {
+  it('preserves a newer choice or changed account and repairs a matching nested document', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'team-default-'));
+    try {
+      const path = join(dir, 'settings.json');
+      const stale = { ...connection, teamId: 'gone' };
+      const status = await fetchTeamBrainStatus(stale, 1000);
+      if (!status.ok) throw new Error(status.reason);
+      const env = { CLAUDE_MEM_TEAMBRAIN_TEAM_ID: stale.teamId, CLAUDE_MEM_TEAMBRAIN_URL: mock.origin,
+        CLAUDE_MEM_CLOUD_SYNC_USER_ID: stale.syncUserId, CLAUDE_MEM_CLOUD_SYNC_TOKEN: stale.syncToken };
+      for (const changed of [{ CLAUDE_MEM_TEAMBRAIN_TEAM_ID: 'chosen' }, { CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'other' }]) {
+        const before = JSON.stringify({ env: { ...env, ...changed } });
+        writeFileSync(path, before);
+        recoverTeamDefault(stale, status.value, path);
+        expect(readFileSync(path, 'utf8')).toBe(before);
+      }
+      writeFileSync(path, JSON.stringify({ env, other: true }));
+      recoverTeamDefault(stale, status.value, path);
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+        env: { ...env, CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id }, other: true,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('is off without CLAUDE_MEM_TEAMBRAIN_URL, whatever else is set', () => {
     expect(teamBrainConnection({})).toBeNull();
     expect(teamBrainConnection({

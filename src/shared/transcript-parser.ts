@@ -217,26 +217,53 @@ export function extractLastMessage(
   return extractLastTurnBackward(transcriptPath, role, stripSystemReminders, false, tailOptions).text;
 }
 
+interface AssistantTurnOptions extends TranscriptTailOptions {
+  /** Stop on Claude Code and Cursor must not pair a new prompt with an older reply. */
+  currentTurnOnly?: boolean;
+}
+
+/** Both the model and text scans must stop at the same prompt, even within a chunk. */
+function* currentTurnEntries(content: string, turn: { reachedPrompt: boolean }): Generator<any> {
+  for (const row of parseJsonlLinesBackward(content)) {
+    if (row.isSidechain || row.agentId) continue;
+    if (row.isCompactSummary) {
+      turn.reachedPrompt = true;
+      return;
+    }
+    if (row.isMeta) continue;
+    if ((row.type ?? row.role ?? row.message?.role) === 'user') {
+      // Tool results are user-role rows too. Only text or media starts a turn.
+      const blocks = row.message?.content;
+      const hasMedia = Array.isArray(blocks) && blocks.some(block => block?.type === 'image' || block?.type === 'document');
+      if (hasMedia || stripSystemReminderBlocks(contentToText(blocks) ?? '').trim()) {
+        turn.reachedPrompt = true;
+        return;
+      }
+    }
+    yield row;
+  }
+}
+
 /**
  * Shared backward walk for the text readers. Real text in the newest chunk
  * wins immediately; a tool-only synthesis is remembered as the fallback (the
  * NEWEST one, matching whole-file semantics) and only returned once the walk
- * has reached the start of the file without finding text. The model, when
- * requested, is the newest assistant model seen - independent of where the
- * text turn sits.
+ * has reached the start of the file or the requested turn without finding
+ * text. The model, when requested, is the newest assistant model in scope.
  */
 function extractLastTurnBackward(
   transcriptPath: string,
   role: 'user' | 'assistant',
   stripSystemReminders: boolean,
   wantModel: boolean,
-  tailOptions?: TranscriptTailOptions
+  tailOptions?: AssistantTurnOptions
 ): { text: string; model?: string } {
   let text: string | undefined;
   let fallbackText: string | null = null;
   let model: string | undefined;
   let bytesPastText = 0;
   const kimiStep: KimiAssistantStep = { parts: [] };
+  const turn = tailOptions?.currentTurnOnly ? { reachedPrompt: false } : undefined;
   const modelBudget = Math.max(0, tailOptions?.modelSearchBudgetBytes ?? TRANSCRIPT_MODEL_SEARCH_BUDGET_BYTES);
 
   const result = scanTranscriptBackward(
@@ -248,10 +275,10 @@ function extractLastTurnBackward(
       // turn every Stop into a whole-file read.
       if (text !== undefined) bytesPastText += chunkBytes;
       if (wantModel && model === undefined) {
-        model = extractLastAssistantModelFromJsonl(chunkText);
+        model = findLastAssistantModel(turn ? currentTurnEntries(chunkText, turn) : parseJsonlLinesBackward(chunkText));
       }
       if (text === undefined) {
-        const hit = findLastMessageInChunk(chunkText, role, stripSystemReminders, kimiStep, isFirstChunkOfFile);
+        const hit = findLastMessageInChunk(chunkText, role, stripSystemReminders, kimiStep, isFirstChunkOfFile, turn);
         if (hit.kind === 'text') {
           text = hit.text;
         } else if (hit.kind !== 'none' && fallbackText === null) {
@@ -263,7 +290,7 @@ function extractLastTurnBackward(
       }
       const modelSettled = !wantModel || model !== undefined || bytesPastText >= modelBudget;
       const done = text !== undefined && modelSettled;
-      if (done || isFirstChunkOfFile) {
+      if (done || isFirstChunkOfFile || turn?.reachedPrompt) {
         return { text: text ?? fallbackText ?? '', model };
       }
       return undefined;
@@ -325,7 +352,7 @@ export function extractCodexAssistantTurn(transcriptPath: string, expectedTurnId
 export function extractLastAssistantTurn(
   transcriptPath: string,
   stripSystemReminders: boolean = false,
-  tailOptions?: TranscriptTailOptions
+  tailOptions?: AssistantTurnOptions
 ): { text: string; model?: string } {
   const turn = extractLastTurnBackward(transcriptPath, 'assistant', stripSystemReminders, true, tailOptions);
   return turn.model === undefined ? { text: turn.text } : turn;
@@ -569,13 +596,16 @@ function findLastMessageInChunk(
   stripSystemReminders: boolean,
   kimiStep: KimiAssistantStep,
   isFirstChunkOfFile: boolean,
+  turn?: { reachedPrompt: boolean },
 ): LastMessageHit {
   let lastEmptyText: string | null = null;
   let lastEmptyKind: 'synthesized' | 'blank' = 'blank';
 
-  const messages = role === 'assistant'
-    ? coalesceKimiAssistantSteps(content, kimiStep, isFirstChunkOfFile)
-    : parseJsonlLinesBackward(content);
+  const messages = turn
+    ? currentTurnEntries(content, turn)
+    : role === 'assistant'
+      ? coalesceKimiAssistantSteps(content, kimiStep, isFirstChunkOfFile)
+      : parseJsonlLinesBackward(content);
   for (const line of messages) {
     const kimiRole = kimiWireRole(line);
     const antigravityRole = typeof line.type === 'string'
@@ -673,7 +703,11 @@ export function extractLastAssistantModel(
 }
 
 export function extractLastAssistantModelFromJsonl(content: string): string | undefined {
-  for (const line of parseJsonlLinesBackward(content)) {
+  return findLastAssistantModel(parseJsonlLinesBackward(content));
+}
+
+function findLastAssistantModel(entries: Iterable<any>): string | undefined {
+  for (const line of entries) {
     const antigravityRole = typeof line.type === 'string'
       ? ANTIGRAVITY_TYPE_TO_ROLE[line.type]
       : undefined;
