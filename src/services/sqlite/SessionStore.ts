@@ -5802,6 +5802,8 @@ export class SessionStore {
     // Each side already selects the nearest rows of its kind. A separate
     // timestamp probe would scan the same range for the same limit. Keep
     // the entire anchor group outside both limits, even at zero depth.
+    // Pick ids first and hydrate after: a project-scoped side can sort the
+    // project's whole history, and that sort must not carry full bodies.
     const readCandidates = <T>(
       select: string,
       from: string,
@@ -5811,23 +5813,24 @@ export class SessionStore {
     ): T[] => {
       const stamp = asMs(`${alias}.created_at_epoch`);
       return this.db.prepare(`
-        SELECT * FROM (
-          SELECT * FROM (
-            SELECT ${select} FROM ${from}
+        SELECT ${select} FROM ${from}
+        WHERE ${alias}.id IN (
+          SELECT id FROM (
+            SELECT ${alias}.id FROM ${from}
             WHERE ${stamp} < ? ${bounds ? `AND ${stamp} >= ?` : ''} ${scope.clause}
             ORDER BY ${stamp} DESC, ${alias}.id DESC LIMIT ?
           )
           UNION ALL
-          SELECT ${select} FROM ${from}
+          SELECT ${alias}.id FROM ${from}
           WHERE ${stamp} = ? ${scope.clause}
           UNION ALL
-          SELECT * FROM (
-            SELECT ${select} FROM ${from}
+          SELECT id FROM (
+            SELECT ${alias}.id FROM ${from}
             WHERE ${stamp} > ? ${bounds ? `AND ${stamp} <= ?` : ''} ${scope.clause}
             ORDER BY ${stamp} ASC, ${alias}.id ASC LIMIT ?
           )
         )
-        ORDER BY ${asMs('created_at_epoch')} ASC, id ASC
+        ORDER BY ${stamp} ASC, ${alias}.id ASC
       `).all(
         anchorEpoch, ...(bounds ? [bounds.start] : []), ...scope.params, depthBefore,
         anchorEpoch, ...scope.params,
