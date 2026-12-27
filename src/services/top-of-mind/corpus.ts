@@ -28,7 +28,7 @@ import { TOP_OF_MIND_ITEMS_LIST } from '../work-view/top-of-mind-lists.mjs';
 import { resolveObservationDocIds } from './observation-bodies.js';
 import { TOP_OF_MIND_PROMPT_MAX_CHARS } from './ask.js';
 import {
-  TOP_OF_MIND_PROJECT, readTopOfMindObservationRows, topOfMindItemFromObservation, topOfMindItemFromWorkState,
+  TOP_OF_MIND_PROJECT, readTopOfMindItems, readTopOfMindObservationRows, topOfMindItemFromObservation, topOfMindItemFromWorkState,
   topOfMindNodeLink, topOfMindNodeTitle, type RankedTopOfMindItem, type TopOfMindItem,
 } from './top-of-mind.js';
 
@@ -234,37 +234,54 @@ function arrivedSince(db: Database, seen: TopOfMindCorpusState['seen']): { recor
 }
 
 /**
- * Append what arrived since the state was last synced. A record whose item
- * shows nothing new adds no entry; a changed one adds an entry at the end and
- * marks the item's earlier entry dead; one turned off only marks it dead.
- * Never reorders or rewrites an entry. Returns whether anything changed.
+ * Append what arrived since the state was last synced. Each item an arrival
+ * touched is rendered in its current folded state (the latest write by date,
+ * as the tail and the note see it), never the raw arriving record: a late
+ * write with an older date changes nothing the corpus shows. An item whose
+ * current state matches its live entry adds no entry; a changed one adds an
+ * entry at the end and marks the earlier one dead; one turned off only marks
+ * it dead. Never reorders or rewrites an entry. Returns whether anything changed.
  */
 export function syncCorpusEntries(db: Database, state: TopOfMindCorpusState, localDeviceId: string): boolean {
   const { records, seen } = arrivedSince(db, state.seen);
   const changedSeen = seen.workState !== state.seen.workState || seen.observation !== state.seen.observation;
   state.seen = seen;
   if (records.length === 0) return changedSeen;
+  // Each touched item once, in the order of its last arrival, with that arriving record.
+  const touched = new Map<string, ArrivedRecord>();
+  for (const record of records) {
+    touched.delete(record.item.itemId);
+    touched.set(record.item.itemId, record);
+  }
+  const current = new Map(readTopOfMindItems(db, localDeviceId).map(item => [item.itemId, item]));
   const latest = new Map<string, TopOfMindCorpusEntry>();
   for (const entry of state.entries) if (!entry.dead) latest.set(entry.itemId, entry);
   const docIds = new Set<string>();
-  for (const { item } of records) for (const docId of [item.observation, ...(item.sources ?? [])]) if (docId) docIds.add(docId);
+  for (const itemId of touched.keys()) {
+    const item = current.get(itemId);
+    for (const docId of [item?.observation, ...(item?.sources ?? [])]) if (docId) docIds.add(docId);
+  }
   const bodies = resolveObservationDocIds(db, [...docIds], localDeviceId);
-  for (const record of records) {
-    const fingerprint = fingerprintOf(record.item);
-    const previous = latest.get(record.item.itemId);
+  for (const [itemId, record] of touched) {
+    const folded = current.get(itemId);
+    if (!folded) continue;
+    const { firstMarkedAtEpoch: _first, ...item } = folded;
+    const fingerprint = fingerprintOf(item);
+    const previous = latest.get(itemId);
     if (previous?.fingerprint === fingerprint) continue;
     if (previous) previous.dead = true;
-    if (record.item.status === 'off') {
-      latest.delete(record.item.itemId);
+    if (item.status === 'off') {
+      latest.delete(itemId);
       continue;
     }
-    const text = renderEntry(db, state.entries.length + 1, record.item, record.source === 'observation' ? record.id : null, bodies);
+    const markId = item.markObservationId ?? null;
+    const text = renderEntry(db, state.entries.length + 1, item, markId, bodies);
     const entry: TopOfMindCorpusEntry = {
-      source: record.source, id: record.id, itemId: record.item.itemId, fingerprint, text,
+      source: markId === null ? 'work_state' : 'observation', id: markId ?? record.id, itemId, fingerprint, text,
       tokens: renderer.estimateTokens(text), dead: false,
     };
     state.entries.push(entry);
-    latest.set(entry.itemId, entry);
+    latest.set(itemId, entry);
   }
   return true;
 }

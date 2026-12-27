@@ -124,6 +124,45 @@ describe('the top-of-mind corpus', () => {
     expect(corpusNeedsReprime(big)).toBe(true);
   });
 
+  it('appends nothing for a late legacy write with an older date for an item it already shows', () => {
+    const observation = `observation:${'v'.repeat(43)}`;
+    const itemId = topOfMindItemId('rule', observation);
+    const legacy = (text: string, at: number) => store.appendWorkStateEntry({
+      project: TOP_OF_MIND_PROJECT, listName: TOP_OF_MIND_ITEMS_LIST, createdAtEpoch: at, fields: {
+        task: `Top of mind: ${itemId}`, item_id: itemId, kind: 'rule', observation, text, skill: null,
+        rule_id: null, status: 'on', set_by: 'owner', marked_at_epoch: at,
+      },
+    });
+    legacy('Check the release notes', NOW - 30 * DAY);
+    markTopOfMind(store, { kind: 'rule', observation, text: 'Check the release notes and the changelog', event: 'mark' }, NOW - DAY);
+    sync();
+    const count = state.entries.length;
+    const current = state.entries.at(-1)!;
+    expect(current.text).toContain('Check the release notes and the changelog');
+    // Another device's older words for the same item sync in late: the fold keeps yesterday's.
+    legacy('Check the release notes only', NOW - 7 * DAY);
+    expect(sync()).toBe(true);
+    expect(state.entries).toHaveLength(count);
+    expect(current.dead).toBe(false);
+    expect(renderCorpusPrefix(state)).not.toContain('Check the release notes only');
+  });
+
+  it("renders a late newer write as the item's current state", () => {
+    const observation = `observation:${'u'.repeat(43)}`;
+    markTopOfMind(store, { kind: 'rule', observation, text: 'First words', event: 'mark' }, NOW - 2 * DAY);
+    sync();
+    const first = state.entries.at(-1)!;
+    const itemId = first.itemId;
+    store.appendWorkStateEntry({ project: TOP_OF_MIND_PROJECT, listName: TOP_OF_MIND_ITEMS_LIST, createdAtEpoch: NOW - DAY, fields: {
+      task: `Top of mind: ${itemId}`, item_id: itemId, kind: 'rule', observation, text: 'Newer words', skill: null,
+      rule_id: null, status: 'on', set_by: 'owner', marked_at_epoch: NOW - DAY,
+    } });
+    sync();
+    expect(first.dead).toBe(true);
+    expect(state.entries.at(-1)).toMatchObject({ itemId, source: 'work_state', dead: false });
+    expect(state.entries.at(-1)!.text).toContain('Newer words');
+  });
+
   it('carries the scores in the tail: rules and tools highest first, at most 20, every on node, no off item', () => {
     for (let n = 0; n < 25; n++) markTopOfMind(store, { kind: 'rule', key: `rule/extra-${n}`, text: `Extra ${n}` }, NOW - (n + 1) * DAY);
     markTopOfMind(store, { kind: 'rule', key: 'rule/one-full-total', text: 'Give one full total, not pieces', status: 'off' }, NOW);
