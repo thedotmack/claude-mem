@@ -1102,6 +1102,72 @@ describe("V2 adapter per-prompt semantic injection", () => {
     }
   });
 
+  function recordWorkerRequestsWithChildOptOuts(): string[] {
+    writeFileSync(join(tempDataDir, "settings.json"), JSON.stringify({
+      CLAUDE_MEM_SEMANTIC_INJECT: "true",
+      CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT: "true",
+      CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS: "true",
+    }));
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(new URL(input instanceof Request ? input.url : String(input)).pathname);
+      return Response.json({ ok: true, context: "", count: 0 });
+    }) as unknown as typeof fetch;
+    return requests;
+  }
+
+  it("keeps child opt-outs when a later prompt cannot read the session", async () => {
+    const requests = recordWorkerRequestsWithChildOptOuts();
+    const host = createRecordingV2Host();
+    let reads = 0;
+    host.context.session!.get = async () => {
+      if (++reads === 1) return { parentID: "parent" };
+      throw new Error("session temporarily unavailable");
+    };
+    const cleanup = await setupV2(host.context);
+    try {
+      const prompt = host.sessionHooks.get("prompt")!;
+      await prompt({ sessionID: "child", prompt: { text: "Review the pending database migration" } });
+      await prompt({ sessionID: "child", prompt: { text: "Verify the migration on a second branch" } });
+      expect(requests).toEqual([]);
+      await prompt({ sessionID: "unseen", prompt: { text: "Check the new migration on another checkout" } });
+      expect(requests).toContain("/api/sessions/init");
+      expect(requests).toContain("/api/context/semantic");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("uses the child identity learned while context and tool lookups are pending", async () => {
+    const requests = recordWorkerRequestsWithChildOptOuts();
+    const host = createRecordingV2Host();
+    let executeAfter!: (event: unknown) => Promise<void> | void;
+    host.context.tool = {
+      hook: async (name: string, cb: (event: unknown) => Promise<void> | void) => {
+        if (name === "execute.after") executeAfter = cb;
+        return { dispose: async () => {} };
+      },
+    } as OpenCodePluginContextV2["tool"];
+    let finish!: (value: undefined) => void;
+    const pending = new Promise<undefined>((resolve) => { finish = resolve; });
+    let reads = 0;
+    host.context.session!.get = async () => ++reads <= 2 ? pending : { parentID: "parent" };
+    const cleanup = await setupV2(host.context);
+    try {
+      const sessionID = "overlapping-child";
+      const system = [{ type: "text", text: "base" }];
+      const context = host.sessionHooks.get("context")!({ sessionID, system });
+      const tool = executeAfter({ sessionID, tool: "read", input: { path: "/a" }, status: "completed", result: "ok" });
+      await host.sessionHooks.get("prompt")!({ sessionID, prompt: { text: "Check this dependency for the parent" } });
+      finish(undefined);
+      await Promise.all([context, tool]);
+      expect(requests).toEqual([]);
+      expect(system).toEqual([{ type: "text", text: "base" }]);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("skips prompt and tool observation capture on child sessions when CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS is true", async () => {
     writeFileSync(
       join(tempDataDir, "settings.json"),
