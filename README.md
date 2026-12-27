@@ -401,8 +401,6 @@ The words we use for each of these, and the story they tell, are in [docs/story.
 
 ## MCP Search Tools
 
-When two decisions give different numeric values for the same setting, hybrid search can put an explicit correction first. Ask for the previous value or include the old number to keep the original relevance order.
-
 Search runs through three MCP tools in a token-efficient three-step workflow. The mem-search skill drives it for you:
 
 **The three steps:**
