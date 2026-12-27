@@ -94,7 +94,10 @@ npx tsx scripts/export-memories.ts "progressive disclosure" progressive-disclosu
 **Parameters:**
 1. `<query>` - Search query (uses hybrid semantic + full-text search)
 2. `<output-file>` - Output JSON file path
-3. `--project=name` - Optional: filter results to a specific project
+3. `--project=name` or `--project name` - Filter results to a single project. Omit this option to include all projects.
+
+A missing or blank project name, a repeated `--project`, or an unknown option
+stops the export before it searches or replaces the output file.
 
 **Example Output:**
 ```
