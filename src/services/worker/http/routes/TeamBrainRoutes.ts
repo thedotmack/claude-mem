@@ -1,3 +1,4 @@
+import { fetchDefaultTeamBrief, recoverTeamDefault } from '../../../../shared/teambrain-default.js';
 import express, { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 import { logger } from '../../../../utils/logger.js';
@@ -15,6 +16,7 @@ import {
   TEAM_BRIEF_SCOPED,
   TEAM_ID_HEADER,
   type TeamBrainFailure,
+  type TeamBrainMembership,
   type TeamBrainSettings,
 } from '../../../../shared/teambrain.js';
 import { acknowledgeTeamViewer, sameTeamViewer, TEAM_VIEWER_HEADER } from './teambrain-viewer.js';
@@ -131,7 +133,7 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     if (!result.ok) { this.sendUpstreamFailure(res, 'status', result, read.bound); return; }
     const appUrl = new URL('/teambrain/app', connection.teambrainUrl).href;
     if (result.scopedBrief) res.setHeader(TEAM_BRIEF_HEADER, TEAM_BRIEF_SCOPED);
-    res.json({ configured: true, selectedTeamId: connection.teamId, teams: result.value, appUrl,
+    res.json({ configured: true, selectedTeamId: recoverTeamDefault(connection, result.value), teams: result.value, appUrl,
       scopedBrief: !read.bound || result.scopedBrief === true });
   });
 
@@ -204,8 +206,10 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     }
     const read = this.beginRead(req, res);
     if (!read) return;
-    const result = await fetchTeamBrief(read.connection, project, this.upstreamTimeoutMs, read.connection.teamId || undefined);
+    let recovered: TeamBrainMembership[] | undefined;
+    const result = await fetchDefaultTeamBrief(read.connection, project, this.upstreamTimeoutMs, teams => { recovered = teams; });
     if (!read.finish(result.ok)) return;
+    if (recovered) recoverTeamDefault(read.connection, recovered);
     if (!result.ok) {
       this.sendUpstreamFailure(res, 'brief', result, read.bound);
       return;

@@ -45,6 +45,7 @@ beforeEach(() => {
   dropDiskAfterRead = false;
   afterRequest = undefined;
   upstream.state.brief = {};
+  upstream.state.rejectedTeamId = undefined;
   upstream.state.search = {};
   upstream.state.board = {};
   upstream.state.memories = {};
@@ -69,6 +70,16 @@ describe('local TeamBrain workspace reads', () => {
     const response = await fetch(`${workerUrl}/api/teambrain/status`);
     expect(await response.json()).toEqual({ configured: false, teams: [], startUrl: 'https://cmem.ai/teambrain/start' });
     expect(upstream.requests).toHaveLength(0);
+  });
+
+  it('reports the remaining team for a stale default but never guesses between teams', async () => {
+    settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID = 'departed';
+    const selected = async () => (await (await fetch(`${workerUrl}/api/teambrain/status`)).json()).selectedTeamId;
+    expect(await selected()).toBe(MOCK_TEAM.id);
+    upstream.state.status = { body: { teams: [MOCK_TEAM, { id: 'other' }] } };
+    expect(await selected()).toBe('departed');
+    settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID = 'other';
+    expect(await selected()).toBe('other');
   });
 
   it('returns real membership and sharing scope without exposing credentials', async () => {
@@ -533,6 +544,14 @@ async function postSearch(body: unknown): Promise<{ status: number; text: string
 }
 
 describe('GET /api/teambrain/brief', () => {
+  it('retries a rejected default brief once with the only current team', async () => {
+    settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID = 'departed';
+    upstream.state.rejectedTeamId = 'departed';
+    expect((await getBrief('my-app')).status).toBe(200);
+    expect(upstream.requestsTo('/api/teambrain/brief').map(r => r.query.get('team_id'))).toEqual(['departed', MOCK_TEAM.id]);
+    expect(upstream.requestsTo('/api/teambrain/cli/status')).toHaveLength(1);
+  });
+
   it('proxies with the sync token and answers in plain text for the agent', async () => {
     const result = await getBrief('my-app');
     expect(result.status).toBe(200);
