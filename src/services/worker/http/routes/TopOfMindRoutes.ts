@@ -62,6 +62,10 @@ const askSchema = z.object({
 
 const nodeKey = z.string().trim().min(1).max(TOP_OF_MIND_NODE_MAX_CHARS);
 
+/** Who a caller may say wrote a mark: anyone but layer 3, which only the worker's own run writes (top-of-mind/layer3.ts). */
+const CALLER_SET_BY = TOP_OF_MIND_SET_BY.filter((value): value is Exclude<typeof value, 'layer3'> => value !== 'layer3') as
+  [Exclude<typeof TOP_OF_MIND_SET_BY[number], 'layer3'>, ...Exclude<typeof TOP_OF_MIND_SET_BY[number], 'layer3'>[]];
+
 const markSchema = z.object({
   // A rule or tool names the observation it marks; a how node may name none.
   observation: z.union([z.string().trim().min(1).max(200), z.number().int().positive()]).optional(),
@@ -76,7 +80,7 @@ const markSchema = z.object({
   skill: z.string().max(2_000).nullable().optional(),
   status: z.enum(TOP_OF_MIND_STATUSES).optional(),
   event: z.enum(TOP_OF_MIND_MARK_EVENTS).optional(),
-  setBy: z.enum(TOP_OF_MIND_SET_BY).optional(),
+  setBy: z.enum(CALLER_SET_BY).optional(),
   ruleId: z.string().max(200).nullable().optional(),
   format: z.enum(['json', 'text']).optional(),
 }).passthrough();

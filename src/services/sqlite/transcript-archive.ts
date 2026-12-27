@@ -238,7 +238,8 @@ export function readArchiveSeries(db: Database, input: { projects: string[]; cur
   })();
 }
 
-const FILLER = new Set('the what when where which who why how did does can could have has had was were are would should about with that this from and for our you they'.split(' '));
+/** Words a search drops: question words and glue. Top of mind's job key drops the same ones (top-of-mind/layer3-store.ts). */
+export const FILLER: ReadonlySet<string> = new Set('the what when where which who why how did does can could have has had was were are would should about with that this from and for our you they'.split(' '));
 
 function firstMatchOffset(db: Database, text: string, match: string): number {
   // highlight() can truncate at a NUL in tool output. Substitute an equally wide
