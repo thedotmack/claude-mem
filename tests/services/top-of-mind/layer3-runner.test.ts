@@ -303,6 +303,25 @@ describe('runLayer3: the page', () => {
     expect(page.events.reduce((sum, event) => sum + event.text.length, 0)).toBeLessThanOrEqual(LAYER3_MAX_EVIDENCE_CHARS);
   });
 
+  it('lists titles only of turns that have events on the page', async () => {
+    // Six earlier turns match; at most five are read, and the budget may leave some out of the page entirely.
+    for (let prompt = 10; prompt <= 15; prompt++) {
+      store.saveUserPrompt(CONTENT, prompt, 'earlier', sessionDbId);
+      saveArchivedTurn(store.db, { sessionDbId, promptNumber: prompt, events: Array.from({ length: 4 }, (_, n) => ({
+        role: 'assistant' as const, text: `signing key rotation ${prompt}-${n} ${'y'.repeat(2_900)}`,
+      })) });
+      store.storeObservation('memory-l3', 'proj', {
+        type: 'change', title: `Turn ${prompt} note`, subtitle: null, narrative: 'x', facts: [], concepts: [], files_read: [], files_modified: [],
+      }, prompt, 0, NOW - 100_000).id;
+    }
+    const pages: string[] = [];
+    await runLayer3(deps({ localObserver: async () => ollama(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
+    const page = JSON.parse(pages[0]) as Evidence & { observations: Array<{ id: number; promptNumber: number }> };
+    const prompts = new Set(page.events.map(event => event.promptNumber));
+    expect(page.observations.length).toBeGreaterThan(0);
+    for (const title of page.observations) expect(prompts.has(title.promptNumber)).toBe(true);
+  });
+
   it('makes no call when the missed turn has no archived events', async () => {
     const calls: string[] = [];
     store.saveUserPrompt(CONTENT, 9, 'something else', sessionDbId);

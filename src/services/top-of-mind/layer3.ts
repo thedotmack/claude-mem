@@ -261,7 +261,9 @@ function buildPage(db: Database, project: string, turn: Layer3Turn, job: string)
   for (const events of earlierTurns) take(events, earlier, LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS);
   take(missedTurn, missed, LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS);
 
-  const ids = observationIds.slice(0, LAYER3_MAX_TITLES);
+  // Titles only of turns that have events on the page: verify refuses a cited title whose turn it cannot see.
+  const pageTurns = new Set([...missed, ...earlier].map(event => turnKey(event.sessionDbId, event.promptNumber)));
+  const ids = observationIds.filter(id => pageTurns.has(titleTurns.get(id) ?? '')).slice(0, LAYER3_MAX_TITLES);
   const titles = ids.length === 0 ? [] : (db.prepare(`SELECT id, prompt_number, title FROM observations
     WHERE id IN (SELECT value FROM json_each(?)) AND title IS NOT NULL`).all(JSON.stringify(ids)) as Array<{ id: number; prompt_number: number | null; title: string }>)
     .map(row => ({ id: row.id, promptNumber: row.prompt_number ?? 0, title: row.title.slice(0, 200) }));
