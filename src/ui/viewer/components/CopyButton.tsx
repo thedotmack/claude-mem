@@ -27,11 +27,13 @@ function useCopy(text: () => string) {
 }
 
 /** A worded Copy button; it reads "Copied" (or "Copy failed") until focus or the pointer leaves it. */
-export function CopyButton({ text, label, className = 'link-button' }: { text: () => string; label: string; className?: string }) {
+export function CopyButton({ text, label, className = 'link-button', disabled }: {
+  text: () => string; label: string; className?: string; disabled?: boolean;
+}) {
   const { t } = useI18n();
   const copy = useCopy(text);
   return (
-    <button type="button" className={`copy-button ${className}`.trim()} onClick={copy.copy} onBlur={copy.reset} onMouseLeave={copy.reset}>
+    <button type="button" className={`copy-button ${className}`.trim()} disabled={disabled} onClick={copy.copy} onBlur={copy.reset} onMouseLeave={copy.reset}>
       <CopyIcon size={14} />
       <span aria-live="polite">{copy.words ? t(copy.words) : label}</span>
     </button>
