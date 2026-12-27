@@ -41,13 +41,14 @@ function decodedStringList(field: string): string {
 }
 
 /**
- * A list as the index stores it: the decoded strings, plus the raw JSON when an
- * entry is not a string. Agent searches match the raw column, so without it a
- * legacy list such as [{"key":"value"}] would be missing from the candidates.
+ * A list as the index stores it: the decoded strings, plus the raw JSON when it
+ * is an object or has an entry that is not a string. Agent searches match the raw
+ * column, so without it a legacy value such as [{"key":"value"}] or
+ * {"key":"value"} would be missing from the candidates.
  */
 function indexedStringList(field: string): string {
   return `CASE WHEN json_valid(${field}) AND instr(${field}, char(0)) = 0 AND json_type(${field}) <> 'null'
-    AND EXISTS (SELECT 1 FROM json_each(${field}) WHERE type <> 'text')
+    AND (json_type(${field}) = 'object' OR EXISTS (SELECT 1 FROM json_each(${field}) WHERE type <> 'text'))
     THEN ${decodedStringList(field)} || ' ' || ${field} ELSE ${decodedStringList(field)} END`;
 }
 
