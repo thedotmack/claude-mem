@@ -105,7 +105,7 @@ describe('POST /api/top-of-mind/ask', () => {
       observation: ids[0], kind: 'tool', text: 'Deploys <private>ACME-HIDDEN</private>go here', skill: 'deploy <private>ACME-HIDDEN</private>skill',
     });
     expect(marked.status).toBe(200);
-    const tables = store.db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%work_state%'").all() as { name: string }[];
+    const tables = store.db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE '%work_state%' OR name = 'observations')").all() as { name: string }[];
     const saved = JSON.stringify(tables.map(({ name }) => store.db.query(`SELECT * FROM "${name}"`).all()));
     expect(saved).toContain('Deploys');
     expect(saved).not.toContain('ACME-HIDDEN');
@@ -387,6 +387,7 @@ describe('POST /api/top-of-mind/mark and GET /api/top-of-mind', () => {
     expect((await post('/api/top-of-mind/mark', { observation: 999_999, kind: 'rule', text: 'x' })).status).toBe(400);
     expect((await post('/api/top-of-mind/mark', { observation: ids[0], kind: 'habit', text: 'x' })).status).toBe(400);
     expect(store.db.prepare('SELECT COUNT(*) AS n FROM work_state_entries').get()).toEqual({ n: 0 });
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM observations WHERE project = '__top_of_mind__'").get()).toEqual({ n: 0 });
   });
 });
 

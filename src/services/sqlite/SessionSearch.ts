@@ -498,6 +498,7 @@ export class SessionSearch {
     const scope = searchProjectScopeSql(tableAlias, {
       ...filters,
       viewerSearch: filters.viewerSearch && (!requireCriterion || conditions.length > 0),
+      defaultExclusion: !requireCriterion || conditions.length > 0,
     }, { includeMerged: true });
     if (scope) {
       conditions.push(scope.sql);

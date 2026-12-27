@@ -92,6 +92,7 @@ export function parseTopOfMindAnswer<T extends { itemId: string }>(answer: strin
 const MATCH_LINE: Record<TopOfMindKind, (text: string, fit: number) => string> = {
   rule: text => `- Rule: ${text}`,
   tool: (text, fit) => `- Tool (${fit}% fit): ${text}`,
+  how: (text, fit) => `- How to (${fit}% fit): ${text}`,
 };
 
 /** The lines the agent sees, or '' when nothing matched. `Steps:` follows only an item with steps. */

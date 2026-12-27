@@ -2,6 +2,7 @@ import { emitContextInvalidation } from '../../shared/context-invalidation.js';
 import { Database, type SQLQueryBindings, type Statement } from 'bun:sqlite';
 import { createHash, randomUUID } from 'crypto';
 import { DATA_DIR, DB_PATH, ensurePrivateDir, OBSERVER_SESSIONS_PROJECT, USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { hiddenDisplayProjectsSql } from '../../shared/hidden-projects.js';
 import { logger } from '../../utils/logger.js';
 import { historyContentId, isHistoryMemorySessionOf } from '../history-import/content-id.js';
 import type { ProjectKeySource } from '../../utils/project-name.js';
@@ -3548,9 +3549,9 @@ export class SessionStore {
       SELECT DISTINCT project
       FROM sdk_sessions
       WHERE project IS NOT NULL AND project != ''
-        AND project != ?
+        AND ${hiddenDisplayProjectsSql('project').sql}
     `;
-    const params: SQLQueryBindings[] = [OBSERVER_SESSIONS_PROJECT];
+    const params: SQLQueryBindings[] = [...hiddenDisplayProjectsSql('project').params];
 
     if (normalizedPlatformSource) {
       query += ' AND COALESCE(platform_source, ?) = ?';
@@ -3577,10 +3578,10 @@ export class SessionStore {
         MAX(${asMs('started_at_epoch')}) as latest_epoch
       FROM sdk_sessions
       WHERE project IS NOT NULL AND project != ''
-        AND project != ?
+        AND ${hiddenDisplayProjectsSql('project').sql}
       GROUP BY COALESCE(platform_source, '${DEFAULT_PLATFORM_SOURCE}'), project${includeCheckoutPaths ? ', cwd' : ''}
       ORDER BY latest_epoch DESC
-    `).all(OBSERVER_SESSIONS_PROJECT) as Array<{ platform_source: string; project: string; cwd?: string | null }>;
+    `).all(...hiddenDisplayProjectsSql('project').params) as Array<{ platform_source: string; project: string; cwd?: string | null }>;
 
     const projects: string[] = [];
     const seenProjects = new Set<string>();
@@ -3695,9 +3696,9 @@ export class SessionStore {
     const sessionFilter = `
       FROM sdk_sessions s
       WHERE s.project IS NOT NULL AND s.project != ''
-        AND s.project != ?
+        AND ${hiddenDisplayProjectsSql('s.project').sql}
     `;
-    const params: SQLQueryBindings[] = [OBSERVER_SESSIONS_PROJECT];
+    const params: SQLQueryBindings[] = [...hiddenDisplayProjectsSql('s.project').params];
 
     let platformClause = '';
     if (options.platformSource) {
@@ -4011,7 +4012,8 @@ export class SessionStore {
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];
 
-    const scope = searchProjectScopeSql('o', options, { includeMerged: true });
+    // Opening by id is never narrowed by the default exclusion (top of mind's records open by id).
+    const scope = searchProjectScopeSql('o', { ...options, defaultExclusion: options.viewerSearch === true }, { includeMerged: true });
     if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
@@ -5552,7 +5554,8 @@ export class SessionStore {
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];
 
-    const scope = searchProjectScopeSql('ss', options, { includeMerged: true });
+    // Opening by id is never narrowed by the default exclusion (top of mind's records open by id).
+    const scope = searchProjectScopeSql('ss', { ...options, defaultExclusion: options.viewerSearch === true }, { includeMerged: true });
     if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
@@ -5608,7 +5611,8 @@ export class SessionStore {
     const additionalConditions: string[] = [];
     if (options.viewerSearch) additionalConditions.push(VISIBLE_USER_PROMPT_SQL);
 
-    const scope = searchProjectScopeSql('s', options, { includeMerged: false });
+    // Opening by id is never narrowed by the default exclusion (top of mind's records open by id).
+    const scope = searchProjectScopeSql('s', { ...options, defaultExclusion: options.viewerSearch === true }, { includeMerged: false });
     if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);

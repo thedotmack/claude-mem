@@ -5,8 +5,9 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { stableDocumentId } from '../../../src/services/sync/CanonicalContent.js';
 import {
   TOP_OF_MIND_EVENTS_LIST, TOP_OF_MIND_ITEMS_LIST, TOP_OF_MIND_PROJECT,
+  TOP_OF_MIND_METADATA_KEY, TOP_OF_MIND_OBSERVATION_TYPE,
   appendTopOfMindEvents, markTopOfMind, observationDocIdForLocalId, rankTopOfMind, readTopOfMind, readTopOfMindForRanking,
-  recordTopOfMindOpens, topOfMindItemId, topOfMindScore,
+  recordTopOfMindOpens, topOfMindItemId, topOfMindScore, writeTopOfMindObservation,
   type TopOfMindEvent, type TopOfMindItem,
 } from '../../../src/services/top-of-mind/top-of-mind.js';
 import { readWorkStateRows, reduceWorkState } from '../../../src/services/work-view/work-state-reduce.mjs';
@@ -103,21 +104,117 @@ describe('top of mind rows', () => {
     expect(stableDocumentId('observation', 'device-a', '1')).toMatch(/^observation:[A-Za-z0-9_-]{43}$/);
   });
 
-  it('writes an item row in the contract shape under the top-of-mind project', () => {
+  it('writes one top_of_mind observation per mark, with its record under metadata.cmem_tom_v1 and no work_state row', () => {
     const result = markTopOfMind(store, { observation: observationIds[0], kind: 'tool', text: 'Make release videos\nwith the OpenRouter script', skill: 'make-a-video', setBy: 'owner' }, NOW);
     expect(result.ok).toBe(true);
-    const row = store.db.prepare('SELECT project, list_name, fields, created_at_epoch FROM work_state_entries').get() as { project: string; list_name: string; fields: string; created_at_epoch: number };
-    const fields = JSON.parse(row.fields);
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM work_state_entries').get()).toEqual({ n: 0 });
+    const rows = store.db.prepare('SELECT id, project, type, title, narrative, metadata, created_at_epoch, memory_session_id FROM observations WHERE project = ?')
+      .all(TOP_OF_MIND_PROJECT) as Array<{ id: number; project: string; type: string; title: string; narrative: string; metadata: string; created_at_epoch: number; memory_session_id: string }>;
+    expect(rows).toHaveLength(1);
     const observation = stableDocumentId('observation', 'device-a', String(observationIds[0]));
-    expect(row.project).toBe(TOP_OF_MIND_PROJECT);
-    expect(row.list_name).toBe(TOP_OF_MIND_ITEMS_LIST);
-    expect(fields).toEqual({
-      task: `Top of mind: ${topOfMindItemId('tool', observation)}`, item_id: topOfMindItemId('tool', observation),
-      kind: 'tool', observation, text: 'Make release videos with the OpenRouter script', skill: 'make-a-video',
-      rule_id: null, status: 'on', set_by: 'owner', marked_at_epoch: NOW,
+    const itemId = topOfMindItemId('tool', observation);
+    expect(rows[0]).toMatchObject({ project: TOP_OF_MIND_PROJECT, type: TOP_OF_MIND_OBSERVATION_TYPE, narrative: 'Make release videos with the OpenRouter script', created_at_epoch: NOW });
+    expect(rows[0].title).toStartWith('Top of mind: mark tool ');
+    const record = JSON.parse(rows[0].metadata)[TOP_OF_MIND_METADATA_KEY];
+    expect(record).toMatchObject({
+      v: 1, event: 'mark', at_epoch: NOW, item_id: itemId, kind: 'tool', status: 'on', set_by: 'owner',
+      text: 'Make release videos with the OpenRouter script', skill: 'make-a-video', target: observation, links: [], sources: [],
     });
-    expect(row.fields.length).toBeLessThan(2000);
-    for (const value of Object.values(fields)) expect(['string', 'number', 'boolean'].includes(typeof value) || value === null).toBe(true);
+    expect(record.event_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(result.ok && result.observationId).toBe(rows[0].id);
+    const { items } = readTopOfMind(store.db, 'device-a');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ itemId, kind: 'tool', observation, skill: 'make-a-video', markObservationId: rows[0].id });
+  });
+
+  it('keeps two identical repeats as two rows with different hashes, and counts both (I14)', () => {
+    const text = 'Ship it means babysit and version-bump';
+    markTopOfMind(store, { observation: observationIds[0], kind: 'rule', text }, NOW - 4 * DAY);
+    markTopOfMind(store, { observation: observationIds[0], kind: 'rule', text }, NOW - DAY);
+    markTopOfMind(store, { observation: observationIds[0], kind: 'rule', text }, NOW - DAY);
+    const rows = store.db.prepare('SELECT content_hash, memory_session_id FROM observations WHERE project = ? ORDER BY id').all(TOP_OF_MIND_PROJECT) as Array<{ content_hash: string; memory_session_id: string }>;
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map(row => row.content_hash)).size).toBe(3);
+    expect(new Set(rows.map(row => row.memory_session_id)).size).toBe(1);
+    // A pulled row is inserted ON CONFLICT(memory_session_id, content_hash) DO NOTHING: distinct hashes stay distinct rows.
+    for (const row of rows) expect(row.content_hash).toStartWith('event-');
+    const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
+    expect(events.map(e => e.event)).toEqual(['repeat', 'repeat']);
+    // marked 4 days ago (0.5) plus two repeats 1 day ago (1 + 1).
+    expect(rankTopOfMind(items, events, NOW)[0].score).toBeCloseTo(2.5, 12);
+  });
+
+  it('writes through the batch store with a source-event key, never the single-row wrapper', () => {
+    const calls: Array<{ options: unknown; observations: Array<{ type: string; metadata?: string | null }> }> = [];
+    const spy = {
+      db: store.db,
+      appendWorkStateEntry: store.appendWorkStateEntry.bind(store),
+      getLocalSyncDeviceId: () => 'device-a',
+      getOrCreateManualSession: (project: string) => store.getOrCreateManualSession(project),
+      storeObservations: (...args: Parameters<SessionStore['storeObservations']>) => {
+        calls.push({ options: args[8], observations: args[2] });
+        return store.storeObservations(...args);
+      },
+      storeObservation: () => { throw new Error('the single-row wrapper must not be used'); },
+    };
+    const result = markTopOfMind(spy, { observation: observationIds[0], kind: 'rule', text: 'A rule' }, NOW);
+    expect(result.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    const record = JSON.parse(calls[0].observations[0].metadata!)[TOP_OF_MIND_METADATA_KEY];
+    expect(calls[0].options).toEqual({ skipTitleDedup: true, sourceEventKey: record.event_id });
+    expect(calls[0].observations[0].type).toBe('top_of_mind');
+  });
+
+  it('folds a legacy work_state item and an observation repeat into one item, counting both', () => {
+    const observation = `observation:${'d'.repeat(43)}`;
+    const itemId = topOfMindItemId('rule', observation);
+    store.appendWorkStateEntry({ project: TOP_OF_MIND_PROJECT, listName: TOP_OF_MIND_ITEMS_LIST, createdAtEpoch: NOW - 4 * DAY, fields: {
+      task: `Top of mind: ${itemId}`, item_id: itemId, kind: 'rule', observation, text: 'Legacy rule', skill: null,
+      rule_id: null, status: 'on', set_by: 'owner', marked_at_epoch: NOW - 4 * DAY,
+    } });
+    appendTopOfMindEvents(store, [{ itemId, event: 'open' }], NOW - DAY);
+    const legacyOnly = readTopOfMindForRanking(store.db, 'device-a');
+    // A legacy item with no new writes scores exactly as on 17.20.9: 0.5 + 1.
+    expect(rankTopOfMind(legacyOnly.items, legacyOnly.events, NOW)[0].score).toBeCloseTo(1.5, 12);
+    const again = markTopOfMind(store, { observation, kind: 'rule', text: 'Legacy rule' }, NOW - DAY);
+    expect(again.ok && again.event).toBe('repeat');
+    const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
+    expect(items).toHaveLength(1);
+    expect(items[0].firstMarkedAtEpoch).toBe(NOW - 4 * DAY);
+    expect(rankTopOfMind(items, events, NOW)[0].score).toBeCloseTo(2.5, 12);
+  });
+
+  it('lets a later observation turning an item off beat an older work_state row that has it on', () => {
+    const observation = `observation:${'e'.repeat(43)}`;
+    const itemId = topOfMindItemId('tool', observation);
+    store.appendWorkStateEntry({ project: TOP_OF_MIND_PROJECT, listName: TOP_OF_MIND_ITEMS_LIST, createdAtEpoch: NOW - 2 * DAY, fields: {
+      task: `Top of mind: ${itemId}`, item_id: itemId, kind: 'tool', observation, text: 'Old tool', skill: null,
+      rule_id: null, status: 'on', set_by: 'owner', marked_at_epoch: NOW - 2 * DAY,
+    } });
+    markTopOfMind(store, { observation, kind: 'tool', text: 'Old tool', status: 'off' }, NOW - DAY);
+    const { items } = readTopOfMind(store.db, 'device-a');
+    expect(items).toHaveLength(1);
+    expect(items[0].status).toBe('off');
+    expect(rankTopOfMind(items, [], NOW)).toEqual([]);
+  });
+
+  it('keeps shown events in work_state', () => {
+    appendTopOfMindEvents(store, [{ itemId: 'tom_x', event: 'shown' }], NOW);
+    expect(store.db.prepare('SELECT list_name FROM work_state_entries').all()).toEqual([{ list_name: TOP_OF_MIND_EVENTS_LIST }]);
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM observations WHERE project = ?').get(TOP_OF_MIND_PROJECT)).toEqual({ n: 0 });
+  });
+
+  it('writes through nothing but the manual session and the batch store, so no export hook runs', () => {
+    const touched: string[] = [];
+    const stub = {
+      getOrCreateManualSession: (project: string) => { touched.push(`session:${project}`); return 'memory-x'; },
+      storeObservations: () => { touched.push('store'); return { observationIds: [42] }; },
+    };
+    const id = writeTopOfMindObservation(stub, {
+      v: 1, event: 'mark', event_id: 'event-1', at_epoch: NOW, item_id: 'tom_a', kind: 'rule', status: 'on', set_by: 'owner', text: 'A rule',
+    }, { title: 'Top of mind: mark rule A rule', narrative: 'A rule' });
+    expect(id).toBe(42);
+    expect(touched).toEqual([`session:${TOP_OF_MIND_PROJECT}`, 'store']);
   });
 
   it('turns a second mark into a repeat, a correction when asked, and nothing when it is turned off', () => {
@@ -138,6 +235,7 @@ describe('top of mind rows', () => {
     // marked 4 days ago, a repeat and a correction 1 day ago: 0.5 + 1 − 1.
     expect(topOfMindScore(items[0], events, NOW)).toBeCloseTo(0.5, 12);
     expect(rankTopOfMind(items, events, NOW)).toEqual([]);
+    appendTopOfMindEvents(store, [{ itemId: items[0].itemId, event: 'shown' }], NOW);
     const eventRow = store.db.prepare('SELECT fields FROM work_state_entries WHERE list_name = ? LIMIT 1').get(TOP_OF_MIND_EVENTS_LIST) as { fields: string };
     expect(Object.keys(JSON.parse(eventRow.fields)).sort()).toEqual([
       'agent_id', 'at_epoch', 'content_session_id', 'event', 'event_id', 'item_id', 'platform_source', 'position', 'read_id', 'source_project', 'task',
@@ -166,6 +264,7 @@ describe('top of mind rows', () => {
     expect(markTopOfMind(store, { observation: 'observation:short', kind: 'rule', text: 'x' }, NOW).ok).toBe(false);
     expect(markTopOfMind(store, { observation: 999_999, kind: 'rule', text: 'x' }, NOW).ok).toBe(false);
     expect(store.db.prepare('SELECT COUNT(*) AS n FROM work_state_entries').get()).toEqual({ n: 0 });
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM observations WHERE project = ?').get(TOP_OF_MIND_PROJECT)).toEqual({ n: 0 });
   });
 
   it('records an open only for an opened observation that is a marked item with status on', () => {
