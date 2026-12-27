@@ -137,7 +137,7 @@ def exercise(archive, root, server, evidence, transfer=None):
         "CLAUDE_MEM_DATA_DIR": str(data), "CMEM_REVIEW_NO_OPEN": "1", "SHELL": "/bin/bash",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_MEM_FORBID_REAL_AUTO_UPDATE": "1",
-        "CLAUDE_MEM_SEARCH_BY_MEANING": "false", "CLAUDE_MEM_TELEMETRY_ENABLED": "false",
+        "CLAUDE_MEM_SEARCH_BY_MEANING": "false", "DO_NOT_TRACK": "1",
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "ANTHROPIC_API_KEY": "loopback-fixture",
         "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1", "NO_PROXY": "127.0.0.1,localhost",
         "TZ": "America/Los_Angeles", "LANG": "en_US.UTF-8", "USER": "fixture",

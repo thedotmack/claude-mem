@@ -77,7 +77,7 @@ beforeAll(() => {
         ...process.env, FIXTURE_DATABASE: join(directory, 'history.db'),
         CLAUDE_MEM_DATA_DIR: join(directory, 'data'),
         CLAUDE_CONFIG_DIR: join(directory, 'config'),
-        CLAUDE_MEM_RUNTIME: 'worker', CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+        CLAUDE_MEM_RUNTIME: 'worker', DO_NOT_TRACK: '1',
       },
       stdout: 'pipe', stderr: 'pipe', timeout: 20_000,
     });

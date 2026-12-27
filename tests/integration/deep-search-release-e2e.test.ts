@@ -84,7 +84,7 @@ for (const artifact of ['bundle', 'standalone']) {
       mkdirSync(join(dir, 'node_modules')); // No automatic dependency installation.
       const port = await vacantPort();
       const settings = { CLAUDE_MEM_WORKER_PORT: String(port), CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
-        CLAUDE_MEM_TRANSCRIPTS_ENABLED: 'false', CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+        CLAUDE_MEM_TRANSCRIPTS_ENABLED: 'false',
         CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH: 'false',
         CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED: 'true', CLAUDE_MEM_WORKER_AUTOSTART: 'false' };
       writeFileSync(join(data, 'settings.json'), JSON.stringify(settings));

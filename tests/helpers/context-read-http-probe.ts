@@ -29,7 +29,7 @@ export async function assertContextReadResponsive(options: { entry?: string; cwd
   const seeded = Bun.spawnSync([process.execPath, '-e', `
     import { SessionStore } from './src/services/sqlite/SessionStore.ts';
     (${seedContextDatabase.toString()})(${JSON.stringify(databasePath)});
-  `], { cwd: process.cwd(), env: { ...process.env, CLAUDE_MEM_TELEMETRY_ENABLED: 'false' } });
+  `], { cwd: process.cwd(), env: { ...process.env, DO_NOT_TRACK: '1' } });
   if (seeded.exitCode !== 0) throw new Error(new TextDecoder().decode(seeded.stderr));
   const lock = new Database(databasePath);
   lock.exec('PRAGMA journal_mode=DELETE');
@@ -46,7 +46,7 @@ export async function assertContextReadResponsive(options: { entry?: string; cwd
       CLAUDE_MEM_DATA_DIR: directory,
       CLAUDE_CONFIG_DIR: directory,
       CLAUDE_MEM_MODES_DIR: join(process.cwd(), 'plugin/modes'),
-      CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+      DO_NOT_TRACK: '1',
       // Bun 1.3.9 inlines `process.env.X` reads into the runtime transpiler cache
       // for worker-thread files (>= 50 KB, keyed by content). The reader bundle is
       // byte-identical between runs, so its worker would read the data dir of the

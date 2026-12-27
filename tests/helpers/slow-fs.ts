@@ -84,7 +84,7 @@ console.log('PROBE:' + JSON.stringify({ opens, blockedMs, result }));
         TMP: root,
         ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
         CLAUDE_MEM_DATA_DIR: dataDir,
-        CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+        DO_NOT_TRACK: '1',
         CLAUDE_MEM_TRACE_ENABLED: 'false',
         SLOW_FS_OPEN_DELAY_MS: String(options.openDelayMs),
         SLOW_FS_PREFIX: dataDir,

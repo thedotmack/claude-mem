@@ -69,6 +69,7 @@ async function startSaveHarness(exclusions: string): Promise<SaveHarness> {
       env: {
         ...process.env,
         CLAUDE_MEM_DATA_DIR: dataDir,
+        DO_NOT_TRACK: '1',
         CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
         CLAUDE_MEM_WORKER_PORT: String(address.port),
         CLAUDE_MEM_WORKER_AUTOSTART: 'false',

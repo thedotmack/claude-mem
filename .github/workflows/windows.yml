@@ -38,6 +38,9 @@ jobs:
     # rebuilds fail during `npm install`. Revisit when node-gyp gains VS18 support.
     runs-on: windows-2022
     timeout-minutes: 35
+    # Native hosts and their workers run outside the Bun test transport mock.
+    env:
+      DO_NOT_TRACK: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

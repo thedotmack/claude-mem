@@ -23,7 +23,7 @@ function runScenario(script: string): any {
       try { ${script} } finally { await reader.close(); }
     `], {
       cwd: process.cwd(),
-      env: { ...process.env, CLAUDE_MEM_DATA_DIR: directory, CLAUDE_CONFIG_DIR: directory, CLAUDE_MEM_TELEMETRY_ENABLED: 'false' },
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: directory, CLAUDE_CONFIG_DIR: directory, DO_NOT_TRACK: '1' },
     });
     if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
     return JSON.parse(new TextDecoder().decode(result.stdout).trim().split('\n').at(-1)!);

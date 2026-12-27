@@ -37,7 +37,7 @@ describe('mcp-search tool annotations (#3483)', () => {
       command: process.execPath,
       args: [MCP_SERVER_PATH],
       cwd: dataDirectory,
-      env: { ...environment, CLAUDE_MEM_DATA_DIR: dataDirectory },
+      env: { ...environment, CLAUDE_MEM_DATA_DIR: dataDirectory, DO_NOT_TRACK: '1' },
     }));
     tools = (await client.listTools()).tools;
   }, 30_000);

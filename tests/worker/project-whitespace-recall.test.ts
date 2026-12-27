@@ -86,7 +86,7 @@ describe('whitespace project capture and recall', () => {
     try {
       const run = Bun.spawnSync([process.execPath, '-e', fixture], {
         cwd: join(import.meta.dir, '../..'),
-        env: { ...process.env, CLAUDE_MEM_DATA_DIR: join(dir, 'data'), CLAUDE_CONFIG_DIR: join(dir, 'config'), CLAUDE_MEM_WELCOME_HINT_ENABLED:'false', CLAUDE_MEM_WORK_STATE_ENABLED:'false', CLAUDE_MEM_SHOW_LAST_MESSAGE:'false' },
+        env: { ...process.env, DO_NOT_TRACK: '1', CLAUDE_MEM_DATA_DIR: join(dir, 'data'), CLAUDE_CONFIG_DIR: join(dir, 'config'), CLAUDE_MEM_WELCOME_HINT_ENABLED:'false', CLAUDE_MEM_WORK_STATE_ENABLED:'false', CLAUDE_MEM_SHOW_LAST_MESSAGE:'false' },
         stdout: 'pipe', stderr: 'pipe', timeout: 60_000,
       });
       if (run.exitCode !== 0) throw new Error(new TextDecoder().decode(run.stderr));

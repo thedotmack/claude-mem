@@ -65,7 +65,7 @@ describe('Zed MCP server over stdio (bundled mcp-server.cjs)', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'zed-mcp-stdio-'));
     const transport = new StdioClientTransport({
       command: 'node', args: [join(process.cwd(), 'plugin/scripts/mcp-server.cjs')], cwd: process.cwd(), stderr: 'pipe',
-      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_WORKER_PORT: String(address.port), CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_AUTOSTART: 'false', CLAUDE_MEM_RUNTIME: 'worker' } as Record<string, string>,
+      env: { ...process.env, DO_NOT_TRACK: '1', CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_WORKER_PORT: String(address.port), CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_AUTOSTART: 'false', CLAUDE_MEM_RUNTIME: 'worker' } as Record<string, string>,
     });
     const client = new Client({ name: 'zed-mcp-verification', version: '1' });
     transport.stderr?.on('data', () => {});

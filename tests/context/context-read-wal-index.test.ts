@@ -19,7 +19,7 @@ function runChild(script: string, dataDir: string): any {
       ...process.env,
       CLAUDE_MEM_DATA_DIR: dataDir,
       CLAUDE_CONFIG_DIR: dataDir,
-      CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+      DO_NOT_TRACK: '1',
     },
   });
   if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
@@ -68,7 +68,7 @@ function leaveObservationOnlyInWal(dataDir: string): void {
     process.kill(process.pid, 'SIGKILL');
   `], {
     cwd: process.cwd(),
-    env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_CONFIG_DIR: dataDir, CLAUDE_MEM_TELEMETRY_ENABLED: 'false' },
+    env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_CONFIG_DIR: dataDir, DO_NOT_TRACK: '1' },
   });
   if (result.exitCode === 0) throw new Error('writer child should have been killed');
   rmSync(join(dataDir, 'claude-mem.db-shm'), { force: true });

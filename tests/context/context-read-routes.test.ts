@@ -125,7 +125,7 @@ it.each(['default', 'environment override', 'settings override'])('keeps the sav
     const result = Bun.spawnSync([process.execPath, '-e', routeScript], {
       cwd: process.cwd(),
       env: { ...env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home, CLAUDE_MEM_RUNTIME: 'worker',
-        CLAUDE_MEM_MODES_DIR: join(process.cwd(), 'plugin/modes'), CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+        CLAUDE_MEM_MODES_DIR: join(process.cwd(), 'plugin/modes'), DO_NOT_TRACK: '1',
         CLAUDE_MEM_EXCLUDED_PROJECTS: '', FIXTURE_DELETE_OBSERVATION: 'true' },
     });
     if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
@@ -164,7 +164,7 @@ describe('local context routes with an isolated reader', () => {
       const result = Bun.spawnSync([process.execPath, '-e', routeScript], {
         cwd: process.cwd(),
         env: { ...process.env, CLAUDE_MEM_DATA_DIR: directory, CLAUDE_CONFIG_DIR: directory, CLAUDE_MEM_RUNTIME: runtime,
-          CLAUDE_MEM_MODES_DIR: join(process.cwd(), 'plugin/modes'), CLAUDE_MEM_TELEMETRY_ENABLED: 'false', CLAUDE_MEM_EXCLUDED_PROJECTS: '',
+          CLAUDE_MEM_MODES_DIR: join(process.cwd(), 'plugin/modes'), DO_NOT_TRACK: '1', CLAUDE_MEM_EXCLUDED_PROJECTS: '',
           CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE: 'false', CLAUDE_MEM_WELCOME_HINT_ENABLED: 'true', CLAUDE_MEM_WORK_STATE_ENABLED: 'true',
           FIXTURE_WITH_OBSERVATIONS: String(runtime === 'worker'), FAIL_CACHE_KEYS: String(failCacheKeys) },
       });

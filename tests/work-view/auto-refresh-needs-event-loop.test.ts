@@ -72,7 +72,7 @@ console.log('PROBE:' + JSON.stringify({ result, error, callMs, maxTickDriftMs })
             ...process.env,
             CLAUDE_MEM_DATA_DIR: dataDir,
             CLAUDE_CONFIG_DIR: dataDir,
-            CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+            DO_NOT_TRACK: '1',
           },
           stdout: 'pipe',
           stderr: 'pipe',
