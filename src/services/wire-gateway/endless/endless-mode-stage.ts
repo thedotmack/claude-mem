@@ -111,6 +111,7 @@ import { STAGE_BUDGET_MARGIN_MS, type WireRewriteContext, type WireRewriteStage 
 import { recordThinkingCut, thinkingCutInForce, thinkingCutSplices } from '../rewrite/thinking-drop.js';
 import { ENDLESS_ROW_FORMAT_SETTING, endlessModeEnabledFor } from './endless-mode-setting.js';
 import type { WireObservationLookup, WireToolObservation } from './observation-lookup.js';
+import { ScriptCallWindows } from './script-call-windows.js';
 import { toolUseIdsByCallIdOf } from './tool-use-ids.js';
 
 export { ENDLESS_MODE_SETTING, ENDLESS_ROW_FORMAT_SETTING, endlessModeEnabledFor } from './endless-mode-setting.js';
@@ -682,6 +683,8 @@ export function createEndlessModeStage(options: EndlessModeStageOptions): WireRe
     logger.warn('WIRE', 'Endless Mode restarted a conversation\'s timeline: the agent compacted it', { conversationKey: ledger.conversationKey, reason });
   };
 
+  const scriptCallWindows = new ScriptCallWindows();
+
   return {
     name: ENDLESS_MODE_STAGE_NAME,
     // A turn-start request waits for the worker's observations up to CONTEXT_TIMEOUT_MS, as the
@@ -719,6 +722,7 @@ export function createEndlessModeStage(options: EndlessModeStageOptions): WireRe
       }
       const rowFormat = endlessTimelineRowFormatOf(context.settings[ENDLESS_ROW_FORMAT_SETTING]);
       const request = context.requestOf(body);
+      const windowsOfScriptCalls = scriptCallWindows.onRequest(ledger.conversationKey, context.identity.agentId, request, now());
       const conversationArraySpan = conversationArraySpanOf(request);
       const turns = userTurnsOf(request);
       const latestTurn = turns[turns.length - 1];
@@ -731,6 +735,9 @@ export function createEndlessModeStage(options: EndlessModeStageOptions): WireRe
       };
       const lookupQuery = (toolUseIds: string[]) => ({
         contentSessionId: contentSessionIdOf(context.identity), platformSource: context.identity.agentId, toolUseIds, rowFormat,
+        scriptCallWindows: windowsOfScriptCalls,
+        // A subagent's calls are captured under its parent's session, with its own id.
+        subagentId: context.identity.kind === 'subagent' ? context.identity.sessionId : null,
       });
 
       // The in-flight loop's latest assistant message, and what follows it, is never folded.

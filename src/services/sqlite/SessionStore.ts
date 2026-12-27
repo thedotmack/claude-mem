@@ -32,6 +32,7 @@ import {
   isToolUseLinkedToObservation as isToolUseLinkedToObservationRow,
   getToolUsesByIds as getToolUsesByIdsRows,
   getToolUseObservations as getToolUseObservationsRows,
+  getScriptCallObservations as getScriptCallObservationRows,
   type ToolUseObservationRow,
   queryToolUses as queryToolUsesRows,
   queryToolUseIndex as queryToolUseIndexRows,
@@ -3919,6 +3920,10 @@ export class SessionStore {
 
   getToolUseObservations(query: { contentSessionId: string; platformSource?: string; toolUseIds: string[] }): ToolUseObservationRow[] {
     return getToolUseObservationsRows(this.db, query);
+  }
+
+  getScriptCallObservations(query: Parameters<typeof getScriptCallObservationRows>[1]): ToolUseObservationRow[] {
+    return getScriptCallObservationRows(this.db, query);
   }
 
   queryToolUseIndex(filters: ToolUseQueryFilters = {}): ToolUseIndexRow[] {

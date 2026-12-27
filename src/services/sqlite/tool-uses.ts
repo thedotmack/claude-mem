@@ -574,6 +574,53 @@ export function getToolUseObservations(
   `).all(...params) as ToolUseObservationRow[];
 }
 
+/** One call that ran a script (Codex's `exec`), and when it ran. */
+export interface ScriptCall {
+  toolUseId: string;
+  fromEpochMs: number;
+  untilEpochMs: number;
+}
+
+/** Codex names a tool call its script made `exec-<uuid>`. */
+const CALL_MADE_BY_A_SCRIPT = 'exec-*';
+
+/**
+ * getToolUseObservations for script calls. Hooks capture the calls a script
+ * made, never the script call itself, so each script call gets the
+ * observations of the calls captured while it ran, under its own id. It has
+ * them only once its last call is covered (an observation exists of that call
+ * or a later one), so a script half observed is not taken as remembered.
+ */
+export function getScriptCallObservations(
+  db: Database,
+  query: { contentSessionId: string; platformSource?: string; subagentId: string | null; scriptCalls: ScriptCall[] },
+): ToolUseObservationRow[] {
+  const conditions = ['content_session_id = ?', 'agent_id IS ?'];
+  const params: Array<string | null> = [query.contentSessionId, query.subagentId];
+  const platform = mapPlatformFilter(query.platformSource);
+  if (platform) {
+    conditions.push(platform.clause);
+    params.push(platform.param);
+  }
+  const latestObserved = db.prepare(`SELECT max(id) AS id FROM tool_uses WHERE ${conditions.join(' AND ')} AND observation_id IS NOT NULL`)
+    .get(...params) as { id: number | null };
+  if (latestObserved.id === null) return [];
+  const callsWhileItRan = db.prepare(`
+    SELECT id, tool_use_id FROM tool_uses
+    WHERE ${conditions.join(' AND ')} AND tool_use_id GLOB '${CALL_MADE_BY_A_SCRIPT}'
+      AND created_at_epoch > ? AND created_at_epoch <= ?
+    ORDER BY id
+  `);
+  return query.scriptCalls.flatMap(({ toolUseId, fromEpochMs, untilEpochMs }) => {
+    const calls = callsWhileItRan.all(...params, fromEpochMs, untilEpochMs) as Array<{ id: number; tool_use_id: string }>;
+    if (calls.length === 0 || calls[calls.length - 1].id > latestObserved.id!) return [];
+    const seen = new Set<number>();
+    return getToolUseObservations(db, { ...query, toolUseIds: calls.map(call => call.tool_use_id) })
+      .filter(row => !seen.has(row.observation_id) && seen.add(row.observation_id))
+      .map(row => ({ ...row, tool_use_id: toolUseId }));
+  });
+}
+
 /** Bounded full-row listing for callers that explicitly need stored bodies. */
 export function queryToolUses(db: Database, filters: ToolUseQueryFilters = {}): ToolUseRow[] {
   return queryToolUseRows(db, filters, '*') as ToolUseRow[];

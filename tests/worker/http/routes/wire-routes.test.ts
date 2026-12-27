@@ -137,6 +137,48 @@ describe('POST /api/wire/tool-observations', () => {
     ]);
   });
 
+  describe('Codex code mode: a script call, known only by the calls its script made', () => {
+    const AT = 1_800_000_000_000;
+    const madeByScript = (toolUseId: string, createdAtEpoch: number, agentId?: string) => store.upsertToolUse({
+      toolUseId, contentSessionId: 'wire-session', platformSource: 'codex', project: 'wire-project', toolName: 'Bash', toolInput: '{}', toolResponse: 'ok', createdAtEpoch, agentId,
+    });
+    const observe = (title: string, ...toolUseIds: string[]) => {
+      const { id } = store.storeObservation('wire-memory', 'wire-project', { type: 'change', title, subtitle: null, facts: [], narrative: null, concepts: [], files_read: [], files_modified: [] });
+      store.linkToolUsesToObservation({ contentSessionId: 'wire-session', platformSource: 'codex', toolUseIds, observationId: id });
+      return id;
+    };
+    const lookUpScriptCalls = (...windows: Array<[string, number, number]>) => lookup({
+      platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: windows.map(([id]) => id),
+      scriptCalls: windows.map(([toolUseId, from, until]) => ({ toolUseId, fromEpochMs: AT + from, untilEpochMs: AT + until })),
+    }).body.observations.map((row: any) => [row.toolUseId, row.observationId]);
+
+    it('answers it with the observations of the calls captured while it ran, each once', () => {
+      madeByScript('exec-a', AT + 10);
+      madeByScript('exec-b', AT + 20);
+      madeByScript('exec-c', AT + 110);
+      const first = observe('Read two files', 'exec-a', 'exec-b');
+      const second = observe('Fixed one', 'exec-c');
+      expect(lookUpScriptCalls(['call_1', 0, 100], ['call_2', 100, 200], ['call_3', 200, 300])).toEqual([['call_1', first], ['call_2', second]]);
+    });
+
+    it('leaves it out until its last call is covered by an observation', () => {
+      madeByScript('exec-a', AT + 10);
+      madeByScript('exec-b', AT + 20);
+      const first = observe('Read a file', 'exec-a');
+      expect(lookUpScriptCalls(['call_1', 0, 100])).toEqual([]);
+      madeByScript('exec-c', AT + 110);
+      observe('Later work', 'exec-c');
+      expect(lookUpScriptCalls(['call_1', 0, 100])).toEqual([['call_1', first]]);
+    });
+
+    it('counts only calls a script made, in this conversation', () => {
+      toolUse('call_direct');
+      madeByScript('exec-sub', AT + 10, 'subagent-1');
+      observe('Subagent work', 'exec-sub', 'call_direct');
+      expect(lookUpScriptCalls(['call_1', 0, Date.now() - AT + 10_000_000_000])).toEqual([]);
+    });
+  });
+
   it('renders each row in the asked format: the timeline line, the observation, the observation with its narrative', () => {
     toolUse('call_1');
     const observation = store.storeObservation('wire-memory', 'wire-project', {

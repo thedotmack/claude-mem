@@ -27,6 +27,14 @@ const toolObservationsSchema = z.object({
   toolUseIds: z.array(z.string().min(1)).max(MAX_TOOL_USE_IDS_PER_LOOKUP),
   /** How `row` is rendered (CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_ROW_FORMAT); an unknown format is a 400. */
   rowFormat: z.enum(ENDLESS_TIMELINE_ROW_FORMATS).default('timeline'),
+  /** Those of `toolUseIds` that ran a script, and when: answered with the observations of the calls the script made. */
+  scriptCalls: z.array(z.object({
+    toolUseId: z.string().min(1),
+    fromEpochMs: z.number().int().nonnegative(),
+    untilEpochMs: z.number().int().nonnegative(),
+  }).strict()).max(MAX_TOOL_USE_IDS_PER_LOOKUP).default([]),
+  /** The subagent whose script calls these are; null for the main conversation's. */
+  subagentId: z.string().min(1).nullable().default(null),
 }).strict();
 
 /**
@@ -67,8 +75,13 @@ export class WireRoutes extends BaseRouteHandler {
   }
 
   private handleToolObservations = this.wrapHandler((req: Request, res: Response): void => {
-    const { platformSource, contentSessionId, toolUseIds, rowFormat } = req.body as z.infer<typeof toolObservationsSchema>;
-    const rows = this.dbManager.getSessionStore().getToolUseObservations({ contentSessionId, platformSource, toolUseIds });
+    const { platformSource, contentSessionId, toolUseIds, rowFormat, scriptCalls, subagentId } = req.body as z.infer<typeof toolObservationsSchema>;
+    const store = this.dbManager.getSessionStore();
+    const rows = store.getToolUseObservations({ contentSessionId, platformSource, toolUseIds });
+    const answered = new Set(rows.map(row => row.tool_use_id));
+    rows.push(...store.getScriptCallObservations({
+      contentSessionId, platformSource, subagentId, scriptCalls: scriptCalls.filter(call => !answered.has(call.toolUseId)),
+    }));
     logger.debug('HTTP', 'Wire gateway tool observation lookup', { asked: toolUseIds.length, found: rows.length });
     // The session-start timeline's row renderer and config, always with the time
     // shown: the timeline prints `"` for a minute repeated from the row above,

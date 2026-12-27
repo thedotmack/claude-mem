@@ -310,6 +310,12 @@ changes nothing.
   mid-turn: it asks the worker in the background, and work whose observation
   is not there yet stays as it is. With the worker down, only turns
   with no tool calls fold.
+- **Codex's code mode.** Most Codex models now write a script and run it with one
+  `exec` call; the script makes the tool calls. The request shows only the `exec`
+  call, and claude-mem's Codex hooks report only the calls inside it. The gateway
+  joins the two by time: an `exec` call is covered once the last tool call its
+  script made is, and its rows are the observations of those calls. After a
+  gateway restart, `exec` calls from before it fold with the next covered call.
 - Your current prompt always stays as you wrote it, after the timeline.
   Inside the current turn, covered calls leave the tail and their rows (your
   prompt's first) go to the timeline's end; the reply the agent is answering,

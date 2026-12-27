@@ -28,6 +28,7 @@ import { buildWorkerUrl } from '../../../shared/worker-utils.js';
 import { logger } from '../../../utils/logger.js';
 import { requestJsonDirectly } from '../direct-http.js';
 import type { EndlessTimelineRowFormat } from '../../../shared/endless-timeline-row-format.js';
+import type { ScriptCallWindow } from './script-call-windows.js';
 
 /** An observation a tool call produced, as the worker answers it (the worker sends title, narrative and facts too; nothing here reads them). */
 export interface WireToolObservation {
@@ -43,6 +44,10 @@ export interface WireToolObservationQuery {
   platformSource: string;
   toolUseIds: string[];
   rowFormat: EndlessTimelineRowFormat;
+  /** When each of `toolUseIds` that is a script call ran (script-call-windows.ts). */
+  scriptCallWindows?: ReadonlyMap<string, ScriptCallWindow>;
+  /** The subagent whose conversation this is; null or left out for the main one. */
+  subagentId?: string | null;
 }
 
 /** tool_use_id → its batch's observations in id order, for the ids that have any. Throws when the worker cannot be asked. */
@@ -68,14 +73,20 @@ export async function fetchToolObservationsFromWorker(
   const found = new Map<string, WireToolObservation[]>();
   for (let start = 0; start < query.toolUseIds.length; start += TOOL_USE_IDS_PER_WORKER_REQUEST) {
     const apiPath = '/api/wire/tool-observations';
+    const toolUseIds = query.toolUseIds.slice(start, start + TOOL_USE_IDS_PER_WORKER_REQUEST);
+    const scriptCalls = toolUseIds.flatMap(toolUseId => {
+      const window = query.scriptCallWindows?.get(toolUseId);
+      return window ? [{ toolUseId, ...window }] : [];
+    });
     const answer = await requestJsonDirectly<ToolObservationsAnswer>({
       url: workerUrlOf(apiPath),
       method: 'POST',
       jsonBody: {
         platformSource: query.platformSource,
         contentSessionId: query.contentSessionId,
-        toolUseIds: query.toolUseIds.slice(start, start + TOOL_USE_IDS_PER_WORKER_REQUEST),
+        toolUseIds,
         rowFormat: query.rowFormat,
+        ...(scriptCalls.length > 0 ? { scriptCalls, subagentId: query.subagentId ?? null } : {}),
       },
       timeoutMs: WORKER_LOOKUP_TIMEOUT_MS,
     });

@@ -55,11 +55,13 @@ let fetcherMode: FetcherMode = 'table';
 const observationsByToolUseId = new Map<string, WireToolObservation[]>();
 const pendingLookups = new Set<Promise<unknown>>();
 const askedRowFormats: string[] = [];
+const askedQueries: WireToolObservationQuery[] = [];
 /** When set, every tool use asked about has these observations (for ids the test cannot know, such as Gemini's derived ones). */
 let observationsForEveryToolUse: WireToolObservation[] | null = null;
 
 async function fakeFetchToolObservations(query: WireToolObservationQuery): Promise<Map<string, WireToolObservation[]>> {
   askedRowFormats.push(query.rowFormat);
+  askedQueries.push(query);
   if (fetcherMode === 'hang') return new Promise(() => undefined);
   if (fetcherMode === 'down') throw new Error('connect ECONNREFUSED');
   const found = new Map<string, WireToolObservation[]>();
@@ -596,6 +598,33 @@ describe('Endless Mode: one growing timeline, per protocol', () => {
     const turn3 = await send(responsesCase, conversation.body(), session);
     expectGrowsOnlyAfterTimelineEnd('openai-responses', turn2, turn3);
     expectTailIs(responsesCase, turn3, [webSearch, developerNote, ...responsesCase.user(`${tag}: bye`)]);
+  });
+
+  it('openai-responses: a Codex code-mode script call folds on the observations of what its script did, looked up by when it ran', async () => {
+    fetcherMode = 'table';
+    const codexCase = protocolCases.find(protocolCase => protocolCase.protocol === 'openai-responses')!;
+    const session = nextSession('code-mode');
+    const conversation = new Conversation(codexCase).add(codexCase.user('fix the parser'));
+    const beforeFirst = Date.now();
+    await sendAndSettle(codexCase, conversation.body(), session);
+    conversation.add([
+      { type: 'custom_tool_call', call_id: 'call_script_1', name: 'exec', input: 'await tools.exec_command({cmd:"cat parser.ts"})' },
+      { type: 'custom_tool_call_output', call_id: 'call_script_1', output: 'the whole parser '.repeat(50) },
+    ]);
+    askedQueries.length = 0;
+    observe('call_script_1', 901);
+    await sendAndSettle(codexCase, conversation.body(), session);
+    const window = askedQueries.at(-1)!.scriptCallWindows!.get('call_script_1')!;
+    expect(window.fromEpochMs).toBeGreaterThanOrEqual(beforeFirst);
+    expect(window.untilEpochMs).toBeGreaterThanOrEqual(window.fromEpochMs);
+
+    conversation.add(codexCase.final('Fixed.', false)).add(codexCase.user('now add a test'));
+    const sent = await sendAndSettle(codexCase, conversation.body(), session);
+    // The window stays as first seen, however often the call is sent again.
+    expect(askedQueries.every(query => query.toolUseIds.every(id => id !== 'call_script_1' || query.scriptCallWindows!.get(id)!.untilEpochMs === window.untilEpochMs))).toBe(true);
+    expect(timelineBlocksOf(codexCase, sent).join('\n')).toContain(rowOf(901));
+    expect(sent).not.toContain('the whole parser');
+    expectTailIs(codexCase, sent, codexCase.user('now add a test'));
   });
 
   it('anthropic: a turn with no tool folds whole at the next turn start, its thinking with it', async () => {
