@@ -176,7 +176,8 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
 // is a recorded finish; an async launch only says the subagent started.
 export function readAgentLaunches(rows, history = null) {
   const launches = new Map();
-  for (const row of rows) {
+  // A spooled launch can be inserted after a newer one. Keep the input order for ties.
+  for (const row of [...rows].sort((a, b) => (b.created_at_epoch ?? 0) - (a.created_at_epoch ?? 0))) {
     const agentId = typeof row.agent_id === 'string' && row.agent_id ? row.agent_id : null;
     if (!agentId || !row.content_session_id) continue;
     const key = lifecycleKey(row.platform_source, row.content_session_id, agentId);
@@ -197,12 +198,12 @@ export function readAgentLaunches(rows, history = null) {
   return launches;
 }
 
-// Rows are newest first. A later resume must not relabel an earlier write.
-// A foreground Agent row records the return, so its time can follow the write.
-function launchForWrite(history, call) {
+// Rows are newest first. A later resume must not relabel earlier work.
+// A foreground Agent row records the return, so its time can follow the work.
+function launchForRecord(history, record) {
   return history?.find(launch => {
-    if (call.prompt_number != null && launch.promptNumber != null && launch.promptNumber > call.prompt_number) return false;
-    return !launch.isAsync || launch.launchedAtEpoch == null || call.created_at_epoch == null || launch.launchedAtEpoch <= call.created_at_epoch;
+    if (record.prompt_number != null && launch.promptNumber != null && launch.promptNumber > record.prompt_number) return false;
+    return !launch.isAsync || launch.launchedAtEpoch == null || record.created_at_epoch == null || launch.launchedAtEpoch <= record.created_at_epoch;
   });
 }
 
@@ -304,6 +305,8 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
       // Claude Code sets agent_id only inside a subagent. Other hosts (Codex)
       // also tag the main thread, so their groups keep the per-prompt layout.
       const isSubagent = Boolean(lifecycle && platform === 'claude');
+      const launch = launches.get(lifecycle) ?? null;
+      const backgroundStart = launch?.isAsync ? launch.launchedAtEpoch : null;
       groups.set(id, {
         id, kind: session ? 'session' : owner ? 'recorded-owner' : 'unassigned',
         label: session ? label : owner ? compactText(owner, 70) : 'Unassigned work',
@@ -313,10 +316,10 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
         project, projects: [project], inCurrentScope: scopes.has(PROJECT_KEY(project)),
         identityEvidence: session ? 'captured-session' : owner ? 'explicit-owner-field' : agentId ? 'recorded-agent-id' : 'no-attribution',
         presence: { status: 'unknown', isLive: null, evidence: 'recorded-activity-only', lastActivityAt: null },
-        isSubagent, launch: launches.get(lifecycle) ?? null,
+        isSubagent, launch,
         work: [], activity: [],
-        // A tool call can resume a subagent before its next observation.
-        lastActivityEpoch: isSubagent ? lastToolEpochs.get(lifecycle) ?? 0 : 0,
+        // A background launch can resume a stopped subagent before its first tool call.
+        lastActivityEpoch: isSubagent ? Math.max(lastToolEpochs.get(lifecycle) ?? 0, backgroundStart ?? 0) : 0,
       });
     }
     const group = groups.get(id);
@@ -377,7 +380,7 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     // A background subagent writes under the parent's current prompt number,
     // just like its observations. Only its launch ties it to a parent request.
     const launch = group.isSubagent
-      ? launchForWrite(launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)), call)
+      ? launchForRecord(launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)), call)
       : null;
     const requestKey = confirmedRequestKey(session, group.isSubagent ? launch?.promptNumber : call?.prompt_number);
     const inferred = group.isSubagent ? launchRequest(launch) : requestFor(session, call?.prompt_number);
@@ -448,10 +451,14 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
       addActivity(group, { ...observationActivity, requestKey });
       continue;
     }
-    // A subagent's observation carries the parent's current prompt number, so
-    // it says nothing about which parent request the subagent was doing. Its
-    // one row is the task it was launched with, under the launching prompt.
-    const launch = group.launch;
+    // Keep one row for the latest observation. After a resume, each observation
+    // belongs to its own launch even if the parent prompt stayed the same.
+    const history = launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId));
+    const stop = agentStopFor(stops, group.platformSource, group.contentSessionId, group.agentId);
+    // The old launch may have aged out of the read window. A stop before
+    // a background launch still tells us it is a different run.
+    const resumed = history?.length > 1 || (group.launch?.isAsync && stop && group.launch.launchedAtEpoch > stop.stoppedAtEpoch);
+    const launch = resumed ? launchForRecord(history, observation) : group.launch;
     const launchKey = launch ? confirmedRequestKey(session, launch.promptNumber) : null;
     observationBucket(group, observation, session, launchRequest(launch), launchKey, JSON.stringify([group.id]), { withSummary: false });
     addActivity(group, { ...observationActivity, requestKey: launchKey });
@@ -471,8 +478,8 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
   // recorded activity: its SubagentStop (or the owner's Mark finished), the
   // foreground Agent call returning. (sdk_sessions.completed_at is not used: the
   // worker also sets it when its observer goes idle, so it does not prove the
-  // conversation ended.) Any captured
-  // tool call or observation after that evidence means the agent resumed.
+  // conversation ended.) A later background launch, tool call or observation
+  // means the agent resumed.
   function subagentFinish(group) {
     const evidence = [];
     const stop = agentStopFor(stops, group.platformSource, group.contentSessionId, group.agentId);
