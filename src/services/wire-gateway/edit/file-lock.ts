@@ -34,12 +34,10 @@ import { captureProcessStartToken, isSameProcess } from '../../../shared/process
 const FILE_LOCK_EMPTY_STALE_MS = 10_000;
 /**
  * How long a waiter waits for a live holder before failing loudly with the
- * holder's pid. The longest critical sections are Library changes, which
- * read and write a few config files (measured: at most 7.1 ms per hold of
- * library.json's lock across the harness-installers and codex-cli-installer
- * tests); 15 s, kept from Phase 2's routes.json lock, leaves room for a
- * disk thousands of times slower, while a user command blocked behind a
- * hung holder still reports it instead of hanging.
+ * holder's pid. A critical section reads and writes a few small config
+ * files, a matter of milliseconds; 15 s leaves room for a disk thousands of
+ * times slower, while a user command blocked behind a hung holder still
+ * reports it instead of hanging.
  */
 const FILE_LOCK_MAX_WAIT_MS = 15_000;
 /** Poll interval while waiting: at most 100 stat/read calls a second, and a released lock is taken within 10 ms. */

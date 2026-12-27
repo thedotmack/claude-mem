@@ -46,7 +46,9 @@ always connected this way, so nothing is recorded twice.
 
 `disconnect` restores each value `connect` changed. A value you changed by hand
 since is left as it is and reported. It removes the agent's routes; when the
-last route goes, the gateway stops.
+last route goes, the gateway stops. Until you disconnect, `connect` keeps a copy
+of the config it changed under `<data dir>/wire-gateway/`, readable only by you,
+because an agent's config can hold its API key.
 
 ### Run an agent that is set by environment only
 
