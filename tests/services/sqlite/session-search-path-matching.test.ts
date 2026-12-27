@@ -26,6 +26,9 @@ describe('isDirectChild path matching', () => {
     ['Src/file.ts', 'src', false],
     ['app/api-v2/router.py', '/Users/dev/project/app/api', false],
     ['src/components-old/Button.tsx', '/project/src/components', false],
+    ['src/button.ts', 'packages/widget/src', false],
+    ['api/router.py', 'app/api', false],
+    ['packages/widget/src/button.ts', 'packages/widget/src', true],
   ] as const)('matches %j within %j: %j', (file, folder, expected) => {
     expect(isDirectChild(file, folder)).toBe(expected);
   });
