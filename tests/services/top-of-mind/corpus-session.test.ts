@@ -9,7 +9,9 @@ import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { markTopOfMind } from '../../../src/services/top-of-mind/top-of-mind.js';
 import { TOP_OF_MIND_CORPUS_MAX_TOKENS, corpusTokens, readCorpusState } from '../../../src/services/top-of-mind/corpus.js';
-import { TopOfMindCorpusService, corpusSessionKeyId, type TopOfMindCorpusSessionKey } from '../../../src/services/top-of-mind/corpus-session.js';
+import {
+  TOP_OF_MIND_CORPUS_BACKOFF_MAX_MS, TOP_OF_MIND_CORPUS_BACKOFF_MIN_MS, TopOfMindCorpusService, corpusSessionKeyId, type TopOfMindCorpusSessionKey,
+} from '../../../src/services/top-of-mind/corpus-session.js';
 
 const KEY: TopOfMindCorpusSessionKey = {
   profile: '', configDir: '/cfg/a', cwd: '/observer-sessions', model: 'haiku', thinking: '{"type":"disabled"}', systemHash: 'h', ttl: '1h',
@@ -139,6 +141,57 @@ describe('TopOfMindCorpusService', () => {
     await service.runNow();
     expect(turns).toHaveLength(1);
     expect(service.freshHead(KEY)?.sessionId).toBe('session-1');
+  });
+
+  it('waits after a failed turn, doubling to an hour, and clears the wait on success', async () => {
+    markTopOfMind(store, { kind: 'how', node: 'plan', text: 'plan it' });
+    let clock = 1_000_000;
+    let fail = true;
+    let calls = 0;
+    const timed = new TopOfMindCorpusService({
+      db: () => store.db, localDeviceId: () => 'device-a', path: join(dir, 'timed.json'), now: () => clock,
+    });
+    const flaky = async () => {
+      calls++;
+      if (fail) throw new Error('provider refused');
+      return { sessionId: `ok-${calls}` };
+    };
+    timed.requestPrime({ key: KEY, runTurn: flaky });
+    await timed.runNow();
+    expect(calls).toBe(1);
+    timed.requestPrime({ key: KEY, runTurn: flaky });
+    await timed.runNow();
+    expect(calls).toBe(1);
+    clock += TOP_OF_MIND_CORPUS_BACKOFF_MIN_MS;
+    await timed.runNow();
+    expect(calls).toBe(2);
+    // Second failure in a row: twice the wait.
+    clock += TOP_OF_MIND_CORPUS_BACKOFF_MIN_MS;
+    await timed.runNow();
+    expect(calls).toBe(2);
+    clock += TOP_OF_MIND_CORPUS_BACKOFF_MIN_MS;
+    await timed.runNow();
+    expect(calls).toBe(3);
+    // Many failures never wait past the cap.
+    for (let n = 0; n < 10; n++) {
+      clock += TOP_OF_MIND_CORPUS_BACKOFF_MAX_MS;
+      await timed.runNow();
+    }
+    expect(calls).toBe(13);
+    fail = false;
+    clock += TOP_OF_MIND_CORPUS_BACKOFF_MAX_MS;
+    await timed.runNow();
+    expect(calls).toBe(14);
+    expect(timed.freshHead(KEY)?.sessionId).toBe('ok-14');
+    // A success clears the wait: the next failure waits one minute again.
+    fail = true;
+    timed.markStale(KEY);
+    await timed.runNow();
+    expect(calls).toBe(15);
+    clock += TOP_OF_MIND_CORPUS_BACKOFF_MIN_MS;
+    await timed.runNow();
+    expect(calls).toBe(16);
+    timed.stop();
   });
 
   it('primes again after a head could not be resumed', async () => {

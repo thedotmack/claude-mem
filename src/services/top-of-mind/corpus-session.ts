@@ -13,7 +13,9 @@
  * - re-prime: when the corpus needs one (corpusNeedsReprime) or a head failed
  *   to resume; the corpus is rebuilt with only its live entries.
  * One job runs at a time per service (single flight). A provider that is held,
- * top of mind turned off, or an empty corpus runs nothing.
+ * top of mind turned off, or an empty corpus runs nothing. A key whose turn
+ * failed waits before its next one (1 minute, doubling to 1 hour, cleared by a
+ * turn that succeeds), so a failing provider is not sent the corpus on every prompt.
  */
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
@@ -37,6 +39,11 @@ export interface TopOfMindCorpusSessionKey {
   systemHash: string;
   ttl: '5m' | '1h';
 }
+
+/** The wait after a key's first failed turn; each failure in a row doubles it. */
+export const TOP_OF_MIND_CORPUS_BACKOFF_MIN_MS = 60_000;
+/** The longest wait between failed turns. */
+export const TOP_OF_MIND_CORPUS_BACKOFF_MAX_MS = 3_600_000;
 
 export function corpusSessionKeyId(key: TopOfMindCorpusSessionKey): string {
   return createHash('sha256').update(JSON.stringify([
@@ -72,6 +79,8 @@ export class TopOfMindCorpusService {
   private state: TopOfMindCorpusState | null = null;
   private readonly launches = new Map<string, TopOfMindCorpusLaunch>();
   private readonly stale = new Set<string>();
+  /** Keys whose last turn failed: how many in a row, and when the next may run. */
+  private readonly failures = new Map<string, { count: number; until: number }>();
   private running: Promise<void> | null = null;
   private pending = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -194,8 +203,11 @@ export class TopOfMindCorpusService {
     }
     if (this.options.mayRun && !this.options.mayRun()) return;
     if (corpus.entries.length === 0) return;
+    const now = this.options.now ?? Date.now;
     for (const [id, launch] of this.launches) {
       if (launch.mayRun && !launch.mayRun()) continue;
+      const failure = this.failures.get(id);
+      if (failure && now() < failure.until) continue;
       const head = corpus.heads[id];
       const fresh = head && !this.stale.has(id) && !reprime;
       if (fresh && head.entryCount === corpus.entries.length) continue;
@@ -205,12 +217,16 @@ export class TopOfMindCorpusService {
         const result = fresh
           ? await launch.runTurn({ prompt: `${renderCorpusEntriesFrom(corpus, head.entryCount)}\n\nReply OK.`, resume: head.sessionId })
           : await launch.runTurn({ prompt: `${renderCorpusPrefix(corpus)}\n\nReply OK.` });
-        corpus.heads[id] = { sessionId: result.sessionId, entryCount: corpus.entries.length, primedAt: (this.options.now ?? Date.now)() };
+        corpus.heads[id] = { sessionId: result.sessionId, entryCount: corpus.entries.length, primedAt: now() };
         this.stale.delete(id);
+        this.failures.delete(id);
         writeCorpusState(this.options.path, corpus);
         this.options.onJob?.({ action, outcome: 'ok', durationMs: Date.now() - started, entries: corpus.entries.length, tokens: tokensOf(corpus), cacheWriteTokens: result.cacheWriteTokens });
       } catch (error) {
-        logger.debug('WORKER', `top of mind: corpus ${action} failed`, { error: error instanceof Error ? error.message : String(error) });
+        const count = (failure?.count ?? 0) + 1;
+        const wait = Math.min(TOP_OF_MIND_CORPUS_BACKOFF_MIN_MS * 2 ** (count - 1), TOP_OF_MIND_CORPUS_BACKOFF_MAX_MS);
+        this.failures.set(id, { count, until: now() + wait });
+        logger.debug('WORKER', `top of mind: corpus ${action} failed`, { error: error instanceof Error ? error.message : String(error), retryInMs: wait });
         this.options.onJob?.({ action, outcome: 'failed', durationMs: Date.now() - started, entries: corpus.entries.length, tokens: tokensOf(corpus) });
       }
     }
