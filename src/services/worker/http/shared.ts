@@ -386,6 +386,9 @@ export async function ingestSessionInit(
   }
 
   const nativePromptId = payload.nativePromptId;
+  // Both live paths know the submitting thread. A transcript import can
+  // have a native turn ID without that evidence.
+  const submittedByAgentId = payload.agentId ?? MAIN_THREAD_AGENT_ID;
   const normalizedSdkPrompt = cleanedPrompt.startsWith('/') ? cleanedPrompt.substring(1) : cleanedPrompt;
   // A native slash-only ask is still a real turn. Keep its cleaned text
   // when SDK normalization would erase it; legacy normalization is unchanged.
@@ -393,7 +396,8 @@ export async function ingestSessionInit(
   let nativeAnchor: { id: number; promptNumber: number; duplicate: boolean } | undefined;
   if (nativePromptId) {
     try {
-      nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER, { createdAtEpoch: payload.enqueuedAtEpochMs });
+      nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt,
+        rawPrompt || MEDIA_PROMPT_PLACEHOLDER, { createdAtEpoch: payload.enqueuedAtEpochMs, submittedByAgentId });
     } catch (error) {
       if (error instanceof Error && error.message === 'Native prompt identity was reused with different text') {
         return { status: 'conflict', error: error.message };
@@ -493,7 +497,7 @@ export async function ingestSessionInit(
     store.reopenCompletedSession(sessionDbId);
     savedUserPromptId = store.saveUserPrompt(
       contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, payload.enqueuedAtEpochMs,
-      telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID,
+      submittedByAgentId,
     );
   }
   // Saved: the hand-off point. Synchronously, before the generator kick.
