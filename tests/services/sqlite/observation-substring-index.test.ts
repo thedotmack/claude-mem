@@ -22,18 +22,20 @@ it('preserves observation fallback matches and paging when using indexed candida
     const inText = add('PRECHECKPOINTING', '確認 preverifiable', 1);
     const rawFact = add('Legacy fact', '確認 preverifiable', 2);
     const rawConcept = add('Legacy concept', '確認 preverifiable', 3);
-    add('checkpointing in the wrong entry', 'no second term', 4);
-    add('確認', 'anchor behind a NUL\0checkpointing', 5);
+    const rawObject = add('Legacy object', '確認 preverifiable', 4);
+    add('checkpointing in the wrong entry', 'no second term', 5);
+    add('確認', 'anchor behind a NUL\0checkpointing', 6);
     const update = store.db.query('UPDATE observations SET facts = ?, concepts = ? WHERE id = ?');
     update.run('[{"legacycheckpointingkey":"ignored"}]', '[]', rawFact);
     update.run('[]', '[{"key":"legacycheckpointingvalue"}]', rawConcept);
+    update.run('{"legacycheckpointingobject":"ignored"}', '[]', rawObject);
 
     const search = new SessionSearch(store.db);
     const page = (query: string, offset: number) => search.searchObservations(query, {
       project: 'demo', orderBy: 'date_asc', limit: 1, offset,
     }).map(row => row.id);
-    const pages = (query: string) => [0, 1, 2, 3].map(offset => page(query, offset));
-    const expected = [[inText], [rawFact], [rawConcept], []];
+    const pages = (query: string) => [0, 1, 2, 3, 4].map(offset => page(query, offset));
+    const expected = [[inText], [rawFact], [rawConcept], [rawObject], []];
     const queries = ['checkpointing 確認', 'checkpointing verifiable'];
     for (const query of queries) expect(pages(query)).toEqual(expected);
     await search.initializeMemorySubstringIndexes();
