@@ -112,6 +112,14 @@ export function topOfMindProvider(source: TopOfMindAskSource): string | null {
   return isQuotaCooldownHolding(provider, Date.now(), claudeProfile === undefined ? undefined : { claudeProfile }) ? null : provider;
 }
 
+/**
+ * The cmem.ai gateway: OpenRouter-shaped at a cmem.ai URL ('cmem' is its legacy
+ * provider name). It keeps the short layout until it is confirmed to pass caching.
+ */
+export function isTopOfMindGatewayTarget(provider: string, target: { provider: string; url: string }): boolean {
+  return provider === 'cmem' || (target.provider === 'openrouter' && isCmemGatewayUrl(target.url));
+}
+
 /** The provider family for telemetry: a closed set, never a model name or a key. */
 function providerLabel(provider: string, authMethod: string | undefined): string {
   if (provider === 'claude') return authMethod === 'api-key' ? 'claude_api_key' : 'claude_plan';
@@ -151,7 +159,7 @@ async function askWithPath(
     }
     // The cmem.ai gateway is OpenRouter-shaped at a cmem.ai URL ('cmem' is its legacy name). It
     // keeps the short layout until it is confirmed to pass caching (cmem.ai's follow-up).
-    const gateway = provider === 'cmem' || (target.provider === 'openrouter' && isCmemGatewayUrl(target.url));
+    const gateway = isTopOfMindGatewayTarget(provider, target);
     const apiLabel = gateway ? 'cmem' : label;
     const fixedPrefix = corpus !== undefined && !gateway && corpus.entryCount > 0;
     let usage: TopOfMindUsage | undefined;
