@@ -24,6 +24,20 @@ test('gh pr create records the pull request URL and its title', () => {
   assert.deepEqual(productsFromToolUse(searched), []);
 });
 
+test('a pull request title keeps every part of a shell word that is quoted in pieces', () => {
+  for (const [argument, title] of [
+    [String.raw`'fix: don'\''t crash on an empty list'`, "fix: don't crash on an empty list"],
+    [`'fix: don'"'"'t crash on an empty list'`, "fix: don't crash on an empty list"],
+    [String.raw`fix:\ empty\ list`, 'fix: empty list'],
+    [String.raw`"fix: keep \"name\" literal"`, 'fix: keep "name" literal'],
+    ['wip;', 'wip'],
+  ]) {
+    const command = `gh pr create --title ${argument} --body x`;
+    const [product] = productsFromToolUse(call({ tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/pull/42\n' }) }));
+    assert.equal(product.title, title, command);
+  }
+});
+
 test('gh records a pull request opened with -R before the command, with its `new` alias, or with a token set for it', () => {
   for (const command of [
     'gh -R o/r pr create --title "Add work product"',
