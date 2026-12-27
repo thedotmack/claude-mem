@@ -97,12 +97,17 @@ export async function localChatObserver(requestedModel?: string, timeoutsMs = OL
       (info.capabilities && !info.capabilities.includes('completion'))) continue;
     return {
       model,
-      async observe(system, evidence, format) {
-        const result = await request<{ response: string; done: boolean; done_reason?: string }>('/api/generate', {
+      async observe(system, evidence, format, onUsage) {
+        const result = await request<{
+          response: string; done: boolean; done_reason?: string; prompt_eval_count?: number; eval_count?: number;
+        }>('/api/generate', {
           model, system, prompt: evidence, stream: false, format,
           options: { temperature: 0, num_predict: NUM_PREDICT, num_ctx: NUM_CTX },
         }, timeoutsMs.generate);
         if (typeof result.response !== 'string') throw new Error('Local Ollama returned an invalid response.');
+        // Ollama's own counts for this answer (prompt tokens evaluated, tokens written); a model answering from its cache reports fewer.
+        const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
+        onUsage?.({ inputTokens: count(result.prompt_eval_count), outputTokens: count(result.eval_count) });
         if (!result.done || result.done_reason === 'length') {
           throw new IncompleteObserverOutputError('Local observer output was incomplete. This turn was not saved.');
         }
