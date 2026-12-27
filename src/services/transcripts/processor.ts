@@ -15,6 +15,7 @@ import { projectsQueryString, projectsQueryValues } from '../../shared/project-l
 import { spoolHookEvent } from '../../cli/spool-hook-event.js';
 import { ingestObservation, ingestSummarize } from '../worker/http/shared.js';
 import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
+import { CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
 import { boundValidationIssues, buildQualifiedToolError, parseValidationIssues } from '../../integrations/tool-call-issues.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 
@@ -80,6 +81,7 @@ export interface TranscriptFileContext {
   /** Real host identity from the header, including non-UUID session IDs. */
   sessionId?: string;
   codexForkStarted?: boolean;
+  codexImportedTurn?: string | null;
   /** Every session this file's lines fed, content session id → platform source. */
   sessions?: Map<string, string>;
 }
@@ -94,6 +96,26 @@ function startsCodexChild(entry: unknown, child: string): boolean {
   return getValueByPath(entry, 'type') === 'event_msg'
     && getValueByPath(entry, 'payload.type') === 'thread_settings_applied'
     && getValueByPath(entry, 'payload.thread_id') === child;
+}
+
+/** Codex Desktop copies another agent's turns into the rollout. Only the
+ * boundary events name the import; its messages and tools look native. */
+function skipCodexImport(entry: unknown, file: TranscriptFileContext): boolean {
+  if (file.codexImportedTurn === undefined) file.codexImportedTurn = null;
+  if (getValueByPath(entry, 'type') !== 'event_msg') return file.codexImportedTurn !== null;
+  const type = getValueByPath(entry, 'payload.type');
+  const id = getValueByPath(entry, 'payload.turn_id');
+  if (typeof id === 'string' && id) {
+    const imported = id.startsWith(CODEX_IMPORTED_TURN_PREFIX);
+    // A native start also ends an interrupted import. A late completion of
+    // the copy must not close that native turn or clear its pending tools.
+    if (type === 'task_started') file.codexImportedTurn = imported ? id : null;
+    if (imported && (type === 'task_complete' || type === 'turn_completed' || type === 'turn_aborted')) {
+      if (file.codexImportedTurn === id) file.codexImportedTurn = null;
+      return true;
+    }
+  }
+  return file.codexImportedTurn !== null;
 }
 
 /** How many subagent rollouts the processor remembers past their last turn. */
@@ -177,6 +199,7 @@ export class TranscriptEventProcessor {
     file.cwd = undefined;
     file.sessionId = undefined;
     file.codexForkStarted = undefined;
+    file.codexImportedTurn = undefined;
   }
 
   /** A transcript that is gone: its outstanding tool calls are dropped, and it lends none to other files. */
@@ -196,37 +219,50 @@ export class TranscriptEventProcessor {
     return new Set([...Object.keys(file.pendingTools ?? {}), ...(this.fileSessionKeys.get(file) ?? [])]);
   }
 
-  restoreCodexFork(
+  restoreCodexContext(
     header: unknown,
     file: TranscriptFileContext,
     watch: WatchTarget,
     schema: TranscriptSchema,
-    started?: boolean
+    started?: boolean,
+    importedTurn?: string | null
   ) {
-    if (schema.name !== 'codex') return;
+    if (schema.name !== 'codex' || getValueByPath(header, 'type') !== 'session_meta') return;
+    const sessionId = getValueByPath(header, 'payload.id');
+    if (typeof sessionId !== 'string' || !sessionId) return;
     const child = codexForkChild(header);
-    if (!child) return;
-    file.codexForkStarted = started ?? false;
-    if (started !== undefined) return;
+    if (importedTurn !== undefined && (!child || started !== undefined)) {
+      file.codexImportedTurn = importedTurn;
+      if (child) file.codexForkStarted = started;
+      return;
+    }
 
-    const key = this.getSessionKey(watch, child);
+    // On the first append at an old cursor or startAtEnd, recover only the
+    // native context. An older watcher could have saved the copy's cwd or calls.
+    file.codexImportedTurn = null;
+    if (child) file.codexForkStarted = false;
+    const key = this.getSessionKey(watch, sessionId);
     const pending = file.pendingTools?.[key];
     file.pendingTools = {};
-    file.cwd = undefined;
+    const cwd = getValueByPath(header, 'payload.cwd');
+    file.cwd = typeof cwd === 'string' && cwd.trim() ? cwd : undefined;
     return async (line: string) => {
-      if (!file.codexForkStarted) {
+      if (child && !file.codexForkStarted) {
         if (line.includes('thread_settings_applied') && startsCodexChild(JSON.parse(line), child)) file.codexForkStarted = true;
         return;
       }
-      if (!line.includes('turn_context') && !(pending && line.includes('call_id'))) return;
+      if (!line.includes('turn_context') && !(pending && line.includes('call_id'))
+        && !line.includes('task_started') && !line.includes(CODEX_IMPORTED_TURN_PREFIX)) return;
       const entry = JSON.parse(line);
+      if (skipCodexImport(entry, file)) return;
       if (entry?.type === 'turn_context' && typeof entry.payload?.cwd === 'string' && entry.payload.cwd.trim()) {
         file.cwd = entry.payload.cwd;
       }
       const id = entry?.payload?.call_id;
       if (pending && typeof id === 'string' && Object.hasOwn(pending, id)
         && schema.events.some(event => event.action === 'tool_use' && matchesRule(entry, event.match, schema))) {
-        (file.pendingTools![key] ??= {})[id] = pending[id];
+        // Bind the saved call to its native directory before a later turn moves.
+        (file.pendingTools![key] ??= {})[id] = { ...pending[id], cwd: file.cwd };
       }
     };
   }
@@ -245,6 +281,7 @@ export class TranscriptEventProcessor {
         return;
       }
       if (!file.sessionId && codexForkChild(entry)) file.codexForkStarted = false;
+      if (skipCodexImport(entry, file)) return;
     }
     for (const event of schema.events) {
       if (!matchesRule(entry, event.match, schema)) continue;
