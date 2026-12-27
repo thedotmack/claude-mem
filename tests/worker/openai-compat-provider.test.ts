@@ -20,6 +20,7 @@ import {
   armFailoverTargetCooldown,
   resetFailoverTargetCooldownsForTesting,
 } from '../../src/services/worker/openai-compat-failover.js';
+import { getReservedSlotCount, getParkedSlotWaiterCount } from '../../src/supervisor/process-registry.js';
 import { shouldRotateKey } from '../../src/shared/api-key-pool.js';
 import {
   ClassifiedProviderError,
@@ -3260,8 +3261,8 @@ class FailoverHarnessProvider extends OpenAICompatProvider {
     this.calls.push({ url: config.apiUrl, model: config.model, key: apiKey });
     return this.handler(config.apiUrl, config.model, apiKey);
   }
-  runQuery(config: OpenAICompatConfig) {
-    return this.query([{ role: 'user', content: 'obs' }], config, undefined, undefined, undefined, { kind: 'observation', sessionId: 1 });
+  runQuery(config: OpenAICompatConfig, signal?: AbortSignal) {
+    return this.query([{ role: 'user', content: 'obs' }], config, signal, undefined, undefined, { kind: 'observation', sessionId: 1 });
   }
   getSummaryModel(config: OpenAICompatConfig, settings: SettingsDefaults) { return this.resolveSummaryModel(config, settings); }
   getSessionConfig(session: ActiveSession, host?: { cwd?: string }) { return this.configForSession(session, host); }
@@ -3270,6 +3271,7 @@ class FailoverHarnessProvider extends OpenAICompatProvider {
 describe('openai-compatible pre-work failover pool (C2+C3)', () => {
   const FAILOVER_ENV = [
     ...ENV_KEYS,
+    'CLAUDE_MEM_MAX_CONCURRENT_AGENTS',
     'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS',
     'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET',
     'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL',
@@ -3300,6 +3302,61 @@ describe('openai-compatible pre-work failover pool (C2+C3)', () => {
       if (savedEnv[k] === undefined) delete process.env[k];
       else process.env[k] = savedEnv[k];
     }
+  });
+
+  it('bounds loopback dispatch across sessions and cancels parked calls before sending', async () => {
+    process.env.CLAUDE_MEM_MAX_CONCURRENT_AGENTS = '1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'http://127.0.0.1:8080/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'local';
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const first = new FailoverHarnessProvider(async () => {
+      await blocked;
+      return { content: 'first' };
+    });
+    const next = new FailoverHarnessProvider(async () => ({ content: 'next' }));
+    const config = first.getConfig();
+    const active = first.runQuery(config);
+    const abort = new AbortController();
+    try {
+      await Bun.sleep(0);
+      expect(first.calls).toHaveLength(1);
+      const waiting = next.runQuery(config, abort.signal);
+      await Bun.sleep(0);
+      abort.abort();
+      await expect(waiting).rejects.toThrow();
+      expect(next.calls).toHaveLength(0);
+      expect(getParkedSlotWaiterCount()).toBe(0);
+      expect(getReservedSlotCount()).toBe(1);
+      const resumed = next.runQuery(config);
+      await Bun.sleep(0);
+      expect(next.calls).toHaveLength(0);
+      release();
+      expect((await resumed).content).toBe('next');
+    } finally {
+      release();
+      await active;
+    }
+    expect(getReservedSlotCount()).toBe(0);
+    expect(next.calls).toHaveLength(1);
+  });
+
+  it('releases a failed local dispatch and leaves remote calls outside the agent pool', async () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'http://localhost:8080/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'local';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'test-key';
+    const provider = new FailoverHarnessProvider(async url => {
+      if (url.includes('localhost')) {
+        expect(getReservedSlotCount()).toBe(1);
+        throw new Error('bridge failed');
+      }
+      expect(getReservedSlotCount()).toBe(0);
+      return { content: 'remote' };
+    });
+    await expect(provider.runQuery(provider.getConfig())).rejects.toThrow('bridge failed');
+    expect(getReservedSlotCount()).toBe(0);
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://remote.example/v1';
+    expect((await provider.runQuery(provider.getConfig())).content).toBe('remote');
   });
 
   it('hops in-place on 429, records rememberServedModel/rememberModelRefused on actual candidate, and protects primary from secondary 401 (both fresh and pre-cooled primary)', async () => {
