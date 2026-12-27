@@ -62,10 +62,12 @@ import {
   existsSync,
   fchmodSync,
   fsyncSync,
+  ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -146,53 +148,75 @@ function renameWithWindowsRetry(from, to, rename = renameSync, onWindows = IS_WI
     }
   }
 }
-function writeBufferAtomic(filepath, payload, options = {}) {
-  const resolved = resolveSymlinkWriteTarget(filepath);
-  ensureDirectoryExists(dirname(resolved));
-  const dir = dirname(resolved);
-  const base = basename(resolved);
-  const tmpPath = join(dir, `.${base}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
-  let mode = options.mode;
-  if (mode === void 0) {
+function writeJsonFileAtomic(filepath, data, options = {}) {
+  writeFileAtomic(filepath, Buffer.from(JSON.stringify(data, null, 2) + "\n", "utf-8"), { ...options, writeHardLinksInPlace: false });
+}
+function atomicTempFilePath(resolvedTargetPath) {
+  return join(dirname(resolvedTargetPath), `.${basename(resolvedTargetPath)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+}
+function isAtomicTempFileNameOf(fileName, targetBaseName) {
+  const prefix = `.${targetBaseName}.`;
+  return fileName.startsWith(prefix) && /^[0-9]+\.[0-9a-f]+\.tmp$/.test(fileName.slice(prefix.length));
+}
+function removeStaleAtomicTempFiles(resolvedTargetPath) {
+  const dir = dirname(resolvedTargetPath);
+  const base = basename(resolvedTargetPath);
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!isAtomicTempFileNameOf(entry, base)) continue;
     try {
-      mode = statSync(resolved).mode & 511;
+      const entryPath = join(dir, entry);
+      if (now - statSync(entryPath).mtimeMs > STALE_ATOMIC_TEMP_FILE_AGE_MS) unlinkSync(entryPath);
     } catch {
     }
   }
+}
+function writeAllBytes(fd, payload, position) {
+  let written = 0;
+  while (written < payload.length) {
+    const n = writeSync(fd, payload, written, payload.length - written, position === null ? null : position + written);
+    if (n === 0) {
+      throw new Error(`writeSync stalled at ${written}/${payload.length} bytes`);
+    }
+    written += n;
+  }
+}
+function fsyncDirectory(dir) {
+  if (IS_WINDOWS_PLATFORM) return;
+  let dirFd;
+  try {
+    dirFd = openSync(dir, "r");
+    fsyncSync(dirFd);
+  } catch (dirSyncErr) {
+    const dirSyncError = dirSyncErr instanceof Error ? dirSyncErr : new Error(String(dirSyncErr));
+    emitDiagnostic(`claude-mem: directory fsync failed for ${dir}: ${dirSyncError.message}
+`);
+  } finally {
+    if (dirFd !== void 0) {
+      try {
+        closeSync(dirFd);
+      } catch {
+      }
+    }
+  }
+}
+function writeSyncedTempFile(resolvedTargetPath, payload, mode) {
+  const tmpPath = atomicTempFilePath(resolvedTargetPath);
   let fd;
   try {
     fd = mode !== void 0 ? openSync(tmpPath, "wx", mode) : openSync(tmpPath, "wx");
     if (mode !== void 0 && !IS_WINDOWS_PLATFORM) fchmodSync(fd, mode);
-    let written = 0;
-    while (written < payload.length) {
-      const n = writeSync(fd, payload, written, payload.length - written);
-      if (n === 0) {
-        throw new Error(`writeSync stalled at ${written}/${payload.length} bytes`);
-      }
-      written += n;
-    }
+    writeAllBytes(fd, payload, null);
     fsyncSync(fd);
     closeSync(fd);
     fd = void 0;
-    renameWithWindowsRetry(tmpPath, resolved);
-    if (!IS_WINDOWS_PLATFORM) {
-      let dirFd;
-      try {
-        dirFd = openSync(dir, "r");
-        fsyncSync(dirFd);
-      } catch (dirSyncErr) {
-        const dirSyncError = dirSyncErr instanceof Error ? dirSyncErr : new Error(String(dirSyncErr));
-        emitDiagnostic(`claude-mem: directory fsync failed for ${dir}: ${dirSyncError.message}
-`);
-      } finally {
-        if (dirFd !== void 0) {
-          try {
-            closeSync(dirFd);
-          } catch {
-          }
-        }
-      }
-    }
+    return tmpPath;
   } catch (err) {
     if (fd !== void 0) {
       try {
@@ -207,10 +231,73 @@ function writeBufferAtomic(filepath, payload, options = {}) {
     throw err;
   }
 }
-function writeJsonFileAtomic(filepath, data, options = {}) {
-  writeBufferAtomic(filepath, Buffer.from(JSON.stringify(data, null, 2) + "\n", "utf-8"), options);
+function writeHardLinkedFileInPlace(resolvedTargetPath, payload, mode, modeIsForced) {
+  let targetFd;
+  try {
+    targetFd = openSync(resolvedTargetPath, "r+");
+  } catch (err) {
+    const code = err.code;
+    if (code === "EACCES" || code === "EPERM") return false;
+    throw err;
+  }
+  let tmpPath;
+  try {
+    tmpPath = writeSyncedTempFile(resolvedTargetPath, payload, mode);
+  } catch (err) {
+    try {
+      closeSync(targetFd);
+    } catch {
+    }
+    throw err;
+  }
+  try {
+    writeAllBytes(targetFd, payload, 0);
+    ftruncateSync(targetFd, payload.length);
+    if (modeIsForced && mode !== void 0) fchmodSync(targetFd, mode);
+    fsyncSync(targetFd);
+  } catch (err) {
+    try {
+      closeSync(targetFd);
+    } catch {
+    }
+    const error62 = err instanceof Error ? err : new Error(String(err));
+    throw new Error(`${error62.message}; the new text is kept in ${tmpPath}`, { cause: error62 });
+  }
+  closeSync(targetFd);
+  try {
+    unlinkSync(tmpPath);
+  } catch {
+  }
+  return true;
 }
-var IS_WINDOWS_PLATFORM, WINDOWS_RENAME_RETRY_CODES, WINDOWS_RENAME_RETRY_DELAYS_MS;
+function writeFileAtomic(filepath, payload, options = {}) {
+  const resolved = resolveSymlinkWriteTarget(filepath);
+  const dir = dirname(resolved);
+  ensureDirectoryExists(dir);
+  let existing;
+  try {
+    existing = statSync(resolved);
+  } catch {
+  }
+  const mode = options.mode ?? (existing ? Number(existing.mode) & 511 : void 0);
+  if (options.writeHardLinksInPlace !== false && existing && existing.isFile() && existing.nlink > 1 && writeHardLinkedFileInPlace(resolved, payload, mode, options.mode !== void 0)) {
+    removeStaleAtomicTempFiles(resolved);
+    return;
+  }
+  const tmpPath = writeSyncedTempFile(resolved, payload, mode);
+  try {
+    renameWithWindowsRetry(tmpPath, resolved);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+    }
+    throw err;
+  }
+  fsyncDirectory(dir);
+  if (options.writeHardLinksInPlace !== false) removeStaleAtomicTempFiles(resolved);
+}
+var IS_WINDOWS_PLATFORM, WINDOWS_RENAME_RETRY_CODES, WINDOWS_RENAME_RETRY_DELAYS_MS, STALE_ATOMIC_TEMP_FILE_AGE_MS;
 var init_atomic_json = __esm({
   "src/shared/atomic-json.ts"() {
     "use strict";
@@ -218,6 +305,7 @@ var init_atomic_json = __esm({
     IS_WINDOWS_PLATFORM = process.platform === "win32";
     WINDOWS_RENAME_RETRY_CODES = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
     WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80, 160, 320];
+    STALE_ATOMIC_TEMP_FILE_AGE_MS = 10 * 60 * 1e3;
   }
 });
 
@@ -504,7 +592,7 @@ function ensurePrivateDir(dirPath) {
   } catch {
   }
 }
-var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, OWNER_ONLY_DIR_MODE, paths;
+var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, MY_RULES_FILE_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, WIRE_GATEWAY_DIR, OWNER_ONLY_DIR_MODE, paths;
 var init_paths = __esm({
   "src/shared/paths.ts"() {
     "use strict";
@@ -519,10 +607,12 @@ var init_paths = __esm({
     MARKETPLACE_ROOT = join5(CLAUDE_CONFIG_DIR, "plugins", "marketplaces", "thedotmack");
     LOGS_DIR = join5(DATA_DIR, "logs");
     USER_SETTINGS_PATH = join5(DATA_DIR, "settings.json");
+    MY_RULES_FILE_PATH = join5(DATA_DIR, "MY-RULES.md");
     DB_FILENAME = "claude-mem.db";
     DB_PATH = join5(DATA_DIR, DB_FILENAME);
     OBSERVER_SESSIONS_DIR = join5(DATA_DIR, "observer-sessions");
     OBSERVER_SESSIONS_PROJECT = basename2(OBSERVER_SESSIONS_DIR);
+    WIRE_GATEWAY_DIR = join5(DATA_DIR, "wire-gateway");
     OWNER_ONLY_DIR_MODE = 448;
     paths = {
       dataDir: () => DATA_DIR,
@@ -552,7 +642,20 @@ var init_paths = __esm({
       corpora: () => join5(DATA_DIR, "corpora"),
       supervisorRegistry: () => join5(DATA_DIR, "supervisor.json"),
       envFile: () => join5(DATA_DIR, ".env"),
-      logsDir: () => LOGS_DIR
+      logsDir: () => LOGS_DIR,
+      wireGatewayRoutes: () => join5(WIRE_GATEWAY_DIR, "routes.json"),
+      wireGatewayConsent: () => join5(WIRE_GATEWAY_DIR, "consent.json"),
+      wireGatewayRedactKey: () => join5(WIRE_GATEWAY_DIR, "redact.key"),
+      wireGatewayPid: () => join5(WIRE_GATEWAY_DIR, "state", "wire-gateway.pid"),
+      wireGatewayPort: () => join5(WIRE_GATEWAY_DIR, "state", "wire-gateway.port"),
+      wireGatewayRuntime: () => join5(WIRE_GATEWAY_DIR, "state", "wire-gateway.runtime.json"),
+      wireGatewayProcessRegistry: () => join5(WIRE_GATEWAY_DIR, "state", "supervisor.json"),
+      wireGatewayMagpieFollowerState: () => join5(WIRE_GATEWAY_DIR, "state", "magpie-follower.json"),
+      wireGatewayPushEventLedger: () => join5(WIRE_GATEWAY_DIR, "state", "push-events.jsonl"),
+      /** Shared team gateway client keys (plan Phase 16): scrypt hashes and each key's server destination, 0600. */
+      wireGatewayClientKeys: () => join5(WIRE_GATEWAY_DIR, "keys", "keys.json"),
+      /** Shared team gateway: events waiting for (or delivered to) the claude-mem server runtime (plan Phase 16). */
+      wireGatewayOutbox: () => join5(WIRE_GATEWAY_DIR, "outbox")
     };
   }
 });
@@ -571,7 +674,11 @@ function escapeLineBreaks(value) {
 function escapeStackText(stack) {
   return "  " + stack.replace(/\r/g, "\\r").replace(/\n(?![ \t]+at )/g, "\\n");
 }
-var LogLevel, errorSink, Logger, logger;
+function redactWireClientKeys(line) {
+  if (!line.includes("cmw_")) return line;
+  return line.replace(WIRE_CLIENT_KEY_PATH_PATTERN, "/k/[REDACTED]").replace(WIRE_CLIENT_KEY_PATTERN, "cmw_[REDACTED]");
+}
+var LogLevel, errorSink, Logger, WIRE_CLIENT_KEY_SHAPE, WIRE_CLIENT_KEY_PATH_PATTERN, WIRE_CLIENT_KEY_PATTERN, logger;
 var init_logger = __esm({
   "src/utils/logger.ts"() {
     "use strict";
@@ -846,7 +953,7 @@ ${escapeStackText(data.stack)}`;
             contextStr = ` {${pairs.join(", ")}}`;
           }
         }
-        const logLine = `[${timestamp}] [${levelStr}] [${componentStr}] ${correlationStr}${escapeLineBreaks(message)}${contextStr}${dataStr}`;
+        const logLine = redactWireClientKeys(`[${timestamp}] [${levelStr}] [${componentStr}] ${correlationStr}${escapeLineBreaks(message)}${contextStr}${dataStr}`);
         if (this.logFilePath) {
           try {
             this.appendLine(this.logFilePath, logLine + "\n");
@@ -909,6 +1016,9 @@ ${err.stack ?? ""}
         this.error(component, `\u2717 ${message}`, context, data);
       }
     };
+    WIRE_CLIENT_KEY_SHAPE = "(?<![A-Za-z0-9_-])cmw_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])";
+    WIRE_CLIENT_KEY_PATH_PATTERN = new RegExp(`/k/${WIRE_CLIENT_KEY_SHAPE}`, "g");
+    WIRE_CLIENT_KEY_PATTERN = new RegExp(WIRE_CLIENT_KEY_SHAPE, "g");
     logger = new Logger();
   }
 });
@@ -1263,6 +1373,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_CODEX_PATH: "codex",
         CLAUDE_MEM_CODEX_REASONING_EFFORT: "low",
         CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS: "2",
+        CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: "0",
+        // 0 keeps field compression unchanged at every queue depth.
         CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: "8",
         CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: "32000",
         CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE: "1",
@@ -1400,6 +1512,8 @@ var init_SettingsDefaultsManager = __esm({
         // Claude Code mod (src/mods/auto-clear, in plugin/hooks/hooks-module.js): at CLAUDE_MEM_AUTO_CLEAR_PERCENT of the context window, Claude saves its work state, then /clear runs and a continuation prompt built from that save is sent ("continue" when the save left its blanks out). Off unless set to 'true'. Needs work state on
         CLAUDE_MEM_AUTO_CLEAR_PERCENT: "40",
         // Context window use (1-95) that starts the auto-clear. 40: the maintainer's choice (raised from 33 on 2026-11-17); src/mods/auto-clear/settings.ts keeps the same value
+        CLAUDE_MEM_ENDLESS_MODE_ENABLED: "false",
+        // Claude Code mod (src/mods/endless-mode, in plugin/hooks/hooks-module.js): after a turn, tool calls that have an observation leave the conversation and the observations' timeline rows stand in their place. Off unless set to 'true'. The Wire Gateway's Endless Mode is CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE
         CLAUDE_MEM_FILE_READ_GATE_ENABLED: "true",
         // 'false' = never block a full-file Read; the file's observation timeline is still added as context
         CLAUDE_MEM_LINE_ANCHORS_ENABLED: "false",
@@ -1760,8 +1874,50 @@ var init_SettingsDefaultsManager = __esm({
         // only 'true' (any case) is on; 'false' or any other value = never check for or install an update
         CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL: "",
         // Empty = the built-in release switch (DEFAULT_PROMOTED_RELEASE_URL in src/services/auto-update/auto-update-check.ts), so a saved settings.json never pins it; tests and the sandbox run point it at a local server or a file:// path in settings.json, since the updater never reads its environment variable
-        CLAUDE_MEM_PROJECT_NAME_SOURCE: "path"
+        CLAUDE_MEM_PROJECT_NAME_SOURCE: "path",
         // 'path' (default) = folder/git-root basename; 'git-remote' = stable org/repo slug from the git `origin` URL (survives directory renames). Opt-in; default preserves existing behavior.
+        // Mirrors the worker formula above, 100 ports lower: 37600–37699 sits below
+        // the worker (37700–37799) and the server runtime (37877+). 37677 on Windows.
+        CLAUDE_MEM_WIRE_GATEWAY_PORT: String(37600 + (process.getuid?.() ?? 77) % 100),
+        CLAUDE_MEM_WIRE_GATEWAY_HOST: "127.0.0.1",
+        CLAUDE_MEM_WIRE_GATEWAY_AUTOSTART: "true",
+        // worker starts the wire gateway at boot while routes.json has a route
+        CLAUDE_MEM_WIRE_GATEWAY_DRAIN_TIMEOUT_MS: "600000",
+        // stop/restart waits this long for in-flight streams before force-closing
+        CLAUDE_MEM_WIRE_GATEWAY_MAX_REQUEST_BYTES: "67108864",
+        // 64 MiB: largest request body the relay reads; larger ones get a protocol-native 413
+        CLAUDE_MEM_WIRE_GATEWAY_RETENTION_DAYS: "7",
+        // days of raw wire recordings (turns.jsonl) kept, when recording is consented to
+        CLAUDE_MEM_WIRE_GATEWAY_RECORDING: "",
+        // 'false' forces raw recording off; nothing here turns it on (consent.json decides)
+        CLAUDE_MEM_WIRE_GATEWAY_OUTBOUND_REDACTION: "false",
+        // routes without their own setting swap secrets for placeholders before the provider sees them
+        CLAUDE_MEM_WIRE_GATEWAY_FORWARD_SUBSCRIPTION_SIGNINS: "false",
+        // 'true' lifts D4 locally: subscription sign-ins are forwarded instead of refused
+        CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE: "false",
+        // routes without their own features.endlessMode fold finished work into one growing timeline (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_ROW_FORMAT: "timeline",
+        // how the timeline shows each observation: timeline | observation | observation-with-narrative (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_MEMORY_INJECTION: "true",
+        // captureSource:'wire' routes without their own features.memoryInjection get claude-mem context once per conversation (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_DURABLE_HEADER: "true",
+        // captureSource:'wire' routes without their own features.durableHeader get the owner's rules as a cached system block, changed only at a turn start (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_CONTEXT_TIMEOUT_MS: "1500",
+        // how long a conversation's first request waits for that context (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_MEMORY_SEARCH_TOOL: "false",
+        // routes without their own features.memorySearchTool get the hidden memory_search tool (extra billed rounds; read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_OTLP: "true",
+        // POST /v1/traces takes OTLP/HTTP JSON spans (magpie, GenAI emitters) into memory capture; 'false' answers 404 (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_MAGPIE_RECORDINGS_DIR: "",
+        // magpie's gateway-conversations folder to follow into memory capture; '' = off (`claude-mem wire magpie enable` sets it; read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_SHARED: "false",
+        // 'true' = shared team gateway: a second, team listener (SHARED_HOST:SHARED_PORT) where every request needs a client key in the base URL (/k/<key>/r/<route>); capture goes to each key's claude-mem server runtime; CLAUDE_MEM_WIRE_GATEWAY_HOST stays loopback (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_SHARED_HOST: "0.0.0.0",
+        // shared mode: the team listener's address (every interface by default; a client key is always required there, loopback peers included)
+        CLAUDE_MEM_WIRE_GATEWAY_SHARED_PORT: "",
+        // shared mode: the team listener's port, required when SHARED=true (the port a TLS proxy forwards to; never the loopback listener's)
+        CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS: ""
+        // shared mode: IPs/CIDR ranges (comma or space separated) other computers may connect from, judged on the socket address only; '' = every address; a malformed entry lets nothing in (read at gateway start)
       };
       static getAllDefaults() {
         return { ...this.DEFAULTS };
@@ -1780,7 +1936,7 @@ var init_SettingsDefaultsManager = __esm({
       static get(key) {
         const value = process.env[key] ?? this.DEFAULTS[key];
         if (key === "CLAUDE_MEM_WORKER_HOST") {
-          return this.normalizeWorkerHost(value);
+          return this.normalizeLoopbackHost(value);
         }
         if (key === "CLAUDE_MEM_DATA_DIR") {
           return expandHome(value);
@@ -1790,13 +1946,14 @@ var init_SettingsDefaultsManager = __esm({
       // 'localhost' resolves IPv6-first on modern Windows resolvers while
       // server.listen(port, 'localhost') binds ::1 only, so the hook client and
       // the worker can land on different loopback families (#2992). Pin the
-      // documented IPv4 loopback so every consumer of the setting agrees.
-      static normalizeWorkerHost(host) {
+      // documented IPv4 loopback so every consumer of the setting agrees (the
+      // worker's host here, the wire gateway's in its config.ts).
+      static normalizeLoopbackHost(host) {
         return host === "localhost" ? "127.0.0.1" : host;
       }
       static finalizeSettings(settings2, applyEnvOverrides, warn = console.warn) {
         const result = applyEnvOverrides ? this.applyEnvOverrides(settings2, warn) : settings2;
-        result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
+        result.CLAUDE_MEM_WORKER_HOST = this.normalizeLoopbackHost(result.CLAUDE_MEM_WORKER_HOST);
         const dataDir = result.CLAUDE_MEM_DATA_DIR?.trim();
         if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
           result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join7(expandHome(dataDir), "transcript-watch.json");
@@ -2374,7 +2531,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_INFISICAL, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, PREFILTER_RESEND, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY, ALPHANUMERIC_CHARACTERS, TOKEN_CHARACTERS, IDENTIFIER_CHARACTERS, SECRET_VALUE_CLASS, FIELD_QUOTE, SECRET_NAME_WORDS, SECRET_NAME_WORD_PATTERN, SECRET_ASSIGNMENT_AFTER_NAME, BARE_KEY_FIELD_PATTERN, URL_SCHEME_CHARACTERS, OUTBOUND_PLACEHOLDER, OUTBOUND_PLACEHOLDER_PATTERN, WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, SECRET_FIELD_NAME_PATTERN;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2433,6 +2590,7 @@ var init_redaction = __esm({
     PREFILTER_AZURE_KEY = /accountkey|sharedaccesskey/i;
     PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
     PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
+    PREFILTER_INFISICAL = /st\.[0-9a-f]{8}-[0-9a-f]{4}-/;
     PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
     PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
     PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
@@ -2440,44 +2598,63 @@ var init_redaction = __esm({
     PREFILTER_AUTHORIZATION = /authorization/i;
     PREFILTER_BEARER = /bearer/i;
     PREFILTER_BASIC = /basic/i;
+    PREFILTER_RESEND = /re_[1-9A-HJ-NP-Za-km-z]{8}_/;
     REDACTION_PREFILTERS = {
       cookie_header: (t) => PREFILTER_COOKIE.test(t),
       curl_cookie: (t) => PREFILTER_CURL_COOKIE.test(t),
       url_credentials: (t) => t.includes("://") && t.includes("@"),
       aws_access_key: (t) => t.includes("AKIA") || t.includes("ASIA"),
       aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+      posthog_key: (t) => t.includes("phx_"),
       aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
       azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
+      readme_key: (t) => t.includes("rdme_"),
       github_pat: (t) => t.includes("_") && PREFILTER_GITHUB_PAT.test(t),
       openai_key: (t) => t.includes("sk-"),
+      resend_key: (t) => PREFILTER_RESEND.test(t),
       anthropic_key: (t) => t.includes("sk-ant-"),
       slack_token: (t) => t.includes("xox") || t.includes("xapp-"),
+      sourcegraph_token: (t) => t.includes("sgp_") || t.includes("slk_"),
       telegram_bot_token: (t) => t.includes(":A"),
       jwt: (t) => t.includes("eyJ"),
+      langsmith_key: (t) => t.includes("lsv2_"),
       private_key_pem: (t) => t.includes("PRIVATE KEY"),
       stripe_key: (t) => t.includes("_live_") || t.includes("_test_") || t.includes("whsec_"),
+      shippo_token: (t) => t.includes("shippo_"),
       square_token: (t) => t.includes("EAAA") || t.includes("sq0"),
       google_api_key: (t) => t.includes("AIza"),
+      pinecone_key: (t) => t.includes("pcsk_"),
       google_oauth_token: (t) => t.includes("ya29."),
       google_oauth_secret: (t) => t.includes("GOCSPX-"),
+      duffel_token: (t) => t.includes("duffel_"),
       gitlab_token: (t) => PREFILTER_GITLAB.test(t),
       huggingface_token: (t) => t.includes("hf_"),
+      apify_token: (t) => t.includes("apify_api_"),
       replicate_token: (t) => t.includes("r8_"),
       planetscale_token: (t) => t.includes("pscale_"),
+      contentful_token: (t) => t.includes("CFPAT-"),
       npm_token: (t) => t.includes("npm_"),
       docker_pat: (t) => t.includes("dckr_"),
+      onepassword_token: (t) => t.includes("ops_eyJ") || t.includes("A3-"),
       linear_key: (t) => t.includes("lin_api_"),
       notion_token: (t) => t.includes("ntn_") || t.includes("secret_"),
+      buildkite_token: (t) => t.includes("bkua_"),
       sendgrid_key: (t) => t.includes("SG."),
       brevo_key: (t) => t.includes("sib-"),
+      age_secret_key: (t) => t.includes("AGE-SECRET-KEY-1"),
       digitalocean_token: (t) => t.includes("_v1_"),
       shopify_token: (t) => t.includes("shp") && t.includes("_"),
+      circleci_token: (t) => t.includes("CCIPAT_"),
       pypi_token: (t) => t.includes("pypi-AgE"),
       rubygems_key: (t) => t.includes("rubygems_"),
+      frameio_token: (t) => t.includes("fio-u-"),
       databricks_token: (t) => t.includes("dapi"),
+      clojars_token: (t) => t.includes("CLOJARS_"),
       vault_token: (t) => t.includes("hvs.") || t.includes("hvb."),
+      terraform_cloud_token: (t) => t.includes(".atlasv1."),
       nvidia_nim_key: (t) => t.includes("nvapi-"),
       runcrate_key: (t) => t.includes("rc_live_"),
+      infracost_key: (t) => t.includes("ico-"),
       cloudflare_token: (t) => t.includes("cfk_") || t.includes("cfut_") || t.includes("cfat_"),
       netlify_token: (t) => t.includes("nfp_") || t.includes("nfc_") || t.includes("nfo_"),
       vercel_token: (t) => t.includes("vc") && t.includes("_"),
@@ -2486,16 +2663,21 @@ var init_redaction = __esm({
       groq_key: (t) => t.includes("gsk_"),
       xai_key: (t) => t.includes("xai-"),
       perplexity_key: (t) => t.includes("pplx-"),
+      neon_api_key: (t) => t.includes("napi_"),
       supabase_token: (t) => t.includes("sbp_") || t.includes("sb_secret_"),
       sentry_token: (t) => t.includes("sntry"),
       grafana_token: (t) => t.includes("glsa_") || t.includes("glc_"),
       postman_key: (t) => t.includes("PMAK-"),
+      sonar_token: (t) => t.includes("sqa_") || t.includes("sqp_") || t.includes("squ_") || t.includes("sqco_"),
       new_relic_key: (t) => t.includes("NRAK-"),
       figma_token: (t) => t.includes("figd_"),
+      scalingo_token: (t) => t.includes("tk-us-"),
       airtable_token: (t) => t.includes("pat"),
       pulumi_token: (t) => t.includes("pul-"),
+      infisical_token: (t) => PREFILTER_INFISICAL.test(t),
       doppler_token: (t) => t.includes("dp."),
       heroku_key: (t) => t.includes("HRKU-AA"),
+      prefect_key: (t) => t.includes("pnu_"),
       atlassian_token: (t) => t.includes("ATATT3"),
       slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
       discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
@@ -2544,6 +2726,11 @@ var init_redaction = __esm({
       // export-credentials` JSON, which prints it beside the ASIA key ID and the
       // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
       { name: "aws_secret_key", regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, "gi") },
+      // PostHog personal API keys (`phx_` + 43-48 characters, the format TruffleHog's
+      // posthog detector matches), which POSTHOG_PERSONAL_API_KEY / POSTHOG_CLI_API_KEY
+      // lines, `personalApiKey` SDK options and `Authorization: Bearer` headers print.
+      // `phc_` project keys are public and stay readable.
+      { name: "posthog_key", regex: /\bphx_[A-Za-z0-9_]{43,48}(?!\w)/g },
       // The session token of temporary credentials (STS, SSO, `aws configure
       // export-credentials`) grants access together with the key pair, so it is
       // anchored to its key names the same way: `AWS_SESSION_TOKEN=…` in env
@@ -2556,6 +2743,10 @@ var init_redaction = __esm({
       // Hubs and IoT Hub (32 bytes). The account and endpoint around it stay readable
       // (https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string).
       { name: "azure_connection_key", regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:AccountKey|SharedAccessKey)`)}(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])`, "gi") },
+      // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
+      // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
+      // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
+      { name: "readme_key", regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
       { name: "github_pat", regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
       // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
       // class that includes `-`. A closing `\b` after a `-` needs a word character
@@ -2563,15 +2754,30 @@ var init_redaction = __esm({
       // others left their final `-` in the stored text. `(?!\w)` is the same
       // "the token ends here" check without that gap.
       { name: "openai_key", regex: /\bsk-(?!ant-)[A-Za-z0-9_-]{20,}(?!\w)/g },
+      // Resend API keys (`re_` + 8 base58 characters + `_` + 24, the format
+      // TruffleHog's resend detector matches), which RESEND_API_KEY lines,
+      // `resend … --api-key` commands, `new Resend('…')` calls and
+      // `Authorization: Bearer` headers print.
+      { name: "resend_key", regex: /\bre_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}(?!\w)/g },
       { name: "anthropic_key", regex: /\bsk-ant-[A-Za-z0-9_-]{20,}(?!\w)/g },
       // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
       // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
       { name: "slack_token", regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
+      // Sourcegraph access tokens (`sgp_` + 40 hex, optionally with a 16-hex or
+      // `local` instance part) and Cody Gateway keys (`slk_` + 64 hex), per Gitleaks
+      // and TruffleHog, which SRC_ACCESS_TOKEN lines and `Authorization: token`
+      // headers print. Bare 40-hex legacy tokens look like git SHAs and are kept.
+      { name: "sourcegraph_token", regex: /\b(?:sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|slk_[a-f0-9]{64})(?!\w)/g },
       // Telegram bot tokens (`<bot id>:A` + 34 characters), which
       // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
       // URLs print; the `bot` in the URL is kept.
       { name: "telegram_bot_token", regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
       { name: "jwt", regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
+      // LangSmith personal access tokens (`lsv2_pt_`) and service keys (`lsv2_sk_`),
+      // 32 hex + `_` + 10 hex (the format TruffleHog's langsmith detector matches),
+      // which LANGSMITH_API_KEY / LANGCHAIN_API_KEY lines, `--api-key` flags,
+      // `Client(api_key=…)` calls and `x-api-key` headers print.
+      { name: "langsmith_key", regex: /\blsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}(?!\w)/g },
       // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
       // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
       // -5 key.pem`, a tool's own limit) still holds key material, so without an END
@@ -2581,12 +2787,21 @@ var init_redaction = __esm({
       // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
       // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
       { name: "stripe_key", regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
+      // Shippo API tokens (`shippo_live_` / `shippo_test_` + 40 hex, the shape in
+      // Gitleaks `shippo-api-token`), which SHIPPO_API_TOKEN lines and
+      // `Authorization: ShippoToken` headers print.
+      { name: "shippo_token", regex: /\bshippo_(?:live|test)_[a-fA-F0-9]{40}(?!\w)/g },
       // Square access tokens (`EAAA…`, older ones `sq0atp-…`) and OAuth application
       // secrets (`sq0csp-…`, `sandbox-sq0csb-…`), with the lengths Gitleaks and
       // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
       // `=` next to an `EAAA…` run means it is part of a longer base64 text.
       { name: "square_token", regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
       { name: "google_api_key", regex: /\bAIza[0-9A-Za-z_-]{35}(?!\w)/g },
+      // Pinecone API keys (`pcsk_` + 5-6 characters + `_` + 63, the format
+      // TruffleHog's pinecone detector matches), which PINECONE_API_KEY lines,
+      // `pc auth configure --api-key` commands, `Pinecone(api_key=…)` calls and
+      // `Api-Key` headers print.
+      { name: "pinecone_key", regex: /\bpcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g },
       // Google OAuth 2.0 access tokens: `ya29.` + a base64url body, plus the
       // `ya29.c.` form the GCE metadata server hands out. `gcloud auth
       // print-access-token`, `curl -H "Authorization: Bearer …"` lines and token
@@ -2595,6 +2810,10 @@ var init_redaction = __esm({
       // Google OAuth client secrets (`GOCSPX-` + 28 base64url chars), which
       // `client_secret_*.json` files, `.env` lines and token requests print.
       { name: "google_oauth_secret", regex: /\bGOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g },
+      // Duffel API tokens (`duffel_test_` / `duffel_live_` + 43 characters, the shape
+      // in Gitleaks `duffel-api-token`), which DUFFEL_ACCESS_TOKEN lines and
+      // `Authorization: Bearer` headers print.
+      { name: "duffel_token", regex: /\bduffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g },
       // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
       // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
       // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
@@ -2605,6 +2824,10 @@ var init_redaction = __esm({
       // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
       { name: "gitlab_token", regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
       { name: "huggingface_token", regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
+      // Apify API tokens (`apify_api_` + 36 alphanumerics, the length TruffleHog
+      // uses), which APIFY_TOKEN lines, `apify login -t …`, Apify MCP server
+      // configs and `?token=` API URLs print.
+      { name: "apify_token", regex: /\bapify_api_[A-Za-z0-9]{36}(?!\w)/g },
       // Replicate API tokens (`r8_`, 40 characters in all;
       // https://replicate.com/docs/topics/security/api-tokens), which
       // REPLICATE_API_TOKEN lines and `curl -H "Authorization: …"` commands print.
@@ -2614,8 +2837,18 @@ var init_redaction = __esm({
       // `mysql -p…` commands take as an argument with no key name next to them. mysql
       // wants its password joined to `-p`, where there is no word boundary.
       { name: "planetscale_token", regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
+      // Contentful personal access tokens (`CFPAT-` + 43 characters, the format
+      // TruffleHog's contentfulpersonalaccesstoken detector matches), which
+      // CONTENTFUL_MANAGEMENT_TOKEN lines, `contentful … --management-token`
+      // commands, SDK `accessToken` options and `Authorization: Bearer` headers print.
+      { name: "contentful_token", regex: /\bCFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g },
       { name: "npm_token", regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
       { name: "docker_pat", regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
+      // 1Password service account tokens (`ops_` + base64 JSON, so `ops_eyJ…`) and
+      // account Secret Keys (`A3-…`), per Gitleaks `1password-service-account-token`
+      // and `1password-secret-key`, which OP_SERVICE_ACCOUNT_TOKEN lines and
+      // `op account add --secret-key` print.
+      { name: "onepassword_token", regex: /\bops_eyJ[A-Za-z0-9+/]{250,}={0,3}(?![\w+/=])|\bA3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?![\w-])/g },
       // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
       // integration tokens (`ntn_` + 46 alphanumerics, and the older `secret_` +
       // 43): what `LINEAR_API_KEY=…` / `NOTION_TOKEN=…` lines, MCP server configs
@@ -2623,10 +2856,19 @@ var init_redaction = __esm({
       // `secret_` words and short look-alikes out.
       { name: "linear_key", regex: /\blin_api_[A-Za-z0-9]{40}(?!\w)/g },
       { name: "notion_token", regex: /\b(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g },
+      // Buildkite API access tokens (`bkua_` + 40 characters, the format TruffleHog's
+      // buildkite v2 detector matches), which BUILDKITE_API_TOKEN lines,
+      // `bk configure … --token` commands, MCP server configs and
+      // `Authorization: Bearer` headers print.
+      { name: "buildkite_token", regex: /\bbkua_[a-z0-9]{40}(?!\w)/g },
       // Brevo (formerly Sendinblue) API keys (`xkeysib-`) and SMTP keys
       // (`xsmtpsib-`), both + 64 hex + `-` + 16 alphanumerics, which BREVO_API_KEY
       // lines, mailer configs and `curl -H 'api-key: …'` commands print.
       { name: "brevo_key", regex: /\bx(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g },
+      // age secret keys (`AGE-SECRET-KEY-1` + 58 Bech32 characters, the shape in
+      // Gitleaks `age-secret-key`), which `age-keygen`, `cat keys.txt` and
+      // SOPS_AGE_KEY lines print. Public `age1…` recipients are kept.
+      { name: "age_secret_key", regex: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![\w-])/g },
       // SendGrid API keys (`SG.` + 22 + `.` + 43 base64url chars), DigitalOcean
       // personal access, OAuth and refresh tokens (`dop_v1_`/`doo_v1_`/`dor_v1_` +
       // 64 hex) and Shopify Admin API, app and shared-secret tokens (`shpat_`,
@@ -2635,6 +2877,11 @@ var init_redaction = __esm({
       { name: "sendgrid_key", regex: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g },
       { name: "digitalocean_token", regex: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
       { name: "shopify_token", regex: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
+      // CircleCI personal API tokens (`CCIPAT_` + 22 characters + `_` + 40 hex, the
+      // format TruffleHog's circleci v2 detector matches), which CIRCLECI_CLI_TOKEN
+      // lines, `circleci setup --no-prompt --host https://circleci.com --token …` commands,
+      // MCP server configs and `Circle-Token` headers print.
+      { name: "circleci_token", regex: /\bCCIPAT_[A-Za-z0-9]{22}_[a-fA-F0-9]{40}(?!\w)/g },
       // PyPI API tokens: `pypi-` + a base64url macaroon whose header always
       // starts `AgE` (pypi.org and test.pypi.org alike), printed by `twine`,
       // `uv publish` and `~/.pypirc` dumps. Real tokens run past 150 characters.
@@ -2642,6 +2889,10 @@ var init_redaction = __esm({
       // RubyGems API keys (`rubygems_` + 48 hex, as rubygems.org generates them),
       // which GEM_HOST_API_KEY lines and `~/.gem/credentials` dumps print.
       { name: "rubygems_key", regex: /\brubygems_[a-f0-9]{48}(?!\w)/g },
+      // Frame.io developer tokens (`fio-u-` + 64 characters, the shape in Gitleaks
+      // `frameio-api-token` and TruffleHog's `frameio` detector), which
+      // FRAMEIO_TOKEN lines and `Authorization: Bearer` headers print.
+      { name: "frameio_token", regex: /\bfio-u-[A-Za-z0-9_=-]{64}(?![\w=-])/g },
       // Databricks personal access tokens (`dapi` + 32 hex, sometimes with a
       // `-<digit>` suffix) that DATABRICKS_TOKEN, `~/.databrickscfg` and
       // `databricks tokens create` print, and HashiCorp Vault service and batch
@@ -2649,7 +2900,16 @@ var init_redaction = __esm({
       // VAULT_TOKEN, `~/.vault-token` and `vault login` / `vault token create`
       // print.
       { name: "databricks_token", regex: /\bdapi[a-f0-9]{32}(?:-\d)?(?!\w)/g },
+      // Clojars deploy tokens (`CLOJARS_` + 60 alphanumerics, the shape in Gitleaks
+      // `clojars-api-token`), which CLOJARS_PASSWORD lines, Leiningen credentials
+      // and Maven settings.xml print.
+      { name: "clojars_token", regex: /\bCLOJARS_[A-Za-z0-9]{60}(?!\w)/g },
       { name: "vault_token", regex: /\b(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g },
+      // HCP Terraform / Terraform Cloud API tokens (14 characters + `.atlasv1.` + 67,
+      // the format TruffleHog's terraformcloudpersonaltoken detector matches), which
+      // TF_TOKEN_app_terraform_io lines, `credentials.tfrc.json` dumps, `token = …`
+      // CLI config and `Authorization: Bearer` headers print.
+      { name: "terraform_cloud_token", regex: /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9]{67}(?!\w)/g },
       // Two OpenAI-compatible providers this project onboards users for
       // (src/shared/openai-compat-presets.ts): NVIDIA NIM issues `nvapi-` keys and
       // Runcrate issues `rc_live_` keys. Both presets tell the user the prefix in
@@ -2658,6 +2918,10 @@ var init_redaction = __esm({
       // verbatim. 32+ trailing chars keeps short placeholders out.
       { name: "nvidia_nim_key", regex: /\bnvapi-[A-Za-z0-9_-]{32,}(?!\w)/g },
       { name: "runcrate_key", regex: /\brc_live_[A-Za-z0-9_-]{24,}(?!\w)/g },
+      // Infracost API keys (`ico-` + 32 alphanumerics, the shape in Gitleaks
+      // `infracost-api-token`), which INFRACOST_API_KEY lines, `infracost configure
+      // get api_key` and ~/.config/infracost/credentials.yml print.
+      { name: "infracost_key", regex: /\bico-[A-Za-z0-9]{32}(?![\w-])/g },
       // Cloudflare global API keys (`cfk_`), user API tokens (`cfut_`) and account
       // API tokens (`cfat_`): 40 characters plus a checksum
       // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
@@ -2698,6 +2962,11 @@ var init_redaction = __esm({
       // openai_key, and Perplexity model ids share it (`pplx-embed-v1-4b`), so
       // the fixed 48-char alphanumeric body keeps the model ids out.
       { name: "perplexity_key", regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
+      // Neon API keys (`napi_` + 64 characters, the format
+      // https://neon.com/docs/manage/api-keys documents), which NEON_API_KEY lines,
+      // `neonctl … --api-key`, Neon MCP server configs and `Authorization: Bearer`
+      // headers print.
+      { name: "neon_api_key", regex: /\bnapi_[A-Za-z0-9]{64}(?!\w)/g },
       // Supabase personal access tokens (`sbp_` + 40 hex, what `supabase login`
       // stores and SUPABASE_ACCESS_TOKEN holds), Supabase project secret keys
       // (`sb_secret_`, which replace the service_role JWT; `sb_publishable_` keys
@@ -2714,6 +2983,11 @@ var init_redaction = __esm({
       // POSTMAN_API_KEY lines and `newman` / `postman` CLI commands print.
       { name: "grafana_token", regex: /\b(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+\/]{32,400}={0,2}(?![\w+\/=]))/g },
       { name: "postman_key", regex: /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g },
+      // SonarQube tokens (`squ_` user, `sqa_` global and `sqp_` project analysis,
+      // + 40 hex) and SonarCloud `sqco_` tokens (+ 59 characters), the formats
+      // TruffleHog's sonarqube and sonarcloud v2 detectors match, which SONAR_TOKEN
+      // lines, `-Dsonar.token=…` scanner flags and `curl -u <token>:` commands print.
+      { name: "sonar_token", regex: /\b(?:sq[apu]_[0-9a-f]{40}|sqco_[A-Za-z0-9]{59})(?!\w)/g },
       // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
       // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
       { name: "new_relic_key", regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
@@ -2721,6 +2995,10 @@ var init_redaction = __esm({
       // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
       // headers print.
       { name: "figma_token", regex: /\bfigd_[A-Za-z0-9_-]{40,}(?!\w)/g },
+      // Scalingo API tokens (`tk-us-` + 48 characters, the shape in Gitleaks
+      // `scalingo-api-token`), which SCALINGO_API_TOKEN lines and
+      // `scalingo login --api-token` print.
+      { name: "scalingo_token", regex: /\btk-us-[\w-]{48}(?![\w-])/g },
       // Airtable personal access tokens (`pat` + 14 alphanumerics + `.` + 64 hex),
       // which AIRTABLE_API_KEY lines and Airtable MCP server configs print.
       { name: "airtable_token", regex: /\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g },
@@ -2730,12 +3008,22 @@ var init_redaction = __esm({
       // https://docs.doppler.com/reference/auth-token-formats lists; a service
       // token (`dp.st.`) can name its config before the body.
       { name: "pulumi_token", regex: /\bpul-[a-f0-9]{40}(?!\w)/g },
+      // Infisical service tokens (`st.` + a UUID + `.` + 32 hex, often followed by
+      // another `.` + 32 hex; the format TruffleHog's infisical detector matches),
+      // which INFISICAL_TOKEN lines, `infisical run --token=…` commands, SDK configs
+      // and `Authorization: Bearer` headers print.
+      { name: "infisical_token", regex: /\bst\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9a-f]{32}(?:\.[0-9a-f]{32})?(?!\w|\.\w)/g },
       { name: "doppler_token", regex: /\bdp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g },
       // Heroku API keys in the current format (`HRKU-AA` + 58 characters), which
       // HEROKU_API_KEY lines, `heroku auth:token` output and ~/.netrc dumps print.
       // Atlassian API tokens (`ATATT3` + 186 characters), which JIRA_API_TOKEN /
       // CONFLUENCE_API_TOKEN lines and `acli` / `curl -u user:token` commands print.
       { name: "heroku_key", regex: /\bHRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g },
+      // Prefect Cloud API keys (`pnu_` + 36 alphanumerics, the format Gitleaks'
+      // prefect-api-token rule and TruffleHog's prefect detector match), which
+      // PREFECT_API_KEY lines, `prefect cloud login -k` commands, profiles.toml
+      // dumps and `Authorization: Bearer` headers print.
+      { name: "prefect_key", regex: /\bpnu_[A-Za-z0-9]{36}(?!\w)/g },
       { name: "atlassian_token", regex: /\bATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g },
       // Incoming webhook URLs carry their secret in the path, so anyone holding
       // one can post to the channel: Slack (`hooks.slack.com/services/T…/B…/…`,
@@ -2830,6 +3118,23 @@ var init_redaction = __esm({
     AWS_SECRET_KEY_KEY = /^(?:aws_secret_access_key|SecretAccessKey)$/i;
     WHOLE_AWS_SECRET_KEY_VALUE = /^[A-Za-z0-9/+=]{40}$/;
     COOKIE_KEY = /^(?:set-)?cookie$/i;
+    ALPHANUMERIC_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    TOKEN_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}_-`;
+    IDENTIFIER_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}_.-`;
+    SECRET_VALUE_CLASS = String.raw`[A-Za-z0-9_\-./+=~!@#%^&*]`;
+    FIELD_QUOTE = String.raw`(?:\\?["'])?`;
+    SECRET_NAME_WORDS = String.raw`password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential`;
+    SECRET_NAME_WORD_PATTERN = new RegExp(SECRET_NAME_WORDS, "gi");
+    SECRET_ASSIGNMENT_AFTER_NAME = new RegExp(`${FIELD_QUOTE}[ \\t]*[:=][ \\t]*${FIELD_QUOTE}(${SECRET_VALUE_CLASS}{8,})`, "y");
+    BARE_KEY_FIELD_PATTERN = new RegExp(
+      `(?<![A-Za-z0-9_.-])${FIELD_QUOTE}key${FIELD_QUOTE}[ \\t]*[:=][ \\t]*${FIELD_QUOTE}(${SECRET_VALUE_CLASS}{16,})`,
+      "gi"
+    );
+    URL_SCHEME_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}+.-`;
+    OUTBOUND_PLACEHOLDER = String.raw`\{\{[A-Z][A-Z0-9_]*_[a-z2-7]{8}\}\}`;
+    OUTBOUND_PLACEHOLDER_PATTERN = new RegExp(OUTBOUND_PLACEHOLDER, "g");
+    WHOLE_OUTBOUND_PLACEHOLDER_PATTERN = new RegExp(`^${OUTBOUND_PLACEHOLDER}$`);
+    SECRET_FIELD_NAME_PATTERN = new RegExp(`${SECRET_NAME_WORDS}|authori[sz]ation|cookie|^key$`);
   }
 });
 
@@ -6317,7 +6622,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.20.9";
+  if (true) return "17.21.0";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -6689,7 +6994,7 @@ var init_request_judge = __esm({
 // src/services/work-view/request-groups.mjs
 import { createRequire } from "node:module";
 import { createHash as createHash6 } from "node:crypto";
-import { readFileSync as readFileSync10, readdirSync, statSync as statSync6 } from "node:fs";
+import { readFileSync as readFileSync10, readdirSync as readdirSync2, statSync as statSync6 } from "node:fs";
 import { join as join11 } from "node:path";
 function placeholders(values2) {
   return values2.map(() => "?").join(",");
@@ -7522,7 +7827,7 @@ function readLedger(dir = LEDGER_DIR) {
   const progress = {};
   let names = [];
   try {
-    names = readdirSync(join11(dir, "progress")).filter((name) => /^g_[0-9a-f]{12}\.json$/.test(name));
+    names = readdirSync2(join11(dir, "progress")).filter((name) => /^g_[0-9a-f]{12}\.json$/.test(name));
   } catch (error62) {
     if (error62.code !== "ENOENT") throw error62;
   }
@@ -8393,7 +8698,7 @@ import { existsSync as existsSync13 } from "node:fs";
 
 // src/services/work-view/shared-ledger-adapter.mjs
 init_request_groups();
-import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync2, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
+import { readFileSync as readFileSync11, readdirSync as readdirSync3, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync2, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
 import { join as join12 } from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
 
@@ -30274,7 +30579,7 @@ var SharedLedgerAdapter = class {
       const groups = safe("request-groups.json", { groups: {}, conversations: {}, ignored: {} });
       const progress = {};
       try {
-        for (const name of readdirSync2(join12(this.directory, "progress"))) if (/^g_[a-f0-9]{12}\.json$/.test(name)) {
+        for (const name of readdirSync3(join12(this.directory, "progress"))) if (/^g_[a-f0-9]{12}\.json$/.test(name)) {
           const value = safe(`progress/${name}`, null);
           if (value) progress[name.slice(0, -5)] = value;
         }
@@ -30292,7 +30597,7 @@ var SharedLedgerAdapter = class {
   signature(captureActivity, dataVersion = this.db.prepare("PRAGMA data_version").get()) {
     const names = [...fixedFiles, "human-copy.json"];
     try {
-      names.push(...readdirSync2(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
+      names.push(...readdirSync3(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
     } catch {
     }
     const files = names.sort().map((name) => {
@@ -30647,7 +30952,7 @@ var SharedLedgerAdapter = class {
     let transientFileFailure = false;
     const names = [.../* @__PURE__ */ new Set([...fixedFiles, ...this.db.prepare("SELECT name FROM my_work_file_state").all().map((row) => row.name)])];
     try {
-      names.push(...readdirSync2(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
+      names.push(...readdirSync3(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
     } catch (error62) {
       if (error62.code !== "ENOENT") throw error62;
     }
