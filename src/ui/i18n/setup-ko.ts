@@ -410,6 +410,8 @@ export const setupKo: Record<string, string> = {
   'Couldn’t end the wait.': '대기를 끝내지 못했습니다.',
   // Restored onboarding copy (pre-November 29).
   "No card needed for your first 30 days. Continue for $12/month if you choose.": "첫 30일은 카드 없이 이용할 수 있습니다. 원하는 경우 월 $12로 계속 이용하세요.",
+  "Your first 30 days are free. Continue for $12/month if you choose.": "첫 30일은 무료입니다. 원하는 경우 월 $12로 계속 이용하세요.",
+  "Add a card before your trial ends if you want to continue.": "계속 이용하려면 체험이 끝나기 전에 카드를 추가하세요.",
   "Monthly · 30 days free, then $12/month if you continue": "월간 · 30일 무료, 이후 계속 이용하면 월 $12",
   "30 days free · {amount}/month if you continue": "30일 무료 · 계속 이용하면 월 {amount}",
   "If you continue after 30 days": "30일 뒤 계속 이용할 경우",

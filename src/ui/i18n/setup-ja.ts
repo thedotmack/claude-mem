@@ -396,6 +396,8 @@ export const setupJa: Record<string, string> = {
   'Continuing…': '処理を続けています…',
   'Couldn’t end the wait.': '待機を終了できませんでした。',
   'No card needed for your first 30 days. Continue for $12/month if you choose.': '最初の30日間はカード不要です。継続する場合は月額$12です。',
+  "Your first 30 days are free. Continue for $12/month if you choose.": "最初の30日間は無料です。継続する場合は月額$12です。",
+  "Add a card before your trial ends if you want to continue.": "継続する場合は、無料体験が終わる前にカードを登録してください。",
   'Monthly · 30 days free, then $12/month if you continue': '月払い ・ 30日間無料、継続する場合は月額$12',
   '30 days free · {amount}/month if you continue': '30日間無料 ・ 継続する場合は月額{amount}',
   'If you continue after 30 days': '30日後に継続する場合',
