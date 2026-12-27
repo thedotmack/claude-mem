@@ -44,11 +44,12 @@ test('after an answered turn it asks this computer\'s worker, and its compaction
   expect(record.requests).toEqual([])
   await clock.advance(3_000)
   await clock.settle()
-  expect(record.requests).toHaveLength(1)
+  // The mod's log says why when it does not fold, so it is compared whole.
+  expect({ requests: record.requests.length, summarized: record.summarized, logs: record.logs }).toEqual({
+    requests: 1, summarized: [], logs: ['claude-mem Endless Mode folded 1 tool calls into 1 timeline rows'],
+  })
   expect(record.requests[0]).toContain('http://127.0.0.1:37700/api/wire/tool-observations')
   expect(record.requests[0]).toContain('toolu_1')
-  // The compaction it asked for came to its own hook: that hook folds what the kit hands it as the conversation.
-  expect(record.logs.filter(line => /Endless Mode (folded|did not fold: claude-mem Endless Mode found nothing)/.test(line))).toHaveLength(1)
   await clock.advance(60_000)
   await clock.settle()
   expect(record.requests).toHaveLength(1)
