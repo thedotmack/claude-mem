@@ -23,6 +23,9 @@
  * numbers on both sides or none.
  */
 
+import { isLoopbackHostname } from '../../shared/worker-url.js';
+import { maxConcurrentAgents } from '../../shared/max-concurrent-agents.js';
+import { waitForSlot } from '../../supervisor/process-registry.js';
 import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { stripLeadingThinkBlock } from '../../shared/assistant-text.js';
 export { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
@@ -1463,6 +1466,32 @@ function noteFailoverTargetSwitch(primary: OpenAICompatConfig, selected: OpenAIC
   servingFailoverTarget = target;
 }
 
+// A loopback bridge can start a local agent per completion. Reserve before
+// selecting a key or consuming a send, and release before trying another target.
+async function withLocalObserverSlot<T>(
+  apiUrl: string, signal: AbortSignal | undefined, label: ObserverRequestLabel | undefined,
+  send: () => Promise<T>,
+): Promise<T> {
+  if (!isLoopbackHostname(new URL(apiUrl).hostname)) return send();
+  // Observer turns pass no request signal, so the session's own abort has to
+  // end the wait. A request already sent is not cancelled by it.
+  const waitSignals = [signal, label?.slotOwner?.signal].filter((s): s is AbortSignal => s !== undefined);
+  const waitSignal = waitSignals.length > 0 ? AbortSignal.any(waitSignals) : undefined;
+  waitSignal?.throwIfAborted();
+  const slot = await waitForSlot(() => maxConcurrentAgents(), waitSignal, label?.slotOwner?.sessionDbId)
+    .catch((error: unknown) => {
+      // waitForSlot rejects with a plain Error; callers recognize an AbortError.
+      waitSignal?.throwIfAborted();
+      throw error;
+    });
+  try {
+    waitSignal?.throwIfAborted();
+    return await send();
+  } finally {
+    slot.release();
+  }
+}
+
 export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatConfig> {
   protected readonly providerName = 'OpenAI-compatible';
   protected readonly syntheticIdPrefix = 'openai-compat';
@@ -1806,8 +1835,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
           isModelRefused,
           onModelRefused: recordRefusal,
         },
-        (candidateConfig, { hasOtherHealthyTarget }) =>
-          withKeyPool(
+        (candidateConfig, { hasOtherHealthyTarget }) => withLocalObserverSlot(
+          candidateConfig.apiUrl, signal, label,
+          () => withKeyPool(
             {
               poolId: keyPoolIdFor(candidateConfig),
               keys: resolvePoolKeys(candidateConfig),
@@ -1828,6 +1858,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
               );
             },
           ),
+        ),
       );
       const kind = label?.kind ?? 'observation';
       if (candidate.model && (kind === 'init' || kind === 'observation')) {

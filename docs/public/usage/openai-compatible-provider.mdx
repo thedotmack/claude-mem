@@ -279,6 +279,12 @@ hosted worker sends only the single key. The hosted worker never reads
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` | `''` | API key. Also read from `OPENAI_COMPAT_API_KEY` in `~/.claude-mem/.env` |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` | `''` | Extra keys for rotation — see [multi-key rotation](/usage/multi-key-rotation) |
 
+An endpoint on loopback (for example `http://127.0.0.1:8080/v1`) shares the
+agent limit with the Claude SDK: `CLAUDE_MEM_MAX_CONCURRENT_AGENTS` (default
+`2`) bounds how many observer requests it gets at once across all sessions.
+That matters when each request starts a local process. Raise it if your local
+server handles more in parallel. Endpoints on other hosts are not limited.
+
 An unknown preset id degrades to `custom` rather than failing, because settings
 are read during status polling and a typo should not crash a poll.
 

@@ -432,7 +432,7 @@ itPosix('passes a turn without an agent message on as an empty reply, without a 
   const provider = new CodexProvider(null as any, null as any) as any;
   provider.appServer = new CodexAppServerPool(1, () => client);
   try {
-    const session = { sessionDbId: 9101, claimedMessageIds: [], conversationHistory: [{ role: 'user', content: 'Remember this.' }] };
+    const session = { sessionDbId: 9101, abortController: new AbortController(), claimedMessageIds: [], conversationHistory: [{ role: 'user', content: 'Remember this.' }] };
     const result = await provider.queryObserverTurn(session, {
       apiKey: 'codex-subscription', codexPath: fake.executable, model: '', reasoningEffort: null,
     }, undefined);
