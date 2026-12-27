@@ -100,7 +100,10 @@ observer project alone.
   whatever its score. Rules and tools keep the score > 0 filter and the 20 cut.
 - Link: `top-of-mind:<node>` opens the node's current mark observation through
   `get_observations` (local worker and MCP; hosted in the follow-up) and records
-  an `open`. `observation:<43>` ids open through the same route.
+  an `open`. `observation:<43>` ids open through the same route. A doc id is
+  found through `sync_entity_heads` (every pulled or pushed row, whatever its
+  age); only this device's own rows that never left it are hashed, newest
+  first, at most 50,000.
 - Import: `npx claude-mem top-of-mind import <path> [--off]` posts a graph file
   (`{graph, version, nodes, rules}`) to `POST /api/top-of-mind/import`. Running
   it twice writes nothing the second time; `--off` turns off what that graph
@@ -118,12 +121,16 @@ observer project alone.
   observation and each source the device holds. Entry text is rendered once,
   with absolute dates, and stored in the corpus file, so its bytes never drift.
 - "Last entry wins": an id that appears twice is current at its last entry.
+  An appended entry is the item's folded state (its latest write by date), so
+  a late write with an older date adds nothing.
 - Scores travel in the tail, after the cached part: the item ids in top of mind
   now with scores (at most 20 rules and tools, plus every `on` how node), the
   working project, and the prompt (≤ 4,000 chars). An id that isn't listed is out.
 - Re-prime when dead entries pass 30% of the estimated tokens, the corpus passes
-  25,000 estimated tokens, or the model, system text, thinking or cache
-  lifetime changes. The corpus file (`<data dir>/top-of-mind/corpus.json`) is a
+  25,000 estimated tokens while it holds dead entries, or the model, system
+  text, thinking or cache lifetime changes. A corpus of only live entries is
+  never re-primed for its size. A key whose prime or extend fails waits 1
+  minute before the next, doubling to 1 hour, until one succeeds. The corpus file (`<data dir>/top-of-mind/corpus.json`) is a
   derived cache; the SQLite timeline is the record.
 
 ## Asking
