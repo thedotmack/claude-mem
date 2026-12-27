@@ -22,7 +22,7 @@ import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-ur
 import { localApiTokenHeadersFor } from "../../shared/local-api-token.js";
 import { isWorkStateEnabled } from "../../shared/work-state-setting.js";
 import { stripMemoryTags } from "../../utils/tag-stripping.js";
-import { branchHeadBody, branchHeadQuery, gitHeadFields, readBranchHead } from "../../utils/git-head.js";
+import { branchHeadBody, branchHeadQuery, gitHeadFields, parseBranchHead, readBranchHead, readGitHead, type BranchHead } from "../../utils/git-head.js";
 import { retainTextHeadTail } from "../../shared/text-truncation.js";
 import { deliverLiveObserverHandoff } from "../../shared/live-observer-handoff.js";
 import {
@@ -116,8 +116,21 @@ function contextSettings() {
   return SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
 }
 
-function checkoutHead(cwd: string, settings = contextSettings()) {
-  return settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === "false" ? null : readBranchHead(cwd);
+// Read on every system prompt build, so it leaves out the refs fingerprint:
+// that one reads every branch file, and only the startup block's request uses it.
+function checkoutHead(cwd: string, settings = contextSettings()): BranchHead | null {
+  if (settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === "false") return null;
+  const head = readGitHead(cwd);
+  return head && parseBranchHead(head.repoRoot, head.branch, head.commitSha);
+}
+
+/**
+ * What a cached block belongs to: the branch, not its commit. A commit or a
+ * fetch must not rewrite a running session's system prompt, which would also
+ * throw away the provider's prompt cache.
+ */
+function branchScope(head: BranchHead | null): string {
+  return head ? JSON.stringify([head.repoRoot, head.branch]) : "";
 }
 
 /** CLAUDE_MEM_WORK_STATE_ENABLED, read per request like the other user switches. */
@@ -466,7 +479,8 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     // A checkout can change branches without changing directory or session ID.
     const settings = contextSettings();
     const source = settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === "true" ? "" : `&platformSource=${PLATFORM_SOURCE}`;
-    const scope = source + branchHeadQuery(checkoutHead(cwd, settings));
+    const head = checkoutHead(cwd, settings);
+    const scope = source + branchScope(head);
     const cached = contextByOpenCodeSessionId.get(key);
     if (cached?.scope === scope && (cached.failedAt === undefined || Date.now() - cached.failedAt < FAILED_CONTEXT_RETRY_MS)) {
       return cached.request;
@@ -482,7 +496,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     const entry: CachedMemoryContext = {
       scope,
       request: workerGetText(
-        `/api/context/inject?cwd=${encodeURIComponent(cwd)}${scope}`,
+        `/api/context/inject?cwd=${encodeURIComponent(cwd)}${source}${branchHeadQuery(head && readBranchHead(cwd))}`,
       ),
     };
     contextByOpenCodeSessionId.set(key, entry);
@@ -589,7 +603,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       }
 
       const head = checkoutHead(ctx.directory, rawSettings);
-      const scope = branchHeadQuery(head);
+      const scope = branchScope(head);
       const cached = semanticByOpenCodeSessionId.get(key);
       if (
         cached?.scope === scope &&
@@ -620,7 +634,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
 
     semanticContext(sessionID) {
       const entry = semanticByOpenCodeSessionId.get(contextKeyFor(sessionID));
-      return entry && entry.scope === branchHeadQuery(checkoutHead(ctx.directory)) ? entry.request : Promise.resolve("");
+      return entry && entry.scope === branchScope(checkoutHead(ctx.directory)) ? entry.request : Promise.resolve("");
     },
 
     forgetSemanticContext(sessionID) {

@@ -82,6 +82,39 @@ describe('OpenCode memory context checkout ownership', () => {
     }
   });
 
+  it('keeps the startup block and the turn recall when the branch gains a commit or another ref moves', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'opencode-commit-'));
+    const previous = process.env.CLAUDE_MEM_DATA_DIR;
+    const sessionID = 'committing';
+    const core = createCore({ directory });
+    let startupReads = 0;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/api/context/inject') return new Response(`startup ${++startupReads}`);
+      return Response.json({ context: 'recall' });
+    }) as typeof fetch;
+    try {
+      process.env.CLAUDE_MEM_DATA_DIR = directory;
+      writeFileSync(join(directory, 'settings.json'), JSON.stringify({ CLAUDE_MEM_SEMANTIC_INJECT: 'true' }));
+      const heads = join(directory, '.git', 'refs', 'heads');
+      mkdirSync(heads, { recursive: true });
+      writeFileSync(join(directory, '.git', 'HEAD'), 'ref: refs/heads/topic');
+      writeFileSync(join(heads, 'topic'), 'a'.repeat(40));
+      expect(await core.memoryContext(sessionID)).toBe('startup 1');
+      core.primeSemanticContext(sessionID, 'Compare the cache strategies');
+
+      writeFileSync(join(heads, 'topic'), 'b'.repeat(40));
+      writeFileSync(join(heads, 'other'), 'c'.repeat(40));
+      expect(await core.memoryContext(sessionID)).toBe('startup 1');
+      expect(await core.semanticContext(sessionID)).toBe('recall');
+    } finally {
+      core.forgetSession(sessionID);
+      if (previous === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
+      else process.env.CLAUDE_MEM_DATA_DIR = previous;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps optional-session V1 system prompts in their own checkout', async () => {
     const alpha = createV1Hooks({ directory: '/projects/context-alpha' });
     const beta = createV1Hooks({ directory: '/projects/context-beta' });
