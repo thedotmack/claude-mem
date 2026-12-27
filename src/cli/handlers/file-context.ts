@@ -19,7 +19,7 @@ import { detectLanguage } from '../../services/smart-file-read/language-map.js';
 import { checkTreeSitterCliLoadable } from '../../services/smart-file-read/tree-sitter-bin-path.js';
 import { resolveWithinWorkspace } from '../../services/smart-file-read/workspace-path.js';
 import { claimFileContextInjection } from './file-context-dedupe.js';
-import { memorySearchHandler } from './memory-search.js';
+import { memorySearchHandler, preToolBranchQuery } from './memory-search.js';
 import { isQwenCodeHookEvent } from '../claude-code-host.js';
 import { resolveRuntimeContext } from '../../services/hooks/runtime-selector.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
@@ -468,8 +468,11 @@ const fileHistoryHandler: EventHandler = {
       return { continue: true, suppressOutput: true };
     }
 
+    // Read HEAD once across paths, and only for files large enough to query.
+    let branchQuery: string | undefined;
+    const getBranchQuery = () => branchQuery ??= preToolBranchQuery(input.cwd);
     const lookupResults = await Promise.allSettled(
-      candidatePaths.map(candidatePath => lookupFileObservationHistory(input, candidatePath))
+      candidatePaths.map(candidatePath => lookupFileObservationHistory(input, candidatePath, getBranchQuery))
     );
     const histories: FileObservationHistory[] = [];
 
@@ -573,6 +576,7 @@ export function fileHistoryQueryPaths(
 async function lookupFileObservationHistory(
   input: NormalizedHookInput,
   filePath: string,
+  getBranchQuery: () => string,
 ): Promise<FileObservationHistory | null> {
   let fileMtimeMs = 0;
   let fileStatVerified = false;
@@ -639,7 +643,7 @@ async function lookupFileObservationHistory(
   }
 
   const result = await executeWithWorkerFallback<{ observations: ObservationRow[]; count: number }>(
-    `/api/observations/by-file?${queryParams.toString()}`,
+    `/api/observations/by-file?${queryParams}${getBranchQuery()}`,
     'GET',
     undefined,
     { timeoutMs: FILE_CONTEXT_WORKER_BUDGET_MS },
