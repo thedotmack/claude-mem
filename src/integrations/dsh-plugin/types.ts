@@ -58,6 +58,7 @@ export interface MemObservation {
 
 /** Free-text search query with optional filters. `platformSource` is an optional signal, never an enforced restriction. */
 export interface MemSearchRequest {
+  readonly cwd?: string
   readonly query: string
   readonly limit?: number
   readonly project?: string
@@ -77,6 +78,7 @@ export interface MemSearchResult {
 }
 
 export interface MemTimelineRequest {
+  readonly cwd?: string
   readonly anchor?: number
   readonly query?: string
   readonly depthBefore?: number

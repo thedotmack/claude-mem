@@ -182,7 +182,8 @@ function applySearchTool(ctx: Context, worker: WorkerClient, timeoutMs: number):
     timeoutMs,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      return projectQueryResult(await worker.search(buildSearchRequest(args), exec.signal), { createdAtEpoch: true })
+      const input = { ...buildSearchRequest(args), cwd: exec.agent?.session.header.cwd }
+      return projectQueryResult(await worker.search(input, exec.signal), { createdAtEpoch: true })
     },
   }))
 }
@@ -223,6 +224,7 @@ function applyTimelineTool(ctx: Context, worker: WorkerClient, timeoutMs: number
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const input: MemTimelineRequest = {
+        cwd: exec.agent?.session.header.cwd,
         ...args.anchor !== undefined ? { anchor: args.anchor } : {},
         ...args.query !== undefined ? { query: args.query } : {},
         ...args.depthBefore !== undefined ? { depthBefore: args.depthBefore } : {},
@@ -354,6 +356,7 @@ function applyContextTool(ctx: Context, worker: WorkerClient, timeoutMs: number)
     async execute(args, exec) {
       if (args.projects.trim().length === 0) throw new Error('at least one project is required')
       return await worker.context({
+        cwd: exec.agent?.session.header.cwd,
         projects: args.projects,
         ...args.platformSource !== undefined ? { platformSource: args.platformSource } : {},
         ...args.full !== undefined ? { full: args.full } : {},
