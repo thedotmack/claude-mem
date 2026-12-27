@@ -262,6 +262,7 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   // and restore_result the supervisor's own closed enums
   // (AutoUpdateApplyFailureStage, AutoUpdateRestoreResult). Never a path, a
   // log line or an error message.
+  'installer_returned_zero',
   'from_version',
   'to_version',
   'failure_stage',
@@ -355,6 +356,7 @@ function copyAllowedProperties(
       scrubbed[key] = value.toLowerCase();
       continue;
     }
+    if (key === 'installer_returned_zero' && typeof value !== 'boolean') continue;
     if (typeof value === 'string') {
       const truncated = value.length > MAX_STRING_LENGTH ? value.slice(0, MAX_STRING_LENGTH) : value;
       // Allowed keys are supposed to be enums/counters, but a call site can

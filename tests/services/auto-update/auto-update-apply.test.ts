@@ -445,7 +445,7 @@ describe('applyAutoUpdate', () => {
     });
     expect(state.versionsThatFailedToApply).toEqual([]);
     expect(harness.isOrphaned(TARGET)).toBe(false);
-    expect(harness.events).toEqual([{ event: 'auto_update_applied', properties: { from_version: PREVIOUS, to_version: TARGET } }]);
+    expect(harness.events).toEqual([{ event: 'auto_update_applied', properties: { from_version: PREVIOUS, to_version: TARGET, installer_returned_zero: true } }]);
   });
 
   it('installer exits non-zero but the target is fully in place and its worker finished starting: applied', async () => {
@@ -457,7 +457,29 @@ describe('applyAutoUpdate', () => {
 
     expect(harness.installerRuns).toEqual([TARGET]);
     expect(harness.stored().lastAttemptOutcome).toMatchObject({ result: 'applied', message: expect.stringContaining('the installer exited with code 1, the install resolves to 15.13.0') });
+    expect(harness.events).toEqual([{ event: 'auto_update_applied', properties: {
+      from_version: PREVIOUS, to_version: TARGET, installer_returned_zero: false,
+    } }]);
   });
+
+  for (const ending of [
+    { kind: 'exited', exitCode: null, signal: 'SIGTERM' },
+    { kind: 'timed-out', deadlineMs: 1000, killError: null, installerPid: 4321, installerStillRunning: false },
+  ] satisfies AutoUpdateInstallerRun[]) {
+    it(`does not guess an exit code for a proven install after ${ending.kind === 'exited' ? 'a signal' : 'a timeout'}`, async () => {
+      silenceLogger();
+      const harness = buildApplyHarness({
+        installers: { [TARGET]: async (world) => {
+          await installsCompletely(TARGET)(world);
+          return ending;
+        } },
+      });
+
+      await applyAutoUpdate(attempt, harness.deps);
+
+      expect(harness.events).toEqual([{ event: 'auto_update_applied', properties: { from_version: PREVIOUS, to_version: TARGET } }]);
+    });
+  }
 
   it('installer exits non-zero with nothing changed: failed, with a worker running on the previous version, and the target not blocked', async () => {
     silenceLogger();
@@ -680,7 +702,7 @@ describe('applyAutoUpdate', () => {
       });
       expect(harness.stored().lastAttemptOutcome!.message).toContain('a worker on it then finished starting (pid 7002)');
       expect(state.versionsThatFailedToApply).toEqual([]);
-      expect(harness.events).toEqual([{ event: 'auto_update_applied', properties: { from_version: PREVIOUS, to_version: TARGET } }]);
+      expect(harness.events).toEqual([{ event: 'auto_update_applied', properties: { from_version: PREVIOUS, to_version: TARGET, installer_returned_zero: true } }]);
     });
 
     it('a migration that then reports failed: restore_failed with the forward fix, and still nothing started or stopped', async () => {
