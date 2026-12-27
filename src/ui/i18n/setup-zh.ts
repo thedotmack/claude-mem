@@ -433,6 +433,8 @@ export const setupZh: Record<string, string> = {
   'Couldn’t end the wait.': '无法结束等待。',
   // Restored onboarding copy (pre-November 29).
   "No card needed for your first 30 days. Continue for $12/month if you choose.": "无需银行卡，首次试用 30 天。试用后可选择以每月 $12 继续使用。",
+  "Your first 30 days are free. Continue for $12/month if you choose.": "前 30 天免费。试用后可选择以每月 $12 继续使用。",
+  "Add a card before your trial ends if you want to continue.": "若想继续使用，请在试用结束前添加银行卡。",
   "Monthly · 30 days free, then $12/month if you continue": "月付 · 免费试用 30 天，选择继续使用后每月 $12",
   "30 days free · {amount}/month if you continue": "免费试用 30 天 · 选择继续使用后每月 {amount}",
   "If you continue after 30 days": "30 天后选择继续使用时",
