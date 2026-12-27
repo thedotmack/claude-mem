@@ -194,7 +194,7 @@ When a prompt asked for a job no how node covers, the ask writes one `miss`
   `skipped_no_turn`) start nothing.
 - **What it reads.** One page: the missed turn's archived events first
   (including tool calls and results), then earlier archived turns that match
-  the job's words, at most 16 events and 12,000 characters, plus up to 8
+  the job's words (each read from just before the event the search matched), at most 16 events and 12,000 characters, plus up to 8
   titles of those turns' observations.
 - **One call.** "How was this job done, with exact quotes." The answer is the
   archive's findings format, checked by the archive's own `verify`: every quote
@@ -207,7 +207,8 @@ When a prompt asked for a job no how node covers, the ask writes one `miss`
 - **What it writes.** A learned how node: `kind: how`, `set_by: layer3`, node
   `learned-<words>-<6 hex>` from the job's words (the same on every device),
   `text`/`title` the job, the narrative the verified steps (never the quotes;
-  secrets redacted), `sources` the cited observations. Plus one `layer3` run
+  memory and host control tags stripped as the mark route does, secrets
+  redacted), `sources` the cited observations. Plus one `layer3` run
   record. Both are ordinary `__top_of_mind__` observations, so they sync like
   every other top-of-mind row and the corpus appends the node.
 - **Spend.** Local Ollama first (loopback only, cloud models refused): free.

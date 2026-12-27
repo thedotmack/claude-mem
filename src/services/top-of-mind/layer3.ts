@@ -20,6 +20,7 @@ import type { ChatObserver, ChatObserverUsage } from '../history-import/replay.j
 import type { ConversationObserverCall } from '../worker/conversation-observation.js';
 import { isObserverQuotaCooldownActive, isObserverUnhealthy, type ObserverHealthState } from '../../shared/observer-health.js';
 import { redactSecrets } from '../telemetry/error-scrub.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import type { TopOfMindLayer3Decision } from '../telemetry/usage.js';
 import { logger } from '../../utils/logger.js';
 import {
@@ -46,6 +47,8 @@ const LAYER3_MAX_EVENT_CHARS = 3_000;
 const LAYER3_MIN_EVENT_CHARS = 200;
 /** Earlier archived turns searched for the job's words. */
 const LAYER3_SEARCH_HITS = 5;
+/** An earlier turn is read from this many events before the one the search matched, so a long turn's later step is on the page. */
+const LAYER3_HIT_LEAD_EVENTS = 3;
 /** A learned step must carry a quote at least this long from the work itself (an assistant reply or a tool event). */
 export const LAYER3_MIN_QUOTE_CHARS = 24;
 /** Titles of the turns' own observations, as hints. */
@@ -224,8 +227,8 @@ const turnKey = (sessionDbId: number, promptNumber: number) => `${sessionDbId}:$
 function buildPage(db: Database, project: string, turn: Layer3Turn, job: string): Page {
   const observationIds: number[] = [];
   const titleTurns = new Map<number, string>();
-  const read = (sessionDbId: number, promptNumber: number) => {
-    const page = readArchivedTurn(db, { projects: [project], sessionDbId, promptNumber, limit: LAYER3_MAX_EVENTS });
+  const read = (sessionDbId: number, promptNumber: number, cursor = 0) => {
+    const page = readArchivedTurn(db, { projects: [project], sessionDbId, promptNumber, limit: LAYER3_MAX_EVENTS, cursor });
     for (const id of page.sourceObservationIds) {
       if (!titleTurns.has(id)) { titleTurns.set(id, turnKey(sessionDbId, promptNumber)); observationIds.push(id); }
     }
@@ -239,7 +242,8 @@ function buildPage(db: Database, project: string, turn: Layer3Turn, job: string)
     const key = turnKey(hit.sessionDbId, hit.promptNumber);
     if (seen.has(key)) continue;
     seen.add(key);
-    earlierTurns.push(read(hit.sessionDbId, hit.promptNumber));
+    // From just before the matching event, not the turn's start: in a long turn the step that did the job may come late.
+    earlierTurns.push(read(hit.sessionDbId, hit.promptNumber, Math.max(0, hit.sequence - 1 - LAYER3_HIT_LEAD_EVENTS)));
     if (earlierTurns.length >= LAYER3_SEARCH_HITS) break;
   }
 
@@ -316,7 +320,7 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   });
   for (let n = checkLearnedSources(store, now); n > 0; n--) turnedOff.push('turned_off_sources');
 
-  const job = topOfMindLine(redactSecrets(miss.job));
+  const job = topOfMindLine(redactSecrets(stripMemoryTags(miss.job)));
   const key = topOfMindJobKey(miss.job);
   const items = readTopOfMindItems(db, deviceId);
   const target = learnedTarget(items, miss.job);
@@ -384,7 +388,10 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   }
   let findings: ReturnType<typeof verify>;
   try {
-    findings = groundedFindings(verify(jsonOf(reply.text), page.events, page.titles, true), page.events);
+    // Steps as stored: memory and host control tags stripped (as the mark route does), secrets redacted, one line each.
+    findings = groundedFindings(verify(jsonOf(reply.text), page.events, page.titles, true), page.events)
+      .map(finding => ({ ...finding, text: topOfMindLine(redactSecrets(stripMemoryTags(finding.text))) }))
+      .filter(finding => finding.text.length > 0);
   } catch (error) {
     if (!(error instanceof DreamError)) throw error;
     writeRunRecord(store, { ...base, outcome: 'failed' }, (deps.now ?? Date.now)());
@@ -397,7 +404,7 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   }
 
   // Steps only: the quotes proved them and are never stored.
-  const steps = findings.map((finding, index) => `${index + 1}. ${topOfMindLine(redactSecrets(finding.text))}`).join('\n');
+  const steps = findings.map((finding, index) => `${index + 1}. ${finding.text}`).join('\n');
   const narrative = `${steps}\n\nLearned by layer 3 from past work on ${day(at)}.`.slice(0, TOP_OF_MIND_NARRATIVE_MAX_CHARS);
   const sourceEventIds = [...new Set(findings.flatMap(finding => finding.sourceEventIds))].sort((a, b) => a - b);
   const sourceTurns = [...new Map(page.events.filter(event => sourceEventIds.includes(event.eventId))
