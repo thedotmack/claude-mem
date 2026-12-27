@@ -414,6 +414,7 @@ export class SettingsRoutes extends BaseRouteHandler {
     const defaults = SettingsDefaultsManager.defaultsForSettingsPath(settingsPath);
     const shown = redactSecretSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
     let result;
+    let startupContextChanged = false;
     try {
       result = updateSettingsDocument(settingsPath, {}, defaults, target => {
         const overrides: SettingIssue[] = [];
@@ -434,6 +435,7 @@ export class SettingsRoutes extends BaseRouteHandler {
         }
         const validation = validateSettings(changes);
         if (!validation.valid) throw new SettingsRefusal(validation.error, validation.issues);
+        startupContextChanged = Object.keys(changes).some(key => isSettingKey(key) && SETTINGS_SCHEMA[key].group === 'next-session');
         Object.assign(target, changes);
 
         // Resolve a legacy file-only path already on disk before spawning Claude.
@@ -455,8 +457,9 @@ export class SettingsRoutes extends BaseRouteHandler {
     clearPortCache();
     // Drop cached settings snapshots first, so the re-render below reads this save.
     noteUserSettingsSaved();
-    // Context settings (counts, columns, welcome hint) shape the SessionStart block.
-    emitContextInvalidation('all', 'settings');
+    // A new session can read a file without contacting the worker. Withdraw
+    // the old block and reject late renders before acknowledging a filter change.
+    emitContextInvalidation('all', 'settings', startupContextChanged ? 'removal' : 'additive');
 
     logger.info('WORKER', 'Settings updated');
     res.json({ success: true, message: 'Settings updated successfully' });
