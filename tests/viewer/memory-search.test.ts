@@ -27,6 +27,19 @@ it('keeps a long matching path intact so it can still be highlighted', () => {
   expect(excerpt).toStartWith('…📁');
 });
 
+it('keeps the same 190 code points around matches in long rows', () => {
+  const run = (learned: string) => searchExcerpt({
+    itemType: 'summary', id: 1, session_id: 's', project: 'test', platform_source: 'claude',
+    created_at_epoch: 0, request: 'Report', learned,
+  }, 'needle');
+  const long = '📁'.repeat(10_000);
+
+  expect(run('needle' + long)).toBe('needle' + '📁'.repeat(184) + '…');
+  expect(run(long + 'needle')).toBe('…' + '📁'.repeat(184) + 'needle');
+  expect(run(long + 'needle' + long)).toBe('…' + '📁'.repeat(55) + 'needle' + '📁'.repeat(129) + '…');
+  expect(run(long)).toBe('📁'.repeat(190) + '…');
+});
+
 it('centers a bounded excerpt on a match from a summary section', () => {
   const item: FeedItem = {
     itemType: 'summary', id: 7, project: 'alpha', session_id: 'a', platform_source: 'claude', created_at_epoch: 0,

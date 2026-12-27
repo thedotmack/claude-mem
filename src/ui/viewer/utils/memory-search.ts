@@ -134,11 +134,16 @@ export function searchExcerpt(item: FeedItem, query: string): string {
   }
   const text = matched?.input ?? texts[0] ?? '';
   const excerptLength = 190;
-  // Slice by code point so a clip never leaves half an emoji at either end.
-  const chars = Array.from(text);
-  const matchAt = matched ? Array.from(text.slice(0, matched.index)).length : 0;
+  // A code point takes at most two UTF-16 units. Keep one spare on each side
+  // for ellipses and the id check, even if the whole window is emoji.
+  const index = matched?.index ?? 0;
+  const reach = 2 * (excerptLength + 1);
+  const from = Math.max(0, index - reach);
+  const chars = Array.from(text.slice(from, index + reach));
+  const matchAt = Array.from(text.slice(from, index)).length;
   // Give up leading context before clipping a long match such as a file path.
-  const context = Math.min(55, Math.max(0, excerptLength - Array.from(matched?.[0] ?? '').length));
+  const matchLength = Array.from(matched?.[0].slice(0, reach) ?? '').length;
+  const context = Math.min(55, Math.max(0, excerptLength - matchLength));
   const start = Math.min(Math.max(0, matchAt - context), Math.max(0, chars.length - excerptLength));
   const end = start + excerptLength;
   let excerpt = chars.slice(start, end).join('');
