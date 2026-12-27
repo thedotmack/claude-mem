@@ -329,6 +329,19 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'wait_3_to_5s',
   'wait_5_to_10s',
   'wait_10s_plus',
+  // top_of_mind_asked, version 2: how the question was asked (closed sets) and
+  // what it cost in tokens; top_of_mind_corpus: a prime, extend, re-prime or
+  // sync of the corpus. Counts and closed values only.
+  'ask_path',
+  'error_reason',
+  'input_tokens',
+  'cache_read_tokens',
+  'cache_write_tokens',
+  'cache_cold',
+  'ttft_ms',
+  'note_chars',
+  'corpus_action',
+  'corpus_entries',
 ]);
 
 const MAX_STRING_LENGTH = 200;

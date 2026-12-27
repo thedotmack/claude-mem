@@ -237,4 +237,29 @@ describe('daily telemetry volume', () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it('keeps each top-of-mind path apart and sums corpus jobs per action', () => {
+    directory = mkdtempSync(join(tmpdir(), 'telemetry-daily-top-of-mind-corpus-'));
+    try {
+      arm(DAY);
+      const fork = { path: 'fork', provider: 'claude_plan', usage: { inputTokens: 20_000, cacheReadTokens: 19_000, cacheWriteTokens: 0 } };
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 1_000, 1, fork));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 1_000, 1, fork));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 1_000, 1, { path: 'api', provider: 'openrouter' }));
+      captureEvent('top_of_mind_corpus', { corpus_action: 'sync', outcome: 'ok', duration_ms: 3, corpus_entries: 10, token_estimate: 900, cache_write_tokens: 0 });
+      captureEvent('top_of_mind_corpus', { corpus_action: 'sync', outcome: 'ok', duration_ms: 5, corpus_entries: 11, token_estimate: 990, cache_write_tokens: 0 });
+      expect(postHogCaptureCalls.map(call => call.event)).not.toContain('top_of_mind_corpus');
+
+      __setTelemetryVolumeClockForTests(() => NEXT);
+      captureEvent('test_event_after_midnight');
+      const asked = postHogCaptureCalls.filter(call => call.event === 'top_of_mind_asked');
+      expect(asked.find(call => call.properties.ask_path === 'fork')!.properties).toMatchObject({ count: 2, provider: 'claude_plan', cache_read_tokens: 38_000 });
+      expect(asked.find(call => call.properties.ask_path === 'api')!.properties).toMatchObject({ count: 1, provider: 'openrouter' });
+      const corpus = postHogCaptureCalls.filter(call => call.event === 'top_of_mind_corpus');
+      expect(corpus.length).toBe(1);
+      expect(corpus[0].properties).toMatchObject({ corpus_action: 'sync', outcome: 'ok', count: 2, duration_ms: 8 });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

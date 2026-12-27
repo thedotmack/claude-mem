@@ -166,6 +166,7 @@ const EVENT_NAMES = [
   'mcp_tool_used',
   'feature_used',
   'top_of_mind_asked',
+  'top_of_mind_corpus',
   'cloud_sync_panel_delivery',
   'cloud_sync_panel_action',
   '$exception (redacted error type, message, and stack)',

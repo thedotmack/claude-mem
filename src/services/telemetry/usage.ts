@@ -158,8 +158,25 @@ export function corpusUsageProperties(input: CorpusUsageInput): Record<string, s
  * - cancelled: the prompt hook stopped waiting before the budget ran out
  * - error: the provider failed, is held, has no one-shot path, or the answer was not the JSON asked for
  * - skipped_budget: the hook's budget left nothing after the reply margin, so no model was asked
+ * - missed: nothing fit and the prompt asked for a job no how-to node covers (recorded for layer 3)
  */
-export const TOP_OF_MIND_ASK_OUTCOMES = ['answered', 'no_match', 'timed_out', 'cancelled', 'error', 'skipped_budget'] as const;
+export const TOP_OF_MIND_ASK_OUTCOMES = ['answered', 'no_match', 'timed_out', 'cancelled', 'error', 'skipped_budget', 'missed'] as const;
+
+/** How the question was asked: forked from the primed corpus, a one-shot, the short layout, the API corpus prefix, or not at all. */
+export const TOP_OF_MIND_ASK_PATHS = ['fork', 'one_shot', 'short', 'api', 'none'] as const;
+/** Who pays for the tokens, as a closed set: never a model name or a key. */
+export const TOP_OF_MIND_PROVIDERS = ['claude_plan', 'claude_api_key', 'openrouter', 'cmem', 'openai_compatible', 'gemini', 'codex', 'other', 'none'] as const;
+/** Why a question had no answer, as a closed set. */
+export const TOP_OF_MIND_ERROR_REASONS = ['provider_held', 'no_path', 'no_api_target', 'call_failed', 'fork_failed', 'unparseable', 'no_head', 'none'] as const;
+
+/** What the route knows of one question beyond its outcome: the path, the provider, the reason and the tokens. */
+export interface TopOfMindAskTelemetry {
+  path?: string;
+  provider?: string | null;
+  reason?: string;
+  usage?: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; ttftMs?: number };
+  noteChars?: number;
+}
 export type TopOfMindAskOutcome = (typeof TOP_OF_MIND_ASK_OUTCOMES)[number];
 
 /**
@@ -187,12 +204,26 @@ export function topOfMindAskProperties(
   outcome: TopOfMindAskOutcome,
   durationMs: number,
   shownCount = 0,
+  trace: TopOfMindAskTelemetry = {},
 ): Record<string, string | number> {
   const duration = Math.max(0, Math.round(finite(durationMs) ? durationMs : 0));
   const shown = finite(shownCount) ? Math.min(3, Math.max(0, Math.round(shownCount))) : 0;
   const props: Record<string, string | number> = { outcome, duration_ms: duration, shown_count: shown };
   const band = TOP_OF_MIND_WAIT_BANDS.find(([below]) => duration < below)![1];
   for (const key of TOP_OF_MIND_WAIT_BAND_KEYS) props[key] = key === band ? 1 : 0;
+  const oneOf = <T extends string>(values: readonly T[], value: unknown, fallback: T): T =>
+    typeof value === 'string' && (values as readonly string[]).includes(value) ? value as T : fallback;
+  const count = (value: number | undefined) => finite(value) ? Math.max(0, Math.round(value)) : 0;
+  props.ask_path = oneOf(TOP_OF_MIND_ASK_PATHS, trace.path, 'none');
+  props.provider = oneOf(TOP_OF_MIND_PROVIDERS, trace.provider, trace.provider ? 'other' : 'none');
+  props.error_reason = oneOf(TOP_OF_MIND_ERROR_REASONS, trace.reason, 'none');
+  props.input_tokens = count(trace.usage?.inputTokens);
+  props.cache_read_tokens = count(trace.usage?.cacheReadTokens);
+  props.cache_write_tokens = count(trace.usage?.cacheWriteTokens);
+  // A fork that read nothing from the cache paid for the whole corpus again.
+  props.cache_cold = props.ask_path === 'fork' && trace.usage !== undefined && props.cache_read_tokens === 0 ? 1 : 0;
+  props.ttft_ms = count(trace.usage?.ttftMs);
+  props.note_chars = count(trace.noteChars);
   return props;
 }
 
