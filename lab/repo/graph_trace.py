@@ -222,7 +222,7 @@ def trace(
                 if len(raw_rows) == 5:
                     break
     else:
-        raw_rows = idx.rank(query, expand=False, include_stale=True)
+        raw_rows = idx.rank(query, expand=False, include_stale=True, allowed=visible)
 
     entry_points = []
     stale_files = []
