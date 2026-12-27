@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Setup and cmem.ai say the same thing about the free trial
+
+- The installer and the setup page take the wording of the 30-day Cloud Sync trial from cmem.ai, so both always match. The check happens only during a new install or on the setup page, and sends nothing about you or your computer. Offline, or without a clear answer, you see the same text as before. (#8311, #8317)
+
+Everything else is the same as 17.21.0.
+
+## [17.21.0] - 2026-12-27
+
 ### Endless Mode: long sessions stay small
 
 A coding agent sends every tool call and result again on every request. Endless Mode takes finished tool work out of the conversation once claude-mem has written an observation for it, and leaves that observation's one-line timeline entry in its place. It is off until you turn it on. (#8222)
