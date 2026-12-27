@@ -107,6 +107,38 @@ describe('transcript-parser tail read', () => {
     expect(extractLastAssistantModel(path)).toBe('claude-opus-4-1');
   });
 
+  it('keeps the newest tool fallback across chunks, stopping at a real prompt even without text', () => {
+    const prompts = [
+      userLine('Now test checkout'),
+      userLine('<private>Test checkout</private>'),
+      ...['image', 'document'].map(type => JSON.stringify({ type: 'user', message: { content: [{ type }] } })),
+    ];
+    for (const prompt of prompts) {
+      writeFileSync(path, [assistantLine('Old answer'), prompt, toolOnlyAssistantLine('Read'),
+        toolResultLine(3000), toolOnlyAssistantLine('Bash')].join('\n'));
+      expect(extractLastAssistantTurn(path, true, { currentTurnOnly: true, initialBytes: 64, maxChunkBytes: 256 }).text)
+        .toBe('[Session ended mid-task. Last tools used: Bash(ls)]');
+      expect(extractLastAssistantTurn(path).text).toBe('Old answer');
+    }
+  });
+
+  it('does not borrow the prior model for a model-less reply in the same chunk', () => {
+    writeFileSync(path, [assistantLine('Old answer'), userLine('Now test checkout'), modellessAssistantLine('Done.')].join('\n'));
+    expect(extractLastAssistantTurn(path, true, { currentTurnOnly: true })).toEqual({ text: 'Done.' });
+  });
+
+  it('keeps same-turn text across tool results and notices, ignoring sidechain answers', () => {
+    writeFileSync(path, [
+      userLine('Test checkout'), assistantLine('Running checkout tests.'), toolResultLine(3000),
+      userLine('<system-reminder>Reminder</system-reminder>'),
+      JSON.stringify({ ...JSON.parse(userLine('Automatic notice')), isMeta: true }),
+      JSON.stringify({ ...JSON.parse(assistantLine('Subagent answer')), isSidechain: true }),
+      toolOnlyAssistantLine('Bash'),
+    ].join('\n'));
+    expect(extractLastAssistantTurn(path, true, { currentTurnOnly: true, initialBytes: 128, maxChunkBytes: 256 }).text)
+      .toBe('Running checkout tests.');
+  });
+
   it('grows the window when the last assistant text sits past the first tail window', () => {
     // 3 KB of tool_result filler AFTER the last text turn; first window is 512 B.
     writeFileSync(path, [assistantLine('buried answer', 'claude-sonnet-4-5'), toolResultLine(3000), userLine('tail')].join('\n') + '\n');

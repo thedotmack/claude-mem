@@ -17,6 +17,7 @@
  * written over or moved aside.
  */
 
+import { recoverTeamDefault } from '../../shared/teambrain-default.js';
 import * as p from '@clack/prompts';
 import { existsSync } from 'fs';
 import { parseArgs, styleText } from 'node:util';
@@ -871,8 +872,9 @@ async function runStatus(): Promise<number> {
     await printHookStack();
     return 0;
   }
-  for (const team of status.value) console.log(describeTeam(team, team.id === connection.teamId));
-  const sharing = connection.teamId ? await readWorkerSharing(connection.teamId, TEAMBRAIN_REQUEST_TIMEOUT_MS) : null;
+  const selected = recoverTeamDefault(connection, status.value);
+  for (const team of status.value) console.log(describeTeam(team, team.id === selected));
+  const sharing = selected ? await readWorkerSharing(selected, TEAMBRAIN_REQUEST_TIMEOUT_MS) : null;
   if (sharing && sharing.projects?.length !== 0) console.log(styleText('dim', describeApps(sharing)));
   const context = describeFolderContext(folderContextOf(readEffectiveSettings()));
   if (context) console.log(styleText('dim', context));

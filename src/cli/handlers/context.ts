@@ -63,8 +63,8 @@ import { CONTEXT_OUTPUT_LIMIT } from '../../services/context/ContextBudget.js';
 import { consumeTelemetryNotice } from '../../services/telemetry/consent.js';
 import { awaitSessionStartCardSlotForRequest, writeSessionStartCardSlot } from '../session-start-card-slot-writer.js';
 import { branchHeadQuery, readBranchHead } from '../../utils/git-head.js';
+import { fetchDefaultTeamBrief } from '../../shared/teambrain-default.js';
 import {
-  fetchTeamBrief,
   formatTeamBrief,
   hasShownTeamBrainDiscoveryNotice,
   markTeamBrainDiscoveryNoticeShown,
@@ -680,7 +680,7 @@ export const contextHandler: EventHandler = {
     // or in a folder whose sessions were chosen to start without it.
     const teamBrain = teamBrainConnection(settings);
     const teamBriefRequest = teamBrain && teamBriefOn(settings, context.primary)
-      ? fetchTeamBrief(teamBrain, context.primary, TEAM_BRIEF_TIMEOUT_MS, teamBrain.teamId || undefined)
+      ? fetchDefaultTeamBrief(teamBrain, context.primary, TEAM_BRIEF_TIMEOUT_MS)
       : null;
 
     // Codex already receives the timeline through additionalContext. Repeating
