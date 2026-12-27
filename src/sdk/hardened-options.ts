@@ -223,6 +223,19 @@ export interface HardenedSdkOptionsInput {
   cwd?: string;
   abortController?: AbortController;
   resume?: string;
+  /**
+   * With `resume` only: start a new session from the resumed one instead of
+   * continuing it (Agent SDK `forkSession`, "Use with `resume`"). Top of mind
+   * forks each prompt's question from its primed corpus session.
+   */
+  forkSession?: boolean;
+  /**
+   * The child's prompt cache lifetime (Settings `promptCacheTtl`). Unset keeps
+   * the automatic choice: 1 hour on a Claude plan, 5 minutes on an API key.
+   * It goes into this child's own --settings, the only place Settings reach a
+   * locked-down child.
+   */
+  promptCacheTtl?: '5m' | '1h';
   /** SDK SpawnFactory — typed via the SDK's own Options field. */
   spawnClaudeCodeProcess?: Options['spawnClaudeCodeProcess'];
   /**
@@ -306,6 +319,7 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     title: SDK_SESSION_TITLES[input.source],
     ...(input.abortController ? { abortController: input.abortController } : {}),
     ...(input.resume ? { resume: input.resume } : {}),
+    ...(input.resume && input.forkSession ? { forkSession: true } : {}),
     ...(input.spawnClaudeCodeProcess ? { spawnClaudeCodeProcess: input.spawnClaudeCodeProcess } : {}),
     ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
     ...(thinking ? { thinking } : {}),
@@ -316,6 +330,7 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     settingsDelivery: 'argv',
     settings: JSON.stringify({
       crossSessionInbound: 'refuse',                  // no messages from other sessions
+      ...(input.promptCacheTtl ? { promptCacheTtl: input.promptCacheTtl } : {}),
       ...(pinHaikuThinking
         ? { env: {
             CLAUDE_CODE_DISABLE_THINKING: '1',
