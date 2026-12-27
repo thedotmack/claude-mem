@@ -235,10 +235,11 @@ function buildPage(db: Database, project: string, turn: Layer3Turn, job: string)
     return page.events;
   };
   const missedTurn = read(turn.sessionDbId, turn.promptNumber);
-  // Earlier turns: the search's best hits, looking past the ones in the missed turn, at most 5 turns.
+  // Earlier turns: the search's best hits outside the missed turn (so its own matches cannot fill the results), at most 5 turns.
   const earlierTurns: ArchiveEvent[][] = [];
   const seen = new Set([turnKey(turn.sessionDbId, turn.promptNumber)]);
-  for (const hit of searchArchivedEvents(db, { projects: [project], query: job, limit: 12 })) {
+  const excludeTurn = { sessionDbId: turn.sessionDbId, promptNumber: turn.promptNumber };
+  for (const hit of searchArchivedEvents(db, { projects: [project], query: job, limit: 12, excludeTurn })) {
     const key = turnKey(hit.sessionDbId, hit.promptNumber);
     if (seen.has(key)) continue;
     seen.add(key);

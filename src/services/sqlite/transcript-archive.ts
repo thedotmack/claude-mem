@@ -30,7 +30,11 @@ export interface ArchiveHit extends Omit<ArchiveEvent, 'text'> {
 }
 interface Turn { sessionDbId: number; promptNumber: number; requireLivePrompt?: boolean }
 interface Scope { projects: string[]; platformSource?: string; limit?: number }
-interface Search extends Scope { query: string; dateStart?: number; dateEnd?: number }
+interface Search extends Scope {
+  query: string; dateStart?: number; dateEnd?: number;
+  /** Leave out one turn's events (top of mind's layer 3 searches for turns other than the one that missed). */
+  excludeTurn?: { sessionDbId: number; promptNumber: number };
+}
 interface Page {
   events: ArchiveEvent[];
   nextCursor: number | null;
@@ -265,6 +269,10 @@ export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[
   const args: Array<string|number> = [...where.params];
   for (const [op, time] of [['>=', options.dateStart], ['<=', options.dateEnd]] as const) {
     if (time !== undefined) { where.sql += ' AND e.created_at_epoch'+op+'?'; args.push(time); }
+  }
+  if (options.excludeTurn) {
+    where.sql += ' AND NOT (e.session_db_id=? AND e.prompt_number=?)';
+    args.push(options.excludeTurn.sessionDbId, options.excludeTurn.promptNumber);
   }
   return db.transaction(() => {
     const rows = db.prepare(`SELECT ${COLUMNS} FROM transcript_event_fts

@@ -418,6 +418,21 @@ describe('runLayer3: the page', () => {
     expect(node.narrative).not.toContain('2.');
   });
 
+  it('finds an earlier turn even when the missed turn alone has more than 12 matching events', async () => {
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 3, events: Array.from({ length: 14 }, (_, n) => ({
+      role: 'assistant' as const, text: `rotate the signing key, attempt ${n}`,
+    })) });
+    store.saveUserPrompt(CONTENT, 6, 'earlier', sessionDbId);
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 6, events: [
+      // Weaker than every missed-turn event (one of the job's words), so it ranks below all 14 of them.
+      { role: 'tool_use', toolName: 'Bash', toolUseId: 't6', text: 'signing done in canary with the vault tool' },
+    ] });
+    const pages: string[] = [];
+    await runLayer3(deps({ localObserver: async () => ollama(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
+    const page = JSON.parse(pages[0]) as Evidence;
+    expect(page.events.some(event => event.promptNumber === 6)).toBe(true);
+  });
+
   it('makes no call when the missed turn has no archived events', async () => {
     const calls: string[] = [];
     store.saveUserPrompt(CONTENT, 9, 'something else', sessionDbId);
