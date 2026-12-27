@@ -211,7 +211,7 @@ const ENSURE_LAUNCHER = {
 
 // claude-mem's Claude Code hooks module, named by `modules` in
 // plugin/hooks/hooks.json. Claude Code allows a plugin one such module, so it
-// registers every claude-mem mod (src/mods/): auto-clear and the session-start card.
+// registers every claude-mem mod (src/mods/): auto-clear, the session-start card and Endless Mode.
 const HOOKS_MODULE = {
   source: 'src/mods/hooks-module.ts',
   outfile: 'plugin/hooks/hooks-module.js',

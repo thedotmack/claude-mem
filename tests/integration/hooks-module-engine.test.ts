@@ -37,6 +37,8 @@ const ENGINE_CHECKS: ReadonlyArray<{ fixture: string; minimumVersion: Version; h
   { fixture: 'auto-clear-mod', minimumVersion: [2, 1, 312], hasOlderEngineChecks: false },
   // Its checks answer `ui.place` and `process.hookEnv`, and a stub for a call the build lacks is refused.
   { fixture: 'session-start-card-mod', minimumVersion: SESSION_START_CARD_MINIMUM_VERSION, hasOlderEngineChecks: true },
+  // The Claude Code CI tests with; its checks were not tried on an older one.
+  { fixture: 'endless-mode-mod', minimumVersion: [2, 1, 326], hasOlderEngineChecks: false },
 ];
 
 function isAtLeast(version: Version, minimum: Version): boolean {

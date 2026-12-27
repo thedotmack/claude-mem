@@ -112,6 +112,7 @@
           "configuration/custom-anthropic-backends",
           "modes",
           "telemetry",
+          "endless-mode",
           "wire-gateway",
           "wire-gateway-team",
           "auto-update",
