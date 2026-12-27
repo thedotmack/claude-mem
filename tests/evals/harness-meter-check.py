@@ -5,12 +5,12 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
-from meter import Ledger, Meter, UnknownPrice, look_up_model  # noqa: E402
+from meter import Ledger, Meter, Server, UnknownPrice, look_up_model  # noqa: E402
 
 received = []
 
@@ -47,7 +47,7 @@ class Provider(BaseHTTPRequestHandler):
         self.send(200, 'data: {"usage": {"cost": 0.001}}\n\ndata: {"usage": {"cost": 0.004}}\n\n')
 
 
-provider = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+provider = Server(("127.0.0.1", 0), Provider)
 threading.Thread(target=provider.serve_forever, daemon=True).start()
 upstream = f"http://127.0.0.1:{provider.server_address[1]}/"
 file = Path(tempfile.mkdtemp()) / "spend.jsonl"

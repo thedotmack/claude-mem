@@ -91,6 +91,12 @@ class Ledger:
                 "refused": any(line.get("refused") for line in mine)}
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # Python lets only 5 connections wait. With several boxes asking at once, the next one would be cut off.
+    request_queue_size = 512
+
+
 class Meter:
     def __init__(self, *, key: str, model: str, price: tuple[float, float], max_usd: float, ledger: Ledger,
                  answer: Callable[[str, str, str, dict], str] | None = None, upstream: str = OPENROUTER):
@@ -102,8 +108,7 @@ class Meter:
         # Only the boxes know this, so nobody else on the network can spend through the server.
         self.token = secrets.token_urlsafe(18)
         # On a Mac the boxes reach the computer's own address. On Linux they come in over Docker's network.
-        self._server = ThreadingHTTPServer(("127.0.0.1" if sys.platform == "darwin" else "0.0.0.0", 0), self._handler())
-        self._server.daemon_threads = True
+        self._server = Server(("127.0.0.1" if sys.platform == "darwin" else "0.0.0.0", 0), self._handler())
         self.port = self._server.server_address[1]
 
     def __enter__(self) -> "Meter":
@@ -222,6 +227,8 @@ class Meter:
                 answering = False
                 # Until the bill is known, the request counts as the most it can cost.
                 cost: float | None = None
+                # Sent after the ledger is right, so nobody can ask again before that.
+                refusal: tuple[int, str] | None = None
                 try:
                     response = urllib.request.urlopen(urllib.request.Request(meter.upstream + endpoint, data=data, headers=headers), timeout=600)
                     with response:
@@ -252,15 +259,17 @@ class Meter:
                     cost = 0.0
                     text = error.read().decode(errors="replace")
                     meter.errors.append(f"{trial} {role} {endpoint}: HTTP {error.code} {text[:300]}")
-                    self.reply(error.code, text)
+                    refusal = (error.code, text)
                 except (OSError, http.client.HTTPException) as error:
                     if isinstance(getattr(error, "reason", None), (ConnectionRefusedError, socket.gaierror)):
                         cost = 0.0  # It never left.
                     meter.errors.append(f"{trial} {role} {endpoint}: {type(error).__name__} {error}")
                     if not answering:
-                        self.refuse(502, "The model could not be reached.")
+                        refusal = (502, json.dumps({"type": "error", "error": {"type": "api_error", "message": "The model could not be reached."}}))
                 finally:
                     if cost is not None:
                         meter.ledger.add(trial, role, cost - reserved)
+                if refusal:
+                    self.reply(*refusal)
 
         return Handler
