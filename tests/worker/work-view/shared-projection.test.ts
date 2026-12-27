@@ -63,8 +63,15 @@ test('canonical shared records preserve grouping, progress, attribution and safe
   a.saveUserPrompt('conversation-b', 1, 'Fix card spacing', sessionB);
   const fields = { task: 'Card grid', status: 'doing' };
   const workId = a.appendWorkStateEntry({ project: 'repo', listName: 'cards', fields, createdAtEpoch: NOW });
-  upsertToolUse(a.db, { toolUseId: 'write-a', contentSessionId: 'conversation-a', sessionDbId: sessionA, memorySessionId: 'memory-a', project: 'repo', platformSource: 'claude', agentId: 'child-a', agentType: 'builder', toolName: 'work_state_write', toolInput: JSON.stringify({ list: 'cards', fields }), createdAtEpoch: NOW });
-  upsertToolUse(a.db, { toolUseId: 'launch-a', contentSessionId: 'conversation-a', sessionDbId: sessionA, memorySessionId: 'memory-a', project: 'repo', platformSource: 'claude', toolName: 'Agent', toolInput: JSON.stringify({ description: 'Build the cards', prompt: 'PRIVATE_RAW_LAUNCH_INPUT' }), toolResponse: JSON.stringify({ agentId: 'child-a', status: 'completed', isAsync: false }), createdAtEpoch: NOW + 1 });
+  upsertToolUse(a.db, { toolUseId: 'write-a', contentSessionId: 'conversation-a', sessionDbId: sessionA, memorySessionId: 'memory-a', project: 'repo', platformSource: 'claude', agentId: 'child-a', agentType: 'builder', promptNumber: 2, toolName: 'work_state_write', toolInput: JSON.stringify({ list: 'cards', fields }), createdAtEpoch: NOW });
+  upsertToolUse(a.db, { toolUseId: 'launch-a', contentSessionId: 'conversation-a', sessionDbId: sessionA, memorySessionId: 'memory-a', project: 'repo', platformSource: 'claude', toolName: 'Agent', promptNumber: 1, toolInput: JSON.stringify({ description: 'Build the cards', prompt: 'PRIVATE_RAW_LAUNCH_INPUT' }), toolResponse: JSON.stringify({ agentId: 'child-a', status: 'completed', isAsync: false }), createdAtEpoch: NOW + 1 });
+  // Resuming the same child on a later request must not move its earlier write.
+  upsertToolUse(a.db, {
+    toolUseId: 'resume-a', contentSessionId: 'conversation-a', sessionDbId: sessionA, memorySessionId: 'memory-a',
+    project: 'repo', platformSource: 'claude', toolName: 'Agent', promptNumber: 3,
+    toolInput: JSON.stringify({ description: 'Review a different page' }),
+    toolResponse: JSON.stringify({ agentId: 'child-a', status: 'completed', isAsync: false }), createdAtEpoch: NOW + 2,
+  });
   upsertToolUse(a.db, { toolUseId: 'publish-a', contentSessionId: 'conversation-a', sessionDbId: sessionA, memorySessionId: 'memory-a', project: 'repo', platformSource: 'claude', toolName: 'Bash', toolInput: JSON.stringify({ command: "gh pr create --title 'Release cards'" }), toolResponse: JSON.stringify({ stdout: 'https://github.com/example/repo/pull/42' }), createdAtEpoch: NOW + 2 });
   for (let i = 0; i < 4; i++) b.appendWorkStateEntry({ project: 'padding', listName: `empty-${i}`, fields: {} });
   transferRows(a, b, "list_name = 'cards'");
@@ -96,7 +103,13 @@ test('canonical shared records preserve grouping, progress, attribution and safe
   expect(replica.coverage.unattributedWork).toBe(0);
   expect(replica.humanRequests[0].title).toBe('Release cards');
   expect(replica.humanRequests[0].workProduct.some((item: any) => item.url === 'https://github.com/example/repo/pull/42')).toBe(true);
-  expect(replica.agents.find((agent: any) => agent.agentId === 'child-a').presence.status).toBe('finished');
+  const child = replica.agents.find((agent: any) => agent.agentId === 'child-a');
+  expect(child.presence.status).toBe('finished');
+  expect(child.launch.description).toBe('Review a different page');
+  expect(child.work.find((item: any) => item.kind === 'work-state').request).toMatchObject({
+    text: 'Build the cards', source: 'agent-launch', sourceId: null, url: null,
+    key: JSON.stringify(['request', 'claude', String(child.sessionId), 1]),
+  });
   expect(b.db.query('SELECT COUNT(*) AS n FROM tool_uses').get()).toEqual({ n: 0 });
   const ref = stableEvidenceRef(a.db, 'work-state', workId, 'a')!;
   expect(resolveEvidenceRef(b.db, ref, 'b')).toBe(receivedWork.id);
@@ -355,6 +368,9 @@ test('malformed nested shared values cannot replace valid state or carry private
   expect(isSharedProjectionValue('story', 'current', { narrative: 'Good story', preferences: [{ preference: 'Keep it small', quotes: {} }] })).toBe(false);
   expect(isSharedProjectionValue('refresh', 'a', { originDeviceId: 'a', state: 'running', pid: 12 })).toBe(false);
   const conversation = JSON.stringify(['conversation', 'claude', 'x']);
+  const provenance = { session: { platform_source: 'claude', content_session_id: 'x' }, attributions: [], products: [], activity: [] };
+  expect(isSharedProjectionValue('provenance', conversation, { ...provenance, launches: [{ agent_id: 'child' }] })).toBe(true);
+  expect(isSharedProjectionValue('provenance', conversation, { ...provenance, launches: [{ agent_id: 'child', prompt_number: -1 }] })).toBe(false);
   expect(isSharedProjectionValue('provenance', conversation, { session: { platform_source: 'claude', content_session_id: 'x' }, attributions: [], products: [{ kind: 'file', title: 'Report', url: 'file:///private/report' }], launches: [], activity: [] })).toBe(false);
   expect(isSharedProjectionValue('group', key, { group: { title: 'Group', anchor: conversation }, members: [conversation], suggestions: { [conversation]: null } })).toBe(false);
 });

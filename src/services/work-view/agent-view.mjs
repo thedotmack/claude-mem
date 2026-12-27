@@ -173,22 +173,36 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
 // The parent's Agent (formerly Task) calls, by [platform, content session, agent id].
 // A foreground call's PostToolUse fires when the subagent returns, so its row
 // is a recorded finish; an async launch only says the subagent started.
-export function readAgentLaunches(rows) {
+export function readAgentLaunches(rows, history = null) {
   const launches = new Map();
   for (const row of rows) {
     const agentId = typeof row.agent_id === 'string' && row.agent_id ? row.agent_id : null;
     if (!agentId || !row.content_session_id) continue;
     const key = lifecycleKey(row.platform_source, row.content_session_id, agentId);
-    if (launches.has(key)) continue;
+    if (!history && launches.has(key)) continue;
     const isAsync = row.is_async === 1 || row.is_async === true || row.status === 'async_launched';
-    launches.set(key, {
+    const launch = {
       toolUseId: row.id, promptNumber: row.prompt_number ?? null, launchedAtEpoch: row.created_at_epoch,
       shared: row.shared === true,
       isAsync, returnedAtEpoch: !isAsync && row.status === 'completed' ? row.created_at_epoch : null,
       description: compactText(row.description, 160), prompt: compactText(row.prompt, 500),
-    });
+    };
+    if (!launches.has(key)) launches.set(key, launch);
+    if (history) {
+      if (!history.has(key)) history.set(key, []);
+      history.get(key).push(launch);
+    }
   }
   return launches;
+}
+
+// Rows are newest first. A later resume must not relabel an earlier write.
+// A foreground Agent row records the return, so its time can follow the write.
+function launchForWrite(history, call) {
+  return history?.find(launch => {
+    if (call.prompt_number != null && launch.promptNumber != null && launch.promptNumber > call.prompt_number) return false;
+    return !launch.isAsync || launch.launchedAtEpoch == null || call.created_at_epoch == null || launch.launchedAtEpoch <= call.created_at_epoch;
+  });
 }
 
 function launchRequest(launch) {
@@ -201,7 +215,8 @@ export const DEFAULT_RECENT_ACTIVITY_MS = 15 * 60 * 1000;
 
 export function buildAgentView(state, records, { now = Date.now(), workLimit = 240, activityLimit = 160, recentMs = DEFAULT_RECENT_ACTIVITY_MS, titleCache = {}, ledger = null, onProductFile = null, workStateLabels = null, localFiles = true, getProjectRoot } = {}) {
   const { calls = [], observations = [], summaries = [], sessions = [], prompts = [], agentLaunches = [], agentToolActivity = [] } = records;
-  const launches = readAgentLaunches(agentLaunches);
+  const launchHistory = new Map();
+  const launches = readAgentLaunches(agentLaunches, launchHistory);
   const lastToolEpochs = new Map(agentToolActivity.map((row) => [lifecycleKey(row.platform_source, row.content_session_id, row.agent_id), Number(row.last_epoch) || 0]));
   const stops = readAgentStops(state);
   const sessionsById = new Map(sessions.map((session) => [session.id, session]));
@@ -358,8 +373,14 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     const group = getGroup({ session, agentId: call?.agent_id ?? null, agentType: call?.agent_type ?? null, owner, project: item.list.project });
     if (session) linkedWork++; else if (owner) ownerWork++; else unattributedWork++;
     const explicitRequest = fieldText(item.fields, ['request', 'human_request', 'user_request'], 500);
-    const requestKey = confirmedRequestKey(session, call?.prompt_number);
-    const request = { ...(explicitRequest ?? requestFor(session, call?.prompt_number) ?? { text: compactText(item.name, 500), source: item.recordKind === 'task' ? 'task-label' : 'list-label', sourceId: item.id, url: null }), key: requestKey };
+    // A background subagent writes under the parent's current prompt number,
+    // just like its observations. Only its launch ties it to a parent request.
+    const launch = group.isSubagent
+      ? launchForWrite(launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)), call)
+      : null;
+    const requestKey = confirmedRequestKey(session, group.isSubagent ? launch?.promptNumber : call?.prompt_number);
+    const inferred = group.isSubagent ? launchRequest(launch) : requestFor(session, call?.prompt_number);
+    const request = { ...(explicitRequest ?? inferred ?? { text: compactText(item.name, 500), source: item.recordKind === 'task' ? 'task-label' : 'list-label', sourceId: item.id, url: null }), key: requestKey };
     // Jev's label (work-state-labels.mjs) names the field an agent used when none of the usual names holds it,
     // and the state its notes describe when the recorded status is a claim a quiet agent left behind.
     const labeled = appliedLabel(item, workStateLabels?.labels);
