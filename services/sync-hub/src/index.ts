@@ -212,6 +212,37 @@ export function rewriteForwardUrl(request: Request, origin: string): URL {
 	return target;
 }
 
+/**
+ * The Pro projector endpoint that receives `Authorization: Bearer
+ * <CMEM_INTERNAL_PROJECTOR_SECRET>` on every projection drain. It follows the
+ * same rule as FORWARD_ORIGIN: https, or http only for a loopback host, with
+ * no query, fragment or credentials. Unset or blank means projection is not
+ * configured (drainProjection answers projection_not_configured); a configured
+ * value that cannot be used is a configuration fault, never a URL to send the
+ * internal secret to.
+ */
+export function resolveInternalProjectorUrl(raw: string | undefined | null): string | null {
+	const trimmed = (raw ?? "").trim();
+	if (trimmed.length === 0) return null;
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		throw new Error("INTERNAL_PROJECTOR_URL is not a valid URL");
+	}
+	const isLoopbackHttp = parsed.protocol === "http:" && LOOPBACK_FORWARD_HOSTNAMES.has(parsed.hostname);
+	if (parsed.protocol !== "https:" && !isLoopbackHttp) {
+		throw new Error("INTERNAL_PROJECTOR_URL must use https:// (http:// only for loopback hosts)");
+	}
+	if (parsed.search !== "" || parsed.hash !== "" || trimmed.includes("?") || trimmed.includes("#")) {
+		throw new Error("INTERNAL_PROJECTOR_URL must not contain a query string or fragment");
+	}
+	if (parsed.username !== "" || parsed.password !== "") {
+		throw new Error("INTERNAL_PROJECTOR_URL must not contain credentials");
+	}
+	return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
 export function buildForwardRequest(request: Request, origin: string): Request {
 	return new Request(rewriteForwardUrl(request, origin), request);
 }
@@ -1340,6 +1371,14 @@ export default {
 		}
 		if (forwardOrigin !== null) {
 			return fetchForward(request, forwardOrigin);
+		}
+
+		try {
+			resolveInternalProjectorUrl(env.INTERNAL_PROJECTOR_URL);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			console.error("sync-hub projection is misconfigured:", message);
+			return errorResponse(500, `sync_hub_misconfigured: ${message}`);
 		}
 
 		const url = new URL(request.url);
