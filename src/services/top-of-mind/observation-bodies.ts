@@ -8,10 +8,10 @@
  * back. Two lookups find it:
  * - sync_entity_heads, which holds the doc id of every row this device pulled
  *   or pushed, whatever its age: one indexed read per id.
- * - for this device's own rows that never left it (not yet pushed, held back,
- *   or excluded from sync), hashing those rows, newest first, at most `limit`
- *   of them, so a missing id costs a known amount. Pushed and pulled rows are
- *   never hashed.
+ * - for this device's own rows with no head (not yet pushed, held back, or
+ *   excluded from sync), hashing those rows, newest first, at most `limit` of
+ *   them, so a missing id costs a known amount. Rows with a head and pulled
+ *   rows are never hashed.
  */
 import type { Database } from 'bun:sqlite';
 import { stableDocumentId } from '../sync/CanonicalContent.js';
@@ -19,7 +19,7 @@ import {
   TOP_OF_MIND_LINK_PREFIX, isObservationDocId, isTopOfMindNodeKey, readTopOfMindItems, type TopOfMindItem,
 } from './top-of-mind.js';
 
-/** At most this many of this device's own unpushed rows are hashed to find doc ids. */
+/** At most this many of this device's own rows with no head are hashed to find doc ids. */
 export const OBSERVATION_DOC_ID_SCAN_LIMIT = 50_000;
 const SCAN_PAGE = 2_000;
 
@@ -51,33 +51,42 @@ export function resolveObservationDocIds(
   const pulled = db.prepare('SELECT id FROM observations WHERE origin_device_id = ? AND origin_local_id = ?');
   for (const head of heads) {
     // A deleted head is gone everywhere: no scan will find it either.
-    wanted.delete(head.entity_id);
-    if (head.deleted) continue;
+    if (head.deleted) {
+      wanted.delete(head.entity_id);
+      continue;
+    }
     const localId = Number(head.origin_local_id);
     const row = (head.origin_device_id === localDeviceId && Number.isSafeInteger(localId)
       ? native.get(localId) as { id: number } | null
       : null) ?? pulled.get(head.origin_device_id, head.origin_local_id) as { id: number } | null;
-    if (row) found.set(head.entity_id, row.id);
+    if (row) {
+      found.set(head.entity_id, row.id);
+      wanted.delete(head.entity_id);
+    }
   }
   if (wanted.size === 0 || !localDeviceId) return found;
-  // This device's own rows with no head: not pushed yet, held back, or excluded from sync.
+  // This device's own rows with no head: not pushed yet, held back, excluded
+  // from sync, or pushed before the heads were last cleared. A row with a head
+  // was looked up above by its doc id, so it is never hashed.
+  const withHead = new Set((db.prepare(`
+    SELECT origin_local_id FROM sync_entity_heads WHERE kind = 'observation' AND origin_device_id = ?
+  `).all(localDeviceId) as Array<{ origin_local_id: string }>).map(row => row.origin_local_id));
   const limit = options.limit ?? OBSERVATION_DOC_ID_SCAN_LIMIT;
   let before = Number.MAX_SAFE_INTEGER;
   let scanned = 0;
   const page = db.prepare(`
-    SELECT o.id FROM observations o
-    WHERE o.origin_device_id IS NULL AND o.id < ?
-      AND (o.synced_at IS NULL OR o.synced_at < 0
-        OR EXISTS (SELECT 1 FROM sync_launch_exclusions e WHERE e.kind = 'observation' AND e.origin_local_id = CAST(o.id AS TEXT))
-        OR EXISTS (SELECT 1 FROM sync_account_exclusions a WHERE a.kind = 'observation' AND a.origin_local_id = CAST(o.id AS TEXT)))
-    ORDER BY o.id DESC LIMIT ?
+    SELECT id FROM observations WHERE origin_device_id IS NULL AND id < ? ORDER BY id DESC LIMIT ?
   `);
   const resolved = new Set<string>();
   while (resolved.size < wanted.size && scanned < limit) {
-    const rows = page.all(before, Math.min(SCAN_PAGE, limit - scanned)) as Array<{ id: number }>;
+    const rows = page.all(before, SCAN_PAGE) as Array<{ id: number }>;
     if (rows.length === 0) break;
+    before = rows[rows.length - 1].id;
     for (const row of rows) {
-      let docId: string | null = null;
+      if (withHead.has(String(row.id))) continue;
+      if (scanned >= limit) break;
+      scanned++;
+      let docId: string;
       try {
         docId = stableDocumentId('observation', localDeviceId, String(row.id));
       } catch {
@@ -89,8 +98,6 @@ export function resolveObservationDocIds(
         resolved.add(docId);
       }
     }
-    scanned += rows.length;
-    before = rows[rows.length - 1].id;
   }
   return found;
 }

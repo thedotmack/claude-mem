@@ -53,9 +53,9 @@ describe('top-of-mind references to local rows', () => {
     expect(found.has(deleted)).toBe(false);
   });
 
-  it('hashes at most the bound, and only rows that never left this device', () => {
+  it('hashes at most the bound, and only own rows with no head', () => {
     const oldest = stableDocumentId('observation', 'device-a', String(ids[0]));
-    // Unpushed native rows, newest first: ids[3], then ids[0]. Pushed and pulled rows are not hashed.
+    // Own rows with no head, newest first: ids[3], then ids[0]. ids[2] has a head and ids[1] was pulled: neither is hashed.
     expect(resolveObservationDocIds(store.db, [oldest], 'device-a', { limit: 1 }).has(oldest)).toBe(false);
     expect(resolveObservationDocIds(store.db, [oldest], 'device-a', { limit: 2 }).get(oldest)).toBe(ids[0]);
   });
@@ -65,6 +65,12 @@ describe('top-of-mind references to local rows', () => {
     store.db.prepare("INSERT INTO sync_launch_exclusions (kind, origin_local_id, through_rev) VALUES ('observation', ?, '1')").run(String(ids[0]));
     const excluded = stableDocumentId('observation', 'device-a', String(ids[0]));
     expect(resolveObservationDocIds(store.db, [excluded], 'device-a').get(excluded)).toBe(ids[0]);
+  });
+
+  it('finds a pushed row whose head was cleared, by hashing it', () => {
+    store.db.run('DELETE FROM sync_entity_heads');
+    const pushed = stableDocumentId('observation', 'device-a', String(ids[2]));
+    expect(resolveObservationDocIds(store.db, [pushed], 'device-a').get(pushed)).toBe(ids[2]);
   });
 
   it('reports a row whose head is deleted as missing', () => {
