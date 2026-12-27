@@ -79,11 +79,13 @@ export const TOP_OF_MIND_PROMPTS = topOfMind.prompts as TopOfMindPromptCase[];
 
 const DAY_MS = 86_400_000;
 
-/** Ages are counted from the last UTC midnight, so every run sees the same ages and the same days. */
-export function epochOf(at: string, today = Math.floor(Date.now() / DAY_MS) * DAY_MS): number {
+/** Ages are counted from the last UTC midnight, so every run sees the same ages and the same days, also when it runs past midnight. */
+const TODAY = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+
+export function epochOf(at: string): number {
   const match = /^-(\d+) (\d\d):(\d\d)$/.exec(at);
   if (!match) throw new Error(`Not a fixture time: ${at}`);
-  return today - Number(match[1]) * DAY_MS + (Number(match[2]) * 60 + Number(match[3])) * 60_000;
+  return TODAY - Number(match[1]) * DAY_MS + (Number(match[2]) * 60 + Number(match[3])) * 60_000;
 }
 
 export interface FixtureRow { key: string; kind: RowKind; project: ProjectName; id: number; epoch: number }

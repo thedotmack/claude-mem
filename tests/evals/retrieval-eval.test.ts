@@ -107,6 +107,9 @@ describe('the top-of-mind question', () => {
       expect(replayed.spent).toBe(0);
       expect(planCost(again, { models: [model], saved: asked.answers, live: live(1) })).toEqual({ questions: 0, usd: 0 });
       // An answer to a question that has changed since is left out, not scored.
+      const late = await scoreTopOfMindQuestion(again, { models: [model], saved: asked.answers.map((entry, i) => i === 0 ? { ...entry, late: true } : entry) });
+      expect(late.models[0].cases[0].checks.answered).toBe(false);
+      expect(late.models[0].cases[1].checks.answered).toBe(replayed.models[0].cases[1].checks.answered);
       const changed = asked.answers.map((entry, i) => i === 0 ? { ...entry, question: 'other' } : entry);
       expect((await scoreTopOfMindQuestion(again, { models: [model], saved: changed })).models[0].notSaved).toEqual([TOP_OF_MIND_PROMPTS[0].key]);
     } finally {

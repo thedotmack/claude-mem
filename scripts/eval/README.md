@@ -1,3 +1,5 @@
+Two kinds of evals live here. The retrieval eval below asks whether Claude-Mem finds the right memories, and is free. [The harness eval](harness/README.md) asks whether Claude Code and Codex do better work with Claude-Mem than without it.
+
 # Retrieval eval: did the right memories come back?
 
 ```sh

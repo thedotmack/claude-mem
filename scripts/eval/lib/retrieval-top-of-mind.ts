@@ -83,6 +83,8 @@ export interface SavedAnswer {
   question: string;
   answer: string | null;
   ms: number;
+  /** It came after the prompt had gone on without it, so it counts as no answer in a replay too. */
+  late?: boolean;
   usd: number;
   /** True when the provider sent no bill, say after a timeout: usd is then the most it can have cost. */
   usdIsMaximum?: boolean;
@@ -120,7 +122,9 @@ const maximumUsd = (question: string, price: ModelPrice): number => {
   return input * price.prompt + ANSWER_MAX_TOKENS * price.completion + price.request;
 };
 
-const questionId = (question: string): string => createHash('sha256').update(question).digest('hex').slice(0, 16);
+/** Everything that shapes the reply: when any of it changes, an old answer no longer counts. */
+const questionId = (question: string): string => createHash('sha256')
+  .update(JSON.stringify([TOP_OF_MIND_SYSTEM_PROMPT, TOP_OF_MIND_ANSWER_SCHEMA, ANSWER_MAX_TOKENS, question])).digest('hex').slice(0, 16);
 
 export interface AskPlan {
   models: string[];
@@ -221,13 +225,13 @@ export async function scoreTopOfMindQuestion(fixture: TopOfMindFixture, plan: As
         const id = questionId(question);
         asked.answered = have.get(answerKey(model, key, id));
         const { live } = plan;
-        if (asked.answered || !live) return Promise.resolve(asked.answered?.answer ?? null);
+        if (asked.answered || !live) return Promise.resolve(asked.answered && !asked.answered.late ? asked.answered.answer : null);
         if (spent + maximumUsd(question, live.prices.get(model)!) > live.maxUsd) {
           asked.failure = new Refusal(`Stopped at $${spent.toFixed(4)}: the next question could pass the limit of $${live.maxUsd}. The answers so far are saved.`);
           return Promise.resolve(null);
         }
         const work = askLive(question, budgetMs, signal, model, live).then(result => {
-          asked.answered = { model, prompt: key, question: id, ...result };
+          asked.answered = { model, prompt: key, question: id, ...result, ...(signal?.aborted && { late: true }) };
           spent += result.usd;
           answers.push(asked.answered);
           live.onAnswer(answers);

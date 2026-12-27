@@ -95,7 +95,11 @@ async function timeline(manager: SearchManager, fixture: RetrievalFixture, args:
   const { value, ms } = await timed(() => manager.timeline({
     ...args, project: MEMORIES.projects[project], depth_before: depth, depth_after: depth,
   }));
-  if (wantsMeaning && value.keywordFallback) throw new Error(`The timeline fell back to keywords for ${JSON.stringify(args)}`);
+  // Keywords also answer when search by meaning finds nothing. That is a result; an index that went away is not.
+  if (wantsMeaning && value.keywordFallback) {
+    const { state } = await manager.getMeaningSearchStatus();
+    if (state !== 'ready') throw new Error(`Search by meaning is ${state}, so the timeline fell back to keywords for ${JSON.stringify(args)}`);
+  }
   const text = textOf(value);
   return { rows: readRows(text, fixture), ms, tokens: estimateTokens(text) };
 }
