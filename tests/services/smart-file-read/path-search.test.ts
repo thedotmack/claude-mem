@@ -117,6 +117,17 @@ test('ranks file-name hits above directory-only hits before capping', async () =
   expect(capped.matchingFiles.map(file => file.filePath)).toEqual([join('reports', 'billing.js')]);
 }, 120000);
 
+test.each([
+  ['server.test.ts', 'server/server.test.ts', 'install-server-bootstrap.test.ts'],
+  ['session-init.ts', 'src/session-init.ts', 'session-init-events.ts'],
+  ['update-date', 'ui/update-date.ts', 'update.ts'],
+  ['src/index.ts', 'src/index.ts', 'src-index-results.ts'],
+])('keeps the exact path or file name for "%s" ahead of partial hits at the limit', async (query, exact, partial) => {
+  const files = { [partial]: '// partial match', [exact]: '// exact match' };
+  const result = await searchFiles(files, query, { maxResults: 1, skipSymbolExtraction: true });
+  expect(result.matchingFiles.map(file => file.filePath)).toEqual([join(exact)]);
+});
+
 describe('skipSymbolExtraction (broken tree-sitter CLI, #4758)', () => {
   test('returns path matches without attempting symbol extraction', async () => {
     const result = await search('invoice-ledger', { skipSymbolExtraction: true });
