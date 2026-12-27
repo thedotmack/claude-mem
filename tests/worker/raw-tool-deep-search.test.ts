@@ -112,7 +112,7 @@ describe('raw-tool search is an explicit deeper tier', () => {
   });
 
   it('surfaces a SQLite failure in the empty vector supplement instead of probing raw evidence', async () => {
-    spyOn(search, 'searchObservations').mockImplementation(() => { throw new Error('fixture read failure'); });
+    spyOn(search, 'searchObservationsWithMatch').mockImplementation(() => { throw new Error('fixture read failure'); });
     manager = new SearchManager(search, store, fixedVectorSearch(),
       new FormattingService(), {} as any);
     const probe = spyOn(search, 'searchToolUses');
