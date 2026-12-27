@@ -48,7 +48,7 @@ import { logger } from '../../utils/logger.js';
 import { readClaudeOAuthToken, type OAuthTokenResult } from '../../shared/oauth-token.js';
 import { buildOpenCodeEnv, hasAnthropicApiKey, hasAnthropicAuthToken, hasConfiguredClaudeOAuthToken } from '../../shared/EnvManager.js';
 
-import { commandInvocation, resolveVoltaShim, selectWindowsCommandCandidate, windowsWhereExecutablePath } from '../../shared/spawn.js';
+import { commandInvocation, isCurrentDirectoryCandidate, resolveVoltaShim, selectWindowsCommandCandidate, windowsWhereExecutablePath } from '../../shared/spawn.js';
 import { PROCESS_EXIT_POLL_INTERVAL_MS, processGroupHasProcessesThatHaveNotExited } from '../../supervisor/process-registry.js';
 
 export type UsableAgentId = 'claude-code' | 'codex' | 'gemini' | 'opencode';
@@ -357,6 +357,8 @@ export interface AgentDetectionDependencies {
   environment: NodeJS.ProcessEnv;
   homeDirectory: () => string;
   platform: () => NodeJS.Platform;
+  /** The process working directory; where.exe searches it first on Windows. Injectable for tests. */
+  cwd: () => string;
   /** Wall clock, for token expiry. */
   now: () => number;
   /** Gemini account probe results by login (see the header), kept for the worker's lifetime. */
@@ -381,6 +383,7 @@ const defaultDependencies: AgentDetectionDependencies = {
   environment: process.env,
   homeDirectory: homedir,
   platform: () => process.platform,
+  cwd: () => process.cwd(),
   now: Date.now,
   geminiAccountChecks: new Map(),
 };
@@ -399,7 +402,13 @@ async function resolveOnPath(
   const lookup = windows ? windowsWhereExecutablePath(dependencies.environment) : 'which';
   const result = await runCommand(dependencies.spawn, lookup, [command]);
   const lines = result.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const firstLine = windows ? selectWindowsCommandCandidate(lines.filter(dependencies.fileExists), shim => resolveVoltaShim(command, shim)) : lines[0];
+  // where.exe reports the current directory first; drop those hits so a
+  // `codex.exe` / `gemini.exe` planted in the directory cannot be picked up
+  // (same filter as lookupWindowsCommandCandidates in shared/spawn.ts).
+  const found = windows
+    ? lines.filter(dependencies.fileExists).filter(line => !isCurrentDirectoryCandidate(line, dependencies.cwd()))
+    : lines;
+  const firstLine = windows ? selectWindowsCommandCandidate(found, shim => resolveVoltaShim(command, shim)) : lines[0];
   if (result.exitCode !== 0 || !firstLine) {
     return { path: null, reason: `not installed: \`${command}\` is not on PATH` };
   }

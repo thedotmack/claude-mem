@@ -248,6 +248,40 @@ describe('detectUsableAgents', () => {
       await detectOne('codex', { platform: () => 'win32', spawn: fakeSpawn({}, calls) });
       expect(calls).toContain(`${join('C:\\Windows', 'System32', 'where.exe')} codex`);
     });
+
+    it('ignores a where.exe hit in the current directory on Windows', async () => {
+      const cwd = 'C:\\Users\\dev\\project';
+      const planted = `${cwd}\\codex.exe`;
+      const real = 'C:\\Users\\dev\\.bun\\bin\\codex.exe';
+      const calls: string[] = [];
+      const agent = await detectOne('codex', {
+        platform: () => 'win32',
+        cwd: () => cwd,
+        fileExists: path => path === planted || path === real,
+        spawn: fakeSpawn({
+          [`${join('C:\\Windows', 'System32', 'where.exe')} codex`]: { exitCode: 0, stdout: `${planted}\r\n${real}\r\n` },
+          [`${real} login status`]: { exitCode: 0, stderr: 'Logged in using ChatGPT\n' },
+        }, calls),
+      });
+      expect(agent).toMatchObject({ path: real, authenticated: true });
+      expect(calls).toContain(`${real} login status`);
+      expect(calls).not.toContain(`${planted} login status`);
+    });
+
+    it('reports not installed when where.exe only finds a current-directory hit', async () => {
+      const cwd = 'C:\\Users\\dev\\project';
+      const planted = `${cwd}\\codex.exe`;
+      const agent = await detectOne('codex', {
+        platform: () => 'win32',
+        cwd: () => cwd,
+        fileExists: path => path === planted,
+        spawn: fakeSpawn({
+          [`${join('C:\\Windows', 'System32', 'where.exe')} codex`]: { exitCode: 0, stdout: `${planted}\r\n` },
+        }),
+      });
+      expect(agent).toMatchObject({ path: null, authenticated: false });
+      expect(agent.reason).toContain('not installed');
+    });
   });
 
   describe('Gemini', () => {
