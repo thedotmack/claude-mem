@@ -1,3 +1,4 @@
+import { foldCase } from '../../../shared/fold-case';
 import { providersMappedBySource } from '../../../shared/provider-by-source';
 import { isValidNumericSetting, SETTINGS_GROUPS, SETTINGS_SCHEMA, SETTING_KEYS, type PresetId, type SettingIssue, type SettingKey, type SettingsGroup, type SettingsMetadata } from '../../../shared/settings-schema';
 import type { Locale } from '../../i18n';
@@ -14,13 +15,25 @@ export function settingOptionLabel(key: SettingKey, option: { value: string; lab
 }
 
 export function findSettingKeys(query: string, locale: Locale, t: (english: string) => string): SettingKey[] {
-  const fold = (text: string) => text.normalize('NFKC').toLocaleLowerCase(locale);
-  const terms = fold(query).trim().split(/\s+/).filter(Boolean);
+  const foldEnglish = (text: string) => foldCase(text.normalize('NFKC'));
+  const foldLocalized = (text: string) => text.normalize('NFKC').toLocaleLowerCase(locale).replaceAll('i\u0307', 'i').normalize('NFC');
+  const terms = query.normalize('NFKC').trim().split(/\s+/).filter(Boolean).map(term => ({
+    english: foldCase(term),
+    localized: term.toLocaleLowerCase(locale).replaceAll('i\u0307', 'i').normalize('NFC'),
+  }));
   if (!terms.length) return [];
   return SETTING_KEYS.filter(key => {
     const { label, help } = SETTINGS_SCHEMA[key];
-    const words = [key, label, help, t(label), t(help)].map(fold);
-    return terms.every(term => words.some(word => word.includes(term)));
+    const translatedLabel = t(label);
+    const translatedHelp = t(help);
+    const englishWords = [key, label, help].map(foldEnglish);
+    const localizedWords = [
+      ...(translatedLabel !== label ? [translatedLabel] : []),
+      ...(translatedHelp !== help ? [translatedHelp] : []),
+    ].map(foldLocalized);
+    return terms.every(term =>
+      englishWords.some(word => word.includes(term.english))
+      || localizedWords.some(word => word.includes(term.localized)));
   });
 }
 
