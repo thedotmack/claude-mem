@@ -67,7 +67,7 @@ const BODY_MAX_CHARS = 8_000;
 export const TOP_OF_MIND_SHORT_LAYOUT_MAX_CHARS = 8_000;
 /** Re-prime once dead entries pass this share of the corpus's tokens. */
 export const TOP_OF_MIND_CORPUS_DEAD_SHARE = 0.3;
-/** Re-prime once the corpus passes this many estimated tokens. */
+/** Re-prime once the corpus passes this many estimated tokens and holds dead entries. */
 export const TOP_OF_MIND_CORPUS_MAX_TOKENS = 25_000;
 const CORPUS_FILE_VERSION = 1;
 const CORPUS_HEAD = 'Top of mind corpus. Entries in arrival order; when an item id appears twice, its last entry is current.';
@@ -357,9 +357,14 @@ export function corpusTokens(state: TopOfMindCorpusState): { total: number; dead
   return { total, dead };
 }
 
-/** Re-prime when dead weight passes 30% of the tokens or the corpus passes 25,000 tokens. */
+/**
+ * Re-prime when dead weight passes 30% of the tokens, or the corpus passes
+ * 25,000 tokens and holds dead entries a rebuild would drop. A corpus of only
+ * live entries never asks for one, whatever its size: a rebuild would give the
+ * same bytes, and every later job would prime it again.
+ */
 export function corpusNeedsReprime(state: TopOfMindCorpusState): boolean {
   const { total, dead } = corpusTokens(state);
-  if (total === 0) return false;
+  if (total === 0 || dead === 0) return false;
   return dead / total > TOP_OF_MIND_CORPUS_DEAD_SHARE || total > TOP_OF_MIND_CORPUS_MAX_TOKENS;
 }

@@ -109,7 +109,7 @@ describe('the top-of-mind corpus', () => {
     expect(state.entries.at(-1)!.dead).toBe(true);
   });
 
-  it('asks for a re-prime past 30% dead weight or past 25,000 tokens, and a rebuild keeps only live entries', () => {
+  it('asks for a re-prime past 30% dead weight or past 25,000 tokens with dead entries, and a rebuild keeps only live entries', () => {
     expect(corpusNeedsReprime(state)).toBe(false);
     for (const entry of state.entries.slice(0, 6)) entry.dead = true;
     expect(corpusNeedsReprime(state)).toBe(true);
@@ -118,6 +118,9 @@ describe('the top-of-mind corpus', () => {
     expect(rebuilt.entries[0].text).toStartWith('### Entry 1 ');
     const big = emptyCorpusState();
     big.entries.push({ source: 'observation', id: 1, itemId: 'tom_a', fingerprint: '', text: '', tokens: TOP_OF_MIND_CORPUS_MAX_TOKENS + 1, dead: false });
+    // Only live entries: a rebuild would give the same bytes, so size alone asks for nothing.
+    expect(corpusNeedsReprime(big)).toBe(false);
+    big.entries.push({ source: 'observation', id: 2, itemId: 'tom_b', fingerprint: '', text: '', tokens: 10, dead: true });
     expect(corpusNeedsReprime(big)).toBe(true);
   });
 

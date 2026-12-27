@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { markTopOfMind } from '../../../src/services/top-of-mind/top-of-mind.js';
-import { readCorpusState } from '../../../src/services/top-of-mind/corpus.js';
+import { TOP_OF_MIND_CORPUS_MAX_TOKENS, corpusTokens, readCorpusState } from '../../../src/services/top-of-mind/corpus.js';
 import { TopOfMindCorpusService, corpusSessionKeyId, type TopOfMindCorpusSessionKey } from '../../../src/services/top-of-mind/corpus-session.js';
 
 const KEY: TopOfMindCorpusSessionKey = {
@@ -124,6 +124,21 @@ describe('TopOfMindCorpusService', () => {
     expect(service.freshHead({ ...KEY, configDir: '/cfg/b' })).toBeNull();
     expect(service.freshHead({ ...KEY, cwd: '/elsewhere' })).toBeNull();
     expect(corpusSessionKeyId(KEY)).not.toBe(corpusSessionKeyId({ ...KEY, model: 'sonnet' }));
+  });
+
+  it('primes a live corpus past 25,000 tokens once, not again on every later job', async () => {
+    for (let n = 0; n < 16; n++) {
+      markTopOfMind(store, { kind: 'how', node: `job-${n}`, text: `job ${n}`, narrative: `${'step '.repeat(1_590)}${n}` });
+    }
+    service.requestPrime({ key: KEY, runTurn });
+    await service.runNow();
+    expect(corpusTokens(service.current()).total).toBeGreaterThan(TOP_OF_MIND_CORPUS_MAX_TOKENS);
+    expect(corpusTokens(service.current()).dead).toBe(0);
+    await service.runNow();
+    service.requestPrime({ key: KEY, runTurn });
+    await service.runNow();
+    expect(turns).toHaveLength(1);
+    expect(service.freshHead(KEY)?.sessionId).toBe('session-1');
   });
 
   it('primes again after a head could not be resumed', async () => {
