@@ -82,7 +82,8 @@ for (const replica of [false, true]) {
     const source = fixture(false, 'claude');
     source.db.run("UPDATE tool_uses SET created_at_epoch = ? WHERE tool_name = 'Read'", [NOW / 1000]);
     const claude = view(source, replica).agents.find((agent: any) => agent.platformSource === 'claude' && agent.agentId === AGENT);
-    expect(claude.presence.status).not.toBe('finished');
+    expect(claude.presence.status).toBe('recent');
+    expect(claude.presence.lastActivityAt).toBe(new Date(NOW).toISOString());
   });
 
   test(`${location}: a foreground return recorded in seconds finishes earlier work`, () => {
