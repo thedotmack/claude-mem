@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import {
+  recordSessionPrompt,
   sessionInitHandler,
   setSessionInitDependenciesForTesting,
 } from '../../../src/cli/handlers/session-init.js';
@@ -60,5 +61,23 @@ describe('sessionInitHandler during a worker outage (plan-17 step 2)', () => {
     expect(result.exitCode).toBe(0);
     expect(result.systemMessage).toBeUndefined();
     expect(result.hookSpecificOutput).toBeUndefined();
+  });
+
+  it('leaves transcript recording, unsupported hosts and unrelated errors on their original paths', async () => {
+    let noticeRequests = 0;
+    let failure = new Error('ECONNRESET');
+    setSessionInitDependenciesForTesting({
+      loadFromFileOnce: () => ({ CLAUDE_MEM_SEMANTIC_INJECT: 'false' }) as unknown as SettingsDefaults,
+      resolveRuntimeContext: () => ({ runtime: 'worker' }),
+      shouldTrackProject: () => true,
+      executeWithWorkerFallback: async () => { throw failure; },
+      consumeWorkerOutageNotice: async () => { noticeRequests++; return OUTAGE_NOTICE; },
+    });
+    const input = { sessionId: 'test', cwd: process.cwd(), platform: 'claude-code', prompt: 'synthetic input' };
+    await expect(recordSessionPrompt(input)).rejects.toBe(failure);
+    await expect(sessionInitHandler.execute({ ...input, platform: 'kimi' })).rejects.toBe(failure);
+    failure = new TypeError('invalid response schema');
+    await expect(sessionInitHandler.execute(input)).rejects.toBe(failure);
+    expect(noticeRequests).toBe(0);
   });
 });
