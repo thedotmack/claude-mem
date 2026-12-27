@@ -10,6 +10,10 @@ import {
 describe('top-of-mind references to local rows', () => {
   let store: SessionStore;
   let ids: number[];
+  const head = (device: string, localId: string, deleted = 0) => store.db.prepare(`
+    INSERT INTO sync_entity_heads (entity_id, kind, origin_device_id, origin_local_id, entity_rev, operation_sha256, deleted, updated_at_epoch)
+    VALUES (?, 'observation', ?, ?, '1', 'sha', ?, 1)
+  `).run(stableDocumentId('observation', device, localId), device, localId, deleted);
 
   beforeEach(() => {
     store = new SessionStore(':memory:', { syncOpsEnabled: false });
@@ -23,6 +27,9 @@ describe('top-of-mind references to local rows', () => {
     // ids[1] was pulled from another device; ids[2] is native and already pushed; ids[0] native, unpushed.
     store.db.prepare("UPDATE observations SET origin_device_id = 'device-b', origin_local_id = '77' WHERE id = ?").run(ids[1]);
     store.db.prepare('UPDATE observations SET synced_at = 1 WHERE id = ?').run(ids[2]);
+    // SyncApply records a head for every pulled row, CloudSync one for every acknowledged push.
+    head('device-b', '77');
+    head('device-a', String(ids[2]));
   });
   afterEach(() => store.close());
 
@@ -46,10 +53,42 @@ describe('top-of-mind references to local rows', () => {
     expect(found.has(deleted)).toBe(false);
   });
 
-  it('hashes at most the bound', () => {
+  it('hashes at most the bound, and only rows that never left this device', () => {
     const oldest = stableDocumentId('observation', 'device-a', String(ids[0]));
-    expect(resolveObservationDocIds(store.db, [oldest], 'device-a', { limit: 2 }).has(oldest)).toBe(false);
-    expect(resolveObservationDocIds(store.db, [oldest], 'device-a', { limit: 10 }).get(oldest)).toBe(ids[0]);
+    // Unpushed native rows, newest first: ids[3], then ids[0]. Pushed and pulled rows are not hashed.
+    expect(resolveObservationDocIds(store.db, [oldest], 'device-a', { limit: 1 }).has(oldest)).toBe(false);
+    expect(resolveObservationDocIds(store.db, [oldest], 'device-a', { limit: 2 }).get(oldest)).toBe(ids[0]);
+  });
+
+  it('finds a row excluded from sync at launch, which has no head', () => {
+    store.db.prepare('UPDATE observations SET synced_at = 5 WHERE id = ?').run(ids[0]);
+    store.db.prepare("INSERT INTO sync_launch_exclusions (kind, origin_local_id, through_rev) VALUES ('observation', ?, '1')").run(String(ids[0]));
+    const excluded = stableDocumentId('observation', 'device-a', String(ids[0]));
+    expect(resolveObservationDocIds(store.db, [excluded], 'device-a').get(excluded)).toBe(ids[0]);
+  });
+
+  it('reports a row whose head is deleted as missing', () => {
+    const gone = stableDocumentId('observation', 'device-b', '78');
+    head('device-b', '78', 1);
+    expect(resolveObservationDocIds(store.db, [gone], 'device-a').size).toBe(0);
+  });
+
+  it('finds pulled and pushed rows older than the newest 50,000 through their heads', () => {
+    // 50,001 newer native rows, all pushed (each a copy of ids[2]); none is hashed.
+    store.db.run(`
+      INSERT INTO observations (memory_session_id, project, type, title, subtitle, narrative, facts, concepts, files_read, files_modified,
+        prompt_number, discovery_tokens, created_at, created_at_epoch, synced_at)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50001)
+      SELECT memory_session_id, project, type, title || ' ' || i, subtitle, narrative || ' ' || i, facts, concepts, files_read, files_modified,
+        prompt_number, discovery_tokens, created_at, created_at_epoch, 1
+      FROM observations, n WHERE observations.id = ${ids[2]}
+    `);
+    expect((store.db.prepare('SELECT COUNT(*) AS n FROM observations WHERE id > ?').get(ids[3]) as { n: number }).n).toBe(50_001);
+    const pulled = stableDocumentId('observation', 'device-b', '77');
+    const pushed = stableDocumentId('observation', 'device-a', String(ids[2]));
+    const found = resolveObservationDocIds(store.db, [pulled, pushed], 'device-a');
+    expect(found.get(pulled)).toBe(ids[1]);
+    expect(found.get(pushed)).toBe(ids[2]);
   });
 
   it("opens a node link to the node's current mark observation, and reports one it doesn't hold", () => {

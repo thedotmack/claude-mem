@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * The local rows behind top-of-mind links: `observation:<43>` cross-device doc
- * ids (stableDocumentId) and `top-of-mind:<node>` links. A doc id is a hash of
- * the origin device and local id, so it is found by hashing this device's
- * rows: pulled rows by their origin, native rows by this device's sync id,
- * newest first, at most `limit` rows (a bound, so a missing id costs a known
- * amount). A link the device doesn't hold is reported missing, never an error.
+ * ids (stableDocumentId) and `top-of-mind:<node>` links. A link the device
+ * doesn't hold is reported missing, never an error.
+ *
+ * A doc id is a hash of its origin device and local id, so it cannot be read
+ * back. Two lookups find it:
+ * - sync_entity_heads, which holds the doc id of every row this device pulled
+ *   or pushed, whatever its age: one indexed read per id.
+ * - for this device's own rows that never left it (not yet pushed, held back,
+ *   or excluded from sync), hashing those rows, newest first, at most `limit`
+ *   of them, so a missing id costs a known amount. Pushed and pulled rows are
+ *   never hashed.
  */
 import type { Database } from 'bun:sqlite';
 import { stableDocumentId } from '../sync/CanonicalContent.js';
@@ -13,7 +19,7 @@ import {
   TOP_OF_MIND_LINK_PREFIX, isObservationDocId, isTopOfMindNodeKey, readTopOfMindItems, type TopOfMindItem,
 } from './top-of-mind.js';
 
-/** At most this many rows are hashed to find doc ids. */
+/** At most this many of this device's own unpushed rows are hashed to find doc ids. */
 export const OBSERVATION_DOC_ID_SCAN_LIMIT = 50_000;
 const SCAN_PAGE = 2_000;
 
@@ -36,31 +42,52 @@ export function resolveObservationDocIds(
   const wanted = new Set(docIds.filter(isObservationDocId));
   const found = new Map<string, number>();
   if (wanted.size === 0) return found;
+  // A head the hub or this device recorded: the doc id's origin device and local id.
+  const heads = db.prepare(`
+    SELECT entity_id, origin_device_id, origin_local_id, deleted FROM sync_entity_heads
+    WHERE kind = 'observation' AND entity_id IN (SELECT value FROM json_each(?))
+  `).all(JSON.stringify([...wanted])) as Array<{ entity_id: string; origin_device_id: string; origin_local_id: string; deleted: number }>;
+  const native = db.prepare('SELECT id FROM observations WHERE id = ? AND origin_device_id IS NULL');
+  const pulled = db.prepare('SELECT id FROM observations WHERE origin_device_id = ? AND origin_local_id = ?');
+  for (const head of heads) {
+    // A deleted head is gone everywhere: no scan will find it either.
+    wanted.delete(head.entity_id);
+    if (head.deleted) continue;
+    const localId = Number(head.origin_local_id);
+    const row = (head.origin_device_id === localDeviceId && Number.isSafeInteger(localId)
+      ? native.get(localId) as { id: number } | null
+      : null) ?? pulled.get(head.origin_device_id, head.origin_local_id) as { id: number } | null;
+    if (row) found.set(head.entity_id, row.id);
+  }
+  if (wanted.size === 0 || !localDeviceId) return found;
+  // This device's own rows with no head: not pushed yet, held back, or excluded from sync.
   const limit = options.limit ?? OBSERVATION_DOC_ID_SCAN_LIMIT;
   let before = Number.MAX_SAFE_INTEGER;
   let scanned = 0;
   const page = db.prepare(`
-    SELECT id, origin_device_id, origin_local_id FROM observations
-    WHERE id < ? ORDER BY id DESC LIMIT ?
+    SELECT o.id FROM observations o
+    WHERE o.origin_device_id IS NULL AND o.id < ?
+      AND (o.synced_at IS NULL OR o.synced_at < 0
+        OR EXISTS (SELECT 1 FROM sync_launch_exclusions e WHERE e.kind = 'observation' AND e.origin_local_id = CAST(o.id AS TEXT))
+        OR EXISTS (SELECT 1 FROM sync_account_exclusions a WHERE a.kind = 'observation' AND a.origin_local_id = CAST(o.id AS TEXT)))
+    ORDER BY o.id DESC LIMIT ?
   `);
-  while (found.size < wanted.size && scanned < limit) {
-    const rows = page.all(before, Math.min(SCAN_PAGE, limit - scanned)) as Array<{
-      id: number; origin_device_id: string | null; origin_local_id: string | number | null;
-    }>;
+  const resolved = new Set<string>();
+  while (resolved.size < wanted.size && scanned < limit) {
+    const rows = page.all(before, Math.min(SCAN_PAGE, limit - scanned)) as Array<{ id: number }>;
     if (rows.length === 0) break;
     for (const row of rows) {
       let docId: string | null = null;
       try {
-        if (row.origin_device_id && row.origin_local_id !== null && row.origin_local_id !== undefined) {
-          docId = stableDocumentId('observation', row.origin_device_id, String(row.origin_local_id));
-        } else if (localDeviceId) {
-          docId = stableDocumentId('observation', localDeviceId, String(row.id));
-        }
+        docId = stableDocumentId('observation', localDeviceId, String(row.id));
       } catch {
-        // [ANTI-PATTERN IGNORED]: an origin the canonical form refuses has no doc id, so it matches nothing.
-        docId = null;
+        // [ANTI-PATTERN IGNORED]: a device id the canonical form refuses gives no doc id, so nothing matches.
+        return found;
       }
-      if (docId && wanted.has(docId) && !found.has(docId)) found.set(docId, row.id);
+      if (wanted.has(docId) && !resolved.has(docId)) {
+        found.set(docId, row.id);
+        resolved.add(docId);
+      }
     }
     scanned += rows.length;
     before = rows[rows.length - 1].id;
