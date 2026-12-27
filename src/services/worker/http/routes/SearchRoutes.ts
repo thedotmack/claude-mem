@@ -761,6 +761,14 @@ export class SearchRoutes extends BaseRouteHandler {
   });
 
   private handleContextPreview = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    // The preview renders stored memory (observation text, summaries, timeline),
+    // so a co-resident localhost page must not read it. Same read-origin guard
+    // as /api/search/status and /api/context/inject: hooks, the CLI and the
+    // viewer's same-origin fetch send no foreign browser headers and keep working.
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Context preview is only available to the worker\'s own viewer' });
+      return;
+    }
     const projectName = req.query.project as string;
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
 
