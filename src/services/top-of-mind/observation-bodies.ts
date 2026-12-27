@@ -8,10 +8,10 @@
  * back. Two lookups find it:
  * - sync_entity_heads, which holds the doc id of every row this device pulled
  *   or pushed, whatever its age: one indexed read per id.
- * - for this device's own rows with no head (not yet pushed, held back, or
- *   excluded from sync), hashing those rows, newest first, at most `limit` of
- *   them, so a missing id costs a known amount. Rows with a head and pulled
- *   rows are never hashed.
+ * - for this device's own rows that never left it (not yet pushed, or excluded
+ *   from sync), hashing those rows, newest first, at most `limit` of them, so
+ *   a missing id costs a known amount. Pushed and pulled rows are never hashed,
+ *   and the rows to hash are read from indexes, not by walking the table.
  */
 import type { Database } from 'bun:sqlite';
 import { stableDocumentId } from '../sync/CanonicalContent.js';
@@ -19,9 +19,8 @@ import {
   TOP_OF_MIND_LINK_PREFIX, isObservationDocId, isTopOfMindNodeKey, readTopOfMindItems, type TopOfMindItem,
 } from './top-of-mind.js';
 
-/** At most this many of this device's own rows with no head are hashed to find doc ids. */
+/** At most this many of this device's own rows that never left it are hashed to find doc ids. */
 export const OBSERVATION_DOC_ID_SCAN_LIMIT = 50_000;
-const SCAN_PAGE = 2_000;
 
 /** True for a reference get_observations takes besides an integer id. */
 export function isTopOfMindReference(value: unknown): value is string {
@@ -50,54 +49,43 @@ export function resolveObservationDocIds(
   const native = db.prepare('SELECT id FROM observations WHERE id = ? AND origin_device_id IS NULL');
   const pulled = db.prepare('SELECT id FROM observations WHERE origin_device_id = ? AND origin_local_id = ?');
   for (const head of heads) {
-    // A deleted head is gone everywhere: no scan will find it either.
-    if (head.deleted) {
-      wanted.delete(head.entity_id);
-      continue;
-    }
+    // A head names the one row its doc id hashes from: found here, or not on
+    // this device (a deleted head is gone everywhere). Hashing can't find it either.
+    wanted.delete(head.entity_id);
+    if (head.deleted) continue;
     const localId = Number(head.origin_local_id);
     const row = (head.origin_device_id === localDeviceId && Number.isSafeInteger(localId)
       ? native.get(localId) as { id: number } | null
       : null) ?? pulled.get(head.origin_device_id, head.origin_local_id) as { id: number } | null;
-    if (row) {
-      found.set(head.entity_id, row.id);
-      wanted.delete(head.entity_id);
-    }
+    if (row) found.set(head.entity_id, row.id);
   }
   if (wanted.size === 0 || !localDeviceId) return found;
-  // This device's own rows with no head: not pushed yet, held back, excluded
-  // from sync, or pushed before the heads were last cleared. A row with a head
-  // was looked up above by its doc id, so it is never hashed.
-  const withHead = new Set((db.prepare(`
-    SELECT origin_local_id FROM sync_entity_heads WHERE kind = 'observation' AND origin_device_id = ?
-  `).all(localDeviceId) as Array<{ origin_local_id: string }>).map(row => row.origin_local_id));
-  const limit = options.limit ?? OBSERVATION_DOC_ID_SCAN_LIMIT;
-  let before = Number.MAX_SAFE_INTEGER;
-  let scanned = 0;
-  const page = db.prepare(`
-    SELECT id FROM observations WHERE origin_device_id IS NULL AND id < ? ORDER BY id DESC LIMIT ?
-  `);
-  const resolved = new Set<string>();
-  while (resolved.size < wanted.size && scanned < limit) {
-    const rows = page.all(before, SCAN_PAGE) as Array<{ id: number }>;
-    if (rows.length === 0) break;
-    before = rows[rows.length - 1].id;
-    for (const row of rows) {
-      if (withHead.has(String(row.id))) continue;
-      if (scanned >= limit) break;
-      scanned++;
-      let docId: string;
-      try {
-        docId = stableDocumentId('observation', localDeviceId, String(row.id));
-      } catch {
-        // [ANTI-PATTERN IGNORED]: a device id the canonical form refuses gives no doc id, so nothing matches.
-        return found;
-      }
-      if (wanted.has(docId) && !resolved.has(docId)) {
-        found.set(docId, row.id);
-        resolved.add(docId);
-      }
+  // This device's own rows that never left it, so have no head: not pushed
+  // yet, or excluded from sync at launch or at an account change (which also
+  // clears the heads). Read from their indexes, newest first, at most `limit`.
+  const rows = db.prepare(`
+    SELECT id FROM (
+      SELECT id FROM observations WHERE origin_device_id IS NULL AND synced_at IS NULL
+      UNION
+      SELECT o.id FROM sync_launch_exclusions e JOIN observations o ON o.id = CAST(e.origin_local_id AS INTEGER)
+        WHERE e.kind = 'observation' AND o.origin_device_id IS NULL
+      UNION
+      SELECT o.id FROM sync_account_exclusions a JOIN observations o ON o.id = CAST(a.origin_local_id AS INTEGER)
+        WHERE a.kind = 'observation' AND o.origin_device_id IS NULL
+    ) ORDER BY id DESC LIMIT ?
+  `).all(options.limit ?? OBSERVATION_DOC_ID_SCAN_LIMIT) as Array<{ id: number }>;
+  for (const row of rows) {
+    let docId: string;
+    try {
+      docId = stableDocumentId('observation', localDeviceId, String(row.id));
+    } catch {
+      // [ANTI-PATTERN IGNORED]: a device id the canonical form refuses gives no doc id, so nothing matches.
+      return found;
     }
+    if (!wanted.has(docId)) continue;
+    found.set(docId, row.id);
+    wanted.delete(docId);
+    if (wanted.size === 0) break;
   }
   return found;
 }
