@@ -328,6 +328,30 @@ describe('transcript segment responses (Layer 3)', () => {
     expect(text).toContain('the index was missing');
   });
 
+  it('keeps the reply when a multibyte prompt fills the transcript byte limit', () => {
+    const chunks = Array.from({ length: 25 }, (_, chunk_index) => ({ role: 'user', chunk_index, text: '问'.repeat(2000) }));
+    const text = formatWorkerMcpResponse('transcript', {
+      observation_id: 9, mode: 'full', available: true,
+      chunks: [...chunks, { role: 'assistant', chunk_index: 0, text: '保留这段回答。' }],
+    }).content[0].text;
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(128 * 1024);
+    expect(text.endsWith('\n\nAssistant:\n保留这段回答。')).toBe(true);
+    expect(text).toContain('User:\n问');
+    expect(text).toContain('shortened');
+    // A short reply leaves the rest of the budget to the prompt.
+    expect(Buffer.byteLength(text)).toBeGreaterThan(120 * 1024);
+  });
+
+  it('marks both shortened speakers when neither fits in half the transcript budget', () => {
+    const chunks = ['user', 'assistant'].flatMap(role => Array.from({ length: 25 }, (_, chunk_index) =>
+      ({ role, chunk_index, text: '語'.repeat(2000) })));
+    const text = formatMcpPayload('transcript', { available: true, observation_id: 9, chunks }).content[0].text;
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(128 * 1024);
+    expect(text.match(/shortened/g)).toHaveLength(2);
+    expect(text.includes('User:\n' + '語'.repeat(20_000))).toBe(true);
+    expect(text.includes('Assistant:\n' + '語'.repeat(20_000))).toBe(true);
+  });
+
   it('marks a gap instead of joining separate passages of one speaker', () => {
     const result = formatMcpPayload('transcript', {
       observation_id: 9, prompt_number: 2, mode: 'scoped', available: true, total_chunks: 9, omitted_chunks: 7,
