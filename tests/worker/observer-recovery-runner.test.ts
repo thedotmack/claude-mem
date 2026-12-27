@@ -427,6 +427,70 @@ describe('ObserverRecoveryRunner', () => {
     }
   });
 
+  it('rechecks the selected request and its prior context before the first send', async () => {
+    setOpenAICompatEnv();
+    const { store, sessionDbId, nowMs, runner, getCalls, recordedCalls } = createRunnerHarness();
+    try {
+      const memory = store.ensureMemorySessionIdRegistered(sessionDbId, 'mem-recovery');
+      const summary = store.storeSummary(memory, 'proj', {
+        request: 'initial plan', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+      }, 1);
+      const note = store.storeObservation(memory, 'proj', {
+        type: 'discovery', title: 'Status', narrative: 'pending', subtitle: null,
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 2);
+      const q = { platformSource: 'claude-code', contentSessionId: 'sess-1', fromPrompt: 3, toPrompt: 3, nowMs };
+      const preview = () => buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), q);
+      const start = (previewToken: string) => runner.start({ ...q, previewToken });
+      const initial = preview();
+      store.db.prepare("UPDATE user_prompts SET prompt_text = 'unselected' WHERE prompt_number = 4").run();
+      expect(preview()).toEqual(initial);
+
+      // Sync can revise these rows in place without changing any candidate or boundary IDs.
+      store.db.prepare("UPDATE user_prompts SET prompt_text = 'revised request' WHERE prompt_number = 3").run();
+      expect(await start(initial.previewToken)).toEqual({ ok: false, code: 'stale_preview' });
+      const afterRequest = preview();
+      store.db.prepare("UPDATE session_summaries SET request = 'revised plan' WHERE id = ?").run(summary.id);
+      expect(await start(afterRequest.previewToken)).toEqual({ ok: false, code: 'stale_preview' });
+      const afterSummary = preview();
+      store.db.prepare("UPDATE observations SET narrative = 'revised status' WHERE id = ?").run(note.id);
+      expect(await start(afterSummary.previewToken)).toEqual({ ok: false, code: 'stale_preview' });
+      expect(getCalls()).toBe(0);
+
+      const current = preview();
+      expect(current.boundary).toEqual(initial.boundary);
+      expect(current.candidateIds).toEqual(initial.candidateIds);
+      expect(JSON.stringify(current)).not.toContain('revised');
+      const result = await start(current.previewToken);
+      if (!result.ok) throw new Error(result.code);
+      expect(await waitTerminal(runner, result.run.runId)).toMatchObject({ status: 'completed', paidSends: 1 });
+      expect(recordedCalls[0].session.userPrompt).toBe('Summary: revised plan\nObservation: Status: revised status\n\nrevised request');
+    } finally {
+      store.close();
+    }
+  });
+  it('rejects a preview when a repeated capture moves a tool to another selected turn', async () => {
+    setOpenAICompatEnv();
+    const { store, sessionDbId, nowMs, runner, getCalls } = createRunnerHarness();
+    try {
+      const q = { platformSource: 'claude-code', contentSessionId: 'sess-1', nowMs };
+      const preview = () => buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), q);
+      const capture = (promptNumber: number) => store.upsertToolUse({
+        ...q, sessionDbId, promptNumber, project: 'proj', toolName: 'Read', toolUseId: 'late',
+        toolInput: '{"f":"code"}', toolResponse: 'ok', createdAtEpoch: nowMs - LIVE_OBSERVER_MAX_AGE_MS - 1000,
+      });
+      const id = capture(2);
+      if (id === null) throw new Error('missing captured tool use');
+      const initial = preview();
+      expect(initial.candidateIds).toContain(id);
+      expect(capture(3)).toBe(id);
+      expect(preview().candidateIds).toEqual(initial.candidateIds);
+      expect(await runner.start({ ...q, previewToken: initial.previewToken })).toEqual({ ok: false, code: 'stale_preview' });
+      expect(getCalls()).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
   it('preserves source attribution and refuses a changed checkout after preview', async () => {
     setOpenAICompatEnv();
     const h = createRunnerHarness();
