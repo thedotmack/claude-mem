@@ -1201,6 +1201,36 @@ describe("OpenCode plugin lifecycle (#3208)", () => {
     }
   });
 
+  it("keeps idle and compaction summaries within the latest user turn", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests: Request[] = [];
+    captureRequests(requests);
+    const data = [
+      { info: { role: "user", id: "login" }, parts: [{ type: "text", text: "Test login" }] },
+      { info: { role: "assistant", parentID: "login", time: { completed: 2 } }, parts: [{ type: "text", text: "Login passed" }] },
+      { info: { role: "user", id: "checkout" }, parts: [{ type: "text", text: "Test checkout" }] },
+      { info: { role: "assistant", parentID: "checkout", time: { completed: 4 } }, parts: [{ type: "tool" }] },
+    ];
+    const client = { session: { messages: async () => ({ data }) } };
+    try {
+      const plugin = await ClaudeMemPlugin.server({ ...pluginCtx, client });
+      const sessionID = "ses_turn";
+      await plugin.event({ event: { type: "session.idle", properties: { sessionID } } });
+      data.push(
+        { info: { role: "assistant", parentID: "checkout", time: { completed: 5 } }, parts: [{ type: "text", text: "Checkout failed" }] },
+        { info: { role: "assistant", parentID: "login", time: { completed: 6 } }, parts: [{ type: "text", text: "Late login reply" }] },
+      );
+      await plugin["experimental.session.compacting"]({ sessionID });
+
+      const summaries = requests.filter(request => request.url.pathname === "/api/sessions/summarize");
+      expect(summaries).toHaveLength(2);
+      expect(summaries[0].body).not.toHaveProperty("last_assistant_message");
+      expect(summaries[1].body?.last_assistant_message).toBe("Checkout failed");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("sends the latest completed assistant reply when the session idles or compacts", async () => {
     const originalFetch = globalThis.fetch;
     const requests: Request[] = [];

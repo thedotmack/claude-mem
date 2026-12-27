@@ -62,6 +62,8 @@ export interface OpenCodeClient {
 
 export interface OpenCodeMessageSnapshot {
   info?: {
+    id?: string;
+    parentID?: string;
     role?: string;
     summary?: boolean;
     time?: { completed?: number };
@@ -346,7 +348,7 @@ function truncate(text: string): string {
 }
 
 /**
- * The text of the session's latest completed assistant reply, for summarize's
+ * The text of the current turn's latest completed assistant reply, for summarize's
  * last_assistant_message. OpenCode fires chat.message for the user's message,
  * so the reply is read from OpenCode's own message list when the session idles
  * or compacts. Empty when the client offers no message list or it fails.
@@ -360,10 +362,19 @@ async function latestAssistantText(
   if (typeof session?.messages !== "function") return "";
   try {
     const { data } = await session.messages({ path: { id: openCodeSessionId }, query: { directory } });
+    let userID: string | undefined;
     let latest: { completed: number; text: string } | null = null;
     for (const message of data ?? []) {
+      // The message list is chronological. A new prompt starts with no reply,
+      // even if the previous turn had text and this one only used tools.
+      if (message.info?.role === "user") {
+        userID = message.info.id;
+        latest = null;
+        continue;
+      }
       const completed = message.info?.time?.completed;
       if (message.info?.role !== "assistant" || message.info.summary === true || typeof completed !== "number") continue;
+      if (userID && message.info.parentID && message.info.parentID !== userID) continue;
       const text = (message.parts ?? [])
         .filter((part) => part.type === "text" && part.ignored !== true && typeof part.text === "string")
         .map((part) => part.text as string)
