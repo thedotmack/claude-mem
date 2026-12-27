@@ -46,6 +46,8 @@ export const TOP_OF_MIND_ANSWER_SCHEMA: Record<string, unknown> = {
         required: ['id', 'fit'],
       },
     },
+    // The job a [how] graph does not cover; a provider that enforces the schema would drop it otherwise.
+    miss: { type: 'string' },
   },
   required: ['matches'],
 };

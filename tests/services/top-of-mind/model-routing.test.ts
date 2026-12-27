@@ -126,6 +126,12 @@ describe('the API path with a corpus', () => {
     expect(bodies[1].messages[0].content).toBe(bodies[0].messages[0].content);
   });
 
+  it('lets the short layout answer a miss: its schema carries the field', async () => {
+    await askTopOfMindModel('SHORT', 5_000, { platformSource: 'codex' }, undefined, { ...corpus, entryCount: 0 });
+    expect(bodies[0].messages.at(-1)).toEqual({ role: 'user', content: 'SHORT' });
+    expect(bodies[0].response_format.json_schema.schema.properties.miss).toEqual({ type: 'string' });
+  });
+
   it('keeps the cmem gateway on the short layout: it is OpenRouter at a cmem.ai URL', () => {
     expect(isTopOfMindGatewayTarget('openrouter', { provider: 'openrouter', url: 'https://cmem.ai/api/inference/v1/chat/completions' })).toBe(true);
     expect(isTopOfMindGatewayTarget('cmem', { provider: 'openrouter', url: 'https://openrouter.ai/api/v1/chat/completions' })).toBe(true);
