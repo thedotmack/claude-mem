@@ -21,8 +21,9 @@ interface MenuButtonProps {
 /**
  * A button that opens a menu (WAI-ARIA menu button pattern): the menu has the
  * menu role, focus moves to its first item when it opens, Arrow keys, Home and End
- * move between items, Escape and a click outside close it and focus returns to the
- * button. The items stay in the page while the menu is closed, hidden.
+ * move between items, and Escape closes it and returns focus to the button.
+ * Clicking or moving focus outside closes it without taking focus back.
+ * The items stay in the page while the menu is closed, hidden.
  */
 export function MenuButton({ label, icon, triggerClassName = '', menuClassName = '', align = 'end', onOpenChange, children }: MenuButtonProps) {
   const [open, setOpen] = useState(false);
@@ -91,7 +92,9 @@ export function MenuButton({ label, icon, triggerClassName = '', menuClassName =
   };
 
   return (
-    <div className={`menu-button${open ? ' menu-button--open' : ''}`} ref={wrapperRef}>
+    <div className={`menu-button${open ? ' menu-button--open' : ''}`} ref={wrapperRef} onBlur={event => {
+      if (open && event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) close(false);
+    }}>
       <button
         ref={triggerRef}
         type="button"

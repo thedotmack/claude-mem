@@ -508,8 +508,15 @@ browserIt('searches older memory with a stable mobile toolbar, highlights, keybo
     await page.settle();
     const box = `JSON.stringify(${field}.getBoundingClientRect().toJSON())`;
     const before = await page.evaluate(box);
+    // The keyboard shortcut moves focus out of All types. Its menu must not cover the results.
+    const typesMenu = 'document.querySelector(".mem-types-menu")';
+    await page.evaluate('document.querySelector(".mem-types-trigger").focus()');
+    await press(page, 'ArrowDown');
+    await press(page, 'ArrowDown');
+    expect(await page.evaluate(`${typesMenu}.contains(document.activeElement)`)).toBe(true);
     await press(page, '/');
     expect(await page.evaluate(`document.activeElement === ${field}`)).toBe(true);
+    expect(await page.evaluate(`${typesMenu}.hidden`)).toBe(true);
     expect(await page.evaluate('getComputedStyle(document.querySelector(".mem-search")).outlineStyle')).toBe('solid');
     expect(await page.evaluate(`getComputedStyle(${field}).boxShadow`)).toBe('none');
     const dateButton = 'document.querySelector(".mem-search-dates summary")';
