@@ -153,7 +153,8 @@ function exportedPrompts(ledgerDir, wanted) {
   try {
     const file = join(directory, 'owner-prompts.md');
     const origins = originIndex(directory);
-    for (const block of readFileSync(file, 'utf8').split(/\n---\n\n/)) {
+    // A prompt can contain Markdown thematic breaks. Only split before an export header.
+    for (const block of readFileSync(file, 'utf8').split(/\n---\n\n(?=## \d{4}-\d\d-\d\d \d\d:\d\d · )/)) {
       const header = /^## (\d{4}-\d\d-\d\d \d\d:\d\d) · [^\n]+? · ([^\n]+)\nsession `([^`\n]{1,8})`\n\n/m.exec(block);
       if (!header) continue;
       const key = minute(Date.parse(header[1].replace(' ', 'T')));
