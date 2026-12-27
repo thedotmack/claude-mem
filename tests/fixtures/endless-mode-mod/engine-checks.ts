@@ -13,7 +13,8 @@ const conversation = [
   { role: 'assistant', text: 'Done.', toolUses: [] },
 ]
 
-function stubs(on: any, options: { isOn: boolean }) {
+/** `engine` is the test's own `$`, which raises events as Claude Code does. */
+function stubs(engine: any, on: any, options: { isOn: boolean }) {
   const clock = mock.clock(on)
   mock.env(on, { HOME: '/home/ada', CLAUDE_MEM_WORKER_PORT: '37700', ...(options.isOn ? { CLAUDE_MEM_ENDLESS_MODE_ENABLED: 'true' } : {}) })
   const record = { requests: [] as string[], summarized: [] as string[], sessionStarts: [] as string[], logs: [] as string[] }
@@ -26,7 +27,13 @@ function stubs(on: any, options: { isOn: boolean }) {
     record.requests.push(JSON.stringify(e))
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ captured: ['toolu_1'], observations: [{ toolUseId: 'toolu_1', observationId: 12, row: '#12 ran it' }] }) } }
   })
-  on('session.compact', ($: any, e: any) => { record.summarized.push(e.trigger); return { messages: [{ role: 'user', text: 'a summary', toolUses: [] }] } })
+  on('session.compact', ($: any, e: any) => {
+    // The kit hands a mod's `$.session.compact()` to the hooks as the mod called it. Claude Code
+    // raises it with its trigger and the conversation filled in, so that is raised here in its place.
+    if (e.trigger === undefined) return engine.session.compact({ trigger: 'plugin', messages: conversation })
+    record.summarized.push(e.trigger)
+    return { messages: [{ role: 'user', text: 'a summary', toolUses: [] }] }
+  })
   on('classic.SessionStart', ($: any, e: any) => { record.sessionStarts.push(e.source); return {} })
   on('ui.log', ($: any, e: any) => { record.logs.push(e.text); return { value: undefined } })
   on('turn.complete', () => ({ text: '' }))
@@ -37,7 +44,7 @@ const sessionStart = { hook_event_name: 'SessionStart', session_id: 'session-1',
 const turnDone = { turnId: 't1', answer: 'Done.', durationMs: 5, isAborted: false, reason: 'answer', usage: null }
 
 test('after an answered turn it asks this computer\'s worker, and its compaction never reaches the summarizer', async ($, on) => {
-  const { clock, record } = stubs(on, { isOn: true })
+  const { clock, record } = stubs($, on, { isOn: true })
   await $.classic.SessionStart(sessionStart)
   await $.turn.complete(turnDone)
   await clock.settle()
@@ -57,7 +64,7 @@ test('after an answered turn it asks this computer\'s worker, and its compaction
 })
 
 test('off unless turned on: a turn asks nobody and compacts nothing', async ($, on) => {
-  const { clock, record } = stubs(on, { isOn: false })
+  const { clock, record } = stubs($, on, { isOn: false })
   await $.classic.SessionStart(sessionStart)
   await $.turn.complete(turnDone)
   await clock.advance(60_000)
@@ -67,7 +74,7 @@ test('off unless turned on: a turn asks nobody and compacts nothing', async ($, 
 })
 
 test('where no SessionStart came through the module, it stays off: its compaction might not either', async ($, on) => {
-  const { clock, record } = stubs(on, { isOn: true })
+  const { clock, record } = stubs($, on, { isOn: true })
   await $.turn.complete(turnDone)
   await clock.advance(60_000)
   await clock.settle()
@@ -76,7 +83,7 @@ test('where no SessionStart came through the module, it stays off: its compactio
 })
 
 test('the SessionStart hooks of every start run as ever', async ($, on) => {
-  const { record } = stubs(on, { isOn: true })
+  const { record } = stubs($, on, { isOn: true })
   await $.classic.SessionStart(sessionStart)
   await $.classic.SessionStart({ ...sessionStart, source: 'compact' })
   expect(record.sessionStarts).toEqual(['resume', 'compact'])
