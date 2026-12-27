@@ -62,11 +62,13 @@ export interface OpenCodeClient {
 
 export interface OpenCodeMessageSnapshot {
   info?: {
+    id?: string;
+    parentID?: string;
     role?: string;
     summary?: boolean;
     time?: { completed?: number };
   };
-  parts?: Array<{ type: string; text?: string; ignored?: boolean }>;
+  parts?: Array<{ type: string; text?: string; ignored?: boolean; synthetic?: boolean }>;
 }
 
 /** The bits of the host context claude-mem actually reads. */
@@ -346,7 +348,17 @@ function truncate(text: string): string {
 }
 
 /**
- * The text of the session's latest completed assistant reply, for summarize's
+ * True for a user message OpenCode wrote itself: the compaction marker, which it
+ * saves before firing the compacting hook, and synthetic text such as the
+ * "Continue" that follows an automatic compaction. The turn goes on across these.
+ */
+function isWrittenByOpenCode(message: OpenCodeMessageSnapshot): boolean {
+  const parts = message.parts ?? [];
+  return parts.length > 0 && parts.every((part) => part.type === "compaction" || part.synthetic === true);
+}
+
+/**
+ * The text of the current turn's latest completed assistant reply, for summarize's
  * last_assistant_message. OpenCode fires chat.message for the user's message,
  * so the reply is read from OpenCode's own message list when the session idles
  * or compacts. Empty when the client offers no message list or it fails.
@@ -360,10 +372,22 @@ async function latestAssistantText(
   if (typeof session?.messages !== "function") return "";
   try {
     const { data } = await session.messages({ path: { id: openCodeSessionId }, query: { directory } });
+    const turnUserIds = new Set<string>();
     let latest: { completed: number; text: string } | null = null;
     for (const message of data ?? []) {
+      // The message list is chronological. A new prompt starts with no reply,
+      // even if the previous turn had text and this one only used tools.
+      if (message.info?.role === "user") {
+        if (!isWrittenByOpenCode(message)) {
+          turnUserIds.clear();
+          latest = null;
+        }
+        if (message.info.id) turnUserIds.add(message.info.id);
+        continue;
+      }
       const completed = message.info?.time?.completed;
       if (message.info?.role !== "assistant" || message.info.summary === true || typeof completed !== "number") continue;
+      if (turnUserIds.size > 0 && message.info.parentID && !turnUserIds.has(message.info.parentID)) continue;
       const text = (message.parts ?? [])
         .filter((part) => part.type === "text" && part.ignored !== true && typeof part.text === "string")
         .map((part) => part.text as string)
