@@ -1,0 +1,26 @@
+{
+  "graph": "example-how-to",
+  "version": 1,
+  "source": "A made-up graph for tests: the shape of a real one, none of anyone's words.",
+  "nodes": [
+    { "key": "plan", "title": "plan", "parent": null, "text": null },
+    { "key": "plan/a-fresh-idea", "title": "a fresh idea", "parent": "plan", "text": "/make-plan" },
+    { "key": "plan/from-a-backlog", "title": "from a backlog", "parent": "plan", "text": "triage the backlog first, then /make-plan" },
+    {
+      "key": "build", "title": "build", "parent": null, "text": null,
+      "narrative": "1. Plan it.\n2. Build it in phases, each one reviewed before it is committed.\n3. Open a pull request and watch it until the checks pass."
+    },
+    { "key": "build/a-single-feature", "title": "a single feature", "parent": "build", "text": "plan, then build in phases, then open a pull request", "links": ["plan"] },
+    { "key": "build/an-entire-app", "title": "an entire app", "parent": "build", "text": "plan, then build each single feature", "links": ["plan", "build/a-single-feature"] },
+    { "key": "publish-a-blog-post", "title": "publish a blog post", "parent": null, "text": "A choice comes first, because there are two blogs:" },
+    { "key": "publish-a-blog-post/project-blog", "title": "project blog", "parent": "publish-a-blog-post", "text": "a markdown file in `docs/blog/`, with the newest post as the template." },
+    { "key": "publish-a-blog-post/newsletter", "title": "newsletter", "parent": "publish-a-blog-post", "text": "a separate site with its own RSS feed." },
+    { "key": "answer-a-question", "title": "Answer a question", "parent": null, "text": null }
+  ],
+  "rules": [
+    { "key": "rule/reversible-just-do-it", "node": null, "text": "Work that can be undone: just do it" },
+    { "key": "rule/only-what-was-asked", "node": null, "text": "Do only what was asked, nothing extra" },
+    { "key": "rule/search-first", "node": "answer-a-question", "text": "Search memory before answering or guessing" },
+    { "key": "rule/one-full-total", "node": "answer-a-question", "text": "Give one full total, not pieces" }
+  ]
+}

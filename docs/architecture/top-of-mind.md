@@ -43,7 +43,7 @@ shared contract it copies) first and tell the other side.
 | `title` | string or null | A how node's name, e.g. "publish a blog post" |
 | `skill` | string or null | As in version 1 |
 | `rule_id` | string or null | As in version 1 |
-| `node` | string or null | A how node's key (`publish-a-blog-post/signals`), or the node a rule or tool sits under |
+| `node` | string or null | A how node's key (`publish-a-blog-post/newsletter`), or the node a rule or tool sits under |
 | `parent` | string or null | A how node's parent key; null for a top node. Cycles are refused |
 | `links` | string[] | Node keys a step points to |
 | `target` | `observation:<43>` or null | The marked observation (version 1's `observation`) |
@@ -153,7 +153,7 @@ observer project alone.
   note**. Over the cap, lines go deepest first, then the lowest-fit match's
   children, then the lowest-fit match. A line is never cut.
 
-### Test vector (the CI fixture graph)
+### Test vector (the made-up CI graph, `tests/fixtures/top-of-mind/example-how-to.json`)
 
 "publish a blog post about 17.20", answer
 `{"matches":[{"id":"<publish-a-blog-post item id>","fit":92}],"miss":""}`:
@@ -161,11 +161,12 @@ observer project alone.
 ```
 Top of mind for this prompt:
 - How to publish a blog post (92% fit): A choice comes first, because there are two blogs: Open: top-of-mind:publish-a-blog-post
-  - cmem.ai blog: a markdown file in `content/blog/` in the claude-mem-pro repo, with `introducing-cmem-cloud.md` as the template. Open: top-of-mind:publish-a-blog-post/cmem-ai-blog
-  - Signals: a separate static site at signals.cmem.ai with its own RSS feed. The first post went up Sep 28. Open: top-of-mind:publish-a-blog-post/signals
+  - newsletter: a separate site with its own RSS feed. Open: top-of-mind:publish-a-blog-post/newsletter
+  - project blog: a markdown file in `docs/blog/`, with the newest post as the template. Open: top-of-mind:publish-a-blog-post/project-blog
 ```
 
-"ok thanks", answer `{"matches":[],"miss":""}`: `''`, outcome `no_match`, no events.
+Children are listed by key. "ok thanks", answer `{"matches":[],"miss":""}`:
+`''`, outcome `no_match`, no events.
 
 ## cmem.ai follow-up (claude-mem-pro): "Top of mind reads observation marks"
 

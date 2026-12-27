@@ -29,6 +29,7 @@ import {
   TOP_OF_MIND_NOTHING_FITS, TOP_OF_MIND_NOT_CHECKED, formatTopOfMindMatches, isTopOfMindEnabled, parseTopOfMindAnswer, topOfMindQuestion,
 } from '../../../top-of-mind/ask.js';
 import { askTopOfMindModel, type TopOfMindAsk } from '../../../top-of-mind/model.js';
+import { importTopOfMindGraph, validateTopOfMindGraph } from '../../../top-of-mind/import-graph.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
 import { topOfMindAskProperties, type TopOfMindAskOutcome } from '../../../telemetry/usage.js';
 
@@ -73,6 +74,12 @@ const markSchema = z.object({
   format: z.enum(['json', 'text']).optional(),
 }).passthrough();
 
+const importSchema = z.object({
+  // The parsed graph file; its shape is checked by validateTopOfMindGraph. The worker never opens a path.
+  graph: z.unknown(),
+  off: z.boolean().optional(),
+});
+
 export interface TopOfMindAskResult {
   /** The lines to show, or '' when nothing fits. */
   context: string;
@@ -101,6 +108,7 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     app.get('/api/top-of-mind', this.handleList);
     app.post('/api/top-of-mind/ask', validateBody(askSchema), this.handleAsk);
     app.post('/api/top-of-mind/mark', validateBody(markSchema), this.handleMark);
+    app.post('/api/top-of-mind/import', validateBody(importSchema), this.handleImport);
   }
 
   private store(): TopOfMindStore {
@@ -302,5 +310,25 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       return;
     }
     res.json(result);
+  });
+
+  /**
+   * Import a how-to graph file the person passed to `npx claude-mem top-of-mind
+   * import <path>`. Local only, like the other routes; nothing else calls it.
+   */
+  private handleImport = this.wrapHandler((req: Request, res: Response): void => {
+    if (isForeignLoopbackBrowserWrite(req)) {
+      res.status(403).json({ error: 'Top-of-mind imports from a different localhost origin are not allowed' });
+      return;
+    }
+    const body = req.body as z.infer<typeof importSchema>;
+    const checked = validateTopOfMindGraph(body.graph);
+    if (!checked.ok) {
+      res.status(400).json({ error: checked.error });
+      return;
+    }
+    const counts = importTopOfMindGraph(this.store(), checked.graph, { off: body.off === true });
+    if (counts.added + counts.updated + counts.turnedOff > 0) this.notifySync();
+    res.json({ graph: checked.graph.graph, version: checked.graph.version, ...counts });
   });
 }

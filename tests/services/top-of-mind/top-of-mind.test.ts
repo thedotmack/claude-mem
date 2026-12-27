@@ -379,7 +379,7 @@ describe('the how-to graph (kind how)', () => {
 
   it('lists the graph as a tree before the rules and tools', () => {
     how('publish-a-blog-post', null, 'A choice comes first, because there are two blogs:');
-    markTopOfMind(store, { kind: 'how', node: 'publish-a-blog-post/signals', parent: 'publish-a-blog-post', title: 'Signals', text: 'a separate static site' }, NOW);
+    markTopOfMind(store, { kind: 'how', node: 'publish-a-blog-post/newsletter', parent: 'publish-a-blog-post', title: 'newsletter', text: 'a separate site' }, NOW);
     markTopOfMind(store, { kind: 'how', node: 'build', text: 'build', links: ['plan'] }, NOW);
     markTopOfMind(store, { kind: 'rule', key: 'rule/x', text: 'A rule' }, NOW);
     const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
@@ -389,7 +389,7 @@ describe('the how-to graph (kind how)', () => {
       '- build (top-of-mind:build)',
       '  → top-of-mind:plan',
       '- publish a blog post: A choice comes first, because there are two blogs: (top-of-mind:publish-a-blog-post)',
-      '  - Signals: a separate static site (top-of-mind:publish-a-blog-post/signals)',
+      '  - newsletter: a separate site (top-of-mind:publish-a-blog-post/newsletter)',
       '',
       'Top of mind, highest first:',
       '1. [rule] A rule',

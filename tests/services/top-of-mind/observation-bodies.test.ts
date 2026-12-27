@@ -28,7 +28,7 @@ describe('top-of-mind references to local rows', () => {
 
   it('takes doc ids and node links, and nothing else', () => {
     expect(isTopOfMindReference(`observation:${'a'.repeat(43)}`)).toBe(true);
-    expect(isTopOfMindReference('top-of-mind:publish-a-blog-post/signals')).toBe(true);
+    expect(isTopOfMindReference('top-of-mind:publish-a-blog-post/newsletter')).toBe(true);
     expect(isTopOfMindReference('top-of-mind:Not A Key')).toBe(false);
     expect(isTopOfMindReference('observation:short')).toBe(false);
   });

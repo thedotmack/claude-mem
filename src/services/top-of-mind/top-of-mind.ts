@@ -734,11 +734,12 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
   if (!isOneOf(TOP_OF_MIND_KINDS, input.kind)) return { ok: false, error: `kind must be one of ${TOP_OF_MIND_KINDS.join(', ')}.` };
   const node = input.node === undefined || input.node === null || input.node === '' ? null : input.node;
   if (node !== null && !isTopOfMindNodeKey(node)) {
-    return { ok: false, error: 'node must be lower-case words joined by -, with levels joined by / (for example publish-a-blog-post/signals).' };
+    return { ok: false, error: 'node must be lower-case words joined by -, with levels joined by / (for example publish-a-blog-post/newsletter).' };
   }
   if (input.kind === 'how' && !node) return { ok: false, error: 'A how node needs its node key.' };
-  const parent = input.parent === undefined || input.parent === null || input.parent === '' ? undefined : input.parent;
-  if (parent !== undefined && !isTopOfMindNodeKey(parent)) return { ok: false, error: 'parent must be a node key.' };
+  // undefined keeps the parent an item has; null (or '') makes it a top node.
+  const parent = input.parent === undefined ? undefined : input.parent === null || input.parent === '' ? null : input.parent;
+  if (parent && !isTopOfMindNodeKey(parent)) return { ok: false, error: 'parent must be a node key.' };
   const key = nullable(input.key ?? null, TOP_OF_MIND_NODE_MAX_CHARS);
   let target: string | null = null;
   if (input.observation !== undefined && input.observation !== null && input.observation !== '') {
