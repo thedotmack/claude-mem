@@ -212,7 +212,9 @@ describe('setup checkout', () => {
     expect(html).not.toContain('Secure checkout with Stripe');
     expect(html).toContain('No card needed for your first trial.');
     const quiet = app.renderCheckout(null, false, { noCardWording: false });
-    expect(quiet).toContain('Add a card before your trial ends if you want to continue.');
+    expect(quiet).toContain('Your first 30 days are free, then $12/month. Cancel anytime.');
+    expect(quiet).toContain('After 30 days</dt>');
+    expect(quiet).not.toMatch(/if you continue|if you want|if you choose|later/i);
     expect(quiet).not.toContain('No card needed');
     expect(html).not.toContain('href="https://cmem.ai/hosted-tokens"');
     expect(html).not.toContain('included usage runs out');
