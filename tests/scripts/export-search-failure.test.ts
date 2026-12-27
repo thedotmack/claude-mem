@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import express from 'express';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,11 +56,12 @@ describe('keyword memory exports', () => {
     return app;
   }
 
-  async function runExport(app: express.Express, query: string) {
+  async function runExport(app: express.Express, query: string, args = [output]) {
     const server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
-      const child = Bun.spawn([process.execPath, join(import.meta.dir, '../../scripts/export-memories.ts'), query, output], {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, '../../scripts/export-memories.ts'), query, ...args], {
+        cwd: directory,
         env: {
           ...process.env,
           CLAUDE_MEM_DATA_DIR: directory,
@@ -80,6 +81,40 @@ describe('keyword memory exports', () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   }
+
+  it('limits a full export to the project named after --project', async () => {
+    const session = store.createSDKSession('other-id', 'other=project', 'start');
+    store.saveUserPrompt('other-id', 1, 'other prompt', session);
+
+    const path = './--project=archive.json';
+    const result = await runExport(worker(null), '', [path, '--project', 'other=project']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(join(directory, path), 'utf8'))).toMatchObject({
+      project: 'other=project', observations: [], prompts: [{ prompt_text: 'other prompt' }],
+    });
+  });
+
+  it('rejects invalid project filters before searching or replacing the archive', async () => {
+    const app = express();
+    let requests = 0;
+    app.use((_req, res) => {
+      requests++;
+      res.json({ observations: [], sessions: [], prompts: [] });
+    });
+    for (const args of [
+      [output, '--project'], [output, '--project='], [output, '--project', '  '],
+      [output, '--project=a', '--project', 'b'], [output, '--projet=a'],
+      ['--project=a'], ['--project', 'a'],
+    ]) {
+      const result = await runExport(app, '', args);
+      expect(result.code, args.join(' ')).toBe(1);
+      expect(result.stderr).toContain('--project');
+      expect(requests).toBe(0);
+      expect(readFileSync(output).equals(previous)).toBe(true);
+    }
+    expect(existsSync(join(directory, '--project=a'))).toBe(false);
+    expect(existsSync(join(directory, '--project'))).toBe(false);
+  });
 
   const unavailable = fixedVectorSearch();
   unavailable.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('semantic search unavailable'); };
