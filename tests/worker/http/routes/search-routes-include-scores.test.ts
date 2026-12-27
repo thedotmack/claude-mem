@@ -78,10 +78,17 @@ describe('opt-in includeScores on /api/search and /api/context/semantic', () => 
       files_modified: [],
     }, 4).id;
 
+    // Both match the keyword and share a numeric ID with the meaning-only observation.
+    const summaryId = store.storeSummary('scores-mem-b', 'proj', {
+      request: 'Cobalt lookup', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1).id;
+    const promptId = store.saveUserPrompt('scores-host-b', 1, 'Check the cobalt lookup');
     const vectorSource = fixedVectorSearch([
       { kind: 'observation', id: privateId, similarity: 0.95, distance: 0.05 },
       { kind: 'observation', id: vectorOnlyId, similarity: 0.86, distance: 0.14 },
       { kind: 'observation', id: bothLegsId, similarity: 0.81, distance: 0.19 },
+      { kind: 'summary', id: summaryId, similarity: 0.78, distance: 0.22 },
+      { kind: 'prompt', id: promptId, similarity: 0.75, distance: 0.25 },
     ]);
 
     const search = new SessionSearch(store.db);
@@ -190,4 +197,33 @@ describe('opt-in includeScores on /api/search and /api/context/semantic', () => 
     expect(byId.get(keywordOnlyId)?.semanticDistance).toBeNull();
     expect(byId.get(keywordOnlyId)?.matchedBy).toBe('keyword');
   });
+
+  for (const orderBy of ['date_asc', 'date_desc']) {
+    it(`reports both matches per kind in ${orderBy} order, including on later pages`, async () => {
+      const kinds = ['observations', 'sessions', 'prompts'] as const;
+      type Hit = { id: number; matchedBy?: string; semanticDistance?: number | null };
+      const url = `${baseUrl}/api/search?query=cobalt&project=proj&format=json&orderBy=${orderBy}`;
+      const read = async (suffix: string) => {
+        const response = await fetch(url + suffix);
+        expect(response.status).toBe(200);
+        return response.json() as Promise<Record<typeof kinds[number], Hit[]>>;
+      };
+      const plain = await read('');
+      const scored = await read('&includeScores=true');
+      for (const kind of kinds) {
+        expect(scored[kind].map(({ matchedBy, semanticDistance, ...row }) => row)).toEqual(plain[kind]);
+      }
+      const byId = new Map(scored.observations.map(row => [row.id, row]));
+      expect(byId.get(vectorOnlyId)).toMatchObject({ matchedBy: 'meaning', semanticDistance: 0.14 });
+      expect(byId.get(keywordOnlyId)).toMatchObject({ matchedBy: 'keyword', semanticDistance: null });
+      expect(byId.get(bothLegsId)).toMatchObject({ matchedBy: 'both', semanticDistance: 0.19 });
+      expect(scored.sessions).toMatchObject([{ matchedBy: 'both', semanticDistance: 0.22 }]);
+      expect(scored.prompts).toMatchObject([{ matchedBy: 'both', semanticDistance: 0.25 }]);
+
+      const offset = plain.observations.findIndex(row => row.id === bothLegsId);
+      expect(offset).toBeGreaterThan(0);
+      const page = await read(`&type=observations&includeScores=true&limit=1&offset=${offset}`);
+      expect(page.observations).toEqual([byId.get(bothLegsId)]);
+    });
+  }
 });

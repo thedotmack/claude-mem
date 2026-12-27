@@ -426,7 +426,8 @@ export class SearchManager {
     vectorResults: SearchResults,
     observationOptions: any,
     options: any,
-    scope: { searchObservations: boolean; searchSessions: boolean; searchPrompts: boolean }
+    scope: { searchObservations: boolean; searchSessions: boolean; searchPrompts: boolean },
+    keywordMatchIds?: StrategySearchResult['keywordMatchIds'],
   ): Promise<SearchResults> {
     const limit = options.limit || SEARCH_CONSTANTS.DEFAULT_LIMIT;
     const readEpoch = epochMs;
@@ -434,7 +435,13 @@ export class SearchManager {
       dateOrder === 'date_desc'
         ? readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id
         : readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id;
-    const mergeByDate = <T extends { id: number; created_at_epoch: number }>(vectorRows: T[], keywordRows: T[]): T[] => {
+    const mergeByDate = <T extends { id: number; created_at_epoch: number }>(
+      category: SearchCategory, vectorRows: T[], keywordRows: T[],
+    ): T[] => {
+      // Deduplication keeps the vector row, so record its keyword match before the union.
+      if (keywordMatchIds) {
+        for (const row of keywordRows) keywordMatchIds[category].add(row.id);
+      }
       const rowsById = new Map<number, T>();
       for (const row of [...vectorRows, ...keywordRows]) {
         if (!rowsById.has(row.id)) rowsById.set(row.id, row);
@@ -444,17 +451,17 @@ export class SearchManager {
 
     return {
       observations: scope.searchObservations
-        ? mergeByDate(vectorResults.observations, this.contextReader
+        ? mergeByDate('observations', vectorResults.observations, this.contextReader
             ? await this.contextReader.searchObservations(query, { ...observationOptions, orderBy: dateOrder, limit })
             : this.sessionSearch.searchObservations(query, { ...observationOptions, orderBy: dateOrder, limit }))
         : vectorResults.observations,
       sessions: scope.searchSessions
-        ? mergeByDate(vectorResults.sessions, this.contextReader
+        ? mergeByDate('sessions', vectorResults.sessions, this.contextReader
             ? await this.contextReader.searchSessions(query, { ...options, orderBy: dateOrder, limit })
             : this.sessionSearch.searchSessions(query, { ...options, orderBy: dateOrder, limit }))
         : vectorResults.sessions,
       prompts: scope.searchPrompts
-        ? mergeByDate(vectorResults.prompts, this.contextReader
+        ? mergeByDate('prompts', vectorResults.prompts, this.contextReader
             ? await this.contextReader.searchUserPrompts(query, { ...options, orderBy: dateOrder, limit })
             : this.sessionSearch.searchUserPrompts(query, { ...options, orderBy: dateOrder, limit }))
         : vectorResults.prompts,
@@ -677,10 +684,12 @@ export class SearchManager {
 
         if (dateOrdered) {
           const pageOptions = { ...options, offset: 0, limit: end };
+          if (includeScores) keywordMatchIds ??= { observations: new Set(), sessions: new Set(), prompts: new Set() };
           ({ observations, sessions, prompts } = await this.mergeKeywordMatchesByDate(
             query, options.orderBy, { observations, sessions, prompts },
             { ...pageOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) },
             { ...pageOptions, files }, { searchObservations, searchSessions, searchPrompts },
+            includeScores ? keywordMatchIds : undefined,
           ));
         }
         // The mixed text index needs each ranked prefix until the kinds are combined.
