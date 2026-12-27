@@ -47,7 +47,7 @@ export const userMessageHandler: EventHandler = {
     // the platform adapter routes it (claude-code surfaces it inline, exactly
     // like the old stderr write, but inside the HookResult contract). This
     // handler MUST stay pure — no process.stderr.write / console.* / process.exit.
-    const promo = proTrialLine('context-banner', loadFromFileOnce().CLAUDE_MEM_PRO_PLAN);
+    const promo = proTrialLine(loadFromFileOnce().CLAUDE_MEM_PRO_PLAN);
     const bannerText =
       "\n\n" + String.fromCodePoint(0x1F4DD) + " Claude-Mem Context Loaded\n\n" +
       output +

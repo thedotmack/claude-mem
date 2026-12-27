@@ -15,7 +15,7 @@ export const PRO_TRIAL_MAX_DAYS = 30;
 export const PRO_TRIAL_LABEL = `Try Cloud Sync free for ${PRO_TRIAL_MAX_DAYS} days`;
 
 /** Trial landing URL, tagged so cmem.ai can attribute viewer-sourced signups. */
-export const PRO_TRIAL_URL = 'https://cmem.ai/cloud-sync?from=viewer';
+export const PRO_TRIAL_URL = 'https://cmem.ai/cloud-sync';
 
 export const PRO_TRIAL_PITCH = `${PRO_TRIAL_LABEL}. No card required. $12/month if you choose to continue.`;
 

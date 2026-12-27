@@ -102,7 +102,7 @@ describe('userMessageHandler excluded-project gate', () => {
       });
 
       expect(result.systemMessage).toContain('Watch live in browser http://localhost:37777/');
-      expect(result.systemMessage!.includes('cmem.ai/cloud-sync?from=context-banner')).toBe(plan === '' || plan === 'none');
+      expect(result.systemMessage!.includes('https://cmem.ai/cloud-sync')).toBe(plan === '' || plan === 'none');
     }
     installProPlan = '';
   });
