@@ -65,7 +65,7 @@ import { relayedLine } from '../../shared/relayed-text.js';
 import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
 import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCheckoutFailure, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
-import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
+import { reportWorkerSyncConnection, restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
 import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
 
 function getSetting<K extends keyof SettingsDefaults>(key: K): SettingsDefaults[K] {
@@ -2696,12 +2696,12 @@ export async function completeCmemTrialPairing(
     log.success(`CMEM Pro connected.`);
     await captureCliEvent('trial_activated', { version });
   } else if (accepted.plan === 'cloud_sync') {
-    log.success('Cloud Sync connected. Memory keeps your existing provider.');
+    log.success('Device approved for Cloud Sync. Memory keeps your existing provider.');
     log.info(`Open your private Work View: ${PRIVATE_WORK_VIEW_URL}`);
   } else if (pairing.cloudSyncOffer && (accepted.plan === 'pro' || accepted.plan === 'trial')) {
-    log.success('Cloud Sync connected through your CMEM Pro plan. Memory keeps your existing provider.');
+    log.success('Device approved for Cloud Sync through your CMEM Pro plan. Memory keeps your existing provider.');
   } else if (pairing.cloudSyncOffer && accepted.plan === 'teambrain_seat') {
-    log.success('Cloud Sync connected through your TeamBrain seat. Memory keeps your existing provider.');
+    log.success('Device approved for Cloud Sync through your TeamBrain seat. Memory keeps your existing provider.');
   }
   return accepted;
 }
@@ -4104,8 +4104,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // persisted account-backed provider skips login and must not claim it. A
   // persisted claude/host provider holds no claude-mem account at all, so it
   // reports "not required" rather than a kept account.
+  // Approval saves credentials before we can check the worker. Never infer a connection from settings alone.
+  const cloudSyncApproved = Boolean(browserOutcome?.checkoutPaid && browserCloudSyncOffer);
   const browserAccountStatus = browserOutcome?.checkoutPaid
-    ? browserCloudSyncOffer ? 'Cloud Sync connected' : `CMEM Pro connected`
+    ? cloudSyncApproved ? 'Device approved for Cloud Sync' : `CMEM Pro connected`
     : browserOutcome?.stage === 'go-awaiting-checkout'
     ? `${browserCloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro'} sign-in started (device setup incomplete)`
     : browserOutcome?.stage === 'go-kept-existing-pro'
@@ -4130,7 +4132,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     `Agents:      ${styleText('cyan', selectedIDEs.join(', '))}`,
   ];
   summaryLines.push(`Account:     ${styleText('cyan', browserAccountStatus ?? accountStatus)}`);
-  summaryLines.push(`Cloud sync:  ${styleText('cyan', cloudSyncConfigured ? 'ON' : 'OFF (local)')}`);
+  const syncSummary = cloudSyncConfigured ? (cloudSyncApproved ? 'Settings saved' : 'ON') : 'OFF (local)';
+  summaryLines.push(`Cloud sync:  ${styleText('cyan', syncSummary)}`);
   if (autoMemoryStatus === 'disabled') {
     summaryLines.push(`Auto-memory: ${styleText('cyan', 'disabled')} (CLAUDE_CODE_DISABLE_AUTO_MEMORY=1)`);
   } else if (autoMemoryStatus === 'already-disabled') {
@@ -4202,7 +4205,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       clearPortCache();
       const sync = await workerSyncStatus();
       if (sync?.configured === false) await restartWorkerToPickUpCloudSync({ log, managedExternally: workerManagedExternally });
-      else if (sync) log.success('Cloud sync: configured — the worker is reporting sync status.');
+      else if (sync || cloudSyncApproved) reportWorkerSyncConnection(sync, log);
     }
   }
 
@@ -4244,7 +4247,9 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     ``,
     `Memory injection starts on your second session in a project.`,
     cloudSyncConfigured
-      ? 'Saved memories sync across your connected agents and devices.'
+      ? cloudSyncApproved
+        ? 'Save a memory with your agent, then check your Cloud Sync page for its arrival.'
+        : 'Saved memories sync across your connected agents and devices.'
       : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).`,
     ...(cloudSyncConfigured ? [] : [`Try Cloud Sync and private Work View free for 30 days. No card needed for your first trial. ${styleText('underline', 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal')}`]),
     ``,

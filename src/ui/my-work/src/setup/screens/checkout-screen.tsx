@@ -40,10 +40,13 @@ const CHECKOUT_STATUS: Record<SetupCheckoutState, string | null> = {
   failed: null,
 }
 
+// The installer can advance directly to Connect your tools, so keep this instruction there too.
+export const TRIAL_DEVICE_APPROVED = 'Device approved. Finish setup, then save a memory with your agent.'
+
 const TRIAL_STATUS: Record<SetupCheckoutState, string | null> = {
   requested: 'Opening Cloud Sync…',
-  waiting: 'Waiting for this device to connect…',
-  paid: 'Cloud Sync connected.',
+  waiting: 'Waiting for device approval…',
+  paid: TRIAL_DEVICE_APPROVED,
   failed: null,
 }
 
@@ -178,7 +181,7 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
           {!monthlyTrial && <SecureCardArt />}
           <h2>{t(monthlyTrial ? 'Start your free trial' : 'Secure checkout with Stripe')}</h2>
           {/* With no device link (failed, or no installer left) the alert above the actions says what to do instead. */}
-          {!(monthlyTrial && (installerStopped || state === 'failed')) && <p>{t(monthlyTrial ? 'Start your free trial in the new tab. This computer connects right after: type the code below when cmem.ai asks.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>}
+          {!(monthlyTrial && (installerStopped || state === 'failed' || state === 'paid')) && <p>{t(monthlyTrial ? 'Start your free trial in the new tab. Enter the code below when cmem.ai asks to approve this device.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>}
           {status && (state === 'paid' ? <p className="checkout-status" role="status">{t(status)}</p>
             : <p className="checkout-status" role="status"><Spinner className="checkout-spinner" />{t(status)}</p>)}
           {/* No installer left means nothing waits on that pairing any more, so its code is not offered. */}

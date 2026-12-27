@@ -159,6 +159,8 @@ const extraction = {
   status() { return this.running ? { state: 'running', pid: process.pid, reason: 'setup-scan', startedAt: new Date().toISOString() } : null; },
   start() {}, close() {}, async runNow() { return 'idle'; },
 };
+let syncReply: { status: number; body: unknown } | null = null;
+let syncReads = 0;
 async function startFixtureWorker(): Promise<void> {
   if (worker) return;
   const routes = new WorkViewRoutes({
@@ -169,6 +171,11 @@ async function startFixtureWorker(): Promise<void> {
   const app = express();
   app.use(express.json());
   app.get('/api/health', (_req, res) => { res.json({ port }); });
+  app.get('/api/sync/status', (_req, res) => {
+    syncReads++;
+    if (!syncReply) { res.sendStatus(404); return; }
+    res.status(syncReply.status).json(syncReply.body);
+  });
   routes.setupRoutes(app);
   const server = await new Promise<Server>((resolve) => { const s = app.listen(port, '127.0.0.1', () => resolve(s)); });
   worker = { server, routes };
@@ -241,10 +248,14 @@ const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: an
   if (url === CMEM_INSTALLER_OAUTH_START_URL) {
     pairingStarts.push(Date.now());
     pairingStartHeaders.push(new Headers(init?.headers));
+    const monthly = JSON.parse(String(init?.body)).cloud_sync_offer === 'cloud_sync_monthly';
     return Response.json({
       pairing_id: pairingId, secret: 'b'.repeat(48), user_code: 'ABCD-EFGH', poll_interval: 3, expires_in: 900,
       authorization_url: `${startOrigin}/login?next=${encodeURIComponent(`/api/pro/trial/claim?pairing=${pairingId}&login_only=1`)}`,
-      checkout_url: `${startOrigin}/api/pro/trial/claim?pairing=${pairingId}&trial=1`,
+      ...(monthly ? {
+        checkout_url: `${startOrigin}/api/pro/trial/claim?pairing=${pairingId}&product=cloud_sync&offer=cloud_sync_monthly`,
+        cloud_sync_contract: 1, cloud_sync_offer: 'cloud_sync_monthly',
+      } : { checkout_url: `${startOrigin}/api/pro/trial/claim?pairing=${pairingId}&trial=1` }),
     });
   }
   unexpected.push(url);
@@ -267,6 +278,8 @@ beforeEach(async () => {
   workerStartSessions.length = 0;
   workerStartSettings.length = 0;
   providerMenus.length = 0;
+  syncReads = 0;
+  syncReply = null;
   backgroundPolls = 0;
   fixtureWorkerResult = 'ready';
   providerAnswer = 'cmem';
@@ -583,6 +596,45 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(JSON.parse(readFileSync(statePath, 'utf8')).status).toBe('complete');
     expect(lines.join('\n')).toContain('claude-mem installed successfully!');
   });
+
+  // An externally managed worker stays running while the installer saves the approved device.
+  for (const [name, status, body, message] of [
+    ['old settings', 200, { configured: false }, 'Your own process manager runs this worker'],
+    ['status unavailable', 503, {}, 'Could not read Cloud Sync status from the worker.'],
+    ['no probe', 200, { configured: true, hub: { reachable: null } }, 'The worker loaded your settings. A connection to Cloud Sync is still unconfirmed.'],
+    ['offline', 200, { configured: true, hub: { reachable: false, error: 'private-fixture-error' } }, 'The worker loaded your settings but could not reach Cloud Sync.'],
+    ['reachable', 200, { configured: true, hub: { reachable: true } }, 'Cloud sync is on. The worker reached Cloud Sync.'],
+  ] as const) {
+    it('keeps device approval separate from a verified connection with the worker ' + name, async () => {
+      syncReply = { status, body };
+      writeFileSync(intentCredentialsPath, JSON.stringify(intentCredentials), { mode: 0o600 });
+      const install = runInstallCommand({});
+      await waitForStage('waiting-for-choice');
+      pollAnswers.push({ status: 200, body: {
+        status: 'ready', plan: 'cloud_sync', user_id: '11111111-1111-4111-8111-111111111111',
+        setup_token: 'fixture-only', hub_url: 'https://cmem.ai/api/sync',
+      } });
+      const choice = await browserPost('/api/setup/choice', {
+        branch: 'go', memoryBilling: 'existing', openCheckout: true, cloudSyncOffer: 'cloud_sync_monthly',
+      });
+      expect(choice.status).toBe(200);
+      await waitForCheckout('paid');
+      const before = lines.join('\n');
+      expect((await browserPost('/api/setup/complete', {})).status).toBe(200);
+      await install;
+      const output = lines.join('\n').replace(/\x1b\[[\d;]*m/g, '');
+      expect(before).toContain('Device approved for Cloud Sync');
+      expect(before).not.toContain('Cloud sync is on. The worker reached Cloud Sync.');
+      expect(output).not.toMatch(/Cloud Sync connected|Cloud sync:\s+ON|Saved memories sync across|private-fixture-error/);
+      expect(output).toContain('Settings saved');
+      expect(output).toContain(message);
+      expect(output.includes('Cloud sync is on. The worker reached Cloud Sync.')).toBe(name === 'reachable');
+      expect(output).toContain('Save a memory with your agent, then check your Cloud Sync page for its arrival.');
+      expect(syncReads).toBe(1);
+      expect(pairingStarts).toHaveLength(1);
+      expect(unexpected).toHaveLength(0);
+    });
+  }
 
   it('On The Go: cloud sync needs a restart, which waits for the running extraction to finish', async () => {
     writeFileSync(intentCredentialsPath, JSON.stringify(intentCredentials), { mode: 0o600 });
