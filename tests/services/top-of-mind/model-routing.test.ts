@@ -127,7 +127,8 @@ describe('the API path with a corpus', () => {
   });
 
   it('keeps the cmem gateway on the short layout, with no session id', async () => {
-    process.env.CLAUDE_MEM_PROVIDER_BY_SOURCE = '{"codex":"cmem"}';
+    // The gateway is OpenRouter at a cmem.ai URL.
+    process.env.CLAUDE_MEM_OPENROUTER_BASE_URL = 'https://cmem.ai/api/inference/v1';
     const result = await askTopOfMindModel('SHORT', 5_000, { platformSource: 'codex' }, undefined, corpus);
     expect(result).toMatchObject({ path: 'short', provider: 'cmem' });
     expect(bodies[0].messages[1]).toEqual({ role: 'user', content: 'SHORT' });

@@ -27,6 +27,7 @@ import { isQuotaCooldownHolding } from '../../shared/quota-cooldown.js';
 import { sessionObserverConfigDir, sessionObserverProfileKey } from '../../shared/observer-account.js';
 import { askApiTarget, resolveApiTarget } from '../agent-runner/api-agent.js';
 import { isSessionResumeError } from '../worker/knowledge/KnowledgeAgent.js';
+import { isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import { logger } from '../../utils/logger.js';
 import { TOP_OF_MIND_ANSWER_SCHEMA, TOP_OF_MIND_SYSTEM_PROMPT } from './ask.js';
 import { TOP_OF_MIND_CORPUS_ANSWER_SCHEMA, TOP_OF_MIND_CORPUS_SYSTEM_PROMPT, systemPromptHash } from './corpus.js';
@@ -148,8 +149,11 @@ async function askWithPath(
       logger.debug('WORKER', 'top of mind: no API target', { reason });
       return { answer: null, path: 'api', provider: label, reason: 'no_api_target' };
     }
-    // The gateway keeps the short layout until it is confirmed to pass caching (cmem.ai's follow-up).
-    const fixedPrefix = corpus !== undefined && provider !== 'cmem' && corpus.entryCount > 0;
+    // The cmem.ai gateway is OpenRouter-shaped at a cmem.ai URL ('cmem' is its legacy name). It
+    // keeps the short layout until it is confirmed to pass caching (cmem.ai's follow-up).
+    const gateway = provider === 'cmem' || (target.provider === 'openrouter' && isCmemGatewayUrl(target.url));
+    const apiLabel = gateway ? 'cmem' : label;
+    const fixedPrefix = corpus !== undefined && !gateway && corpus.entryCount > 0;
     let usage: TopOfMindUsage | undefined;
     try {
       const answer = await askApiTarget(target, fixedPrefix ? corpus!.tail : question, {
@@ -160,12 +164,12 @@ async function askWithPath(
         ...(fixedPrefix ? { routingSessionId: corpus!.prefixHash } : {}),
         onUsage: ({ inputTokens, cacheReadTokens }) => { usage = { inputTokens, cacheReadTokens, cacheWriteTokens: 0 }; },
       });
-      return { answer, path: fixedPrefix ? 'api' : 'short', provider: label, usage };
+      return { answer, path: fixedPrefix ? 'api' : 'short', provider: apiLabel, usage };
     } catch (error) {
       if (!signal?.aborted) {
         logger.debug('WORKER', 'top of mind: API one-shot failed', { error: error instanceof Error ? error.message : String(error) });
       }
-      return { answer: null, path: fixedPrefix ? 'api' : 'short', provider: label, reason: 'call_failed' };
+      return { answer: null, path: fixedPrefix ? 'api' : 'short', provider: apiLabel, reason: 'call_failed' };
     }
   }
   if (path !== 'claude') return { answer: null, path: 'none', provider: label, reason: 'no_path' };
