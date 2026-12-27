@@ -65,7 +65,7 @@ class Index:
             and current_file(self.root, path, self.stamps[path])
         )
 
-    def rank(self, q, prior=(), expand=True, *, include_stale=False):
+    def rank(self, q, prior=(), expand=True, *, include_stale=False, allowed=None):
         scores = Counter()
         loc = {}
         exact_terms = sorted(set(terms(q)))
@@ -130,6 +130,10 @@ class Index:
                     scores[path] += top * 0.8 * role_weight(path) / (1 + i * 0.3)
         rows = []
         for path, _ in sorted(scores.items(), key=lambda pair: (-pair[1], pair[0])):
+            # Filter before the result cap so unavailable trace hits do not
+            # displace lower-ranked files that can still be inspected.
+            if allowed is not None and not allowed(path):
+                continue
             if not include_stale and not self.valid(path):
                 continue
             rows.append((path, loc[path][1:] if path in loc else None))
