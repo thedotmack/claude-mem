@@ -4716,7 +4716,7 @@ export class SessionStore {
    * It is scoped by the DB session (platform_source + content_session_id).
    */
   saveNativeUserPrompt(contentSessionId: string, sessionDbId: number, nativePromptId: string, promptText: string, identityPromptText = promptText,
-    options: { createdAtEpoch?: number; reopenSession?: boolean } = {}): {
+    options: { createdAtEpoch?: number; reopenSession?: boolean; submittedByAgentId?: string } = {}): {
     id: number; promptNumber: number; duplicate: boolean;
   } {
     if (!nativePromptId || nativePromptId.length > 256 || /[\s\x00-\x1f\x7f]/.test(nativePromptId)) {
@@ -4736,7 +4736,8 @@ export class SessionStore {
       }
       const promptNumber = this.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) + 1;
       if (options.reopenSession !== false) this.reopenCompletedSession(sessionDbId);
-      const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash, options.createdAtEpoch);
+      const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash,
+        options.createdAtEpoch, options.submittedByAgentId);
       return { id, promptNumber, duplicate: false };
     }).immediate();
     if (!result.duplicate) this.promptCommitted('saveNativeUserPrompt', sessionDbId, result.id);

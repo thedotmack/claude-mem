@@ -96,6 +96,21 @@ describe('shipped codex schema: prompt delivery to session-init', () => {
 
   const task = (type: string, turn_id?: string) => JSON.stringify({ type: 'event_msg', payload: { type, turn_id } });
 
+  it('identifies a task sent to a spawned thread without treating a named main agent as a child', async () => {
+    const child = '019e050e-7ae0-71b2-b19f-6cc428e57612';
+    const parent = '019e050e-7ae0-71b2-b19f-6cc428e57613';
+    const source = { subagent: { thread_spawn: { parent_thread_id: parent, agent_role: 'explorer' } } };
+    for (const [id, origin] of [[child, source], [parent, 'cli']] as const) {
+      await deliver([
+        JSON.stringify({ type: 'session_meta', payload: { id, cwd: tmpRoot, source: origin, agent_role: 'worker' } }),
+        task('task_started', 'turn-a'), responseItem('user', 'check the log'),
+      ], id);
+    }
+    expect(sessionInitCalls.map(call => [call.sessionId, call.agentId, call.agentType])).toEqual([
+      [child, child, 'explorer'], [parent, undefined, undefined],
+    ]);
+  });
+
   it('keeps repeated prompts in their Codex turns across a watcher restart', async () => {
     const id = '019e050e-7ae0-71b2-b19f-6cc428e57609';
     const ask = responseItem('user', 'continue');

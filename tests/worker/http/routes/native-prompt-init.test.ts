@@ -74,6 +74,29 @@ async function createRealSessionFixture() {
 }
 
 describe('Codex turn identity over HTTP', () => {
+  it('keeps native user turns in the compaction history and child briefings out, including on retry', async () => {
+    const f = await createRealSessionFixture();
+    const contentSessionId = 'codex-thread-history';
+    const session = { contentSessionId, platformSource: 'codex', project: 'fixture' };
+    try {
+      const child = { ...session, nativePromptId: 'turn-b', prompt: 'Check the build log' };
+      await f.post('init', { ...session, nativePromptId: 'turn-a', prompt: 'Investigate the release' });
+      await f.post('init', { ...child, agentId: 'child-thread', agentType: 'explorer' });
+      const retry = await f.post('init', child);
+      expect(retry.status).toBe(200);
+      expect(retry.body.promptNumber).toBe(2);
+
+      expect(f.store.getMainThreadPrompts(contentSessionId, 'codex')).toMatchObject({
+        prompts: [{ promptNumber: 1, text: 'Investigate the release' }],
+        unattributedPromptCount: 0,
+      });
+      expect(f.store.db.query('SELECT submitted_by_agent_id FROM user_prompts ORDER BY id').all())
+        .toEqual([{ submitted_by_agent_id: '' }, { submitted_by_agent_id: 'child-thread' }]);
+    } finally {
+      await f.close();
+    }
+  });
+
   it('keeps equal prompts in distinct turns, accepts steering, and deduplicates both retries and imports', async () => {
     const f = await createRealSessionFixture();
     const sessionId = 'codex-turn-fixture';
