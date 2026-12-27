@@ -1906,12 +1906,13 @@ export class ClaudeProvider {
 
   /**
    * One prompt per queued event let a busy session's backlog grow faster than
-   * its single observer could drain it. Claim the queued observations already
-   * at the FIFO head that share this one's prompt number, agent and cwd into
-   * the same prompt, within a count and character budget, without waiting for
-   * more (the CodexProvider pattern). The claimed ids ride on the session, so
-   * the normal confirm/reset covers the whole batch. A field too large for the
-   * cap needs its own condensing pass, so it ends the batch.
+   * its single observer could drain it. Claim queued observations that share
+   * this one's prompt number, agent and cwd into the same prompt, scanning
+   * past other subagents' interleaved events, within a count and character
+   * budget, without waiting for more (the CodexProvider pattern). The claimed
+   * ids ride on the session, so the normal confirm/reset covers the whole
+   * batch. A field too large for the cap needs its own condensing pass, so it
+   * stays queued for its own turn.
    */
   private withQueuedObservations(
     session: ActiveSession,

@@ -101,6 +101,17 @@ describe('live observer has no replay debt', () => {
     expect(buffer.getPendingCount(1)).toBe(0);
   });
 
+  it('scans past rejected entries to claim the first matching observation', () => {
+    const buffer = new SessionMessageBuffer();
+    const a1 = buffer.enqueue(1, { ...observation('a1'), agentId: 'agent-a' });
+    const b1 = buffer.enqueue(1, { ...observation('b1'), agentId: 'agent-b' });
+    const a2 = buffer.enqueue(1, { ...observation('a2'), agentId: 'agent-a' });
+    expect(buffer.claimNextMatching(1, message => message.agentId === 'agent-a')?._persistentId).toBe(a1);
+    expect(buffer.claimNextMatching(1, message => message.agentId === 'agent-a')?._persistentId).toBe(a2);
+    expect(buffer.claimNextMatching(1, message => message.agentId === 'agent-b')?._persistentId).toBe(b1);
+    expect(buffer.claimNextMatching(1, () => true)).toBeNull();
+  });
+
   it('does not re-yield an expired failed batch when claims reset', () => {
     const now = Date.now();
     const clock = spyOn(Date, 'now').mockReturnValue(now);

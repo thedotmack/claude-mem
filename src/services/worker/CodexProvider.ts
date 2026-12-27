@@ -331,11 +331,11 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
 
   /**
    * A Codex backlog would pay one round trip, and one full history replay on
-   * a fresh ephemeral thread, per observation. Claim the queued observations
-   * already at the FIFO head that share this one's prompt number, agent and
-   * cwd into the same turn, within a count and character budget, without
-   * waiting for more. The claimed ids ride on the session, so the normal
-   * confirm/reset acknowledges or preserves the whole batch.
+   * a fresh ephemeral thread, per observation. Claim queued observations that
+   * share this one's prompt number, agent and cwd into the same turn, scanning
+   * past other contexts, within a count and character budget, without waiting
+   * for more. The claimed ids ride on the session, so the normal confirm/reset
+   * acknowledges or preserves the whole batch.
    */
   protected override observationTurnPrompt(session: ActiveSession, first: PendingMessageWithId, prompt: ObservationPromptParts): string {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);

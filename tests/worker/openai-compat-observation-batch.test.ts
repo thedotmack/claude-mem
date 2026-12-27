@@ -75,6 +75,27 @@ describe('OpenAI-compatible observation batching (#4967)', () => {
     expect(prompt).toContain('2023-11-14T22:13:21.000Z');
   });
 
+  it('batches one subagent across interleaved parallel subagent events', () => {
+    const h = harness('4');
+    const ids = [
+      h.enqueue({ agentId: 'agent-a', agentType: 'general-purpose', tool_response: 'a-1' }),
+      h.enqueue({ agentId: 'agent-b', agentType: 'general-purpose', tool_response: 'b-1' }),
+      h.enqueue({ agentId: 'agent-a', agentType: 'general-purpose', tool_response: 'a-2' }),
+      h.enqueue({ agentId: 'agent-b', agentType: 'general-purpose', tool_response: 'b-2' }),
+    ];
+    const first = h.first();
+    const firstPrompt = h.render(first);
+    expect(h.session.claimedMessageIds).toEqual([ids[0], ids[2]]);
+    expect(firstPrompt).toContain('a-2');
+    expect(firstPrompt).not.toContain('b-1');
+
+    const second = h.first();
+    const secondPrompt = h.render(second);
+    expect(h.session.claimedMessageIds).toEqual([ids[0], ids[2], ids[1], ids[3]]);
+    expect(secondPrompt).toContain('b-2');
+    expect(secondPrompt).not.toContain('a-1');
+  });
+
   for (const count of [undefined, '1', '0', '-1', '1.5', '33', 'invalid']) {
     it(`preserves the original single-event prompt for batch size ${count}`, () => {
       const h = harness(count);
@@ -132,11 +153,13 @@ describe('OpenAI-compatible observation batching (#4967)', () => {
 
   for (const barrier of [{ type: 'summarize' }, { prompt_number: 2 }, { agentId: 'other' },
     { agentType: 'other' }, { cwd: '/other-project' }]) {
-    it(`does not cross or skip the FIFO barrier ${JSON.stringify(barrier)}`, () => {
-      const h = harness(); const id = h.enqueue();
-      h.enqueue(barrier as Partial<PendingMessage>); h.enqueue();
+    it(`skips the FIFO barrier ${JSON.stringify(barrier)} and claims the next matching event`, () => {
+      const h = harness(); const first = h.enqueue();
+      const skipped = h.enqueue(barrier as Partial<PendingMessage>);
+      const next = h.enqueue();
       h.render(h.first());
-      expect(h.session.claimedMessageIds).toEqual([id]);
+      expect(h.session.claimedMessageIds).toEqual([first, next]);
+      expect(h.session.claimedMessageIds).not.toContain(skipped);
       expect(h.buffer.getPendingCount(h.session.sessionDbId)).toBe(3);
     });
   }
@@ -150,11 +173,13 @@ describe('OpenAI-compatible observation batching (#4967)', () => {
   });
 
   for (const field of ['tool_input', 'tool_response'] as const) {
-    it(`leaves a large ${field} queued for its own condensation pass`, () => {
+    it(`skips a large ${field} queued for its own condensation pass`, () => {
       const h = harness('4', 10_000); const id = h.enqueue();
-      h.enqueue({ [field]: 'x'.repeat(observationFieldMaxChars(10_000) + 1) }); h.enqueue();
+      const large = h.enqueue({ [field]: 'x'.repeat(observationFieldMaxChars(10_000) + 1) });
+      const next = h.enqueue();
       h.render(h.first());
-      expect(h.session.claimedMessageIds).toEqual([id]);
+      expect(h.session.claimedMessageIds).toEqual([id, next]);
+      expect(h.session.claimedMessageIds).not.toContain(large);
     });
   }
 

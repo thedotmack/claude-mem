@@ -457,16 +457,24 @@ export class SessionMessageBuffer {
     }
   }
 
-  /** Claim only the immediate FIFO head, never wait or cross a rejected barrier. */
+  /**
+   * Claim the first unclaimed, unparked message the predicate accepts. The
+   * buffer is scanned past rejected entries (another subagent's observation,
+   * a summary, an oversized event), so a later matching event can still join
+   * a batch when interleaved subagents arrive. A matching head is still
+   * claimed first, so batch members keep their arrival order.
+   */
   claimNextMatching(sessionDbId: number, accepts: (message: PendingMessageWithId) => boolean): PendingMessageWithId | null {
     this.pruneExpired();
-    const next = this.buffers.get(sessionDbId)?.find(message => !message.claimed && !message.parked);
-    if (!next) return null;
-    const message = { ...next.message, _persistentId: next.id, _originalTimestamp: next.enqueuedAt };
-    if (!accepts(message)) return null;
-    next.claimed = true;
-    this.onMutate?.();
-    return message;
+    for (const next of this.buffers.get(sessionDbId) ?? []) {
+      if (next.claimed || next.parked) continue;
+      const message = { ...next.message, _persistentId: next.id, _originalTimestamp: next.enqueuedAt };
+      if (!accepts(message)) continue;
+      next.claimed = true;
+      this.onMutate?.();
+      return message;
+    }
+    return null;
   }
 
   private claimNext(sessionDbId: number): BufferedMessage | null {

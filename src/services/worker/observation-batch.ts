@@ -13,8 +13,9 @@ export function sameObservationContext(first: PendingMessageWithId, next: Pendin
  * One provider-neutral observation batch: the first rendered event plus every
  * same-context event the provider's claim and budget accept, in FIFO order.
  *
- * The loop never waits for more work, never crosses or skips a barrier (the
- * buffer only offers its head), and never renders an event it does not keep:
+ * The loop never waits for more work. The claim source scans the live buffer
+ * for the next matching event, skipping other contexts, summaries and events
+ * that need their own pass, and never renders an event it does not keep:
  * `needsOwnPass` rejects before `render`, and `fits` decides on the rendered
  * addition. Providers own the rendering and the budget; this function owns the
  * claim/append order so four providers cannot drift apart.

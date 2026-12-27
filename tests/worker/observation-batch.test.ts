@@ -73,20 +73,22 @@ describe('Codex observation batching', () => {
     expect(prompt).toContain('Read'); expect(h.session.claimedMessageIds).toHaveLength(1);
   });
   for (const barrier of [{ type: 'summarize' }, { prompt_number: 2 }, { agentId: 'other' }, { cwd: 'other' }]) {
-    it(`stops before barrier ${JSON.stringify(barrier)}`, () => {
-      const h = harness(); const id = h.enqueue(); h.enqueue(barrier as any); h.enqueue();
-      h.render(h.first()); expect(h.session.claimedMessageIds).toEqual([id]);
+    it(`skips barrier ${JSON.stringify(barrier)} and claims the next matching event`, () => {
+      const h = harness(); const ids = [h.enqueue(), h.enqueue(barrier as any), h.enqueue()];
+      h.render(h.first()); expect(h.session.claimedMessageIds).toEqual([ids[0], ids[2]]);
     });
   }
-  it('keeps oversized additions separate by default, below the threshold and during recovery', () => {
+  it('skips oversized additions for their own turn by default, below the threshold and during recovery', () => {
     for (const [threshold, depth, fixed] of [[0, 4, false], [4, 3, false], [4, 4, true], [-1, 4, false], [129, 4, false]] as const) {
       const h = harness(8, 64000, threshold);
-      const id = h.enqueue();
-      h.enqueue({ tool_response: 'x'.repeat(18000) });
-      for (let i = 2; i < depth; i++) h.enqueue();
+      const first = h.enqueue();
+      const huge = h.enqueue({ tool_response: 'x'.repeat(18000) });
+      const later: number[] = [];
+      for (let i = 2; i < depth; i++) later.push(h.enqueue());
       if (fixed) h.session.fixedPaidSendBudget = {};
       h.render(h.first());
-      expect(h.session.claimedMessageIds).toEqual([id]);
+      expect(h.session.claimedMessageIds).toEqual([first, ...later]);
+      expect(h.session.claimedMessageIds).not.toContain(huge);
     }
   });
 
@@ -113,9 +115,11 @@ describe('Codex observation batching', () => {
   it('keeps a queued image in its own turn under load', () => {
     const h = harness(8, 64000, 4);
     const id = h.enqueue();
-    h.enqueue({ mediaRefs: [{}] } as Partial<PendingMessage>); h.enqueue(); h.enqueue();
+    const image = h.enqueue({ mediaRefs: [{}] } as Partial<PendingMessage>);
+    const later = [h.enqueue(), h.enqueue()];
     h.render(h.first());
-    expect(h.session.claimedMessageIds).toEqual([id]);
+    expect(h.session.claimedMessageIds).toEqual([id, ...later]);
+    expect(h.session.claimedMessageIds).not.toContain(image);
   });
 
   it('enforces aggregate character cap without claiming the item that does not fit', () => {
