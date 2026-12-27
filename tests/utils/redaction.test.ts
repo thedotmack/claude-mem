@@ -2279,6 +2279,7 @@ describe('credential-reader commands', () => {
     isCredentialReaderCommand('kubectl get '.repeat(1000));
     isCredentialReaderCommand(`op ${'-a x '.repeat(20000)}`);
     isCredentialReaderCommand('op -a '.repeat(20000));
-    expect(performance.now() - start).toBeLessThan(200);
+    // CI takes 80 to 210 ms. Without the option cap or the segment cap this takes 3 s or more.
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });
