@@ -2,10 +2,14 @@ import { expect, it } from 'bun:test';
 import { join } from 'node:path';
 import { runOwnedFixture } from '../helpers/owned-fixture.js';
 
-it('keeps unmerged work out of DSH startup context after a branch switch', async () => {
+it('keeps unmerged work out of DSH startup context and recall tools after a branch switch', async () => {
   await runOwnedFixture(join(import.meta.dir, '../fixtures/dsh-branch-context.ts'), {
     prefix: 'dsh-branch-context-',
-    env: () => ({ CLAUDE_MEM_BRANCH_SCOPED_MEMORY: 'true', CLAUDE_MEM_PROJECT_NAME_SOURCE: 'path' }),
+    env: () => ({
+      CLAUDE_MEM_BRANCH_SCOPED_MEMORY: 'true',
+      CLAUDE_MEM_PROJECT_NAME_SOURCE: 'path',
+      CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
+    }),
   });
 }, 10_000);
 

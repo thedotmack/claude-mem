@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
+import type { Agent } from '../../src/integrations/dsh-plugin/sdk-contract.js';
+import { applyMemoryTools } from '../../src/integrations/dsh-plugin/tools.js';
 import { WorkerClient } from '../../src/integrations/dsh-plugin/worker.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
@@ -28,12 +30,12 @@ function record(file: string) {
   assert(commitSha);
   const session = store.createSDKSession(file, project, file);
   store.updateMemorySessionId(session, commitSha);
-  store.storeObservations(commitSha, project, [{
+  return store.storeObservations(commitSha, project, [{
     branch, commit_sha: commitSha, title: file, type: 'change', subtitle: null, narrative: null,
     facts: [], concepts: ['what-changed'], files_read: [], files_modified: [file],
-  }], null);
+  }], null).observationIds[0];
 }
-record('README.md');
+const anchor = record('README.md');
 git('switch', '-qc', 'feature');
 record('AGENTS.md');
 
@@ -47,15 +49,46 @@ try {
   const address = server.address();
   assert(address && typeof address !== 'string');
   const worker = new WorkerClient({ baseUrl: `http://127.0.0.1:${address.port}`, timeoutMs: 5000 });
+  type Tool = {
+    name: string;
+    execute(args: object, exec: { agent?: Agent }): Promise<unknown>;
+    output: { render(args: object, value: unknown): Array<{ text: string }> };
+  };
+  const tools = new Map<string, Tool>();
+  applyMemoryTools({
+    on() {}, skills: { register() {} },
+    tools: { register(definition) {
+      const tool = definition as Tool;
+      tools.set(tool.name, tool);
+    } },
+  }, worker, { timeoutMs: 5000 });
+  const agent = { session: { id: 'active', header: { cwd } }, inject() {} };
+  async function checkRecall(exec: { agent?: Agent }, expectFeature: boolean) {
+    for (const [name, args] of [
+      ['mem_search', { query: 'md', project }],
+      ['mem_timeline', { anchor, project }],
+      ['mem_context', { projects: project }],
+    ] as const) {
+      const tool = tools.get(name)!;
+      const result = await tool.execute(args, exec);
+      const text = tool.output.render(args, result).map(block => block.text).join('\n');
+      assert.match(text, /README\.md/, name);
+      assert.equal(text.includes('AGENTS.md'), expectFeature, name);
+    }
+  }
   assert.match(await worker.context({ cwd }), /AGENTS\.md/);
+  await checkRecall({ agent }, true);
   git('switch', '-q', 'main');
   for (const request of [{ cwd }, { cwd, projects: project }]) {
     const main = await worker.context(request);
     assert.match(main, /README\.md/);
     assert.doesNotMatch(main, /AGENTS\.md/);
   }
+  await checkRecall({ agent }, false);
+  await checkRecall({}, true);
   process.env.CLAUDE_MEM_BRANCH_SCOPED_MEMORY = 'false';
   assert.match(await worker.context({ cwd }), /AGENTS\.md/);
+  await checkRecall({ agent }, true);
 } finally {
   server.close();
   store.close();
