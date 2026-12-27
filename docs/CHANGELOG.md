@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Already in 17.21.0, credited here
+
+These four fixes were merged just before the 17.21.0 tag and ship in it.
+
+- Asking what was used before something puts the earlier choice first, and a number that was corrected later ranks behind its correction. (#8233 by @junnhwan, who also reported it in #8232, #8235 by @Screddyice)
+- The viewer groups repeated prompts that differ only in letter case or accent encoding. (#8236 by @liugedragon)
+- My Work shows a subagent as active from its latest tool call. (#8234 by @JennyMa11)
+
+## [17.21.0] - 2026-12-27
+
 ### Endless Mode: long sessions stay small
 
 A coding agent sends every tool call and result again on every request. Endless Mode takes finished tool work out of the conversation once claude-mem has written an observation for it, and leaves that observation's one-line timeline entry in its place. It is off until you turn it on. (#8222)
