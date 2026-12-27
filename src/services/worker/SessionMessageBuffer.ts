@@ -458,21 +458,25 @@ export class SessionMessageBuffer {
   }
 
   /**
-   * Claim the first unclaimed, unparked message the predicate accepts. The
-   * buffer is scanned past rejected entries (another subagent's observation,
-   * a summary, an oversized event), so a later matching event can still join
-   * a batch when interleaved subagents arrive. A matching head is still
-   * claimed first, so batch members keep their arrival order.
+   * Claim the oldest waiting message the predicate accepts, never waiting for
+   * more. A rejected message is a barrier and ends the search, unless
+   * `mayPassOver` says the claim can leave it waiting and look behind it.
    */
-  claimNextMatching(sessionDbId: number, accepts: (message: PendingMessageWithId) => boolean): PendingMessageWithId | null {
+  claimNextMatching(
+    sessionDbId: number,
+    accepts: (message: PendingMessageWithId) => boolean,
+    mayPassOver: (message: PendingMessageWithId) => boolean = () => false,
+  ): PendingMessageWithId | null {
     this.pruneExpired();
     for (const next of this.buffers.get(sessionDbId) ?? []) {
       if (next.claimed || next.parked) continue;
       const message = { ...next.message, _persistentId: next.id, _originalTimestamp: next.enqueuedAt };
-      if (!accepts(message)) continue;
-      next.claimed = true;
-      this.onMutate?.();
-      return message;
+      if (accepts(message)) {
+        next.claimed = true;
+        this.onMutate?.();
+        return message;
+      }
+      if (!mayPassOver(message)) return null;
     }
     return null;
   }

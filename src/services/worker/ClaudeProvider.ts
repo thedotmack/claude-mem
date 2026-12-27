@@ -1906,13 +1906,12 @@ export class ClaudeProvider {
 
   /**
    * One prompt per queued event let a busy session's backlog grow faster than
-   * its single observer could drain it. Claim queued observations that share
-   * this one's prompt number, agent and cwd into the same prompt, scanning
-   * past other subagents' interleaved events, within a count and character
-   * budget, without waiting for more (the CodexProvider pattern). The claimed
-   * ids ride on the session, so the normal confirm/reset covers the whole
-   * batch. A field too large for the cap needs its own condensing pass, so it
-   * stays queued for its own turn.
+   * its single observer could drain it. Claim the queued observations that
+   * come next for this one's prompt number, agent and cwd into the same prompt,
+   * passing over other agents' events, within a count and character budget,
+   * without waiting for more (the CodexProvider pattern). The claimed ids ride on the session, so
+   * the normal confirm/reset covers the whole batch. A field too large for the
+   * cap needs its own condensing pass, so it ends the batch.
    */
   private withQueuedObservations(
     session: ActiveSession,
@@ -1924,9 +1923,9 @@ export class ClaudeProvider {
     return extendObservationPrompt(first, {
       count: boundedInteger(settings.CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE, 1, 32),
       firstPrompt,
-      claim: accepts => session.transientMessageSource
+      claim: (accepts, mayPassOver) => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
-        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts, mayPassOver),
       render: candidate => buildObservationPrompt({
         id: 0,
         tool_name: candidate.tool_name!,

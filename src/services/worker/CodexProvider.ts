@@ -331,11 +331,11 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
 
   /**
    * A Codex backlog would pay one round trip, and one full history replay on
-   * a fresh ephemeral thread, per observation. Claim queued observations that
-   * share this one's prompt number, agent and cwd into the same turn, scanning
-   * past other contexts, within a count and character budget, without waiting
-   * for more. The claimed ids ride on the session, so the normal confirm/reset
-   * acknowledges or preserves the whole batch.
+   * a fresh ephemeral thread, per observation. Claim the queued observations
+   * that come next for this one's prompt number, agent and cwd into the same
+   * turn, passing over other agents' events, within a count and character budget, without
+   * waiting for more. The claimed ids ride on the session, so the normal
+   * confirm/reset acknowledges or preserves the whole batch.
    */
   protected override observationTurnPrompt(session: ActiveSession, first: PendingMessageWithId, prompt: ObservationPromptParts): string {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
@@ -346,9 +346,9 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     return extendObservationPrompt(first, {
       count: boundedInteger(settings.CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE, 8, 32),
       firstPrompt: boundObservationPrompt(prompt, maxChars, observationMetadata(first)),
-      claim: accepts => session.transientMessageSource
+      claim: (accepts, mayPassOver) => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
-        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts, mayPassOver),
       render: candidate => queuedObservationPrompt(candidate, fieldLimit),
       // Keep media isolated. A bounded addition must still fit the batch.
       needsOwnPass: candidate => {

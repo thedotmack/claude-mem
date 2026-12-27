@@ -440,8 +440,10 @@ Gemini stays one event per request, and OpenRouter has its own
 `CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE`.
 
 The observer takes up to that many events already waiting in the session's queue,
-without waiting to fill a batch. A different prompt number, agent ID/type, working
-directory, or a summary request ends the batch. Appended events must fit within
+without waiting to fill a batch. Another agent's events are passed over and
+wait for their own turn, so parallel subagents still batch. A summary request
+ends the batch, and so does the same agent's next event when its prompt number
+or working directory differs. Appended events must fit within
 twice the model's per-field character cap (32,000 characters at most, lower for
 small context windows). A large event that needs condensation waits for its own
 turn, and an event carrying images also waits for its own turn. The first event still uses the normal field-condensation path; the batching

@@ -54,8 +54,8 @@ function makeSession(): ActiveSession {
 
 /**
  * A queue that already holds every event, as a backlog does. Like the real
- * buffer, the iterator takes the FIFO head and claimNextObservation scans for
- * the first unclaimed observation the predicate accepts.
+ * buffer, the iterator and claimNextObservation both take from the FIFO head,
+ * and claimNextObservation skips a message it does not accept only when mayPassOver allows it.
  */
 function sessionManagerHolding(events: QueuedMessage[]): SessionManager {
   const queue = events.map((event, i) => ({ ...event, _persistentId: i + 1, _originalTimestamp: 1_000 + i }));
@@ -63,9 +63,10 @@ function sessionManagerHolding(events: QueuedMessage[]): SessionManager {
     getMessageIterator: async function* () {
       while (queue.length > 0) yield queue.shift();
     },
-    claimNextObservation: mock((_sessionDbId: number, accepts: (m: QueuedMessage) => boolean) => {
-      const index = queue.findIndex(candidate => candidate.type === 'observation' && accepts(candidate));
-      if (index < 0) return null;
+    claimNextObservation: mock((_sessionDbId: number, accepts: (m: QueuedMessage) => boolean, mayPassOver: (m: QueuedMessage) => boolean = () => false) => {
+      const index = queue.findIndex(m => (m.type === 'observation' && accepts(m)) || !mayPassOver(m));
+      const next = queue[index];
+      if (!next || next.type !== 'observation' || !accepts(next)) return null;
       return queue.splice(index, 1)[0];
     }),
     getClaimedMessages: mock(() => []),
@@ -185,7 +186,18 @@ describe('Claude observer batches queued events', () => {
     expect(prompts[0]).not.toContain('b1.ts');
   });
 
-  it('keeps a summary request out of batched observations and off their batch', async () => {
+  it('batches each subagent when parallel subagents interleave', async () => {
+    process.env[SETTING] = '4';
+    const prompts = await feed(['a1.ts', 'b1.ts', 'a2.ts', 'b2.ts'].map(file =>
+      readEvent(file, { agentId: `agent-${file[0]}`, agentType: 'general-purpose' })));
+
+    expect(prompts.map(eventsIn)).toEqual([2, 2]);
+    expect(prompts[0]).toContain('a2.ts');
+    expect(prompts[0]).not.toContain('b1.ts');
+    expect(prompts[1]).toContain('b2.ts');
+  });
+
+  it('never puts a summary request in the same prompt as observations', async () => {
     process.env[SETTING] = '4';
     const prompts = await feed([
       readEvent('x.ts'),
@@ -193,10 +205,7 @@ describe('Claude observer batches queued events', () => {
       readEvent('y.ts'),
     ]);
 
-    expect(prompts).toHaveLength(2);
-    expect(prompts[0]).toContain('x.ts');
-    expect(prompts[0]).toContain('y.ts');
-    expect(prompts[0]).not.toContain('<summary>');
+    expect(prompts).toHaveLength(3);
     expect(prompts[1]).toContain('<summary>');
     expect(eventsIn(prompts[1])).toBe(0);
   });
@@ -212,7 +221,7 @@ describe('Claude observer batches queued events', () => {
     expect(new Set(prompts.map(eventsIn))).toEqual(new Set([8]));
   });
 
-  it('skips an event whose field is over the cap so it is condensed on its own', async () => {
+  it('ends a batch at an event whose field is over the cap, so it is condensed on its own', async () => {
     process.env[SETTING] = '4';
     const cap = observationFieldMaxChars(undefined);
     const prompts = await feed([
@@ -221,9 +230,7 @@ describe('Claude observer batches queued events', () => {
       readEvent('small-2.ts'),
     ]);
 
-    expect(eventsIn(prompts[0])).toBe(2);
-    expect(prompts[0]).toContain('small-0.ts');
-    expect(prompts[0]).toContain('small-2.ts');
+    expect(eventsIn(prompts[0])).toBe(1);
     expect(prompts[0]).not.toContain('huge.ts');
     expect(prompts[1]).toContain('huge.ts');
   });
