@@ -817,9 +817,13 @@ const contentKindSpecs = (accountSql?: string, exclusions?: Record<RowKind, stri
   },
 ];
 
-function accountExclusionsForDb(db: Database, uploadAfterEpochMs: number | null): Record<RowKind, string> {
+function accountExclusionsForDb(
+  db: Database,
+  uploadAfterEpochMs: number | null,
+  applyTopOfMindPushGate = true,
+): Record<RowKind, string> {
   return {
-    observation: accountAllowedNativeSql(db, 'observation', 'observations', uploadAfterEpochMs),
+    observation: accountAllowedNativeSql(db, 'observation', 'observations', uploadAfterEpochMs, applyTopOfMindPushGate),
     summary: accountAllowedNativeSql(db, 'summary', 'session_summaries', uploadAfterEpochMs),
     prompt: accountAllowedNativeSql(db, 'prompt', 'up', uploadAfterEpochMs),
     work_state: accountAllowedNativeSql(db, 'work_state', 'work_state_entries', uploadAfterEpochMs),
@@ -1132,8 +1136,8 @@ export class CloudSync {
     return readAccountUploadAfterEpochMs(this.db, this.settingsUploadAfterEpochRaw);
   }
 
-  private getContentKinds(): KindSpec[] {
-    return contentKindSpecs(this.accountSql, accountExclusionsForDb(this.db, this.effectiveUploadAfterEpochMs()));
+  private getContentKinds(applyTopOfMindPushGate = true): KindSpec[] {
+    return contentKindSpecs(this.accountSql, accountExclusionsForDb(this.db, this.effectiveUploadAfterEpochMs(), applyTopOfMindPushGate));
   }
 
   /** Configured ⇔ token AND user id AND hub URL are all non-empty (isCloudSyncConfigured). */
@@ -1586,13 +1590,15 @@ export class CloudSync {
 
   /**
    * An idle device runs no flush, so work_state waiting on a hub that does not
-   * list the kind would never be re-checked. After a successful flush that
-   * leaves work_state pending, arm the flush timer for the next hourly
+   * list the kind, or top-of-mind observations waiting on one that does not hold
+   * them back, would never be re-checked. After a successful flush that leaves
+   * either waiting, arm the flush timer for the next hourly
    * re-check; a write's notify() replaces it with its short debounce, and that
    * flush arms it again.
    */
   private scheduleContentKindsRecheck(): void {
-    if (this.stopped || this.debounceTimer || this.retryTimer || !this.hasPendingWorkState()) return;
+    if (this.stopped || this.debounceTimer || this.retryTimer
+      || !(this.hasPendingWorkState() || this.hasWaitingTopOfMindObservations())) return;
     const sinceCheckMs = Date.now() - (this.hubStatus.checkedAt ?? 0);
     this.armFlushTimer(Math.max(this.contentKindsReprobeMs - sinceCheckMs, 0));
   }
@@ -2766,7 +2772,9 @@ export class CloudSync {
     now: number,
   ): void {
     if (body.kind === 'mutation' || body.origin_local_id === null) return;
-    const spec = this.getContentKinds().find(item => item.kind === body.kind);
+    // Without the push gate: a status probe can close it while the push is in
+    // flight, and a gated row would read as deleted and be tombstoned everywhere.
+    const spec = this.getContentKinds(false).find(item => item.kind === body.kind);
     if (!spec) return;
     const current = this.db.prepare(spec.selectOneSql).get(body.origin_local_id) as LocalRow | undefined;
 

@@ -36,6 +36,7 @@ function makeHub(initialCapabilities?: string[]) {
   const pushes: Array<Array<Record<string, unknown>>> = [];
   let statusProbes = 0;
   let seq = 0;
+  let duringPush: (() => Promise<void>) | null = null;
   const impl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).endsWith('/v1/sync/status')) {
       statusProbes++;
@@ -47,6 +48,7 @@ function makeHub(initialCapabilities?: string[]) {
     const body = JSON.parse(String(init?.body ?? '{}')) as { ops: Array<{ body: string; operation_sha256: string }> };
     const envelopes = body.ops.map(op => JSON.parse(op.body) as Record<string, unknown>);
     pushes.push(envelopes);
+    await duringPush?.();
     const acked = body.ops.map((op, index) => ({
       id: envelopes[index].id, kind: envelopes[index].kind, origin_local_id: envelopes[index].origin_local_id,
       entity_rev: envelopes[index].entity_rev, operation_sha256: op.operation_sha256, seq: String(++seq),
@@ -57,6 +59,10 @@ function makeHub(initialCapabilities?: string[]) {
     impl,
     probes: () => statusProbes,
     pushedProjects: () => pushes.flat().map(envelope => (envelope.payload as { project?: string } | null)?.project),
+    pushedFor: (localId: number) => pushes.flat()
+      .filter(envelope => envelope.kind === 'observation' && envelope.origin_local_id === String(localId))
+      .map(envelope => ({ rev: envelope.entity_rev, deleted: envelope.deleted })),
+    onPush: (next: (() => Promise<void>) | null) => { duringPush = next; },
     setCapabilities: (next: string[] | undefined) => { capabilities = next; },
   };
 }
@@ -127,6 +133,36 @@ describe('top-of-mind observation push gate', () => {
     expect(hub.pushedProjects()).toContain(TOP_OF_MIND_PROJECT);
     expect(synced(markId)).toBeNumber();
     expect(db.prepare('SELECT v FROM sync_state WHERE k = ?').get(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY)).toEqual({ v: '1' });
+  });
+
+  it('does not delete a mark elsewhere when the hub stops saying so while its push is in flight', async () => {
+    const hub = makeHub(['top-of-mind-observations']);
+    const sync = makeCloudSync(hub.impl);
+    hub.onPush(async () => {
+      hub.setCapabilities(undefined);
+      await sync.statusWithHubProbe();
+    });
+    await sync.flush();
+    // The probe closed the gate before the ack was applied.
+    expect(db.prepare('SELECT v FROM sync_state WHERE k = ?').get(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY)).toBeNull();
+    expect(hub.pushedFor(markId)).toEqual([{ rev: '1', deleted: false }]);
+    expect(synced(markId)).toBeNumber();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM sync_content_outbox WHERE deleted = 1').get()).toEqual({ n: 0 });
+  });
+
+  it('asks an idle device\'s hub again, so a waiting mark goes once the hub is upgraded', async () => {
+    const hub = makeHub();
+    const sync = new CloudSync(db, settings(), {
+      fetchImpl: hub.impl, settingsPath, debounceMs: 25, backoffInitialMs: 20, backoffMaxMs: 200, contentKindsReprobeMs: 50,
+    });
+    syncs.push(sync);
+    await sync.flush();
+    expect(synced(markId)).toBeNull();
+    hub.setCapabilities(['top-of-mind-observations']);
+    // No write and no flush of ours: only the re-check timer can send it.
+    const deadline = Date.now() + 3_000;
+    while (synced(markId) === null && Date.now() < deadline) await Bun.sleep(20);
+    expect(synced(markId)).toBeNumber();
   });
 
   it('gates the recovery and repair readers and saved snapshots the same way', () => {

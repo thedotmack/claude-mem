@@ -55,6 +55,8 @@ export function accountAllowedNativeSql(
   kind: ContentKind,
   alias: string,
   uploadAfterEpochMs: number | null,
+  /** False only for a read that decides nothing about sending (reconcileAckedContent). */
+  applyTopOfMindPushGate = true,
 ): string {
   const clauses: string[] = [];
   if (hasSqliteTable(db, 'sync_account_exclusions')) {
@@ -76,7 +78,7 @@ export function accountAllowedNativeSql(
   }
   const allowed = allowedOrOwnedSql(db, clauses, kind, `CAST(${alias}.id AS TEXT)`);
   // Top-of-mind observations wait in the local outbox until the hub holds them back from older clients.
-  return kind === 'observation' && hasSqliteTable(db, 'sync_state')
+  return applyTopOfMindPushGate && kind === 'observation' && hasSqliteTable(db, 'sync_state')
     ? `(${allowed}) AND ${topOfMindObservationPushGateSql(`${alias}.project`)}`
     : allowed;
 }
