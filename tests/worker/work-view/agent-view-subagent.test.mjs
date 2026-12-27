@@ -132,6 +132,37 @@ test("the parent's requests stay with the main agent; the subagent holds only it
   assert.equal(request.agentIds[0], main.id);
 });
 
+test("a subagent's work-state write belongs to its launch even after the parent changes requests", () => {
+  function writtenBy(agentId, launches, extra = {}) {
+    const fields = { task: 'Build phase 9', status: 'doing', ...extra };
+    const entry = { id: 1, project: 'repo', list_name: 'phases', fields: JSON.stringify(fields), created_at_epoch: NOW };
+    const call = {
+      id: 10, project: 'repo', session_db_id: session.id, agent_id: agentId, prompt_number: 5,
+      tool_input: JSON.stringify({ list: entry.list_name, fields }), created_at_epoch: NOW,
+    };
+    const view = buildAgentView(reduceWorkState([entry]), { sessions: [session], prompts, calls: [call], agentLaunches: launches }, { now: NOW });
+    const agent = view.agents.find((group) => group.agentId === agentId);
+    const request = agent.work.find((item) => item.kind === 'work-state').request;
+    assert.equal(agent.activity.find((item) => item.kind === 'work-state').requestKey, request.key);
+    return request;
+  }
+
+  const launchKey = JSON.stringify(['request', 'claude', String(session.id), 2]);
+  const launched = writtenBy(SUB, [asyncLaunch]);
+  assert.equal(launched.text, asyncLaunch.description);
+  assert.equal(launched.key, launchKey);
+  const resumed = { ...asyncLaunch, id: 180322, prompt_number: 5, created_at_epoch: NOW + MIN, description: 'Start phase 12' };
+  assert.deepEqual(writtenBy(SUB, [resumed, asyncLaunch]), launched);
+  assert.equal(writtenBy(SUB, [resumed]).key, null);
+  const explicit = writtenBy(SUB, [asyncLaunch], { request: 'Measure the new layout' });
+  assert.equal(explicit.text, 'Measure the new layout');
+  assert.equal(explicit.key, launchKey);
+  const unknown = writtenBy(SUB, []);
+  assert.equal(unknown.text, 'Build phase 9');
+  assert.equal(unknown.key, null);
+  assert.equal(writtenBy(null, [asyncLaunch]).text, prompts.at(-1).prompt_text);
+});
+
 test("a parent prompt whose only observations came from a subagent still shows as the main agent's row", () => {
   // Prompt 6: the owner asked something, and only the subagent recorded anything during it.
   const ownerAsk = { id: 906, session_db_id: session.id, prompt_number: 6, prompt_text: 'Please publish the install page as an artifact', created_at_epoch: NOW - 150 * MIN };
