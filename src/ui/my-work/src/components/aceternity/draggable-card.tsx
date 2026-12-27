@@ -144,10 +144,11 @@ export const DraggableCardBody = ({
       onDragStart={() => {
         document.body.style.cursor = "grabbing";
       }}
-      onDragEnd={(_event, info) => {
+      onDragEnd={(event, info) => {
         document.body.style.cursor = "default";
         onDragMove?.({ x: 0, y: 0 });
-        onDragRelease?.(info.offset);
+        // Local fix: motion also ends a drag when the browser cancels the touch (a call, an app switch); nobody let go.
+        if (event.type !== "pointercancel") onDragRelease?.(info.offset);
         // The tilt reset and the throw below are animations.
         if (reduceMotion) return;
 
