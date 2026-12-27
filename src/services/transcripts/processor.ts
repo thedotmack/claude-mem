@@ -7,7 +7,7 @@ import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { writeAgentsMd } from '../../utils/agents-md-utils.js';
 import { getValueByPath, resolveFieldSpec, resolveFields, matchesRule, recordTimeEpochMs } from './field-utils.js';
-import { expandHomePath, shouldSuppressNativeCodexAgentsContext } from './config.js';
+import { CODEX_SUBAGENT_SOURCE, expandHomePath, shouldSuppressNativeCodexAgentsContext } from './config.js';
 import type { TranscriptSchema, WatchTarget, SchemaEvent } from './types.js';
 import type { PendingToolCall as PendingTool } from './state.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
@@ -36,6 +36,20 @@ export function resolveWatchAgentId(watch: WatchTarget): string | undefined {
  */
 export type TranscriptObservationTransport = 'in-process' | 'spool';
 
+interface SubagentMarker {
+  agentType?: string;
+}
+
+// Codex stores the role on thread_spawn or the session header. Older rollouts
+// use agent_type. An unnamed child is still a confirmed thread_spawn.
+function codexSubagentType(entry: unknown, spawn: unknown): string {
+  for (const source of [spawn, getValueByPath(entry, 'payload')]) {
+    const role = getValueByPath(source, 'agent_role') ?? getValueByPath(source, 'agent_type');
+    if (typeof role === 'string' && role.trim() && role.length <= 128) return role.trim();
+  }
+  return 'thread_spawn';
+}
+
 interface SessionState {
   sessionId: string;
   platformSource: string;
@@ -45,7 +59,7 @@ interface SessionState {
   lastAssistantMessage?: string;
   codexTurnId?: string;
   pendingTools?: Map<string, PendingTool>;
-  isSubagent?: boolean;
+  subagent?: SubagentMarker;
 }
 
 /**
@@ -147,11 +161,11 @@ export class TranscriptEventProcessor {
 
   private pendingToolOwners = new WeakMap<PendingTool, TranscriptFileContext>();
   /**
-   * Session keys of confirmed subagent rollouts. Codex ends a session per
+   * Markers of confirmed subagent rollouts. Codex ends a session per
    * turn but marks the rollout only on its first line, so the marker has to
    * outlive the turn state session_end drops. Oldest forgotten first.
    */
-  private subagentSessionKeys = new Set<string>();
+  private subagentSessions = new Map<string, SubagentMarker>();
 
   /** A replaced transcript lends neither its outstanding tools nor its directory to the new file. */
   resetFileContext(file: TranscriptFileContext): void {
@@ -254,7 +268,7 @@ export class TranscriptEventProcessor {
     session = {
       sessionId,
       platformSource: normalizePlatformSource(watch.name),
-      ...(this.subagentSessionKeys.has(key) ? { isSubagent: true } : {}),
+      subagent: this.subagentSessions.get(key),
     };
     this.sessions.set(key, session);
     this.enforceSessionCap(key);
@@ -275,12 +289,12 @@ export class TranscriptEventProcessor {
     }
   }
 
-  private rememberSubagentSession(key: string): void {
-    this.subagentSessionKeys.delete(key);
-    this.subagentSessionKeys.add(key);
-    if (this.subagentSessionKeys.size > MAX_REMEMBERED_SUBAGENT_SESSIONS) {
-      const oldest = this.subagentSessionKeys.values().next().value;
-      if (oldest !== undefined) this.subagentSessionKeys.delete(oldest);
+  private rememberSubagentSession(key: string, marker: SubagentMarker): void {
+    this.subagentSessions.delete(key);
+    this.subagentSessions.set(key, marker);
+    if (this.subagentSessions.size > MAX_REMEMBERED_SUBAGENT_SESSIONS) {
+      const oldest = this.subagentSessions.keys().next().value;
+      if (oldest !== undefined) this.subagentSessions.delete(oldest);
     }
   }
 
@@ -403,14 +417,13 @@ export class TranscriptEventProcessor {
     const project = this.resolveProject(entry, watch, schema, event, session);
     if (project) session.project = project;
 
-    // Codex writes the subagent marker on the first (session_meta) line, as an
-    // object; learn it from whichever line carries it so later ingest events
-    // can be gated. Its presence is the test, not its contents.
-    if (watch.subagentSource && !session.isSubagent) {
-      const marker = getValueByPath(entry, watch.subagentSource.path);
+    // Full Codex watches also need the marker for capture and context filters.
+    const source = watch.subagentSource ?? (codex && event.action === 'session_context' ? CODEX_SUBAGENT_SOURCE : undefined);
+    if (source && !session.subagent) {
+      const marker = getValueByPath(entry, source.path);
       if (marker !== undefined && marker !== null) {
-        session.isSubagent = true;
-        this.rememberSubagentSession(this.getSessionKey(watch, sessionId));
+        session.subagent = codex ? { agentType: codexSubagentType(entry, marker) } : {};
+        this.rememberSubagentSession(sessionKey, session.subagent);
       }
     }
 
@@ -420,7 +433,7 @@ export class TranscriptEventProcessor {
     // from the map instead of lingering.
     if (
       watch.subagentOnly &&
-      !session.isSubagent &&
+      !session.subagent &&
       event.action !== 'session_context' &&
       event.action !== 'session_end'
     ) {
@@ -707,7 +720,9 @@ export class TranscriptEventProcessor {
       toolResponse: this.maybeParseJson(fields.toolResponse),
       platformSource: session.platformSource,
       toolUseId: typeof fields.toolUseId === 'string' ? fields.toolUseId : undefined,
-      agentId: resolveWatchAgentId(watch),
+      // The child thread owns the call. A watch id alone can be a main-agent seat.
+      agentId: resolveWatchAgentId(watch) ?? (session.subagent?.agentType ? session.sessionId : undefined),
+      agentType: session.subagent?.agentType,
       eventOccurredAtEpochMs,
     };
     if (this.observationTransport === 'spool') {
@@ -776,7 +791,7 @@ export class TranscriptEventProcessor {
   private async handleSessionEnd(session: SessionState, watch: WatchTarget): Promise<void> {
     // A suppressed top-level session reaches here only to be cleaned up; its
     // summary and context belong to the native hooks, not the transcript watch.
-    if (!watch.subagentOnly || session.isSubagent) {
+    if (!watch.subagentOnly || session.subagent) {
       await this.queueSummary(session);
       await this.updateContext(session, watch);
     }
