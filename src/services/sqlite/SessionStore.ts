@@ -5194,9 +5194,13 @@ export class SessionStore {
         RETURNING id
       `);
       const lookupExistingStmt = this.cachedStatement(
-        'SELECT id, type, subtitle, facts, concepts FROM observations WHERE memory_session_id = ? AND content_hash = ?'
+        'SELECT id, type, subtitle, facts, concepts, agent_id, agent_type FROM observations WHERE memory_session_id = ? AND content_hash = ?'
       );
-      type ExistingObservation = ObservationDetails & { id: number };
+      const lookupVariantsStmt = this.cachedStatement(
+        'SELECT id, agent_id, agent_type FROM observations WHERE memory_session_id = ? AND content_hash IN (?, ?)'
+      );
+      type StoredAgent = { id: number; agent_id: string | null; agent_type: string | null };
+      type ExistingObservation = ObservationDetails & StoredAgent;
 
       // Branch-scoped memory: when the same memory is learned again on another
       // commit, widen the reused row to every branch rather than keep it hidden
@@ -5218,6 +5222,10 @@ export class SessionStore {
           continue;
         }
 
+        // SessionStart filters subagents. Exact retries must respect the same
+        // boundary as Tier-0, even when both agents share one memory session.
+        const subagent = isSubagentEvent(observation.agent_id, observation.agent_type);
+        const sameScope = (row: StoredAgent) => isSubagentEvent(row.agent_id, row.agent_type) === subagent;
         const legacyHash = options.sourceEventKey
           ? 'event-' + createHash('sha256').update(JSON.stringify([memorySessionId, options.sourceEventKey, observation.title, observation.narrative])).digest('hex')
           : computeObservationContentHash(memorySessionId, observation.title, observation.narrative);
@@ -5226,13 +5234,13 @@ export class SessionStore {
           const previousDetailsHash = computeObservationDetailsHash(previousHash, observation);
           // Both old hashes are ambiguous. Reuse only a complete content match,
           // never restore an old base hash that could select another variant.
-          const previous = (this.cachedStatement(`SELECT id, type, subtitle, facts, concepts FROM observations
+          const previous = (this.cachedStatement(`SELECT id, type, subtitle, facts, concepts, agent_id, agent_type FROM observations
             WHERE memory_session_id = ? AND content_hash IN (?, ?)
               AND title IS ? AND COALESCE(narrative, '') = ?
             ORDER BY content_hash = ? DESC`)
             .all(memorySessionId, previousHash, previousDetailsHash,
               observation.title, observation.narrative ?? '', previousDetailsHash) as ExistingObservation[])
-            .find(row => computeObservationDetailsHash(previousHash, row) === previousDetailsHash);
+            .find(row => sameScope(row) && computeObservationDetailsHash(previousHash, row) === previousDetailsHash);
           if (previous) {
             widenReusedStamp(previous.id, observation.commit_sha);
             reinforceObservation(this.db, previous.id, reconfirmedOn);
@@ -5242,10 +5250,15 @@ export class SessionStore {
           }
         }
         const detailsHash = computeObservationDetailsHash(legacyHash, observation);
+        const matches = (row: ExistingObservation) =>
+          sameScope(row) && computeObservationDetailsHash(legacyHash, row) === detailsHash;
         let contentHash = legacyHash;
-        // A variant keeps its identity even if the row occupying the legacy
-        // hash was subsequently deleted. Check it before choosing a free hash.
-        const detailedRetry = lookupExistingStmt.get(memorySessionId, detailsHash) as ExistingObservation | null;
+        // A retained variant can outlive the base row. Keep its hash and use
+        // a scoped key only if the other scope already owns the details hash.
+        const scopedHash = `${subagent ? 'subagent' : 'main'}-${detailsHash}`;
+        const variants = lookupVariantsStmt.all(memorySessionId, detailsHash, scopedHash) as StoredAgent[];
+        const detailedRetry = variants.find(sameScope);
+        const variantHash = variants.length ? scopedHash : detailsHash;
         if (detailedRetry) {
           widenReusedStamp(detailedRetry.id, observation.commit_sha);
           reinforceObservation(this.db, detailedRetry.id, reconfirmedOn);
@@ -5253,12 +5266,7 @@ export class SessionStore {
           mergedIntoExisting.push(false);
           continue;
         }
-        const titleNormKey = computeTitleNormKey(
-          project,
-          sessionPlatform,
-          observation.title,
-          isSubagentEvent(observation.agent_id, observation.agent_type)
-        );
+        const titleNormKey = computeTitleNormKey(project, sessionPlatform, observation.title, subagent);
 
         // Tier-0 (#3038): cross-session normalized-title duplicate (incl. earlier items
         // in THIS batch — already inserted and visible in-transaction) → bump + reuse.
@@ -5266,8 +5274,8 @@ export class SessionStore {
           // Retry idempotency: identical (session, content_hash) redelivery returns
           // the existing row without bumping occurrence_count (same as ON CONFLICT).
           let retry = lookupExistingStmt.get(memorySessionId, contentHash) as ExistingObservation | null;
-          if (retry && computeObservationDetailsHash(legacyHash, retry) !== detailsHash) {
-            contentHash = detailsHash;
+          if (retry && !matches(retry)) {
+            contentHash = variantHash;
             retry = null;
           }
           if (retry) {
@@ -5320,11 +5328,9 @@ export class SessionStore {
 
         let inserted = insertObservation();
         let existing = inserted ? null : lookupExistingStmt.get(memorySessionId, contentHash) as ExistingObservation | null;
-        // Equal title/narrative can still carry different structured content.
-        // Keep the legacy row's id/hash and store the other details separately.
-        if (existing && contentHash === legacyHash
-          && computeObservationDetailsHash(legacyHash, existing) !== detailsHash) {
-          contentHash = detailsHash;
+        // Equal title/narrative can still differ in structured content or scope.
+        if (existing && contentHash === legacyHash && !matches(existing)) {
+          contentHash = variantHash;
           inserted = insertObservation();
           existing = inserted ? null : lookupExistingStmt.get(memorySessionId, contentHash) as ExistingObservation | null;
         }
