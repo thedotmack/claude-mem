@@ -165,10 +165,13 @@ export function mergeTraceCalls(current: WireTraceCall[], previousFeedId: string
 }
 
 export function formatTokenCount(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 10_000) return `${Math.round(tokens / 1000)}k`;
-  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}k`;
-  return String(tokens);
+  if (tokens < 1000) return String(tokens);
+  // Round in whole tokens before formatting so a half step like 9,950 rounds up.
+  const tenthsOfK = Math.round(tokens / 100);
+  if (tenthsOfK < 100) return `${(tenthsOfK / 10).toFixed(1)}k`;
+  const thousands = Math.round(tokens / 1000);
+  if (thousands < 1000) return `${thousands}k`;
+  return `${(Math.round(tokens / 100_000) / 10).toFixed(1)}M`;
 }
 
 export function formatPercent(share: number): string {
