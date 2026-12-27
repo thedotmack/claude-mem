@@ -102,8 +102,8 @@ observer project alone.
   `get_observations` (local worker and MCP; hosted in the follow-up) and records
   an `open`. `observation:<43>` ids open through the same route. A doc id is
   found through `sync_entity_heads` (every pulled or pushed row, whatever its
-  age); only this device's own rows that never left it are hashed, newest
-  first, at most 50,000.
+  age) or a dead letter (a row the hub refused); else this device's own rows
+  are hashed, at most 50,000: first those that never left it, then the newest.
 - Import: `npx claude-mem top-of-mind import <path> [--off]` posts a graph file
   (`{graph, version, nodes, rules}`) to `POST /api/top-of-mind/import`. Running
   it twice writes nothing the second time; `--off` turns off what that graph

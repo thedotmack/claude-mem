@@ -5,13 +5,13 @@
  * doesn't hold is reported missing, never an error.
  *
  * A doc id is a hash of its origin device and local id, so it cannot be read
- * back. Two lookups find it:
- * - sync_entity_heads, which holds the doc id of every row this device pulled
- *   or pushed, whatever its age: one indexed read per id.
- * - for this device's own rows that never left it (not yet pushed, or excluded
- *   from sync), hashing those rows, newest first, at most `limit` of them, so
- *   a missing id costs a known amount. Pushed and pulled rows are never hashed,
- *   and the rows to hash are read from indexes, not by walking the table.
+ * back. It is found:
+ * - through sync_entity_heads, which holds the doc id of every row this device
+ *   pulled or pushed, whatever its age, and the dead letters, which hold the
+ *   doc id of a row the hub refused: one indexed read per id;
+ * - else by hashing this device's own rows, at most `limit` of them in all, so
+ *   a missing id costs a known amount: first the rows that never left it, read
+ *   from their indexes, then the newest native rows. Pulled rows are never hashed.
  */
 import type { Database } from 'bun:sqlite';
 import { stableDocumentId } from '../sync/CanonicalContent.js';
@@ -19,8 +19,9 @@ import {
   TOP_OF_MIND_LINK_PREFIX, isObservationDocId, isTopOfMindNodeKey, readTopOfMindItems, type TopOfMindItem,
 } from './top-of-mind.js';
 
-/** At most this many of this device's own rows that never left it are hashed to find doc ids. */
+/** At most this many of this device's own rows are hashed to find doc ids. */
 export const OBSERVATION_DOC_ID_SCAN_LIMIT = 50_000;
+const SCAN_PAGE = 2_000;
 
 /** True for a reference get_observations takes besides an integer id. */
 export function isTopOfMindReference(value: unknown): value is string {
@@ -59,11 +60,44 @@ export function resolveObservationDocIds(
       : null) ?? pulled.get(head.origin_device_id, head.origin_local_id) as { id: number } | null;
     if (row) found.set(head.entity_id, row.id);
   }
+  if (wanted.size === 0) return found;
+  // A row the hub refused is dead-lettered under its doc id, with no head.
+  const refused = db.prepare(`
+    SELECT queue_key, origin_local_id FROM sync_dead_letter
+    WHERE lane = 'content' AND kind = 'observation' AND queue_key IN (SELECT value FROM json_each(?))
+  `).all(JSON.stringify([...wanted])) as Array<{ queue_key: string; origin_local_id: string | null }>;
+  for (const letter of refused) {
+    const localId = Number(letter.origin_local_id);
+    const row = Number.isSafeInteger(localId) ? native.get(localId) as { id: number } | null : null;
+    if (row && wanted.delete(letter.queue_key)) found.set(letter.queue_key, row.id);
+  }
   if (wanted.size === 0 || !localDeviceId) return found;
-  // This device's own rows that never left it, so have no head: not pushed
-  // yet, or excluded from sync at launch or at an account change (which also
-  // clears the heads). Read from their indexes, newest first, at most `limit`.
-  const rows = db.prepare(`
+  // This device's own rows with no head are hashed, at most `limit` of them:
+  // first the rows that never left it (not pushed yet, or excluded at launch or
+  // at an account change, which also clears the heads), read from their
+  // indexes; then, with what is left of the bound, the newest native rows
+  // (rows pushed after an upload boundary cleared the heads are the newest).
+  let budget = options.limit ?? OBSERVATION_DOC_ID_SCAN_LIMIT;
+  const hashed = new Set<number>();
+  const hash = (ids: readonly number[]): boolean => {
+    for (const id of ids) {
+      if (budget <= 0 || wanted.size === 0) return false;
+      if (hashed.has(id)) continue;
+      hashed.add(id);
+      budget--;
+      let docId: string;
+      try {
+        docId = stableDocumentId('observation', localDeviceId, String(id));
+      } catch {
+        // [ANTI-PATTERN IGNORED]: a device id the canonical form refuses gives no doc id, so nothing matches.
+        budget = 0;
+        return false;
+      }
+      if (wanted.delete(docId)) found.set(docId, id);
+    }
+    return budget > 0 && wanted.size > 0;
+  };
+  const neverLeft = db.prepare(`
     SELECT id FROM (
       SELECT id FROM observations WHERE origin_device_id IS NULL AND synced_at IS NULL
       UNION
@@ -73,19 +107,15 @@ export function resolveObservationDocIds(
       SELECT o.id FROM sync_account_exclusions a JOIN observations o ON o.id = CAST(a.origin_local_id AS INTEGER)
         WHERE a.kind = 'observation' AND o.origin_device_id IS NULL
     ) ORDER BY id DESC LIMIT ?
-  `).all(options.limit ?? OBSERVATION_DOC_ID_SCAN_LIMIT) as Array<{ id: number }>;
-  for (const row of rows) {
-    let docId: string;
-    try {
-      docId = stableDocumentId('observation', localDeviceId, String(row.id));
-    } catch {
-      // [ANTI-PATTERN IGNORED]: a device id the canonical form refuses gives no doc id, so nothing matches.
-      return found;
-    }
-    if (!wanted.has(docId)) continue;
-    found.set(docId, row.id);
-    wanted.delete(docId);
-    if (wanted.size === 0) break;
+  `).all(budget) as Array<{ id: number }>;
+  if (!hash(neverLeft.map(row => row.id))) return found;
+  const newest = db.prepare('SELECT id FROM observations WHERE origin_device_id IS NULL AND id < ? ORDER BY id DESC LIMIT ?');
+  let before = Number.MAX_SAFE_INTEGER;
+  for (;;) {
+    const rows = newest.all(before, SCAN_PAGE) as Array<{ id: number }>;
+    if (rows.length === 0) break;
+    before = rows[rows.length - 1].id;
+    if (!hash(rows.map(row => row.id))) break;
   }
   return found;
 }

@@ -75,6 +75,24 @@ describe('top-of-mind references to local rows', () => {
     expect(resolveObservationDocIds(store.db, [pushed], 'device-a').get(pushed)).toBe(ids[2]);
   });
 
+  it('finds a row the hub refused by its dead letter, with no head and no hash', () => {
+    store.db.prepare('UPDATE observations SET synced_at = -1 WHERE id = ?').run(ids[0]);
+    const refused = stableDocumentId('observation', 'device-a', String(ids[0]));
+    store.db.prepare(`INSERT INTO sync_dead_letter (lane, queue_key, kind, origin_local_id, entity_rev, reason, created_at_epoch)
+      VALUES ('content', ?, 'observation', ?, '1', 'rejected', 1)`).run(refused, String(ids[0]));
+    expect(resolveObservationDocIds(store.db, [refused], 'device-a', { limit: 0 }).get(refused)).toBe(ids[0]);
+  });
+
+  it('finds a newer pushed row after an upload boundary cleared the heads, within the bound', () => {
+    // The boundary excludes only rows up to its cutoff, so a newer pushed row has no head and no exclusion.
+    store.db.run('DELETE FROM sync_entity_heads');
+    const pushed = stableDocumentId('observation', 'device-a', String(ids[2]));
+    expect(resolveObservationDocIds(store.db, [pushed], 'device-a').get(pushed)).toBe(ids[2]);
+    // Unpushed ids[3] and ids[0] are hashed first, so a bound of 2 leaves nothing for it.
+    expect(resolveObservationDocIds(store.db, [pushed], 'device-a', { limit: 2 }).has(pushed)).toBe(false);
+    expect(resolveObservationDocIds(store.db, [pushed], 'device-a', { limit: 3 }).get(pushed)).toBe(ids[2]);
+  });
+
   it('reports a row whose head is deleted as missing', () => {
     const gone = stableDocumentId('observation', 'device-b', '78');
     head('device-b', '78', 1);
