@@ -52,6 +52,21 @@ test('an archived owner prompt supplies its folder label and short session ID, n
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a Markdown rule inside a prompt preserves evidence on both sides without absorbing the next prompt', async () => {
+  const { writeOwnerPromptsFile } = await import('../../../src/services/prompt-import/owner-prompts-file.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'rule-break-'));
+  try {
+    const folder = join(dir, 'owner-goals', '2026-12-11');
+    const ownerPrompts = ['Run lint.\n\n---\n\n## Checks\nAlways run tests.', 'Check the logs.'].map((text, i) => ({
+      agent: 'codex', sessionId: 'conversation-' + i, cwd: '/work/web', project: 'web', text, at: Date.parse(at),
+    }));
+    await writeOwnerPromptsFile({ folder, scan: async () => ({ ownerPrompts, agentWritten: [] }) });
+    const quotes = ['Run lint.', 'Always run tests.', 'Check the logs.'].map(quote => ({ at, quote }));
+    attachRuleEvidence([{ source: 'owner-goals', quotes }], { prompts: [], sessions: [] }, undefined, dir);
+    assert.deepEqual(quotes.map(q => q.conversationId), ['conversation-0', 'conversation-0', 'conversation-1']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('refresh recovers full paths locally, separates same-minute projects, and ignores stale indexes', async () => {
   const { writeOwnerPromptsFile } = await import('../../../src/services/prompt-import/owner-prompts-file.ts');
   const dir = mkdtempSync(join(tmpdir(), 'origin-'));
