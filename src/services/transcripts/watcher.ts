@@ -1035,7 +1035,7 @@ export class TranscriptWatcher {
     delete this.state.cwds?.[filePath];
     delete this.state.headerFingerprints?.[filePath];
     delete this.state.codexForkStarted?.[filePath];
-    delete this.state.codexImportedTurn?.[filePath];
+    delete this.state.codexTaskId?.[filePath];
   }
 
   private rememberHeader(filePath: string, fileContext: TranscriptFileContext, line: string): void {
@@ -1323,8 +1323,8 @@ export class TranscriptWatcher {
           if (fileContext.codexForkStarted !== undefined) {
             (this.state.codexForkStarted ??= {})[filePath] = fileContext.codexForkStarted;
           }
-          if (fileContext.codexImportedTurn !== undefined) {
-            (this.state.codexImportedTurn ??= {})[filePath] = fileContext.codexImportedTurn;
+          if (fileContext.codexTaskId !== undefined) {
+            (this.state.codexTaskId ??= {})[filePath] = fileContext.codexTaskId;
           }
           if (partial) {
             (this.state.partials ??= {})[filePath] = partial;
@@ -1393,7 +1393,7 @@ export class TranscriptWatcher {
       if (schema.name === 'codex' || schema.sessionIdPath || watch.subagentSource) this.rememberHeader(filePath, fileContext, firstLine);
       const header = JSON.parse(firstLine);
       const readContext = this.processor.restoreCodexContext(
-        header, fileContext, watch, schema, this.state.codexForkStarted?.[filePath], this.state.codexImportedTurn?.[filePath]
+        header, fileContext, watch, schema, this.state.codexForkStarted?.[filePath], this.state.codexTaskId?.[filePath]
       );
       if (readContext) await FileTailer.inspectPrefix(filePath, resumedAt, readContext);
       await this.processor.primeSessionContext(header, watch, schema, sessionIdOverride, fileContext);

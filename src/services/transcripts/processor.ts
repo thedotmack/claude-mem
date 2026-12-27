@@ -81,7 +81,7 @@ export interface TranscriptFileContext {
   /** Real host identity from the header, including non-UUID session IDs. */
   sessionId?: string;
   codexForkStarted?: boolean;
-  codexImportedTurn?: string | null;
+  codexTaskId?: string | null;
   /** Every session this file's lines fed, content session id → platform source. */
   sessions?: Map<string, string>;
 }
@@ -98,24 +98,34 @@ function startsCodexChild(entry: unknown, child: string): boolean {
     && getValueByPath(entry, 'payload.thread_id') === child;
 }
 
-/** Codex Desktop copies another agent's turns into the rollout. Only the
- * boundary events name the import; its messages and tools look native. */
+/** Native prompts need the task ID before turn_context arrives. Desktop
+ * imports use the same boundaries but none of their content is live work. */
 function skipCodexImport(entry: unknown, file: TranscriptFileContext): boolean {
-  if (file.codexImportedTurn === undefined) file.codexImportedTurn = null;
-  if (getValueByPath(entry, 'type') !== 'event_msg') return file.codexImportedTurn !== null;
+  file.codexTaskId ??= null;
+  const importing = file.codexTaskId?.startsWith(CODEX_IMPORTED_TURN_PREFIX) ?? false;
+  const kind = getValueByPath(entry, 'type');
+  if (kind !== 'event_msg' && kind !== 'turn_context') return importing;
+
   const type = getValueByPath(entry, 'payload.type');
-  const id = getValueByPath(entry, 'payload.turn_id');
-  if (typeof id === 'string' && id) {
-    const imported = id.startsWith(CODEX_IMPORTED_TURN_PREFIX);
-    // A native start also ends an interrupted import. A late completion of
-    // the copy must not close that native turn or clear its pending tools.
-    if (type === 'task_started') file.codexImportedTurn = imported ? id : null;
-    if (imported && (type === 'task_complete' || type === 'turn_completed' || type === 'turn_aborted')) {
-      if (file.codexImportedTurn === id) file.codexImportedTurn = null;
-      return true;
-    }
+  const raw = getValueByPath(entry, 'payload.turn_id');
+  const id = typeof raw === 'string' && raw ? raw : null;
+  const imported = id?.startsWith(CODEX_IMPORTED_TURN_PREFIX) ?? false;
+  if (kind === 'turn_context') {
+    if (importing || imported) return true;
+    if (id) file.codexTaskId = id;
+    return false;
   }
-  return file.codexImportedTurn !== null;
+  if (type === 'task_started') {
+    if (!id && importing) return true;
+    file.codexTaskId = id;
+    return imported;
+  }
+  if (type === 'task_complete' || type === 'turn_completed' || type === 'turn_aborted') {
+    // A late end of the copy cannot close the following native task.
+    if (id === file.codexTaskId || (!id && !importing)) file.codexTaskId = null;
+    if (imported) return true;
+  }
+  return importing;
 }
 
 /** How many subagent rollouts the processor remembers past their last turn. */
@@ -199,7 +209,7 @@ export class TranscriptEventProcessor {
     file.cwd = undefined;
     file.sessionId = undefined;
     file.codexForkStarted = undefined;
-    file.codexImportedTurn = undefined;
+    file.codexTaskId = undefined;
   }
 
   /** A transcript that is gone: its outstanding tool calls are dropped, and it lends none to other files. */
@@ -225,21 +235,21 @@ export class TranscriptEventProcessor {
     watch: WatchTarget,
     schema: TranscriptSchema,
     started?: boolean,
-    importedTurn?: string | null
+    taskId?: string | null
   ) {
     if (schema.name !== 'codex' || getValueByPath(header, 'type') !== 'session_meta') return;
     const sessionId = getValueByPath(header, 'payload.id');
     if (typeof sessionId !== 'string' || !sessionId) return;
     const child = codexForkChild(header);
-    if (importedTurn !== undefined && (!child || started !== undefined)) {
-      file.codexImportedTurn = importedTurn;
+    if (taskId !== undefined && (!child || started !== undefined)) {
+      file.codexTaskId = taskId;
       if (child) file.codexForkStarted = started;
       return;
     }
 
     // On the first append at an old cursor or startAtEnd, recover only the
     // native context. An older watcher could have saved the copy's cwd or calls.
-    file.codexImportedTurn = null;
+    file.codexTaskId = null;
     if (child) file.codexForkStarted = false;
     const key = this.getSessionKey(watch, sessionId);
     const pending = file.pendingTools?.[key];
@@ -252,7 +262,8 @@ export class TranscriptEventProcessor {
         return;
       }
       if (!line.includes('turn_context') && !(pending && line.includes('call_id'))
-        && !line.includes('task_started') && !line.includes(CODEX_IMPORTED_TURN_PREFIX)) return;
+        && !line.includes('task_started') && !line.includes('task_complete')
+        && !line.includes('turn_completed') && !line.includes('turn_aborted')) return;
       const entry = JSON.parse(line);
       if (skipCodexImport(entry, file)) return;
       if (entry?.type === 'turn_context' && typeof entry.payload?.cwd === 'string' && entry.payload.cwd.trim()) {
@@ -485,6 +496,7 @@ export class TranscriptEventProcessor {
     if (event.action === 'session_context') this.applySessionContext(session, fields);
     // Whatever directory the session now has is the file's, for the next restart.
     if (file && session.cwd) file.cwd = session.cwd;
+    const promptTurn = codex ? file?.codexTaskId ?? undefined : undefined;
 
     try {
       switch (event.action) {
@@ -493,7 +505,7 @@ export class TranscriptEventProcessor {
         case 'session_init':
           // A rollout can resume without a terminal record for the previous turn.
           if (codex) session.lastAssistantMessage = undefined;
-          await this.handleSessionInit(session, fields, eventOccurredAtEpochMs);
+          await this.anchorUserPrompt(session, this.resolveMessageText(fields.prompt) ?? '', eventOccurredAtEpochMs, promptTurn);
           if (watch.context?.updateOn?.includes('session_start')) {
             await this.updateContext(session, watch);
           }
@@ -503,7 +515,7 @@ export class TranscriptEventProcessor {
           // memory, it left the session at prompt 0, so the observer got a
           // continuation with no user request and the batch was dropped (#3653).
           const prompt = this.resolveMessageText(fields.message) ?? this.resolveMessageText(fields.prompt);
-          if (prompt) await this.anchorUserPrompt(session, prompt, eventOccurredAtEpochMs);
+          if (prompt) await this.anchorUserPrompt(session, prompt, eventOccurredAtEpochMs, promptTurn);
           break;
         }
         case 'assistant_message': {
@@ -596,17 +608,12 @@ export class TranscriptEventProcessor {
     return parts.length > 0 ? parts.join('\n') : undefined;
   }
 
-  private async handleSessionInit(session: SessionState, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null): Promise<void> {
-    const prompt = this.resolveMessageText(fields.prompt) ?? '';
-    await this.anchorUserPrompt(session, prompt, eventOccurredAtEpochMs);
-  }
-
   /**
    * Record the turn's user prompt through the init path the hooks use, so the
    * worker has a user_prompts row for it. A failed handoff is skipped; the
    * transcript remains source evidence, not a backlog for later inference.
    */
-  private async anchorUserPrompt(session: SessionState, prompt: string, eventOccurredAtEpochMs: number | null): Promise<void> {
+  private async anchorUserPrompt(session: SessionState, prompt: string, eventOccurredAtEpochMs: number | null, turnId?: string): Promise<void> {
     if (prompt) {
       session.lastUserMessage = prompt;
     }
@@ -622,6 +629,7 @@ export class TranscriptEventProcessor {
         cwd,
         prompt,
         platform: session.platformSource,
+        ...(turnId ? { turnId } : {}),
         eventOccurredAtEpochMs,
       });
     } catch (error: unknown) {
