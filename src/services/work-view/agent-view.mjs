@@ -11,6 +11,7 @@ import { observationMediaFromMetadata } from '../media/feed.js';
 import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { appliedLabel, workStateItems } from './work-state-labels.mjs';
 import { GROK_BUILD_PLATFORM_SOURCE } from '../../shared/platform-source.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 const PROJECT_KEY = (value) => String(value ?? '').replace(/[A-Z]/g, (c) => c.toLowerCase());
 // Live Gemini CLI hooks record `gemini`; the Gemini CLI importer records `gemini-cli`. Both are one host.
 const PLATFORMS = { codex: 'Codex', claude: 'Claude Code', gemini: 'Gemini CLI', 'gemini-cli': 'Gemini CLI', 'antigravity-cli': 'Antigravity CLI', [GROK_BUILD_PLATFORM_SOURCE]: 'Grok Build', kimi: 'Kimi', 'hermes-cli': 'Hermes', 'pi-agent': 'Pi' };
@@ -24,7 +25,7 @@ const lifecycleKey = (platform, session, agent) => JSON.stringify([platform ?? n
 export function compactText(value, max = 260) {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return null;
   const text = String(value).replace(/\s+/g, ' ').trim();
-  return text ? text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text : null;
+  return text ? text.length > max ? `${retainTextHeadTail(text, max - 1, 0).head.trimEnd()}…` : text : null;
 }
 
 function fieldText(fields, names, max = 260) {
