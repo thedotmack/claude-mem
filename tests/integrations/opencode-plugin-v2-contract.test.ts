@@ -605,6 +605,30 @@ describe("OpenCode V2 event bus", () => {
     });
   });
 
+  it("forgets the previous reply on a new prompt without clearing other sessions", async () => {
+    const host = await start();
+    const sessionID = "ses_turn";
+    await host.call("session.prompt", { sessionID, prompt: { text: "Test login" } });
+    host.stream.send(busEvent("session.text.ended", sessionID, { text: "Login passed" }));
+    host.stream.send(busEvent("session.execution.succeeded", sessionID));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+
+    await host.call("session.prompt", { sessionID: "ses_other", prompt: { text: "Test search" } });
+    host.stream.send(busEvent("session.text.ended", "ses_other", { text: "Search passed" }));
+    await host.call("session.prompt", { sessionID, prompt: { text: "Test checkout" } });
+    host.stream.send(busEvent("session.compaction.ended", sessionID));
+    host.stream.send(busEvent("session.execution.succeeded", "ses_other"));
+    host.stream.send(busEvent("session.execution.succeeded", sessionID));
+
+    await until(() => worker.to("/api/sessions/summarize").length === 4);
+    const summaries = worker.to("/api/sessions/summarize");
+    const replies = (id: string) => summaries
+      .filter(request => request.body?.contentSessionId === id)
+      .map(request => request.body?.last_assistant_message);
+    expect(replies(sessionID)).toEqual(["Login passed", undefined, undefined]);
+    expect(replies("ses_other")).toEqual(["Search passed"]);
+  });
+
   it("omits last_assistant_message when a finished turn has no reply text", async () => {
     const host = await start();
     await host.call("session.prompt", { sessionID: "ses_no_reply", prompt: { text: "Long task" } });

@@ -1201,6 +1201,71 @@ describe("OpenCode plugin lifecycle (#3208)", () => {
     }
   });
 
+  it("keeps idle and compaction summaries within the latest user turn", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests: Request[] = [];
+    captureRequests(requests);
+    const data = [
+      { info: { role: "user", id: "login" }, parts: [{ type: "text", text: "Test login" }] },
+      { info: { role: "assistant", parentID: "login", time: { completed: 2 } }, parts: [{ type: "text", text: "Login passed" }] },
+      { info: { role: "user", id: "checkout" }, parts: [{ type: "text", text: "Test checkout" }] },
+      { info: { role: "assistant", parentID: "checkout", time: { completed: 4 } }, parts: [{ type: "tool" }] },
+    ];
+    const client = { session: { messages: async () => ({ data }) } };
+    try {
+      const plugin = await ClaudeMemPlugin.server({ ...pluginCtx, client });
+      const sessionID = "ses_turn";
+      await plugin.event({ event: { type: "session.idle", properties: { sessionID } } });
+      data.push(
+        { info: { role: "assistant", parentID: "checkout", time: { completed: 5 } }, parts: [{ type: "text", text: "Checkout failed" }] },
+        { info: { role: "assistant", parentID: "login", time: { completed: 6 } }, parts: [{ type: "text", text: "Late login reply" }] },
+      );
+      await plugin["experimental.session.compacting"]({ sessionID });
+
+      const summaries = requests.filter(request => request.url.pathname === "/api/sessions/summarize");
+      expect(summaries).toHaveLength(2);
+      expect(summaries[0].body).not.toHaveProperty("last_assistant_message");
+      expect(summaries[1].body?.last_assistant_message).toBe("Checkout failed");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("keeps the turn's reply across the user messages OpenCode writes itself while compacting", async () => {
+    const originalFetch = globalThis.fetch;
+    const requests: Request[] = [];
+    captureRequests(requests);
+    // OpenCode 1.19.5 saves the compaction marker before it fires the compacting
+    // hook, then adds a synthetic "Continue" message after an automatic compaction.
+    const data: Array<Record<string, unknown>> = [
+      { info: { role: "user", id: "checkout" }, parts: [{ type: "text", text: "Test checkout" }] },
+      { info: { role: "assistant", parentID: "checkout", time: { completed: 2 } }, parts: [{ type: "text", text: "Checkout failed" }] },
+      { info: { role: "user", id: "marker" }, parts: [{ type: "compaction" }] },
+    ];
+    const client = { session: { messages: async () => ({ data }) } };
+    try {
+      const plugin = await ClaudeMemPlugin.server({ ...pluginCtx, client });
+      const sessionID = "ses_marker";
+      const idle = () => plugin.event({ event: { type: "session.idle", properties: { sessionID } } });
+      await plugin["experimental.session.compacting"]({ sessionID });
+      data.push(
+        { info: { role: "assistant", parentID: "marker", summary: true, time: { completed: 3 } }, parts: [{ type: "text", text: "Compaction summary" }] },
+        { info: { role: "user", id: "continue" }, parts: [{ type: "text", text: "Continue if you have next steps", synthetic: true }] },
+      );
+      await idle();
+      data.push({ info: { role: "assistant", parentID: "continue", time: { completed: 5 } }, parts: [{ type: "text", text: "Checkout fixed" }] });
+      await idle();
+      data.push({ info: { role: "user", id: "search" }, parts: [{ type: "text", text: "Test search" }, { type: "text", text: "file contents", synthetic: true }] });
+      await idle();
+
+      const summaries = requests.filter(request => request.url.pathname === "/api/sessions/summarize");
+      expect(summaries.map(request => request.body?.last_assistant_message))
+        .toEqual(["Checkout failed", "Checkout failed", "Checkout fixed", undefined]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("sends the latest completed assistant reply when the session idles or compacts", async () => {
     const originalFetch = globalThis.fetch;
     const requests: Request[] = [];

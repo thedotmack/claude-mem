@@ -845,6 +845,8 @@ export async function setupV2(
     await register(() =>
       hook<V2PromptEvent>("prompt", async (event) => {
         if (!event?.sessionID) return;
+        // A tool-only turn may reach compaction or completion without a text event.
+        if (replyBySessionId.has(event.sessionID)) replyBySessionId.set(event.sessionID, "");
         const promptText = event?.prompt?.text?.trim();
         const { skipContext, skipObservations } = subagentSkipSettings();
         if (!promptText) {
