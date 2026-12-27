@@ -345,6 +345,15 @@ describe('Tag Stripping Utilities', () => {
       )).toBe(false);
     });
 
+    it('returns false when user text sits beside a message wrapper', () => {
+      expect(isInternalProtocolPayload(
+        'please summarize this: <agent-message>3</agent-message>',
+      )).toBe(false);
+      expect(isInternalProtocolPayload(
+        '<cross-session-message>4</cross-session-message>\nwhat does this mean?',
+      )).toBe(false);
+    });
+
     it('returns false for over-large input', () => {
       const huge = '<task-notification>' + 'a'.repeat(300 * 1024);
       expect(isInternalProtocolPayload(huge)).toBe(false);

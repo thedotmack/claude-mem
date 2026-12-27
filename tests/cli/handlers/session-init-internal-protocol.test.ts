@@ -100,4 +100,16 @@ describe('internal protocol payloads after a user request', () => {
       expect(note).not.toContain('cross-session-message');
     });
   }
+
+  it('keeps a person quoting a wrapper as their own prompt', async () => {
+    await submit('A');
+    await submit('please summarize this: <agent-message>3</agent-message>');
+    const recorded = store.db.query<Record<string, string>, []>(
+      'SELECT prompt_text FROM user_prompts ORDER BY id').all().map(row => row.prompt_text);
+    expect(recorded).toEqual(['A', 'please summarize this: <agent-message>3</agent-message>']);
+    const history = store.getMainThreadPrompts('protocol', 'claude');
+    const note = buildCompactionNote({ ...history!, renderWorkState: () => '', characterLimit: 4000 });
+    expect(note).toContain('Latest recorded request (prompt #2)');
+    expect(note).toContain('> please summarize this: <agent-message>3</agent-message>');
+  });
 });
