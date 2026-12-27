@@ -5,7 +5,7 @@ import { loadDocument } from '../../shared/settings-document.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import { runWorkStateRecovery } from './engine.js';
 import { getRecoverySource, listRecoverySourceIds } from './sources.js';
-import { WORK_STATE_RECOVERY_SKIP_LABELS, type RecoveryToolStatus, type WorkStateRecoverySkipReason } from './types.js';
+import { RECOVERY_TOOL_STATUSES, WORK_STATE_RECOVERY_SKIP_LABELS, type RecoveryToolStatus, type WorkStateRecoverySkipReason } from './types.js';
 
 export interface RecoveryCliIo {
   stdout?: (line: string) => void;
@@ -14,12 +14,13 @@ export interface RecoveryCliIo {
   settingsPath?: string;
 }
 
-const VALID_STATUSES = new Set<RecoveryToolStatus>(['error', 'running', 'completed']);
+const VALID_STATUSES = new Set<string>(RECOVERY_TOOL_STATUSES);
+const STATUS_LIST = RECOVERY_TOOL_STATUSES.join(', ');
 
 function formatHelp(): string {
   const sources = listRecoverySourceIds().join('|');
   return [
-    `claude-mem work-state recover --from <${sources}> [--db <path>] [--session <id>] [--message <id>] [--since <iso|epoch>] [--until <iso|epoch>] [--status <error,running,completed|all>] [--project <name>] [--limit <n>] [--apply] [--json] [--proof]`,
+    `claude-mem work-state recover --from <${sources}> [--db <path>] [--session <id>] [--message <id>] [--since <iso|epoch>] [--until <iso|epoch>] [--status <${RECOVERY_TOOL_STATUSES.join(',')}|all>] [--project <name>] [--limit <n>] [--apply] [--json] [--proof]`,
     'Preview lost work_state_write calls from a host database without inference or writes.',
     'Add --apply to persist validated entries into the local Claude-Mem SQLite database.',
   ].join('\n');
@@ -37,12 +38,12 @@ function parseTimestampMs(raw: string | undefined, flagName: string): number | u
 function parseStatuses(raw: string | undefined): RecoveryToolStatus[] | undefined {
   if (raw === undefined) return undefined;
   const normalized = raw.trim().toLowerCase();
-  if (normalized === 'all') return ['error', 'running', 'completed'];
+  if (normalized === 'all') return [...RECOVERY_TOOL_STATUSES];
   const items = normalized.split(',').map(part => part.trim()).filter(Boolean);
-  if (items.length === 0) throw new Error('--status requires one or more of error, running, completed, or all.');
+  if (items.length === 0) throw new Error(`--status requires one or more of ${STATUS_LIST}, or all.`);
   for (const item of items) {
-    if (!VALID_STATUSES.has(item as RecoveryToolStatus)) {
-      throw new Error(`Invalid --status value "${item}". Allowed: error, running, completed, all.`);
+    if (!VALID_STATUSES.has(item)) {
+      throw new Error(`Invalid --status value "${item}". Allowed: ${STATUS_LIST}, all.`);
     }
   }
   return items as RecoveryToolStatus[];
