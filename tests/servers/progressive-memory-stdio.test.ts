@@ -53,8 +53,12 @@ describe('built local MCP Dumb search stdio integration', () => {
     const linked = store.upsertToolUse({ ...source, toolUseId: 'private-read-id', toolName: 'Read',
       toolInput: '{"file_path":"src/auth.ts"}', toolResponse: '{"content":"Selected raw evidence"}' });
     expect(unrelated).toBe(saved.id);
+    const second = store.storeObservation(memory, project, {
+      type: 'discovery', title: 'Refresh token rotation', subtitle: null, narrative: 'Rotation is enabled.',
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 1, 0, Date.now());
     expect(store.linkToolUsesToObservation({ contentSessionId, memorySessionId: memory,
-      observationId: saved.id, toolUseIds: ['private-read-id'] })).toBe(1);
+      observationId: saved.id, batchObservationIds: [saved.id, second.id], toolUseIds: ['private-read-id'] })).toBe(1);
     const literals = [
       { project: 'stdio-json-object', title: 'Configuration timeout example', body: '{"timeoutSeconds":30}' },
       { project: 'stdio-json-array', title: 'Staging environment example', body: '["use staging"]' },
@@ -138,7 +142,13 @@ describe('built local MCP Dumb search stdio integration', () => {
       expect(details).not.toContain('Selected raw evidence');
       expect(details).not.toContain('private-read-id');
       expect(details).not.toContain(`#T${unrelated}`);
-      const toolId = Number(/#T(\d+) Read/.exec(details)?.[1]);
+      expect(details).toContain(`#T${linked} Read`);
+      const rotation = modelText(await client.callTool({ name: 'get_observations', arguments: { ids: [second.id], project } }) as CallToolResult);
+      expect(rotation).toContain('Rotation is enabled.');
+      expect(rotation).not.toContain('PRIVATE_STDIO_BODY');
+      expect(rotation).not.toContain('Selected raw evidence');
+      expect(rotation).not.toContain('src/auth.ts');
+      const toolId = Number(/#T(\d+) Read/.exec(rotation)?.[1]);
       expect(toolId).toBe(linked);
       const raw = modelText(await client.callTool({ name: 'get_tool_uses', arguments: { ids: [toolId], project } }) as CallToolResult);
       expect(raw).toContain('file_path: src/auth.ts');
