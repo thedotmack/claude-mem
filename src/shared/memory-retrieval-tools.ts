@@ -26,6 +26,8 @@ export function claudeMemToolName(name: string): string | null {
 
 export function isRecursiveMemoryTool(toolName: string): boolean {
   if (!toolName) return false;
+  // The wire gateway's hidden memory_search, under the name it takes beside an agent's own memory_search.
+  if (/^claude_mem_memory_search(?:_\d+)?$/.test(toolName)) return true;
   // Preserve the OpenClaw adapter's existing native memory_* recursion gate.
   if (toolName.startsWith('memory_')) return true;
   if (toolName === 'claude_mem_search' || toolName === 'claude_mem_timeline' || toolName === 'claude_mem_get_observations') return true;

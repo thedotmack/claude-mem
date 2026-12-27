@@ -215,6 +215,53 @@ function Subsection({ label, children }: { label: string; children: React.ReactN
   );
 }
 
+/** A save message's look: '✗' marks a failure, '✓' a success. The Wire page's consent card reads its own messages by it. */
+export function saveStatusClass(saveStatus: string): string {
+  return saveStatus.includes('✗') ? 'error' : saveStatus.includes('✓') ? 'success' : '';
+}
+
+/**
+ * A labelled on/off switch for a page outside the settings form (the Wire page's consent card). Settings fields draw
+ * their own switch (SettingsField); this one uses the same track, knob and On/Off word.
+ */
+export function ToggleSwitch({
+  id,
+  label,
+  description,
+  checked,
+  onChange,
+  disabled
+}: {
+  id: string;
+  label: string;
+  description?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="toggle-row">
+      <div className="toggle-info">
+        <label htmlFor={id} className="toggle-label">{t(label)}</label>
+        {description && <span className="toggle-description">{t(description)}</span>}
+      </div>
+      <button
+        type="button"
+        id={id}
+        role="switch"
+        aria-checked={checked}
+        className={`toggle-switch${checked ? ' on' : ''}`}
+        onClick={() => !disabled && onChange(!checked)}
+        disabled={disabled}
+      >
+        <span className="toggle-track" aria-hidden="true"><span className="toggle-knob" /></span>
+        <span className="toggle-word" aria-hidden="true">{t(checked ? 'On' : 'Off')}</span>
+      </button>
+    </div>
+  );
+}
+
 function formatEpochMs(epochMs: number | null | undefined, t: Translate): string {
   if (typeof epochMs !== 'number' || !Number.isFinite(epochMs)) return t('never');
   return new Date(epochMs).toLocaleString(getLocale());

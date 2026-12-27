@@ -1,12 +1,11 @@
 
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
-import { ingestObservation, ingestSummarize, ingestSessionEnd, logDeletedSessionSkip, type IngestContext } from '../shared.js';
+import { ingestObservation, ingestSessionInit, ingestSummarize, ingestSessionEnd, type IngestContext } from '../shared.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
-import { stripMemoryTags, isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload } from '../../../../utils/tag-stripping.js';
 import { SessionManager } from '../../SessionManager.js';
 import { DatabaseManager } from '../../DatabaseManager.js';
 import { ClaudeProvider } from '../../ClaudeProvider.js';
@@ -19,25 +18,17 @@ import { getSelectedProvider, recordCmemFallbackIfEligible, releaseCmemGatewayPr
 import type { WorkerService } from '../../../worker-service.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { SessionEventBroadcaster } from '../../events/SessionEventBroadcaster.js';
-import { PrivacyCheckValidator } from '../../validation/PrivacyCheckValidator.js';
-import { MAIN_THREAD_AGENT_ID, MEDIA_PROMPT_PLACEHOLDER } from '../../../sqlite/prompt-storage.js';
 import { parseRulesInjectMode } from '../../../../shared/rules-inject-mode.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH, ensureObserverSessionsDir } from '../../../../shared/paths.js';
 import { takeTeamAppAsks } from '../../../../shared/team-apps.js';
 import { teamBrainConnection } from '../../../../shared/teambrain.js';
-import { getProjectContext, isProjectKeySource } from '../../../../utils/project-name.js';
-import { isProjectExcluded } from '../../../../utils/project-filter.js';
 import { startGeneratorWithProvider } from '../../session/GeneratorRunner.js';
-import { captureEvent } from '../../../telemetry/telemetry.js';
-import { recordWorkStatePrompt, recordWorkStatePrivacy } from '../../../telemetry/work-state.js';
-import { firstPartySkillFromSlashPrompt } from '../../../telemetry/skill-id.js';
 import { SessionCompletionHandler } from '../../session/SessionCompletionHandler.js';
 import { isSimpleTierMessage, namesSameClaudeModel } from '../../session/tier-routing.js';
 import { resolveTierAlias } from '../../model-aliases.js';
 import { runThenExitWorkerProcess } from '../../../server/exitWorkerProcess.js';
-import { USER_PROMPT_DEDUPE_WINDOW_MS } from '../../../../shared/user-prompts.js';
 import {
   CLAUDE_CLI_SETUP_RECHECK_COOLDOWN_MS,
   CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS,
@@ -60,7 +51,7 @@ import {
 import { isClassified, type ClassifiedProviderError } from '../../provider-errors.js';
 import { classifyClaudeError } from '../../ClaudeProvider.js';
 import { isSessionParkedForSlot } from '../../../../supervisor/process-registry.js';
-import { normalizeSessionObserverConfigDir, observerUsesSessionAccount, sessionObserverProfileKey } from '../../../../shared/observer-account.js';
+import { sessionObserverProfileKey } from '../../../../shared/observer-account.js';
 import {
   canAttemptClaudeCliSelfHeal,
   recordClaudeCliSelfHealAttempt,
@@ -73,30 +64,10 @@ import { isValidModeId } from '../../../domain/mode-validation.js';
 import { readProjectModeId } from '../../../../utils/project-mode-file.js';
 import { transcriptTurnSchema } from '../../../../shared/archived-turn.js';
 import { isTrustedMediaRead } from './MediaRoutes.js';
-import { keepTurnTranscript } from '../../transcript-capture.js';
 import type { ConversationObserverInput, ConversationObserverReply } from '../../conversation-observation.js';
 
-export const MAX_USER_PROMPT_BYTES = 256 * 1024;
-
-/**
- * Apply one prompt's observer selection to a live session. The model and the
- * provider are one host choice: the provider selects the map entry that
- * translates the model. A provider replaces the stored one whenever it
- * arrives; a prompt without a provider keeps the previous one only while the
- * model is unchanged, because only a new model makes that provider stale. A
- * prompt without a model changes nothing.
- */
-function applyObserverSelection(
-  session: { observerModel?: string; observerProvider?: string },
-  observerModel: string | undefined,
-  observerProvider: string | undefined,
-): void {
-  if (!observerModel) return;
-  const modelChanged = session.observerModel !== observerModel;
-  session.observerModel = observerModel;
-  if (observerProvider) session.observerProvider = observerProvider;
-  else if (modelChanged) session.observerProvider = undefined;
-}
+// Defined beside session init (shared.ts), which enforces it; re-exported for existing importers.
+export { MAX_USER_PROMPT_BYTES } from '../shared.js';
 
 // The session write endpoints are state-changing, so a browser page served
 // from a different local port may not call them. Origin-less callers (hooks,
@@ -1044,388 +1015,59 @@ export class SessionRoutes extends BaseRouteHandler {
   }
 
   private handleSessionInitByClaudeId = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
-    const { contentSessionId, observerModel, observerProvider } = req.body;
-    // #6996: remember this session's own account before any prompt gate can
-    // return, so its first observation/summary bills the same login. A session
-    // that already exists (retry, duplicate) is updated on the live object.
-    // With the opt-in off the marker is dropped here, as ingest drops it.
-    const observerClaudeConfigDir = observerUsesSessionAccount(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))
-      ? normalizeSessionObserverConfigDir(SessionRoutes.observerClaudeConfigDirFromBody(req.body))
-      : undefined;
-    const projectMode = SessionRoutes.projectModeFromBody(req.body);
-
-    const rawPrompt = typeof req.body.prompt === 'string' ? req.body.prompt : undefined;
-    const platformSource = this.getPlatformSourceFromRequest(req);
-    const customTitle = req.body.customTitle || undefined;
-    // The model and provider are one host choice, even though they arrive as
-    // two fields: a provider selects the map entry that translates the model.
-    // A provider without a model is a missed model read and changes nothing;
-    // a model without a provider only drops the old provider when the model
-    // changed, so an unchanged id keeps the map that already translates it.
-    const hasObserverModel = typeof observerModel === 'string' && observerModel.trim().length > 0;
-
-    if (rawPrompt && isInternalProtocolPayload(rawPrompt)) {
-      logger.debug('HTTP', 'session-init: skipping internal protocol payload before session creation', { contentSessionId });
-      res.json({ skipped: true, reason: 'internal_protocol' });
-      return;
-    }
-
-    // Codex's own helper threads (task titles, memory consolidation,
-    // suggestions) arrive like a user turn; Codex only (see the hook handler).
-    if (rawPrompt && platformSource === 'codex' && isCodexInternalPrompt(rawPrompt)) {
-      logger.debug('HTTP', 'session-init: skipping a Codex internal helper prompt before session creation', { contentSessionId });
-      res.json({ skipped: true, reason: 'internal_system_prompt' });
-      return;
-    }
-
-    // Grok Bot's own research sub-agent briefings arrive like a user turn;
-    // Grok Bot only (see the hook handler, #4811).
-    if (rawPrompt && platformSource === 'grok-bot' && isGrokBotInternalPrompt(rawPrompt)) {
-      logger.debug('HTTP', 'session-init: skipping a Grok Bot internal helper prompt before session creation', { contentSessionId });
-      res.json({ skipped: true, reason: 'internal_system_prompt' });
-      return;
-    }
-
-    // A host that runs inside another process (the OpenCode plugin) sends only
-    // its checkout: key it here with the resolver observation ingest uses for
-    // the same host, so init and capture agree (#3803). A hook that resolved
-    // the key itself sends `project` and `projectKeySource`, and those win.
-    const checkoutCwd = typeof req.body.cwd === 'string' ? req.body.cwd : '';
-    const checkoutContext = !req.body.project && checkoutCwd.trim() ? getProjectContext(checkoutCwd) : null;
-    // Such a host cannot check the user's project exclusions either (the CLI
-    // hooks do, before they call): skip before any session row exists.
-    if (checkoutContext) {
-      const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-      if (isProjectExcluded(checkoutCwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) {
-        res.json({ skipped: true, reason: 'project_excluded' });
-        return;
-      }
-    }
-    const project = req.body.project || checkoutContext?.primary || 'unknown';
-    const projectKeySource = checkoutContext ? checkoutContext.keySource : req.body.projectKeySource;
-
-    const slashSkillId = firstPartySkillFromSlashPrompt(rawPrompt);
-    if (slashSkillId) {
-      captureEvent('skill_invoked', {
-        skill_id: slashSkillId,
-        skill_source: 'first_party',
-        skill_trigger: 'prompt',
-        ide: platformSource,
-      });
-    }
-
-    // Strip tagged private sections before any length cap: cutting first
-    // could sever a </private> closer and leave the rest of the block visible
-    // to storage (the stripper keeps unbalanced tags verbatim by design).
-    let prompt = stripMemoryTags(rawPrompt || MEDIA_PROMPT_PLACEHOLDER);
-
-    const promptByteLength = Buffer.byteLength(prompt, 'utf8');
-    if (promptByteLength > MAX_USER_PROMPT_BYTES) {
-      logger.warn('HTTP', 'SessionRoutes: oversized prompt truncated at session-init boundary', {
-        project,
-        contentSessionId,
-        promptByteLength,
-        maxBytes: MAX_USER_PROMPT_BYTES,
-        preview: prompt.slice(0, 200)
-      });
-      const buf = Buffer.from(prompt, 'utf8');
-      let end = MAX_USER_PROMPT_BYTES;
-      while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
-      prompt = buf.subarray(0, end).toString('utf8');
-    }
-
-    logger.info('HTTP', 'SessionRoutes: handleSessionInitByClaudeId called', {
-      contentSessionId,
-      project,
-      platformSource,
-      prompt_length: prompt?.length,
-      customTitle
-    });
-
-    const store = this.dbManager.getSessionStore();
-
-    // A prompt in a deleted session counts as new work only when its source
-    // time (the hook's clock, a transcript line's timestamp) is after the deletion.
-    const eventOccurredAtEpochMs = SessionRoutes.eventOccurredAtFromBody(req.body);
-    let sessionDbId: number;
-    try {
-      sessionDbId = store.createSDKSession(contentSessionId, project, prompt, customTitle, platformSource, eventOccurredAtEpochMs);
-    } catch (error) {
-      if (error instanceof Error && error.message === 'session_deleted') {
-        logDeletedSessionSkip('a user prompt', 'not_newer_than_deletion', platformSource, contentSessionId, {
-          eventOccurredAtEpochMs,
-        });
-        res.json({ skipped: true, reason: 'session_deleted' });
-        return;
-      }
-      throw error;
-    }
-
-    // The checkout `project` was resolved from, and how it was derived, so a
-    // session that never reports an observation still leaves evidence for
-    // worktree adoption (gate P1-2). An unknown key source is not recorded as
-    // anything: the next observation's ingest records the checkout itself.
-    if (checkoutCwd.trim() && isProjectKeySource(projectKeySource)) {
-      store.setSessionCwd(sessionDbId, checkoutCwd, projectKeySource);
-    }
-
-    const existingSession = this.sessionManager.getSession(sessionDbId);
-    if (existingSession && observerClaudeConfigDir !== undefined) {
-      existingSession.observerClaudeConfigDir = observerClaudeConfigDir;
-    }
-
-    const dbSession = store.getSessionById(sessionDbId);
-    const isNewSession = !dbSession?.memory_session_id;
-    logger.info('SESSION', `CREATED | contentSessionId=${contentSessionId} → sessionDbId=${sessionDbId} | isNew=${isNewSession} | project=${project}`, {
-      sessionId: sessionDbId
-    });
-
-    const currentCount = store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId);
-    let promptNumber = currentCount + 1;
-
-    const memorySessionId = dbSession?.memory_session_id || null;
-    if (promptNumber > 1) {
-      logger.debug('HTTP', `[ALIGNMENT] DB Lookup Proof | contentSessionId=${contentSessionId} → memorySessionId=${memorySessionId || '(not yet captured)'} | prompt#=${promptNumber}`);
-    } else {
-      logger.debug('HTTP', `[ALIGNMENT] New Session | contentSessionId=${contentSessionId} | prompt#=${promptNumber} | memorySessionId will be captured on first SDK response`);
-    }
-
-    const cleanedPrompt = stripMemoryTags(prompt);
-    const telemetryAttribution = {
-      contentSessionId,
-      enqueuedAtEpochMs: typeof req.body.telemetryPromptEpochMs === 'number' ? req.body.telemetryPromptEpochMs : undefined,
-      platformSource: typeof req.body.telemetryPlatformSource === 'string'
+    const outcome = await ingestSessionInit({
+      contentSessionId: req.body.contentSessionId,
+      platformSource: this.getPlatformSourceFromRequest(req),
+      prompt: typeof req.body.prompt === 'string' ? req.body.prompt : undefined,
+      nativePromptId: req.body.nativePromptId as string | undefined,
+      project: req.body.project,
+      projectKeySource: req.body.projectKeySource,
+      customTitle: req.body.customTitle,
+      cwd: typeof req.body.cwd === 'string' ? req.body.cwd : undefined,
+      eventOccurredAtEpochMs: SessionRoutes.eventOccurredAtFromBody(req.body),
+      telemetryPromptEpochMs: typeof req.body.telemetryPromptEpochMs === 'number' ? req.body.telemetryPromptEpochMs : undefined,
+      telemetryPlatformSource: typeof req.body.telemetryPlatformSource === 'string'
         ? req.body.telemetryPlatformSource : SessionRoutes.rawPlatformSourceFromRequest(req),
       agentId: typeof req.body.agentId === 'string' ? req.body.agentId : undefined,
       agentType: typeof req.body.agentType === 'string' ? req.body.agentType : undefined,
-    };
+      // The schema already dropped a malformed model or provider (`.catch`).
+      observerModel: typeof req.body.observerModel === 'string' ? req.body.observerModel : undefined,
+      observerProvider: typeof req.body.observerProvider === 'string' ? req.body.observerProvider : undefined,
+      observerClaudeConfigDir: SessionRoutes.observerClaudeConfigDirFromBody(req.body),
+      projectMode: SessionRoutes.projectModeFromBody(req.body),
+    }, this.ingestDeps());
 
-    if (!cleanedPrompt || cleanedPrompt.trim() === '') {
-      // v77: anchor the private turn so tool uses during it resolve to it and
-      // are suppressed (PrivacyCheckValidator's entirely-private branch), and
-      // so the next public turn is numbered after it. The anchor holds no
-      // text: user_prompts — and every reader of it, from Cloud Sync's drain
-      // to /api/prompts and My Work — never sees a private turn.
-      const anchoredPromptNumber = store.savePrivatePromptTurn(contentSessionId, sessionDbId, eventOccurredAtEpochMs);
-      recordWorkStatePrivacy(store.db, telemetryAttribution, true);
-      logger.debug('HOOK', 'Session init - prompt entirely private', {
-        sessionId: sessionDbId,
-        promptNumber: anchoredPromptNumber,
-        originalLength: prompt.length
-      });
-
-      res.json({
-        sessionDbId,
-        promptNumber: anchoredPromptNumber,
-        skipped: true,
-        reason: 'private'
-      });
-      return;
-    }
-
-    const nativePromptId = req.body.nativePromptId as string | undefined;
-    const normalizedSdkPrompt = cleanedPrompt.startsWith('/') ? cleanedPrompt.substring(1) : cleanedPrompt;
-    // A native slash-only ask is still a real turn. Keep its cleaned text
-    // when SDK normalization would erase it; legacy normalization is unchanged.
-    const sdkPrompt = nativePromptId ? normalizedSdkPrompt || cleanedPrompt : normalizedSdkPrompt;
-    let nativeAnchor: { id: number; promptNumber: number; duplicate: boolean } | undefined;
-    if (nativePromptId) {
-      try {
-        nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER);
-      } catch (error) {
-        if (error instanceof Error && error.message === 'Native prompt identity was reused with different text') {
-          res.status(409).json({ error: error.message });
-          return;
-        }
-        throw error;
-      }
-      promptNumber = nativeAnchor.promptNumber;
-    }
-    // Legacy callers retain same-text retry protection. Native IDs distinguish
-    // intentional repeated prompts without delaying the user's next turn.
-    let duplicatePrompt = nativeAnchor
-      ? (nativeAnchor.duplicate ? { id: nativeAnchor.id, prompt_number: nativeAnchor.promptNumber } : undefined)
-      : store.findRecentDuplicateUserPrompt(contentSessionId, cleanedPrompt, USER_PROMPT_DEDUPE_WINDOW_MS, sessionDbId);
-    // A public re-ask that repeats an earlier prompt's text would collapse
-    // onto that older row, and when a private turn came in between, its tool
-    // uses would then resolve to that newer private-turn anchor and be
-    // suppressed. When the re-ask's own source time — the same clock the
-    // work-state recorder trusts for coverage boundaries — is strictly newer
-    // than everything already recorded for the session (the newest public row
-    // and every anchor), it is a genuine new turn: save it as one. A retry
-    // carries its original time — not strictly newer than the boundary the
-    // re-ask itself set — and an untimed re-ask cannot prove newness, so both
-    // stay deduped and the anchor's suppression holds. With no private turn
-    // after the duplicated row, legacy same-text retry protection is unchanged.
-    if (!nativeAnchor && duplicatePrompt
-      && store.hasPrivatePromptTurnAfter(sessionDbId, duplicatePrompt.prompt_number)) {
-      const reaskAt = telemetryAttribution.enqueuedAtEpochMs;
-      const boundaryAt = store.latestPromptTurnBoundaryAt(sessionDbId);
-      if (typeof reaskAt === 'number' && Number.isFinite(reaskAt) && boundaryAt !== null
-        && reaskAt > boundaryAt) {
-        duplicatePrompt = undefined;
-      }
-    }
-
-    // A newer public submission reopens coverage even if its text reuses a row.
-    // The recorder rejects missing/old timestamps and preserves newer boundaries.
-    recordWorkStatePrivacy(store.db, telemetryAttribution, false);
-
-    if (duplicatePrompt) {
-      const activeSession = this.sessionManager.getSession(sessionDbId);
-      // A retry still carries the host's current observer model, but only the
-      // live turn or a newer durable turn may refresh the live selection. An
-      // older retry (or one without a model) must not clear a newer prompt's
-      // choice. The prompt stays skipped either way (no new paid send).
-      const refreshObserverModel = hasObserverModel && activeSession !== undefined
-        && (activeSession.lastPromptNumber === duplicatePrompt.prompt_number
-          || activeSession.lastPromptNumber < duplicatePrompt.prompt_number);
-      // A retry refreshes the pair like the accepted path: an unchanged model
-      // keeps its provider, a new model carries its own provider or none.
-      if (refreshObserverModel) applyObserverSelection(activeSession, observerModel, observerProvider);
-      // The durable claim can survive an initialization failure. Repair only
-      // a stale live native turn; cold sessions remain lazy and older retries
-      // must never replace a newer prompt's context.
-      if (nativeAnchor && activeSession && activeSession.lastPromptNumber < duplicatePrompt.prompt_number) {
-        const repairedSession = this.sessionManager.initializeSession(sessionDbId, sdkPrompt, duplicatePrompt.prompt_number, project);
-        // The repaired session is a different object: apply the pair only in
-        // the repair case. An unchanged model keeps its provider; a new one
-        // never outlives it.
-        applyObserverSelection(repairedSession, observerModel, observerProvider);
-      }
-      const contextInjected = activeSession !== undefined;
-      logger.debug('SESSION', 'Duplicate user prompt skipped', {
-        sessionId: sessionDbId,
-        promptNumber: duplicatePrompt.prompt_number,
-        duplicatePromptId: duplicatePrompt.id,
-        contextInjected
-      });
-
-      res.json({
-        sessionDbId,
-        promptNumber: duplicatePrompt.prompt_number,
-        skipped: true,
-        reason: 'duplicate',
-        ...(nativePromptId ? { nativePromptId, nativePromptCurrent:
-          store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) === duplicatePrompt.prompt_number
-          && (this.sessionManager.getSession(sessionDbId)?.lastPromptNumber ?? duplicatePrompt.prompt_number) === duplicatePrompt.prompt_number } : {}),
-        contextInjected
-      });
-      return;
-    }
-
-    // A prompt this route ACCEPTS on a row a previous end already completed
-    // means the session carried on, so put it back to active and let the next
-    // end stamp the real completion time (#4080).
-    //
-    // After the privacy and duplicate gates, not before them. Both of those
-    // return early without saving a prompt or starting a generator, so a
-    // reopen above them would clear the completion of a session nothing is
-    // going to finalize again — a retry of an already-saved prompt would leave
-    // the row 'active' for good, which is the bug in the other direction
-    // (#2373). Only this route reopens at all: the observation and summarize
-    // routes can carry trailing traffic from the turn that just ended, where
-    // 'completed' is the truth.
-    let savedUserPromptId: number;
-    if (nativeAnchor) {
-      savedUserPromptId = nativeAnchor.id;
-    } else {
-      store.reopenCompletedSession(sessionDbId);
-      savedUserPromptId = store.saveUserPrompt(
-        contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, undefined,
-        telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID,
-      );
-    }
-
-    recordWorkStatePrompt(store.db, telemetryAttribution, savedUserPromptId);
-
-    // Layer 3: the turn's full words (user_prompts keeps a shortened copy).
-    keepTurnTranscript(store.db, SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), {
-      sessionDbId, promptNumber, role: 'user', text: cleanedPrompt,
-    });
-
-    // Fire-and-forget cloud sync nudge, beside the write itself so every
-    // saved prompt nudges — including cursor sessions, which skip the
-    // non-cursor branch below entirely.
-    this.dbManager.getCloudSync()?.notify();
-
-    const contextInjected = this.sessionManager.getSession(sessionDbId) !== undefined;
-
-    logger.debug('SESSION', 'User prompt saved', {
-      sessionId: sessionDbId,
-      promptNumber,
-      contextInjected
-    });
-
-    const observerSession = platformSource === 'cursor'
-      ? undefined
-      : this.sessionManager.initializeSession(sessionDbId, sdkPrompt, promptNumber, project);
-    if (observerSession) {
-      if (observerClaudeConfigDir !== undefined) {
-        observerSession.observerClaudeConfigDir = observerClaudeConfigDir;
-      }
-      // Only a prompt that carried a model changes the choice: the host's model read is best-effort (V2 gives it
-      // 250 ms), so a prompt without one is a missed read, not a session that went back to the configured model.
-      // A provider is stored only with the model that arrived with it: an
-      // unchanged model keeps the provider that already translates it, a new
-      // model carries its own provider or none.
-      applyObserverSelection(observerSession, observerModel, observerProvider);
-      // Each prompt re-reads .claude-mem.json, so editing or removing the file
-      // takes effect on the next prompt, at the generator's next boundary.
-      this.sessionManager.setSessionMode(sessionDbId, projectMode, 'project');
-    }
-
-    // The row this request saved, by id. A newest-by-timestamp lookup can
-    // return a neighbouring turn saved in the same millisecond.
-    const savedUserPrompt = store.getUserPromptById(savedUserPromptId);
-
-    if (savedUserPrompt) {
-      if (observerSession) {
-        this.eventBroadcaster.broadcastNewPrompt({
-          id: savedUserPrompt.id,
-          content_session_id: savedUserPrompt.content_session_id,
-          project: savedUserPrompt.project,
-          platform_source: savedUserPrompt.platform_source,
-          prompt_number: savedUserPrompt.prompt_number,
-          prompt_text: savedUserPrompt.prompt_text,
-          created_at_epoch: savedUserPrompt.created_at_epoch
+    switch (outcome.status) {
+      case 'conflict':
+        res.status(409).json({ error: outcome.error });
+        return;
+      case 'skipped':
+        res.json(outcome.reason === 'private'
+          ? { sessionDbId: outcome.sessionDbId, promptNumber: outcome.promptNumber, skipped: true, reason: 'private' }
+          : { skipped: true, reason: outcome.reason });
+        return;
+      case 'duplicate':
+        res.json({
+          sessionDbId: outcome.sessionDbId,
+          promptNumber: outcome.promptNumber,
+          skipped: true,
+          reason: 'duplicate',
+          ...(outcome.nativePromptId ? { nativePromptId: outcome.nativePromptId, nativePromptCurrent: outcome.nativePromptCurrent } : {}),
+          contextInjected: outcome.contextInjected,
         });
-      }
+        return;
+      case 'initialized':
+        res.json({
+          sessionDbId: outcome.sessionDbId,
+          promptNumber: outcome.promptNumber,
+          skipped: false,
+          ...(outcome.nativePromptId ? { nativePromptId: outcome.nativePromptId, nativePromptCurrent: outcome.nativePromptCurrent } : {}),
+          contextInjected: outcome.contextInjected,
+          ...this.teamAppAsks(req.body.canNotify === true, outcome.project),
+          status: 'initialized',
+        });
+        return;
     }
-
-    if (observerSession) {
-      await this.ensureGeneratorRunning(sessionDbId, 'init');
-
-      this.eventBroadcaster.broadcastSessionStarted(sessionDbId, observerSession.project);
-    } else {
-      // Cursor creates its observer lazily, but accepted prompts still update an existing session.
-      if (this.sessionManager.getSession(sessionDbId)) {
-        const session = this.sessionManager.initializeSession(sessionDbId, sdkPrompt, promptNumber, project);
-        if (observerClaudeConfigDir !== undefined) {
-          session.observerClaudeConfigDir = observerClaudeConfigDir;
-        }
-        // Same pair rule as the OpenCode branch: an unchanged model keeps its
-        // provider, a new model carries its own provider or none.
-        applyObserverSelection(session, observerModel, observerProvider);
-      }
-      // With or without a live session: before one exists the manager
-      // remembers (or forgets) the project's mode for when Cursor's first
-      // observation creates it.
-      this.sessionManager.setSessionMode(sessionDbId, projectMode, 'project');
-      logger.debug('HTTP', 'session-init: Skipping SDK agent init for Cursor platform', { sessionDbId, promptNumber });
-    }
-
-    res.json({
-      sessionDbId,
-      promptNumber,
-      skipped: false,
-      ...(nativePromptId ? { nativePromptId, nativePromptCurrent:
-        store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) === promptNumber
-        && (this.sessionManager.getSession(sessionDbId)?.lastPromptNumber ?? promptNumber) === promptNumber } : {}),
-      contextInjected,
-      ...this.teamAppAsks(req.body.canNotify === true, project),
-      status: 'initialized'
-    });
   });
 
   /** Connected apps first used in a folder this install shares with a TeamBrain, each returned once. */

@@ -21,6 +21,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build } from 'esbuild';
+import { ENDLESS_MODE_MINIMUM_VERSION } from '../../src/mods/endless-mode/settings.js';
 import { SESSION_START_CARD_MINIMUM_VERSION } from '../../src/mods/session-start-card/card.js';
 
 type Version = readonly [number, number, number];
@@ -37,6 +38,8 @@ const ENGINE_CHECKS: ReadonlyArray<{ fixture: string; minimumVersion: Version; h
   { fixture: 'auto-clear-mod', minimumVersion: [2, 1, 312], hasOlderEngineChecks: false },
   // Its checks answer `ui.place` and `process.hookEnv`, and a stub for a call the build lacks is refused.
   { fixture: 'session-start-card-mod', minimumVersion: SESSION_START_CARD_MINIMUM_VERSION, hasOlderEngineChecks: true },
+  // Off on an older one (ENDLESS_MODE_MINIMUM_VERSION), so there is nothing to check there.
+  { fixture: 'endless-mode-mod', minimumVersion: ENDLESS_MODE_MINIMUM_VERSION, hasOlderEngineChecks: false },
 ];
 
 function isAtLeast(version: Version, minimum: Version): boolean {
