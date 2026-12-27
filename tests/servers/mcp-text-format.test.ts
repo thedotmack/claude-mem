@@ -143,6 +143,37 @@ describe('purpose-specific model responses', () => {
     expect(result.content[0].text).toContain('Response:\ncontent: selected file');
     expect(JSON.stringify(result)).not.toContain('PRIVATE_SESSION');
   });
+  it('keeps each advertised tool and its response when earlier edits fill the byte budget', () => {
+    const edits = Array.from({ length: 4 }, (_, i) => ({
+      id: i + 1, tool_name: 'Edit',
+      tool_input: JSON.stringify({ file_path: `file${i}.ts`, old_string: '原'.repeat(2100), new_string: '新'.repeat(2100) }),
+      tool_response: `Applied edit ${i}`,
+    }));
+    const text = formatMcpPayload('tool-uses', [
+      ...edits,
+      { id: 5, tool_name: 'Bash', tool_input: 'npm test', tool_response: 'FAIL checkout: expected 201, received 409' },
+      { id: 6, tool_name: 'Read', tool_response: 'OMITTED_FILE' },
+    ]).content[0].text;
+    expect(text).toStartWith('Selected raw tool I/O (5 of 6).');
+    for (const [i, edit] of edits.entries()) {
+      expect(text).toContain(`Tool #${edit.id} — Edit\nInput:\nfile_path: file${i}.ts`);
+      expect(text).toContain(`Response:\nApplied edit ${i}`);
+    }
+    expect(text).toEndWith('Tool #5 — Bash\nInput:\nnpm test\nResponse:\nFAIL checkout: expected 201, received 409');
+    expect(text).not.toContain('OMITTED_FILE');
+    expect(text).toContain('Response shortened');
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(32 * 1024);
+    expect(Buffer.from(text).toString()).toBe(text);
+  });
+  it('leaves a large response intact when the other selected fields are small', () => {
+    const output = 'x'.repeat(7000);
+    const text = formatMcpPayload('tool-uses', [
+      { id: 1, tool_name: 'Bash', tool_input: 'npm test', tool_response: JSON.stringify({ stdout: output, stderr: output }) },
+      { id: 2, tool_name: 'Read', tool_input: 'a.ts', tool_response: 'ok' },
+    ]).content[0].text;
+    expect(text).toContain(`stdout: ${output}\nstderr: ${output}`);
+    expect(text).not.toContain('Response shortened');
+  });
   it('keeps JSON file contents literal inside stored tool inputs and responses', () => {
     const content = '{"id":9007199254740993,"items":[]}';
     const result = formatMcpPayload('tool-uses', [{

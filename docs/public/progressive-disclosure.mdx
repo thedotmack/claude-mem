@@ -424,12 +424,10 @@ get_tool_uses({
 })
 ```
 
-**Returns:** The numeric ID and name of each selected tool call with a
-bounded view of the stored input and response. MCP displays up to five
-calls at once.
-
-**Cost:** Up to 64 KB per row — by far the most expensive layer
-**Value:** The unsummarized truth, when and only when the summary was not enough
+MCP displays up to five calls in 32 KiB of text per reply. Each call gets
+space for its ID, name, input and response. If a batch says `Response shortened`,
+requesting fewer calls can give each one more room. Long individual values
+can still be shortened.
 
 <Warning>
   Never start here, and never call `get_tool_uses` without ids you got from
@@ -438,9 +436,9 @@ calls at once.
   disclosure, disclosing them by default is just a bigger transcript.
 </Warning>
 
-Payloads larger than 64 KB are truncated on write and carry a
-`…[truncated: N bytes]` marker, so a clipped body is distinguishable from one
-that legitimately ends where it does.
+The worker stores up to 64 KiB each of the input and response. A
+`…[truncated: N bytes]` marker means the worker clipped that field when
+saving it. Requesting the call again cannot recover the missing bytes.
 
 ---
 
