@@ -908,4 +908,16 @@ describe('install with --provider gemini|openrouter and no key (interactive TTY)
   }
 });
 
+describe('install with --provider gemini|openrouter and a saved personal key (interactive TTY)', () => {
+  for (const [provider, key] of [['gemini', 'CLAUDE_MEM_GEMINI_API_KEY'], ['openrouter', 'CLAUDE_MEM_OPENROUTER_API_KEY']] as const) {
+    it(`keeps the ${provider} key without a sign-in (#7796)`, async () => {
+      writeFileSync(settingsPath, JSON.stringify({ ...readSettings(), [key]: 'owned-personal-key' }));
+      await runInstallCommand({ provider, providerSource: 'flag' });
+      expect(pairingStarts).toEqual([]);
+      expect(opened).toEqual([]);
+      expect(readSettings()).toMatchObject({ CLAUDE_MEM_PROVIDER: provider, [key]: 'owned-personal-key' });
+    });
+  }
+});
+
 }

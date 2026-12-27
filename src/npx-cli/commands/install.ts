@@ -1695,13 +1695,7 @@ export async function promptProvider(
     ? 'CLAUDE_MEM_GEMINI_API_KEY'
     : 'CLAUDE_MEM_OPENROUTER_API_KEY';
 
-  const existingKey = getSetting(keyEnvName as keyof SettingsDefaults) as string | undefined;
-  const existingOpenRouterBaseUrl = selectedProvider === 'openrouter'
-    ? String(getSetting('CLAUDE_MEM_OPENROUTER_BASE_URL') ?? '')
-    : '';
-  const existingKeyIsCmem = selectedProvider === 'openrouter'
-    && isCmemGatewayUrl(existingOpenRouterBaseUrl);
-  if (existingKey && existingKey.trim().length > 0 && !existingKeyIsCmem) {
+  if (hasPersonalKey(selectedProvider)) {
     const wrote = mergeSettings({ CLAUDE_MEM_PROVIDER: selectedProvider });
     if (wrote) log.info(`Saved provider=${selectedProvider} to ~/.claude-mem/settings.json`);
     return selectedProvider;
@@ -2895,15 +2889,23 @@ async function promptTelemetryOptIn(): Promise<void> {
  * Whether an install still has an account question to answer.
  *
  * `--provider claude` and `--provider host` are exempt: they use the user's
- * existing local credentials and need no claude-mem account. `gemini`,
- * `openrouter` and `codex` are NOT exempt — openrouter is the transport for
- * the cmem gateway, so an explicit `openrouter` install may still be reaching
- * cmem.ai, and gemini and codex are bring-your-own providers that sign in
- * like any other. With no flag at all the provider screen can still offer
- * CMEM Pro, so login must happen first.
+ * existing local credentials and need no claude-mem account. `gemini` and
+ * `openrouter` are exempt once the worker can find a personal key: the key
+ * answers the account question. Without one they are NOT exempt —
+ * openrouter is the transport for the cmem gateway, so an explicit `openrouter`
+ * install may still be reaching cmem.ai. `codex` always signs in. With no flag
+ * at all the provider screen can still offer CMEM Pro, so login must happen first.
  */
-export function providerNeedsAccount(provider: InstallOptions['provider']): boolean {
+export function providerNeedsAccount(provider: InstallOptions['provider'], personalKey = false): boolean {
+  if (provider === 'gemini' || provider === 'openrouter') return !personalKey;
   return provider !== 'claude' && provider !== 'host';
+}
+
+/** Whether the worker would find the user's own key for this provider. A key for the cmem gateway is not one. */
+function hasPersonalKey(provider: InstallOptions['provider']): boolean {
+  if (provider !== 'gemini' && provider !== 'openrouter') return false;
+  if (provider === 'openrouter' && isCmemGatewayUrl(String(getSetting('CLAUDE_MEM_OPENROUTER_BASE_URL') ?? ''))) return false;
+  return hasPersonalProviderKey(provider, readPersistedInstallerSettings());
 }
 
 export interface InstallOptions {
@@ -3254,14 +3256,18 @@ export function validateNonInteractiveProvider(
   }
 
   if (options.provider === 'host') return;
+  if (options.provider === 'codex' && options.providerSource !== 'persisted') {
+    installerError(ErrorSeverity.ABORT, {
+      component: 'provider-sign-in',
+      phase: 'non-interactive-validation',
+      cause: new Error('--provider codex needs a cmem.ai sign-in in a browser, which a non-interactive run cannot finish.'),
+    }, summary);
+  }
   if (options.provider !== 'gemini' && options.provider !== 'openrouter') return;
   const keyName = options.provider === 'gemini'
     ? 'CLAUDE_MEM_GEMINI_API_KEY'
     : 'CLAUDE_MEM_OPENROUTER_API_KEY';
-  const key = String(getSetting(keyName as keyof SettingsDefaults) ?? '').trim();
-  const configuredCmemKey = options.provider === 'openrouter'
-    && isCmemGatewayUrl(String(getSetting('CLAUDE_MEM_OPENROUTER_BASE_URL') ?? ''));
-  if (!key || configuredCmemKey) {
+  if (!hasPersonalKey(options.provider)) {
     installerError(ErrorSeverity.ABORT, {
       component: 'provider-credentials',
       phase: 'non-interactive-validation',
@@ -4009,7 +4015,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       if (!oauthPairing) log.info(`Skipping claude-mem login: keeping the existing account and ${options.provider} configuration.`);
     } else if (isInteractive && !options.provider) {
       // Sign-in waits for the provider prompt (CMEM Pro only).
-    } else if (providerNeedsAccount(options.provider)) {
+    } else if (providerNeedsAccount(options.provider, hasPersonalKey(options.provider))) {
       oauthPairing = await requireInstallerOAuthLogin(version);
       if (!oauthPairing) {
         if (isInteractive) p.cancel('OAuth login is required to finish installation.');
@@ -4019,9 +4025,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     } else {
       const skipReason = options.provider === 'host'
         ? 'host observer uses the logged-in host agent over a local OpenAI-compatible shim.'
-        : options.providerSource === 'default'
-          ? 'no --provider was given, so memory defaults to your own Anthropic plan.'
-          : '--provider claude runs memory on your own Anthropic plan.';
+        : options.provider === 'gemini' || options.provider === 'openrouter'
+          ? `--provider ${options.provider} uses your own API key.`
+          : options.providerSource === 'default'
+            ? 'no --provider was given, so memory defaults to your own Anthropic plan.'
+            : '--provider claude runs memory on your own Anthropic plan.';
       log.info(`Skipping claude-mem login: ${skipReason}`);
     }
     const signInForCmem = async (): Promise<InstallerOAuthPairing | null> => {
