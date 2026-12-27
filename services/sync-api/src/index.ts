@@ -14,13 +14,14 @@ import {
 import type { SyncApiEnv } from "./env";
 import { formatHostForUrl, loadEnv } from "./env";
 import { startForwardProxy } from "./forward";
-import { MAX_PUSH_BODY_BYTES } from "./limits";
+import { MAX_PUSH_BODY_BYTES, MAX_REPAIR_BODY_BYTES } from "./limits";
 import {
 	decimalAtLeast,
 	drainProjection,
 	fetchProjectionWithTimeout,
 	REPAIR_DRAIN_MAX_PAGES,
 } from "./projection";
+import { readBoundedTextBody } from "./request-body";
 import { applyMigrations } from "./schema";
 import { AUTH_EXPIRED_CLOSE_CODE, SocketRegistry, type RegisteredSocket } from "./sockets";
 import {
@@ -41,7 +42,6 @@ import { CLIENT_CLOSED_REQUEST_ERROR, SYNC_HUB_BUSY_ERROR } from "./user-queue";
 const MAX_OPS_PER_PUSH = 500;
 const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]*)$/;
 const STORE_RETRY_AFTER_SECONDS = "5";
-const encoder = new TextEncoder();
 
 /**
  * Backstops on every pooled Postgres session, so no request can hold a
@@ -172,20 +172,21 @@ interface SocketData {
 	timer: ReturnType<typeof setTimeout> | null;
 }
 
-async function handlePushOps(
+export async function handlePushOps(
 	request: Request,
 	app: { env: SyncApiEnv; store: HubStore },
 	userId: string,
 	deviceId: string,
 	deviceName: string | null,
 ): Promise<Response> {
-	const raw = await request.text();
-	if (encoder.encode(raw).length > MAX_PUSH_BODY_BYTES) {
+	const bodyRead = await readBoundedTextBody(request, MAX_PUSH_BODY_BYTES);
+	if (bodyRead.kind === "too_large") {
 		return errorResponse(
 			413,
 			`request body exceeds ${MAX_PUSH_BODY_BYTES} bytes — split the batch`,
 		);
 	}
+	const raw = bodyRead.text;
 	let body: unknown;
 	try {
 		body = JSON.parse(raw);
@@ -241,10 +242,11 @@ async function handlePushOps(
 }
 
 /** Narrow origin repair protocol. Preview reads never touch cursors/devices. */
-async function handleOriginRepair(request: Request, app: { env: SyncApiEnv; store: HubStore },
+export async function handleOriginRepair(request: Request, app: { env: SyncApiEnv; store: HubStore },
 	userId: string, deviceId: string, deviceName: string | null, preview: boolean): Promise<Response> {
-	const raw = await request.text();
-	if (encoder.encode(raw).length > 520_000) return errorResponse(413, "repair request too large");
+	const bodyRead = await readBoundedTextBody(request, MAX_REPAIR_BODY_BYTES);
+	if (bodyRead.kind === "too_large") return errorResponse(413, "repair request too large");
+	const raw = bodyRead.text;
 	let body: Record<string, unknown>;
 	try { body = JSON.parse(raw); } catch { return errorResponse(400, "invalid repair JSON"); }
 	if (!body || typeof body !== "object" || Array.isArray(body)) return errorResponse(400, "invalid repair request");
