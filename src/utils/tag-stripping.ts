@@ -261,7 +261,7 @@ export function stripMemoryTagsFromJsonStrings<T>(value: T): T {
   return walk(value) as T;
 }
 
-const PROTOCOL_ONLY_TAGS = ['task-notification', 'agent-message', 'cross-session-message'] as const;
+const PROTOCOL_ONLY_TAGS = ['task-notification'] as const;
 
 const PROTOCOL_ONLY_REGEX = new RegExp(
   `^\\s*<(${PROTOCOL_ONLY_TAGS.join('|')})\\b[^>]*>(?:(?!<\\1\\b|</\\1\\b)[\\s\\S])*</\\1>\\s*$`,
@@ -278,13 +278,7 @@ const MAX_PROTOCOL_PAYLOAD_CODE_UNITS = 256 * 1024;
 export function isInternalProtocolPayload(text: string): boolean {
   if (!text) return false;
   if (text.length > MAX_PROTOCOL_PAYLOAD_CODE_UNITS) return false;
-  // Hosts wrap protocol frames with memory tags such as
-  // <system-reminder>…</system-reminder>, which capture strips before storage.
-  // Judge what remains after that same stripping, so a frame beside a reminder
-  // is still recognised as protocol-only rather than saved as a user prompt.
-  const visible = removeTagBlocks(text, TAG_NAMES);
-  if (!visible || visible.length > MAX_PROTOCOL_PAYLOAD_CODE_UNITS) return false;
-  return PROTOCOL_ONLY_REGEX.test(visible);
+  return PROTOCOL_ONLY_REGEX.test(text);
 }
 
 /**
