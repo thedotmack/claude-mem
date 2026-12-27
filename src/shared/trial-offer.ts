@@ -2,7 +2,7 @@
  * Whether to say that the free Cloud Sync trial needs no credit card. cmem.ai's admin switches that wording on and off
  * for its own pages and emails, and the installer and its setup page follow it.
  *
- * Asked only while a person is installing or on the setup page, and the request carries nothing about them. Anything
+ * Asked only during an install or on the setup page, and the request carries nothing about them. Anything
  * but a clear "no" keeps the wording: offline, slow, or an answer this version doesn't know.
  */
 const TRIAL_OFFER_URL = 'https://cmem.ai/api/public/trial-offer'
