@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { ensureMemorySubstringIndex } from '../../../src/services/sqlite/memory-substring-index.js';
+import { ensureMemorySubstringIndex, indexedMemorySubstringClause } from '../../../src/services/sqlite/memory-substring-index.js';
 
 const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
 
@@ -38,6 +38,25 @@ it('preserves observation fallback matches and paging when using indexed candida
     for (const query of queries) expect(pages(query)).toEqual(expected);
     await search.initializeMemorySubstringIndexes();
     for (const query of queries) expect(pages(query)).toEqual(expected);
+  } finally {
+    store.close();
+  }
+});
+
+it('finds fallback candidates without reading the observations table once the index is ready', async () => {
+  const store = new SessionStore(':memory:');
+  try {
+    const search = new SessionSearch(store.db);
+    const plan = () => {
+      const { clause, params } = indexedMemorySubstringClause(store.db, 'observations', 'o', 'checkpointing verifiable');
+      return (store.db.query(`EXPLAIN QUERY PLAN SELECT o.id FROM observations o WHERE ${clause}`).all(...params) as { detail: string }[])
+        .map(row => row.detail);
+    };
+    expect(plan()).toEqual(['SCAN o']);
+    await search.initializeMemorySubstringIndexes();
+    const ready = plan();
+    expect(ready.some(detail => detail.includes('observation_substring_fts'))).toBe(true);
+    expect(ready.filter(detail => /^SCAN (o|observations)\b/.test(detail))).toEqual([]);
   } finally {
     store.close();
   }
