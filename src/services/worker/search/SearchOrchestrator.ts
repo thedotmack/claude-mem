@@ -1,3 +1,4 @@
+import { preferNumericCorrections } from './numeric-decision-order.js';
 import { SessionSearch } from '../../sqlite/SessionSearch.js';
 import { SessionStore } from '../../sqlite/SessionStore.js';
 import type { DocKind } from '../../vector/doc-kind.js';
@@ -392,6 +393,7 @@ export class SearchOrchestrator {
         ? voting.map(row => keywordRowWeight(category, row as unknown as Record<string, unknown>, queryTokens))
         : undefined;
       const fused = fuseByReciprocalRank([semanticRows, voting], undefined, weights ? [undefined, weights] : undefined);
+      if (this.hybridFusion && category === 'observations') preferNumericCorrections(fused, options.query ?? '');
       const bestKeywordMatchWaits = waiting.length > 0 && waiting[0] === voters[0];
       // With fusion off, no keyword match goes ahead of the best match by meaning.
       const ranked = this.hybridFusion && bestKeywordMatchWaits ? takeTurns(waiting, fused) : takeTurns(fused, waiting);

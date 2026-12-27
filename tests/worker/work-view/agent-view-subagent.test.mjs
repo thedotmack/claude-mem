@@ -93,7 +93,18 @@ test('an observation after the stop means the subagent resumed', () => {
 test('a captured tool call after the stop also means the subagent resumed', () => {
   const toolActivity = [{ platform_source: session.platform_source, content_session_id: session.content_session_id, agent_id: SUB, last_epoch: NOW - 100 * MIN }];
   const sub = subagentOf(viewFor({ entries: [stopEntry(1, NOW - 110 * MIN)], toolActivity }));
-  assert.notEqual(sub.presence.status, 'finished');
+  assert.equal(sub.presence.status, 'quiet');
+  assert.equal(sub.presence.lastActivityAt, new Date(NOW - 100 * MIN).toISOString());
+});
+
+test('recent tool activity advances only the subagent in the presence order', () => {
+  const observations = [...baseObservations(), observation(null, 5, NOW - 10 * MIN)];
+  const toolActivity = [{ platform_source: session.platform_source, content_session_id: session.content_session_id, agent_id: SUB, last_epoch: NOW - MIN }];
+  const view = viewFor({ observations, toolActivity });
+  assert.equal(view.agents[0], subagentOf(view));
+  assert.equal(mainOf(view).presence.lastActivityAt, new Date(NOW - 10 * MIN).toISOString());
+  observations.push(observation(SUB, 5, NOW));
+  assert.equal(subagentOf(viewFor({ observations, toolActivity })).presence.lastActivityAt, new Date(NOW).toISOString());
 });
 
 test('a foreground Agent call that returned is a recorded finish without any stop row', () => {
