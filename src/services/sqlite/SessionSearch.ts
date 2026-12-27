@@ -155,6 +155,8 @@ type AnyTermFtsTable = 'observations_fts' | 'session_summaries_fts';
 export interface KeywordSearchResult<T> {
   rows: T[];
   widened: boolean;
+  /** Ordered observation IDs per decision in the bounded keyword window, for hybrid ranking. */
+  decisionChains?: number[][];
 }
 
 /** Rows of an FTS table holding a word, and the table's row count, for one any-term query. */
@@ -1002,6 +1004,7 @@ export class SessionSearch {
       }
 
       const isRelevance = orderBy === 'relevance';
+      const decisionChains: number[][] = [];
       const named = matchNamedFiles(query, words => ({
         clause: 'o.id IN (SELECT rowid FROM observations_fts WHERE observations_fts MATCH ?)',
         params: [SessionSearch.buildFTSMatchQuery(words)],
@@ -1024,7 +1027,7 @@ export class SessionSearch {
             headRows => reorderDecisionChains(
               headRows.map(row => ({ row, score: 1 })),
               query,
-              { isExactMatch: true },
+              { isExactMatch: true, orderedChains: decisionChains },
             ).map(entry => entry.row),
           );
         } else {
@@ -1039,7 +1042,11 @@ export class SessionSearch {
       }
       // An empty page past the end of real FTS matches stays empty.
       if (exactRows !== null) {
-        return { rows: exactRows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
+        return {
+          rows: exactRows.map(row => SessionSearch.projectObservationRow(row)),
+          widened: false,
+          ...(decisionChains.length > 0 && { decisionChains }),
+        };
       }
       // No FTS match at all. unicode61 folds a Latin run glued to ideographs (`payload优先使用LLM`)
       // into one token that no FTS term can reach, so answer by substring, the same way queries in
@@ -1053,11 +1060,15 @@ export class SessionSearch {
       const { topicTokens, workspaceWords } = this.queryTopicContext(query, filters);
       const widenedRows = topicTokens.length > 0
         ? this.searchObservationTopics<ObservationSearchResult & { metadata?: unknown }>(
-            sql, query, topicTokens, workspaceWords, params, limit, offset, isRelevance,
+            sql, query, topicTokens, workspaceWords, params, limit, offset, isRelevance, decisionChains,
           )
         : this.searchFtsAnyTerm<ObservationSearchResult & { metadata?: unknown }>(sql, query, params, limit, offset, 'observations_fts');
       if (widenedRows) {
-        return { rows: widenedRows.map(row => SessionSearch.projectObservationRow(row)), widened: true };
+        return {
+          rows: widenedRows.map(row => SessionSearch.projectObservationRow(row)),
+          widened: true,
+          ...(decisionChains.length > 0 && { decisionChains }),
+        };
       }
       return { rows: substringRows, widened: false };
     }
@@ -1312,6 +1323,7 @@ export class SessionSearch {
     limit: number,
     offset: number,
     isRelevance: boolean,
+    decisionChains: number[][],
   ): T[] | null {
     const queryTokens = (query.match(/\S+/g) ?? []).filter(token => /[\p{L}\p{N}]/u.test(token));
     if (queryTokens.length === 2 && topicTokens.length === 2) return null;
@@ -1338,7 +1350,7 @@ export class SessionSearch {
           headRows => reorderDecisionChains(
             headRows.map(row => ({ row, score: countMatchedTopicTerms(row, topicTokens) })),
             query,
-            { isExactMatch: false, qTopicToks: topicTokens, wsCommon: workspaceWords },
+            { isExactMatch: false, qTopicToks: topicTokens, wsCommon: workspaceWords, orderedChains: decisionChains },
           ).map(entry => entry.row),
         );
         if (reordered !== null) return reordered;

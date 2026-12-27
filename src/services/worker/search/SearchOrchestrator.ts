@@ -130,6 +130,27 @@ function takeTurns<T>(first: T[], second: T[]): T[] {
     (_, index) => [...first.slice(index, index + 1), ...second.slice(index, index + 1)]).flat();
 }
 
+/**
+ * A strong match for the name of a past choice can undo the order SQLite
+ * picked for "what did we use before X?". Keep the fused positions of each
+ * decision, filling just those slots in the requested order. Only use the
+ * fixed keyword voters so a deeper page cannot change an earlier one.
+ */
+function keepDecisionOrder<T extends { id: number }>(ranked: T[], voters: T[], chains: number[][]): void {
+  const eligible = new Set(voters.map(row => row.id));
+  const slots = new Map<number, number>();
+  ranked.forEach((row, index) => {
+    if (eligible.has(row.id)) slots.set(row.id, index);
+  });
+  for (const chain of chains) {
+    const positions = chain.map(id => slots.get(id)).filter((index): index is number => index !== undefined);
+    if (positions.length < 2) continue;
+    const ordered = positions.map(index => ranked[index]);
+    positions.sort((a, b) => a - b);
+    for (let i = 0; i < positions.length; i++) ranked[positions[i]] = ordered[i];
+  }
+}
+
 export class SearchOrchestrator {
   private sqliteStrategy: SQLiteSearchStrategy;
   private hybridStrategy: HybridSearchStrategy | null = null;
@@ -395,6 +416,9 @@ export class SearchOrchestrator {
       const bestKeywordMatchWaits = waiting.length > 0 && waiting[0] === voters[0];
       // With fusion off, no keyword match goes ahead of the best match by meaning.
       const ranked = this.hybridFusion && bestKeywordMatchWaits ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
+      if (this.hybridFusion && category === 'observations' && semanticRows.length > 0 && keyword.decisionChains) {
+        keepDecisionOrder(ranked, voters, keyword.decisionChains);
+      }
       const seen = new Set<number>();
       // Read at least `end` keyword rows above. Until that leg is exhausted,
       // its union with the ranked prefix already fills the page, so semantic
