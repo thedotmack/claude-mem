@@ -107,6 +107,45 @@ test('recent tool activity advances only the subagent in the presence order', ()
   assert.equal(subagentOf(viewFor({ observations, toolActivity })).presence.lastActivityAt, new Date(NOW).toISOString());
 });
 
+test('a new background launch supersedes the previous stop without moving past activity to the new request', () => {
+  const resumed = { ...asyncLaunch, id: 180322, prompt_number: 5, created_at_epoch: NOW - MIN, description: 'Check the release' };
+  const launches = [resumed, asyncLaunch];
+  const entries = [stopEntry(1, NOW - 110 * MIN)];
+  const previous = baseObservations().reverse();
+  const child = subagentOf(viewFor({ entries, launches, observations: previous }));
+  assert.equal(child.presence.status, 'recent');
+  assert.equal(child.presence.lastActivityAt, new Date(resumed.created_at_epoch).toISOString());
+  assert.equal(child.canMarkFinished, true);
+  assert.equal(child.launch.description, resumed.description);
+  const requestKey = (number) => JSON.stringify(['request', 'claude', String(session.id), number]);
+  assert.equal(child.work[0].request.key, requestKey(2));
+  assert.equal(child.work[0].request.text, asyncLaunch.description);
+
+  // Both observations carry the parent's prompt 5, on opposite sides of the relaunch.
+  const observations = [observation(SUB, 5, NOW - 1000, 'Checked the release'), ...previous];
+  const updated = subagentOf(viewFor({ entries, launches, observations }));
+  assert.equal(updated.work.length, 1);
+  assert.equal(updated.work[0].request.key, requestKey(5));
+  assert.deepEqual(updated.activity.map(item => item.requestKey), [5, 2, 2, 2, 2].map(requestKey));
+  const stopped = subagentOf(viewFor({ entries: [...entries, stopEntry(2, NOW)], launches, observations }));
+  assert.equal(stopped.presence.status, 'finished');
+  assert.equal(stopped.presence.finishedAt, new Date(NOW).toISOString());
+});
+
+test('a delayed launch row cannot outrank a newer launch or attribute work before it', () => {
+  const resumed = { ...asyncLaunch, id: 180320, prompt_number: 5, created_at_epoch: NOW - MIN, description: 'Review the release' };
+  const entries = [stopEntry(1, NOW - 110 * MIN, 'owner-marked-finished')];
+  const child = subagentOf(viewFor({ entries, launches: [asyncLaunch, resumed] }));
+  assert.equal(child.presence.status, 'recent');
+  assert.equal(child.launch.description, resumed.description);
+
+  // The stop still proves a resume when the original launch has aged out.
+  const partial = subagentOf(viewFor({ entries, launches: [resumed] }));
+  assert.equal(partial.work[0].request.key, null);
+  assert.equal(partial.work[0].request.source, 'observation-title');
+  assert.deepEqual(partial.activity.map(item => item.requestKey), [null, null, null, null]);
+});
+
 test('a foreground Agent call that returned is a recorded finish without any stop row', () => {
   const foreground = {
     ...asyncLaunch, created_at_epoch: NOW - 100 * MIN, status: 'completed', is_async: null,
