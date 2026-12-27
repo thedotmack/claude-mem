@@ -241,6 +241,8 @@ export function createToolUsesSchema(db: Database): void {
       PRIMARY KEY (platform_source, content_session_id, tool_use_id, observation_id)
     ) WITHOUT ROWID
   `);
+  // Reading a selected observation needs the reverse of the per-call primary key.
+  db.run('CREATE INDEX IF NOT EXISTS idx_tool_use_batches_observation_id ON tool_use_observation_batches(observation_id)');
   db.run(`
     CREATE TRIGGER IF NOT EXISTS tool_use_observation_batches_follow_tool_use
     AFTER DELETE ON tool_uses
@@ -425,21 +427,27 @@ function mapPlatformFilter(platformSource: string | undefined): { clause: string
 export const TOOL_USES_BATCH_DEFAULT_ROWS = 100;
 
 /**
- * Only the selected observations can lead to raw tool calls. A link points to
- * the first observation of a batch, not to a single fact within it. Check the
- * originating session as well: a repeat may link to an older canonical row.
+ * Calls belong to a batch, not to a single fact. Older batches recorded only
+ * the first observation. Check the originating session as well: a repeat may
+ * link to an older canonical row.
  */
 export function withLinkedToolUses<T extends { id: number }>(db: Database, observations: T[], projects: string[]) {
   const scope = projects.length ? projectScopeSql('t', projects, { includeMerged: false }) : null;
-  // One indexed seek per selected row. Show as many calls as get_tool_uses
-  // can display at once, plus one to tell the reader when there are more.
+  // IN counts a call only once even when both indexes point to the first
+  // observation. Apply the display limit after checking the raw project scope.
   const shown = MCP_TOOL_CALLS_SHOWN;
   const lookup = db.prepare(`
     SELECT t.id, substr(t.tool_name, 1, 64) AS tool_name
     FROM observations o
     JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
-    JOIN tool_uses t INDEXED BY idx_tool_uses_observation_id ON t.observation_id = o.id
-    WHERE o.id = ? AND t.project = o.project COLLATE NOCASE
+    JOIN tool_uses t ON t.id IN (
+      SELECT id FROM tool_uses WHERE observation_id = ?1
+      UNION ALL
+      SELECT u.id FROM tool_use_observation_batches b
+      JOIN tool_uses u USING (platform_source, content_session_id, tool_use_id)
+      WHERE b.observation_id = ?1
+    )
+    WHERE o.id = ?1 AND t.project = o.project COLLATE NOCASE
       AND t.content_session_id = s.content_session_id AND t.platform_source = s.platform_source
       ${scope ? `AND ${scope.sql}` : ''}
     ORDER BY t.id DESC LIMIT ?
