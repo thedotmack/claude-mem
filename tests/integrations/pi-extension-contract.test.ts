@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import extension, { extractTextContent, type PiExtensionAPI } from '../../src/integrations/pi-extension/index.js';
@@ -48,7 +48,10 @@ beforeEach(() => {
     calls.push({ route: url.pathname, url, body });
     if (url.pathname === '/api/sessions/native-prompt-capability') return capabilityResponse();
     if (url.pathname === '/api/sessions/init') return initResponse(body);
-    if (url.pathname === '/api/context/inject') return new Response('Useful project memory');
+    if (url.pathname === '/api/context/inject') {
+      const name = url.searchParams.get('headBranch');
+      return new Response(name ? 'memory on ' + name : 'Useful project memory');
+    }
     return Response.json({ content: [{ type: 'text', text: 'Found memory' }] });
   }) as typeof fetch;
   extension({ on: (name, handler) => handlers.set(name, handler), registerTool: tool => tools.set(tool.name, tool) } as PiExtensionAPI);
@@ -141,6 +144,83 @@ describe('native Pi capture', () => {
     ]);
     expect(calls.find(call => call.route === '/api/sessions/observations')?.body).toMatchObject({ tool_use_id: 'tool-7', tool_response: 'file text', telemetryToolEpochMs: 1234 });
     expect(calls.at(-1)?.body.last_assistant_message).toBe('The fix works');
+  });
+
+  function piCheckout() {
+    const git = join(tempDataDir, '.git');
+    mkdirSync(join(git, 'refs', 'heads'), { recursive: true });
+    const first = 'a'.repeat(40);
+    const next = 'b'.repeat(40);
+    writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/topic');
+    writeFileSync(join(git, 'refs/heads/topic'), first);
+    writeFileSync(join(git, 'refs/heads/main'), next);
+    return { git, first, next };
+  }
+
+  it('keeps the startup block through commits but reads the current branch for Pi requests and tools', async () => {
+    const { git, first, next } = piCheckout();
+    useSession('checkout', tempDataDir);
+    await emit('session_start');
+    expect((await ask('Compare builds', 'compare')).messages[0].content).toContain('memory on topic');
+    writeFileSync(join(git, 'refs/heads/topic'), next);
+    await request();
+    await tools.get('mem_search').execute('find', { query: 'build' });
+
+    writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/main');
+    expect((await request()).messages[0].content).toContain('memory on main');
+    await tools.get('mem_timeline').execute('around', { anchor: 1 });
+    expect(calls.filter(c => ['/api/context/inject', '/api/search', '/api/timeline'].includes(c.route))
+      .map(({ route, url }) => [route, ...['headRepo', 'headBranch', 'headSha'].map(k => url.searchParams.get(k))]))
+      .toEqual([
+        ['/api/context/inject', tempDataDir, 'topic', first],
+        ['/api/search', tempDataDir, 'topic', next],
+        ['/api/context/inject', tempDataDir, 'main', next],
+        ['/api/timeline', tempDataDir, 'main', next],
+      ]);
+    expect(inits()).toHaveLength(1);
+  });
+
+  it('uses the checkout of the calling tool without an automatic capture session', async () => {
+    const { first } = piCheckout();
+    await tools.get('mem_search').execute('find', { query: 'build' }, undefined, undefined, { cwd: tempDataDir });
+    const query = calls.find(c => c.route === '/api/search')!.url.searchParams;
+    expect([query.get('headRepo'), query.get('headBranch'), query.get('headSha')]).toEqual([tempDataDir, 'topic', first]);
+  });
+
+  it('drops a late Pi context if the checkout changes again during the read', async () => {
+    const { git } = piCheckout();
+    useSession('switch', tempDataDir);
+    await emit('session_start');
+    await ask('Compare builds', 'compare');
+    writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/main');
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+      const response = await fetch(...args);
+      writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/topic');
+      return response;
+    }) as typeof fetch;
+    expect(await request()).toBeUndefined();
+    expect((await request()).messages[0].content).toContain('memory on topic');
+  });
+
+  it('attributes queued Pi successes, failures and summaries before a checkout switch', async () => {
+    const { git, first: sha } = piCheckout();
+    useSession('queued', tempDataDir);
+    await emit('session_start');
+    await ask('Read the file', 'read');
+    const pending = [
+      emit('tool_result', { toolName: 'read', toolCallId: 'ok', content: 'file text' }),
+      emit('message_end', { message: { role: 'toolResult', isError: true, toolName: 'edit', toolCallId: 'err', content: 'failed' } }),
+      emit('agent_end'),
+    ];
+    writeFileSync(join(git, 'HEAD'), 'b'.repeat(40));
+    await Promise.all(pending);
+    expect(calls.filter(c => c.route === '/api/sessions/observations' || c.route === '/api/sessions/summarize')
+      .map(({ route, body }) => [route, body.branch, body.commitSha])).toEqual([
+        ['/api/sessions/observations', 'topic', sha],
+        ['/api/sessions/observations', 'topic', sha],
+        ['/api/sessions/summarize', 'topic', sha],
+      ]);
   });
 
   it('uses actual switched/forked SID and cwd without reusing the previous prompt', async () => {
