@@ -81,6 +81,7 @@ export function WorkspaceScreen({ suggestions, branch, handoff, saveHandoff, bac
   const [savingHandoff, setSavingHandoff] = useState(false)
   const [query, setQuery] = useState('')
   const [queryCut, setQueryCut] = useState(false)
+  const latestSearch = useRef(0)
   const [results, setResults] = useState<MemoryResult[]>([])
   const [notes, setNotes] = useState<KeptNote[]>([])
   const [status, setStatus] = useState<UiMessage | null>(null)
@@ -97,10 +98,15 @@ export function WorkspaceScreen({ suggestions, branch, handoff, saveHandoff, bac
   const run = async (text: string) => {
     const trimmed = text.trim()
     if (!trimmed) { inputRef.current?.focus(); return }
+    const request = ++latestSearch.current
     report(uiMessage('Searching your memory…'))
     let found: MemoryResult[]
     try { found = (await search(trimmed)).filter((record) => !notes.some((note) => note.record.id === record.id)) }
-    catch (error) { fail('Couldn’t search your memory.', error); return }
+    catch (error) {
+      if (request === latestSearch.current) fail('Couldn’t search your memory.', error)
+      return
+    }
+    if (request !== latestSearch.current) return
     setResults(found)
     report(found.length === 0 ? uiMessage('No matching memories found.') : found.length === 1 ? uiMessage('1 memory found across your projects.') : uiMessage('{count} memories found across your projects.', { count: found.length }))
   }
