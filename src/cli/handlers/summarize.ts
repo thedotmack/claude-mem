@@ -258,7 +258,9 @@ export const summarizeHandler: EventHandler = {
           ? antigravityStopTurn(transcriptPath, input.prompt, sessionId)
           : input.platform === 'codex'
             ? extractCodexAssistantTurn(transcriptPath, input.turnId)
-            : extractLastAssistantTurn(transcriptPath, true);
+            : extractLastAssistantTurn(transcriptPath, true, {
+                currentTurnOnly: platformSource === 'claude' || platformSource === 'cursor',
+              });
         lastAssistantMessage = stripMemoryTags(turn.text);
         observedModel = turn.model;
       } catch (err) {

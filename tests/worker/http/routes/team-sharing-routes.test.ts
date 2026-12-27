@@ -134,6 +134,17 @@ describe('reading what a TeamBrain gets from this computer', () => {
     expect(await read()).toEqual({ configured: false });
     settings = { CLAUDE_MEM_TEAMBRAIN_URL: upstream.origin, CLAUDE_MEM_TEAMBRAIN_TEAM_ID: 'gone',
       CLAUDE_MEM_CLOUD_SYNC_TOKEN: MOCK_SEAT_SETUP_TOKEN, CLAUDE_MEM_CLOUD_SYNC_USER_ID: MOCK_SEAT_USER_ID };
+    upstream.state.teams = [];
+    expect((await fetch(url)).status).toBe(404);
+  });
+
+  it('recovers only an implicit read with exactly one membership, never an explicit read or write', async () => {
+    settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID = 'gone';
+    expect((await read()).team?.id).toBe(TEAM.id);
+    expect((await fetch(url + '?team_id=gone')).status).toBe(404);
+    expect((await save({ teamId: 'gone', projects: null })).status).toBe(404);
+    expect(upstream.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
+    upstream.state.teams = [TEAM, { ...TEAM, id: 'team_2' }];
     expect((await fetch(url)).status).toBe(404);
   });
 

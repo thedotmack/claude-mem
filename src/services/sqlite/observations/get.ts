@@ -2,6 +2,7 @@
 import { Database } from 'bun:sqlite';
 import { projectReadKeys, projectScopeSql } from '../project-read-keys.js';
 import { asMs } from '../../telemetry/common.js';
+import { branchScopeSql, type BranchScope } from '../../git/branch-visibility.js';
 import type { ObservationRecord } from '../../../types/database.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../../shared/platform-source.js';
 import { logger } from '../../../utils/logger.js';
@@ -9,7 +10,7 @@ import { logger } from '../../../utils/logger.js';
 export function getObservationsByFilePath(
   db: Database,
   filePath: string | string[],
-  options?: { projects?: string[]; limit?: number; platformSource?: string }
+  options?: { projects?: string[]; limit?: number; platformSource?: string; branchScope?: BranchScope | null }
 ): ObservationRecord[] {
   const rawLimit = options?.limit;
   const limit = Number.isInteger(rawLimit) && (rawLimit as number) > 0
@@ -66,6 +67,8 @@ export function getObservationsByFilePath(
     params.push(normalizePlatformSource(options.platformSource));
   }
 
+  const branchFilter = branchScopeSql('o.commit_sha', options?.branchScope);
+  if (branchFilter) params.push(...branchFilter.params);
   params.push(limit);
 
   // observation_files holds one row per path an observation reads or modifies,
@@ -79,6 +82,7 @@ export function getObservationsByFilePath(
     WHERE f.path IN (${pathPlaceholders})
     ${projectClause}
     ${platformClause}
+    ${branchFilter ? `AND ${branchFilter.sql}` : ''}
     ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC
     LIMIT ?
   `);

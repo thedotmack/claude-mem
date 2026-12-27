@@ -744,6 +744,25 @@ describe('PreToolUse memory lookups carry the calling platform source', () => {
     expect(workerFallbackCalls[0].url).toStartWith('/api/observations/by-file?');
   });
 
+  it('sends the checkout head for both file history and native memory lookups unless disabled', async () => {
+    mkdirSync(join(tmpDir, '.git', 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(tmpDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(tmpDir, '.git', 'refs', 'heads', 'main'), 'a'.repeat(40));
+    for (const enabled of [true, false]) {
+      runtimeSettings = { CLAUDE_MEM_BRANCH_SCOPED_MEMORY: String(enabled) };
+      workerFallbackCalls.length = 0;
+      await fileContextHandler.execute(inputFor('Read'));
+      await memorySearchHandler.execute(inputFor('memory_search'));
+      expect(workerFallbackCalls).toHaveLength(2);
+      for (const { url } of workerFallbackCalls) {
+        const params = new URL(url, 'http://worker').searchParams;
+        expect(params.get('headRepo')).toBe(enabled ? tmpDir : null);
+        expect(params.get('headBranch')).toBe(enabled ? 'main' : null);
+        expect(params.get('headSha')).toBe(enabled ? 'a'.repeat(40) : null);
+      }
+    }
+  });
+
   it('scopes the memory-search worker request to the calling harness', async () => {
     await memorySearchHandler.execute(inputFor('memory_search'));
 
