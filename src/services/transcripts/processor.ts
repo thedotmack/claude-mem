@@ -630,6 +630,9 @@ export class TranscriptEventProcessor {
         prompt,
         platform: session.platformSource,
         ...(turnId ? { turnId } : {}),
+        // A Codex child receives its parent's briefing as a user message.
+        // A watch seat alone is not evidence of a child thread.
+        ...(session.subagent?.agentType ? { agentId: session.sessionId, agentType: session.subagent.agentType } : {}),
         eventOccurredAtEpochMs,
       });
     } catch (error: unknown) {
