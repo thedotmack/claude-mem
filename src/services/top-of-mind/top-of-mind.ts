@@ -974,7 +974,8 @@ export function formatTopOfMindListing(ranked: readonly RankedTopOfMindItem[], h
     const walk = (item: RankedTopOfMindItem, depth: number, path: Set<string>): void => {
       const indent = '  '.repeat(depth);
       const words = item.text === topOfMindNodeTitle(item) ? '' : `: ${item.text}`;
-      lines.push(`${indent}- ${topOfMindNodeTitle(item)}${words} (${topOfMindNodeLink(item.node!)})`);
+      const learned = item.setBy === 'layer3' ? ' (learned from past work, not confirmed)' : '';
+      lines.push(`${indent}- ${topOfMindNodeTitle(item)}${words} (${topOfMindNodeLink(item.node!)})${learned}`);
       for (const link of item.links ?? []) lines.push(`${indent}  → ${topOfMindNodeLink(link)}`);
       if (path.has(item.node!)) return;
       const next = new Set(path).add(item.node!);

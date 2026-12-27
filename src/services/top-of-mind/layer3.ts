@@ -352,7 +352,7 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
 
   // Steps only: the quotes proved them and are never stored.
   const steps = findings.map((finding, index) => `${index + 1}. ${topOfMindLine(redactSecrets(finding.text))}`).join('\n');
-  const narrative = `${steps}\n\nLearned by layer 3 from past work on ${day(at)}. Not confirmed.`.slice(0, TOP_OF_MIND_NARRATIVE_MAX_CHARS);
+  const narrative = `${steps}\n\nLearned by layer 3 from past work on ${day(at)}.`.slice(0, TOP_OF_MIND_NARRATIVE_MAX_CHARS);
   const sourceEventIds = [...new Set(findings.flatMap(finding => finding.sourceEventIds))].sort((a, b) => a - b);
   const sourceTurns = [...new Map(page.events.filter(event => sourceEventIds.includes(event.eventId))
     .map(event => [`${event.sessionDbId}:${event.promptNumber}`, { session_db_id: event.sessionDbId, prompt_number: event.promptNumber }])).values()];

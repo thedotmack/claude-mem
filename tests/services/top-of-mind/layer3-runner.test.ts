@@ -107,7 +107,7 @@ describe('runLayer3: what it writes', () => {
       kind: 'how', node: learnedNodeKey('rotate the signing key'), setBy: 'layer3', status: 'on', parent: null,
       title: 'rotate the signing key', text: 'rotate the signing key', key: expect.stringMatching(/^layer3:[0-9a-f]{16}$/),
     });
-    expect(node.narrative).toStartWith('1. Run scripts/rotate-key.sh --env prod\n\nLearned by layer 3 from past work on 2026-12-27. Not confirmed.');
+    expect(node.narrative).toStartWith('1. Run scripts/rotate-key.sh --env prod\n\nLearned by layer 3 from past work on 2026-12-27.');
     expect(node.sources).toHaveLength(1);
     const row = store.db.prepare('SELECT narrative, metadata FROM observations WHERE id = ?').get(node.markObservationId!) as { narrative: string; metadata: string };
     expect(row.metadata).not.toContain('"quote"');
