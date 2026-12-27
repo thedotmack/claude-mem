@@ -3,6 +3,10 @@ import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../m
 export const settingsRu: Record<string, string> & MeaningSearchTranslations = {
   "Top of mind": "На виду",
   "Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "Перед каждым запросом одним быстрым вызовом модели памяти сверяет с ним правила и инструменты, которые вы отметили «на виду», и добавляет подходящие. Если ничего не отмечено, вызова нет. Выключите, чтобы пропускать эту проверку.",
+  "Learn missing how-to steps": "Изучать недостающие шаги",
+  "When a prompt asks for a job your how-to graph does not cover, re-read that turn and earlier ones after it ends with one model call, and save the steps it finds as a how-to node marked as learned. Turn this off to never re-read.": "Когда запрос просит задачу, которой нет в вашем графе инструкций, после окончания хода одним вызовом модели перечитывает этот ход и более ранние и сохраняет найденные шаги как узел инструкции с пометкой «выучено». Выключите, чтобы никогда не перечитывать.",
+  "Paid learning runs per day": "Платных изучений в день",
+  "Local Ollama is used first and costs nothing. Without it, at most this many runs a day use your own memory provider, one request each ({min}-{max}; 0 means Ollama only).": "Сначала используется локальная Ollama, это бесплатно. Без неё не больше стольких запусков в день идут через вашего собственного провайдера памяти, по одному запросу ({min}-{max}; 0 — только Ollama).",
   'Pause repository recall': 'Приостановить подсказки по репозиторию',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'Не добавлять локальные пути и символы в запросы к модели. Индексация продолжится. Добавьте папки командой claude-mem repo-index setup или остановите обновление командой claude-mem repo-index disable.',
   'never': 'никогда',

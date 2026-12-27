@@ -32,13 +32,13 @@ shared contract it copies) first and tell the other side.
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | `1` | |
-| `event` | `mark`, `repeat`, `correction`, `miss` | `repeat` and `correction` also carry the whole item state, so one row per write |
+| `event` | `mark`, `repeat`, `correction`, `miss`, `layer3` | `repeat` and `correction` also carry the whole item state, so one row per write. `layer3` is one layer 3 run's record; it adds no item |
 | `event_id` | string (uuid) | Also the write's `sourceEventKey` |
 | `at_epoch` | number | ms |
 | `item_id` | string | See item ids |
 | `kind` | `rule`, `tool`, `how` | `how` is new; older readers skip it |
 | `status` | `on`, `off` | |
-| `set_by` | `owner`, `agent`, `my-rules` | |
+| `set_by` | `owner`, `agent`, `my-rules`, `layer3` | `layer3`: a how node learned from past work (see Layer 3). Callers of the mark route cannot set it. Older readers skip it |
 | `text` | string | One line, ≤ 280 chars |
 | `title` | string or null | A how node's name, e.g. "publish a blog post" |
 | `skill` | string or null | As in version 1 |
@@ -52,6 +52,7 @@ shared contract it copies) first and tell the other side.
 | `import` | `{graph, version, hash}` or null | Set by the import |
 | `job` | string | Miss only: the job in a few words, ≤ 200 chars |
 | `content_session_id`, `prompt_number`, `source_project`, `platform_source` | | Miss only |
+| `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`learned`, `nothing_found`, `failed`, `turned_off_cap`, `turned_off_sources`), `runner` (`ollama`, `configured`, `none`), `calls` (0 or 1), `miss_event_ids`, `learned_item_id`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `runner` |
 
 ### Item ids
 
@@ -174,6 +175,57 @@ Top of mind for this prompt:
 
 Children are listed by key. "ok thanks", answer `{"matches":[],"miss":""}`:
 `''`, outcome `no_match`, no events.
+
+A how node layer 3 learned ends its line with `(learned from past work, not
+confirmed)`, and its corpus header with `learned, not confirmed`, until the
+owner or an agent marks it again.
+
+## Layer 3: re-observe a real miss and write what it finds
+
+When a prompt asked for a job no how node covers, the ask writes one `miss`
+(above). Layer 3 turns that miss into a how node the next question can match.
+
+- **When.** The summarize ingest calls `onTurnArchived` right after the turn's
+  reply is archived, never awaited (`shared.ts`). The run waits 30 seconds (and
+  again, up to three times, while the session still has observer work), then
+  looks up the turn's miss. Only a miss this device wrote with the turn's
+  session and prompt number counts. "Nothing applies", a timeout, a pulled
+  miss and a miss from an agent's own `top_of_mind` call (no turn; counted as
+  `skipped_no_turn`) start nothing.
+- **What it reads.** One page: the missed turn's archived events first
+  (including tool calls and results), then earlier archived turns that match
+  the job's words, at most 16 events and 12,000 characters, plus up to 8
+  titles of those turns' observations.
+- **One call.** "How was this job done, with exact quotes." The answer is the
+  archive's findings format, checked by the archive's own `verify`: every quote
+  must be in a cited event. Anything unverifiable writes a `failed` record and
+  nothing else. No retries.
+- **What it writes.** A learned how node: `kind: how`, `set_by: layer3`, node
+  `learned-<words>-<6 hex>` from the job's words (the same on every device),
+  `text`/`title` the job, the narrative the verified steps (never the quotes;
+  secrets redacted), `sources` the cited observations. Plus one `layer3` run
+  record. Both are ordinary `__top_of_mind__` observations, so they sync like
+  every other top-of-mind row and the corpus appends the node.
+- **Spend.** Local Ollama first (loopback only, cloud models refused): free.
+  Else the user's own configured observer (TITANS' request path, summary tier),
+  only while today's paid runs are under
+  `CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY` (default 5, 0 to 50; 0 means
+  Ollama only) and observer health is fine. One request of about 3,750 tokens
+  in, a few hundred out.
+- **Not twice.** A job learned, or searched with nothing found on this device,
+  in the last 7 days is skipped; after that a new miss re-learns into the same
+  node. The words never decide that a job is covered: the model's miss does.
+  A node the owner turned off is never re-learned.
+- **Bounded.** At most 30 learned nodes are on; the 31st turns off the one
+  shown longest ago (never an owner node). A learned node whose archived
+  sources are all deleted on the device that learned it is turned off at that
+  device's next run. Both offs sync. One run at a time, at most 8 turns
+  waiting; nothing is persisted for replay and nothing runs at startup.
+- **Confirming.** Any later mark of the node by the owner or an agent removes
+  the "not confirmed" label and keeps the steps. `status: off` takes it out.
+- **Telemetry.** `top_of_mind_layer3`: outcome, runner, calls, evidence size,
+  tokens when reported. Never the job, the prompt, the steps, an id, a project
+  or a model.
 
 ## cmem.ai follow-up (claude-mem-pro): "Top of mind reads observation marks"
 

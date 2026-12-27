@@ -16,6 +16,8 @@ import {
 import type { ChatObserver } from '../../../src/services/history-import/replay.js';
 import type { ConversationObserverInput } from '../../../src/services/worker/conversation-observation.js';
 import type { ObserverHealthState } from '../../../src/shared/observer-health.js';
+import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
+import { SETTINGS_SCHEMA } from '../../../src/shared/settings-schema.js';
 
 const NOW = Date.parse('2026-12-27T15:00:00Z');
 const DAY = 86_400_000;
@@ -242,6 +244,13 @@ describe('runLayer3: runner and spend', () => {
     expect((await runLayer3(deps({ configured, readHealth: () => unhealthy }), turn(), miss('rotate the signing key'))).outcome).toBe('skipped_unhealthy');
     expect((await runLayer3(deps(), turn(), miss('restart the gateway'))).outcome).toBe('skipped_no_runner');
     expect(configuredCalls).toEqual([]);
+  });
+
+  it('ships on, with a provisional cap of 5 paid runs a day, settable 0 to 50', () => {
+    const defaults = SettingsDefaultsManager.getAllDefaults();
+    expect(defaults.CLAUDE_MEM_TOP_OF_MIND_LAYER3).toBe('true');
+    expect(defaults.CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY).toBe('5');
+    expect(SETTINGS_SCHEMA.CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY).toMatchObject({ kind: 'count', min: 0, max: 50 });
   });
 
   it('reads the cap one way', () => {
