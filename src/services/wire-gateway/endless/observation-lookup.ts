@@ -17,7 +17,7 @@
 //
 // The worker is asked through POST /api/wire/tool-observations, which
 // answers with every observation of the batch each linked tool use was
-// summarized in (tool_use_batch_observations; tool_uses.observation_id
+// summarized in (tool_use_observation_batches; tool_uses.observation_id
 // alone names only the batch's first), of which the gateway reads the id and
 // the timeline row the worker rendered in the asked format, and never the
 // tools' bodies. It is a loopback call, made over

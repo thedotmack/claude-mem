@@ -12,8 +12,6 @@ import {
   magpieFollowerActivity,
   magpieFollowerRequest,
   requestMagpieFollowerState,
-  startingMagpieFollowerState,
-  writeMagpieFollowerState,
 } from '../../src/services/wire-gateway/ingest/magpie-follower.js';
 import { addWireGatewayRoute } from '../../src/services/wire-gateway/routes.js';
 import { runWireMagpieCli } from '../../src/services/wire-gateway/WireGatewayService.js';
@@ -53,9 +51,9 @@ function turnsFile(session: string, date = '2026-10-23'): string {
 }
 
 /** magpie GatewayTurn lines (internal/sessions/gateway.go:37-46): a prompt that calls a tool, then the reply after its result. */
-function promptLine(agent: string, session: string, prompt: string): string {
+function promptLine(agent: string, session: string, prompt: string, time = new Date().toISOString()): string {
   return JSON.stringify({
-    agent, session, time: '2026-10-23T10:00:00Z', model: 'gpt-6', status: 200,
+    agent, session, time, model: 'gpt-6', status: 200,
     input: [{ role: 'system', kind: 'context', name: 'System prompt', text: 'You are an agent.' }, { role: 'user', kind: 'text', text: prompt }],
     output: [{ role: 'assistant', kind: 'tool_use', name: 'Bash', text: '{"command":"ls"}' }],
   });
@@ -187,9 +185,19 @@ describe('magpie recordings follower', () => {
     expect(eventsOf('session_init').map(init => init.prompt)).toEqual(['before restart', 'a new session']);
   });
 
+  it('being down never buys memories of what happened meanwhile: only lines still fresh are taken at the next start', () => {
+    const file = turnsFile('s5');
+    writeFileSync(file, '');
+    newFollower().poll();
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    appendFileSync(file, `${promptLine('hermes', 's5-old', 'an hour ago', minutesAgo(60))}\n${promptLine('hermes', 's5-new', 'a minute ago', minutesAgo(1))}\n`);
+    expect(newFollower().poll()).toBe(2);
+    expect(eventsOf('session_init').map(init => init.prompt)).toEqual(['a minute ago']);
+  });
+
   it('--backfill starts at the beginning of every recording there is', () => {
-    writeFileSync(turnsFile('s6'), `${promptLine('hermes', 's6', 'kept before')}\n`);
-    writeMagpieFollowerState(startingMagpieFollowerState(recordingsDirectory, true), statePath);
+    writeFileSync(turnsFile('s6'), `${promptLine('hermes', 's6', 'kept before', '2026-10-23T10:00:00Z')}\n`);
+    requestMagpieFollowerState(magpieFollowerRequest(recordingsDirectory, true), statePath);
     expect(newFollower().poll()).toBe(1);
     expect(eventsOf('session_init')).toMatchObject([{ contentSessionId: 's6', prompt: 'kept before' }]);
   });

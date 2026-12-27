@@ -308,7 +308,8 @@ changes nothing.
   further until the rest is covered. There is no age or size rule: the only
   trigger is that the observation exists. The gateway never waits for one
   mid-turn: it asks the worker in the background, and work whose observation
-  is not there yet stays as it is. With the worker down, nothing new folds.
+  is not there yet stays as it is. With the worker down, only turns
+  with no tool calls fold.
 - Your current prompt always stays as you wrote it, after the timeline.
   Inside the current turn, covered calls leave the tail and their rows (your
   prompt's first) go to the timeline's end; the reply the agent is answering,
@@ -320,6 +321,13 @@ changes nothing.
 - A context item (a developer note Codex sends again before a prompt, a
   compaction, a web search) never folds: it stays, in order, after the
   timeline, and the fold goes on around it.
+- Nothing you or your agent told the model is lost. Rows stand for tool calls,
+  their results, reasoning and the model's words between calls. What else a
+  folded turn holds goes into the timeline word for word, where it stood: your
+  project's instructions (CLAUDE.md, AGENTS.md), other notes the agent puts in
+  (once, however often it repeats them; Claude Code's token counts are left
+  out), and words you typed while a tool ran. A picture or file you sent
+  follows the timeline as you sent it, numbered as its prompt's row names it.
 - A conversation an earlier version of Endless Mode changed is left alone. If
   the agent changes the history a fold went through (a compaction, a rewind),
   the conversation is sent as the agent writes it from then on.
@@ -558,8 +566,10 @@ does and what reaches claude-mem, never a fixed list of agents:
    skipped when magpie spans for its agent reached claude-mem within 30
    seconds of the line (magpie delivers within 19: a 2 s transcript poll, a
    5 s flush, three 3 s send attempts with 1 s and 2 s backoff), and taken
-   otherwise. Lines written while the gateway was not running are taken:
-   magpie's export to claude-mem failed then.
+   otherwise. Lines written in the 5 minutes before the gateway started are
+   taken: magpie's export to claude-mem failed then. Older ones are left out,
+   so being down never buys memories later; `claude-mem wire magpie enable
+   --backfill` takes them when you ask.
 4. An agent that sends its own GenAI spans (`service.name` = the agent) is
    taken from them, since they hold all of its calls; magpie's copies of it
    (spans and recorded lines) are skipped while its own spans arrive.

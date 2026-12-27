@@ -7,7 +7,7 @@ import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 import type { DatabaseManager } from '../../../src/services/worker/DatabaseManager.js';
 
 // A batch the observer turns into several observations links each of its tool
-// uses to all of them (tool_use_batch_observations), so Endless Mode's
+// uses to all of them (tool_use_observation_batches), so Endless Mode's
 // timeline gets a row per observation; tool_uses.observation_id still names
 // the batch's first.
 describe('a batch with several observations', () => {
@@ -58,6 +58,11 @@ describe('a batch with several observations', () => {
       for (const row of store.queryToolUses({ contentSessionId: session.contentSessionId })) {
         if (claimed.includes(row.tool_use_id)) expect(row.observation_id).toBe(first);
       }
+      // The links go with their tool uses, whoever deletes those.
+      const linkCount = () => (store.db.query('SELECT COUNT(*) AS n FROM tool_use_observation_batches').get() as { n: number }).n;
+      expect(linkCount()).toBeGreaterThan(0);
+      store.db.run('DELETE FROM tool_uses');
+      expect(linkCount()).toBe(0);
     } finally {
       for (const release of cleanup.reverse()) await release();
     }

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdirSync, rmSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
 import {
   assertWireGatewayBun,
+  loadWireGatewayConfig,
   validateWireGatewayListenSettings,
 } from '../../src/services/wire-gateway/config.js';
 import { countWireGatewayRoutes, ensureWireGatewayRunning } from '../../src/services/wire-gateway/WireGatewayService.js';
@@ -12,6 +14,7 @@ import {
   buildSchtasksCreateArguments,
   buildSystemdUnit,
   serviceStopTimeoutSeconds,
+  systemdUnitPath,
 } from '../../src/services/wire-gateway/os-service.js';
 import { wireGatewayServiceArguments } from '../../src/npx-cli/commands/wire.js';
 import { DATA_DIR, ensureWireGatewayDirs, paths } from '../../src/shared/paths.js';
@@ -34,6 +37,16 @@ describe('wire gateway Bun gate', () => {
 });
 
 describe('wire gateway listen settings validation', () => {
+  it('an invalid setting stops every command but the ones that put agents back', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'wire-settings-'));
+    try {
+      const settingsPath = join(directory, 'settings.json');
+      writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_WIRE_GATEWAY_PORT: '37699', CLAUDE_MEM_WIRE_GATEWAY_DRAIN_TIMEOUT_MS: '10s' }));
+      expect(() => loadWireGatewayConfig(settingsPath)).toThrow('Invalid wire gateway setting');
+      expect(loadWireGatewayConfig(settingsPath, { invalidSettingsToDefaults: true }).drainTimeoutMs).toBe(600_000);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
   it('accepts the defaults and loopback hosts', () => {
     expect(validateWireGatewayListenSettings({ CLAUDE_MEM_WIRE_GATEWAY_PORT: '37677', CLAUDE_MEM_WIRE_GATEWAY_HOST: '127.0.0.1' })).toBeNull();
     expect(validateWireGatewayListenSettings({ CLAUDE_MEM_WIRE_GATEWAY_HOST: '::1' })).toBeNull();
@@ -272,5 +285,41 @@ describe('worker boot autostart (ensureWireGatewayRunning)', () => {
     } finally {
       rmSync(paths.wireGatewayRoutes(), { force: true });
     }
+  });
+});
+
+// The service functions find their files from the home folder and run the platform's own service manager, so they run
+// in a child with a sandbox home and, on Linux, a PATH with no systemctl on it (a container, WSL without systemd).
+describe.skipIf(process.platform !== 'linux')('the login service on Linux', () => {
+  const run = (home: string, code: string) => {
+    const script = join(import.meta.dir, '..', '..', 'src', 'services', 'wire-gateway', 'os-service.ts');
+    const child = Bun.spawnSync([process.execPath, '-e', `const service = await import(${JSON.stringify(script)});\n${code}`], {
+      env: { HOME: home, PATH: join(home, 'empty-bin'), CLAUDE_MEM_DATA_DIR: join(home, 'data') }, stdout: 'pipe', stderr: 'pipe',
+    });
+    return { exitCode: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
+  };
+  const command = "{ bunPath: '/bun', scriptPath: '/new/wire-gateway-service.cjs', drainTimeoutMs: 1000, host: '127.0.0.1', port: 37600 }";
+
+  it('leaves nothing behind when systemctl is missing, so nothing looks installed', () => {
+    const home = mkdtempSync(join(tmpdir(), 'wire-service-'));
+    try {
+      const { stdout } = run(home, `try { service.installWireGatewayOsService(${command}); } catch (error) { console.log('threw', error.message); }\nconsole.log(service.isWireGatewayOsServiceInstalled());`);
+      expect(stdout).toContain('threw systemctl could not run');
+      expect(stdout.trim().endsWith('false')).toBe(true);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  it('removes an installed unit even when systemctl is missing, and rewrites one that names an old plugin folder', () => {
+    const home = mkdtempSync(join(tmpdir(), 'wire-service-'));
+    try {
+      const unit = systemdUnitPath(home);
+      mkdirSync(dirname(unit), { recursive: true });
+      writeFileSync(unit, 'ExecStart=/bun /old/wire-gateway-service.cjs');
+      const refresh = `console.log(service.refreshWireGatewayOsService(${command}, { versionChanged: true }));`;
+      expect(run(home, `${refresh}${refresh}`).stdout).toBe('true\nfalse\n');
+      expect(readFileSync(unit, 'utf8')).toContain('/new/wire-gateway-service.cjs');
+      expect(run(home, 'service.uninstallWireGatewayOsService();').exitCode).toBe(0);
+      expect(existsSync(unit)).toBe(false);
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 });

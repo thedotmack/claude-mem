@@ -1350,7 +1350,7 @@ export async function processAgentResponse(
   // observation_id is a pointer into the batch, not a 1:1 mapping; the reliable
   // per-call join is (platform_source, content_session_id, tool_use_id). Every
   // observation the batch stored is recorded beside it
-  // (tool_use_batch_observations), so Endless Mode's timeline gets a row for
+  // (tool_use_observation_batches), so Endless Mode's timeline gets a row for
   // each, not only the first.
   //
   // Never fatal: a failed link costs a back-reference, not an observation.

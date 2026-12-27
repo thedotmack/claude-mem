@@ -475,10 +475,11 @@ export class HookSpool {
   /**
    * The wire gateway's inference inputs (observation, file_edit, summarize):
    * spooled behind the session_init they follow, so the drain keeps their
-   * order, but marked as a live handoff. The drain ingests one once while it
-   * is younger than LIVE_OBSERVER_MAX_AGE_MS and drops it otherwise or when
-   * ingest fails (hook-spool-drain.ts), so a worker outage never becomes an
-   * observer backlog (#5347).
+   * order, but marked as a live handoff to the worker that is running now. The
+   * drain tries one once and removes it whatever comes of it; one that is
+   * older than LIVE_OBSERVER_MAX_AGE_MS or than the worker itself is removed
+   * untried (hook-spool-drain.ts), so an outage never becomes later observer
+   * work (#5347).
    */
   enqueueLiveObserverHandoff<K extends LiveObserverHookSpoolKind>(
     kind: K,
@@ -487,7 +488,8 @@ export class HookSpool {
     const normalizedPayload = { ...payload, platformSource: normalizePlatformSource(payload.platformSource) };
     const entryPath = join(this.directory, `${kind}-${hookSpoolKeyFor(kind, normalizedPayload)}.json`);
     const enqueuedAtEpochMs = this.existingEnqueuedAt(entryPath) ?? monotonicNowEpochMs();
-    writeJsonFileAtomic(entryPath, { kind, payload: normalizedPayload, enqueuedAtEpochMs, liveObserverHandoff: true });
+    ensurePrivateDir(this.directory);
+    writeJsonFileAtomic(entryPath, { kind, payload: normalizedPayload, enqueuedAtEpochMs, liveObserverHandoff: true }, { mode: SPOOL_ENTRY_MODE });
     return entryPath;
   }
 

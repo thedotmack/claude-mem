@@ -47,6 +47,7 @@ import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync, rena
 import { basename, dirname, join, relative, resolve, sep } from 'path';
 import { homedir } from 'os';
 import { physicalPathOf, readJsonFileWithBom, writeJsonFileAtomic } from '../../../shared/atomic-json.js';
+import { isExpiredObserverEvent } from '../../../shared/observer-work-policy.js';
 import { WIRE_GATEWAY_DIR, WIRE_GATEWAY_FILE_MODE, paths } from '../../../shared/paths.js';
 import { logger } from '../../../utils/logger.js';
 import type { WireRecorderPart } from '../ir/recorder-parts.js';
@@ -95,6 +96,8 @@ interface SeenRegion {
   at: number;
   /** Written while claude-mem was not running, or asked for by --backfill: taken without waiting (foreign-capture.ts rule 3). */
   unattended?: true;
+  /** Asked for by --backfill: taken however old it is. */
+  backfill?: true;
 }
 
 interface FollowedFileState {
@@ -268,6 +271,18 @@ function isRecorderPart(value: unknown): value is WireRecorderPart {
   return typeof part.role === 'string' && typeof part.kind === 'string' && typeof part.text === 'string';
 }
 
+/**
+ * Whether a line written while claude-mem was not running is past the age at
+ * which live work is dropped (a line with no time counts as past it): being
+ * down and starting again never buys memories of what happened meanwhile.
+ * Only `wire magpie enable --backfill`, which the person runs, does.
+ */
+function wasRecordedTooLongAgo(line: string, now: number): boolean {
+  const parsed = parseJsonText(line);
+  const time = parsed.ok && parsed.value && typeof parsed.value === 'object' ? (parsed.value as { time?: unknown }).time : undefined;
+  return isExpiredObserverEvent(typeof time === 'string' ? Date.parse(time) : Number.NaN, now);
+}
+
 function readGatewayTurnLine(value: unknown): MagpieGatewayTurnLine | string {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return 'not a JSON object';
   const line = value as Record<string, unknown>;
@@ -362,6 +377,8 @@ export class MagpieRecordingsFollower {
   private reportedUnreadableRequest: string | null = null;
   /** Bytes first seen on this run's first read were written while claude-mem was not running; so are those after a --backfill take-up. */
   private nextReadUnattended = true;
+  /** The next read is the one a --backfill asked for. */
+  private nextReadIsBackfill = false;
   /** Files the last poll's budget ran out on before a whole line: read first next poll, so a line too long for any poll is found and reported. */
   private budgetStarvedFiles = new Set<string>();
 
@@ -489,6 +506,7 @@ export class MagpieRecordingsFollower {
     this.budgetStarvedFiles.clear();
     // What --backfill asks for is taken as written while nothing followed; from-now lines were written after enable ran, while no follower read them.
     this.nextReadUnattended = true;
+    this.nextReadIsBackfill = request.backfill;
     this.saveState(this.state);
     unlinkSync(claimedPath);
     this.warnedPendingForOtherDirectory = false;
@@ -534,9 +552,12 @@ export class MagpieRecordingsFollower {
     const settleMs = this.options.capture.deliveries.settleMs;
     const unattended = this.nextReadUnattended;
     this.nextReadUnattended = false;
+    const backfill = this.nextReadIsBackfill;
+    this.nextReadIsBackfill = false;
     const otherCaptureSource = this.options.capture.checkForBatch(this.options.captureSourceRule);
     let budget = this.maxBytesPerPoll;
     let linesRead = 0;
+    let linesTooOld = 0;
     let changed = false;
     const present = new Set<string>();
     const turnsFiles = turnsFilesUnder(this.directory);
@@ -563,7 +584,7 @@ export class MagpieRecordingsFollower {
       const seen = (fileState.seen ??= []);
       const knownEnd = Math.max(fileState.offset, seen.at(-1)?.end ?? 0);
       if (size > knownEnd) {
-        seen.push(unattended ? { end: size, at: now, unattended: true } : { end: size, at: now });
+        seen.push({ end: size, at: now, ...(unattended ? { unattended: true as const } : {}), ...(backfill ? { backfill: true as const } : {}) });
         changed = true;
       }
       if (seen.length === 0) delete fileState.seen;
@@ -625,6 +646,10 @@ export class MagpieRecordingsFollower {
         linesRead++;
         // The region the line's newline was first seen in says when, and whether it came while claude-mem was not running.
         const region = seen.find(candidate => candidate.end >= lineEnd)!;
+        if (region.unattended && !region.backfill && wasRecordedTooLongAgo(line, now)) {
+          linesTooOld++;
+          continue;
+        }
         this.ingestLine(line, relativePath, otherCaptureSource, { seenAt: region.at, unattended: region.unattended === true });
       }
       this.advance(fileState, startOffset + lastNewline + 1);
@@ -638,6 +663,7 @@ export class MagpieRecordingsFollower {
     }
     // While lines wait to be decided, the OTLP deliveries they will be decided by are saved with them (a restart keeps both).
     if (changed || Object.values(state.files).some(file => file.seen)) this.saveState(state);
+    if (linesTooOld > 0) logger.info('WIRE', 'magpie recording lines from while claude-mem was not running were left out; wire magpie enable --backfill takes them', { lines: linesTooOld });
     magpieFollowerActivity.linesRead += linesRead;
     return linesRead;
   }

@@ -169,10 +169,13 @@ export interface WireGatewayConfig {
  * The gateway's settings from settings.json with env overrides. Throws on an
  * invalid value instead of falling back (fail fast).
  */
-export function loadWireGatewayConfig(settingsPath: string = USER_SETTINGS_PATH): WireGatewayConfig {
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+export function loadWireGatewayConfig(settingsPath: string = USER_SETTINGS_PATH, options: { invalidSettingsToDefaults?: boolean } = {}): WireGatewayConfig {
+  let settings = SettingsDefaultsManager.loadFromFile(settingsPath);
   const error = validateWireGatewayListenSettings(settings);
-  if (error) {
+  if (error && options.invalidSettingsToDefaults) {
+    const defaults = Object.entries(SettingsDefaultsManager.getAllDefaults()).filter(([name]) => name.startsWith('CLAUDE_MEM_WIRE_GATEWAY_'));
+    settings = { ...settings, ...Object.fromEntries(defaults) };
+  } else if (error) {
     throw new Error(`Invalid wire gateway setting: ${error}`);
   }
   return {

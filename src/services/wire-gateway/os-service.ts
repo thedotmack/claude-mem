@@ -13,7 +13,7 @@
 //           https://learn.microsoft.com/windows-server/administration/windows-commands/schtasks-create
 
 import { spawnSync } from 'child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
 import { DATA_DIR } from '../../shared/paths.js';
@@ -192,11 +192,21 @@ function runServiceManager(executable: string, args: string[], options: { allowF
     windowsHide: true,
     env: sanitizeEnv(process.env),
   });
-  if (result.error) {
+  if (result.error && !options.allowFailure) {
     throw new Error(`${executable} could not run: ${result.error.message}`);
   }
   if (result.status !== 0 && !options.allowFailure) {
     throw new Error(`${executable} ${args.join(' ')} exited ${result.status ?? 'null'}: ${(result.stderr ?? '').trim()}`);
+  }
+}
+
+/** A definition file whose service could not be started is taken away again, so a computer without the service manager never looks installed. */
+function removingFileOnFailure(filePath: string, startService: () => void): void {
+  try {
+    startService();
+  } catch (error) {
+    rmSync(filePath, { force: true });
+    throw error;
   }
 }
 
@@ -215,9 +225,11 @@ export function installWireGatewayOsService(command: WireGatewayServiceCommand):
       const plistPath = launchAgentPlistPath();
       mkdirSync(dirname(plistPath), { recursive: true });
       writeFileSync(plistPath, buildLaunchAgentPlist(command));
-      // bootout first so a changed plist replaces the loaded one; it fails when nothing is loaded.
-      runServiceManager('launchctl', ['bootout', launchctlDomain(), plistPath], { allowFailure: true });
-      runServiceManager('launchctl', ['bootstrap', launchctlDomain(), plistPath]);
+      removingFileOnFailure(plistPath, () => {
+        // bootout first so a changed plist replaces the loaded one; it fails when nothing is loaded.
+        runServiceManager('launchctl', ['bootout', launchctlDomain(), plistPath], { allowFailure: true });
+        runServiceManager('launchctl', ['bootstrap', launchctlDomain(), plistPath]);
+      });
       logger.info('WIRE', 'Installed wire gateway LaunchAgent', { plistPath });
       return `Installed ${plistPath}`;
     }
@@ -225,8 +237,10 @@ export function installWireGatewayOsService(command: WireGatewayServiceCommand):
       const unitPath = systemdUnitPath();
       mkdirSync(dirname(unitPath), { recursive: true });
       writeFileSync(unitPath, buildSystemdUnit(command));
-      runServiceManager('systemctl', ['--user', 'daemon-reload']);
-      runServiceManager('systemctl', ['--user', 'enable', '--now', SYSTEMD_UNIT_NAME]);
+      removingFileOnFailure(unitPath, () => {
+        runServiceManager('systemctl', ['--user', 'daemon-reload']);
+        runServiceManager('systemctl', ['--user', 'enable', '--now', SYSTEMD_UNIT_NAME]);
+      });
       logger.info('WIRE', 'Installed wire gateway systemd user unit', { unitPath });
       return `Installed ${unitPath}`;
     }
@@ -239,6 +253,26 @@ export function installWireGatewayOsService(command: WireGatewayServiceCommand):
     default:
       throw new Error(`claude-mem wire service install does not support ${process.platform}`);
   }
+}
+
+/**
+ * Point an installed service at this copy of the gateway: an update can move the plugin to a new folder and remove the
+ * old one, and the service would then start nothing at the next login. Only the definition file is rewritten; the
+ * running gateway is left alone. Returns whether it changed. A Windows logon task has no file to compare, so it is
+ * written again (`/Create /F`), which the caller asks for only when the version changed.
+ */
+export function refreshWireGatewayOsService(command: WireGatewayServiceCommand, options: { versionChanged: boolean }): boolean {
+  if (process.platform === 'win32') {
+    if (!options.versionChanged || !isWireGatewayOsServiceInstalled()) return false;
+    runServiceManager('schtasks', buildSchtasksCreateArguments(command));
+    return true;
+  }
+  const [filePath, content] = process.platform === 'darwin'
+    ? [launchAgentPlistPath(), buildLaunchAgentPlist(command)]
+    : [systemdUnitPath(), buildSystemdUnit(command)];
+  if (!existsSync(filePath) || readFileSync(filePath, 'utf8') === content) return false;
+  writeFileSync(filePath, content);
+  return true;
 }
 
 /** Whether the per-user service is installed (connect installs it once, plan D14). */
@@ -270,7 +304,7 @@ export function uninstallWireGatewayOsService(): string {
       if (!existsSync(unitPath)) return 'Wire gateway systemd user unit is not installed';
       runServiceManager('systemctl', ['--user', 'disable', '--now', SYSTEMD_UNIT_NAME], { allowFailure: true });
       rmSync(unitPath, { force: true });
-      runServiceManager('systemctl', ['--user', 'daemon-reload']);
+      runServiceManager('systemctl', ['--user', 'daemon-reload'], { allowFailure: true });
       return `Removed ${unitPath}`;
     }
     case 'win32': {

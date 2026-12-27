@@ -563,7 +563,7 @@ describe('upstream unreachable', () => {
 });
 
 describe('drain with the relay', () => {
-  it('stop answers new relay requests 503 and waits for an in-flight relayed stream to end', async () => {
+  it('stop waits for an in-flight relayed stream to end, relaying other agents meanwhile; the viewer\'s requests get 503', async () => {
     const drainingGateway = await startWireGatewayForTest({ routesFilePath, routesReloadCheckIntervalMs: 0, drainTimeoutMs: 5_000 });
     const chunks = [sse('data: {"choices":[]}'), sse('data: [DONE]')];
     upstream.setReply({ kind: 'sse', chunks, delayMs: 500 });
@@ -572,8 +572,10 @@ describe('drain with the relay', () => {
     await reader.read();
 
     const stopping = drainingGateway.stop();
-    const refused = await fetch(`${drainingGateway.baseUrl}/r/codex/chat/completions`, { method: 'POST', body: '{}', keepalive: false });
-    expect(refused.status).toBe(503);
+    expect((await fetch(`${drainingGateway.baseUrl}/wire/status`, { keepalive: false })).status).toBe(503);
+    const meanwhile = await fetch(`${drainingGateway.baseUrl}/r/codex/chat/completions`, { method: 'POST', body: '{}', keepalive: false });
+    expect(meanwhile.status).toBe(200);
+    expect(await meanwhile.text()).toBe(chunks.join(''));
 
     let rest = '';
     for (;;) {

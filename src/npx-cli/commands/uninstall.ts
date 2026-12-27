@@ -440,7 +440,7 @@ export async function removeCursorIntegration(): Promise<number> {
  * nothing was ever connected, which is every install that never turned the
  * gateway on. Exported for tests.
  */
-export function disconnectWireGatewayAgents(): { status: 'not-used' | 'disconnected' | 'failed' | 'gateway-missing'; output: string } {
+export function disconnectWireGatewayAgents(onStart: () => void = () => {}): { status: 'not-used' | 'disconnected' | 'failed' | 'gateway-missing'; output: string } {
   if (!existsSync(paths.wireGatewayRoutes()) && !existsSync(join(WIRE_GATEWAY_DIR, 'wiring', 'applied.json'))) return { status: 'not-used', output: '' };
   const pluginRoot = resolvePluginRoot()?.root;
   const bunPath = getBunPath();
@@ -448,6 +448,7 @@ export function disconnectWireGatewayAgents(): { status: 'not-used' | 'disconnec
   if (!script || !existsSync(script) || !bunPath) {
     return { status: 'gateway-missing', output: '' };
   }
+  onStart();
   const child = spawnSync(bunPath, [script, 'disconnect', '--all'], { cwd: pluginRoot, env: sanitizeEnv(process.env), encoding: 'utf-8', windowsHide: true });
   const output = `${child.stdout ?? ''}${child.stderr ?? ''}${child.error ? child.error.message : ''}`.trim();
   return { status: child.status === 0 ? 'disconnected' : 'failed', output };
@@ -495,10 +496,10 @@ export async function runUninstallCommand(): Promise<void> {
   }
 
   // Before the plugin folder goes: it holds the script that puts the agents back.
-  const wireGateway = disconnectWireGatewayAgents();
+  const wireGateway = disconnectWireGatewayAgents(() => p.log.info('Disconnecting the agents connected to the wire gateway. A reply still running through it is let finish first, so this can take a few minutes.'));
   if (wireGateway.status !== 'not-used' && wireGateway.output) p.log.info(wireGateway.output);
   if (wireGateway.status === 'failed') {
-    p.log.error('An agent is still connected to the wire gateway, so claude-mem was not removed. Run `npx claude-mem wire disconnect <agent>`, then uninstall again.');
+    p.log.error('The agents connected to the wire gateway could not all be put back, so claude-mem was not removed. The lines above say why. Fix that, or run `npx claude-mem wire disconnect <agent>`, then uninstall again.');
     process.exitCode = 1;
     return;
   }

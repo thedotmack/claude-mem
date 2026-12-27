@@ -10,6 +10,7 @@
 
 import type { HookSpoolKind, HookSpoolPayloadByKind } from '../../../shared/hook-spool.js';
 import { SECRET_NAMED_FIELD_MARKER, isSecretFieldName, scrubSecretsToKindMarkers } from '../../../utils/redaction.js';
+import { withPrivateBlocksEmptied } from '../../../utils/tag-stripping.js';
 import { applyByteSplices, type ByteSplice } from '../json/byte-splices.js';
 import { JsonScanError } from '../json/scanner.js';
 import { collectJsonStrings, stringValueSplice } from '../json/string-walker.js';
@@ -114,29 +115,38 @@ export function scrubWireRecorderPart(part: WireRecorderPart): WireRecorderPart 
   return scrubbed;
 }
 
+/** Every string in a structured value with its <private> blocks emptied. */
+function withoutPrivateText(value: unknown): unknown {
+  if (typeof value === 'string') return withPrivateBlocksEmptied(value);
+  if (Array.isArray(value)) return value.map(withoutPrivateText);
+  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, withoutPrivateText(child)]));
+  return value;
+}
+
 /**
  * A spooled capture event with its content scrubbed: the prompt, the tool's
- * input and response, and the last assistant message. Ids, names and places
- * are kept as they are.
+ * input and response, and the last assistant message, without what their
+ * <private> blocks held (the spool file is on disk before the worker strips
+ * it). Ids, names and places are kept as they are.
  */
 export function scrubWireSpoolPayload<K extends HookSpoolKind>(kind: K, payload: HookSpoolPayloadByKind[K]): HookSpoolPayloadByKind[K] {
   switch (kind) {
     case 'session_init': {
       const sessionInit = payload as HookSpoolPayloadByKind['session_init'];
       if (sessionInit.prompt === undefined) return payload;
-      return { ...sessionInit, prompt: scrubWireText(sessionInit.prompt) } as HookSpoolPayloadByKind[K];
+      return { ...sessionInit, prompt: scrubWireText(withPrivateBlocksEmptied(sessionInit.prompt)) } as HookSpoolPayloadByKind[K];
     }
     case 'observation':
     case 'file_edit': {
       const observation = payload as HookSpoolPayloadByKind['observation'];
       const scrubbed = { ...observation };
-      if (observation.toolInput !== undefined) scrubbed.toolInput = scrubWireStructuredValue(observation.toolInput);
-      if (observation.toolResponse !== undefined) scrubbed.toolResponse = scrubWireStructuredValue(observation.toolResponse);
+      if (observation.toolInput !== undefined) scrubbed.toolInput = scrubWireStructuredValue(withoutPrivateText(observation.toolInput));
+      if (observation.toolResponse !== undefined) scrubbed.toolResponse = scrubWireStructuredValue(withoutPrivateText(observation.toolResponse));
       return scrubbed as HookSpoolPayloadByKind[K];
     }
     case 'summarize': {
       const summarize = payload as HookSpoolPayloadByKind['summarize'];
-      return { ...summarize, lastAssistantMessage: scrubWireText(summarize.lastAssistantMessage) } as HookSpoolPayloadByKind[K];
+      return { ...summarize, lastAssistantMessage: scrubWireText(withPrivateBlocksEmptied(summarize.lastAssistantMessage)) } as HookSpoolPayloadByKind[K];
     }
     default:
       return payload;

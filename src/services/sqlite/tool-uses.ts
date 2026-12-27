@@ -231,13 +231,23 @@ export function createToolUsesSchema(db: Database): void {
 
   // Every observation of the batch a tool use was summarized in. tool_uses.observation_id
   // keeps only the batch's first one; Endless Mode shows each of them as a timeline row.
+  // The rows go with their tool use, whoever deletes it (a session delete, the retention purge).
   db.run(`
-    CREATE TABLE IF NOT EXISTS tool_use_batch_observations (
+    CREATE TABLE IF NOT EXISTS tool_use_observation_batches (
+      platform_source TEXT NOT NULL,
       content_session_id TEXT NOT NULL,
       tool_use_id TEXT NOT NULL,
       observation_id INTEGER NOT NULL,
-      PRIMARY KEY (content_session_id, tool_use_id, observation_id)
-    )
+      PRIMARY KEY (platform_source, content_session_id, tool_use_id, observation_id)
+    ) WITHOUT ROWID
+  `);
+  db.run(`
+    CREATE TRIGGER IF NOT EXISTS tool_use_observation_batches_follow_tool_use
+    AFTER DELETE ON tool_uses
+    BEGIN
+      DELETE FROM tool_use_observation_batches
+      WHERE platform_source = OLD.platform_source AND content_session_id = OLD.content_session_id AND tool_use_id = OLD.tool_use_id;
+    END
   `);
 }
 
@@ -367,8 +377,8 @@ export function linkToolUsesToObservation(
   );
 
   const recordBatchObservation = db.prepare(`
-    INSERT OR IGNORE INTO tool_use_batch_observations (content_session_id, tool_use_id, observation_id)
-    SELECT content_session_id, tool_use_id, ? FROM tool_uses
+    INSERT OR IGNORE INTO tool_use_observation_batches (platform_source, content_session_id, tool_use_id, observation_id)
+    SELECT platform_source, content_session_id, tool_use_id, ? FROM tool_uses
     WHERE content_session_id = ? AND platform_source = ? AND tool_use_id IN (${placeholders}) AND observation_id = ?
   `);
   const platformSource = normalizePlatformSource(params.platformSource);
@@ -531,7 +541,7 @@ export interface ToolUseObservationRow {
 
 /**
  * For each of `toolUseIds` of one session that is linked to an observation,
- * one row per observation of its batch (tool_use_batch_observations; a link
+ * one row per observation of its batch (tool_use_observation_batches; a link
  * made before that table existed has only the batch's first), with each
  * observation's type, title, subtitle, narrative, facts, files and creation time (POST
  * /api/wire/tool-observations). Ids with no observation yet are left out.
@@ -553,12 +563,12 @@ export function getToolUseObservations(
     SELECT t.tool_use_id AS tool_use_id, o.id AS observation_id, o.type AS type, o.title AS title, o.subtitle AS subtitle, o.narrative AS narrative, o.facts AS facts,
       o.files_read AS files_read, o.files_modified AS files_modified, o.created_at_epoch AS created_at_epoch
     FROM tool_uses t
-    JOIN (
-      SELECT content_session_id, tool_use_id, observation_id FROM tool_use_batch_observations
+    JOIN observations o ON o.id IN (
+      SELECT t.observation_id
       UNION
-      SELECT content_session_id, tool_use_id, observation_id FROM tool_uses WHERE observation_id IS NOT NULL
-    ) b ON b.content_session_id = t.content_session_id AND b.tool_use_id = t.tool_use_id
-    JOIN observations o ON o.id = b.observation_id
+      SELECT b.observation_id FROM tool_use_observation_batches b
+      WHERE b.platform_source = t.platform_source AND b.content_session_id = t.content_session_id AND b.tool_use_id = t.tool_use_id
+    )
     WHERE ${conditions.join(' AND ')}
     ORDER BY t.tool_use_id, o.id
   `).all(...params) as ToolUseObservationRow[];

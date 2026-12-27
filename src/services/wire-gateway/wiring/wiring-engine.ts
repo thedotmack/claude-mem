@@ -224,7 +224,9 @@ export function splitUpstreamForRoute(upstreamValue: string, gatewayOrigin: stri
   if (problem) throw new Error(problem);
   const url = new URL(upstreamValue);
   const upstreamPath = trimCharacters(url.pathname, '/', 'end');
-  return { upstreamBaseUrl: url.origin, agentBaseUrl: `${gatewayOrigin}/r/${routeId}${upstreamPath}` };
+  // `origin` leaves out a user:password@ in front of the host, which the provider's own address may need.
+  const userInfo = url.username || url.password ? `${url.username}${url.password ? `:${url.password}` : ''}@` : '';
+  return { upstreamBaseUrl: `${url.protocol}//${userInfo}${url.host}`, agentBaseUrl: `${gatewayOrigin}/r/${routeId}${upstreamPath}` };
 }
 
 function routeIdFor(agentId: string, providerLabel: string | undefined, taken: Set<string>): string {
@@ -733,7 +735,14 @@ export async function disconnectAgent(agentId: string, options: WiringOptions): 
   if (lastRouteRemoved) {
     await options.sideEffects.stopGateway();
     const serviceWasInstalled = options.sideEffects.isOsServiceInstalled();
-    if (serviceWasInstalled) messages.push(options.sideEffects.uninstallOsService());
+    if (serviceWasInstalled) {
+      try {
+        messages.push(options.sideEffects.uninstallOsService());
+      } catch (error) {
+        // The agent is back on its own provider: a login service that would not go is worth saying, not a failure.
+        messages.push(`The gateway's login service could not be removed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     // The stop runs without the locks (it waits for the daemon to drain), so a
     // connect or `wire run` may have added a route and got `ready` from the
     // daemon just stopped. Re-checked after both the stop and the uninstall:

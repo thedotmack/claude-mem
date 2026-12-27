@@ -4,6 +4,7 @@ import { join, resolve } from 'path';
 import { WIRE_GATEWAY_DIR } from '../../src/shared/paths.js';
 import { HookSpool } from '../../src/shared/hook-spool.js';
 import { findSecretSpans, isSecretFieldName, scrubSecretsToKindMarkers } from '../../src/utils/redaction.js';
+import { stripMemoryTags } from '../../src/utils/tag-stripping.js';
 import { scrubWireText, scrubWireSpoolPayload } from '../../src/services/wire-gateway/privacy/secret-scrub.js';
 import {
   FileWireRecordingConsent,
@@ -104,6 +105,20 @@ describe('secret detectors and the on-disk scrub (magpie TestScrub)', () => {
     expect(scrubbedCut).not.toContain(anthropicKey);
     expect(scrubbedCut).not.toContain('hunter2hunter2');
     expect(scrubSecretsToKindMarkers('nothing here')).toBe('nothing here');
+  });
+
+  it('writes nothing a <private> block held, and leaves an entirely private prompt recognizable', () => {
+    const prompt = scrubWireSpoolPayload('session_init', { contentSessionId: 's1', platformSource: 'codex', prompt: '<private>the merger closes Friday</private>' }).prompt!;
+    expect(prompt).not.toContain('merger');
+    expect(stripMemoryTags(prompt)).toBe('');
+    expect(prompt).toContain('<private>');
+    const mixed = scrubWireSpoolPayload('session_init', { contentSessionId: 's1', platformSource: 'codex', prompt: 'fix the form <private>for Jo</private> today' }).prompt!;
+    expect(stripMemoryTags(mixed)).toBe('fix the form  today');
+    const observation = scrubWireSpoolPayload('observation', {
+      contentSessionId: 's1', platformSource: 'codex', toolName: 'write', cwd: '/repo',
+      toolInput: { lines: ['a <private>secret plan</private>'] }, toolResponse: 'ok <private>secret plan</private>',
+    });
+    expect(JSON.stringify(observation)).not.toContain('secret plan');
   });
 
   it('scrubs spooled capture events: prompt, tool input and response, last assistant message', async () => {

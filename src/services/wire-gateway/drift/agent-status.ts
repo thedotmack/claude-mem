@@ -95,7 +95,7 @@ export function formatWireTeamStatus(team: WireTeamStatus, loopbackOrigin: strin
     '',
     'Shared team gateway:',
     `  team listener ${team.listener}: a client key is required for every request (/k/<key>/r/<route>/…), loopback included; point your TLS proxy here`,
-    `  loopback listener ${loopbackOrigin}: this computer's own agents (no key), /wire/*, /mcp; never point a proxy here`,
+    `  loopback listener ${loopbackOrigin}: this computer's own agents (no key), /wire/*; never point a proxy here`,
     `  client keys: ${team.clientKeys === null ? 'keys.json does not read: every keyed request is refused (503) until it is repaired' : team.clientKeys}`,
     `  since start: ${admission.admitted} admitted; refused ${admission.refusedNoKey} without a key, ${admission.refusedWrongKey} wrong key, ${admission.refusedThrottled} throttled (429), ${admission.refusedNotAllowed} off the allow list, ${admission.refusedHostOnly} host-only endpoint, ${admission.refusedKeysUnreadable} keys.json unreadable`,
     `  outbox: ${outbox.pending} pending; since start ${outbox.queued} queued, ${outbox.delivered} delivered, ${outbox.duplicates} duplicate(s), ${outbox.retried} retried, ${outbox.rejected} rejected (${outbox.orphaned} of a removed key), ${outbox.expired} expired, ${outbox.refusedFull} lost (pending full)`,

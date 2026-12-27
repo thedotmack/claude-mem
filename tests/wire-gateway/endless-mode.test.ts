@@ -618,6 +618,97 @@ describe('Endless Mode: one growing timeline, per protocol', () => {
     expectGrowsOnlyAfterTimelineEnd('anthropic', turn2, turn3);
   });
 
+  describe('nothing the user or the agent told the model is lost to a fold', () => {
+    const fixture = (name: string) => JSON.parse(readFileSync(join(import.meta.dir, '../fixtures/wire-gateway/magpie/context', name), 'utf8')) as Record<string, unknown[]>;
+    const responsesCase = protocolCases[2];
+
+    it('Claude Code: the CLAUDE.md block, the environment system message and later reminders stay, once each', async () => {
+      const session = nextSession('claude-code-shape');
+      const body = fixture('claude-code.json');
+      const [first, environment] = body.messages as Array<{ role: string; content: unknown }>;
+      const [projectInstructions, userEmail, prompt] = (first.content as Array<{ text: string }>).map(part => part.text);
+      const reminder = '<system-reminder>\nThe date has changed.\n</system-reminder>';
+      const bodyOf = (messages: unknown[]) => JSON.stringify({ ...body, messages });
+      const history: unknown[] = [first, environment];
+      const opening = await send(anthropicCase, bodyOf(history), session);
+      history.push({ role: 'assistant', content: [{ type: 'text', text: 'Done.' }] }, { role: 'user', content: [{ type: 'text', text: reminder }, { type: 'text', text: 'second prompt' }] });
+      const turn2 = await send(anthropicCase, bodyOf(history), session);
+      expect(timelineBlocksOf(anthropicCase, turn2)[1]).toBe(blockOfRows(projectInstructions.trim(), userEmail.trim(), `U: ${prompt}`, (environment.content as string).trim(), 'A: Done.'));
+      expectGrowsOnlyAfterTimelineEnd('anthropic', opening, turn2);
+      history.push({ role: 'assistant', content: [{ type: 'text', text: 'Done again.' }] }, { role: 'user', content: [{ type: 'text', text: reminder }, { type: 'text', text: 'third prompt' }] });
+      history.push({ role: 'assistant', content: [{ type: 'text', text: 'And again.' }] }, { role: 'user', content: 'fourth prompt' });
+      const turn4 = await send(anthropicCase, bodyOf(history), session);
+      expect(turn4.split('The date has changed.')).toHaveLength(2);
+      expect(turn4).toContain(JSON.stringify(projectInstructions.trim()).slice(1, -1));
+      expectGrowsOnlyAfterTimelineEnd('anthropic', turn2, turn4);
+    });
+
+    it('Codex: AGENTS.md and the environment context stay', async () => {
+      const session = nextSession('codex-shape');
+      const body = fixture('codex.json');
+      const opening = (body.input as Array<{ type: string; role?: string; content: Array<{ text: string }> }>).slice(0, 7);
+      const [agentsFile, environmentContext] = opening[5].content.map(part => part.text);
+      const bodyOf = (input: unknown[]) => JSON.stringify({ ...body, input });
+      await send(responsesCase, bodyOf(opening), session);
+      const next = [...opening, ...responsesCase.final('Done.', false), ...responsesCase.user('second prompt')];
+      const sent = JSON.parse(await send(responsesCase, bodyOf(next), session)) as { input: Array<{ content: Array<{ text: string }> }> };
+      // The developer items in front of the first prompt stay in front of the timeline, as they came.
+      expect(sent.input.slice(0, 5) as unknown[]).toEqual(opening.slice(0, 5));
+      expect(sent.input[5].content[1].text).toBe(blockOfRows(agentsFile.trim(), environmentContext.trim(), `U: ${opening[6].content[0].text}`, 'A: Done.'));
+      expect(sent.input.slice(6) as unknown[]).toEqual(responsesCase.user('second prompt'));
+    });
+
+    const pictures: Record<WireProtocol, unknown> = {
+      anthropic: { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+      'openai-chat': { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      'openai-responses': { type: 'input_image', image_url: 'data:image/png;base64,AAAA' },
+      gemini: { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
+    };
+    for (const protocolCase of protocolCases) {
+      it(`${protocolCase.protocol}: a picture the user sent follows the timeline on every later turn, named in its prompt's row`, async () => {
+        const session = nextSession('picture');
+        const [message] = protocolCase.user('what colour is the button?') as Array<Record<string, unknown>>;
+        const partsKey = protocolCase.protocol === 'gemini' ? 'parts' : 'content';
+        const textPart = protocolCase.protocol === 'openai-responses' ? { type: 'input_text', text: 'what colour is the button?' }
+          : protocolCase.protocol === 'gemini' ? { text: 'what colour is the button?' } : { type: 'text', text: 'what colour is the button?' };
+        const picture = pictures[protocolCase.protocol];
+        const conversation = new Conversation(protocolCase).add([{ ...message, [partsKey]: [textPart, picture] }]);
+        await send(protocolCase, conversation.body(), session);
+        const label = '[picture or file 1, sent with the prompt of that name in the timeline]';
+        let earlier: string | null = null;
+        for (const reply of ['Green.', 'Still green.']) {
+          conversation.add(protocolCase.final(reply, false)).add(protocolCase.user(`after ${reply}`));
+          const sent = await send(protocolCase, conversation.body(), session);
+          expect(timelineBlocksOf(protocolCase, sent)[1]).toBe(blockOfRows('U: what colour is the button?\n[picture or file 1]', 'A: Green.'));
+          expect(sent.split('AAAA')).toHaveLength(2);
+          const closingAt = sent.indexOf(closingPartJsonOf(protocolCase.protocol));
+          const labelAt = sent.indexOf(JSON.stringify(label));
+          expect(labelAt).toBeGreaterThan(closingAt);
+          expect(sent.indexOf(JSON.stringify(picture))).toBeGreaterThan(labelAt);
+          expect(sent.indexOf(JSON.stringify(`after ${reply}`))).toBeGreaterThan(sent.indexOf('AAAA'));
+          if (earlier) expectGrowsOnlyAfterTimelineEnd(protocolCase.protocol, earlier, sent);
+          earlier = sent;
+        }
+      });
+    }
+
+    it('anthropic: words typed while a tool ran keep their place among the rows', async () => {
+      fetcherMode = 'table';
+      const session = nextSession('mid-run-words');
+      const [write, test] = [{ id: 'call_midrun_write' }, { id: 'call_midrun_test' }];
+      observe(write.id, 801);
+      observe(test.id, 802);
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user('migrate the table'));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      const [result] = anthropicCase.results([write]) as Array<{ content: unknown[] }>;
+      conversation.add(anthropicCase.calls([write], true)).add([{ role: 'user', content: [...result.content, { type: 'text', text: 'STOP: never touch the migrations folder' }] }]);
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.calls([test], true)).add(anthropicCase.results([test])).add(anthropicCase.final('left it alone', true)).add(anthropicCase.user('next'));
+      const sent = await send(anthropicCase, conversation.body(), session);
+      expect(timelineBlocksOf(anthropicCase, sent).at(-2)).toBe(blockOfRows('U: migrate the table', rowOf(801), 'U: STOP: never touch the migrations folder', rowOf(802), 'A: left it alone'));
+    });
+  });
+
   it('gemini: a turn whose calls have only position ids folds whole, never through one of them', async () => {
     fetcherMode = 'table';
     const geminiCase = protocolCases[3];
@@ -936,7 +1027,7 @@ describe('Endless Mode: one growing timeline, per protocol', () => {
     expect(turn2).not.toContain(call.id);
   });
 
-  it('anthropic: Claude Code\'s system notes fold with their turn; the current turn\'s own stay raw', async () => {
+  it('anthropic: Claude Code\'s token counts go with their turn and its other system notes become rows; the current turn\'s own stay raw', async () => {
     fetcherMode = 'table';
     const tag = 'system-notes';
     const session = nextSession(tag);
@@ -955,8 +1046,8 @@ describe('Endless Mode: one growing timeline, per protocol', () => {
     const nextTurn = [...anthropicCase.user(`${tag}: next`), tokensLeft(15000001)];
     conversation.add(anthropicCase.final('made it', true)).add(nextTurn);
     const turn2 = await send(anthropicCase, conversation.body(), session);
-    expect(timelineBlocksOf(anthropicCase, turn2).at(-2)).toBe(blockOfRows(`U: ${tag}: make main.py`, rowOf(310), rowOf(311), rowOf(312), 'A: made it'));
-    for (const text of [...calls.map(call => call.id), '14999832', '14999800', 'changed on disk', '14999217', '15000000 tokens']) expect(turn2).not.toContain(text);
+    expect(timelineBlocksOf(anthropicCase, turn2).at(-2)).toBe(blockOfRows(`U: ${tag}: make main.py`, rowOf(310), rowOf(311), fileNote.content, rowOf(312), 'A: made it'));
+    for (const text of [...calls.map(call => call.id), '14999832', '14999800', '14999217', '15000000 tokens']) expect(turn2).not.toContain(text);
     expectTailIs(anthropicCase, turn2, nextTurn);
     expectGrowsOnlyAfterTimelineEnd('anthropic', turnStart1, turn2);
     expectPairsWhole(anthropicCase, conversation.body(), turn2);

@@ -212,6 +212,18 @@ export function removeTagBlocks(text: string, tagNames: readonly TagName[]): str
 }
 
 /**
+ * `text` with what its <private> blocks hold taken out and one empty block
+ * left in their place, for text that waits on disk before the worker strips
+ * it: nothing private is written, and a prompt that was entirely private is
+ * still seen as one.
+ */
+export function withPrivateBlocksEmptied(text: string): string {
+  if (!text.includes('<private')) return text;
+  const kept = removeTagBlocks(text, ['private']);
+  return kept === text ? text : `${kept}<private></private>`;
+}
+
+/**
  * A tool name and its input as one log line: redacted first, then stripped of
  * memory tags, so a `<private>` block never reaches the log, the viewer or a
  * bug-report bundle, and a tag inside a secret cannot join its two halves

@@ -23,6 +23,13 @@
 //   </claude-mem-timeline>           (last block, alone)
 //
 // The rules:
+// - Nothing the user or the agent told the model is lost to a fold. Rows stand
+//   for tool calls, their results, reasoning and the model's words between
+//   calls; everything else a folded turn holds goes into the timeline word for
+//   word, where it stood: project instructions and other notes the agent put
+//   in (one copy of a note it repeats), words typed while a tool ran, system
+//   messages. A picture or file the user sent is no text, so it follows the
+//   timeline as the agent sent it, numbered as its prompt's row names it.
 // - Covered calls: the latest tool call with an observation (conversation
 //   wide) is the boundary; every call at or before it is covered, the ones
 //   the observer skipped included (they fold with no row). The only trigger
@@ -90,9 +97,9 @@ import { renderAgentAssistantMessageRow, renderAgentUserPromptRow } from '../../
 import { endlessTimelineRowFormatOf } from '../../../shared/endless-timeline-row-format.js';
 import { GEMINI_REQUEST_POSITIONAL_CALL_ID_PATTERN, contentSessionIdOf } from '../capture/capture-assembler.js';
 import { startsUserTurn } from '../identity/turn-start.js';
-import { TIMELINE_CLOSE_TAG, TIMELINE_OPEN_TAG, compactionSummaryHashOf, isCompactionSummaryText, userWordsInMessage } from '../identity/user-words.js';
+import { TIMELINE_CLOSE_TAG, TIMELINE_OPEN_TAG, compactionSummaryHashOf, isCompactionSummaryText, userWordsInText } from '../identity/user-words.js';
 import { ScannedObject } from '../ir/scanned-object.js';
-import type { WireRequest } from '../ir/types.js';
+import type { WireMessage, WirePart, WireRequest } from '../ir/types.js';
 import { applyByteSplices } from '../json/byte-splices.js';
 import { arrayElements, objectMembers, rawText, scanDocument, type JsonSpan } from '../json/scanner.js';
 import { encodeJsonString, replaceSpan } from '../json/splice.js';
@@ -114,7 +121,8 @@ const SUSPENDED_ENTRY_ID = `suspended:${ENDLESS_MODE_STAGE_NAME}`;
 
 /** What the timeline's first block says it is, before the session-start rows. */
 export const TIMELINE_INTRO = 'claude-mem timeline: what happened before the current turn, oldest first. '
-  + 'Each finished turn is its prompt (U:), a row per observation of its tool work, and its final reply (A:); '
+  + 'Each finished turn is its prompt (U:), a row per observation of its tool work, and its final reply (A:), '
+  + 'with the notes and instructions that came with it kept word for word; '
   + 'the current turn follows the timeline as it happened, its finished tool work folded into rows here as observations land.';
 
 type FoldEntry = Extract<WireLedgerEntry, { type: 'timelineFold' }>;
@@ -228,12 +236,30 @@ interface FoldRegion {
   leadingElements: JsonSpan[];
   /** What follows the timeline. */
   tailElements: JsonSpan[];
+  /** The pictures and files the user sent in the folded turns, in order: they follow the timeline as sent. */
+  userMediaSpans: JsonSpan[];
+}
+
+/** Whether the message is where a user's own picture or file sits: not beside a tool result, where the tool's are. */
+function mayHoldUserMedia(message: WireMessage): boolean {
+  return message.role === 'user' && !message.parts.some(part => part.kind === 'tool_result');
+}
+
+/** Claude Code's token count after every tool result (`<total_tokens>… tokens left</total_tokens>`): out of date once the next one comes. */
+const TOKEN_COUNT_NOTE_PATTERN = /^\s*<total_tokens>[^<]*<\/total_tokens>\s*$/;
+
+/** What Claude Code puts beside a tool search's result, about the search alone. */
+const TOOL_LOADED_NOTE = 'Tool loaded.';
+
+/** How the prompt's row and the line in front of the picture itself name the `number`th picture or file of the folded turns. */
+function userMediaName(number: number): string {
+  return `picture or file ${number}`;
 }
 
 /**
  * What folding the request at `frontier` removes; a reason string when the
- * history does not allow it. Finished turns fold whole (their prompt and
- * reply become rows; any tool work, reasoning, text, harness note goes);
+ * history does not allow it. Finished turns fold whole (foldedRowsOf says what
+ * becomes a row);
  * the current turn keeps its prompt and folds only the run from its first
  * call through `throughCallId`'s result, which may hold only tool work,
  * reasoning, the model's text and the harness's notes inside the run. A run
@@ -293,6 +319,7 @@ function foldRegionOf(
   const removedElements: JsonSpan[] = [];
   const leadingElements: JsonSpan[] = [];
   const tailElements: JsonSpan[] = [];
+  const userMediaSpans: JsonSpan[] = [];
   const run = strictRun as { firstIndex: number; lastIndex: number } | null;
   for (const element of conversationElements) {
     const overlapping = request.messages.map((message, messageIndex) => ({ message, messageIndex }))
@@ -319,18 +346,124 @@ function foldRegionOf(
       const inRun = run !== null && messageIndex >= run.firstIndex && messageIndex <= run.lastIndex;
       if (part.kind === 'context') return `an element holds a ${part.name ?? 'context'} item beside other parts`;
       if (inRun && part.kind === 'text' && message.role === 'user') return 'the current turn\'s run holds a user text part';
+      if ((part.kind === 'image' || part.kind === 'file') && mayHoldUserMedia(message)) {
+        if (inRun) return 'the current turn\'s run holds a picture or file of the user\'s';
+        userMediaSpans.push(part.span);
+      }
     }
     removedElements.push(element);
   }
-  return { removedMessageIndexes: removed, removedElements, leadingElements, tailElements };
+  return { removedMessageIndexes: removed, removedElements, leadingElements, tailElements, userMediaSpans };
 }
 
-/** The text of the turn's final reply: its last message when that is the model's words with no tool call; null when the turn has none. */
-function finalReplyTextOf(request: WireRequest, turn: UserTurn): string | null {
-  const last = request.messages[turn.endIndex - 1];
-  if (turn.endIndex - 1 <= turn.startIndex || last.role !== 'assistant' || last.parts.some(part => part.kind === 'tool_call')) return null;
-  const text = last.parts.filter(part => part.kind === 'text').map(part => part.text ?? '').join('\n').trim();
-  return text === '' ? null : text;
+/** The index of the turn's final reply: its last message of the model's, when that calls no tool; -1 when the turn has none. */
+function finalReplyIndexOf(request: WireRequest, turn: UserTurn): number {
+  for (let messageIndex = turn.endIndex - 1; messageIndex > turn.startIndex; messageIndex--) {
+    const message = request.messages[messageIndex];
+    if (message.parts.some(part => part.kind === 'tool_result' || part.kind === 'tool_call')) return -1;
+    if (message.role === 'assistant') return messageIndex;
+  }
+  return -1;
+}
+
+/** A text the agent sent as the user, apart: the user's words in it (""), and the rest, word for word (""). */
+function splitUserText(text: string): { words: string; agentText: string } {
+  const words = userWordsInText(text);
+  const whole = text.trim();
+  if (words === '') return { words, agentText: whole };
+  if (words === whole) return { words, agentText: '' };
+  const wordsAt = whole.indexOf(words);
+  // Reminders in the middle of the words: the whole text stays, rather than losing where they stood.
+  if (wordsAt < 0) return { words, agentText: whole };
+  return { words, agentText: `${whole.slice(0, wordsAt).trimEnd()}\n${whole.slice(wordsAt + words.length).trimStart()}`.trim() };
+}
+
+/**
+ * The rows for the parts of the request that go from `before` to `after`, in
+ * the order they stood: a user's words as `U:`, a tool call as its
+ * observations, a turn's final reply as `A:`, and any other text of the
+ * user's side or the system's word for word, once. Tool results, reasoning
+ * and the model's words between calls have no row: the observations are what
+ * is kept of them. The turn in flight gets its prompt's row with its first
+ * fold, above that fold's observations, while the prompt itself stays raw.
+ */
+function foldedRowsOf(
+  request: WireRequest,
+  turns: UserTurn[],
+  from: { frontier: Frontier; region: FoldRegion },
+  to: { frontier: Frontier; region: FoldRegion },
+  observationsOf: (callId: string) => WireToolObservation[],
+  earlier: { rows: ReadonlySet<string>; observationIds: ReadonlySet<number> },
+): { rows: string[]; observationIds: number[] } {
+  const rows: string[] = [];
+  const observationIds: number[] = [];
+  const seenRows = new Set(earlier.rows);
+  const seenObservationIds = new Set(earlier.observationIds);
+  const wasRemoved = new Set(from.region.removedElements.map(element => element.start));
+  const newlyRemoved = to.region.removedElements.filter(element => !wasRemoved.has(element.start));
+  const pushOnce = (text: string) => {
+    if (text === '' || seenRows.has(text)) return;
+    seenRows.add(text);
+    rows.push(text);
+  };
+  let mediaNumber = from.region.userMediaSpans.length;
+  const pushPromptRow = (said: string[]) => { if (said.length > 0) rows.push(renderAgentUserPromptRow(said.join('\n'))); };
+  const turnStartingAt = new Map(turns.map(turn => [turn.startIndex, turn]));
+  const enteredTurn = turns[to.frontier.turnOrdinal - 1];
+  const messageIndexes = new Set(to.region.removedMessageIndexes);
+  if (enteredTurn && to.frontier.turnOrdinal > from.frontier.turnOrdinal) messageIndexes.add(enteredTurn.startIndex);
+  for (const messageIndex of [...messageIndexes].sort((first, second) => first - second)) {
+    const message = request.messages[messageIndex];
+    const startedTurn = turnStartingAt.get(messageIndex);
+    if (startedTurn && startedTurn.ordinal > from.frontier.turnOrdinal && !to.region.removedMessageIndexes.has(messageIndex)) {
+      pushPromptRow(message.parts.flatMap(part => {
+        if (part.kind === 'image' || part.kind === 'file') return [`[${userMediaName(++mediaNumber)}]`];
+        const words = part.kind === 'text' ? userWordsInText(part.text ?? '') : '';
+        return words === '' ? [] : [words];
+      }));
+      continue;
+    }
+    const parts: WirePart[] = message.parts.filter(part => newlyRemoved.some(element => spansOverlap(part.span, element)));
+    if (parts.length === 0) continue;
+    if (message.role === 'assistant') {
+      for (const part of parts) {
+        if (part.kind !== 'tool_call' || !part.callId) continue;
+        for (const observation of observationsOf(part.callId)) {
+          if (seenObservationIds.has(observation.observationId)) continue;
+          seenObservationIds.add(observation.observationId);
+          observationIds.push(observation.observationId);
+          rows.push(observation.row);
+        }
+      }
+      const turn = turns.find(({ startIndex, endIndex }) => messageIndex > startIndex && messageIndex < endIndex);
+      if (turn && finalReplyIndexOf(request, turn) === messageIndex) {
+        const reply = parts.filter(part => part.kind === 'text').map(part => part.text ?? '').join('\n').trim();
+        if (reply !== '') rows.push(renderAgentAssistantMessageRow(reply));
+      }
+      continue;
+    }
+    if (message.role === 'system') {
+      for (const part of parts) {
+        if (part.kind === 'text' && !TOKEN_COUNT_NOTE_PATTERN.test(part.text ?? '')) pushOnce((part.text ?? '').trim());
+      }
+      continue;
+    }
+    const said: string[] = [];
+    for (const part of parts) {
+      if (part.kind === 'text') {
+        if (!startedTurn && (part.text ?? '').trim() === TOOL_LOADED_NOTE) continue;
+        const { words, agentText } = splitUserText(part.text ?? '');
+        pushOnce(agentText);
+        if (words !== '') said.push(words);
+      } else if ((part.kind === 'image' || part.kind === 'file') && mayHoldUserMedia(message)) {
+        mediaNumber++;
+        said.push(`[${userMediaName(mediaNumber)}]`);
+      }
+    }
+    // The prompt of a turn an earlier fold went into has its row already.
+    if (!startedTurn || startedTurn.ordinal > from.frontier.turnOrdinal) pushPromptRow(said);
+  }
+  return { rows, observationIds };
 }
 
 /** Whether call (turnOrdinal, order) comes at or before `boundary` (null: nothing is covered). */
@@ -349,18 +482,23 @@ function foldsFurther(request: WireRequest, turns: UserTurn[], earlier: Frontier
 
 /** The JSON of the timeline's parts (text blocks) for the protocol, the breakpoint on the last rows block when `ttl` is set. */
 function timelinePartsJson(protocol: WireRequest['protocol'], blockTexts: string[], ttl: CacheTtl | null): string[] {
-  const partOf = (text: string, marked: boolean) => {
-    const encoded = encodeJsonString(text);
-    switch (protocol) {
-      case 'gemini':
-        return `{"text":${encoded}}`;
-      case 'openai-responses':
-        return `{"type":"input_text","text":${encoded}}`;
-      default:
-        return `{"type":"text","text":${encoded}${marked ? `,"cache_control":${cacheControlJsonOf(ttl as CacheTtl)}` : ''}}`;
-    }
-  };
-  return [...blockTexts.map((text, index) => partOf(text, ttl !== null && index === blockTexts.length - 1)), partOf(TIMELINE_CLOSE_TAG, false)];
+  return [
+    ...blockTexts.map((text, index) => userTextPartJson(protocol, text, index === blockTexts.length - 1 ? ttl : null)),
+    userTextPartJson(protocol, TIMELINE_CLOSE_TAG, null),
+  ];
+}
+
+/** A user text part as the protocol writes it, with the gateway's cache breakpoint when `ttl` is set. */
+function userTextPartJson(protocol: WireRequest['protocol'], text: string, ttl: CacheTtl | null): string {
+  const encoded = encodeJsonString(text);
+  switch (protocol) {
+    case 'gemini':
+      return `{"text":${encoded}}`;
+    case 'openai-responses':
+      return `{"type":"input_text","text":${encoded}}`;
+    default:
+      return `{"type":"text","text":${encoded}${ttl !== null ? `,"cache_control":${cacheControlJsonOf(ttl)}` : ''}}`;
+  }
 }
 
 /** Every cache_control TTL in the values at `spans`. */
@@ -388,22 +526,28 @@ function withTimeline(request: WireRequest, conversationArraySpan: JsonSpan, reg
     // Render order is tools → system → messages; automatic caching (top-level cache_control) marks the last block.
     ttl = gatewayBreakpointTtl(
       ttlsIn(body, [root.spanOf('tools'), root.spanOf('system'), ...region.leadingElements]),
-      [...ttlsIn(body, region.tailElements), ...(topLevelTtl === undefined ? [] : [topLevelTtl === '5m' || topLevelTtl === '1h' ? topLevelTtl as CacheTtl : null])],
+      [...ttlsIn(body, [...region.userMediaSpans, ...region.tailElements]), ...(topLevelTtl === undefined ? [] : [topLevelTtl === '5m' || topLevelTtl === '1h' ? topLevelTtl as CacheTtl : null])],
       'Endless Mode\'s timeline breakpoint',
     );
   }
-  const parts = timelinePartsJson(request.protocol, blockTexts, ttl).join(',');
+  const timelineParts = timelinePartsJson(request.protocol, blockTexts, ttl).join(',');
+  const mediaParts = region.userMediaSpans.flatMap((span, index) => [
+    userTextPartJson(request.protocol, `[${userMediaName(index + 1)}, sent with the prompt of that name in the timeline]`, null), raw(span),
+  ]).join(',');
   const items: string[] = region.leadingElements.map(raw);
   let tail = region.tailElements.map(raw);
   switch (request.protocol) {
     case 'anthropic':
     case 'openai-chat':
-      items.push(`{"role":"user","content":[${parts}]}`);
+      items.push(`{"role":"user","content":[${timelineParts}]}`);
+      if (mediaParts !== '') items.push(`{"role":"user","content":[${mediaParts}]}`);
       break;
     case 'openai-responses':
-      items.push(`{"type":"message","role":"user","content":[${parts}]}`);
+      items.push(`{"type":"message","role":"user","content":[${timelineParts}]}`);
+      if (mediaParts !== '') items.push(`{"type":"message","role":"user","content":[${mediaParts}]}`);
       break;
     case 'gemini': {
+      const parts = [timelineParts, mediaParts].filter(part => part !== '').join(',');
       const lastLeading = region.leadingElements.at(-1);
       if (lastLeading && ScannedObject.of(body, lastLeading)?.string('role') !== 'model') {
         logger.debug('WIRE', 'Endless Mode has no place for the timeline: the agent\'s leading context ends on a user content');
@@ -685,33 +829,11 @@ export function createEndlessModeStage(options: EndlessModeStageOptions): WireRe
 
       let newFold: FoldEntry | null = null;
       if (foldsFurther(request, turns, recordedFrontier, newFrontier)) {
-        const seenObservationIds = new Set(folds.flatMap(fold => fold.observationIds));
-        const rows: string[] = [];
-        const observationIds: number[] = [];
-        const startOrdinal = recordedFrontier.throughCallId === null ? recordedFrontier.turnOrdinal + 1 : recordedFrontier.turnOrdinal;
-        for (const turn of turns.slice(startOrdinal - 1, newFrontier.turnOrdinal)) {
-          if (turn.ordinal > recordedFrontier.turnOrdinal) {
-            const words = userWordsInMessage(request.messages[turn.startIndex]);
-            if (words !== '') rows.push(renderAgentUserPromptRow(words));
-          }
-          const calls = callsOf(request, turn);
-          const fromOrder = turn.ordinal === recordedFrontier.turnOrdinal ? calls.findIndex(call => call.callId === recordedFrontier.throughCallId) + 1 : 0;
-          const throughOrder = turn.ordinal === newFrontier.turnOrdinal && newFrontier.throughCallId !== null
-            ? calls.findIndex(call => call.callId === newFrontier.throughCallId) : calls.length - 1;
-          for (const call of calls.slice(fromOrder, throughOrder + 1)) {
-            for (const observation of observationsOf(call.callId)) {
-              if (seenObservationIds.has(observation.observationId)) continue;
-              seenObservationIds.add(observation.observationId);
-              observationIds.push(observation.observationId);
-              rows.push(observation.row);
-            }
-          }
-          const whole = turn.ordinal < newFrontier.turnOrdinal || newFrontier.throughCallId === null;
-          const reply = whole ? finalReplyTextOf(request, turn) : null;
-          if (reply !== null) rows.push(renderAgentAssistantMessageRow(reply));
-        }
         const before = foldRegionOf(request, conversationElements, turns, recordedFrontier, latestAssistantIndex) as FoldRegion;
         const after = foldRegionOf(request, conversationElements, turns, newFrontier, latestAssistantIndex) as FoldRegion;
+        const { rows, observationIds } = foldedRowsOf(request, turns, { frontier: recordedFrontier, region: before }, { frontier: newFrontier, region: after }, observationsOf, {
+          rows: new Set(folds.flatMap(fold => fold.rows)), observationIds: new Set(folds.flatMap(fold => fold.observationIds)),
+        });
         const wasRemoved = new Set(before.removedElements.map(element => element.start));
         const removedTokens = after.removedElements.filter(element => !wasRemoved.has(element.start))
           .reduce((sum, element) => sum + estimateTextTokens(rawText(body, element)), 0);

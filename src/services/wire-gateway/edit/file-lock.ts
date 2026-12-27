@@ -3,7 +3,7 @@
 // A cross-process lock around a file's read-modify-write. Generalized from
 // routes.ts (Phase 2) so every wire-gateway file edited by more than one
 // claude-mem process (routes.json, wiring/applied.json, wiring/stash.json,
-// privacy/consent.json, library/library.json) shares one implementation.
+// privacy/consent.json) shares one implementation.
 //
 // A lock is broken only when its holder is proven gone: the lock file names
 // the holder (pid, host, the process's start token), and a waiter breaks it

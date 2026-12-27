@@ -126,7 +126,6 @@ describe('the hidden tool through the relay', () => {
   it('GET /wire/status says per route what is on, and the stages\' counters', async () => {
     const response = await fetch(`${gateway.baseUrl}/wire/status`);
     const report = await response.json() as WireStatusReport;
-    expect(report.memory?.mcpPath).toBe('/mcp');
     const route = report.memory?.routes.find(entry => entry.routeId === 'tool-on');
     expect(route?.memorySearchTool).toEqual({ on: true, decidedBy: 'route' });
     expect(route?.memoryInjection).toEqual({ on: false, decidedBy: 'route' });
@@ -161,8 +160,8 @@ describe('memory settings and status', () => {
     rmSync(testRoot, { recursive: true, force: true });
     addWireGatewayRoute({ routeId: 'codex-main', agentId: 'codex', upstreamBaseUrl: 'https://api.openai.com/v1', captureSource: 'wire', features: { memorySearchTool: true } }, routesFilePath);
     const status = buildWireMemoryStatus(readWireGatewayRoutesFile(routesFilePath).routes, { CLAUDE_MEM_WIRE_GATEWAY_MEMORY_INJECTION: 'true' }, { 'memory-injection': { calls: 3, failures: 1, averageMicros: 10, lastError: 'onRequest: boom' } });
-    const lines = formatWireMemoryStatus(status, 'http://127.0.0.1:37677');
-    expect(lines).toContain('Memory: MCP tools at http://127.0.0.1:37677/mcp');
+    const lines = formatWireMemoryStatus(status);
+    expect(lines).toContain('Memory:');
     // INJECTION, HEADER, MEMORY_SEARCH, ENDLESS.
     expect(lines.some(line => /^codex-main\s+on\s+on\s+on \(route\)\s+off$/.test(line))).toBe(true);
     expect(lines).toContain('  stage memory-injection: 3 calls, 1 failures (last: onRequest: boom)');

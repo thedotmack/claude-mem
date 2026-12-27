@@ -64,6 +64,14 @@ stores only an at-most-once receipt before dispatch. That receipt is not an
 observation-completion checkpoint. Old observer entries in the disk spool are
 retired without inference. The non-inference metadata spool remains separate.
 
+The opt-in wire gateway is its own process and hands live events to the worker
+through the metadata spool, behind the session start they follow, marked as a
+live handoff. It is a handoff to the worker running at that moment, not an
+outbox: the drain tries each one once, removes it whether or not it was taken,
+and removes untried any that is older than the live age limit or than the
+worker process itself. So an outage, a restart or a failed attempt never
+creates later inference.
+
 An outage can leave a gap in generated memory. Preserve the original source
 transcript and saved observations. Do not hide that gap by quietly replaying
 fragments. A trusted cmem gateway HTTP 402 `allowance_exhausted` is a pre-inference

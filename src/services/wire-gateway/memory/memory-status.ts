@@ -32,8 +32,6 @@ export interface WireMemoryStatus {
   routes: WireRouteFeaturesStatus[];
   /** Each stage's calls and failures, from the running gateway; null when it did not answer. */
   stages: Record<string, WireRewriteStageState> | null;
-  /** Where claude-mem's MCP tools answer over HTTP on the gateway. */
-  mcpPath: '/mcp';
 }
 
 function featureState(
@@ -61,7 +59,6 @@ export function buildWireMemoryStatus(
       endlessMode: featureState(route, 'endlessMode', endlessModeEnabledFor, settings),
     })),
     stages,
-    mcpPath: '/mcp',
   };
 }
 
@@ -69,9 +66,9 @@ function stateText(state: WireFeatureState): string {
   return `${state.on ? 'on' : 'off'}${state.decidedBy === 'route' ? ' (route)' : ''}`;
 }
 
-export function formatWireMemoryStatus(status: WireMemoryStatus, gatewayOrigin: string): string[] {
-  const lines = ['', `Memory: MCP tools at ${gatewayOrigin}${status.mcpPath}`];
-  if (status.routes.length === 0) return lines;
+export function formatWireMemoryStatus(status: WireMemoryStatus): string[] {
+  if (status.routes.length === 0) return [];
+  const lines = ['', 'Memory:'];
   const idWidth = Math.max(5, ...status.routes.map(route => route.routeId.length));
   lines.push(`${'ROUTE'.padEnd(idWidth)}  ${'INJECTION'.padEnd(13)}  ${'HEADER'.padEnd(13)}  ${'MEMORY_SEARCH'.padEnd(13)}  ENDLESS`);
   for (const route of status.routes) {

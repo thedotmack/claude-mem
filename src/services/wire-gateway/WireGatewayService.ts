@@ -144,6 +144,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const WIRE_GATEWAY_IDLE_TIMEOUT_SECONDS = 255;
 
 const DRAIN_POLL_INTERVAL_MS = 50;
+/** How much of the drain window new model requests are still relayed for. */
+const DRAIN_KEEP_RELAYING_SHARE = 0.8;
 
 const PROCESS_REGISTRY_ID = 'wire-gateway';
 
@@ -301,6 +303,8 @@ export class WireGatewayService {
   private stopPromise: Promise<void> | null = null;
   private startedAt: string | null = null;
   private draining = false;
+  /** While draining: until when connected agents' model requests are still relayed. */
+  private keepRelayingUntil = 0;
   /** Recorder, assembler and turn tracker; null while stopped or when a test replaced the observer. */
   private capturePipeline: WireCapturePipeline | null = null;
   /** Launcher sessions live as long as the process (Phase 4 task 10). */
@@ -481,7 +485,7 @@ export class WireGatewayService {
       // the real one (chunked bodies too) and answers in the agent's protocol.
       maxRequestBodySize: this.options.maxRequestBytes * 2,
       fetch: (request, server) => {
-        if (this.draining) {
+        if (this.draining && !(Date.now() < this.keepRelayingUntil && new URL(request.url).pathname.startsWith('/r/'))) {
           return jsonErrorResponse(503, 'api_error', 'the claude-mem wire gateway is shutting down; retry in a moment');
         }
         return handleRequest(request, server);
@@ -648,15 +652,22 @@ export class WireGatewayService {
     try {
       // Drain without server.stop(false): probed on Bun 1.3.9, a stop(true)
       // that follows stop(false) closes nothing, so a hung stream could never
-      // be force-closed. The listener stays up and answers new requests 503
-      // while in-flight ones finish; then stop(true) closes every connection.
+      // be force-closed. The listener stays up while in-flight requests
+      // finish; then stop(true) closes every connection.
       // https://bun.sh/docs/api/http#server-stop
+      // One agent's long reply must not cut the others off for as long as it
+      // runs: model requests are still relayed for most of the drain, and the
+      // gateway closes at the first moment none is in flight. Past that share
+      // new ones get 503, so the last ones can end before the deadline.
+      const drainStartedAt = Date.now();
+      this.keepRelayingUntil = drainStartedAt + this.options.drainTimeoutMs * DRAIN_KEEP_RELAYING_SHARE;
       this.draining = true;
       this.liveTraceFeed?.releaseWaiters();
-      const deadline = Date.now() + this.options.drainTimeoutMs;
+      const deadline = drainStartedAt + this.options.drainTimeoutMs;
       while (this.pendingRequests > 0 && Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, DRAIN_POLL_INTERVAL_MS));
       }
+      this.keepRelayingUntil = 0;
       if (this.pendingRequests > 0) {
         logger.warn('WIRE', 'Drain timeout reached; force-closing in-flight requests', {
           pendingRequests: this.pendingRequests,
@@ -1262,7 +1273,8 @@ function runWireGatewayRoutesCli(args: string[], config: WireGatewayConfig): voi
 
 export async function runWireGatewayServiceCli(argv: string[] = process.argv.slice(2)): Promise<void> {
   const command = argv[0];
-  const config = loadWireGatewayConfig();
+  // A setting that does not validate must never keep an agent from being put back.
+  const config = loadWireGatewayConfig(USER_SETTINGS_PATH, { invalidSettingsToDefaults: command === 'disconnect' || command === 'stop' });
 
   switch (command) {
     case 'start': {
@@ -1314,7 +1326,7 @@ export async function runWireGatewayServiceCli(argv: string[] = process.argv.sli
       const running = readRunningWireGatewayPid();
       if (running && report.gateway.running) writeStdoutLine(`  PID: ${running.pid}`);
       for (const line of rest) writeStdoutLine(line);
-      if (report.memory) for (const line of formatWireMemoryStatus(report.memory, report.gateway.origin)) writeStdoutLine(line);
+      if (report.memory) for (const line of formatWireMemoryStatus(report.memory)) writeStdoutLine(line);
       if (report.ingest) for (const line of formatWireIngestStatus(report.ingest)) writeStdoutLine(line);
       if (report.team) {
         for (const line of formatWireTeamStatus(report.team, report.gateway.origin)) writeStdoutLine(line);

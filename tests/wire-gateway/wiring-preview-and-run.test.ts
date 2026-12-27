@@ -314,6 +314,12 @@ describe('regexes over agent content stay linear on 1 MB hostile input', () => {
     });
   });
 
+  it('keeps a user and password that the provider\'s address carries', () => {
+    expect(splitUpstreamForRoute('https://me:p%40ss@llm.example.com:8443/v1/', 'http://127.0.0.1:1', 'r')).toEqual({
+      upstreamBaseUrl: 'https://me:p%40ss@llm.example.com:8443', agentBaseUrl: 'http://127.0.0.1:1/r/r/v1',
+    });
+  });
+
   it('upstream paths, route ids, descriptor paths and version output', async () => {
     withinOneSecond(() => splitUpstreamForRoute(`https://x.example.com/${'/'.repeat(ONE_MEGABYTE)}a`, 'http://127.0.0.1:1', 'r'));
     withinOneSecond(() => expandUserDescriptorPath(`\${${'a'.repeat(ONE_MEGABYTE)}`, { home: '/h', env: {}, platform: 'linux' }));
@@ -376,6 +382,18 @@ describe('disconnect --all (claude-mem uninstall)', () => {
     expect(await disconnectAllAgents(box.options(), (id) => id, out)).toBe(0);
     expect(box.read('.codex/config.toml')).toBe(codexConfig);
     expect(out.lines).toEqual([]);
+  });
+
+  it('a login service that cannot be removed is reported, and is not an agent still connected', async () => {
+    const box = sandbox('disconnect-service', { PROXY_KEY: 'sk-proxy' });
+    box.write('.codex/config.toml', codexConfig);
+    const sideEffects = recordingSideEffects();
+    await connectAgent(descriptor('codex'), box.options(sideEffects));
+    sideEffects.uninstallOsService = () => { throw new Error('systemctl could not run'); };
+    const out = output();
+    expect(await disconnectAllAgents(box.options(sideEffects), (id) => id, out)).toBe(0);
+    expect(box.read('.codex/config.toml')).toBe(codexConfig);
+    expect(out.lines.join('\n')).toContain('login service could not be removed: systemctl could not run');
   });
 
   it('keeps the gateway running for an agent it could not put back, and exits 1', async () => {

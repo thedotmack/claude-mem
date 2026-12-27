@@ -200,7 +200,14 @@ export async function disconnectAllAgents(
   }
   if (failed) return 1;
   await options.sideEffects.stopGateway();
-  if (options.sideEffects.isOsServiceInstalled()) output.writeLine(options.sideEffects.uninstallOsService());
+  if (options.sideEffects.isOsServiceInstalled()) {
+    try {
+      output.writeLine(options.sideEffects.uninstallOsService());
+    } catch (error) {
+      // Every agent is back on its own provider: a login service that would not go is worth saying, not a failure.
+      output.writeErrorLine(`Every agent is disconnected, but the gateway's login service could not be removed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   return 0;
 }
 

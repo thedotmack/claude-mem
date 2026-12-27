@@ -19,7 +19,7 @@ import { logger } from '../../utils/logger.js';
 import { spawnDaemon } from '../infrastructure/ProcessManager.js';
 import { assertWireGatewayBun, loadWireGatewayConfig, type WireGatewayConfig } from './config.js';
 import { requestJsonDirectly } from './direct-http.js';
-import { WIRE_GATEWAY_STOP_EXIT_MARGIN_MS } from './os-service.js';
+import { WIRE_GATEWAY_STOP_EXIT_MARGIN_MS, refreshWireGatewayOsService } from './os-service.js';
 import { WIRE_GATEWAY_IDENTITY_NAME, WIRE_GATEWAY_VERSION } from './router.js';
 import { readWireGatewayRoutesFile } from './routes.js';
 
@@ -204,6 +204,14 @@ export async function ensureWireGatewayRunning(scriptPath: string): Promise<void
   if (!existsSync(scriptPath)) {
     logger.warn('WIRE', 'Wire gateway script not found; not starting the gateway', { scriptPath });
     return;
+  }
+  try {
+    const versionChanged = readWireGatewayRuntimeState()?.version !== WIRE_GATEWAY_VERSION;
+    if (refreshWireGatewayOsService({ bunPath: process.execPath, scriptPath, drainTimeoutMs: config.drainTimeoutMs, host: config.host, port: config.port }, { versionChanged })) {
+      logger.info('WIRE', 'Pointed the wire gateway login service at this version', { scriptPath });
+    }
+  } catch (error) {
+    logger.warn('WIRE', 'Could not update the wire gateway login service', { scriptPath }, error instanceof Error ? error : new Error(String(error)));
   }
   const result = await startWireGatewayDaemon(config, scriptPath);
   logger.info('WIRE', 'Wire gateway ensured at worker boot', { ...result, routeCount: routeCount ?? 'unknown' });

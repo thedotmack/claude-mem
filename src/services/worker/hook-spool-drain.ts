@@ -151,7 +151,7 @@ export function hookSpoolConsumedMarkers(store: SessionStore): HookSpoolConsumed
   };
 }
 
-export async function drainHookSpool(spool: HookSpool = new HookSpool()): Promise<HookSpoolDrainResult> {
+export async function drainHookSpool(spool: HookSpool = new HookSpool(), workerStartedAtEpochMs: number = Math.floor(performance.timeOrigin)): Promise<HookSpoolDrainResult> {
   let discardedLegacy = 0;
   const result = await spool.drain((entry, markHandedOff) => {
     if (isLiveObserverEvent(entry.kind)) {
@@ -164,10 +164,22 @@ export async function drainHookSpool(spool: HookSpool = new HookSpool()): Promis
       }
       // The wire gateway's live handoff: one attempt while fresh (an expired
       // one is skipped inside ingestHookSpoolEntry), never kept for a retry.
-      return ingestHookSpoolEntry(entry, markHandedOff).then(outcome => {
-        if (outcome !== true) logger.debug('HOOK', 'Live observer handoff not ingested; skipped, not retried', { kind: entry.kind });
+      // One written before this worker started waited out an outage: a restart
+      // never authorizes that work.
+      if (entry.enqueuedAtEpochMs < workerStartedAtEpochMs) {
+        logger.warn('HOOK', 'Skipped a live observer handoff from before this worker started', { kind: entry.kind });
         return true;
-      });
+      }
+      return ingestHookSpoolEntry(entry, markHandedOff).then(
+        outcome => {
+          if (outcome !== true) logger.debug('HOOK', 'Live observer handoff not ingested; skipped, not retried', { kind: entry.kind });
+          return true;
+        },
+        (error: unknown) => {
+          logger.warn('HOOK', 'Live observer handoff failed; skipped, not retried', { kind: entry.kind }, error instanceof Error ? error : new Error(String(error)));
+          return true;
+        },
+      );
     }
     return ingestHookSpoolEntry(entry, markHandedOff);
   }, hookSpoolConsumedMarkers(requireIngestContext().dbManager.getSessionStore()));
