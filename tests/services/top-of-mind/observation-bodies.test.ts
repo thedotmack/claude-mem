@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { stableDocumentId } from '../../../src/services/sync/CanonicalContent.js';
+import { reconcileSyncAccountBoundary } from '../../../src/services/sync/CloudSync.js';
 import { markTopOfMind } from '../../../src/services/top-of-mind/top-of-mind.js';
 import {
   isTopOfMindReference, resolveObservationDocIds, resolveTopOfMindReferences,
@@ -83,13 +84,51 @@ describe('top-of-mind references to local rows', () => {
     expect(resolveObservationDocIds(store.db, [refused], 'device-a', { limit: 0 }).get(refused)).toBe(ids[0]);
   });
 
+  // An upload-after boundary whose cutoff is older than every row: it excludes
+  // nothing, so pushed ids[2] (acknowledged at 1) keeps no head and no exclusion.
+  const uploadBoundary = (at: number) => reconcileSyncAccountBoundary(store.db, {
+    userId: 'user-a', uploadAfterEpochMs: 1, now: () => at,
+  });
+  const pushedAfterBoundary = (count: number, syncedAt: number) => {
+    for (let n = 0; n < count; n++) {
+      const id = store.storeObservation('memory-1', 'proj', {
+        type: 'discovery', title: `Later ${n}`, subtitle: null, narrative: `Later finding ${n}`,
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }).id;
+      store.db.prepare('UPDATE observations SET synced_at = ? WHERE id = ?').run(syncedAt, id);
+      head('device-a', String(id));
+    }
+  };
+
   it('finds a newer pushed row after an upload boundary cleared the heads, within the bound', () => {
-    // The boundary excludes only rows up to its cutoff, so a newer pushed row has no head and no exclusion.
-    store.db.run('DELETE FROM sync_entity_heads');
+    expect(uploadBoundary(10).triggered).toBe(true);
+    expect((store.db.prepare('SELECT COUNT(*) AS n FROM sync_entity_heads').get() as { n: number }).n).toBe(0);
     const pushed = stableDocumentId('observation', 'device-a', String(ids[2]));
     expect(resolveObservationDocIds(store.db, [pushed], 'device-a').get(pushed)).toBe(ids[2]);
     // Unpushed ids[3] and ids[0] are hashed first, so a bound of 2 leaves nothing for it.
     expect(resolveObservationDocIds(store.db, [pushed], 'device-a', { limit: 2 }).has(pushed)).toBe(false);
+    expect(resolveObservationDocIds(store.db, [pushed], 'device-a', { limit: 3 }).get(pushed)).toBe(ids[2]);
+  });
+
+  it('spends none of the bound on rows written and pushed after the boundary, which have heads', () => {
+    uploadBoundary(10);
+    pushedAfterBoundary(5, 20);
+    const pushed = stableDocumentId('observation', 'device-a', String(ids[2]));
+    // Unpushed ids[3] and ids[0] take 2; the five newer pushed rows have heads, so the third goes to ids[2].
+    expect(resolveObservationDocIds(store.db, [pushed], 'device-a', { limit: 3 }).get(pushed)).toBe(ids[2]);
+  });
+
+  it('hashes no pushed row when no boundary ever cleared the heads', () => {
+    // A pushed row whose head is gone with no boundary is not one hashing can be owed.
+    store.db.run('DELETE FROM sync_entity_heads');
+    const pushed = stableDocumentId('observation', 'device-a', String(ids[2]));
+    expect(resolveObservationDocIds(store.db, [pushed], 'device-a').has(pushed)).toBe(false);
+  });
+
+  it('still finds a headless pushed row after a boundary that ran before the clear was recorded', () => {
+    store.db.run('DELETE FROM sync_entity_heads');
+    store.db.run("INSERT INTO sync_state (k, v) VALUES ('account_upload_after_epoch', '1')");
+    const pushed = stableDocumentId('observation', 'device-a', String(ids[2]));
     expect(resolveObservationDocIds(store.db, [pushed], 'device-a', { limit: 3 }).get(pushed)).toBe(ids[2]);
   });
 

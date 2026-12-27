@@ -82,6 +82,7 @@ import {
   type SyncQueueEvidenceSnapshot,
   type SyncQueueFlags,
 } from './SyncQueueEvidence.js';
+import { recordEntityHeadsCleared } from './entity-heads-cleared.js';
 import { asMs } from '../telemetry/common.js';
 import { SyncRecovery, type RecoveryItem } from './SyncRecovery.js';
 import { reservedRepair } from './SyncRepairReservation.js';
@@ -461,6 +462,8 @@ export function reconcileSyncAccountBoundary(
 
     if (hasSqliteTable(db, 'sync_entity_heads')) {
       db.prepare('DELETE FROM sync_entity_heads').run();
+      // Rows acknowledged before now keep no head; top-of-mind doc-id lookups hash only those.
+      recordEntityHeadsCleared(db, now);
     }
 
     db.prepare(`

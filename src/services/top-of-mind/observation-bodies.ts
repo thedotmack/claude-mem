@@ -11,16 +11,21 @@
  *   doc id of a row the hub refused: one indexed read per id;
  * - else by hashing this device's own rows, at most `limit` of them in all, so
  *   a missing id costs a known amount: first the rows that never left it, read
- *   from their indexes, then the newest native rows. Pulled rows are never hashed.
+ *   from their indexes, then the rows the hub acknowledged before an account or
+ *   upload-after boundary cleared their heads, newest first. Pulled rows and
+ *   rows that still have a head are never hashed.
  */
 import type { Database } from 'bun:sqlite';
 import { stableDocumentId } from '../sync/CanonicalContent.js';
+import { readEntityHeadsCleared } from '../sync/entity-heads-cleared.js';
 import {
   TOP_OF_MIND_LINK_PREFIX, isObservationDocId, isTopOfMindNodeKey, readTopOfMindItems, type TopOfMindItem,
 } from './top-of-mind.js';
 
 /** At most this many of this device's own rows are hashed to find doc ids. */
 export const OBSERVATION_DOC_ID_SCAN_LIMIT = 50_000;
+/** At most this many native rows per hashed row are read to pick the ones with no head. */
+const READS_PER_HASH = 4;
 const SCAN_PAGE = 2_000;
 
 /** True for a reference get_observations takes besides an integer id. */
@@ -75,9 +80,10 @@ export function resolveObservationDocIds(
   // This device's own rows with no head are hashed, at most `limit` of them:
   // first the rows that never left it (not pushed yet, or excluded at launch or
   // at an account change, which also clears the heads), read from their
-  // indexes; then, with what is left of the bound, the newest native rows
-  // (rows pushed after an upload boundary cleared the heads are the newest).
-  let budget = options.limit ?? OBSERVATION_DOC_ID_SCAN_LIMIT;
+  // indexes; then, with what is left of the bound, the rows the hub
+  // acknowledged before the last boundary cleared the heads, newest first.
+  const limit = options.limit ?? OBSERVATION_DOC_ID_SCAN_LIMIT;
+  let budget = limit;
   const hashed = new Set<number>();
   const hash = (ids: readonly number[]): boolean => {
     for (const id of ids) {
@@ -109,13 +115,26 @@ export function resolveObservationDocIds(
     ) ORDER BY id DESC LIMIT ?
   `).all(budget) as Array<{ id: number }>;
   if (!hash(neverLeft.map(row => row.id))) return found;
-  const newest = db.prepare('SELECT id FROM observations WHERE origin_device_id IS NULL AND id < ? ORDER BY id DESC LIMIT ?');
-  let before = Number.MAX_SAFE_INTEGER;
-  for (;;) {
-    const rows = newest.all(before, SCAN_PAGE) as Array<{ id: number }>;
+  // A pushed row gets its head in the step that stamps synced_at, and only a
+  // boundary clears heads. So the headless pushed rows are the ones stamped at
+  // or before the last clear, no newer than the newest row then. Rows written
+  // or pushed since have a head or never left, and cost no budget.
+  const cleared = readEntityHeadsCleared(db);
+  // A boundary from before the clear was recorded: every pushed row may lack a head.
+  const legacy = cleared === null && db.prepare("SELECT 1 FROM sync_state WHERE k = 'account_upload_after_epoch'").get() != null;
+  if (!cleared && !legacy) return found;
+  const stampedBy = cleared?.clearedAt ?? Number.MAX_SAFE_INTEGER;
+  let before = cleared ? cleared.maxObservationId + 1 : Number.MAX_SAFE_INTEGER;
+  // Reads are bounded too: rows skipped for having a head still count here.
+  let reads = limit * READS_PER_HASH;
+  const page = db.prepare('SELECT id, synced_at FROM observations WHERE origin_device_id IS NULL AND id < ? ORDER BY id DESC LIMIT ?');
+  while (reads > 0) {
+    const rows = page.all(before, Math.min(SCAN_PAGE, reads)) as Array<{ id: number; synced_at: number | null }>;
     if (rows.length === 0) break;
+    reads -= rows.length;
     before = rows[rows.length - 1].id;
-    if (!hash(rows.map(row => row.id))) break;
+    const headless = rows.filter(row => row.synced_at !== null && row.synced_at > 0 && row.synced_at <= stampedBy);
+    if (!hash(headless.map(row => row.id))) break;
   }
   return found;
 }
