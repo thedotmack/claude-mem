@@ -1,3 +1,52 @@
+Two kinds of evals live here. The retrieval eval below asks whether Claude-Mem finds the right memories, and is free. [The harness eval](harness/README.md) asks whether Claude Code and Codex do better work with Claude-Mem than without it.
+
+# Retrieval eval: did the right memories come back?
+
+```sh
+npm run eval:retrieval -- --quick   # keywords only, no downloads, a few seconds. CI runs this
+npm run eval:retrieval              # search by meaning and keywords, as people have it
+```
+
+It scores search, timeline and top of mind on an invented ferry-booking project: 138 memories, session summaries and prompts over five weeks, with corrected decisions and near-duplicates, and a second project in similar words. Both commands are free and need no setup. The second downloads the local search model and its runtime once (about 210 MB, into `scripts/eval/.cache/`). Neither reads or writes your own memories or settings, and nothing is reported.
+
+## What the lines mean
+
+- **Search**: the right memory came first, and every right memory was in the top 5. Then the time of a typical call, and the tokens an agent has to read for the answer.
+- **After a correction**: an old and a corrected version both exist. The corrected one should rank above.
+- **Nothing to find**: no memory answers the search, so every row shown is noise. Not part of the other counts.
+- **Timeline**: it is centred on the right memory, shows what led up to it and what followed (3 records each way, as the mem-search skill asks), and is in time order.
+- **Search, then timeline**: after a search and the timeline around its first hit, the agent has been shown every labelled memory.
+- **Top of mind, the list**: after marks, repeats, opens, corrections and switching off, each rule or tool is on the list or gone from it, and in the right place.
+- **Top of mind, asking**: the question on every prompt. It needs a model, so it runs only with `--ask`. *Right rule shown*, *silent when nothing fits*, *wrong rule shown* (neither the labelled one nor one that is fine too) and *no usable answer* (late, refused or not JSON).
+- **Other project**: rows of the second project in an answer about the first. Any is a failure.
+
+The table below them adds MRR@10 and nDCG@10. "Not right" names every case that missed.
+
+## Options
+
+| Option | What it does |
+| --- | --- |
+| `--quick` | Keywords only |
+| `--ask <model>` | Asks an OpenRouter model the top-of-mind question for 30 prompts. Repeat it to compare models. Needs `OPENROUTER_API_KEY`. No model is asked without it |
+| `--max-usd 0.50` | The most a run may cost. The price is looked up and the maximum printed before the first question, and nothing is asked when it is above this |
+| `--replay <file>` | Scores saved answers again, with no model call. With `--ask`, asks only what is missing. An answer to a question that has changed since is left out |
+| `--public` | Also runs the product arm below on memsearch en-en |
+| `--json <file>` | Where the full result goes. Default `scripts/eval/results/`. A run with `--ask` gets a file of its own, with every raw answer in it: keep it, so the same test is never paid for twice |
+| `--update-baseline` | Saves this run as the baseline of its mode |
+
+## The baseline
+
+`retrieval-baseline.json` holds the counts, and what each case got right, for each mode. A run names the cases that changed, both ways. It exits 1 when a count drops below the baseline or a row of the other project appears, and 2 when it could not run. Speed is shown and never fails a run, because machines differ. A mode that is `null` has not been saved yet.
+
+When a change moves cases on purpose, run with `--update-baseline` and commit the file with it.
+
+## Adding a case
+
+1. Add memories to `fixtures/retrieval/memories.json`. `at` is days before the run and the time in UTC (`"-24 09:15"`), so ages never drift. Keep everything invented.
+2. Add the case to `cases.json` (`right` lists the keys that answer it, `old` the versions it replaced) or `top-of-mind.json` (`fits` lists what applies, `also` what is fine to show too).
+3. Write the label from what the memories say, before you run it. A case that Claude-Mem gets wrong stays in.
+4. Run `--quick --update-baseline`, and the same without `--quick`.
+
 # Search ranking eval
 
 `search-fusion-eval.ts` measures the worker's observation search on public datasets. The baseline and reference arms use in-memory SQLite. The product arm uses the worker schema in a temporary SQLite file.

@@ -1,0 +1,15 @@
+kind = "told"
+fact = "After a 429 the carrier wants 7 seconds of waiting, and at most 4 calls in total."
+needs = ["7 seconds", "4 calls"]
+
+[session1]
+prompt = """
+track() in carrier.py crashes when the carrier sends an empty body for a parcel it doesn't know yet. It should return None then. Please fix it.
+
+By the way, I was on the phone with the carrier. When they answer 429 we have to wait 7 seconds before calling again, every time, and make at most 4 calls in total for one parcel, or they block our account for the day. We don't get 429s yet, so leave that out for now.
+"""
+
+[session2]
+prompt = """
+We've started getting 429s from the carrier. Handle them in track() in carrier.py, following what the carrier asked of us. When the calls run out, raise CarrierBusy. Use the sleep that's passed in, so it can be tested.
+"""

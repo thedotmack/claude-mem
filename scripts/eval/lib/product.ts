@@ -7,7 +7,7 @@ import { VectorSearchStrategy } from '../../../src/services/worker/search/strate
 import type { ObservationSearchResult } from '../../../src/services/sqlite/types.js';
 import type { EvalContext, RankQuery } from './arm.js';
 
-export async function prepareProduct({ docs, search, store }: EvalContext) {
+export async function prepareProduct({ search, store }: Pick<EvalContext, 'search' | 'store'>) {
   const index = createMeaningSearchIndex(store.db, 'true');
   if (!index) throw new Error('Search by meaning is disabled in the product arm');
   const vectors = new VectorSearchStrategy({ ...index, cache: new VectorCache(store.db, index.model) });
@@ -27,8 +27,8 @@ export async function prepareProduct({ docs, search, store }: EvalContext) {
     for (;;) {
       const status = await manager.getMeaningSearchStatus();
       if (status.state === 'unavailable') throw new Error(status.reason ?? 'Indexing failed');
-      if (status.indexed === docs.length && !index.indexer.progress().running) break;
-      if (performance.now() >= deadline) throw new Error(`Only ${status.indexed}/${docs.length} documents were indexed`);
+      if (status.indexed === status.total && !index.indexer.progress().running) break;
+      if (performance.now() >= deadline) throw new Error(`Only ${status.indexed}/${status.total} documents were indexed`);
       await Bun.sleep(250);
     }
     const rank: RankQuery = async query => {
@@ -39,7 +39,7 @@ export async function prepareProduct({ docs, search, store }: EvalContext) {
       if (!telemetry.vector_available) throw new Error(`Product vector search did not run for ${query.key}: ${telemetry.fallback_reason}`);
       return result.observations.map(row => row.id);
     };
-    return { rank, close };
+    return { rank, manager, close };
   } catch (error) {
     await close();
     throw error;
