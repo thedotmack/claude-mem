@@ -101,7 +101,7 @@ function useSlowRequest(pending: boolean, attempt: number): boolean {
  * opens sign-in and Stripe. A completed pairing advances to Finish Setup.
  * A manual reopen also supports in-progress checkouts created by an older installer.
  */
-export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, legacyHosted = false, setupFlowId, back, onOpen, onContinue }: {
+export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, legacyHosted = false, setupFlowId, back, onOpen, onContinue, noCardWording = true }: {
   checkout: SetupCheckoutView | null
   /** The page's ask was accepted; the installer's first report may not have arrived yet. */
   asked: boolean
@@ -111,6 +111,8 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
   legacyHosted?: boolean
   setupFlowId?: string | null
   back?: SetupBack | null
+  /** cmem.ai can switch off saying that the trial needs no card (shared/trial-offer.ts). */
+  noCardWording?: boolean
   onOpen: () => void
   /** On to Finish Setup after a paid checkout, without sending the checkout request again. */
   onContinue: () => void
@@ -161,7 +163,7 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
               <div><dt>{t(offer.trialDays ? 'If you continue after 30 days' : 'Cloud Sync annual plan')}</dt><dd>{cloudPrice}</dd></div>
             </dl>
             <div className="checkout-notes">
-              <p>{t(offer.trialDays ? 'No card needed for your first trial. Add a card later if you want to continue.' : '$99 today. Renews yearly. No trial.')}</p>
+              <p>{t(!offer.trialDays ? '$99 today. Renews yearly. No trial.' : noCardWording ? 'No card needed for your first trial. Add a card later if you want to continue.' : 'Add a card before your trial ends if you want to continue.')}</p>
             </div>
             <Collapsible className="checkout-terms">
               <CollapsibleFoldTrigger>{t('Billing details')}</CollapsibleFoldTrigger>
