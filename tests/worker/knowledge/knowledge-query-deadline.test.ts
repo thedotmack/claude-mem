@@ -7,7 +7,7 @@ import { join } from 'node:path';
 // external SDK protocol and executable/OAuth discovery are replaced; no Claude
 // process or host credentials are used.
 const fixture = String.raw`
-  import { mock } from 'bun:test';
+  import { mock, setSystemTime } from 'bun:test';
 
   let scenario = '';
   let sdkCalls = [];
@@ -64,7 +64,7 @@ const fixture = String.raw`
           // Auto-reprime hangs forever.
           await new Promise(() => {});
         }
-        if (scenario === 'reprime-retry-stall') {
+        if (scenario.startsWith('reprime-retry-')) {
           if (options.resume === 'old-session') {
             yield {
               type: 'result',
@@ -77,6 +77,7 @@ const fixture = String.raw`
           if (!options.resume) {
             yield { type: 'system', subtype: 'init', session_id: 'primed-session' };
             yield { type: 'result', subtype: 'success', is_error: false, session_id: 'primed-session', result: 'done' };
+            if (scenario === 'reprime-retry-expired') setSystemTime(Date.now() + absoluteCapMs);
             return;
           }
           // Retried query hangs forever.
@@ -107,7 +108,8 @@ const fixture = String.raw`
   const { KnowledgeAgent } = await import('./src/services/worker/knowledge/KnowledgeAgent.ts');
   const { CorpusStore } = await import('./src/services/worker/knowledge/CorpusStore.ts');
   const store = new CorpusStore();
-  const agent = new KnowledgeAgent(store, { absoluteCapMs: 160 });
+  const absoluteCapMs = 160;
+  const agent = new KnowledgeAgent(store, { absoluteCapMs });
 
   const scenarios = [
     'query-stall',
@@ -116,6 +118,7 @@ const fixture = String.raw`
     'query-chatty-past-cap',
     'reprime-stall',
     'reprime-retry-stall',
+    'reprime-retry-expired',
     'caller-abort-stall',
     'setup-executable-stall',
     'setup-oauth-stall',
@@ -146,6 +149,10 @@ const fixture = String.raw`
     }
 
     const startedAt = Date.now();
+    // A slow synchronous corpus write can consume the entire query budget.
+    // Control the time spent priming, leaving the stalled stream's timer real.
+    const retryScenario = scenario.startsWith('reprime-retry-');
+    if (retryScenario) setSystemTime(startedAt);
     let settled = false;
     let result;
     let errorMessage;
@@ -173,6 +180,7 @@ const fixture = String.raw`
       guard,
     ]);
 
+    if (retryScenario) setSystemTime();
     const elapsedMs = Date.now() - startedAt;
     outcomes.push({
       scenario,
@@ -304,6 +312,15 @@ describe('knowledge query and prime deadlines', () => {
     expect(outcome.errorCode).toBe('KNOWLEDGE_QUERY_TIMEOUT');
     expect(outcome.sdkCalls.map((c) => c.resume)).toEqual(['old-session', null, 'primed-session']);
     expect(outcome.sdkCalls[2].aborted).toBe(true);
+    expect(outcome.diskSession).toBe('primed-session');
+  });
+
+  it('keeps the primed session but skips the retry when priming spent the query budget', () => {
+    const outcome = outcomeFor('reprime-retry-expired');
+    expect(outcome.race).toBe('ERR');
+    expect(outcome.errorStatus).toBe(504);
+    expect(outcome.errorCode).toBe('KNOWLEDGE_QUERY_TIMEOUT');
+    expect(outcome.sdkCalls.map((c) => c.resume)).toEqual(['old-session', null]);
     expect(outcome.diskSession).toBe('primed-session');
   });
 
