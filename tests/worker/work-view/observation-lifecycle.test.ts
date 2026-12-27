@@ -24,7 +24,7 @@ function fixture(legacyContentColumn: boolean, resumed: boolean) {
   store.storeObservation(MEMORY, 'repo', {
     type: 'discovery', title: 'Checked the release', subtitle: null, narrative: 'The release was checked.',
     facts: [], concepts: [], files_read: [], files_modified: [], agent_id: AGENT, agent_type: 'general-purpose',
-  }, 1, 0, NOW - 500);
+  }, 1, 0, NOW - 60 * 60 * 1000);
   if (legacyContentColumn) {
     database.exec('ALTER TABLE observations ADD COLUMN content_session_id TEXT');
     database.query('UPDATE observations SET content_session_id = ?').run(CONTENT);
@@ -59,7 +59,8 @@ for (const legacyContentColumn of [false, true]) {
 
   test(`${schema}: a later tool call resumes an observation-only stopped subagent`, () => {
     const agent = fixture(legacyContentColumn, true);
-    expect(agent.presence.status).not.toBe('finished');
+    expect(agent.presence.status).toBe('recent');
+    expect(agent.presence.lastActivityAt).toBe(new Date(NOW - 100).toISOString());
     expect(agent.work[0].request.text).toBe('Check release signatures');
     expect(agent.canMarkFinished).toBe(true);
   });

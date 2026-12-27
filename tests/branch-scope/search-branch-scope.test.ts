@@ -2,8 +2,11 @@
 // leave out what was learned on another live branch's unmerged commits. The
 // worker works the scope out from the head the client sends; a request can
 // never hand it a scope.
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { execFileSync } from 'child_process';
+import express from 'express';
+import * as branchVisibility from '../../src/services/git/branch-visibility.js';
+import { DataRoutes } from '../../src/services/worker/http/routes/DataRoutes.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -90,6 +93,50 @@ describe('search with a branch head', () => {
     git(repo, 'checkout', '-q', 'feature');
     const scoped = await manager.search({ query: 'widget', project: PROJECT, format: 'json', headRepo: repo, headBranch: 'feature', headSha: featureSha });
     expect(titles(scoped)).toEqual(['Widget cache on feature', 'Widget cache unstamped']);
+  });
+});
+
+describe('file history with a branch head', () => {
+  it('leaves unmerged history out of the Read gate and applies the limit to visible rows', async () => {
+    const file = 'src/checkout.ts';
+    for (const [title, branch, commit_sha] of [
+      ['Existing checkout', 'main', mainSha],
+      ['Experimental provider', 'feature', featureSha],
+    ]) {
+      store.storeObservations('mem-1', PROJECT, [{
+        type: 'discovery', title, branch, commit_sha, subtitle: null, facts: [], narrative: title,
+        concepts: [], files_read: [file, ...(branch === 'feature' ? ['src/payment.ts'] : [])], files_modified: [],
+      }], null, 4, 0, Date.now() + (branch === 'feature' ? 1000 : 0));
+    }
+    const app = express();
+    new DataRoutes({} as never, { getSessionStore: () => store } as never, {} as never, {} as never, {} as never, Date.now()).setupRoutes(app);
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await new Promise<void>(resolve => server.once('listening', resolve));
+      const { port } = server.address() as { port: number };
+      const read = async (path: string, headers = {}) => {
+        const query = new URLSearchParams({ path, projects: PROJECT, limit: '1', ...head() });
+        const response = await fetch(`http://127.0.0.1:${port}/api/observations/by-file?${query}`, { headers });
+        expect(response.ok).toBe(true);
+        return titles(await response.json());
+      };
+      expect(await read(file)).toEqual(['Existing checkout']);
+      expect(await read('src/payment.ts')).toEqual([]);
+      // Every Read asks this, so a file with no stamped history must not start git.
+      const resolved = spyOn(branchVisibility, 'resolveBranchScope');
+      try {
+        expect(await read('src/never-observed.ts')).toEqual([]);
+        expect(resolved).not.toHaveBeenCalled();
+        await read(file);
+        expect(resolved).toHaveBeenCalledTimes(1);
+      } finally {
+        resolved.mockRestore();
+      }
+      // A foreign browser cannot choose the checkout in which the worker runs git.
+      expect(await read(file, { Origin: 'https://example.org' })).toEqual(['Experimental provider']);
+    } finally {
+      server.close();
+    }
   });
 });
 

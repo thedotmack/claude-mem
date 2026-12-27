@@ -227,7 +227,7 @@ describe('semantic memory pagination', () => {
   it('asks each relevance leg for its 100 voting rows, or as far as the page reaches', async () => {
     const { vectors, orchestrator } = fixture({ count: 150, observationsOnly: true });
     const semantic = spyOn(vectors, 'searchByMeaning');
-    const keyword = spyOn(SessionSearch.prototype, 'searchObservations');
+    const keyword = spyOn(SessionSearch.prototype, 'searchObservationsWithMatch');
     try {
       const args = { query: 'Authentication', project: 'auth-service', searchType: 'observations', orderBy: 'relevance' };
       expect((await orchestrator.search({ ...args, limit: 20 })).results.observations).toHaveLength(20);

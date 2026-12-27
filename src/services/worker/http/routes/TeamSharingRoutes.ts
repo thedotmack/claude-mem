@@ -1,3 +1,4 @@
+import { recoverTeamDefault } from '../../../../shared/teambrain-default.js';
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { logger } from '../../../../utils/logger.js';
@@ -52,7 +53,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     res.setHeader('Cache-Control', 'no-store');
     const connection = teamBrainConnection(this.readSettings());
     if (!connection) { res.json({ configured: false } satisfies TeamSharing); return; }
-    const found = await this.findTeam(res, connection, BaseRouteHandler.firstString(req.query.team_id) || connection.teamId);
+    const found = await this.findTeam(res, connection, BaseRouteHandler.firstString(req.query.team_id) || undefined);
     if (found) res.json(this.describe(found.team, readTeamApps(), this.readLocalWork(), connection));
   });
 
@@ -136,10 +137,11 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     this.refuse(res, result);
   }
 
-  private async findTeam(res: Response, connection: TeamBrainConnection, teamId: string) {
+  private async findTeam(res: Response, connection: TeamBrainConnection, requestedId?: string) {
     const status = await fetchTeamBrainStatus(connection, this.timeoutMs);
     if (!status.ok) { this.refuse(res, status); return null; }
     const teams = status.value;
+    const teamId = requestedId ?? recoverTeamDefault(connection, teams);
     const team = teamId ? teams.find(candidate => candidate.id === teamId) : teams.length === 1 ? teams[0] : undefined;
     if (!team) { res.status(404).json({ error: 'This account is not in that TeamBrain team.' }); return null; }
     return { team, teams };
