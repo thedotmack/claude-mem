@@ -187,7 +187,7 @@ type NodeTarget = { node: string } | { ownerOff: true };
  * Where a learned job goes: its shared key when no node holds it or a learned
  * node does (a new mark on the same item; the latest write wins on every
  * device); `-2`, `-3`… when the owner or an agent wrote that key (their steps
- * are never overwritten). The owner's `off` on the shared key is their no.
+ * are never overwritten). Their `off` on any of these keys is their no.
  */
 function learnedTarget(items: readonly TopOfMindItem[], job: string): NodeTarget {
   const base = learnedNodeKey(job);
@@ -195,51 +195,77 @@ function learnedTarget(items: readonly TopOfMindItem[], job: string): NodeTarget
     const node = n === 1 ? base : `${base}-${n}`;
     const item = items.find(entry => entry.kind === 'how' && entry.node === node);
     if (!item || item.setBy === 'layer3') return { node };
-    if (n === 1 && item.status === 'off') return { ownerOff: true };
+    // The owner (or an agent at their word) turned this job's node off, at its own key or a suffix: their no.
+    if (item.status === 'off') return { ownerOff: true };
   }
   return { node: `${base}-${randomUUID().slice(0, 6)}` };
 }
 
-interface Page { events: ArchiveEvent[]; titles: Array<{ id: number; promptNumber: number; title: string }>; chars: number }
+interface Page {
+  events: ArchiveEvent[];
+  titles: Array<{ id: number; promptNumber: number; title: string }>;
+  /** Each title's turn (`<session>:<prompt>`), so a step keeps only observations of the turn it was quoted from. */
+  titleTurns: Map<number, string>;
+  chars: number;
+}
+
+const turnKey = (sessionDbId: number, promptNumber: number) => `${sessionDbId}:${promptNumber}`;
 
 /**
  * The evidence: the missed turn first, then earlier archived turns that match
- * the job's words, at most 16 events and 12,000 characters. Each event is a
- * copy whose text is cut to its share; the quotes are checked against these
- * same copies, never against a search excerpt.
+ * the job's words, at most 16 events and 12,000 characters. The missed turn
+ * may take half of each at first, so earlier turns (where the job was done
+ * before) always get room; what they leave goes back to the missed turn. Each
+ * event is a copy whose text is cut to its share; the quotes are checked
+ * against these same copies, never against a search excerpt.
  */
 function buildPage(db: Database, project: string, turn: Layer3Turn, job: string): Page {
-  const events: ArchiveEvent[] = [];
   const observationIds: number[] = [];
-  let chars = 0;
-  const add = (event: ArchiveEvent): boolean => {
-    if (events.length >= LAYER3_MAX_EVENTS) return false;
-    const room = Math.min(LAYER3_MAX_EVENT_CHARS, LAYER3_MAX_EVIDENCE_CHARS - chars);
-    if (room < LAYER3_MIN_EVENT_CHARS) return false;
-    const text = event.text.slice(0, room);
-    events.push({ ...event, text });
-    chars += text.length;
-    return true;
-  };
-  const readTurn = (sessionDbId: number, promptNumber: number) => {
+  const titleTurns = new Map<number, string>();
+  const read = (sessionDbId: number, promptNumber: number) => {
     const page = readArchivedTurn(db, { projects: [project], sessionDbId, promptNumber, limit: LAYER3_MAX_EVENTS });
-    observationIds.push(...page.sourceObservationIds);
-    for (const event of page.events) if (!add(event)) break;
+    for (const id of page.sourceObservationIds) {
+      if (!titleTurns.has(id)) { titleTurns.set(id, turnKey(sessionDbId, promptNumber)); observationIds.push(id); }
+    }
+    return page.events;
   };
-  readTurn(turn.sessionDbId, turn.promptNumber);
-  const seen = new Set([`${turn.sessionDbId}:${turn.promptNumber}`]);
-  for (const hit of searchArchivedEvents(db, { projects: [project], query: job, limit: LAYER3_SEARCH_HITS })) {
-    const key = `${hit.sessionDbId}:${hit.promptNumber}`;
+  const missedTurn = read(turn.sessionDbId, turn.promptNumber);
+  // Earlier turns: the search's best hits, looking past the ones in the missed turn, at most 5 turns.
+  const earlierTurns: ArchiveEvent[][] = [];
+  const seen = new Set([turnKey(turn.sessionDbId, turn.promptNumber)]);
+  for (const hit of searchArchivedEvents(db, { projects: [project], query: job, limit: 12 })) {
+    const key = turnKey(hit.sessionDbId, hit.promptNumber);
     if (seen.has(key)) continue;
     seen.add(key);
-    if (events.length >= LAYER3_MAX_EVENTS || LAYER3_MAX_EVIDENCE_CHARS - chars < LAYER3_MIN_EVENT_CHARS) break;
-    readTurn(hit.sessionDbId, hit.promptNumber);
+    earlierTurns.push(read(hit.sessionDbId, hit.promptNumber));
+    if (earlierTurns.length >= LAYER3_SEARCH_HITS) break;
   }
-  const ids = [...new Set(observationIds)].slice(0, LAYER3_MAX_TITLES);
+
+  let count = 0;
+  let chars = 0;
+  const take = (source: ArchiveEvent[], into: ArchiveEvent[], maxEvents: number, maxChars: number): void => {
+    while (source.length > 0 && count < maxEvents) {
+      const room = Math.min(LAYER3_MAX_EVENT_CHARS, maxChars - chars, LAYER3_MAX_EVIDENCE_CHARS - chars);
+      if (room < LAYER3_MIN_EVENT_CHARS) return;
+      const event = source.shift()!;
+      const text = event.text.slice(0, room);
+      into.push({ ...event, text });
+      count++;
+      chars += text.length;
+    }
+  };
+  const missed: ArchiveEvent[] = [];
+  const earlier: ArchiveEvent[] = [];
+  const share = earlierTurns.length > 0 ? 2 : 1;
+  take(missedTurn, missed, LAYER3_MAX_EVENTS / share, LAYER3_MAX_EVIDENCE_CHARS / share);
+  for (const events of earlierTurns) take(events, earlier, LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS);
+  take(missedTurn, missed, LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS);
+
+  const ids = observationIds.slice(0, LAYER3_MAX_TITLES);
   const titles = ids.length === 0 ? [] : (db.prepare(`SELECT id, prompt_number, title FROM observations
     WHERE id IN (SELECT value FROM json_each(?)) AND title IS NOT NULL`).all(JSON.stringify(ids)) as Array<{ id: number; prompt_number: number | null; title: string }>)
     .map(row => ({ id: row.id, promptNumber: row.prompt_number ?? 0, title: row.title.slice(0, 200) }));
-  return { events, titles, chars };
+  return { events: [...missed, ...earlier], titles, titleTurns, chars };
 }
 
 /** The outermost JSON object of a reply, for a model that wrapped it in a sentence. */
@@ -356,8 +382,12 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   const sourceEventIds = [...new Set(findings.flatMap(finding => finding.sourceEventIds))].sort((a, b) => a - b);
   const sourceTurns = [...new Map(page.events.filter(event => sourceEventIds.includes(event.eventId))
     .map(event => [`${event.sessionDbId}:${event.promptNumber}`, { session_db_id: event.sessionDbId, prompt_number: event.promptNumber }])).values()];
-  const sources = [...new Set(findings.flatMap(finding => finding.sourceObservationIds))]
-    .map(id => observationDocIdForLocalId(db, id, deviceId)).filter((id): id is string => !!id).slice(0, 20);
+  // verify matches a cited observation to a cited turn by prompt number only; the page mixes sessions, so the session is checked here too.
+  const sources = [...new Set(findings.flatMap(finding => {
+    const turns = new Set(page.events.filter(event => finding.sourceEventIds.includes(event.eventId))
+      .map(event => turnKey(event.sessionDbId, event.promptNumber)));
+    return finding.sourceObservationIds.filter(id => turns.has(page.titleTurns.get(id) ?? ''));
+  }))].map(id => observationDocIdForLocalId(db, id, deviceId)).filter((id): id is string => !!id).slice(0, 20);
 
   let learnedItemId: string | null = null;
   db.transaction(() => {
@@ -392,7 +422,9 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
 export const LAYER3_DELAY_MS = 30_000;
 /** While the turn's session still has observer work, a run waits again, at most this many times, then runs anyway. */
 export const LAYER3_MAX_WAITS = 3;
-/** At most this many turns wait or queue at once; a new one past that is dropped. */
+/** At most this many turns wait out their delay at once (their miss is not known yet); a new one past that is dropped. */
+export const LAYER3_MAX_WAITING = 64;
+/** At most this many turns with a real miss queue to run; a new one past that is dropped. Turns with no miss never queue. */
 export const LAYER3_MAX_PENDING = 8;
 
 export interface Layer3Settings {
@@ -425,9 +457,9 @@ export interface Layer3ServiceDeps {
  * "Layer 3"). The summarize ingest calls onTurnArchived once the turn's archive
  * is complete, never awaited. The turn waits 30 seconds (longer while its
  * session is busy), then the miss is looked up: a turn with no miss of its own
- * makes no call and sends nothing. One run at a time; at most 8 turns pending;
- * no retries, no startup sweep. A turn lost when the worker stops is lost, as
- * live TITANS is.
+ * makes no call, sends nothing and never takes a queue place. One run at a
+ * time; at most 64 turns waiting and 8 misses queued; no retries, no startup
+ * sweep. A turn lost when the worker stops is lost, as live TITANS is.
  */
 export class TopOfMindLayer3Service {
   private readonly waiting = new Map<string, { turn: Layer3Turn; timer: ReturnType<typeof setTimeout> }>();
@@ -469,7 +501,7 @@ export class TopOfMindLayer3Service {
         if (this.missNow(turn)) this.capture({ outcome: 'skipped_disabled' });
         return;
       }
-      if (this.waiting.size + this.queue.length >= LAYER3_MAX_PENDING) {
+      if (this.waiting.size >= LAYER3_MAX_WAITING) {
         if (this.missNow(turn)) this.capture({ outcome: 'skipped_busy' });
         return;
       }
@@ -495,6 +527,12 @@ export class TopOfMindLayer3Service {
     catch { busy = false; }
     if (busy && waits < LAYER3_MAX_WAITS) {
       this.arm(key, entry.turn, waits + 1);
+      return;
+    }
+    // Only a turn with a real miss queues; an ordinary turn ends here at the cost of one indexed read.
+    if (!this.missNow(entry.turn)) return;
+    if (this.queue.length >= LAYER3_MAX_PENDING) {
+      this.capture({ outcome: 'skipped_busy' });
       return;
     }
     this.queue.push(entry.turn);

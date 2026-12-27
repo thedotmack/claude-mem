@@ -4,6 +4,7 @@
 // Every model here is a stub; the store is a real in-memory SessionStore.
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { stableDocumentId } from '../../../src/services/sync/CanonicalContent.js';
 import { readArchivedTurn, saveArchivedTurn } from '../../../src/services/sqlite/transcript-archive.js';
 import {
   appendTopOfMindMiss, markTopOfMind, readTopOfMindItems, readTopOfMindRecord, topOfMindHowItemId,
@@ -162,6 +163,13 @@ describe('runLayer3: what it writes', () => {
     const items = readTopOfMindItems(store.db, 'device-a');
     expect(items.find(item => item.node === owned)).toMatchObject({ setBy: 'owner', narrative: '1. Owner steps' });
     expect(items.find(item => item.node === `${owned}-2`)).toMatchObject({ setBy: 'layer3' });
+
+    // The owner turns the suffixed node off: that is their no for the job, not a reason to try `-3`.
+    markTopOfMind(store, { kind: 'how', node: `${owned}-2`, text: 'publish the changelog', status: 'off', setBy: 'owner' }, NOW);
+    const again = await runLayer3(deps({ now: () => NOW + 8 * DAY, localObserver: async () => ollama(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
+      turn(), miss('publish the changelog'));
+    expect(again.outcome).toBe('skipped_owner_off');
+    expect(readTopOfMindItems(store.db, 'device-a').some(item => item.node === `${owned}-3`)).toBe(false);
   });
 
   it('skips a job the owner turned off, but re-learns one layer 3 turned off itself', async () => {
@@ -189,6 +197,24 @@ describe('runLayer3: what it writes', () => {
     expect(items.find(item => item.node === 'owner-job')?.status).toBe('on');
     expect(items.filter(item => item.setBy === 'layer3' && item.status === 'on')).toHaveLength(30);
     expect(records().map(record => record.outcome)).toEqual(['turned_off_cap', 'learned']);
+  });
+});
+
+describe('runLayer3: sources from other sessions', () => {
+  it('keeps only observations of the turn a step was quoted from, not another session\'s with the same prompt number', async () => {
+    const other = store.createSDKSession('content-other', 'proj', 'rotate', undefined, 'claude');
+    store.updateMemorySessionId(other, 'memory-other');
+    store.saveUserPrompt('content-other', 3, 'rotate the signing key', other);
+    saveArchivedTurn(store.db, { sessionDbId: other, promptNumber: 3, events: [{ role: 'assistant', text: 'Rotated the signing key the old way.' }] });
+    const otherObservation = store.storeObservation('memory-other', 'proj', {
+      type: 'change', title: 'Old key rotation', subtitle: null, narrative: 'old way', facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 3, 0, NOW - 200_000).id;
+    // A model that cites the missed turn's event but every listed title, the other session's included.
+    await runLayer3(deps({ localObserver: async () => ollama(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
+      turn(), miss('rotate the signing key'));
+    const [node] = learnedItems();
+    expect(node.sources).toEqual([stableDocumentId('observation', 'device-a', String(turnObservationId))]);
+    expect(node.sources).not.toContain(stableDocumentId('observation', 'device-a', String(otherObservation)));
   });
 });
 

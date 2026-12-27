@@ -240,7 +240,7 @@ export function topOfMindAskProperties(
  * - skipped_unhealthy: the configured observer is unhealthy or in a quota cooldown
  * - skipped_recent: the job was learned, or searched with nothing found, in the last 7 days
  * - skipped_owner_off: the owner turned this job's node off
- * - skipped_busy: 8 turns were already waiting
+ * - skipped_busy: 64 turns were already waiting, or 8 misses already queued
  * - turned_off_cap: a learned node was turned off to keep 30 on
  * - turned_off_sources: a learned node's archived sources are all deleted
  */

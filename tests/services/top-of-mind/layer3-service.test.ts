@@ -7,7 +7,7 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { saveArchivedTurn } from '../../../src/services/sqlite/transcript-archive.js';
 import { appendTopOfMindMiss, writeTopOfMindObservation } from '../../../src/services/top-of-mind/top-of-mind.js';
 import { topOfMindJobKey } from '../../../src/services/top-of-mind/layer3-store.js';
-import { LAYER3_MAX_PENDING, TopOfMindLayer3Service, type Layer3ServiceDeps } from '../../../src/services/top-of-mind/layer3.js';
+import { LAYER3_MAX_PENDING, LAYER3_MAX_WAITING, TopOfMindLayer3Service, type Layer3ServiceDeps } from '../../../src/services/top-of-mind/layer3.js';
 import type { ChatObserver } from '../../../src/services/history-import/replay.js';
 
 const CONTENT = 'content-svc';
@@ -187,13 +187,26 @@ describe('TopOfMindLayer3Service', () => {
     expect(outcomes()).toEqual(['skipped_disabled']);
   });
 
-  it('holds at most 8 turns; a miss past that is dropped and counted', async () => {
+  it('lets ordinary turns wait without taking a queue place, so a real miss after them still runs', async () => {
+    const layer3 = service();
+    for (let n = 1; n <= LAYER3_MAX_PENDING + 2; n++) layer3.onTurnArchived(turn(n));
+    archivedTurn(20);
+    miss(20);
+    layer3.onTurnArchived(turn(20));
+    const deadline = Date.now() + 2_000;
+    while (calls === 0 && Date.now() < deadline) await Bun.sleep(5);
+    await layer3.idle();
+    expect(calls).toBe(1);
+    expect(outcomes()).toEqual(['nothing_found']);
+  });
+
+  it('holds at most 64 waiting turns; a miss past that is dropped and counted', async () => {
     const layer3 = service({ delayMs: 60_000 });
-    for (let n = 1; n <= LAYER3_MAX_PENDING; n++) layer3.onTurnArchived(turn(n));
-    archivedTurn(9);
-    miss(9);
-    layer3.onTurnArchived(turn(9));
-    expect(layer3.pendingCount()).toBe(LAYER3_MAX_PENDING);
+    for (let n = 1; n <= LAYER3_MAX_WAITING; n++) layer3.onTurnArchived(turn(n));
+    archivedTurn(100);
+    miss(100);
+    layer3.onTurnArchived(turn(100));
+    expect(layer3.pendingCount()).toBe(LAYER3_MAX_WAITING);
     expect(outcomes()).toEqual(['skipped_busy']);
     layer3.stop();
     expect(layer3.pendingCount()).toBe(0);

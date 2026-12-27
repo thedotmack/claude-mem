@@ -438,7 +438,7 @@ export class WorkerService implements WorkerRef {
   /** Kept so layer 3 can reach the top-of-mind corpus after it writes. */
   private topOfMindRoutes: TopOfMindRoutes | null = null;
   /** Top of mind's layer 3: re-observes a turn whose prompt asked for a job no how node covers. */
-  private topOfMindLayer3!: TopOfMindLayer3Service;
+  private topOfMindLayer3: TopOfMindLayer3Service | null = null;
   private observerRecoveryRunner: ObserverRecoveryRunner | null = null;
   private sessionRoutes: SessionRoutes | null = null;
   /**
@@ -524,7 +524,7 @@ export class WorkerService implements WorkerRef {
       completionHandler: this.completionHandler,
       hasPendingGeneratorStart: (sessionDbId) => this.sessionRoutes?.hasPendingGeneratorStart(sessionDbId) ?? false,
       notifyReviewStackChanged: () => this.notifyReviewStackChanged(),
-      onTurnArchived: turn => this.topOfMindLayer3.onTurnArchived(turn),
+      onTurnArchived: turn => this.topOfMindLayer3?.onTurnArchived(turn),
     });
 
     this.sessionManager.setOnPendingMutate(() => this.broadcastProcessingStatus());
@@ -650,7 +650,7 @@ export class WorkerService implements WorkerRef {
       idleExitMs,
       hasSessionActivitySince: (cutoffMs) => this.sessionManager.hasSessionActivitySince(cutoffMs),
       // A layer 3 run waiting for its turn counts as queued work, so the idle exit never drops it.
-      getQueueDepth: () => this.sessionManager.getTotalQueueDepth() + this.topOfMindLayer3.pendingCount(),
+      getQueueDepth: () => this.sessionManager.getTotalQueueDepth() + (this.topOfMindLayer3?.pendingCount() ?? 0),
       getLastRequestAt: () => this.server.getLastRequestAt(),
       getInFlightRequestCount: () => this.server.getInFlightRequestCount(),
       getViewerClientCount: () => this.viewerEventStreamClientCount(),
@@ -945,7 +945,7 @@ export class WorkerService implements WorkerRef {
         hasSessionActivitySince: (cutoffMs) => this.sessionManager.hasSessionActivitySince(cutoffMs),
         // getSessionStore throws 'Database not initialized' until initializeBackground opens it.
         getNewestCapturedActivityAt: () => this.dbManager.getSessionStore().getNewestCapturedActivityEpoch(),
-        getQueueDepth: () => this.sessionManager.getTotalQueueDepth() + this.topOfMindLayer3.pendingCount(),
+        getQueueDepth: () => this.sessionManager.getTotalQueueDepth() + (this.topOfMindLayer3?.pendingCount() ?? 0),
         getInFlightRequestCount: () => this.server.getInFlightRequestCount(),
         // My Work's routes are null until mounted: no My Work stream is open
         // then, and counting none leaves the most requests counted as busy.
@@ -1008,7 +1008,7 @@ export class WorkerService implements WorkerRef {
     if (this.workViewRoutes.cardWordingRequestsRunning() > 0) running.push('my-work-card-wording');
     if (this.corpusRoutes.corpusBuildsRunning() > 0) running.push('corpus-build');
     if (this.sessionManager.getSessionWrapupsInFlight() > 0) running.push('telegram-session-wrapup');
-    if (this.topOfMindLayer3.pendingCount() > 0) running.push('top-of-mind-layer3');
+    if ((this.topOfMindLayer3?.pendingCount() ?? 0) > 0) running.push('top-of-mind-layer3');
     return running;
   }
 
@@ -2006,7 +2006,7 @@ export class WorkerService implements WorkerRef {
       isShuttingDown: () => this.isShuttingDown,
       markShuttingDown: () => { this.isShuttingDown = true; },
       beforeGracefulShutdown: async () => {
-        this.topOfMindLayer3.stop();
+        this.topOfMindLayer3?.stop();
         this.memoryFeedInvalidation.close();
         stopGrokBotIndexChanges();
         void this.deepSearchClient.close();
