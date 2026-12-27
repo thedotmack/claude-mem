@@ -56,6 +56,7 @@ export interface ModApi {
   };
   session: {
     id(): Promise<string>;
+    version(): Promise<{ version: string; base?: string }>;
     surfaces(): Promise<readonly string[]>;
     messages(): Promise<readonly SessionMessage[]>;
     messages(form: { as: 'api' }): Promise<readonly ApiMessage[]>;
@@ -91,8 +92,8 @@ export interface Registration<E, R> {
 }
 
 export interface On {
-  (event: 'turn.complete', matcher: { reason: 'answer' }, hook: Hook<TurnCompleteEvent, unknown>): Registration<TurnCompleteEvent, unknown>;
-  (event: 'session.compact', hook: Hook<CompactEvent, CompactResult>): Registration<CompactEvent, CompactResult>;
+  (event: 'turn.complete', matcher: { reason: readonly string[] }, hook: Hook<TurnCompleteEvent, unknown>): Registration<TurnCompleteEvent, unknown>;
+  (event: 'session.compact', matcher: { trigger: 'plugin' }, hook: Hook<CompactEvent, CompactResult>): Registration<CompactEvent, CompactResult>;
   (
     event: 'classic.SessionStart',
     matcher: { source: readonly string[] },

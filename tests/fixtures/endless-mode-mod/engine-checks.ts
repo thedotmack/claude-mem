@@ -16,19 +16,19 @@ const conversation = [
 function stubs(on: any, options: { isOn: boolean }) {
   const clock = mock.clock(on)
   mock.env(on, { HOME: '/home/ada', CLAUDE_MEM_WORKER_PORT: '37700', ...(options.isOn ? { CLAUDE_MEM_ENDLESS_MODE_ENABLED: 'true' } : {}) })
-  const record = { requests: [] as string[], summarized: [] as string[], sessionStarts: [] as string[] }
+  const record = { requests: [] as string[], summarized: [] as string[], sessionStarts: [] as string[], logs: [] as string[] }
   on('fs.exists', () => ({ value: false }))
   on('session.id', () => ({ value: 'session-1' }))
   on('session.surfaces', () => ({ value: ['terminal'] }))
-  on('session.version', () => ({ value: { version: '2.1.326', base: '2.1.326' } }))
+  on('session.version', () => ({ value: { version: '2.1.358', base: '2.1.358' } }))
   on('session.messages', ($: any, e: any) => ({ value: e.as === 'api' ? [{ role: 'user', content: 'go' }] : conversation }))
   on('http.fetch', ($: any, e: any) => {
     record.requests.push(JSON.stringify(e))
-    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ observations: [{ toolUseId: 'toolu_1', observationId: 12, row: '#12 ran it' }] }) } }
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ captured: ['toolu_1'], observations: [{ toolUseId: 'toolu_1', observationId: 12, row: '#12 ran it' }] }) } }
   })
   on('session.compact', ($: any, e: any) => { record.summarized.push(e.trigger); return { messages: [{ role: 'user', text: 'a summary', toolUses: [] }] } })
   on('classic.SessionStart', ($: any, e: any) => { record.sessionStarts.push(e.source); return {} })
-  on('ui.log', () => ({ value: undefined }))
+  on('ui.log', ($: any, e: any) => { record.logs.push(e.text); return { value: undefined } })
   on('turn.complete', () => ({ text: '' }))
   return { clock, record }
 }
@@ -47,8 +47,11 @@ test('after an answered turn it asks this computer\'s worker, and its compaction
   expect(record.requests).toHaveLength(1)
   expect(record.requests[0]).toContain('http://127.0.0.1:37700/api/wire/tool-observations')
   expect(record.requests[0]).toContain('toolu_1')
+  // The compaction it asked for came to its own hook: that hook folds what the kit hands it as the conversation.
+  expect(record.logs.filter(line => /Endless Mode (folded|did not fold: claude-mem Endless Mode found nothing)/.test(line))).toHaveLength(1)
   await clock.advance(60_000)
   await clock.settle()
+  expect(record.requests).toHaveLength(1)
   expect(record.summarized).toEqual([])
 })
 

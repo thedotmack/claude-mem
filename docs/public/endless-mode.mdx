@@ -29,9 +29,9 @@ In `~/.claude-mem/settings.json`:
 ```
 
 A change applies from the end of your next turn. The setting is read again
-each time, so `false` stops it the same way. It needs an interactive Claude
-Code with plugin mods (2.1.326 or later is what claude-mem is tested with).
-`claude -p` and the Agent SDK keep their conversation as it is.
+each time, so `false` stops it the same way. It needs an interactive session on
+Claude Code 2.1.347 or later. `claude -p` and the Agent SDK keep their
+conversation as it is.
 
 ## What happens after a turn
 
@@ -69,7 +69,15 @@ message first, the fold waits until that turn ends.
   Claude's messages keep their words without it.
 - **SessionStart hooks do not run for a fold.** Claude Code runs them after a
   compaction so that plugins can put their context back. A fold takes none of it
-  away. If Claude Code dropped it all the same, Endless Mode puts it back.
+  away.
+- **Nothing on your side is lost.** After a fold, Endless Mode compares the
+  conversation with what it was. If Claude Code dropped a text beside the tool
+  results (hook context, or words you typed while Claude worked), it goes back in,
+  at the end of the conversation and marked as added by claude-mem. A picture or
+  file you sent while Claude worked can't be put back that way, so a conversation
+  that holds one is left as it is.
+- **A fork keeps its parent's work whole.** Tool calls from before `/branch` or
+  `--fork-session` belong to the parent session, and stay.
 - **Your transcript stays complete on disk.** Claude Code keeps the whole session
   file, and claude-mem keeps the observations.
 
@@ -81,8 +89,9 @@ message first, the fold waits until that turn ends.
 - `CLAUDE_MEM_HOOKS_MODULE_DISABLED` is `true`.
 - Your organization's security default passes claude-mem's hooks module by (Team
   and Enterprise accounts; see [Hook architecture](/hooks-architecture)). Endless
-  Mode waits until Claude Code has passed a session start through the module, so
-  it never asks for a compaction it could not answer itself.
+  Mode waits until Claude Code has passed a session start through the module. If a
+  compaction still goes past it, it says so in the transcript and stays off until
+  Claude Code restarts.
 
 ## Does it save money?
 

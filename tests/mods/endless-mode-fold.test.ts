@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { foldConversation, textsLost, toolUseIdsOf, type ObservationRow } from '../../src/mods/endless-mode/fold.js';
+import { foldConversation as foldFoldable, holdsMediaBesideToolResults, textsLost, toolUseIdsOf, type ObservationRow } from '../../src/mods/endless-mode/fold.js';
 import type { SessionMessage } from '../../src/mods/endless-mode/mod-api.js';
 
 let handles = 0;
@@ -13,6 +13,9 @@ const results = (ids: string[], text = ''): SessionMessage => ({
 });
 const rows = (entries: Record<string, Array<[number, string]>>) =>
   new Map<string, ObservationRow[]>(Object.entries(entries).map(([id, list]) => [id, list.map(([observationId, row]) => ({ observationId, row }))]));
+/** With every call looked up, as in an ordinary session. */
+const foldConversation = (messages: readonly SessionMessage[], rowsById: ReadonlyMap<string, ObservationRow[]>) =>
+  foldFoldable(messages, rowsById, new Set(toolUseIdsOf(messages)));
 const timeline = (...lines: string[]) => `<claude-mem-timeline>\n${lines.join('\n')}\n</claude-mem-timeline>`;
 const words = (messages: readonly SessionMessage[]) => messages.map(message => [message.role, message.text]);
 
@@ -73,24 +76,44 @@ describe('Endless Mode fold', () => {
     expect(words(second.messages).slice(-3)).toEqual([['user', 'two'], ['assistant', timeline('#2')], ['assistant', 'Done two.']]);
   });
 
+  it('never folds a call it may not: made before this session, or never looked up', () => {
+    const messages = [user('go'), claude('', 'parent'), results(['parent']), claude('', 'own'), results(['own']), claude('Done.')];
+    const fold = foldFoldable(messages, rows({ own: [[1, '#1']] }), new Set(['own']))!;
+    expect(fold.messages.slice(0, 3)).toEqual(messages.slice(0, 3));
+    expect(toolUseIdsOf(fold.messages)).toEqual(['parent']);
+    expect(fold).toMatchObject({ foldedCalls: 1, isComplete: true });
+  });
+
   it('folds nothing without an observation', () => {
     expect(foldConversation([user('go'), claude('', 'a'), results(['a'])], new Map())).toBeNull();
     expect(foldConversation([user('hi'), claude('hello')], new Map())).toBeNull();
   });
 });
 
-describe('text a fold may not lose', () => {
-  const text = (value: string) => ({ role: 'user', content: [{ type: 'text', text: value }] });
+describe('what a fold may not lose', () => {
+  const text = (value: string) => ({ type: 'text', text: value });
+  const said = (...content: Array<Record<string, unknown> & { type: string }>) => ({ role: 'user', content });
+  const result = { type: 'tool_result', tool_use_id: 'a', content: 'output' };
   const context = '<system-reminder>\nSessionStart hook additional context: the timeline\n</system-reminder>';
-  const typed = '<system-reminder>\nThe user sent a new message while you were working:\nuse tabs\n</system-reminder>';
 
-  it('finds hook context and words typed mid-turn that are gone after it', () => {
-    expect(textsLost([text(context), text('go'), text(typed)], [text('go')])).toEqual([context, typed]);
-    expect(textsLost([text(context), text('go')], [{ role: 'user', content: `${context}\ngo` }])).toEqual([]);
-    expect(textsLost([text(context), text(context)], [text(context)])).toEqual([context]);
+  it('finds every user-side text that is gone, whatever Claude Code calls it', () => {
+    for (const wrapper of [
+      'The user sent a new message while you were working:', 'The user sent their latest message while you were working, before they stopped you:',
+      'Another Claude session sent a message while you were working:', 'UserPromptSubmit hook additional context:', 'Contents of /work/api/CLAUDE.md:',
+    ]) {
+      const beside = `<system-reminder>\n${wrapper}\nuse tabs\n</system-reminder>`;
+      expect(textsLost([said(text(context), text('go')), said(result, text(beside))], [said(text('go'))])).toEqual([context, beside]);
+    }
   });
 
-  it('lets everything else go: tool results and other notes are not its business', () => {
-    expect(textsLost([{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: context }] }, text('a note')], [])).toEqual([]);
+  it('finds nothing when all of it is still there, joined or not', () => {
+    expect(textsLost([said(text(context), text('go'))], [{ role: 'user', content: `${context}\ngo` }])).toEqual([]);
+    expect(textsLost([said(result), { role: 'assistant', content: 'words' }], [])).toEqual([]);
+  });
+
+  it('knows a picture sent while Claude worked, which a mod cannot put back', () => {
+    const picture = { type: 'image', source: {} };
+    expect(holdsMediaBesideToolResults([said(result, text('like this'), picture)])).toBe(true);
+    expect(holdsMediaBesideToolResults([said(text('like this'), picture), said({ ...result, content: [picture] })])).toBe(false);
   });
 });

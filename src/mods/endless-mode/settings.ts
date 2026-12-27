@@ -2,7 +2,14 @@
  * Settings for the Endless Mode mod (settings-file.ts says how a mod reads
  * them), and where it finds claude-mem's worker.
  */
+import type { ClaudeCodeVersion } from '../claude-code-version.js';
 import { documentValue, settingValue, type SettingsSources } from '../settings-file.js';
+
+/**
+ * The first Claude Code that keeps a fold through `--resume`: before it, the
+ * messages a compaction hook had removed came back (its changelog, 2.1.347).
+ */
+export const ENDLESS_MODE_MINIMUM_VERSION: ClaudeCodeVersion = [2, 1, 347];
 
 /** The header the worker reads its local API token from: LOCAL_API_TOKEN_HEADER in shared/local-api-token.ts, which imports Node. */
 export const WORKER_TOKEN_HEADER = 'x-claude-mem-token';

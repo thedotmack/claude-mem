@@ -89,6 +89,8 @@ export class WireRoutes extends BaseRouteHandler {
     // its time filled in.
     const contextConfig = loadContextConfig();
     res.json({
+      // The Claude Code mod folds nothing from before this session (a fork starts with its parent's calls).
+      captured: store.getCapturedToolUseIds({ contentSessionId, platformSource, toolUseIds }),
       observations: rows.map(row => {
         const timelineLine = renderAgentTableRow(
           { id: row.observation_id, type: row.type, title: row.title },

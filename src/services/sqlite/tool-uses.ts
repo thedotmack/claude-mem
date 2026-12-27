@@ -574,6 +574,23 @@ export function getToolUseObservations(
   `).all(...params) as ToolUseObservationRow[];
 }
 
+/** Which of `toolUseIds` were captured in this session, observed or not. */
+export function getCapturedToolUseIds(
+  db: Database,
+  query: { contentSessionId: string; platformSource?: string; toolUseIds: string[] },
+): string[] {
+  if (query.toolUseIds.length === 0) return [];
+  const conditions = ['content_session_id = ?', `tool_use_id IN (${query.toolUseIds.map(() => '?').join(',')})`];
+  const params = [query.contentSessionId, ...query.toolUseIds];
+  const platform = mapPlatformFilter(query.platformSource);
+  if (platform) {
+    conditions.push(platform.clause);
+    params.push(platform.param);
+  }
+  const rows = db.prepare(`SELECT tool_use_id FROM tool_uses WHERE ${conditions.join(' AND ')}`).all(...params) as Array<{ tool_use_id: string }>;
+  return rows.map(row => row.tool_use_id);
+}
+
 /** One call that ran a script (Codex's `exec`), and when it ran. */
 export interface ScriptCall {
   toolUseId: string;

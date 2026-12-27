@@ -11,7 +11,12 @@ const CONTEXT = 'SessionStart hook additional context: the timeline';
  * runs the mod's own `session.compact` hook over the conversation and installs
  * what it answers, and `next` there is Claude Code's summarizer.
  */
-function harness(options: { env?: Record<string, string>; surfaces?: string[]; dropsContext?: boolean; isTurnRunning?: boolean } = {}) {
+function harness(options: {
+  env?: Record<string, string>; surfaces?: string[]; version?: string; dropsContext?: boolean; isTurnRunning?: boolean;
+  /** An organization's own mod sends compactions past the mod's hook. */
+  isHookPassedBy?: boolean;
+  sentPicture?: boolean;
+} = {}) {
   const hooks = new Map<string, Hook>();
   const catches = new Map<string, Hook>();
   registerEndlessMode(((event: string, ...rest: any[]) => {
@@ -27,14 +32,15 @@ function harness(options: { env?: Record<string, string>; surfaces?: string[]; d
   ];
   const state = {
     messages, observations: [] as unknown[], status: 200, hasContext: true,
-    summaries: 0, compactions: 0, lookups: [] as any[], appended: [] as string[], debug: [] as string[], sessionStartHooksRun: 0,
+    summaries: 0, compactions: 0, lookups: [] as any[], appended: [] as string[], debug: [] as string[], warned: [] as string[], captured: ['toolu_1'], sessionStartHooksRun: 0,
     timers: [] as Array<{ ms: number; fn: () => void }>,
   };
   const env: Record<string, string> = { HOME: '/home/ada', CLAUDE_MEM_ENDLESS_MODE_ENABLED: 'true', CLAUDE_MEM_WORKER_PORT: '37700', ...options.env };
   const compact = async (trigger: string) => {
     const event = { trigger, messages: state.messages };
     const summarize = async () => { state.summaries += 1; return { messages: [{ role: 'user' as const, text: 'a summary', toolUses: [] }] }; };
-    const result = await hooks.get('session.compact')!($, event, summarize);
+    // The mod hears only a plugin's compaction, as its matcher says.
+    const result = trigger === 'plugin' && !options.isHookPassedBy ? await hooks.get('session.compact')!($, event, summarize) : await summarize() as any;
     if (!result.skip) {
       state.compactions += 1;
       state.messages = result.messages;
@@ -50,9 +56,11 @@ function harness(options: { env?: Record<string, string>; surfaces?: string[]; d
     fs: { exists: async () => false, read: async () => '' },
     session: {
       id: async () => 's1',
+      version: async () => ({ version: options.version ?? '2.1.358' }),
       surfaces: async () => options.surfaces ?? ['terminal'],
       messages: async (form?: { as: 'api' }) => (form
-        ? [{ role: 'user', content: [...(state.hasContext ? [{ type: 'text', text: CONTEXT }] : []), { type: 'text', text: 'go' }] }]
+        ? [{ role: 'user', content: [...(state.hasContext ? [{ type: 'text', text: CONTEXT }] : []), { type: 'text', text: 'go' }] },
+          ...(options.sentPicture ? [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1' }, { type: 'image' }] }] : [])]
         : state.messages),
       compact: async () => {
         if (options.isTurnRunning) throw new Error('a turn is running');
@@ -63,11 +71,11 @@ function harness(options: { env?: Record<string, string>; surfaces?: string[]; d
     http: {
       fetch: async (url: string, init: any) => {
         state.lookups.push({ url, body: JSON.parse(init.body) });
-        return { status: state.status, ok: state.status === 200, text: JSON.stringify({ observations: state.observations }) };
+        return { status: state.status, ok: state.status === 200, text: JSON.stringify({ captured: state.captured, observations: state.observations }) };
       },
     },
     clock: { after: (ms: number, fn: () => void) => { state.timers.push({ ms, fn }); } },
-    ui: { log: (text: string) => { state.debug.push(text); } },
+    ui: { log: (text: string, to?: { to: string }) => { (to ? state.debug : state.warned).push(text); } },
   };
   const settle = () => new Promise(resolve => setTimeout(resolve, 2));
   return {
@@ -99,7 +107,9 @@ describe('Endless Mode hooks', () => {
     expect(state.sessionStartHooksRun).toBe(1);
     expect(state.lookups).toEqual([{ url: 'http://127.0.0.1:37700/api/wire/tool-observations', body: { platformSource: 'claude', contentSessionId: 's1', toolUseIds: ['toolu_1'] } }]);
     expect(state.appended).toEqual([]);
-    expect(state.timers).toEqual([]);
+    expect(state.debug).toEqual(['claude-mem Endless Mode folded 1 tool calls into 1 timeline rows']);
+    // Only the wait for the fold's SessionStart is left.
+    expect(state.timers.map(timer => timer.ms)).toEqual([5_000]);
   });
 
   it('tries again until the observation lands, then stops for this turn', async () => {
@@ -111,7 +121,7 @@ describe('Endless Mode hooks', () => {
     state.observations = OBSERVED;
     expect(await nextTry()).toBe(20_000);
     expect(state.compactions).toBe(1);
-    expect(state.timers).toEqual([]);
+    expect(state.timers.map(timer => timer.ms)).toEqual([5_000]);
   });
 
   it('gives up after its last try and never compacts with nothing to fold', async () => {
@@ -134,6 +144,52 @@ describe('Endless Mode hooks', () => {
     expect(state.lookups).toEqual([]);
     await nextTry();
     expect(state.compactions).toBe(1);
+  });
+
+  it('a turn the person stopped ends the tries of the turn before it', async () => {
+    const { state, sessionStart, turnEnds, nextTry } = harness();
+    await sessionStart('startup');
+    await turnEnds();
+    await turnEnds({ reason: 'aborted', isAborted: true });
+    state.observations = OBSERVED;
+    await nextTry();
+    expect(state.lookups).toEqual([]);
+    expect(state.timers).toEqual([]);
+  });
+
+  it('asks for one compaction and no more where its hook is passed by, and says so', async () => {
+    const { state, sessionStart, turnEnds, nextTry } = harness({ isHookPassedBy: true });
+    await sessionStart('startup');
+    state.observations = OBSERVED;
+    await turnEnds();
+    await nextTry();
+    expect(state.summaries).toBe(1);
+    expect(state.warned[0]).toContain('Endless Mode is off until Claude Code restarts');
+    state.timers.length = 0;
+    await turnEnds();
+    expect(state.timers).toEqual([]);
+  });
+
+  it('leaves the calls a fork brought from its parent, and a conversation with a picture sent mid-turn', async () => {
+    const fork = harness();
+    await fork.sessionStart('fork');
+    fork.state.messages = [
+      { role: 'user', text: 'before', toolUses: [] },
+      { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'toolu_parent', tool: 'Bash' }] },
+      { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'toolu_parent' }] },
+      ...fork.state.messages,
+    ];
+    fork.state.observations = OBSERVED;
+    await fork.turnEnds();
+    await fork.nextTry();
+    expect(fork.state.messages.flatMap(message => message.toolUses.map(call => call.tool_use_id))).toEqual(['toolu_parent']);
+
+    const picture = harness({ sentPicture: true });
+    await picture.sessionStart('startup');
+    picture.state.observations = OBSERVED;
+    await picture.turnEnds();
+    await picture.nextTry();
+    expect(picture.state.compactions).toBe(0);
   });
 
   it('puts back the context of SessionStart hooks when the compaction dropped it', async () => {
@@ -172,6 +228,8 @@ describe('Endless Mode hooks', () => {
     expect(await quiet({ surfaces: [] })).toBe(0);
     expect(await quiet({}, { agentId: 'agent-1' })).toBe(0);
     expect(await quiet({}, {}, false)).toBe(0);
+    expect(await quiet({ version: '2.1.346' })).toBe(0);
+    expect(await quiet({}, { reason: 'aborted', isAborted: true })).toBe(0);
   });
 
   it('a running turn or a worker that is down leaves the conversation as it is', async () => {

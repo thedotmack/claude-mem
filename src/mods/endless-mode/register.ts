@@ -4,10 +4,13 @@
  * also says why every hook and every `$` call below is spelled out.
  */
 import { defaultDataDir, joinPath, parseSettingsJson, redirectedDataDir } from '../settings-file.js';
+import { isClaudeCodeAtLeast } from '../claude-code-version.js';
 import { EndlessModeController, type EndlessModeHost } from './controller.js';
 import type { CompactResult, On } from './mod-api.js';
-import { isEndlessModeEnabled, localWorker } from './settings.js';
+import { ENDLESS_MODE_MINIMUM_VERSION, isEndlessModeEnabled, localWorker } from './settings.js';
 
+/** Every way a turn ends. auto-clear has the event's one hook without a matcher. */
+const TURN_END_REASONS = ['answer', 'aborted', 'refusal', 'error'] as const;
 const SESSION_START_SOURCES = ['startup', 'resume', 'clear', 'compact', 'fork'] as const;
 
 const LOOKUP_TIMEOUT_MS = 5_000;
@@ -18,9 +21,9 @@ const NOTHING_TO_FOLD: CompactResult = { skip: 'claude-mem Endless Mode found no
 export function registerEndlessMode(on: On): void {
   const controller = new EndlessModeController();
 
-  on('turn.complete', { reason: 'answer' }, async ($, e, next) => {
+  on('turn.complete', { reason: TURN_END_REASONS }, async ($, e, next) => {
     const result = await next(e);
-    if (e.agentId !== undefined || e.isAborted) return result;
+    if (e.agentId !== undefined) return result;
 
     const readText = async (path: string) => ((await $.fs.exists(path)) ? $.fs.read(path) : null);
     const readSettingsFile = async (dataDir: string) => {
@@ -50,6 +53,8 @@ export function registerEndlessMode(on: On): void {
           ANTHROPIC_BASE_URL: await $.env.get('ANTHROPIC_BASE_URL'),
         };
         if (!isEndlessModeEnabled({ env, document })) return null;
+        const engine = await $.session.version();
+        if (!isClaudeCodeAtLeast(engine.base ?? engine.version, ENDLESS_MODE_MINIMUM_VERSION)) return null;
         return localWorker({ env, document, workerPidFile: await readText(joinPath(dataDir, 'worker.pid')) });
       },
       isInteractive: async () => (await $.session.surfaces()).length > 0,
@@ -74,9 +79,12 @@ export function registerEndlessMode(on: On): void {
       debug: text => {
         $.ui.log(text, { to: 'debug' });
       },
+      warn: text => {
+        $.ui.log(text);
+      },
     };
     try {
-      await controller.onTurnAnswered(host);
+      await controller.onTurnFinished(host, e.reason === 'answer' && !e.isAborted);
     } catch (error) {
       $.ui.log(`claude-mem Endless Mode is off for this turn: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' });
     }
@@ -84,15 +92,12 @@ export function registerEndlessMode(on: On): void {
   }).catch(async ($, e, next) => next(e));
 
   // Its own compaction is answered here and goes no further: past this hook, Claude Code would summarize the conversation with a model.
-  on('session.compact', async ($, e, next) => {
-    if (!controller.isFolding || e.trigger !== 'plugin' || e.agentId !== undefined) {
-      // A subagent's compaction and one made ahead of time leave this conversation as it is.
-      if (e.agentId === undefined && e.trigger !== 'precompute') controller.onOtherCompaction();
-      return next(e);
-    }
+  // It hears no other compaction, so `/compact` and the automatic one run as if this mod were not there.
+  on('session.compact', { trigger: 'plugin' }, async ($, e, next) => {
+    if (!controller.isFolding || e.agentId !== undefined) return next(e);
     const fold = controller.answerOwnCompaction(e.messages);
     return fold ? { messages: fold.messages } : NOTHING_TO_FOLD;
-  }).catch(async ($, e, next) => (controller.isFolding && e.trigger === 'plugin' ? NOTHING_TO_FOLD : next(e)));
+  }).catch(async ($, e, next) => (controller.isFolding ? NOTHING_TO_FOLD : next(e)));
 
   // After a compaction Claude Code runs every plugin's SessionStart hooks, which put
   // their context back. A fold took none of it away, so for a fold they are not run:

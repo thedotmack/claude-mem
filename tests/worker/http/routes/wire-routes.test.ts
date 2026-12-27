@@ -96,6 +96,8 @@ describe('POST /api/wire/tool-observations', () => {
 
     const answer = lookup({ platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: ['call_1', 'call_2', 'call_3', 'call_unknown'] });
     expect(answer.status).toBe(200);
+    // Captured says which calls are this session's, observed or not.
+    expect([...answer.body.captured].sort()).toEqual(['call_1', 'call_2', 'call_3']);
     const observations = [...answer.body.observations].sort((a: any, b: any) => a.toolUseId.localeCompare(b.toolUseId));
     const timelineLine = expect.stringMatching(new RegExp(`^${observation.id} \\S+ \\S+ Parser read$`));
     expect(observations).toEqual([
@@ -210,7 +212,7 @@ describe('POST /api/wire/tool-observations', () => {
     });
     store.linkToolUsesToObservation({ contentSessionId: 'other-session', platformSource: 'codex', toolUseIds: ['call_1'], observationId: observation.id });
     store.linkToolUsesToObservation({ contentSessionId: 'wire-session', platformSource: 'gemini-cli', toolUseIds: ['call_2'], observationId: observation.id });
-    expect(lookup({ platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: ['call_1', 'call_2'] }).body).toEqual({ observations: [] });
+    expect(lookup({ platformSource: 'codex', contentSessionId: 'wire-session', toolUseIds: ['call_1', 'call_2'] }).body.observations).toEqual([]);
   });
 
   it('refuses a body without a session, agent or id list', () => {

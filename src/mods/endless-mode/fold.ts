@@ -35,7 +35,7 @@ export interface Fold {
   foldedCalls: number;
   /** How many timeline rows stand for them. */
   rows: number;
-  /** No tool call is left: every one was covered. */
+  /** Every call that may fold did. */
   isComplete: boolean;
 }
 
@@ -45,9 +45,16 @@ export function toolUseIdsOf(messages: readonly SessionMessage[]): string[] {
 
 const isBlank = (text: string): boolean => text.trim() === '';
 
-/** The conversation with its covered tool work folded, or null when no call is covered. */
-export function foldConversation(messages: readonly SessionMessage[], rowsByToolUseId: RowsByToolUseId): Fold | null {
-  const toolUseIds = toolUseIdsOf(messages);
+/**
+ * The conversation with its covered tool work folded, or null when no call is
+ * covered. A call outside `foldable` stays whole, wherever it stands.
+ */
+export function foldConversation(
+  messages: readonly SessionMessage[],
+  rowsByToolUseId: RowsByToolUseId,
+  foldable: ReadonlySet<string>,
+): Fold | null {
+  const toolUseIds = toolUseIdsOf(messages).filter(toolUseId => foldable.has(toolUseId));
   let boundary = toolUseIds.length - 1;
   while (boundary >= 0 && !rowsByToolUseId.get(toolUseIds[boundary])?.length) boundary -= 1;
   if (boundary < 0) return null;
@@ -115,28 +122,37 @@ export function foldConversation(messages: readonly SessionMessage[], rowsByTool
   return { messages: folded, foldedCalls: covered.size, rows: observationsShown.size, isComplete: covered.size === toolUseIds.length };
 }
 
-/**
- * Text Claude Code puts beside the conversation that a fold may not lose: what
- * SessionStart hooks gave Claude (claude-mem's timeline is one), and what the
- * person typed while Claude worked.
- */
-const TEXT_A_FOLD_KEEPS = /SessionStart hook additional context|user sent (?:a new|the following) message/i;
+type ApiBlock = Exclude<ApiMessage['content'], string>[number];
 
-function textsToKeep(messages: readonly ApiMessage[]): string[] {
-  return messages.flatMap(message => {
-    if (message.role !== 'user') return [];
-    if (typeof message.content === 'string') return [message.content];
-    return message.content.flatMap(block => (block.type === 'text' && typeof block.text === 'string' ? [block.text] : []));
-  }).filter(text => TEXT_A_FOLD_KEEPS.test(text));
+const blocksOf = (message: ApiMessage): readonly ApiBlock[] =>
+  (typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content);
+
+/** The texts in user messages that are no tool result: the person's words, and what Claude Code and hooks put beside them. */
+function userTextsOf(messages: readonly ApiMessage[]): string[] {
+  return messages.filter(message => message.role === 'user').flatMap(blocksOf)
+    .flatMap(block => (block.type === 'text' && typeof block.text === 'string' && !isBlank(block.text) ? [block.text] : []));
 }
 
-/** The texts a fold may not lose that were there `before` it and are not there `after` it. */
+/**
+ * The user-side texts that were in the conversation `before` a fold and are
+ * nowhere in it `after`. The mod sees the conversation as Claude Code lists it
+ * for a compaction, and Claude Code may leave out what it keeps beside that
+ * list: context from hooks, or words typed while Claude worked.
+ */
 export function textsLost(before: readonly ApiMessage[], after: readonly ApiMessage[]): string[] {
-  const left = textsToKeep(after);
-  return textsToKeep(before).filter(text => {
-    const index = left.findIndex(candidate => candidate.includes(text));
-    if (index === -1) return true;
-    left.splice(index, 1);
-    return false;
+  const left = userTextsOf(after).join('\n');
+  return [...new Set(userTextsOf(before))].filter(text => !left.includes(text));
+}
+
+/**
+ * Whether a picture or file stands beside a tool result: one the person sent
+ * while Claude worked. A mod can put back text and nothing else, so a
+ * conversation that holds one is not folded.
+ */
+export function holdsMediaBesideToolResults(messages: readonly ApiMessage[]): boolean {
+  return messages.some(message => {
+    const blocks = blocksOf(message);
+    return message.role === 'user' && blocks.some(block => block.type === 'tool_result')
+      && blocks.some(block => block.type === 'image' || block.type === 'document');
   });
 }
