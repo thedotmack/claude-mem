@@ -35,7 +35,9 @@ export const WORK_STATE_RECOVERY_SKIP_LABELS: Record<WorkStateRecoverySkipReason
   limit_reached: 'Recovery --limit reached',
 };
 
-export type RecoveryToolStatus = 'error' | 'running' | 'completed';
+/** The tool-call statuses a work-state recovery scan can select (`--status`), in the order the CLI help lists them. */
+export const RECOVERY_TOOL_STATUSES = ['error', 'running', 'completed'] as const;
+export type RecoveryToolStatus = (typeof RECOVERY_TOOL_STATUSES)[number];
 
 export interface RecoverySourceCoordinate {
   source: string;
