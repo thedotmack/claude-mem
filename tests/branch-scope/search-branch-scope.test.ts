@@ -81,6 +81,30 @@ describe('search with a branch head', () => {
     expect(titles(scoped)).toEqual(['Widget cache on main', 'Widget cache unstamped']);
   });
 
+  it('keeps unmerged observations and summaries off main after restoring an export', async () => {
+    store.storeObservations('mem-1', PROJECT, [], {
+      request: 'Widget cache on feature', investigated: null, learned: null, completed: null, next_steps: null, notes: null,
+    }, 1, 0, undefined, undefined, { summaryGitHead: { branch: 'feature', commitSha: featureSha } });
+    const query = { query: 'widget', project: PROJECT, format: 'json' };
+    const archived = await manager.search({ ...query, format: 'export' });
+    const restored = new SessionStore(':memory:');
+    try {
+      restored.importSdkSession(store.getSdkSessionsBySessionIds(['mem-1'])[0]);
+      for (const row of archived.observations) restored.importObservation(row);
+      for (const row of archived.sessions) restored.importSessionSummary(row);
+      const search = new SearchManager(new SessionSearch(restored.db), restored, null, new FormattingService(), new TimelineService());
+      const main = await search.search({ ...query, ...head() });
+      expect(titles(main)).toEqual(['Widget cache on main', 'Widget cache unstamped']);
+      expect(main.sessions).toEqual([]);
+
+      // A remote worker that cannot read the checkout still shows all memories.
+      const remote = await search.search({ ...query, ...head(), headRepo: path.join(root, 'missing') });
+      expect(titles(remote)).toHaveLength(3);
+      expect(remote.sessions).toMatchObject([{ branch: 'feature', commit_sha: featureSha }]);
+      expect(remote.observations).toContainEqual(expect.objectContaining({ branch: 'feature', commit_sha: featureSha }));
+    } finally { restored.close(); }
+  });
+
   it('shows everything without a head, in the viewer, and ignores a scope in the request', async () => {
     expect(titles(await manager.search({ query: 'widget', project: PROJECT, format: 'json' }))).toHaveLength(3);
     const forged = { repoRoot: repo, branch: 'main', headSha: mainSha, hiddenCommitShas: [mainSha] };

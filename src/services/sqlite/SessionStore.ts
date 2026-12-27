@@ -70,6 +70,7 @@ import { isSubagentEvent, mainAgentRowSql } from '../../shared/subagent-predicat
 import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord, getMainThreadPromptHistory, type ThreadPromptHistory } from './prompts/get.js';
 import { normalizeStoredPromptText, MEDIA_PROMPT_PLACEHOLDER } from './prompt-storage.js';
 import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
+import { sanitizeGitHeadFields } from '../../utils/git-head.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { applySqliteConnectionPragmas, assertSchemaWriterCompatible, claimSchemaWriter, LATEST_SCHEMA_VERSION, SQLITE_BUSY_TIMEOUT_MS } from './connection.js';
 import { streamRows } from './stream-rows.js';
@@ -6120,6 +6121,8 @@ export class SessionStore {
     created_at: string;
     created_at_epoch: number;
     merged_into_project?: string | null;
+    branch?: string | null;
+    commit_sha?: string | null;
   }): { imported: boolean; id: number } {
     // Same exposure as importObservation below: an import row can arrive
     // without a usable session id, and session_summaries.memory_session_id is
@@ -6151,12 +6154,14 @@ export class SessionStore {
       return { imported: false, id: existing.id };
     }
 
+    const head = sanitizeGitHeadFields(summary.branch, summary.commit_sha);
     const stmt = this.db.prepare(`
       INSERT INTO session_summaries (
         memory_session_id, project, request, investigated, learned,
         completed, next_steps, files_read, files_edited, notes,
-        prompt_number, discovery_tokens, created_at, created_at_epoch, merged_into_project
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        prompt_number, discovery_tokens, created_at, created_at_epoch, merged_into_project,
+        branch, commit_sha
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const result = stmt.run(
@@ -6174,7 +6179,9 @@ export class SessionStore {
       summary.discovery_tokens || 0,
       summary.created_at,
       summary.created_at_epoch,
-      typeof summary.merged_into_project === 'string' ? summary.merged_into_project : null
+      typeof summary.merged_into_project === 'string' ? summary.merged_into_project : null,
+      head?.branch ?? null,
+      head?.commitSha ?? null
     );
     const id = Number(result.lastInsertRowid);
     this.notifySearchDocumentSaved('summary', id);
@@ -6202,6 +6209,8 @@ export class SessionStore {
     agent_type?: string | null;
     agent_id?: string | null;
     merged_into_project?: string | null;
+    branch?: string | null;
+    commit_sha?: string | null;
     metadata?: string | null;
     generated_by_model?: string | null;
     occurrence_count?: number;
@@ -6254,14 +6263,16 @@ export class SessionStore {
       throw new TypeError('Imported occurrence_count must be a positive safe integer');
     }
 
+    const head = sanitizeGitHeadFields(obs.branch, obs.commit_sha);
     const stmt = this.db.prepare(`
       INSERT INTO observations (
         memory_session_id, project, text, type, title, subtitle,
         facts, narrative, concepts, files_read, files_modified,
         prompt_number, discovery_tokens, agent_type, agent_id,
         created_at, created_at_epoch, merged_into_project,
-        metadata, generated_by_model, occurrence_count, reinforcement_dates, last_reinforced
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        metadata, generated_by_model, occurrence_count, reinforcement_dates, last_reinforced,
+        branch, commit_sha
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     // The row and its observation_files mappings commit together: an import
@@ -6292,7 +6303,9 @@ export class SessionStore {
         obs.generated_by_model ?? null,
         occurrenceCount,
         obs.reinforcement_dates ?? null,
-        obs.last_reinforced ?? null
+        obs.last_reinforced ?? null,
+        head?.branch ?? null,
+        head?.commitSha ?? null
       );
       const id = result.lastInsertRowid as number;
       replaceObservationFileIndex(this.db, id, obs.files_read, obs.files_modified);
