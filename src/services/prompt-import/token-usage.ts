@@ -39,7 +39,7 @@ import { CLAUDE_PROJECT_DIR_NAME_MAX_LENGTH, cwdToDashed } from '../context/Obse
 import { calculateTokenEconomics, combineTokenEconomics, type ObservationTokenFields } from '../context/TokenCalculator.js';
 import type { TokenEconomics } from '../context/types.js';
 import { PROMPT_SCAN_WINDOW_DAYS } from './index.js';
-import { claudeConfigDirectory, codexForkThreadId, createPromptReaders, isoToEpochMs, openCodeHistoryLayout, parseLine, readGeminiChat, readLines, type PromptAgentId, type TranscriptSource } from './readers.js';
+import { claudeConfigDirectory, codexForkThreadId, createPromptReaders, isoToEpochMs, openCodeHistoryLayout, parseLine, readGeminiActivity, readLines, type PromptAgentId, type TranscriptSource } from './readers.js';
 
 export type UsageCoverage = 'complete' | 'partial' | 'none';
 export type UsagePersona = 'Cracked Dev' | 'Heavy AI User' | 'Medium AI User' | 'Light AI User';
@@ -215,7 +215,9 @@ const geminiCliUsage: UsageReader = {
     const messagesByIdentity = new Map<string, { at: number; tokens: number }>();
     for (const source of sources) {
       try {
-        const { header, messages } = await readGeminiChat(source.path, { includeDiscardedMessages: true });
+        const chat = await readGeminiActivity(source);
+        if (!chat) continue;
+        const { header, messages } = chat;
         const sessionKey = typeof header.sessionId === 'string' && header.sessionId
           ? header.sessionId : source.path.replace(/\.jsonl?$/, '');
         for (const message of messages) {
@@ -305,7 +307,10 @@ export async function scanTokenUsage(options: TokenUsageScanOptions): Promise<{ 
         logger.warn('IMPORT', 'Skipped an unreadable transcript while counting tokens', { path: source.path, reason: error instanceof Error ? error.message : String(error) });
       });
     }
-    const olderSources = usageSources.some(source => source.mtimeMs < options.sinceEpochMs);
+    // A nested Gemini file is only a candidate until its header is checked.
+    // Let the child's actual token records establish coverage, not a backup's mtime.
+    const olderSources = usageSources.some(source => source.mtimeMs < options.sinceEpochMs
+      && (reader.id !== 'gemini-cli' || source.holdsPrompts));
     agents.push({
       id: reader.id, label: reader.label, detected, recordsTokens: !!usageReader, tokens: usage.tokens,
       historyStartsBeforeWindow: !!usageReader && (olderSources || (usage.firstRecordAt !== null && usage.firstRecordAt <= options.sinceEpochMs)),
