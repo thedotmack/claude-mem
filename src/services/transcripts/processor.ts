@@ -43,6 +43,7 @@ interface SessionState {
   project?: string;
   lastUserMessage?: string;
   lastAssistantMessage?: string;
+  codexTurnId?: string;
   pendingTools?: Map<string, PendingTool>;
   isSubagent?: boolean;
 }
@@ -371,6 +372,16 @@ export class TranscriptEventProcessor {
 
     const session = this.getOrCreateSession(watch, sessionId);
     const sessionKey = this.getSessionKey(watch, sessionId);
+    const codex = schema.name === 'codex';
+    if (codex && (event.action === 'session_context' || event.action === 'session_end')) {
+      const turnId = getValueByPath(entry, 'payload.turn_id');
+      if (typeof turnId === 'string' && turnId && turnId !== session.codexTurnId) {
+        // A late completion must not summarize or clear the active turn.
+        if (event.action === 'session_end' && session.codexTurnId) return;
+        if (event.action === 'session_context') session.lastAssistantMessage = undefined;
+        session.codexTurnId = turnId;
+      }
+    }
     if (file) {
       (file.sessions ??= new Map()).set(sessionId, session.platformSource);
       const keys = this.fileSessionKeys.get(file) ?? new Set<string>();
@@ -430,6 +441,8 @@ export class TranscriptEventProcessor {
         case 'session_context':
           break;
         case 'session_init':
+          // A rollout can resume without a terminal record for the previous turn.
+          if (codex) session.lastAssistantMessage = undefined;
           await this.handleSessionInit(session, fields, eventOccurredAtEpochMs);
           if (watch.context?.updateOn?.includes('session_start')) {
             await this.updateContext(session, watch);
@@ -443,9 +456,13 @@ export class TranscriptEventProcessor {
           if (prompt) await this.anchorUserPrompt(session, prompt, eventOccurredAtEpochMs);
           break;
         }
-        case 'assistant_message':
-          session.lastAssistantMessage = this.resolveMessageText(fields.message) ?? session.lastAssistantMessage;
+        case 'assistant_message': {
+          const phase = codex ? getValueByPath(entry, 'payload.phase') : undefined;
+          if (phase == null || phase === 'final_answer') {
+            session.lastAssistantMessage = this.resolveMessageText(fields.message) ?? session.lastAssistantMessage;
+          }
           break;
+        }
         case 'tool_use':
           await this.handleToolUse(session, watch, fields, eventOccurredAtEpochMs, file);
           break;
@@ -459,6 +476,15 @@ export class TranscriptEventProcessor {
           await this.sendFileEdit(session, fields, eventOccurredAtEpochMs);
           break;
         case 'session_end':
+          if (codex) {
+            // Some Codex rollouts carry the answer only on task_complete.
+            const type = getValueByPath(entry, 'payload.type');
+            if (type === 'turn_aborted') session.lastAssistantMessage = undefined;
+            if (type === 'task_complete') {
+              const reply = getValueByPath(entry, 'payload.last_agent_message');
+              if (typeof reply === 'string' && reply.trim()) session.lastAssistantMessage = reply;
+            }
+          }
           await this.handleSessionEnd(session, watch);
           break;
         default:

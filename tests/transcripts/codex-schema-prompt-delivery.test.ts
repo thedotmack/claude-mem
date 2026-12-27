@@ -162,9 +162,59 @@ describe('shipped codex schema: prompt delivery to session-init', () => {
     expect(sessionInitCalls.map(call => call.prompt)).toEqual(['Fix the layout shown in this screenshot.']);
   });
 
+  it('summarizes the completed Codex reply without carrying progress or aborted answers forward', async () => {
+    const sessionId = '019e050e-7ae0-71b2-b19f-6cc428e57607';
+    const summary = spyOn(ingestion, 'ingestSummarize').mockResolvedValue({ status: 'accepted' });
+    const progress = JSON.stringify({ type: 'response_item', payload: {
+      type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'Checking.' }],
+    } });
+    const finish = (reply?: string) => JSON.stringify({
+      type: 'event_msg', payload: { type: 'task_complete', last_agent_message: reply },
+    });
+    try {
+      await deliver([
+        ...rollout(sessionId, ['user', 'First request']),
+        finish('Only on the terminal record.'),
+        responseItem('user', 'Second request'), progress, finish('Finished.'),
+        responseItem('user', 'Tool-only request'), progress, finish(),
+        responseItem('user', 'Missing end record'), responseItem('assistant', 'Previous answer.'),
+        responseItem('user', 'Resumed request'), finish(),
+        responseItem('user', 'Interrupted request'), responseItem('assistant', 'Unfinished.'),
+        JSON.stringify({ type: 'event_msg', payload: { type: 'turn_aborted' } }),
+      ], sessionId);
+
+      expect(summary.mock.calls.map(([input]) => input.lastAssistantMessage)).toEqual([
+        'Only on the terminal record.', 'Finished.', '', '', '',
+      ]);
+    } finally {
+      summary.mockRestore();
+    }
+  });
+
+  it('does not end the current Codex turn for a late completion from another turn', async () => {
+    const sessionId = '019e050e-7ae0-71b2-b19f-6cc428e57608';
+    const summary = spyOn(ingestion, 'ingestSummarize').mockResolvedValue({ status: 'accepted' });
+    try {
+      await deliver([
+        ...rollout(sessionId),
+        JSON.stringify({ type: 'turn_context', payload: { turn_id: 'current', cwd: tmpRoot } }),
+        responseItem('user', 'Current request'),
+        responseItem('assistant', 'Current answer.'),
+        JSON.stringify({ type: 'event_msg', payload: {
+          type: 'task_complete', turn_id: 'previous', last_agent_message: 'Previous answer.',
+        } }),
+        JSON.stringify({ type: 'event_msg', payload: { type: 'task_complete', turn_id: 'current' } }),
+      ], sessionId);
+
+      expect(summary.mock.calls.map(([input]) => input.lastAssistantMessage)).toEqual(['Current answer.']);
+    } finally {
+      summary.mockRestore();
+    }
+  });
+
   it('hands the full assistant answer to summary ingestion', async () => {
     const sessionId = '019e050e-7ae0-71b2-b19f-6cc428e57606';
-    const summary = spyOn(ingestion, 'ingestSummarize').mockImplementation(async () => ({ status: 'queued' }));
+    const summary = spyOn(ingestion, 'ingestSummarize').mockResolvedValue({ status: 'accepted' });
     try {
       await deliver([
         ...rollout(sessionId, ['user', 'Repair the build and document the remaining issue.']),
