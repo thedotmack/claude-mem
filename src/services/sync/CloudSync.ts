@@ -1545,13 +1545,18 @@ export class CloudSync {
    * Top-of-mind observations wait, unpushed, until the hub's status lists
    * `top-of-mind-observations` in `capabilities` (it holds them back from
    * older clients). While any wait, the status is re-read like work_state's.
+   * A saved snapshot or a selected recovery item waits too, though its native
+   * row can already be stamped synced.
    */
   private hasWaitingTopOfMindObservations(): boolean {
     try {
       return this.db.prepare(`SELECT 1 FROM observations
-        WHERE project = '${TOP_OF_MIND_PROJECT}' AND synced_at IS NULL AND origin_device_id IS NULL
+        WHERE project = '${TOP_OF_MIND_PROJECT}' AND origin_device_id IS NULL
+          AND (synced_at IS NULL OR CAST(id AS TEXT) IN
+            (SELECT origin_local_id FROM sync_content_outbox WHERE kind = 'observation' AND deleted = 0))
           AND NOT EXISTS (SELECT 1 FROM sync_state WHERE k = ? AND v = '1')
-        LIMIT 1`).get(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY) !== null;
+        LIMIT 1`).get(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY) !== null
+        || this.recovery.hasSelectedWaitingTopOfMindObservation();
     } catch {
       // [ANTI-PATTERN IGNORED]: a database without these tables has nothing waiting.
       return false;
