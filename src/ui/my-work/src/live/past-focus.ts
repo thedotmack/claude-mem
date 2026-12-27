@@ -1,6 +1,19 @@
 // Past focus, Focus areas' third tab (design pass Phase 7; Codex D12, Claude D17): the order of the month list and of
 // the areas marked done after it. Pure, with .ts imports, so `node --test` and the browser tests load it.
-import type { FocusArea } from '../data.ts'
+import type { FocusArea, Request } from '../data.ts'
+import { createFocusAreaResolver } from './to-focus-model.ts'
+
+/** Count shipped work once for all rows, including requests placed before an area merged. */
+export function shippedCountsByArea(areas: readonly FocusArea[], requests: readonly Pick<Request, 'state' | 'focusAreaId'>[]): Map<string, number> {
+  const resolveArea = createFocusAreaResolver(areas)
+  const counts = new Map<string, number>()
+  for (const request of requests) {
+    if (request.state !== 'shipped') continue
+    const id = resolveArea(request.focusAreaId)
+    if (id !== null) counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return counts
+}
 
 /**
  * How the month list is ordered. The one definition: the tab words each in a Record over it, the address reads it

@@ -21,8 +21,7 @@ import { timesLabel } from '@/lib/words'
 import { Req } from '@/spec/req'
 import type { CurrentPeriod, FocusArea, PastPeriod } from '@/data'
 import { keptFocusAreas } from '@/live/focus-overview'
-import { ASKS_SHOWN_FIRST, doneAreasInOrder, MONTH_ORDERS, monthsInOrder, type MonthOrder } from '@/live/past-focus'
-import { resolveFocusAreaId } from '@/live/to-focus-model'
+import { ASKS_SHOWN_FIRST, doneAreasInOrder, MONTH_ORDERS, monthsInOrder, shippedCountsByArea, type MonthOrder } from '@/live/past-focus'
 import { useStore, useWorkModel } from '@/store'
 
 /** Each order of the month list, in words. */
@@ -207,12 +206,12 @@ function DoneAreas() {
   const { locale } = useI18n()
   const { focusAreas, requests } = useWorkModel()
   const done = doneAreasInOrder(focusAreas)
-  const shippedIn = (id: string) => requests.filter((request) => request.state === 'shipped' && resolveFocusAreaId(request.focusAreaId, focusAreas) === id).length
   if (done.length === 0) return <p data-slot="no-done-areas" className="text-sm text-muted-foreground">{t('No area is marked done yet. When an area is finished, mark it done from the “…” menu on its page, and it shows here.')}</p>
+  const shipped = shippedCountsByArea(focusAreas, requests)
   return (
     <section aria-labelledby="done-areas-heading" className="space-y-3 md:space-y-4">
       <h2 id="done-areas-heading" className="flex items-baseline gap-2 text-section-title-phone md:text-section-title">{t('Done areas')}<span className="mono-number text-sm font-normal text-muted-foreground">{done.length.toLocaleString(locale)}</span></h2>
-      <ul className="border-t border-border">{done.map((area) => <li key={area.id}><DoneAreaRow area={area} shipped={shippedIn(area.id)} /></li>)}</ul>
+      <ul className="border-t border-border">{done.map((area) => <li key={area.id}><DoneAreaRow area={area} shipped={shipped.get(area.id) ?? 0} /></li>)}</ul>
     </section>
   )
 }
