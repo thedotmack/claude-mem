@@ -1,11 +1,17 @@
 /**
- * Credential-free subset of src/shared/viewer-sync-status.ts used by both browser bundles. It imports nothing:
- * My Work's tests compile it under nodenext resolution, and the viewer under bundler resolution.
+ * Credential-free view of src/shared/viewer-sync-status.ts used by both browser bundles. It imports only
+ * that module (which imports nothing). My Work's tests compile it under nodenext resolution, and the
+ * viewer under bundler resolution, so the import keeps the `.ts` extension both settings resolve.
  */
+import {
+  VIEWER_SYNC_MODES, VIEWER_SYNC_SCOPES, VIEWER_SYNC_STATES,
+  type ViewerSyncMode, type ViewerSyncScope, type ViewerSyncState,
+} from '../../../shared/viewer-sync-status.ts';
+
 export interface SyncStatusForDisplay {
   configured: boolean;
-  state: 'unconfigured' | 'unknown' | 'current' | 'catching-up' | 'paused' | 'offline' | 'partial' | 'stale';
-  mode: 'polling' | 'realtime' | 'disabled';
+  state: ViewerSyncState;
+  mode: ViewerSyncMode;
   checkedAt: number | null;
   observedAt: number;
   message: string;
@@ -13,7 +19,7 @@ export interface SyncStatusForDisplay {
   /** Records on this device still waiting to upload: the worker's status carries it (src/shared/viewer-sync-status.ts); a status built elsewhere may leave it out. */
   upload?: { pending: number } | null;
   projection: { remaining: string | null; epoch?: string | null; headSeq?: string | null; projectedSeq?: string | null };
-  completeness: { pushQuarantine: number; pullQuarantine: number; excludedNative: number | null; scope: 'eligible' | 'local-history-excluded' | 'unknown' };
+  completeness: { pushQuarantine: number; pullQuarantine: number; excludedNative: number | null; scope: ViewerSyncScope };
 }
 
 export interface SyncPresentation {
@@ -88,14 +94,14 @@ export const SYNC_EVIDENCE_STALE_MS = 60_000;
 export function isSyncStatus(value: unknown): value is SyncStatusForDisplay {
   const status = value as SyncStatusForDisplay | null;
   return !!status && typeof status.configured === 'boolean'
-    && ['unconfigured', 'unknown', 'current', 'catching-up', 'paused', 'offline', 'partial', 'stale'].includes(status.state)
-    && ['polling', 'realtime', 'disabled'].includes(status.mode)
+    && VIEWER_SYNC_STATES.includes(status.state)
+    && VIEWER_SYNC_MODES.includes(status.mode)
     && Number.isFinite(status.observedAt) && typeof status.message === 'string'
     && (status.checkedAt === null || Number.isFinite(status.checkedAt))
     && !!status.projection && (status.projection.remaining === null || /^(0|[1-9]\d*)$/.test(status.projection.remaining))
     && !!status.completeness && Number.isSafeInteger(status.completeness.pushQuarantine) && status.completeness.pushQuarantine >= 0
     && Number.isSafeInteger(status.completeness.pullQuarantine) && status.completeness.pullQuarantine >= 0
-    && ['eligible', 'local-history-excluded', 'unknown'].includes(status.completeness.scope)
+    && VIEWER_SYNC_SCOPES.includes(status.completeness.scope)
     && (status.download === null || (typeof status.download === 'object'
       && (status.download.lastSuccessAt === null || Number.isFinite(status.download.lastSuccessAt))));
 }
