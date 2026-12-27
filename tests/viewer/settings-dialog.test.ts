@@ -17,8 +17,9 @@ import { settingsRu } from '../../src/ui/i18n/settings-ru';
 import { MEANING_SEARCH_STATE_WORDS } from '../../src/ui/meaning-search-state';
 import { SECTION_SUBGROUPS } from '../../src/ui/viewer/components/ContextSettingsModal';
 import type { Settings } from '../../src/ui/viewer/types';
+import { myworkTr } from '../../src/ui/i18n/mywork-tr';
 import {
-  SETTINGS_FOOTER_STATES, changedSettingKeys, numericSettingIssue, settingVisible, settingsFooterState,
+  SETTINGS_FOOTER_STATES, changedSettingKeys, findSettingKeys, numericSettingIssue, settingVisible, settingsFooterState,
 } from '../../src/ui/viewer/utils/settings-form';
 import { previewFacts } from '../../src/ui/viewer/utils/settings-preview';
 
@@ -263,6 +264,36 @@ describe('the settings pages\' words are in Track B\'s own catalogs', () => {
     expect(keys.length).toBeGreaterThan(25);
     for (const [name, catalog] of [['zh', { ...viewerZh, ...settingsZh }], ['ko', { ...viewerKo, ...settingsKo }], ['fr', { ...viewerFr, ...settingsFr }]] as const) {
       expect({ name, missing: keys.filter(key => !(key in catalog)) }).toEqual({ name, missing: [] });
+    }
+  });
+});
+
+describe('findSettingKeys', () => {
+  it('matches English setting keys, labels, and help text under Turkish locale', () => {
+    const tTr = (english: string) => myworkTr[english] ?? english;
+    for (const query of ['api', 'API', 'openai', 'interval', 'claude_mem_provider', 'include']) {
+      const english = findSettingKeys(query, 'en', text => text);
+      expect(english.length).toBeGreaterThan(0);
+      expect(findSettingKeys(query, 'tr', tTr)).toEqual(english);
+    }
+    expect(findSettingKeys('api', 'tr', tTr)).toContain('CLAUDE_MEM_GEMINI_API_KEY');
+    expect(findSettingKeys('interval', 'tr', tTr)).toContain('CLAUDE_MEM_BACKUP_INTERVAL_HOURS');
+    expect(findSettingKeys('claude_mem_provider', 'tr', tTr)).toContain('CLAUDE_MEM_PROVIDER');
+    expect(findSettingKeys('apı', 'tr', text => text)).toEqual([]);
+  });
+
+  it('matches Turkish dotted and dotless letters in localized translations and fullwidth queries', () => {
+    const translations: Record<string, string> = {
+      'Gemini API Key': 'Gemini API İstemci Anahtarı',
+      'Interval (hours)': 'Işık aralığı (saat)',
+    };
+    const tTr = (english: string) => translations[english] ?? english;
+
+    for (const query of ['istemci', 'İstemci', 'İSTEMCİ', 'api anahtarı', 'API ANAHTARI', 'ＡＰＩ']) {
+      expect(findSettingKeys(query, 'tr', tTr)).toContain('CLAUDE_MEM_GEMINI_API_KEY');
+    }
+    for (const query of ['ışık', 'IŞIK', 'aralığı', 'ARALIĞI', 'interval', 'INTERVAL']) {
+      expect(findSettingKeys(query, 'tr', tTr)).toContain('CLAUDE_MEM_BACKUP_INTERVAL_HOURS');
     }
   });
 });

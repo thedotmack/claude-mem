@@ -44,7 +44,7 @@ describe('session-init top of mind step', () => {
     const { context, calls } = await submit({ topOfMind: async () => ({ context: lines, asked: true, shown: [] }) });
     expect(context).toBe(lines);
     const ask = calls.find(call => call.path === '/api/top-of-mind/ask')!;
-    expect(ask.body).toMatchObject({ prompt: 'make a video for the release', contentSessionId: 'session-1', platformSource: 'claude' });
+    expect(ask.body).toMatchObject({ prompt: 'make a video for the release', contentSessionId: 'session-1', platformSource: 'claude', promptNumber: 1 });
     expect(typeof ask.body.project).toBe('string');
     expect(ask.body.budgetMs as number).toBeGreaterThan(0);
     expect(ask.body.budgetMs as number).toBeLessThanOrEqual(10_000);

@@ -201,6 +201,8 @@ interface TopOfMindQuery {
   platformSource: string;
   agentId?: string;
   observerClaudeConfigDir?: string | null;
+  /** The prompt's number in its session, so a miss can name the prompt without storing it. */
+  promptNumber?: number;
 }
 
 /**
@@ -549,6 +551,7 @@ const sessionInit = {
         platformSource,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
+        ...(Number.isSafeInteger(promptNumber) && promptNumber > 0 ? { promptNumber } : {}),
       }, sessionInitStartedAt, sessionInitTimeoutMs);
       if (topOfMind) additionalContext = [additionalContext, topOfMind].filter(Boolean).join('\n\n');
     }

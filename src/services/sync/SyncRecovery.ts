@@ -3,6 +3,7 @@ import type { Database } from 'bun:sqlite';
 import { randomUUID } from 'node:crypto';
 import { sha256Base64Url, stableDocumentId, type CanonicalWireOp, type ContentKind } from './CanonicalContent.js';
 import { accountAllowedNativeSql, readAccountUploadAfterEpochMs, readSyncQueueInventory, type SyncQueueFlags } from './SyncQueueEvidence.js';
+import { topOfMindObservationPushGateSql } from './sync-capabilities.js';
 import { sharedWorkListSql } from '../work-view/shared-records.mjs';
 import { asMs } from '../telemetry/common.js';
 
@@ -190,6 +191,12 @@ export class SyncRecovery {
       AND (? = 1 OR NOT ${sharedWorkListSql('w.list_name')}) LIMIT 1`).get(this.deviceId, Number(sharedAllowed));
   }
 
+  /** Likewise for selected top-of-mind observations waiting on the hub's holdback. */
+  hasSelectedWaitingTopOfMindObservation(): boolean {
+    return this.available && !!this.db.prepare(`SELECT 1 FROM sync_recovery_jobs j JOIN sync_recovery_items i ON i.job_id = j.id
+      WHERE j.device_id = ? AND j.status = 'running' AND i.status = 'selected' AND ${WAITING_TOP_OF_MIND_ITEM_SQL} LIMIT 1`).get(this.deviceId);
+  }
+
   transition(id: string, action: 'resume' | 'pause' | 'cancel', expectedEpoch: string | null) {
     if (!['resume', 'pause', 'cancel'].includes(action)) throw new Error('Invalid recovery action');
     return this.db.transaction(() => {
@@ -236,6 +243,7 @@ export class SyncRecovery {
           AND (? = 1 OR i.kind != 'work_state')
           AND (? = 1 OR NOT EXISTS (SELECT 1 FROM work_state_entries w WHERE i.kind = 'work_state'
             AND w.id = i.origin_local_id AND ${sharedWorkListSql('w.list_name')}))
+          AND NOT ${WAITING_TOP_OF_MIND_ITEM_SQL}
           ORDER BY i.kind, i.origin_local_id LIMIT ?`).all(job.id, Number(flags.workStateSupported), Number(flags.sharedWorkWritesEnabled), Math.max(0, limit - selections.length)) as StoredItem[];
         for (const row of rows) {
           const isAllowed = this.db.prepare(
@@ -329,6 +337,10 @@ export class SyncRecovery {
       AND NOT EXISTS (SELECT 1 FROM sync_recovery_items WHERE job_id = sync_recovery_jobs.id AND status IN ('selected', 'queued'))`).run(Date.now(), entityId);
   }
 }
+
+/** A selected item (`i`) the push gate holds back: it stays selected until the hub may receive it. */
+const WAITING_TOP_OF_MIND_ITEM_SQL = `(i.kind = 'observation' AND EXISTS (SELECT 1 FROM observations o
+  WHERE o.id = i.origin_local_id AND o.origin_device_id IS NULL AND NOT ${topOfMindObservationPushGateSql('o.project')}))`;
 
 interface StoredItem { job_id: string; kind: ContentKind; origin_local_id: string; entity_id: string; selected_rev: string; selected_sha256: string; estimated_bytes: number; queued_epoch: string | null }
 

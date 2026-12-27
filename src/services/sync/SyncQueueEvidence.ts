@@ -5,6 +5,7 @@ import type { ContentKind } from './CanonicalContent.js';
 import { createWorkViewReadWorker } from '../work-view/WorkViewReadWorkerClient.js';
 import { sharedWorkListSql } from '../work-view/shared-records.mjs';
 import { asMs } from '../telemetry/common.js';
+import { topOfMindObservationPushGateSql } from './sync-capabilities.js';
 import { affectedByMutationSql, FROZEN_SCOPE, HEAD_MUTATION_SQL, mutationPrerequisiteSql, nativeScope, PENDING_MUTATIONS_SQL } from './SyncScheduling.js';
 
 export function hasSqliteTable(db: Database, tableName: string): boolean {
@@ -54,6 +55,8 @@ export function accountAllowedNativeSql(
   kind: ContentKind,
   alias: string,
   uploadAfterEpochMs: number | null,
+  /** False only for a read that decides nothing about sending (reconcileAckedContent, readLocalConflictEvidence). */
+  applyTopOfMindPushGate = true,
 ): string {
   const clauses: string[] = [];
   if (hasSqliteTable(db, 'sync_account_exclusions')) {
@@ -73,7 +76,11 @@ export function accountAllowedNativeSql(
   if (uploadAfterEpochMs !== null) {
     clauses.push(`${asMs(`${alias}.created_at_epoch`)} > ${uploadAfterEpochMs}`);
   }
-  return allowedOrOwnedSql(db, clauses, kind, `CAST(${alias}.id AS TEXT)`);
+  const allowed = allowedOrOwnedSql(db, clauses, kind, `CAST(${alias}.id AS TEXT)`);
+  // Top-of-mind observations wait in the local outbox until the hub holds them back from older clients.
+  return applyTopOfMindPushGate && kind === 'observation' && hasSqliteTable(db, 'sync_state')
+    ? `(${allowed}) AND ${topOfMindObservationPushGateSql(`${alias}.project`)}`
+    : allowed;
 }
 
 export function frozenAccountAllowedSql(
@@ -115,7 +122,12 @@ export function frozenAccountAllowedSql(
       OR (${outboxAlias}.deleted = 1 AND ${asMs(`${outboxAlias}.created_at_epoch`)} > ${uploadAfterEpochMs})
     )`);
   }
-  return allowedOrOwnedSql(db, clauses, kind, `${outboxAlias}.origin_local_id`);
+  const allowed = allowedOrOwnedSql(db, clauses, kind, `${outboxAlias}.origin_local_id`);
+  // A saved snapshot of a top-of-mind observation waits like the native row. A
+  // tombstone carries no project or content, so it is not held.
+  return kind === 'observation' && hasSqliteTable(db, 'sync_state')
+    ? `(${allowed}) AND (${outboxAlias}.deleted = 1 OR ${topOfMindObservationPushGateSql(`CASE WHEN json_valid(${outboxAlias}.body) THEN json_extract(${outboxAlias}.body, '$.payload.project') END`)})`
+    : allowed;
 }
 
 export interface SyncQueueFlags {

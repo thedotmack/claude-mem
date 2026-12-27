@@ -40,6 +40,8 @@ const DAILY_ROLLUP_EVENTS = new Set([
   // One per prompt: summed per outcome per day. duration_ms becomes the day's
   // total wait for that outcome; the wait_* bands keep how it was spread.
   'top_of_mind_asked',
+  // A corpus sync follows marks; summed per action and outcome per day.
+  'top_of_mind_corpus',
 ]);
 
 /**
@@ -52,7 +54,9 @@ const ROLLUP_SPLIT: Record<string, readonly string[]> = {
   messages_window: ['error_category'],
   messages_checked: ['access'],
   messages_chats_listed: ['source'],
-  top_of_mind_asked: ['outcome'],
+  // Per path and provider too, so each path's tokens and cache reads keep their own daily sums.
+  top_of_mind_asked: ['outcome', 'ask_path', 'provider'],
+  top_of_mind_corpus: ['corpus_action', 'outcome'],
 };
 
 const DAILY_LIFECYCLE_EVENTS = new Set(['worker_started', 'worker_stopped']);
