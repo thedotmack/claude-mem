@@ -89,6 +89,9 @@ describe('observer-recovery manifest', () => {
       expect(loadRecoveryReconstructionContext(store.db, claude).turns.map(turn => turn.promptText)).toEqual(['alpha-request']);
       expect(loadRecoveryReconstructionContext(store.db, preview('codex')).turns.map(turn => turn.promptText)).toEqual(['beta-request']);
 
+      store.db.prepare("UPDATE user_prompts SET prompt_text = 'revised' WHERE session_db_id = ?").run(beta);
+      expect(preview('claude').previewToken).toBe(claude.previewToken);
+
       store.db.prepare('INSERT INTO private_prompt_turns (session_db_id, prompt_number, created_at_epoch) VALUES (?, 1, ?)').run(alpha, nowMs);
       expect(preview('claude')).toMatchObject({ candidateCount: 0, counts: { policy_skipped: 1 } });
       expect(preview('codex').candidateCount).toBe(1);
@@ -154,6 +157,11 @@ describe('observer-recovery manifest', () => {
         expect(context).toBe(prefix + character.repeat(fittingCharacters));
         expect(Buffer.byteLength(context)).toBeLessThanOrEqual(RECOVERY_PRIOR_CONTEXT_MAX_BYTES);
         expect(Buffer.from(context, 'utf8').toString('utf8')).toBe(context);
+        // A sync update past the reconstruction cut cannot change the request.
+        store.db.prepare("UPDATE session_summaries SET learned = 'outside the limit' WHERE id = ?").run(summary.id);
+        expect(buildRecoveryManifest(store.db, settings, {
+          platformSource: 'claude-code', contentSessionId: 'sess-1', nowMs,
+        }).previewToken).toBe(manifest.previewToken);
       } finally {
         store.close();
       }
