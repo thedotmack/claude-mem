@@ -202,6 +202,8 @@ async function askWithPath(
     // No fresh head: the short layout now, and a prime off the prompt path.
     service.requestPrime({
       key,
+      // A provider held for quota or credentials gets no prime or extend either.
+      mayRun: () => topOfMindProvider(source) === 'claude',
       runTurn: async ({ prompt, resume }) => {
         const turn = await runClaudeTurn({
           prompt, budgetMs: CORPUS_TURN_TIMEOUT_MS, model, configDir, thinking,

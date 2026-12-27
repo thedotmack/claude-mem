@@ -51,6 +51,8 @@ export type TopOfMindCorpusTurn = (input: { prompt: string; resume?: string }) =
 export interface TopOfMindCorpusLaunch {
   key: TopOfMindCorpusSessionKey;
   runTurn: TopOfMindCorpusTurn;
+  /** False while this launch's provider is held (quota or credentials): its head waits. */
+  mayRun?: () => boolean;
 }
 
 export interface TopOfMindCorpusServiceOptions {
@@ -193,6 +195,7 @@ export class TopOfMindCorpusService {
     if (this.options.mayRun && !this.options.mayRun()) return;
     if (corpus.entries.length === 0) return;
     for (const [id, launch] of this.launches) {
+      if (launch.mayRun && !launch.mayRun()) continue;
       const head = corpus.heads[id];
       const fresh = head && !this.stale.has(id) && !reprime;
       if (fresh && head.entryCount === corpus.entries.length) continue;

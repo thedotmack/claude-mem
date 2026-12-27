@@ -106,6 +106,10 @@ describe('importTopOfMindGraph', () => {
     expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a' }], rules: [] }).ok).toBe(false);
     expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [], rules: [{ key: 'rule/a', text: 'x', target: 'observation:short' }] }).ok).toBe(false);
     expect(validateTopOfMindGraph([]).ok).toBe(false);
+    // Parents that loop refuse the whole file, not just the node that closes the loop.
+    const loop = validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', text: 'x', parent: 'b' }, { key: 'b', text: 'y', parent: 'a' }], rules: [] });
+    expect(loop).toMatchObject({ ok: false, error: expect.stringContaining('loop') });
+    expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', text: 'x', parent: 'a' }], rules: [] }).ok).toBe(false);
   });
 });
 

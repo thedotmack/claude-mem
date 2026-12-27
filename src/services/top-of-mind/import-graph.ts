@@ -103,6 +103,16 @@ export function validateTopOfMindGraph(input: unknown): Check {
     if (entry.target !== undefined && entry.target !== null && !isObservationDocId(entry.target)) return { ok: false, error: `${where}.target must be an observation:<43> id.` };
     if (!keyList(entry.sources, isObservationDocId)) return { ok: false, error: `${where}.sources must be observation:<43> ids, at most 20.` };
   }
+  // A file whose parents loop would write the nodes before the loop and refuse the one that
+  // closes it, so a loop refuses the whole file and nothing is written.
+  const parentOf = new Map((nodes as TopOfMindGraphNode[]).map(node => [node.key, node.parent ?? null]));
+  for (const key of parentOf.keys()) {
+    const seen = new Set<string>();
+    for (let at: string | null = key; at; at = parentOf.get(at) ?? null) {
+      if (seen.has(at)) return { ok: false, error: `The parents of ${key} loop back on themselves.` };
+      seen.add(at);
+    }
+  }
   return { ok: true, graph: { graph: raw.graph.trim(), version: raw.version, nodes: nodes as TopOfMindGraphNode[], rules: rules as TopOfMindGraphRule[] } };
 }
 

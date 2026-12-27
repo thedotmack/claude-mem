@@ -104,6 +104,18 @@ describe('TopOfMindCorpusService', () => {
     expect(service.current().entries).toHaveLength(1);
   });
 
+  it('primes no head while its provider is held, and primes it once the hold ends', async () => {
+    markTopOfMind(store, { kind: 'how', node: 'plan', text: 'plan it' });
+    let held = true;
+    service.requestPrime({ key: KEY, runTurn, mayRun: () => !held });
+    await service.runNow();
+    expect(turns).toHaveLength(0);
+    expect(service.freshHead(KEY)).toBeNull();
+    held = false;
+    await service.runNow();
+    expect(turns).toHaveLength(1);
+  });
+
   it('keeps one head per key: another config folder or cwd has none', async () => {
     markTopOfMind(store, { kind: 'how', node: 'plan', text: 'plan it' });
     service.requestPrime({ key: KEY, runTurn });
