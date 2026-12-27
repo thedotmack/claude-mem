@@ -257,13 +257,6 @@ const sessionInit = {
       return { continue: true, suppressOutput: true };
     }
 
-    if (rawPrompt && isInternalProtocolPayload(rawPrompt)) {
-      logger.debug('HOOK', 'session-init: skipping internal protocol payload', {
-        preview: rawPrompt.slice(0, 80),
-      });
-      return { continue: true, suppressOutput: true };
-    }
-
     // Codex runs its own helper threads (task titles, memory consolidation,
     // suggestions) through the same hook as a user turn. Codex only: the same
     // text from another host is a person's prompt.
@@ -323,6 +316,10 @@ const sessionInit = {
     // the text the human submitted, where `prompt` may be a tool result or a
     // hook send that merely reuses this event.
     const effectivePrompt = submittedPrompt ?? rawPrompt;
+    if (effectivePrompt && isInternalProtocolPayload(effectivePrompt)) {
+      logger.debug('HOOK', 'session-init: skipping internal protocol payload', { sessionId });
+      return { continue: true, suppressOutput: true };
+    }
     const prompt = (!effectivePrompt || !effectivePrompt.trim()) ? '[media prompt]' : effectivePrompt;
 
     const projectContext = getProjectContext(cwd);
