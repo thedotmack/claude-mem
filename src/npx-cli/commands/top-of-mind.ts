@@ -7,6 +7,7 @@
  * second time; --off turns off what that graph added.
  */
 import { readFileSync } from 'node:fs';
+import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { getWorkerApiRequestTimeoutMs, getWorkerBaseUrl, withWorkerAuth } from '../../shared/worker-utils.js';
 
 const USAGE = 'Usage: npx claude-mem top-of-mind import <path to graph.json> [--off]';
@@ -32,7 +33,7 @@ export async function runTopOfMindCommand(args: string[], io: TopOfMindCommandIo
   }
   let graph: unknown;
   try {
-    graph = JSON.parse((io.readFile ?? ((path: string) => readFileSync(path, 'utf8')))(paths[0]));
+    graph = parseJsonWithBom((io.readFile ?? ((path: string) => readFileSync(path, 'utf8')))(paths[0]));
   } catch (cause) {
     error(`Could not read a graph from ${paths[0]}: ${cause instanceof Error ? cause.message : String(cause)}. Nothing was written.`);
     return 1;
