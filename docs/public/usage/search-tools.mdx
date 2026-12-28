@@ -110,7 +110,7 @@ Search your memory and get a compact index with IDs.
 - `obs_type` - Filter observations by type (bugfix, feature, decision, discovery, refactor, change); comma-separated for several
 - `project` - Filter by project name
 - `dateStart` - Include results from the start of this day (YYYY-MM-DD)
-- `dateEnd` - Include results through the end of this day (YYYY-MM-DD)
+- `dateEnd` - Include results through the end of this day (YYYY-MM-DD). A month (YYYY-MM) or a year (YYYY) works for both and is included whole
 - `orderBy` - Sort order (date_desc, date_asc, relevance)
 
 On a direct loopback connection, dates use the worker's local calendar, matching the viewer in the same time zone. Remote and forwarded requests use UTC days. For exact instants, pass ISO timestamps with an offset or `Z`, or epoch milliseconds.
