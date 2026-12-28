@@ -13,8 +13,8 @@
 import { foldCase } from '../../shared/fold-case.js';
 
 /** Canonicalize case/Unicode, retain letters, numbers and meaningful marks, collapse punctuation/whitespace. */
-export function normalizeTitle(s: string | null | undefined): string {
-  const normalized = foldCase(s ?? '')
+export function normalizeTitle(s: string | null | undefined, fold: (text: string) => string = foldCase): string {
+  const normalized = fold(s ?? '')
     .replace(/[^\p{L}\p{N}\p{M}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
