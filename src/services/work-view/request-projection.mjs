@@ -68,15 +68,18 @@ export function humanRequestTitle(original) {
   const text = requestText(typeof original === 'string' ? original : original?.text);
   if (!text) return '';
   const goal = text.match(/(?:^|\n)\s*GOAL\s*:\s*([^\n]+)/i);
-  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const wordLines = (value) => value.split(/\n+/).map((line) => line.trim()).filter((line) => line && !/^`{3,}[^`]*$/.test(line));
+  // Prefer the words around a pasted code block to the code itself.
+  const outsideCode = wordLines(text.replace(/^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, ''));
+  const lines = outsideCode.length ? outsideCode : wordLines(text);
   const first = goal?.[1] ?? lines[0] ?? '';
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? '') ? ` ${lines[1]}` : '';
   const line = `${first}${nextQuotedLine}`
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
-    .replace(/^#{1,6}\s*/, '').replace(/\s+/g, ' ').trim();
-  const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
+    .replace(/^#{1,6}\s*/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
+  const clause = line.split(/(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/)[0];
   if (clause.length <= 100) return clause;
   const cut = retainTextHeadTail(clause, 99, 0).head, boundary = cut.lastIndexOf(' ');
   return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}…`;

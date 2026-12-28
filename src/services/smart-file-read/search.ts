@@ -4,6 +4,7 @@ import { basename, extname, join, normalize, relative } from "node:path";
 import { parseFilesBatch, formatFoldedView, qualifySymbolName, matchScore, docCommentSummary, type FoldedFile } from "./parser.js";
 import { detectLanguage } from "./language-map.js";
 import { logger } from "../../utils/logger.js";
+import { foldCase } from "../../shared/fold-case.js";
 
 const CODE_EXTENSIONS = new Set([
   ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
@@ -131,6 +132,13 @@ async function safeReadFile(filePath: string): Promise<string | null> {
   }
 }
 
+// macOS can store a name decomposed: é as e plus an accent, 회 as separate letters.
+// A query has whole characters, so look for it in that spelling too. The stored one
+// stays, because "cafe" is found in a decomposed "café" only there.
+function pathIncludes(path: string, text: string): boolean {
+  return path.toLowerCase().includes(text) || foldCase(path).includes(foldCase(text));
+}
+
 export async function searchCodebase(
   rootDir: string,
   query: string,
@@ -167,8 +175,8 @@ export async function searchCodebase(
   const portablePattern = pattern?.replaceAll("\\", "/") ?? "";
   for await (const filePath of walkDir(rootDir, rootDir, 20)) {
     const relPath = relative(rootDir, filePath);
-    if (pattern && !relPath.toLowerCase().includes(pattern)
-      && !relPath.toLowerCase().replaceAll("\\", "/").includes(portablePattern)) continue;
+    if (pattern && !pathIncludes(relPath, pattern)
+      && !pathIncludes(relPath.replaceAll("\\", "/"), portablePattern)) continue;
     const group = options.skipSymbolExtraction ? "" : detectLanguage(relPath);
     if (!pathsByLanguage.has(group)) pathsByLanguage.set(group, []);
     pathsByLanguage.get(group)!.push(filePath);
@@ -323,18 +331,18 @@ export async function searchCodebase(
   // substrings qualify. Rank exact paths and names before scoring their parts.
   // Otherwise the "ts" in "server.test.ts" can give another file's stem a
   // higher score than the named file.
-  const queryPath = normalize(queryLower);
+  const queryName = foldCase(query);
+  const queryPath = normalize(queryName);
+  const nameParts = queryParts.map(foldCase);
   const matchingFiles: FileMatch[] = queryParts.length === 0 ? [] : [...parsedFiles.values()]
-    .filter(file => {
-      const pathLower = file.filePath.toLowerCase();
-      return !relevantFiles.has(file.filePath) && queryParts.every(part => pathLower.includes(part));
-    })
+    .filter(file => !relevantFiles.has(file.filePath) && queryParts.every(part => pathIncludes(file.filePath, part)))
     .map(file => {
-      const path = file.filePath.toLowerCase();
+      const path = foldCase(file.filePath);
       const name = basename(path);
       const stem = basename(path, extname(path));
-      const exact = path === queryPath ? 3 : name === queryLower ? 2 : stem === queryLower ? 1 : 0;
-      return { file, exact, nameScore: matchScore(stem, queryParts) };
+      const exact = path === queryPath ? 3 : name === queryName ? 2 : stem === queryName ? 1 : 0;
+      const storedStem = basename(file.filePath, extname(file.filePath)).toLowerCase();
+      return { file, exact, nameScore: Math.max(matchScore(stem, nameParts), matchScore(storedStem, queryParts)) };
     })
     .sort((a, b) => b.exact - a.exact || b.nameScore - a.nameScore)
     .slice(0, maxResults)

@@ -122,6 +122,23 @@ test('quoted following title, Markdown links, and multiplication stay readable',
   assert.equal(humanRequestTitle('Fix [multiplication](https://example.com/math) so 2*3 is 6'), 'Fix multiplication so 2*3 is 6');
 });
 
+test('an ask that opens with a list or a code block is titled by its words', () => {
+  assert.equal(humanRequestTitle('1. Fix the login page\n2. Add tests'), 'Fix the login page');
+  assert.equal(humanRequestTitle('2) Fix the login page'), 'Fix the login page');
+  assert.equal(humanRequestTitle('- Fix the login page\n- Add tests'), 'Fix the login page');
+  assert.equal(humanRequestTitle('GOAL: 1. Ship the login page'), 'Ship the login page');
+  assert.equal(humanRequestTitle('```ts\nthrow new Error("x")\n```\nFix this error'), 'Fix this error');
+  assert.equal(humanRequestTitle('```\nTypeError: x is not a function\n```'), 'TypeError: x is not a function');
+  assert.equal(humanRequestTitle('3.5 is the wrong default'), '3.5 is the wrong default');
+});
+
+test('an abbreviation does not end the title of an ask', () => {
+  for (const ask of ['Compare Postgres vs. MySQL for the event store', 'Use a smaller model, e.g. Haiku, for the summaries', 'Rename St. Louis in the seeds'])
+    assert.equal(humanRequestTitle(ask), ask);
+  assert.equal(humanRequestTitle('Raise the timeout to 500 ms. Then test it'), 'Raise the timeout to 500 ms.');
+  assert.equal(humanRequestTitle('fix the login. then add tests'), 'fix the login.');
+});
+
 test('vague assurances and testing permission do not override a later actionable request', () => {
   assert.equal(isHumanActionRequest('make sure this is working'), false);
   assert.equal(isHumanActionRequest('you can def do real tests, its all installed on this machine, you can test with codex and with claude code'), false);

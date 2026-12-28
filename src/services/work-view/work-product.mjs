@@ -169,6 +169,7 @@ function outputText(call, response) {
 // backslash is literal and stays.
 const BASH_DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])/g;
 
+const SHELL_WORD = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+`;
 /** The value of one bash word, which may be quoted in parts: `fix" the "'bug'`. */
 const unquoteShellWord = (word) => word.replace(/"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g,
   (_, double, single, escaped) => double?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? single ?? escaped);
@@ -196,7 +197,7 @@ function commitSubjects(command) {
     // Git also takes the value attached (`-m"…"`, `-mwip`) and a single word needs no quotes.
     // Only flags without a value may precede m: in `-Ssam@…` the rest is a signing key.
     // The whole shell word counts: `fix\ bug` and `fix" bug"` are not the subject `fix`.
-    const inline = matchArgument(/\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+)/);
+    const inline = matchArgument(new RegExp(String.raw`\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)(${SHELL_WORD})`));
     const heredoc = matchArgument(/\s-F\s+-\s*<<-?\s*['"]?\w+['"]?\n([^\n]*)/);
     const text = inline ? unquoteShellWord(inline[1]) : heredoc?.[1];
     return short(text?.split('\n')[0]);
@@ -497,8 +498,8 @@ function pullRequestTitle(command, shell) {
     return title?.[1]?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (escape, character) => character ?? '"')
       ?? title?.[2]?.replaceAll("''", "'") ?? title?.[3];
   }
-  const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
-  return title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, '$1') ?? title?.[2] ?? title?.[3];
+  const title = command.match(new RegExp(String.raw`(?:--title(?:=|\s+)|\s-t\s+)(?!-)(${SHELL_WORD})`));
+  return title ? unquoteShellWord(title[1]) : undefined;
 }
 
 // `gh` takes -R/--repo before or after `pr`, and `new` is an alias of `create`.
