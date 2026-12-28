@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -6,7 +6,9 @@ import { runInNewContext } from 'node:vm';
 import dots from '../../plugin/skills/2026/assets/picture-cards.json';
 import campaigns from '../../plugin/skills/2026/scripts/campaigns.json';
 import { openPersonalAi } from '../../src/cli/personal-ai-open.ts';
-import { now, page, profile, skills } from './fixture.ts';
+import { now, page, profile, putBack, skills } from './fixture.ts';
+
+afterEach(putBack);
 
 const scripts = join(skills, '2026/scripts');
 

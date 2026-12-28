@@ -1,4 +1,4 @@
-import { afterEach, setSystemTime } from 'bun:test';
+import { setSystemTime } from 'bun:test';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -12,16 +12,21 @@ export const day = 86400000;
 export const now = Date.parse('2027-01-02T17:00:00Z');
 
 const roots: string[] = [];
-const saved = { ...process.env };
-afterEach(() => {
+let saved: Record<string, string | undefined> | null = null;
+/** Puts the home, the clock and the environment back. Every file here runs it after each test. */
+export function putBack() {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-  for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
-  Object.assign(process.env, saved);
+  if (saved) {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+    saved = null;
+  }
   setSystemTime();
-});
+}
 
 /** A home, a data folder and a copy of both skills, with their launch files filled in. */
 export function profile({ pageUrl = page as unknown, postUrl = post, panel = 'off' } = {}) {
+  saved ??= { ...process.env };
   const home = mkdtempSync(join(tmpdir(), 'invite-test-'));
   roots.push(home);
   const root = join(home, '.claude-mem');

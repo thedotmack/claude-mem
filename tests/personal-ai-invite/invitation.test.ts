@@ -1,4 +1,4 @@
-import { expect, setSystemTime, test } from 'bun:test';
+import { afterEach, expect, setSystemTime, test } from 'bun:test';
 import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -7,7 +7,9 @@ import { appendWrappedAnnouncement } from '../../src/cli/wrapped-announcement.ts
 import { isStarted, personalAiDir } from '../../src/services/personal-ai/folder.ts';
 import { personalAiStarted } from '../../plugin/skills/2026/scripts/profile.cjs';
 import { fill } from '../year-review-2026/fixture.mjs';
-import { day, now, page, post, profile } from './fixture.ts';
+import { day, now, page, post, profile, putBack } from './fixture.ts';
+
+afterEach(putBack);
 
 type App = ReturnType<typeof profile>;
 async function hook(app: App, platform = 'claude-code', event = 'context', extra = {}) {
