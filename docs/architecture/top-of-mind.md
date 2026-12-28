@@ -52,7 +52,7 @@ shared contract it copies) first and tell the other side.
 | `import` | `{graph, version, hash}` or null | Set by the import |
 | `job` | string | Miss only: the job in a few words, ≤ 200 chars |
 | `content_session_id`, `prompt_number`, `source_project`, `platform_source` | | Miss only |
-| `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`learned`, `nothing_found`, `failed`, `turned_off_cap`, `turned_off_sources`), `runner` (`ollama`, `configured`, `none`), `calls` (0 or 1), `miss_event_ids`, `learned_item_id`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `runner` |
+| `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`reobserved`, `learned`, `nothing_found`, `failed`, `turned_off_cap`, `turned_off_sources`), `miss_event_ids`, `tool_use_id` (the re-observation in the observer's queue), `learned_item_id`; a `reobserved` record also has `content_session_id`, `platform_source`, `source_event_ids` and `source_turns`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `tool_use_id` |
 
 ### Item ids
 
@@ -183,7 +183,10 @@ owner or an agent marks it again.
 ## Layer 3: re-observe a real miss and write what it finds
 
 When a prompt asked for a job no how node covers, the ask writes one `miss`
-(above). Layer 3 turns that miss into a how node the next question can match.
+(above). Claude-Mem is an observer: layer 3 hands the missed work to the memory
+observer that is already running, and the observer re-observes it and writes the
+observation. That observation becomes a how node the next question can match.
+Layer 3 makes no model call of its own.
 
 - **When.** The summarize ingest calls `onTurnArchived` right after the turn's
   reply is archived, never awaited (`shared.ts`). The run waits 30 seconds (and
@@ -192,48 +195,52 @@ When a prompt asked for a job no how node covers, the ask writes one `miss`
   session and prompt number counts. "Nothing applies", a timeout, a pulled
   miss and a miss from an agent's own `top_of_mind` call (no turn; counted as
   `skipped_no_turn`) start nothing.
-- **What it reads.** One page: the missed turn's archived events first
-  (including tool calls and results), then earlier archived turns that match
-  the job's words (each read from just before the event the search matched), at most 16 events and 12,000 characters, plus up to 8
-  titles of those turns' observations.
-- **One call.** "How was this job done, with exact quotes." The answer is the
-  archive's findings format, checked by the archive's own `verify`: every quote
-  must be in a cited event. Then layer 3's own bar: a step stays only if one
-  of its quotes is at least 24 characters from an assistant reply or a tool
-  event, not the user's prompt; with no step left the run is `nothing_found`.
-  Anything unverifiable, or a save that fails after the call, writes a
-  `failed` record (it still counts toward the cap) and nothing else. No
-  retries.
-- **What it writes.** A learned how node: `kind: how`, `set_by: layer3`, node
+- **What it hands over.** One page of the work: the missed turn's archived
+  assistant replies and tool events first, then earlier archived turns that
+  match the job's words (each read from just before the event the search
+  matched), at most 16 events and 12,000 characters. Never the user's prompt
+  (it only restates the job) and never an earlier re-observation.
+- **How.** One tool event, `TopOfMindReobserve`, through the observer's own
+  ingest and queue (`ingestObservation`, the path every PostToolUse event
+  takes), filed under the missed turn. Its tool use id is
+  `top-of-mind-layer3:<job key>:<miss event id>`, so one miss is handed over at
+  most once: the queue's dedupe, the committed-tool-use record and the
+  observation link all refuse it a second time. The observer applies its own
+  rules: the provider the user chose, its quota cooldown, the capture off
+  switch, `<private>` prompts and tags, excluded projects and tools. The event
+  is not archived again and its page is not copied into the `tool_uses`
+  backup; that row keeps only the job, so the observer's observation links back
+  to it. A `reobserved` run record lists the miss.
+- **What it writes.** Once the observer has stored observations for that tool
+  use, a learned how node: `kind: how`, `set_by: layer3`, node
   `learned-<words>-<6 hex>` from the job's words (the same on every device),
-  `text`/`title` the job, the narrative the verified steps (never the quotes;
-  memory and host control tags stripped as the mark route does, secrets
-  redacted), `sources` the cited observations. Plus one `layer3` run
-  record. Both are ordinary `__top_of_mind__` observations, so they sync like
-  every other top-of-mind row and the corpus appends the node.
-- **Spend.** Local Ollama first (loopback only, cloud models refused): free.
-  Else the user's own configured observer (TITANS' request path, summary tier),
-  only while today's paid runs on this computer (counted per device, from its own
-  run records, so the cap holds across restarts) are under
-  `CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY` (default 5, 0 to 50; 0 means
-  Ollama only) and observer health is fine. One request of about 3,750 tokens
-  in, a few hundred out.
-- **Not twice.** A job learned, or searched with nothing found on this device,
-  in the last 7 days is skipped; after that a new miss re-learns into the same
-  node. The words never decide that a job is covered: the model's miss does.
-  A node the owner turned off is never re-learned.
+  `text`/`title` the job, the narrative the observer's own title, narrative and
+  facts (memory and host control tags stripped as the mark route does, secrets
+  redacted), `sources` the observer's observations. Plus a `learned` run
+  record. An answer with no observation closes as `nothing_found`; one still
+  unanswered after a day was lost with the queue (a worker restart) and closes
+  as `failed`. All are ordinary `__top_of_mind__` observations, so they sync
+  like every other top-of-mind row and the corpus appends the node. The answer
+  is looked for once the session's observer work is done, before every run,
+  and at most hourly after any turn's Stop.
+- **Not twice, no loop.** A job learned, re-observed with nothing written on
+  this device, or still with the observer, in the last 7 days is skipped;
+  after that a new miss re-learns into the same node. A miss already listed by
+  a run record is never handed over again. The observer's observation is not a
+  prompt, so it writes no miss. The words never decide that a job is covered:
+  the model's miss does. A node the owner turned off is never re-learned.
 - **Bounded.** At most 30 learned nodes are on; the 31st turns off the one
   shown longest ago (never an owner node). A learned node whose archived
-  sources are all deleted on the device that learned it is turned off by a free
-  check (no model call) that runs before every run and, at most hourly, after
-  any turn's Stop, even with layer 3 off. An off keeps the row; it does not
-  erase it. Both offs sync. One run at a time, at most 8 turns
-  waiting; nothing is persisted for replay and nothing runs at startup.
+  sources are all deleted on the device that learned it is turned off by a
+  check (no observer work) that runs before every run and, at most hourly,
+  after any turn's Stop, even with layer 3 off. An off keeps the row; it does
+  not erase it. Both offs sync. One run at a time, at most 8 turns waiting;
+  nothing is persisted for replay and nothing runs at startup.
 - **Confirming.** Any later mark of the node by the owner or an agent removes
   the "not confirmed" label and keeps the steps. `status: off` takes it out.
-- **Telemetry.** `top_of_mind_layer3`: outcome, runner, calls, evidence size,
-  tokens when reported. Never the job, the prompt, the steps, an id, a project
-  or a model.
+- **Telemetry.** `top_of_mind_layer3`: outcome and evidence size. Never the
+  job, the prompt, the steps, an id, a project or a model. The observer's own
+  request is counted where every observer request is.
 
 ## cmem.ai follow-up (claude-mem-pro): "Top of mind reads observation marks"
 

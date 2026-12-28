@@ -353,12 +353,9 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'note_chars',
   'corpus_action',
   'corpus_entries',
-  // top_of_mind_layer3: one layer 3 decision after a miss. Who answered
-  // (ollama, configured, none), how many model calls (0 or 1) and how much
-  // archived evidence went in. Counts and closed values only; never the job,
-  // the prompt, the steps, an id or a project.
-  'layer3_runner',
-  'layer3_calls',
+  // top_of_mind_layer3: one layer 3 decision after a miss, and how much
+  // archived work went to the observer. Counts and closed values only; never
+  // the job, the prompt, the steps, an id or a project.
   'evidence_events',
   'evidence_chars',
 ]);

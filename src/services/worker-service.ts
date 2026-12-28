@@ -212,7 +212,7 @@ import { TimelineService } from './worker/TimelineService.js';
 import { SessionEventBroadcaster } from './worker/events/SessionEventBroadcaster.js';
 import { SessionCompletionHandler } from './worker/session/SessionCompletionHandler.js';
 import { startDeliverableReviewMaintenance } from './work-view/automatic-deliverable-reviews.js';
-import { setIngestContext, attachIngestGeneratorStarter } from './worker/http/shared.js';
+import { setIngestContext, attachIngestGeneratorStarter, reobserveThroughObserver } from './worker/http/shared.js';
 import { DEFAULT_CONFIG_PATH, DEFAULT_STATE_PATH, expandHomePath, scopeNativeHookBackedCodexWatches, loadTranscriptWatchConfig } from './transcripts/config.js';
 import { TranscriptWatcher } from './transcripts/watcher.js';
 import { ensureWireGatewayRunning } from './wire-gateway/gateway-lifecycle.js';
@@ -242,8 +242,6 @@ import { AdvisorRoutes } from './worker/http/routes/AdvisorRoutes.js';
 import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
 import { TopOfMindRoutes } from './worker/http/routes/TopOfMindRoutes.js';
 import { TopOfMindLayer3Service } from './top-of-mind/layer3.js';
-import { localChatObserver } from './history-import/local-observer.js';
-import { readObserverHealth } from '../shared/observer-health.js';
 import { PersonalAiRoutes } from './worker/http/routes/PersonalAiRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
 import { HarnessCaptureRoutes } from './worker/http/routes/HarnessCaptureRoutes.js';
@@ -508,9 +506,8 @@ export class WorkerService implements WorkerRef {
     this.topOfMindLayer3 = new TopOfMindLayer3Service({
       store: () => this.dbManager.getSessionStore(),
       settings: () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH),
-      localObserver: () => localChatObserver(),
-      configured: () => this.sessionManager.getConversationObserver(),
-      readHealth: () => readObserverHealth(),
+      // A re-observation goes through the observer's own ingest and queue, like every tool event.
+      reobserve: input => reobserveThroughObserver(input),
       hasActiveOrPendingWork: id => this.sessionManager.hasActiveOrPendingWork(id),
       isShuttingDown: () => this.isShuttingDown,
       afterWrite: () => {

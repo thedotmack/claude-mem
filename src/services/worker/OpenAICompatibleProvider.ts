@@ -90,7 +90,7 @@ type ObserverTurnResult = ProviderQueryResult & { outputFailure?: true };
  * stays local.
  */
 export interface ObserverRequestLabel {
-  kind: 'init' | 'observation' | 'summary' | 'field_compression' | 'telegram_wrapup' | 'conversation_observation' | 'top_of_mind_layer3';
+  kind: 'init' | 'observation' | 'summary' | 'field_compression' | 'telegram_wrapup' | 'conversation_observation';
   /** anonymousSessionId() of the observed session. */
   sessionId: string;
   /**
@@ -372,28 +372,19 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     const model = this.resolveSummaryModel({ ...config, model: activeModelId ?? config.model }, settings);
     const label: ObserverRequestLabel = {
-      kind: input.purpose ?? 'conversation_observation', sessionId: anonymousSessionId(input.contentSessionId),
+      kind: 'conversation_observation', sessionId: anonymousSessionId(input.contentSessionId),
     };
     const provider = this.observerUsageProvider;
-    // Layer 3 reports the tokens of its one request in telemetry: the counts the endpoint sent, never an estimate.
-    let reported = undefined as ConversationObserverReply['usage'];
-    const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
-    const keep = (sample: ObserverUsageSample) => {
-      if (input.purpose) reported = { inputTokens: count(sample.inputTokens), outputTokens: count(sample.outputTokens) };
-    };
     if (provider) {
       // Record what the TITANS call cost, like every other observer call.
       const record = observerCallRecorder(() => this.dbManager.getSessionStore().db, {
         sessionDbId: input.sessionDbId, provider, billing: this.observerUsageBilling(config), model: model || null,
       });
       label.onUsage = (sample, servedModel) => {
-        keep(sample);
         const usage = normalizeObserverCallUsage(sample, 'gross-input');
         if (provider === 'codex') usage.hasReportedUsage = false;
         record(usage, servedModel);
       };
-    } else if (input.purpose) {
-      label.onUsage = sample => keep(sample);
     }
     const result = await this.query(
       [{ role: 'user', content: input.prompt }],
@@ -403,7 +394,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       new PaidSendBudget(0, 1),
       label,
     );
-    return { text: result.content ?? '', model, ...(reported ? { usage: reported } : {}) };
+    return { text: result.content ?? '', model };
   }
 
   /** Estimate token count for a single message body. */

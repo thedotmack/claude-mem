@@ -50,11 +50,11 @@ When a prompt asks for a job in the graph, the note names the job, its first ste
 
 ## Learned steps
 
-After a turn that missed, Claude-Mem re-reads that turn and earlier ones in the background and, if it finds how the job was done, saves the steps as a how node labelled "learned from past work, not confirmed". The next prompt for that job can be answered from it.
+After a turn that missed, Claude-Mem's memory observer re-observes that turn and earlier ones in the background, through its normal queue, and the observation it writes is saved as a how node labelled "learned from past work, not confirmed". The next prompt for that job can be answered from it.
 
 - **Confirm it** when the user agrees with the steps: mark the node again with `top_of_mind_mark` (`kind: "how"`, its `node`). The label goes, the steps stay.
 - **Turn it off** when the steps are wrong: mark it with `status: "off"`. It is never learned again unless they turn it back on.
-- A miss from your own `top_of_mind` call is not re-read: it has no turn behind it.
+- A miss from your own `top_of_mind` call is not re-observed: it has no turn behind it.
 
 ## Importing a graph
 
