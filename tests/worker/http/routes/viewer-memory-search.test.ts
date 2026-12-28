@@ -426,6 +426,36 @@ it('returns the same local day as the viewer for each pair of search date aliase
   }
 });
 
+it('returns everything in a month or year given as the search date', async () => {
+  const previousTZ = process.env.TZ;
+  process.env.TZ = 'Asia/Bangkok';
+  try {
+    seed('calendar', [
+      ['discovery', 'August', Date.parse('2025-08-31T16:59:59.999Z')],
+      ['discovery', 'First', Date.parse('2025-08-31T17:00:00.000Z')],
+      ['discovery', 'Middle', Date.parse('2025-09-15T12:00:00.000Z')],
+      ['discovery', 'Last', Date.parse('2025-09-30T16:59:59.999Z')],
+      ['discovery', 'October', Date.parse('2025-09-30T17:00:00.000Z')],
+      ['discovery', 'Next year', Date.parse('2025-12-31T17:00:00.000Z')],
+    ]);
+    const rows = async (params: Record<string, string>, headers?: Record<string, string>) => {
+      const query = new URLSearchParams({ project: 'calendar', type: 'observations', format: 'json', orderBy: 'date_asc', ...params });
+      const response = await fetch(`${url}?${query}`, { headers });
+      expect(response.status).toBe(200);
+      return (await response.json()).observations.map(({ title }: { title: string }) => title);
+    };
+    expect(await rows({ dateStart: '2025-09', dateEnd: '2025-09' })).toEqual(['First', 'Middle', 'Last']);
+    expect(await rows({ dateStart: '2025', dateEnd: '2025' }))
+      .toEqual(['August', 'First', 'Middle', 'Last', 'October']);
+    // A forwarded request uses UTC days.
+    expect(await rows({ dateStart: '2025-09', dateEnd: '2025-09' }, { 'X-Forwarded-For': '192.0.2.1' }))
+      .toEqual(['Middle', 'Last', 'October']);
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
+});
+
 it('keeps full ISO timestamps as inclusive instants', async () => {
   const instant = new Date(oldest + 1000).toISOString();
   const response = await fetch(`${url}?project=alpha&type=observations&format=json&dateStart=${instant}&dateEnd=${instant}`);

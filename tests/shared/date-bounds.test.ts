@@ -46,6 +46,26 @@ describe('resolveDateBound', () => {
     expect(resolveDateBound('2024-02-29', 'end')).toBe(Date.parse('2024-02-29T23:59:59.999Z'));
   });
 
+  it('resolves a month or a year to its first and last day', () => {
+    for (const [value, first, last] of [
+      ['2025', '2025-01-01', '2025-12-31'],
+      ['2025-10', '2025-10-01', '2025-10-31'],
+      ['2025-04', '2025-04-01', '2025-04-30'],
+      ['2025-02', '2025-02-01', '2025-02-28'],
+      ['2024-02', '2024-02-01', '2024-02-29'],
+      [' 2025-12 ', '2025-12-01', '2025-12-31'],
+    ] as const) {
+      for (const zone of ['utc', 'local'] as const) {
+        expect(resolveDateBound(value, 'start', zone)).toBe(resolveDateBound(first, 'start', zone));
+        expect(resolveDateBound(value, 'end', zone)).toBe(resolveDateBound(last, 'end', zone));
+      }
+    }
+    for (const value of ['2025-00', '2025-13']) {
+      expect(() => resolveDateBound(value, 'start')).toThrow('Invalid date');
+      expect(() => resolveDateBound(value, 'end')).toThrow('Invalid date');
+    }
+  });
+
   it('leaves an end bound with an explicit time untouched', () => {
     const value = '2025-01-01T08:30:00.000Z';
     expect(resolveDateBound(value, 'end')).toBe(Date.parse(value));

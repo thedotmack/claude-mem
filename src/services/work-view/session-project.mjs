@@ -116,8 +116,13 @@ export function folderNeedsProject(folder, storedProject, repoRootCache = new Ma
  * Worktrees of one repo count together, and the most-touched checkout names it,
  * by the same rules (path, git-remote or environment) that name a session started there. */
 export function projectFromToolPaths(toolInputs, repoRootCache = new Map()) {
-  const byRoot = new Map(), nameOf = new Map();
+  // Resolve repeated files and working folders once per session. Map order keeps the first path ahead on ties.
+  const pathCounts = new Map();
   for (const input of toolInputs) for (const path of pathsIn(input)) {
+    pathCounts.set(path, (pathCounts.get(path) ?? 0) + 1);
+  }
+  const byRoot = new Map(), nameOf = new Map();
+  for (const [path, count] of pathCounts) {
     const checkout = checkoutForPath(path, repoRootCache);
     if (!checkout) continue;
     if (!nameOf.has(checkout)) nameOf.set(checkout, getProjectContext(checkout).primary);
@@ -125,8 +130,8 @@ export function projectFromToolPaths(toolInputs, repoRootCache = new Map()) {
     const root = projectRoot(project);
     if (!byRoot.has(root)) byRoot.set(root, { count: 0, projects: new Map() });
     const entry = byRoot.get(root);
-    entry.count++;
-    entry.projects.set(project, (entry.projects.get(project) ?? 0) + 1);
+    entry.count += count;
+    entry.projects.set(project, (entry.projects.get(project) ?? 0) + count);
   }
   let best = null;
   for (const entry of byRoot.values()) if (!best || entry.count > best.count) best = entry;
