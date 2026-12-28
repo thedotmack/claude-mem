@@ -4711,6 +4711,14 @@ export class SessionStore {
     return id;
   }
 
+  /** The worker may have committed a Codex submit even if its reply timed out.
+   * Check the exact row chosen for the event, never an older public prompt. */
+  hasNativePrompt(sessionDbId: number, promptNumber: number, nativePromptId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM user_prompts
+      WHERE session_db_id = ? AND prompt_number = ? AND native_prompt_id = ?`)
+      .get(sessionDbId, promptNumber, nativePromptId);
+  }
+
   /** The native key claims one prompt atomically, including across worker restarts.
    * Equal text with a different key is a new real turn. No time window applies.
    * It is scoped by the DB session (platform_source + content_session_id).
