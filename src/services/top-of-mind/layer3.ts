@@ -88,13 +88,15 @@ export interface Layer3Turn {
 export interface Layer3Reobservation {
   contentSessionId: string;
   platformSource: string;
+  /** The missed turn: the observer's ingest files the event under it, never under a later prompt. */
+  promptNumber: number;
   /** The session's checkout, so the observer's project exclusions apply; null when the session has none. */
   cwd: string | null;
   toolName: typeof TOP_OF_MIND_REOBSERVE_TOOL;
   toolUseId: string;
   toolInput: { job: string; note: string };
   toolResponse: { events: Array<{ eventId: number; promptNumber: number; role: string; toolName?: string; text: string }> };
-  /** When the turn stopped (the ingest's enqueue time). */
+  /** When the turn stopped (the ingest's enqueue time, pulled back inside the missed turn if a later prompt began first). */
   atEpoch?: number;
 }
 
@@ -303,7 +305,7 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   const toolUseId = reobservationToolUseId(key, miss.eventId);
   const platformSource = normalizePlatformSource(session.platform_source ?? turn.platformSource);
   const handoff = await deps.reobserve({
-    contentSessionId: turn.contentSessionId, platformSource, cwd: session.cwd?.trim() ? session.cwd : null,
+    contentSessionId: turn.contentSessionId, platformSource, promptNumber: turn.promptNumber, cwd: session.cwd?.trim() ? session.cwd : null,
     toolName: TOP_OF_MIND_REOBSERVE_TOOL, toolUseId,
     toolInput: { job, note: LAYER3_NOTE },
     toolResponse: {

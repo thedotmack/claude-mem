@@ -1032,12 +1032,25 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
  * excluded projects and tools) and writes the observation itself.
  */
 export async function reobserveThroughObserver(input: Layer3Reobservation): Promise<Layer3Handoff> {
+  // The ingest files a tool event under the prompt that was current at its time, and that prompt's
+  // <private> and request govern it. A late Stop can arrive after the next prompt began: the time is
+  // pulled back inside the missed turn, and a time that still names another turn hands nothing over.
+  const store = requireIngestContext().dbManager.getSessionStore();
+  const sessionDbId = store.findSessionDbIdByContentSessionId(input.contentSessionId, input.platformSource);
+  if (sessionDbId === null) return { queued: false, reason: 'unknown_session' };
+  const next = store.db.prepare('SELECT MIN(created_at_epoch) AS at FROM user_prompts WHERE session_db_id = ? AND prompt_number > ?')
+    .get(sessionDbId, input.promptNumber) as { at: number | null } | null;
+  let at = input.atEpoch ?? Date.now();
+  if (typeof next?.at === 'number') at = Math.min(at, (next.at < 1_000_000_000_000 ? next.at * 1000 : next.at) - 1);
+  if (store.getPromptNumberFromUserPrompts(input.contentSessionId, sessionDbId, at) !== input.promptNumber) {
+    return { queued: false, reason: 'turn_not_current' };
+  }
   const result = await ingestObservation({
     contentSessionId: input.contentSessionId, platformSource: input.platformSource, toolName: input.toolName,
     toolInput: input.toolInput, toolResponse: input.toolResponse, toolUseId: input.toolUseId,
     ...(input.cwd ? { cwd: input.cwd } : {}),
-    // The turn's Stop: the event is filed under the missed turn, and that turn's <private> decides.
-    ...(input.atEpoch !== undefined ? { enqueuedAtEpochMs: input.atEpoch } : {}),
+    // Inside the missed turn: the event is filed under it, and that turn's <private> decides.
+    enqueuedAtEpochMs: at,
   });
   if (!result.ok) return { queued: false, reason: result.reason };
   return 'status' in result ? { queued: false, reason: result.reason } : { queued: true };
