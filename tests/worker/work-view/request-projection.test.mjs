@@ -132,6 +132,13 @@ test('an ask that opens with a list or a code block is titled by its words', () 
   assert.equal(humanRequestTitle('3.5 is the wrong default'), '3.5 is the wrong default');
 });
 
+test('an abbreviation does not end the title of an ask', () => {
+  for (const ask of ['Compare Postgres vs. MySQL for the event store', 'Use a smaller model, e.g. Haiku, for the summaries', 'Rename St. Louis in the seeds'])
+    assert.equal(humanRequestTitle(ask), ask);
+  assert.equal(humanRequestTitle('Raise the timeout to 500 ms. Then test it'), 'Raise the timeout to 500 ms.');
+  assert.equal(humanRequestTitle('fix the login. then add tests'), 'fix the login.');
+});
+
 test('vague assurances and testing permission do not override a later actionable request', () => {
   assert.equal(isHumanActionRequest('make sure this is working'), false);
   assert.equal(isHumanActionRequest('you can def do real tests, its all installed on this machine, you can test with codex and with claude code'), false);
