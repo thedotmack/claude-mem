@@ -1,0 +1,15 @@
+1 | // Share, both kinds, the live last look (never its Post button), and the public page, in a real Chrome.
+2 | import { readFileSync, existsSync } from 'node:fs';
+3 | const out = process.argv[2], dir = process.env.CLAUDE_MEM_PERSONAL_AI_DIR, nap = ms => new Promise(r => setTimeout(r, ms));
+4 | const tabs = async () => (await (await fetch('http://127.0.0.1:9333/json')).json()).filter(t => t.type === 'page');
+                                           ^
+TypeError: ECONNREFUSED: Unable to connect. Is the computer able to access the url?
+  path: "http://127.0.0.1:9333/json",
+ errno: 0,
+  code: "ECONNREFUSED"
+
+      at async <anonymous> (/home/runner/work/claude-mem/claude-mem/.look/app.mjs:4:40)
+
+::error file=.look/app.mjs,line=4,col=40,title=TypeError: ECONNREFUSED%3A Unable to connect. Is the computer able to access the url?::%0A      at async <anonymous> (/home/runner/work/claude-mem/claude-mem/.look/app.mjs:4:40)
+
+Bun v1.4.4 (Linux x64)
