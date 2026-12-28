@@ -112,12 +112,11 @@ describe('summary ingest triggers layer 3', () => {
     expect(findTurnMiss(store.db, turn.contentSessionId, turn.promptNumber)).toMatchObject({ job: 'rotate the signing key', promptNumber: 1 });
   });
 
-  it('makes no model call for a turn whose prompt wrote no miss ("ok thanks")', async () => {
-    const observe = mock(async () => '{"findings":[]}');
+  it('hands nothing to the observer for a turn whose prompt wrote no miss ("ok thanks")', async () => {
+    const reobserve = mock(async () => ({ queued: true as const }));
     const layer3 = new TopOfMindLayer3Service({
-      store: () => store, settings: () => settings,
-      localObserver: async () => ({ model: 'local-test', observe }),
-      configured: () => null, readHealth: () => null, hasActiveOrPendingWork: () => false, isShuttingDown: () => false,
+      store: () => store, settings: () => settings, reobserve,
+      hasActiveOrPendingWork: () => false, isShuttingDown: () => false,
       capture: () => {}, delayMs: 5,
     });
     context(turn => layer3.onTurnArchived(turn));
@@ -125,6 +124,6 @@ describe('summary ingest triggers layer 3', () => {
     await summarize();
     expect(layer3.pendingCount()).toBe(1);
     await layer3.runNow();
-    expect(observe).not.toHaveBeenCalled();
+    expect(reobserve).not.toHaveBeenCalled();
   });
 });

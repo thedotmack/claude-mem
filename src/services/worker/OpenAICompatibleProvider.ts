@@ -90,7 +90,7 @@ type ObserverTurnResult = ProviderQueryResult & { outputFailure?: true };
  * stays local.
  */
 export interface ObserverRequestLabel {
-  kind: 'init' | 'observation' | 'summary' | 'field_compression' | 'telegram_wrapup' | 'conversation_observation' | 'top_of_mind_layer3' | 'history_replay';
+  kind: 'init' | 'observation' | 'summary' | 'field_compression' | 'telegram_wrapup' | 'conversation_observation' | 'history_replay';
   /** anonymousSessionId() of the observed session. */
   sessionId: string;
   /**
@@ -375,7 +375,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       kind: input.purpose ?? 'conversation_observation', sessionId: anonymousSessionId(input.contentSessionId),
     };
     const provider = this.observerUsageProvider;
-    // Layer 3 reports the tokens of its one request in telemetry: the counts the endpoint sent, never an estimate.
+    // A history replay reports the tokens of its requests: the counts the endpoint sent, never an estimate.
     let reported = undefined as ConversationObserverReply['usage'];
     const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
     const keep = (sample: ObserverUsageSample) => {

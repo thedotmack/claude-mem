@@ -96,7 +96,6 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
         'CLAUDE_MEM_WELCOME_HINT_ENABLED',
         'CLAUDE_MEM_TOP_OF_MIND',
         'CLAUDE_MEM_TOP_OF_MIND_LAYER3',
-        'CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY',
       ],
     },
   ],

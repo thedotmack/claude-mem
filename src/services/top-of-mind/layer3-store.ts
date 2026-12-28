@@ -28,8 +28,8 @@ export function topOfMindJobWords(job: string): string[] {
 /**
  * The job's group key: the first 16 hex characters of sha256 of its sorted
  * words (or of the whole job in lower case when every word is filler). The
- * same on every device. It only stops paying twice for one job; it never
- * decides that a job is covered.
+ * same on every device. It only stops one job being re-observed twice; it
+ * never decides that a job is covered.
  */
 export function topOfMindJobKey(job: string): string {
   const words = topOfMindJobWords(job);
@@ -120,7 +120,7 @@ export function recentLayer3Runs(db: Database, key: string, sinceEpoch: number):
   return runs;
 }
 
-/** Whether a run record of this device already lists this miss: a repeated Stop of one turn never pays twice. */
+/** Whether a run record of this device already lists this miss: a repeated Stop of one turn is never handed to the observer twice. */
 export function layer3RunListsMiss(db: Database, missEventId: string): boolean {
   return !!db.prepare(`
     SELECT 1 FROM observations
@@ -130,12 +130,31 @@ export function layer3RunListsMiss(db: Database, missEventId: string): boolean {
   `).get(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE, missEventId);
 }
 
-/** Paid runs this device made at or after `sinceEpoch`: run records with the configured observer as runner. */
-export function paidLayer3RunsSince(db: Database, sinceEpoch: number): number {
-  const row = db.prepare(`
-    SELECT COUNT(*) AS n FROM observations
-    WHERE project = ? AND type = ? AND origin_device_id IS NULL AND ${eventIs('layer3')}
-      AND ${topOfMindRecordSql('layer3.runner')} = 'configured' AND created_at_epoch >= ?
-  `).get(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE, sinceEpoch) as { n: number };
-  return row.n;
+/**
+ * This device's `reobserved` records written at or after `sinceEpoch` that no
+ * later record of this device closed (learned, nothing_found or failed for the
+ * same tool use): hand-overs whose observer answer is still to be read. Oldest
+ * first.
+ */
+export function openReobservations(db: Database, sinceEpoch: number): Layer3RunRecord[] {
+  const rows = db.prepare(`
+    SELECT o.metadata, o.created_at_epoch FROM observations o
+    WHERE o.project = ? AND o.type = ? AND o.origin_device_id IS NULL AND ${topOfMindRecordSql('event', 'o.metadata')} = 'layer3'
+      AND ${topOfMindRecordSql('layer3.outcome', 'o.metadata')} = 'reobserved' AND o.created_at_epoch >= ?
+      AND NOT EXISTS (
+        SELECT 1 FROM observations c
+        WHERE c.project = o.project AND c.type = o.type AND c.origin_device_id IS NULL
+          AND ${topOfMindRecordSql('event', 'c.metadata')} = 'layer3'
+          AND ${topOfMindRecordSql('layer3.outcome', 'c.metadata')} != 'reobserved'
+          AND ${topOfMindRecordSql('layer3.tool_use_id', 'c.metadata')} = ${topOfMindRecordSql('layer3.tool_use_id', 'o.metadata')}
+      )
+    ORDER BY o.created_at_epoch, o.id
+  `).all(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE, sinceEpoch) as Row[];
+  const runs: Layer3RunRecord[] = [];
+  for (const row of rows) {
+    const record = readTopOfMindRecord(row.metadata);
+    if (!record?.layer3 || typeof record.layer3.tool_use_id !== 'string' || !record.layer3.tool_use_id) continue;
+    runs.push({ atEpoch: typeof record.at_epoch === 'number' ? record.at_epoch : row.created_at_epoch, local: true, layer3: record.layer3 });
+  }
+  return runs;
 }

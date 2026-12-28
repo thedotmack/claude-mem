@@ -51,7 +51,7 @@ else {
       if (!answered) { answered = true; wait(10000); }
       if (!started && [1, 2].includes(info?.playerState)) {
         started = true;
-        // The captions are YouTube's own guess at the words.
+        // Captions start off.
         say({ event: 'command', func: 'unloadModule', args: ['captions'] });
       }
       if (started && !over && info?.playerState === 0) {

@@ -296,17 +296,19 @@ export interface TopOfMindObservationRecord {
   platform_source?: string | null;
 }
 
-/** How a layer 3 run ended (the run record's `outcome`). */
-export const TOP_OF_MIND_LAYER3_OUTCOMES = ['learned', 'nothing_found', 'failed', 'turned_off_cap', 'turned_off_sources'] as const;
+/**
+ * How a layer 3 step ended (the run record's `outcome`): `reobserved` when the
+ * miss's turn was handed to the memory observer; then `learned` (the observer
+ * wrote an observation, now a learned node), `nothing_found` (it wrote none)
+ * or `failed` (its answer was lost, or the node could not be saved).
+ */
+export const TOP_OF_MIND_LAYER3_OUTCOMES = ['reobserved', 'learned', 'nothing_found', 'failed', 'turned_off_cap', 'turned_off_sources'] as const;
 export type TopOfMindLayer3Outcome = typeof TOP_OF_MIND_LAYER3_OUTCOMES[number];
-/** Who answered a layer 3 run: the local Ollama daemon, the user's own configured observer, or nobody. */
-export const TOP_OF_MIND_LAYER3_RUNNERS = ['ollama', 'configured', 'none'] as const;
-export type TopOfMindLayer3Runner = typeof TOP_OF_MIND_LAYER3_RUNNERS[number];
 
 /**
- * The `layer3` field. On a run record (event `layer3`): what the run did. On a
+ * The `layer3` field. On a run record (event `layer3`): what the step did. On a
  * learned how node's mark: the misses and archived events it came from. Local
- * ids (events, turns) mean something only on the device that wrote them.
+ * ids (events, turns, the tool use) mean something only on the device that wrote them.
  */
 export interface TopOfMindLayer3Record {
   /** The job the miss named. Run records only. */
@@ -314,12 +316,14 @@ export interface TopOfMindLayer3Record {
   /** The job's group key (topOfMindJobKey). */
   key?: string;
   outcome?: TopOfMindLayer3Outcome;
-  runner?: TopOfMindLayer3Runner;
-  /** Model calls the run made: 0 or 1. */
-  calls?: number;
   /** Every miss event on this device with this job's key. */
   miss_event_ids?: string[];
-  /** Archived events (transcript_events ids on the writing device) the steps were quoted from. */
+  /** The re-observation's tool use id in the observer's queue (`top-of-mind-layer3:<key>:<miss event id>`). */
+  tool_use_id?: string;
+  /** The session the re-observation was filed under (reobserved records). */
+  content_session_id?: string;
+  platform_source?: string;
+  /** Archived events (transcript_events ids on the writing device) handed to the observer. */
   source_event_ids?: number[];
   /** The archived turns those events belong to, on the writing device. */
   source_turns?: Array<{ session_db_id: number; prompt_number: number }>;
