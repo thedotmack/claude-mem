@@ -36,7 +36,7 @@ import { corpusPrefixHash, renderCorpusTail, renderShortLayout, topOfMindCorpusP
 import { DATA_DIR } from '../../../../shared/paths.js';
 import { importTopOfMindGraph, validateTopOfMindGraph } from '../../../top-of-mind/import-graph.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
-import { topOfMindAskProperties, type TopOfMindAskOutcome } from '../../../telemetry/usage.js';
+import { topOfMindAskProperties, topOfMindLayer3Properties, type TopOfMindAskOutcome } from '../../../telemetry/usage.js';
 
 /** An ask from a tool (no hook budget) may wait this long. */
 const DEFAULT_ASK_BUDGET_MS = 20_000;
@@ -62,6 +62,10 @@ const askSchema = z.object({
 
 const nodeKey = z.string().trim().min(1).max(TOP_OF_MIND_NODE_MAX_CHARS);
 
+/** Who a caller may say wrote a mark: anyone but layer 3, which only the worker's own run writes (top-of-mind/layer3.ts). */
+const CALLER_SET_BY = TOP_OF_MIND_SET_BY.filter((value): value is Exclude<typeof value, 'layer3'> => value !== 'layer3') as
+  [Exclude<typeof TOP_OF_MIND_SET_BY[number], 'layer3'>, ...Exclude<typeof TOP_OF_MIND_SET_BY[number], 'layer3'>[]];
+
 const markSchema = z.object({
   // A rule or tool names the observation it marks; a how node may name none.
   observation: z.union([z.string().trim().min(1).max(200), z.number().int().positive()]).optional(),
@@ -76,7 +80,7 @@ const markSchema = z.object({
   skill: z.string().max(2_000).nullable().optional(),
   status: z.enum(TOP_OF_MIND_STATUSES).optional(),
   event: z.enum(TOP_OF_MIND_MARK_EVENTS).optional(),
-  setBy: z.enum(TOP_OF_MIND_SET_BY).optional(),
+  setBy: z.enum(CALLER_SET_BY).optional(),
   ruleId: z.string().max(200).nullable().optional(),
   format: z.enum(['json', 'text']).optional(),
 }).passthrough();
@@ -281,6 +285,10 @@ export class TopOfMindRoutes extends BaseRouteHandler {
         });
         this.notifySync();
         this.noteWrite();
+        // Layer 3 re-reads the turn a miss came from. An agent's own top_of_mind call has none, so it is only counted.
+        if (!body.contentSessionId || body.promptNumber === undefined) {
+          setImmediate(() => captureEvent('top_of_mind_layer3', topOfMindLayer3Properties({ outcome: 'skipped_no_turn' })));
+        }
       } catch (error) {
         logger.debug('HTTP', 'top of mind: could not record a miss', { error: error instanceof Error ? error.message : String(error) });
       }

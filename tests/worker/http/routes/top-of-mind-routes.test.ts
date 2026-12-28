@@ -398,6 +398,8 @@ describe('POST /api/top-of-mind/mark and GET /api/top-of-mind', () => {
 
   it('refuses a bad mark without writing', async () => {
     expect((await post('/api/top-of-mind/mark', { observation: 999_999, kind: 'rule', text: 'x' })).status).toBe(400);
+    // Only the worker's own layer 3 run writes a learned node.
+    expect((await post('/api/top-of-mind/mark', { kind: 'how', node: 'learned-x-abc123', text: 'x', setBy: 'layer3' })).status).toBe(400);
     expect((await post('/api/top-of-mind/mark', { observation: ids[0], kind: 'habit', text: 'x' })).status).toBe(400);
     expect(store.db.prepare('SELECT COUNT(*) AS n FROM work_state_entries').get()).toEqual({ n: 0 });
     expect(store.db.prepare("SELECT COUNT(*) AS n FROM observations WHERE project = '__top_of_mind__'").get()).toEqual({ n: 0 });

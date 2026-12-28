@@ -173,6 +173,7 @@ const EVENT_NAMES = [
   'feature_used',
   'top_of_mind_asked',
   'top_of_mind_corpus',
+  'top_of_mind_layer3',
   'cloud_sync_panel_delivery',
   'cloud_sync_panel_action',
   '$exception (redacted error type, message, and stack)',
