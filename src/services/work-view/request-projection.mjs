@@ -64,6 +64,30 @@ const IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|
 const NOT_A_VERB = /^(?:the|and|for|with|from|now|then|just|not|about|after|before|into|onto|over|under|like|also|here|there|when|where|what|which|who|why|how|but|yet|all|any|some|its|our|your|this|that|these|those|they|she|his|her|one|two|three)$/i;
 const ENGLISH_WORDS = /\b(?:the|a|an|this|that|it|is|are|to|of|and|for|with|in|on|my|me|you|we|please|just|all|so|now|then|from|be|not)\b/i;
 
+const CLAUSE_BREAK = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/g;
+
+// Find the first clause boundary outside inline code spans, then unwrap their backticks.
+function firstClauseFromLine(line) {
+  if (!line.includes('`')) return line.split(CLAUSE_BREAK)[0];
+  const runs = [...line.matchAll(/`+/g)], spans = [];
+  for (let i = 0; i < runs.length; i++) {
+    const len = runs[i][0].length;
+    const close = runs.findIndex((run, idx) => idx > i && run[0].length === len);
+    if (close < 0) continue;
+    spans.push([runs[i].index, runs[close].index + len, len]);
+    i = close;
+  }
+  let end = line.length;
+  for (const m of line.matchAll(CLAUSE_BREAK)) if (!spans.some(([start, stop]) => m.index >= start && m.index < stop)) { end = m.index; break; }
+  let out = '', at = 0;
+  for (const [start, stop, len] of spans) {
+    if (start >= end) break;
+    out += line.slice(at, start) + line.slice(start + len, stop - len).replace(/^ | $/g, '');
+    at = stop;
+  }
+  return (out + line.slice(at, end)).replace(/\s+/g, ' ').trim();
+}
+
 export function humanRequestTitle(original) {
   const text = requestText(typeof original === 'string' ? original : original?.text);
   if (!text) return '';
@@ -77,9 +101,8 @@ export function humanRequestTitle(original) {
   const line = `${first}${nextQuotedLine}`
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
     .replace(/^#{1,6}\s*/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
-  const clause = line.split(/(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/)[0];
+  const clause = firstClauseFromLine(line);
   if (clause.length <= 100) return clause;
   const cut = retainTextHeadTail(clause, 99, 0).head, boundary = cut.lastIndexOf(' ');
   return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}…`;

@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { buildHumanRequests, conversationKey, humanRequestTitle, isHumanActionRequest, REQUEST_MEDIA_PREVIEW_LIMIT, requestText } from '../../../src/services/work-view/request-projection.mjs';
+import { buildHumanRequests, conversationKey, copiesOpeningAsk, humanRequestTitle, isHumanActionRequest, placeholderTitleFromAsk, REQUEST_MEDIA_PREVIEW_LIMIT, requestText } from '../../../src/services/work-view/request-projection.mjs';
 
 const session = { id: 7, platform_source: 'codex', content_session_id: 'native-seven', user_prompt: 'Build a live tracker of my work.', started_at_epoch: 1 };
 const prompts = [
@@ -137,6 +137,37 @@ test('an abbreviation does not end the title of an ask', () => {
     assert.equal(humanRequestTitle(ask), ask);
   assert.equal(humanRequestTitle('Raise the timeout to 500 ms. Then test it'), 'Raise the timeout to 500 ms.');
   assert.equal(humanRequestTitle('fix the login. then add tests'), 'fix the login.');
+});
+
+test('punctuation inside inline code does not end the title of an ask', () => {
+  for (const [ask, expected] of [
+    ['Fix `git add .; git commit` handling in work-product.mjs.', 'Fix git add .; git commit handling in work-product.mjs.'],
+    ['Why does `git add .` stage ignored files?', 'Why does git add . stage ignored files?'],
+    ['Why does `cmd1; cmd2` fail on Windows?', 'Why does cmd1; cmd2 fail on Windows?'],
+    ['Debug `SELECT * FROM obs; DROP TABLE x` escaping in search.', 'Debug SELECT * FROM obs; DROP TABLE x escaping in search.'],
+    ['Fix `foo. bar` parsing in tokenizer. Then add tests.', 'Fix foo. bar parsing in tokenizer.'],
+    ['Check `a! b` and `c? d` in parser. Next step.', 'Check a! b and c? d in parser.'],
+    ['Check [`foo; bar`](https://example.com) in parser. Then ship.', 'Check foo; bar in parser.'],
+    ['Fix **`a; b`** handling. Then ship.', 'Fix a; b handling.'],
+    ['Fix ``use `foo; bar` `` handling. Then test.', 'Fix use `foo; bar` handling.'],
+    ['Use ``use `foo; bar` ``. Then test.', 'Use use `foo; bar`.'],
+    ['Fix `` typo in `a; b`. Then test.', 'Fix `` typo in a; b.'],
+    ['Use ` foo `. Then test.', 'Use foo.'],
+  ]) assert.equal(humanRequestTitle(ask), expected, ask);
+  const ask = 'Fix `git add .; git commit` handling in work-product.mjs. Then add tests.';
+  assert.equal(placeholderTitleFromAsk(ask), 'Fix git add .; git commit handling in work-product.mjs.');
+  assert.equal(copiesOpeningAsk('Fix git add .; git commit handling in work-product.mjs.', ask), true);
+});
+
+test('sentence boundaries after inline code and unclosed or empty backticks still split', () => {
+  for (const [ask, expected] of [
+    ['Use `a; b`. Then test.', 'Use a; b.'],
+    ['Use `a; b`. Then run `c; d`. Then ship.', 'Use a; b.'],
+    ['Update `foo.bar`! Next step.', 'Update foo.bar!'],
+    ['Run `cmd1; cmd2`; then verify.', 'Run cmd1; cmd2'],
+    ['Fix `typo. Then test.', 'Fix `typo.'],
+    ['Fix `` empty backticks. Then test.', 'Fix `` empty backticks.'],
+  ]) assert.equal(humanRequestTitle(ask), expected, ask);
 });
 
 test('vague assurances and testing permission do not override a later actionable request', () => {
