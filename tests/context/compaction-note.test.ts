@@ -125,6 +125,17 @@ describe('the compaction note in the context block', () => {
     expect(block).not.toContain('Work state, still open:');
   });
 
+  it('keeps an open task in the compaction note when another project closed its own copy', async () => {
+    remember(40);
+    trackWork(1);
+    store.appendWorkStateEntry({ project: 'other', listName: 'catalog', fields: { task: 'check page size 0', status: 'done' } });
+    const block = await injectRoute(store).get({
+      ...compacted('thread-1'), projects: 'other,' + PROJECT, checkoutProject: PROJECT,
+    });
+    expect(block).toContain(NOTE_OPENING);
+    expect(block).toContain(`catalog [${PROJECT}]\n  - [todo] check page size 0`);
+  });
+
   it('keeps the correction when quoting many short lines costs more than the note can hold', async () => {
     ask(`Check these rows:\n${'12\n'.repeat(1_250)}${LATEST_CORRECTION}`);
     remember(40);

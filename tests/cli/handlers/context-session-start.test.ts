@@ -205,6 +205,7 @@ describe('contextHandler SessionStart path', () => {
     calls.length = 0;
     await contextHandler.execute({ sessionId: 'projects-current', cwd: '/tmp/repo', platform: 'claude-code' });
     expect(projectsOf(injectUrl())).toBe('parent-project,repo-project');
+    expect(new URL(injectUrl(), 'http://x').searchParams.has('checkoutProject')).toBe(false);
     expect(calls.some(call => call[0] === '/api/projects')).toBe(false);
 
     contextProjects = 'all';
@@ -212,6 +213,7 @@ describe('contextHandler SessionStart path', () => {
       calls.length = 0;
       await contextHandler.execute({ sessionId: 'projects-all', cwd: '/tmp/repo', platform: 'claude-code' });
       expect(projectsOf(injectUrl())).toBe('other-project,third-project,parent-project,repo-project');
+      expect(new URL(injectUrl(), 'http://x').searchParams.get('checkoutProject')).toBe('parent-project,repo-project');
     } finally { contextProjects = 'current'; }
   });
   describe('CLAUDE_MEM_CONTEXT_PROJECTS=all', () => {
@@ -237,7 +239,8 @@ describe('contextHandler SessionStart path', () => {
     });
 
     describe('cached all-project context without the worker (#6403)', () => {
-      const allKeys = contextCacheKeys(['cached-project', 'parent-project', 'repo-project'], 'claude', false);
+      const allKeys = contextCacheKeys(['cached-project', 'parent-project', 'repo-project'], 'claude', false,
+        undefined, undefined, undefined, ['parent-project', 'repo-project']);
       const checkoutKeys = contextCacheKeys(['parent-project', 'repo-project'], 'claude', false);
       const priorCatalog = projectCatalog;
       afterEach(() => {
@@ -262,6 +265,18 @@ describe('contextHandler SessionStart path', () => {
         const offline = await runAll('catalog-cache-offline');
         expect(offline.hookSpecificOutput?.additionalContext).toContain(cachedBody);
         expect(calls).toEqual([]);
+      });
+
+      it('does not reuse a block that treated the whole catalog as checkout aliases', async () => {
+        const oldKeys = contextCacheKeys(allKeys.projects, 'claude', false);
+        saveContextProjectCatalog(allKeys.projects);
+        writeContextCache(oldKeys, 'WRONG TASKS', Date.now());
+        projectCatalog = ['cached-project'];
+        try {
+          const result = await runAll('stored-catalog-old-tasks');
+          expect(result.hookSpecificOutput?.additionalContext).not.toContain('WRONG TASKS');
+          expect(calls.some(call => String(call[0]).startsWith('/api/context/inject'))).toBe(true);
+        } finally { removeContextCache(oldKeys); }
       });
 
       it('asks neither the catalog nor the inject route on a hit under the stored catalog', async () => {

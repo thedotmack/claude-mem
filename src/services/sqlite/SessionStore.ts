@@ -3956,10 +3956,10 @@ export class SessionStore {
     return this.localSyncDeviceId;
   }
 
-  getWorkStateEntries(projects: string[], listName?: string): WorkStateEntry[] {
+  getWorkStateEntries(projects: string[], listName?: string, checkoutProjects = projects): WorkStateEntry[] {
     return scopeWorkStateEntries(
       getWorkStateEntriesRows(this.db, this.getProjectReadKeys(projects), listName, this.localSyncDeviceId),
-      projects,
+      checkoutProjects,
     );
   }
 

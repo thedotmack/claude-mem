@@ -92,6 +92,8 @@ export function fillContextPlaceholders(
 export interface ContextCacheKeys {
   /** The project keys, in request order (primary last). */
   projects: string[];
+  /** Keys that share one work-state history when the timeline spans other projects too. */
+  checkoutProjects?: string[];
   /** Normalized platform source, or 'all' when the request was not source-scoped. */
   platformSource: string;
   /** The colored terminal render (colors=true) rather than the model's block. */
@@ -130,9 +132,16 @@ export function contextCacheKeys(
   cwd?: string,
   branchHead?: BranchHead | null,
   mode?: string,
+  checkoutProjects?: string[],
 ): ContextCacheKeys {
+  const visible = projects.filter(project => project.trim().length > 0);
+  // Only aliases in the requested scope can fold together. A checkout-only
+  // block and the terminal preview (which has no tasks) keep their existing keys.
+  const checkout = !colors && checkoutProjects ? new Set(checkoutProjects) : undefined;
+  const aliases = checkout && visible.filter(project => checkout.has(project));
   return {
-    projects: projects.filter(project => project.trim().length > 0),
+    projects: visible,
+    ...(aliases && aliases.length < visible.length ? { checkoutProjects: aliases } : {}),
     platformSource: platformSource || ALL_PLATFORM_SOURCES_CACHE_KEY,
     colors,
     ...(colors && cwd ? { cwd } : {}),
@@ -221,6 +230,7 @@ export function contextCacheVariantId(keys: ContextCacheKeys): string {
         ...(keys.branchHead.refsDigest ? [keys.branchHead.refsDigest] : [])]] : []),
       // Likewise only when a project picked its own mode.
       ...(keys.mode ? [{ mode: keys.mode }] : []),
+      ...(keys.checkoutProjects ? [{ checkoutProjects: keys.checkoutProjects }] : []),
     ]))
     .digest('hex');
 }
