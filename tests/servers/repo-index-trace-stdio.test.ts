@@ -230,6 +230,7 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
 
     const rankedPaths = Array.from({ length: 6 }, (_, i) => join(repo, 'src', `rank-${i}.py`));
     for (const path of rankedPaths) writeFileSync(path, 'def computeWidget(): return 1\n');
+    writeFileSync(join(repo, 'src', 'measure.py'), '# pre\u2028amble\r\n\r\ndef measure_gain():\r\n    return 1  # cal\u2028ibration');
     writeFileSync(join(repo, 'src', 'ledger.ts'), 'export function writeLedgerEntry(n: number) {\n  return n * 100;\n}\n');
     writeFileSync(join(repo, 'src', '隔振控制器.py'), 'def 隔振控制器(): return 1\n');
     const wideLines = Array.from({ length: 35 }, (_, i) => `// ${i + 1}: ${'x'.repeat(480)}`);
@@ -289,6 +290,14 @@ with closing(indexer.db(Path(${JSON.stringify(riDir)}))) as c:
         expect(body).toContain('### Blast Radius (Dependents)');
         expect(body).toContain('src/checkout.ts');
         expect(body).toContain('1 | export function writeLedgerEntry');
+
+        const measured = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: 'measure_gain' },
+        }) as CallToolResult;
+        expect(measured.isError).toBeFalsy();
+        expect(text(measured)).toContain('src/measure.py:3-4');
+        expect(text(measured)).toContain('   3 | def measure_gain():\n   4 |     return 1  # cal\u2028ibration');
 
         const wide = await client.callTool({
           name: 'repo_index_trace',
