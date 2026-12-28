@@ -4742,8 +4742,12 @@ function folderNeedsProject(folder, storedProject, repoRootCache = /* @__PURE__ 
   return isAgentScratchFolder(folder);
 }
 function projectFromToolPaths(toolInputs, repoRootCache = /* @__PURE__ */ new Map()) {
-  const byRoot = /* @__PURE__ */ new Map(), nameOf = /* @__PURE__ */ new Map();
+  const pathCounts = /* @__PURE__ */ new Map();
   for (const input2 of toolInputs) for (const path4 of pathsIn(input2)) {
+    pathCounts.set(path4, (pathCounts.get(path4) ?? 0) + 1);
+  }
+  const byRoot = /* @__PURE__ */ new Map(), nameOf = /* @__PURE__ */ new Map();
+  for (const [path4, count2] of pathCounts) {
     const checkout = checkoutForPath(path4, repoRootCache);
     if (!checkout) continue;
     if (!nameOf.has(checkout)) nameOf.set(checkout, getProjectContext(checkout).primary);
@@ -4751,8 +4755,8 @@ function projectFromToolPaths(toolInputs, repoRootCache = /* @__PURE__ */ new Ma
     const root = projectRoot(project);
     if (!byRoot.has(root)) byRoot.set(root, { count: 0, projects: /* @__PURE__ */ new Map() });
     const entry = byRoot.get(root);
-    entry.count++;
-    entry.projects.set(project, (entry.projects.get(project) ?? 0) + 1);
+    entry.count += count2;
+    entry.projects.set(project, (entry.projects.get(project) ?? 0) + count2);
   }
   let best = null;
   for (const entry of byRoot.values()) if (!best || entry.count > best.count) best = entry;
@@ -6649,7 +6653,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.21.0";
+  if (true) return "18.0.0";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
