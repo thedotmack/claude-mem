@@ -32,7 +32,7 @@ export const refOf = (key: string, storyId: string): string => createHash('sha25
 export function createSharing({ file, state, menu, fetcher = fetch }: { file: SharingFile; state(): PersonalAiState; menu: Menu; fetcher?: typeof fetch }) {
   const call = async (key: string, body?: unknown): Promise<Live | 'nothing' | null> => {
     try {
-      const r = await fetcher(MIRROR, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${key}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+      const r = await fetcher(MIRROR, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${key}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10_000) });
       return r.ok ? await r.json() as Live : r.status === 401 ? 'nothing' : null;
     } catch { return null; }
   };
