@@ -31,20 +31,12 @@ export interface ConversationObserverInput {
   platformSource: string;
   promptNumber: number;
   prompt: string;
-  /**
-   * Who asks, when it is not TITANS: top of mind's layer 3 sends one request
-   * per real miss through the same path (top-of-mind/layer3.ts). It names the
-   * request for the provider's usage records.
-   */
-  purpose?: 'top_of_mind_layer3';
 }
 
 export interface ConversationObserverReply {
   text: string;
   /** The model that answered, recorded on the stored rows when known. */
   model?: string;
-  /** The tokens the provider reported for this request, when it reported them. Never an estimate. */
-  usage?: { inputTokens?: number; outputTokens?: number };
 }
 
 /** Sends one conversation-observation request through the session's provider. */

@@ -229,62 +229,49 @@ export function topOfMindAskProperties(
 
 /**
  * How one top-of-mind layer 3 decision ended (top-of-mind/layer3.ts). A closed list:
- * - learned: one call found how the job was done, and a learned how node was written
- * - nothing_found: one call found nothing in the archived turns
- * - failed: the one call failed, or its answer had a quote not in the events
+ * - reobserved: the miss's turn was handed to the memory observer's own queue
+ * - learned: the observer wrote an observation for it, now a learned how node
+ * - nothing_found: the observer answered with no observation
+ * - failed: the observer's answer was lost, or the learned node could not be saved
  * - skipped_disabled: layer 3 is off
  * - skipped_no_turn: a miss from an agent's own top_of_mind call, with no turn to re-read
- * - skipped_no_evidence: the missed turn has no archived events
- * - skipped_no_runner: no configured observer, or a daily cap of 0
- * - skipped_capped: the day's runs on this computer are used up
- * - skipped_unhealthy: the configured observer is unhealthy or in a quota cooldown
- * - skipped_recent: the job was learned, or searched with nothing found, in the last 7 days
+ * - skipped_no_evidence: the missed turn has no archived work
+ * - skipped_observer: the observer's own ingest did not take it (capture off, private, excluded, already observed)
+ * - skipped_recent: the job was learned, re-observed with nothing written, or is still with the observer (7 days)
  * - skipped_owner_off: the owner turned this job's node off
  * - skipped_busy: 64 turns were already waiting, or 8 misses already queued
  * - turned_off_cap: a learned node was turned off to keep 30 on
  * - turned_off_sources: a learned node's archived sources are all deleted
  */
 export const TOP_OF_MIND_LAYER3_DECISIONS = [
-  'learned', 'nothing_found', 'failed', 'skipped_disabled', 'skipped_no_turn', 'skipped_no_evidence', 'skipped_no_runner',
-  'skipped_capped', 'skipped_unhealthy', 'skipped_recent', 'skipped_owner_off', 'skipped_busy', 'turned_off_cap', 'turned_off_sources',
+  'reobserved', 'learned', 'nothing_found', 'failed', 'skipped_disabled', 'skipped_no_turn', 'skipped_no_evidence', 'skipped_observer',
+  'skipped_recent', 'skipped_owner_off', 'skipped_busy', 'turned_off_cap', 'turned_off_sources',
 ] as const;
 export type TopOfMindLayer3Decision = (typeof TOP_OF_MIND_LAYER3_DECISIONS)[number];
-/** Who answered: the user's configured observer, or nobody. */
-export const TOP_OF_MIND_LAYER3_TELEMETRY_RUNNERS = ['configured', 'none'] as const;
 
 export interface TopOfMindLayer3Telemetry {
   outcome: TopOfMindLayer3Decision;
-  runner?: string;
   durationMs?: number;
-  calls?: number;
   evidenceEvents?: number;
   evidenceChars?: number;
-  usage?: { inputTokens?: number; outputTokens?: number };
-  /** Provider-reported spend only, never an estimate. */
-  costUsd?: number;
 }
 
 /**
  * Properties for one `top_of_mind_layer3` event: closed values and counts. The
  * job, the prompt, the steps, an id, a project and a model are not parameters
- * here, so they cannot be sent.
+ * here, so they cannot be sent. The observer's own request is counted where
+ * every observer request is.
  */
 export function topOfMindLayer3Properties(input: TopOfMindLayer3Telemetry): Record<string, string | number> {
-  const oneOf = <T extends string>(values: readonly T[], value: unknown, fallback: T): T =>
-    typeof value === 'string' && (values as readonly string[]).includes(value) ? value as T : fallback;
+  const outcome = typeof input.outcome === 'string' && (TOP_OF_MIND_LAYER3_DECISIONS as readonly string[]).includes(input.outcome)
+    ? input.outcome : 'failed';
   const count = (value: number | undefined) => finite(value) ? Math.max(0, Math.round(value)) : 0;
-  const props: Record<string, string | number> = {
-    outcome: oneOf(TOP_OF_MIND_LAYER3_DECISIONS, input.outcome, 'failed'),
-    layer3_runner: oneOf(TOP_OF_MIND_LAYER3_TELEMETRY_RUNNERS, input.runner, 'none'),
+  return {
+    outcome,
     duration_ms: count(input.durationMs),
-    layer3_calls: Math.min(1, count(input.calls)),
     evidence_events: count(input.evidenceEvents),
     evidence_chars: count(input.evidenceChars),
   };
-  if (finite(input.usage?.inputTokens)) props.tokens_input = count(input.usage!.inputTokens);
-  if (finite(input.usage?.outputTokens)) props.tokens_output = count(input.usage!.outputTokens);
-  if (finite(input.costUsd) && input.costUsd! >= 0) props.cost_usd = input.costUsd!;
-  return props;
 }
 
 /** MCP tools the server advertises. Anything else collapses to `other`. */

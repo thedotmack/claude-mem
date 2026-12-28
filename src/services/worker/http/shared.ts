@@ -18,6 +18,8 @@ import { resolveSessionMode } from '../session/session-mode.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../shared/observer-capture.js';
 import { archiveTool, archiveReply } from '../archive-capture.js';
+import { isTopOfMindReobservation, TOP_OF_MIND_REOBSERVE_BACKUP } from '../../../shared/top-of-mind-reobserve.js';
+import type { Layer3Handoff, Layer3Reobservation } from '../../top-of-mind/layer3.js';
 import { isSessionMemoryFileCall } from '../../../shared/session-memory-file.js';
 import type { TranscriptTurn } from '../../../shared/archived-turn.js';
 import { keepTurnTranscript } from '../transcript-capture.js';
@@ -887,7 +889,8 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
         platformSource,
         toolName: payload.toolName,
         toolInput: cleanedToolInput,
-        toolResponse: cleanedToolResponse,
+        // Layer 3's re-observation: the row links the observer's observation back to it; the archived page stays in the archive only.
+        toolResponse: isTopOfMindReobservation(payload.toolName) ? TOP_OF_MIND_REOBSERVE_BACKUP : cleanedToolResponse,
         cwd: cwd || null,
         promptNumber,
         agentType: typeof payload.agentType === 'string' ? payload.agentType : null,
@@ -1020,6 +1023,25 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   return { ok: true, sessionDbId };
 }
 
+
+/**
+ * Top of mind's layer 3 hands a re-observation to the observer here: one tool
+ * event through ingestObservation, the same ingest and queue every
+ * PostToolUse event takes, so the observer re-observes the archived work under
+ * its own rules (provider, quota cooldown, capture off switch, <private>,
+ * excluded projects and tools) and writes the observation itself.
+ */
+export async function reobserveThroughObserver(input: Layer3Reobservation): Promise<Layer3Handoff> {
+  const result = await ingestObservation({
+    contentSessionId: input.contentSessionId, platformSource: input.platformSource, toolName: input.toolName,
+    toolInput: input.toolInput, toolResponse: input.toolResponse, toolUseId: input.toolUseId,
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+    // The turn's Stop: the event is filed under the missed turn, and that turn's <private> decides.
+    ...(input.atEpoch !== undefined ? { enqueuedAtEpochMs: input.atEpoch } : {}),
+  });
+  if (!result.ok) return { queued: false, reason: result.reason };
+  return 'status' in result ? { queued: false, reason: result.reason } : { queued: true };
+}
 
 /**
  * Outcome of the session-scoped ingests (summarize, session end). `unknown_session`

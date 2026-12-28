@@ -5,6 +5,7 @@ import { isToolSkipped } from '../../shared/is-tool-skipped.js';
 import { isSessionMemoryFileCall } from '../../shared/session-memory-file.js';
 import { isShellCommandSkipped } from '../../shared/shell-command-skip.js';
 import { isRecursiveMemoryTool, isExplicitMemoryWrite } from '../../shared/memory-retrieval-tools.js';
+import { isTopOfMindReobservation } from '../../shared/top-of-mind-reobserve.js';
 import { teamBrainConnection } from '../../shared/teambrain.js';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../utils/logger.js';
@@ -22,7 +23,8 @@ function failed(turn: Address): void {
 
 export function archiveTool(db: Database, settings: SettingsDefaults, turn: Address, name: string,
   id: string | undefined, input: string, result: string, at?: number | null): void {
-  if (!isTranscriptArchiveEnabled(settings) || isRecursiveMemoryTool(name) || isExplicitMemoryWrite(name)) return;
+  // Layer 3's re-observation carries archived events: archiving it again would read them back as past work.
+  if (!isTranscriptArchiveEnabled(settings) || isRecursiveMemoryTool(name) || isExplicitMemoryWrite(name) || isTopOfMindReobservation(name)) return;
   try {
     const toolUseId = id || randomUUID();
     const fields = {toolUseId, toolName: name, createdAtEpoch: at ?? undefined};
