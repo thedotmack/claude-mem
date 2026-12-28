@@ -57,6 +57,15 @@ describe('before anything is shared', () => {
     expect(readFileSync(join(dir, '.gitignore'), 'utf8')).toContain('sharing.json');
     if (process.platform !== 'win32') expect(statSync(join(dir, 'sharing.json')).mode & 0o777).toBe(0o600);
   });
+  it('adds the file to the .gitignore of a folder from before sharing, once, and leaves the owner’s own alone', () => {
+    const ignore = join(dir, '.gitignore');
+    writeFileSync(ignore, 'me.md\npage.json\nmine/');
+    make().ready({ story: 'one-show' }); make().ready({ story: 'one-show' });
+    expect(readFileSync(ignore, 'utf8')).toBe('me.md\npage.json\nmine/\nsharing.json\n');
+    writeFileSync(ignore, '*\n');
+    make().ready({ story: 'one-show' });
+    expect(readFileSync(ignore, 'utf8')).toBe('*\n');
+  });
 });
 
 describe('a story that is up', () => {
