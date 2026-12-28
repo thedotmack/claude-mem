@@ -3,6 +3,9 @@
 // checked, and what it found written as a learned how node plus one run record.
 // Every model here is a stub; the store is a real in-memory SessionStore.
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { stableDocumentId } from '../../../src/services/sync/CanonicalContent.js';
 import { readArchivedTurn, saveArchivedTurn } from '../../../src/services/sqlite/transcript-archive.js';
@@ -10,12 +13,11 @@ import {
   appendTopOfMindMiss, markTopOfMind, readTopOfMindItems, readTopOfMindRecord, topOfMindHowItemId,
   type TopOfMindMiss,
 } from '../../../src/services/top-of-mind/top-of-mind.js';
-import { findTurnMiss, learnedNodeKey, paidLayer3RunsSince } from '../../../src/services/top-of-mind/layer3-store.js';
+import { findTurnMiss, learnedNodeKey, layer3RunsSince } from '../../../src/services/top-of-mind/layer3-store.js';
 import {
-  LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS, checkLearnedSources, layer3PaidCap, runLayer3, type Layer3Deps, type Layer3Turn,
+  LAYER3_MAX_EVENTS, LAYER3_MAX_EVIDENCE_CHARS, checkLearnedSources, layer3DailyCap, runLayer3, type Layer3Deps, type Layer3Turn,
 } from '../../../src/services/top-of-mind/layer3.js';
-import type { ChatObserver } from '../../../src/services/history-import/replay.js';
-import type { ConversationObserverInput } from '../../../src/services/worker/conversation-observation.js';
+import type { ConversationObserverCall, ConversationObserverInput } from '../../../src/services/worker/conversation-observation.js';
 import type { ObserverHealthState } from '../../../src/shared/observer-health.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { SETTINGS_SCHEMA } from '../../../src/shared/settings-schema.js';
@@ -41,24 +43,19 @@ const citing = (needle: string, step: string, withObservation = true) => (eviden
   }] });
 };
 
-function ollama(answer: (evidence: string) => string, calls: string[] = []): ChatObserver {
-  return {
-    model: 'local-test',
-    async observe(_system, evidence, _format, onUsage) {
-      calls.push(evidence);
-      onUsage?.({ inputTokens: 900, outputTokens: 40 });
-      return answer(evidence);
-    },
+/** The user's own configured observer, stubbed: it gets the evidence JSON after the instructions. */
+function observer(answer: (evidence: string) => string, calls: string[] = []): () => ConversationObserverCall {
+  return () => async (input: ConversationObserverInput) => {
+    const evidence = input.prompt.slice(input.prompt.indexOf('{"job"'));
+    calls.push(evidence);
+    return { text: answer(evidence), usage: { inputTokens: 900, outputTokens: 40 } };
   };
 }
-
-const noOllama = async (): Promise<ChatObserver> => { throw new Error('Could not reach local Ollama.'); };
 
 function deps(overrides: Partial<Layer3Deps> = {}): Layer3Deps {
   return {
     store,
-    maxPaidPerDay: () => undefined,
-    localObserver: noOllama,
+    maxRunsPerDay: () => undefined,
     configured: () => null,
     readHealth: () => null,
     now: () => NOW,
@@ -101,9 +98,9 @@ afterEach(() => store.close());
 describe('runLayer3: what it writes', () => {
   it('learns the steps as a how node set by layer 3, with sources and no quotes, and writes one run record', async () => {
     const calls: string[] = [];
-    const result = await runLayer3(deps({ localObserver: async () => ollama(citing('scripts/rotate-key.sh --env prod', 'Run scripts/rotate-key.sh --env prod'), calls) }),
+    const result = await runLayer3(deps({ configured: observer(citing('scripts/rotate-key.sh --env prod', 'Run scripts/rotate-key.sh --env prod'), calls) }),
       turn(), miss('rotate the signing key'));
-    expect(result).toMatchObject({ outcome: 'learned', runner: 'ollama', calls: 1, usage: { inputTokens: 900, outputTokens: 40 }, wrote: true });
+    expect(result).toMatchObject({ outcome: 'learned', runner: 'configured', calls: 1, usage: { inputTokens: 900, outputTokens: 40 }, wrote: true });
     expect(calls).toHaveLength(1);
     const [node] = learnedItems();
     expect(node).toMatchObject({
@@ -117,12 +114,12 @@ describe('runLayer3: what it writes', () => {
     const layer3 = readTopOfMindRecord(row.metadata)!.layer3!;
     expect(layer3.source_event_ids).toHaveLength(1);
     expect(layer3.source_turns).toEqual([{ session_db_id: sessionDbId, prompt_number: 3 }]);
-    expect(records()).toEqual([expect.objectContaining({ outcome: 'learned', runner: 'ollama', calls: 1, learned_item_id: node.itemId })]);
+    expect(records()).toEqual([expect.objectContaining({ outcome: 'learned', runner: 'configured', calls: 1, learned_item_id: node.itemId })]);
     expect(turnObservationId).toBeGreaterThan(0);
   });
 
   it('records nothing found: one record, no node', async () => {
-    const result = await runLayer3(deps({ localObserver: async () => ollama(() => '{"findings":[]}') }), turn(), miss('rotate the signing key'));
+    const result = await runLayer3(deps({ configured: observer(() => '{"findings":[]}') }), turn(), miss('rotate the signing key'));
     expect(result).toMatchObject({ outcome: 'nothing_found', calls: 1 });
     expect(learnedItems()).toEqual([]);
     expect(records().map(record => record.outcome)).toEqual(['nothing_found']);
@@ -130,8 +127,8 @@ describe('runLayer3: what it writes', () => {
 
   it('records a failure for a quote not in the events or a reply that is not JSON, and writes no node', async () => {
     const invented = () => JSON.stringify({ findings: [{ text: 'Run the deploy', evidence: [{ eventId: 1, quote: 'never said this' }], sourceObservationIds: [] }] });
-    expect((await runLayer3(deps({ localObserver: async () => ollama(invented) }), turn(), miss('rotate the signing key'))).outcome).toBe('failed');
-    expect((await runLayer3(deps({ localObserver: async () => ollama(() => 'I could not find it') }), turn(), miss('publish the release notes'))).outcome).toBe('failed');
+    expect((await runLayer3(deps({ configured: observer(invented) }), turn(), miss('rotate the signing key'))).outcome).toBe('failed');
+    expect((await runLayer3(deps({ configured: observer(() => 'I could not find it') }), turn(), miss('publish the release notes'))).outcome).toBe('failed');
     expect(learnedItems()).toEqual([]);
     expect(records().map(record => record.outcome)).toEqual(['failed', 'failed']);
   });
@@ -141,7 +138,7 @@ describe('runLayer3: what it writes', () => {
       { role: 'user', text: 'Rotate the signing key' },
       { role: 'tool_use', toolName: 'Bash', toolUseId: 't1', text: 'export KEY_OWNER=ops@example.com && scripts/rotate-key.sh' },
     ] });
-    await runLayer3(deps({ localObserver: async () => ollama(citing('ops@example.com && scripts/rotate-key.sh', 'Mail ops@example.com, then run scripts/rotate-key.sh')) }),
+    await runLayer3(deps({ configured: observer(citing('ops@example.com && scripts/rotate-key.sh', 'Mail ops@example.com, then run scripts/rotate-key.sh')) }),
       turn(), miss('rotate the signing key'));
     const [node] = learnedItems();
     expect(node.narrative).toContain('[REDACTED]');
@@ -149,7 +146,7 @@ describe('runLayer3: what it writes', () => {
   });
 
   it('re-learns the same job into the same item after 7 days, and uses -2 when the owner holds the key', async () => {
-    const run = (at: number) => runLayer3(deps({ now: () => at, localObserver: async () => ollama(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
+    const run = (at: number) => runLayer3(deps({ now: () => at, configured: observer(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
       turn(), miss('rotate the signing key'));
     expect((await run(NOW)).outcome).toBe('learned');
     expect((await run(NOW + DAY)).outcome).toBe('skipped_recent');
@@ -158,7 +155,7 @@ describe('runLayer3: what it writes', () => {
 
     const owned = learnedNodeKey('publish the changelog');
     markTopOfMind(store, { kind: 'how', node: owned, text: 'publish the changelog', narrative: '1. Owner steps', setBy: 'owner' }, NOW - DAY);
-    await runLayer3(deps({ localObserver: async () => ollama(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
+    await runLayer3(deps({ configured: observer(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
       turn(), miss('publish the changelog'));
     const items = readTopOfMindItems(store.db, 'device-a');
     expect(items.find(item => item.node === owned)).toMatchObject({ setBy: 'owner', narrative: '1. Owner steps' });
@@ -166,7 +163,7 @@ describe('runLayer3: what it writes', () => {
 
     // The owner turns the suffixed node off: that is their no for the job, not a reason to try `-3`.
     markTopOfMind(store, { kind: 'how', node: `${owned}-2`, text: 'publish the changelog', status: 'off', setBy: 'owner' }, NOW);
-    const again = await runLayer3(deps({ now: () => NOW + 8 * DAY, localObserver: async () => ollama(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
+    const again = await runLayer3(deps({ now: () => NOW + 8 * DAY, configured: observer(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
       turn(), miss('publish the changelog'));
     expect(again.outcome).toBe('skipped_owner_off');
     expect(readTopOfMindItems(store.db, 'device-a').some(item => item.node === `${owned}-3`)).toBe(false);
@@ -175,12 +172,12 @@ describe('runLayer3: what it writes', () => {
   it('skips a job the owner turned off, but re-learns one layer 3 turned off itself', async () => {
     const offByOwner = learnedNodeKey('rotate the signing key');
     markTopOfMind(store, { kind: 'how', node: offByOwner, text: 'rotate the signing key', status: 'off', setBy: 'owner' }, NOW - DAY);
-    const answered = ollama(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script'));
-    expect((await runLayer3(deps({ localObserver: async () => answered }), turn(), miss('rotate the signing key'))).outcome).toBe('skipped_owner_off');
+    const answered = observer(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script'));
+    expect((await runLayer3(deps({ configured: answered }), turn(), miss('rotate the signing key'))).outcome).toBe('skipped_owner_off');
 
     const offByLayer3 = learnedNodeKey('restart the gateway');
     markTopOfMind(store, { kind: 'how', node: offByLayer3, text: 'restart the gateway', status: 'off', setBy: 'layer3', event: 'mark' }, NOW - DAY);
-    expect((await runLayer3(deps({ localObserver: async () => answered }), turn(), miss('restart the gateway'))).outcome).toBe('learned');
+    expect((await runLayer3(deps({ configured: answered }), turn(), miss('restart the gateway'))).outcome).toBe('learned');
     expect(readTopOfMindItems(store.db, 'device-a').find(item => item.node === offByLayer3)).toMatchObject({ status: 'on' });
   });
 
@@ -189,7 +186,7 @@ describe('runLayer3: what it writes', () => {
     for (let n = 0; n < 30; n++) {
       markTopOfMind(store, { kind: 'how', node: `learned-job-${n}`, text: `job ${n}`, setBy: 'layer3', event: 'mark' }, NOW - (60 - n) * DAY);
     }
-    const result = await runLayer3(deps({ localObserver: async () => ollama(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
+    const result = await runLayer3(deps({ configured: observer(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
       turn(), miss('rotate the signing key'));
     expect(result).toMatchObject({ outcome: 'learned', turnedOff: ['turned_off_cap'] });
     const items = readTopOfMindItems(store.db, 'device-a');
@@ -214,7 +211,7 @@ describe('runLayer3: only steps the work itself shows', () => {
   it('drops a step whose only quote is shorter than 24 characters, and records nothing found instead of a node', async () => {
     const answer = steps({ needle: 'scripts/rotate-key.sh --env prod', quote: 'rotate', step: 'Run rm -rf build' });
     // The shared verify alone accepts it: "rotate" is in the cited tool event.
-    const result = await runLayer3(deps({ localObserver: async () => ollama(answer) }), turn(), miss('rotate the signing key'));
+    const result = await runLayer3(deps({ configured: observer(answer) }), turn(), miss('rotate the signing key'));
     expect(result).toMatchObject({ outcome: 'nothing_found', calls: 1 });
     expect(learnedItems()).toEqual([]);
     expect(records().map(record => record.outcome)).toEqual(['nothing_found']);
@@ -222,7 +219,7 @@ describe('runLayer3: only steps the work itself shows', () => {
 
   it('drops a step quoted only from the user\'s prompt, however long the quote', async () => {
     const answer = steps({ needle: 'Rotate the signing key for prod', quote: 'Rotate the signing key for prod', step: 'Rotate the key', role: 'user' });
-    const result = await runLayer3(deps({ localObserver: async () => ollama(answer) }), turn(), miss('rotate the signing key'));
+    const result = await runLayer3(deps({ configured: observer(answer) }), turn(), miss('rotate the signing key'));
     expect(result).toMatchObject({ outcome: 'nothing_found', calls: 1 });
     expect(learnedItems()).toEqual([]);
   });
@@ -232,14 +229,14 @@ describe('runLayer3: only steps the work itself shows', () => {
       { needle: 'scripts/rotate-key.sh --env prod', quote: 'scripts/rotate-key.sh --env prod', step: 'Run the rotate script' },
       { needle: 'rotated: key k2 is live', quote: 'k2', step: 'Delete the old key by hand' },
     );
-    expect((await runLayer3(deps({ localObserver: async () => ollama(answer) }), turn(), miss('rotate the signing key'))).outcome).toBe('learned');
+    expect((await runLayer3(deps({ configured: observer(answer) }), turn(), miss('rotate the signing key'))).outcome).toBe('learned');
     const [node] = learnedItems();
     expect(node.narrative).toStartWith('1. Run the rotate script\n\nLearned by layer 3');
     expect(node.narrative).not.toContain('Delete the old key');
   });
 });
 
-describe('runLayer3: a paid call whose save fails', () => {
+describe('runLayer3: a call whose save fails', () => {
   it('writes a failed record, which counts toward the daily cap and is on the timeline', async () => {
     // Every new mark fails to save, as a full disk or a broken row would; the run record itself still writes.
     store.db.run(`CREATE TRIGGER layer3_test_fail_mark BEFORE INSERT ON observations
@@ -252,16 +249,16 @@ describe('runLayer3: a paid call whose save fails', () => {
     expect(result).toMatchObject({ outcome: 'failed', runner: 'configured', calls: 1, wrote: true });
     expect(learnedItems()).toEqual([]);
     expect(records()).toEqual([expect.objectContaining({ outcome: 'failed', runner: 'configured', calls: 1 })]);
-    expect(paidLayer3RunsSince(store.db, NOW - DAY)).toBe(1);
+    expect(layer3RunsSince(store.db, NOW - DAY)).toBe(1);
   });
 
   it('records the same outcome in telemetry and on the timeline when the owner turns the job off during the call', async () => {
     const answer = citing('scripts/rotate-key.sh --env prod', 'Run the rotate script', false);
-    const turningOff = ollama(evidence => {
+    const turningOff = observer(evidence => {
       markTopOfMind(store, { kind: 'how', node: learnedNodeKey('rotate the signing key'), text: 'rotate the signing key', status: 'off', setBy: 'owner' }, NOW);
       return answer(evidence);
     });
-    const result = await runLayer3(deps({ localObserver: async () => turningOff }), turn(), miss('rotate the signing key'));
+    const result = await runLayer3(deps({ configured: turningOff }), turn(), miss('rotate the signing key'));
     expect(result).toMatchObject({ outcome: 'failed', calls: 1 });
     expect(records().map(record => record.outcome)).toEqual(['failed']);
     expect(learnedItems()).toEqual([]);
@@ -278,7 +275,7 @@ describe('runLayer3: sources from other sessions', () => {
       type: 'change', title: 'Old key rotation', subtitle: null, narrative: 'old way', facts: [], concepts: [], files_read: [], files_modified: [],
     }, 3, 0, NOW - 200_000).id;
     // A model that cites the missed turn's event but every listed title, the other session's included.
-    await runLayer3(deps({ localObserver: async () => ollama(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
+    await runLayer3(deps({ configured: observer(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script')) }),
       turn(), miss('rotate the signing key'));
     const [node] = learnedItems();
     expect(node.sources).toEqual([stableDocumentId('observation', 'device-a', String(turnObservationId))]);
@@ -288,8 +285,8 @@ describe('runLayer3: sources from other sessions', () => {
 
 describe('runLayer3: sources deleted', () => {
   it('turns a learned node off at the next run once all its archived sources are gone, and keeps one with a source left', async () => {
-    const answered = ollama(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script'));
-    await runLayer3(deps({ localObserver: async () => answered }), turn(), miss('rotate the signing key'));
+    const answered = observer(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script'));
+    await runLayer3(deps({ configured: answered }), turn(), miss('rotate the signing key'));
     expect(checkLearnedSources(store, NOW)).toBe(0);
     store.db.prepare('DELETE FROM transcript_events WHERE session_db_id = ? AND prompt_number = 3').run(sessionDbId);
     expect(checkLearnedSources(store, NOW + 1)).toBe(1);
@@ -306,13 +303,34 @@ describe('runLayer3: runner and spend', () => {
   };
   beforeEach(() => { configuredCalls.length = 0; });
 
-  it('uses local Ollama first and never the configured observer when Ollama answers', async () => {
-    const result = await runLayer3(deps({ localObserver: async () => ollama(() => '{"findings":[]}'), configured }), turn(), miss('rotate the signing key'));
-    expect(result.runner).toBe('ollama');
-    expect(configuredCalls).toEqual([]);
+  it('runs on the own observer with no Ollama installed, and never checks for or calls Ollama', async () => {
+    // A stand-in Ollama daemon on loopback, where OLLAMA_HOST points: any check or call layer 3 made would reach it.
+    const ollamaRequests: string[] = [];
+    const fakeOllama = createServer((req, res) => { ollamaRequests.push(req.url ?? ''); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"models":[]}'); });
+    await new Promise<void>(resolve => fakeOllama.listen(0, '127.0.0.1', resolve));
+    const previousHost = process.env.OLLAMA_HOST;
+    process.env.OLLAMA_HOST = `http://127.0.0.1:${(fakeOllama.address() as AddressInfo).port}`;
+    try {
+      const calls: string[] = [];
+      const result = await runLayer3(deps({ configured: observer(citing('scripts/rotate-key.sh --env prod', 'Run the rotate script'), calls) }),
+        turn(), miss('rotate the signing key'));
+      expect(result).toMatchObject({ outcome: 'learned', runner: 'configured', calls: 1 });
+      expect(calls).toHaveLength(1);
+      expect(records()).toEqual([expect.objectContaining({ outcome: 'learned', runner: 'configured' })]);
+      expect(ollamaRequests).toEqual([]);
+    } finally {
+      if (previousHost === undefined) delete process.env.OLLAMA_HOST;
+      else process.env.OLLAMA_HOST = previousHost;
+      await new Promise<void>(resolve => fakeOllama.close(() => resolve()));
+    }
+    // Nor can it: layer 3 takes no local observer and never imports the Ollama client.
+    const source = readFileSync(new URL('../../../src/services/top-of-mind/layer3.ts', import.meta.url), 'utf8');
+    expect(source).not.toContain('local-observer');
+    expect(source.toLowerCase()).not.toContain('ollama');
+    expect(readFileSync(new URL('../../../src/services/top-of-mind/layer3-store.ts', import.meta.url), 'utf8').toLowerCase()).not.toContain('ollama');
   });
 
-  it('pays for 5 runs a day by default on the configured observer, then is capped', async () => {
+  it('runs 5 times a day by default on the configured observer, then is capped', async () => {
     const outcomes: string[] = [];
     for (let n = 1; n <= 6; n++) {
       const result = await runLayer3(deps({ configured }), turn(), miss(`job number ${'abcdef'[n - 1]}x`));
@@ -326,8 +344,8 @@ describe('runLayer3: runner and spend', () => {
     expect((await runLayer3(deps({ configured, now: () => NOW + DAY }), turn(), miss('job number gx'))).outcome).toBe('nothing_found');
   });
 
-  it('never pays with a cap of 0, and reports no runner', async () => {
-    const result = await runLayer3(deps({ configured, maxPaidPerDay: () => '0' }), turn(), miss('rotate the signing key'));
+  it('never runs with a cap of 0, and reports no runner', async () => {
+    const result = await runLayer3(deps({ configured, maxRunsPerDay: () => '0' }), turn(), miss('rotate the signing key'));
     expect(result).toMatchObject({ outcome: 'skipped_no_runner', calls: 0 });
     expect(configuredCalls).toEqual([]);
     expect(records()).toEqual([]);
@@ -340,7 +358,7 @@ describe('runLayer3: runner and spend', () => {
     expect(configuredCalls).toEqual([]);
   });
 
-  it('ships on, with a provisional cap of 5 paid runs a day, settable 0 to 50', () => {
+  it('ships on, with a cap of 5 runs a day per computer, settable 0 to 50', () => {
     const defaults = SettingsDefaultsManager.getAllDefaults();
     expect(defaults.CLAUDE_MEM_TOP_OF_MIND_LAYER3).toBe('true');
     expect(defaults.CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY).toBe('5');
@@ -348,7 +366,7 @@ describe('runLayer3: runner and spend', () => {
   });
 
   it('reads the cap one way', () => {
-    expect([layer3PaidCap(undefined), layer3PaidCap('0'), layer3PaidCap('abc'), layer3PaidCap('99'), layer3PaidCap(' 7 '), layer3PaidCap('-1')])
+    expect([layer3DailyCap(undefined), layer3DailyCap('0'), layer3DailyCap('abc'), layer3DailyCap('99'), layer3DailyCap(' 7 '), layer3DailyCap('-1')])
       .toEqual([5, 0, 5, 50, 7, 5]);
   });
 });
@@ -363,7 +381,7 @@ describe('runLayer3: the page', () => {
     }
     const missed = readArchivedTurn(store.db, { projects: ['proj'], sessionDbId, promptNumber: 3 }).events.map(event => event.eventId);
     const pages: string[] = [];
-    await runLayer3(deps({ localObserver: async () => ollama(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
+    await runLayer3(deps({ configured: observer(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
     const page = JSON.parse(pages[0]) as Evidence;
     expect(page.events.slice(0, missed.length).map(event => event.eventId)).toEqual(missed);
     expect(page.events.length).toBeGreaterThan(missed.length);
@@ -383,7 +401,7 @@ describe('runLayer3: the page', () => {
       }, prompt, 0, NOW - 100_000).id;
     }
     const pages: string[] = [];
-    await runLayer3(deps({ localObserver: async () => ollama(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
+    await runLayer3(deps({ configured: observer(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
     const page = JSON.parse(pages[0]) as Evidence & { observations: Array<{ id: number; promptNumber: number }> };
     const prompts = new Set(page.events.map(event => event.promptNumber));
     expect(page.observations.length).toBeGreaterThan(0);
@@ -397,7 +415,7 @@ describe('runLayer3: the page', () => {
       { role: 'tool_use' as const, toolName: 'Bash', toolUseId: 't9', text: 'rotate the signing key: scripts/rotate-key.sh --env staging' },
     ] });
     const pages: string[] = [];
-    await runLayer3(deps({ localObserver: async () => ollama(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
+    await runLayer3(deps({ configured: observer(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
     const page = JSON.parse(pages[0]) as Evidence;
     expect(page.events.some(event => event.promptNumber === 5 && event.text.includes('--env staging'))).toBe(true);
   });
@@ -410,7 +428,7 @@ describe('runLayer3: the page', () => {
         { text: '<private>only a tag</private>', evidence: [{ eventId: event.eventId, quote: 'scripts/rotate-key.sh --env prod' }], sourceObservationIds: [] },
       ] });
     };
-    expect((await runLayer3(deps({ localObserver: async () => ollama(tagged) }), turn(), miss('rotate the signing key'))).outcome).toBe('learned');
+    expect((await runLayer3(deps({ configured: observer(tagged) }), turn(), miss('rotate the signing key'))).outcome).toBe('learned');
     const [node] = learnedItems();
     expect(node.narrative).toStartWith('1. Run the rotate script\n\nLearned by layer 3');
     expect(node.narrative).not.toContain('system-reminder');
@@ -428,7 +446,7 @@ describe('runLayer3: the page', () => {
       { role: 'tool_use', toolName: 'Bash', toolUseId: 't6', text: 'signing done in canary with the vault tool' },
     ] });
     const pages: string[] = [];
-    await runLayer3(deps({ localObserver: async () => ollama(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
+    await runLayer3(deps({ configured: observer(() => '{"findings":[]}', pages) }), turn(), miss('rotate the signing key'));
     const page = JSON.parse(pages[0]) as Evidence;
     expect(page.events.some(event => event.promptNumber === 6)).toBe(true);
   });
@@ -436,7 +454,7 @@ describe('runLayer3: the page', () => {
   it('makes no call when the missed turn has no archived events', async () => {
     const calls: string[] = [];
     store.saveUserPrompt(CONTENT, 9, 'something else', sessionDbId);
-    const result = await runLayer3(deps({ localObserver: async () => ollama(() => '{"findings":[]}', calls) }), turn(9), miss('frobnicate the widget', 9));
+    const result = await runLayer3(deps({ configured: observer(() => '{"findings":[]}', calls) }), turn(9), miss('frobnicate the widget', 9));
     expect(result).toMatchObject({ outcome: 'skipped_no_evidence', calls: 0 });
     expect(calls).toEqual([]);
   });

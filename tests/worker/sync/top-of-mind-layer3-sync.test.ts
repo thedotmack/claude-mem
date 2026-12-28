@@ -59,11 +59,11 @@ const node = learnedNodeKey('rotate the signing key');
 const learn = (store: SessionStore, steps: string, at: number) => markTopOfMind(store, {
   kind: 'how', node, parent: null, text: 'rotate the signing key', title: 'rotate the signing key',
   narrative: steps, setBy: 'layer3', event: 'mark',
-  layer3: { miss_event_ids: ['miss-1'], source_event_ids: [1], runner: 'ollama' },
+  layer3: { miss_event_ids: ['miss-1'], source_event_ids: [1], runner: 'configured' },
 }, at);
 const runRecord = (store: SessionStore, at: number) => writeTopOfMindObservation(store, {
   v: 1, event: 'layer3', event_id: `run-${at}`, at_epoch: at,
-  layer3: { job: 'rotate the signing key', key: 'k', outcome: 'learned', runner: 'ollama', calls: 1, miss_event_ids: ['miss-1'] },
+  layer3: { job: 'rotate the signing key', key: 'k', outcome: 'learned', runner: 'configured', calls: 1, miss_event_ids: ['miss-1'] },
 }, { title: 'Top of mind: layer 3 learned rotate the signing key', narrative: 'Learned' });
 
 describe('layer 3 rows sync like every top-of-mind row', () => {

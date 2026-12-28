@@ -71,20 +71,18 @@ beforeEach(async () => {
 
   layer3 = new TopOfMindLayer3Service({
     store: () => store, settings: () => settings,
-    // Local Ollama, stubbed: it finds the step in the archived tool call and quotes it.
-    localObserver: async () => ({
-      model: 'local-test',
-      async observe(_system, evidence) {
-        observed++;
-        const events = (JSON.parse(evidence) as { events: Array<{ eventId: number; text: string }> }).events;
-        const event = events.find(entry => entry.text.includes('scripts/rotate-key.sh --env prod'));
-        return JSON.stringify({ findings: event ? [
-          { text: 'Run scripts/rotate-key.sh --env prod', evidence: [{ eventId: event.eventId, quote: 'scripts/rotate-key.sh --env prod' }], sourceObservationIds: [] },
-          { text: 'Restart the gateway', evidence: [{ eventId: event.eventId, quote: 'scripts/rotate-key.sh --env prod && restart gateway' }], sourceObservationIds: [] },
-        ] : [] });
-      },
-    }),
-    configured: () => null, readHealth: () => null, hasActiveOrPendingWork: () => false, isShuttingDown: () => false,
+    // The user's own configured observer, stubbed: it finds the step in the archived tool call and quotes it.
+    configured: () => async input => {
+      observed++;
+      const evidence = input.prompt.slice(input.prompt.indexOf('{"job"'));
+      const events = (JSON.parse(evidence) as { events: Array<{ eventId: number; text: string }> }).events;
+      const event = events.find(entry => entry.text.includes('scripts/rotate-key.sh --env prod'));
+      return { text: JSON.stringify({ findings: event ? [
+        { text: 'Run scripts/rotate-key.sh --env prod', evidence: [{ eventId: event.eventId, quote: 'scripts/rotate-key.sh --env prod' }], sourceObservationIds: [] },
+        { text: 'Restart the gateway', evidence: [{ eventId: event.eventId, quote: 'scripts/rotate-key.sh --env prod && restart gateway' }], sourceObservationIds: [] },
+      ] : [] }) };
+    },
+    readHealth: () => null, hasActiveOrPendingWork: () => false, isShuttingDown: () => false,
     capture: () => {}, delayMs: 5,
   });
   setIngestContext({

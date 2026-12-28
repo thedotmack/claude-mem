@@ -428,11 +428,11 @@ describe('layer 3 records (a learned how node and a run record)', () => {
   const learn = (at = NOW) => markTopOfMind(store, {
     kind: 'how', node: 'learned-key-rotate-signing-abc123', parent: null, text: 'rotate the signing key', title: 'rotate the signing key',
     narrative: '1. Run the rotate script.', setBy: 'layer3', event: 'mark',
-    layer3: { miss_event_ids: ['miss-1'], source_event_ids: [7], source_turns: [{ session_db_id: 1, prompt_number: 2 }], runner: 'ollama' },
+    layer3: { miss_event_ids: ['miss-1'], source_event_ids: [7], source_turns: [{ session_db_id: 1, prompt_number: 2 }], runner: 'configured' },
   }, at);
   const runRecord = (at = NOW) => writeTopOfMindObservation(store, {
     v: 1, event: 'layer3', event_id: `run-${at}`, at_epoch: at,
-    layer3: { job: 'rotate the signing key', key: 'k1', outcome: 'nothing_found', runner: 'ollama', calls: 1, miss_event_ids: ['miss-1'] },
+    layer3: { job: 'rotate the signing key', key: 'k1', outcome: 'nothing_found', runner: 'configured', calls: 1, miss_event_ids: ['miss-1'] },
   }, { title: 'Top of mind: layer 3 rotate the signing key', narrative: 'Layer 3 found nothing' });
 
   it('folds a learned node like any how node, set by layer 3, and keeps where it came from in its record', () => {
@@ -442,7 +442,7 @@ describe('layer 3 records (a learned how node and a run record)', () => {
     expect(item).toMatchObject({ kind: 'how', node: 'learned-key-rotate-signing-abc123', setBy: 'layer3', status: 'on', narrative: '1. Run the rotate script.' });
     const row = store.db.prepare('SELECT metadata FROM observations WHERE id = ?').get(learned.observationId) as { metadata: string };
     expect(readTopOfMindRecord(row.metadata)?.layer3).toEqual({
-      miss_event_ids: ['miss-1'], source_event_ids: [7], source_turns: [{ session_db_id: 1, prompt_number: 2 }], runner: 'ollama',
+      miss_event_ids: ['miss-1'], source_event_ids: [7], source_turns: [{ session_db_id: 1, prompt_number: 2 }], runner: 'configured',
     });
   });
 

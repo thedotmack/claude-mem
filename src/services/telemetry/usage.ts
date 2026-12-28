@@ -235,8 +235,8 @@ export function topOfMindAskProperties(
  * - skipped_disabled: layer 3 is off
  * - skipped_no_turn: a miss from an agent's own top_of_mind call, with no turn to re-read
  * - skipped_no_evidence: the missed turn has no archived events
- * - skipped_no_runner: no local Ollama, and no configured observer or a paid cap of 0
- * - skipped_capped: the day's paid runs are used up
+ * - skipped_no_runner: no configured observer, or a daily cap of 0
+ * - skipped_capped: the day's runs on this computer are used up
  * - skipped_unhealthy: the configured observer is unhealthy or in a quota cooldown
  * - skipped_recent: the job was learned, or searched with nothing found, in the last 7 days
  * - skipped_owner_off: the owner turned this job's node off
@@ -249,8 +249,8 @@ export const TOP_OF_MIND_LAYER3_DECISIONS = [
   'skipped_capped', 'skipped_unhealthy', 'skipped_recent', 'skipped_owner_off', 'skipped_busy', 'turned_off_cap', 'turned_off_sources',
 ] as const;
 export type TopOfMindLayer3Decision = (typeof TOP_OF_MIND_LAYER3_DECISIONS)[number];
-/** Who answered: local Ollama, the user's configured observer, or nobody. */
-export const TOP_OF_MIND_LAYER3_TELEMETRY_RUNNERS = ['ollama', 'configured', 'none'] as const;
+/** Who answered: the user's configured observer, or nobody. */
+export const TOP_OF_MIND_LAYER3_TELEMETRY_RUNNERS = ['configured', 'none'] as const;
 
 export interface TopOfMindLayer3Telemetry {
   outcome: TopOfMindLayer3Decision;

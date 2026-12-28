@@ -52,7 +52,7 @@ shared contract it copies) first and tell the other side.
 | `import` | `{graph, version, hash}` or null | Set by the import |
 | `job` | string | Miss only: the job in a few words, ≤ 200 chars |
 | `content_session_id`, `prompt_number`, `source_project`, `platform_source` | | Miss only |
-| `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`learned`, `nothing_found`, `failed`, `turned_off_cap`, `turned_off_sources`), `runner` (`ollama`, `configured`, `none`), `calls` (0 or 1), `miss_event_ids`, `learned_item_id`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `runner` |
+| `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`learned`, `nothing_found`, `failed`, `turned_off_cap`, `turned_off_sources`), `runner` (`configured`, `none`), `calls` (0 or 1), `miss_event_ids`, `learned_item_id`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `runner` |
 
 ### Item ids
 
@@ -211,13 +211,12 @@ When a prompt asked for a job no how node covers, the ask writes one `miss`
   redacted), `sources` the cited observations. Plus one `layer3` run
   record. Both are ordinary `__top_of_mind__` observations, so they sync like
   every other top-of-mind row and the corpus appends the node.
-- **Spend.** Local Ollama first (loopback only, cloud models refused): free.
-  Else the user's own configured observer (TITANS' request path, summary tier),
-  only while today's paid runs on this computer (counted per device, from its own
-  run records, so the cap holds across restarts) are under
+- **Spend.** Always the user's own configured observer (TITANS' request path,
+  summary tier), only while today's runs on this computer (counted per device,
+  from its own run records, so the cap holds across restarts) are under
   `CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY` (default 5, 0 to 50; 0 means
-  Ollama only) and observer health is fine. One request of about 3,750 tokens
-  in, a few hundred out.
+  no runs; the key keeps its name for compatibility) and observer health is
+  fine. One request of about 3,750 tokens in, a few hundred out.
 - **Not twice.** A job learned, or searched with nothing found on this device,
   in the last 7 days is skipped; after that a new miss re-learns into the same
   node. The words never decide that a job is covered: the model's miss does.

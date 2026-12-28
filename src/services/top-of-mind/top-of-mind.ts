@@ -299,8 +299,8 @@ export interface TopOfMindObservationRecord {
 /** How a layer 3 run ended (the run record's `outcome`). */
 export const TOP_OF_MIND_LAYER3_OUTCOMES = ['learned', 'nothing_found', 'failed', 'turned_off_cap', 'turned_off_sources'] as const;
 export type TopOfMindLayer3Outcome = typeof TOP_OF_MIND_LAYER3_OUTCOMES[number];
-/** Who answered a layer 3 run: the local Ollama daemon, the user's own configured observer, or nobody. */
-export const TOP_OF_MIND_LAYER3_RUNNERS = ['ollama', 'configured', 'none'] as const;
+/** Who answered a layer 3 run: the user's own configured observer, or nobody. */
+export const TOP_OF_MIND_LAYER3_RUNNERS = ['configured', 'none'] as const;
 export type TopOfMindLayer3Runner = typeof TOP_OF_MIND_LAYER3_RUNNERS[number];
 
 /**

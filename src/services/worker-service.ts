@@ -242,7 +242,6 @@ import { AdvisorRoutes } from './worker/http/routes/AdvisorRoutes.js';
 import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
 import { TopOfMindRoutes } from './worker/http/routes/TopOfMindRoutes.js';
 import { TopOfMindLayer3Service } from './top-of-mind/layer3.js';
-import { localChatObserver } from './history-import/local-observer.js';
 import { readObserverHealth } from '../shared/observer-health.js';
 import { PersonalAiRoutes } from './worker/http/routes/PersonalAiRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
@@ -508,7 +507,6 @@ export class WorkerService implements WorkerRef {
     this.topOfMindLayer3 = new TopOfMindLayer3Service({
       store: () => this.dbManager.getSessionStore(),
       settings: () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH),
-      localObserver: () => localChatObserver(),
       configured: () => this.sessionManager.getConversationObserver(),
       readHealth: () => readObserverHealth(),
       hasActiveOrPendingWork: id => this.sessionManager.hasActiveOrPendingWork(id),

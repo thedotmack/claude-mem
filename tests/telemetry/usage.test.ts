@@ -111,11 +111,11 @@ describe('usage-shape properties', () => {
 
   it('says how a layer 3 decision ended and what it cost, in closed values and counts only', () => {
     const learned = scrubProperties(topOfMindLayer3Properties({
-      outcome: 'learned', runner: 'ollama', durationMs: 4200.4, calls: 1, evidenceEvents: 9, evidenceChars: 8_100,
+      outcome: 'learned', runner: 'configured', durationMs: 4200.4, calls: 1, evidenceEvents: 9, evidenceChars: 8_100,
       usage: { inputTokens: 3_100, outputTokens: 180 },
     }));
     expect(learned).toEqual({
-      outcome: 'learned', layer3_runner: 'ollama', duration_ms: 4200, layer3_calls: 1, evidence_events: 9, evidence_chars: 8_100,
+      outcome: 'learned', layer3_runner: 'configured', duration_ms: 4200, layer3_calls: 1, evidence_events: 9, evidence_chars: 8_100,
       tokens_input: 3_100, tokens_output: 180,
     });
     // No tokens or cost unless reported; never an estimate.

@@ -10,7 +10,7 @@ import { topOfMindJobKey } from '../../../src/services/top-of-mind/layer3-store.
 import {
   LAYER3_MAX_PENDING, LAYER3_MAX_WAITING, LAYER3_SOURCES_CHECK_MS, TopOfMindLayer3Service, type Layer3ServiceDeps,
 } from '../../../src/services/top-of-mind/layer3.js';
-import type { ChatObserver } from '../../../src/services/history-import/replay.js';
+import type { ConversationObserverInput } from '../../../src/services/worker/conversation-observation.js';
 
 const CONTENT = 'content-svc';
 /** Top of mind on, capture and the archive on (their shipped defaults). */
@@ -25,17 +25,17 @@ let busyChecks: number[];
 let busy: (id: number) => boolean;
 let wrote: number;
 
-const observer: ChatObserver = {
-  model: 'local-test',
-  async observe(_system, evidence) { calls++; return answer(evidence); },
+/** The user's own configured observer, stubbed: it gets the evidence JSON after the instructions. */
+const observer = async (input: ConversationObserverInput) => {
+  calls++;
+  return { text: answer(input.prompt.slice(input.prompt.indexOf('{"job"'))) };
 };
 
 function service(overrides: Partial<Layer3ServiceDeps> = {}): TopOfMindLayer3Service {
   return new TopOfMindLayer3Service({
     store: () => store,
     settings: () => ON,
-    localObserver: async () => observer,
-    configured: () => null,
+    configured: () => observer,
     readHealth: () => null,
     hasActiveOrPendingWork: id => { busyChecks.push(id); return busy(id); },
     isShuttingDown: () => shuttingDown,
@@ -99,7 +99,7 @@ describe('TopOfMindLayer3Service', () => {
     expect(layer3.pendingCount()).toBe(2);
     await layer3.runNow();
     expect(calls).toBe(1);
-    expect(captured).toEqual([expect.objectContaining({ outcome: 'nothing_found', layer3_runner: 'ollama', layer3_calls: 1 })]);
+    expect(captured).toEqual([expect.objectContaining({ outcome: 'nothing_found', layer3_runner: 'configured', layer3_calls: 1 })]);
     expect(layer3.pendingCount()).toBe(0);
     expect(wrote).toBe(1);
   });
@@ -214,12 +214,12 @@ describe('TopOfMindLayer3Service', () => {
     expect(layer3.pendingCount()).toBe(0);
   });
 
-  it('pays again for a job searched with nothing found 8 days ago, but not 2 days ago', async () => {
+  it('runs again for a job searched with nothing found 8 days ago, but not 2 days ago', async () => {
     archivedTurn(1);
     archivedTurn(2);
     const record = (at: number) => writeTopOfMindObservation(store, {
       v: 1, event: 'layer3', event_id: `run-${at}`, at_epoch: at,
-      layer3: { job: 'rotate the signing key', key: topOfMindJobKey('rotate the signing key'), outcome: 'nothing_found', runner: 'ollama', calls: 1, miss_event_ids: [] },
+      layer3: { job: 'rotate the signing key', key: topOfMindJobKey('rotate the signing key'), outcome: 'nothing_found', runner: 'configured', calls: 1, miss_event_ids: [] },
     }, { title: 'Top of mind: layer 3', narrative: 'Layer 3 nothing found' });
     record(Date.now() - 2 * 86_400_000);
     miss(1);

@@ -8,15 +8,14 @@
  * observation the next question reads. Each run is also one `layer3` record on
  * the timeline. Only a real miss starts it; "nothing applies" writes no miss.
  *
- * Spend: one model call per run, none when skipped, no retries. Local Ollama
- * first (free); else the user's own configured observer, within a daily cap.
+ * Spend: one model call per run, none when skipped, no retries. Every run uses
+ * the user's own configured observer, within a daily cap per computer.
  */
 import { randomUUID } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
-import { z } from 'zod';
 import { hasTranscriptArchive, readArchivedTurn, searchArchivedEvents, type ArchiveEvent } from '../sqlite/transcript-archive.js';
-import { DreamError, extractionFormat, verify } from '../history-import/dynamic-observation.js';
-import type { ChatObserver, ChatObserverUsage } from '../history-import/replay.js';
+import { DreamError, verify } from '../history-import/dynamic-observation.js';
+import type { ChatObserverUsage } from '../history-import/replay.js';
 import type { ConversationObserverCall } from '../worker/conversation-observation.js';
 import { isObserverQuotaCooldownActive, isObserverUnhealthy, type ObserverHealthState } from '../../shared/observer-health.js';
 import { redactSecrets } from '../telemetry/error-scrub.js';
@@ -30,7 +29,7 @@ import {
   type TopOfMindStore,
 } from './top-of-mind.js';
 import {
-  findTurnMiss, layer3RunListsMiss, learnedNodeKey, missEventIdsWithKey, paidLayer3RunsSince, recentLayer3Runs, topOfMindJobKey,
+  findTurnMiss, layer3RunListsMiss, learnedNodeKey, missEventIdsWithKey, layer3RunsSince, recentLayer3Runs, topOfMindJobKey,
 } from './layer3-store.js';
 import { isTopOfMindEnabled } from './ask.js';
 import { isTranscriptArchiveEnabled } from '../../shared/archived-turn.js';
@@ -55,22 +54,22 @@ export const LAYER3_MIN_QUOTE_CHARS = 24;
 const LAYER3_MAX_TITLES = 8;
 /** At most this many learned nodes are on at once: every how node is in every question. */
 export const LAYER3_MAX_LEARNED_NODES = 30;
-/** A job learned or searched with nothing found is not paid for again for this long. */
+/** A job learned or searched with nothing found is not run again for this long. */
 export const LAYER3_SPEND_DEDUPE_MS = 7 * 86_400_000;
-/** The paid cap's default: runs a day on the configured observer (provisional, pending the owner's answer). */
-export const LAYER3_DEFAULT_MAX_PAID_PER_DAY = 5;
-/** The paid cap's ceiling, the same as an explicit recovery's `--max-paid-sends` (observer-coverage.ts). */
-export const LAYER3_MAX_PAID_PER_DAY_LIMIT = 50;
+/** The daily cap's default: layer 3 runs a day, per computer, on the user's own observer. */
+export const LAYER3_DEFAULT_MAX_RUNS_PER_DAY = 5;
+/** The daily cap's ceiling, the same as an explicit recovery's `--max-paid-sends` (observer-coverage.ts). */
+export const LAYER3_MAX_RUNS_PER_DAY_LIMIT = 50;
 
 /**
- * CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY, read one way: a whole number
- * 0 to 50 (above 50 reads as 50); anything else reads as the default, 5. 0
- * means Ollama only.
+ * CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY (the key is kept for
+ * compatibility), read one way: a whole number 0 to 50 (above 50 reads as
+ * 50); anything else reads as the default, 5. 0 means no runs.
  */
-export function layer3PaidCap(value: unknown): number {
+export function layer3DailyCap(value: unknown): number {
   const raw = String(value ?? '').trim();
-  if (!/^\d+$/.test(raw)) return LAYER3_DEFAULT_MAX_PAID_PER_DAY;
-  return Math.min(LAYER3_MAX_PAID_PER_DAY_LIMIT, Number(raw));
+  if (!/^\d+$/.test(raw)) return LAYER3_DEFAULT_MAX_RUNS_PER_DAY;
+  return Math.min(LAYER3_MAX_RUNS_PER_DAY_LIMIT, Number(raw));
 }
 
 /** CLAUDE_MEM_TOP_OF_MIND_LAYER3: on unless set to 'false'. */
@@ -87,9 +86,6 @@ const LAYER3_SYSTEM = [
   'Reply with JSON only: {"findings":[{"text":"<step>","evidence":[{"eventId":<id>,"quote":"<exact quote>"}],"sourceObservationIds":[]}]}',
 ].join('\n');
 
-/** The JSON Schema Ollama is constrained to: the archive's own findings format. */
-const FINDINGS_SCHEMA = z.toJSONSchema(extractionFormat) as object;
-
 /** The turn a miss pointed to, as the trigger knows it. */
 export interface Layer3Turn {
   sessionDbId: number;
@@ -100,11 +96,9 @@ export interface Layer3Turn {
 
 export interface Layer3Deps {
   store: TopOfMindStore;
-  /** The cap setting's raw value. */
-  maxPaidPerDay: () => unknown;
-  /** A local Ollama observer; throws when none is installed or reachable. */
-  localObserver: () => Promise<ChatObserver>;
-  /** The user's own configured observer (TITANS' request path), or null. */
+  /** The daily cap setting's raw value. */
+  maxRunsPerDay: () => unknown;
+  /** The user's own configured observer (TITANS' request path), or null: the only runner. */
   configured: () => ConversationObserverCall | null | undefined;
   readHealth: () => ObserverHealthState | null;
   now?: () => number;
@@ -307,7 +301,7 @@ export function groundedFindings<T extends { evidence: Array<{ eventId: number; 
 /**
  * One layer 3 run for one real miss. Skips first, at no cost: a job the owner
  * turned off, a job learned or searched with nothing found in the last 7 days,
- * no archived evidence, no runner, the paid cap, an unhealthy observer. Then
+ * no archived evidence, no observer, the daily cap, an unhealthy observer. Then
  * one model call, checked quotes, and the writes in one transaction.
  */
 export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfMindMiss): Promise<Layer3Result> {
@@ -346,36 +340,22 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   });
   const sized = { evidenceEvents: page.events.length, evidenceChars: page.chars };
 
-  // Local Ollama first: free. Else the user's own observer, within the daily cap.
-  let local: ChatObserver | null = null;
-  try { local = await deps.localObserver(); }
-  catch { local = null; }
-  let runner: TopOfMindLayer3Runner = 'none';
-  let ask: (() => Promise<{ text: string; usage?: ChatObserverUsage }>) | null = null;
-  if (local) {
-    runner = 'ollama';
-    ask = async () => {
-      let usage: ChatObserverUsage | undefined;
-      const text = await local!.observe(LAYER3_SYSTEM, evidence, FINDINGS_SCHEMA, reported => { usage = reported; });
-      return { text, usage };
-    };
-  } else {
-    const cap = layer3PaidCap(deps.maxPaidPerDay());
-    const configured = deps.configured();
-    if (cap === 0 || !configured) return result('skipped_no_runner', sized);
-    if (paidLayer3RunsSince(db, localMidnight(now)) >= cap) return result('skipped_capped', sized);
-    const health = deps.readHealth();
-    if (isObserverUnhealthy(health) || isObserverQuotaCooldownActive(health, now)) return result('skipped_unhealthy', sized);
-    runner = 'configured';
-    ask = async () => {
-      const reply = await configured({
-        sessionDbId: turn.sessionDbId, contentSessionId: turn.contentSessionId, project: session.project,
-        platformSource: session.platform_source ?? turn.platformSource, promptNumber: turn.promptNumber,
-        prompt: `${LAYER3_SYSTEM}\n\n${evidence}`, purpose: 'top_of_mind_layer3',
-      });
-      return { text: reply.text, usage: reply.usage };
-    };
-  }
+  // The user's own observer, within the daily cap per computer.
+  const cap = layer3DailyCap(deps.maxRunsPerDay());
+  const configured = deps.configured();
+  if (cap === 0 || !configured) return result('skipped_no_runner', sized);
+  if (layer3RunsSince(db, localMidnight(now)) >= cap) return result('skipped_capped', sized);
+  const health = deps.readHealth();
+  if (isObserverUnhealthy(health) || isObserverQuotaCooldownActive(health, now)) return result('skipped_unhealthy', sized);
+  const runner: TopOfMindLayer3Runner = 'configured';
+  const ask = async (): Promise<{ text: string; usage?: ChatObserverUsage }> => {
+    const reply = await configured({
+      sessionDbId: turn.sessionDbId, contentSessionId: turn.contentSessionId, project: session.project,
+      platformSource: session.platform_source ?? turn.platformSource, promptNumber: turn.promptNumber,
+      prompt: `${LAYER3_SYSTEM}\n\n${evidence}`, purpose: 'top_of_mind_layer3',
+    });
+    return { text: reply.text, usage: reply.usage };
+  };
 
   const missEventIds = [...new Set([miss.eventId, ...missEventIdsWithKey(db, key)])].slice(0, 50);
   const base: TopOfMindLayer3Record = { job, key, runner, calls: 1, miss_event_ids: missEventIds };
@@ -441,7 +421,7 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
       writeRunRecord(store, { ...base, outcome: 'learned' satisfies TopOfMindLayer3Outcome, learned_item_id: learnedItemId }, at);
     }).immediate();
   } catch (error) {
-    // The paid call happened but its writes rolled back: a `failed` record still counts it toward the cap and keeps it on the timeline.
+    // The call happened but its writes rolled back: a `failed` record still counts it toward the cap and keeps it on the timeline.
     learnedItemId = null;
     logger.warn('WORKER', 'top of mind layer 3: the learned node could not be saved; recording the run as failed', {
       error: error instanceof Error ? error.message : String(error),
@@ -454,7 +434,7 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   }
   turnedOff.push(...capOff);
   if (!learnedItemId) {
-    // The owner turned the job off while the call ran: nothing is written but the paid call's record, `failed` on the timeline and in telemetry alike.
+    // The owner turned the job off while the call ran: nothing is written but the call's record, `failed` on the timeline and in telemetry alike.
     writeRunRecord(store, { ...base, outcome: 'failed' }, at);
     return result('failed', { ...sized, runner, calls: 1, usage: reply.usage, wrote: true });
   }
@@ -484,7 +464,6 @@ export interface Layer3Settings {
 export interface Layer3ServiceDeps {
   store: () => TopOfMindStore;
   settings: () => Layer3Settings;
-  localObserver: () => Promise<ChatObserver>;
   configured: () => ConversationObserverCall | null | undefined;
   readHealth: () => ObserverHealthState | null;
   /** Whether the turn's session still has observer work queued or running. */
@@ -641,8 +620,8 @@ export class TopOfMindLayer3Service {
       const settings = this.deps.settings();
       if (!this.enabled(settings)) { this.capture({ outcome: 'skipped_disabled' }); return; }
       const result = await runLayer3({
-        store, maxPaidPerDay: () => settings.CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY,
-        localObserver: this.deps.localObserver, configured: this.deps.configured, readHealth: this.deps.readHealth,
+        store, maxRunsPerDay: () => settings.CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY,
+        configured: this.deps.configured, readHealth: this.deps.readHealth,
         now: this.deps.now,
       }, turn, miss);
       for (const outcome of result.turnedOff) this.capture({ outcome, runner: 'none' });

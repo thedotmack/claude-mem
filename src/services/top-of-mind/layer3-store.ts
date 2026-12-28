@@ -130,8 +130,8 @@ export function layer3RunListsMiss(db: Database, missEventId: string): boolean {
   `).get(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE, missEventId);
 }
 
-/** Paid runs this device made at or after `sinceEpoch`: run records with the configured observer as runner. */
-export function paidLayer3RunsSince(db: Database, sinceEpoch: number): number {
+/** Runs this device made on its own observer at or after `sinceEpoch` (the daily cap): run records with the configured observer as runner. */
+export function layer3RunsSince(db: Database, sinceEpoch: number): number {
   const row = db.prepare(`
     SELECT COUNT(*) AS n FROM observations
     WHERE project = ? AND type = ? AND origin_device_id IS NULL AND ${eventIs('layer3')}
