@@ -20,8 +20,9 @@ import { sanitizeToolErrorMetadataForExport } from '../../shared/tool-error-qual
 import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import { KEYWORD_FALLBACK_NOTICE, type MeaningSearchCoverage, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { epochMs } from '../../shared/epoch-ms.js';
+import { isCalendarDatePrefix } from '../../shared/date-bounds.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
-import { formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens, parseJsonArray } from '../../shared/timeline-formatting.js';
+import { createTimelineDateFormatters, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens, parseJsonArray } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
 import {
@@ -46,6 +47,24 @@ import { paths } from '../../shared/paths.js';
  * (`progressive-search.ts`); the direct route keeps a wider but finite window.
  */
 const TIMELINE_MAX_DEPTH = 50;
+
+// A heading can recur in ranked results. Merging nonadjacent rows under its
+// first occurrence would move a lower-ranked match ahead of a better one.
+function groupAdjacent<T>(rows: T[], keyOf: (row: T) => string): [string, T[]][] {
+  const groups: [string, T[]][] = [];
+  for (const row of rows) {
+    const key = keyOf(row);
+    const last = groups.at(-1);
+    if (last && last[0] === key) last[1].push(row);
+    else groups.push([key, [row]]);
+  }
+  return groups;
+}
+
+function adjacentSearchDays<T extends { created_at: string }>(rows: T[]) {
+  const { formatDate } = createTimelineDateFormatters();
+  return groupAdjacent(rows, row => formatDate(row.created_at));
+}
 
 /** The saved fields in full: no other tool opens a summary, so text cut here could not be read. */
 function summaryAnchorDetails(summary: SessionSummarySearchResult): string[] {
@@ -426,7 +445,8 @@ export class SearchManager {
     vectorResults: SearchResults,
     observationOptions: any,
     options: any,
-    scope: { searchObservations: boolean; searchSessions: boolean; searchPrompts: boolean }
+    scope: { searchObservations: boolean; searchSessions: boolean; searchPrompts: boolean },
+    keywordMatchIds?: StrategySearchResult['keywordMatchIds'],
   ): Promise<SearchResults> {
     const limit = options.limit || SEARCH_CONSTANTS.DEFAULT_LIMIT;
     const readEpoch = epochMs;
@@ -434,7 +454,13 @@ export class SearchManager {
       dateOrder === 'date_desc'
         ? readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id
         : readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id;
-    const mergeByDate = <T extends { id: number; created_at_epoch: number }>(vectorRows: T[], keywordRows: T[]): T[] => {
+    const mergeByDate = <T extends { id: number; created_at_epoch: number }>(
+      category: SearchCategory, vectorRows: T[], keywordRows: T[],
+    ): T[] => {
+      // Deduplication keeps the vector row, so record its keyword match before the union.
+      if (keywordMatchIds) {
+        for (const row of keywordRows) keywordMatchIds[category].add(row.id);
+      }
       const rowsById = new Map<number, T>();
       for (const row of [...vectorRows, ...keywordRows]) {
         if (!rowsById.has(row.id)) rowsById.set(row.id, row);
@@ -444,17 +470,17 @@ export class SearchManager {
 
     return {
       observations: scope.searchObservations
-        ? mergeByDate(vectorResults.observations, this.contextReader
+        ? mergeByDate('observations', vectorResults.observations, this.contextReader
             ? await this.contextReader.searchObservations(query, { ...observationOptions, orderBy: dateOrder, limit })
             : this.sessionSearch.searchObservations(query, { ...observationOptions, orderBy: dateOrder, limit }))
         : vectorResults.observations,
       sessions: scope.searchSessions
-        ? mergeByDate(vectorResults.sessions, this.contextReader
+        ? mergeByDate('sessions', vectorResults.sessions, this.contextReader
             ? await this.contextReader.searchSessions(query, { ...options, orderBy: dateOrder, limit })
             : this.sessionSearch.searchSessions(query, { ...options, orderBy: dateOrder, limit }))
         : vectorResults.sessions,
       prompts: scope.searchPrompts
-        ? mergeByDate(vectorResults.prompts, this.contextReader
+        ? mergeByDate('prompts', vectorResults.prompts, this.contextReader
             ? await this.contextReader.searchUserPrompts(query, { ...options, orderBy: dateOrder, limit })
             : this.sessionSearch.searchUserPrompts(query, { ...options, orderBy: dateOrder, limit }))
         : vectorResults.prompts,
@@ -677,10 +703,12 @@ export class SearchManager {
 
         if (dateOrdered) {
           const pageOptions = { ...options, offset: 0, limit: end };
+          if (includeScores) keywordMatchIds ??= { observations: new Set(), sessions: new Set(), prompts: new Set() };
           ({ observations, sessions, prompts } = await this.mergeKeywordMatchesByDate(
             query, options.orderBy, { observations, sessions, prompts },
             { ...pageOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) },
             { ...pageOptions, files }, { searchObservations, searchSessions, searchPrompts },
+            includeScores ? keywordMatchIds : undefined,
           ));
         }
         // The mixed text index needs each ranked prefix until the kinds are combined.
@@ -882,13 +910,9 @@ export class SearchManager {
     }
 
     const cwd = process.cwd();
-    const resultsByDate = groupByDate(
-      limitedResults,
-      item => item.created_at,
-      // Date orders render their day groups in that order; relevance-ordered results keep the
-      // order in which each day's first (most relevant) result appears.
-      { order: options.orderBy === 'date_desc' ? 'desc' : options.orderBy === 'date_asc' ? 'asc' : 'first-seen' }
-    );
+    const resultsByDate = dateOrdered
+      ? groupByDate(limitedResults, item => item.created_at, { order: options.orderBy === 'date_desc' ? 'desc' : 'asc' })
+      : adjacentSearchDays(limitedResults);
 
     const lines: string[] = [];
     const observationCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'observation').length : observations.length;
@@ -903,25 +927,11 @@ export class SearchManager {
       lines.push(`### ${day}`);
       lines.push('');
 
-      const fileGroups: Array<{ file: string; rows: CombinedResult[] }> = [];
-      const groupsByFile = new Map<string, (typeof fileGroups)[number]>();
-      for (const result of dayResults) {
-        let file = 'General';
-        if (result.type === 'observation') {
-          file = extractFirstFile(result.data.files_modified, cwd, result.data.files_read);
-        }
-        // A date-ordered result can revisit a file. Only combine adjacent rows
-        // in that case, or the file heading would pull a later row out of order.
-        let group = dateOrdered ? fileGroups.at(-1) : groupsByFile.get(file);
-        if (group?.file !== file) {
-          group = { file, rows: [] };
-          fileGroups.push(group);
-          if (!dateOrdered) groupsByFile.set(file, group);
-        }
-        group.rows.push(result);
-      }
+      const fileGroups = groupAdjacent(dayResults, result => result.type === 'observation'
+        ? extractFirstFile(result.data.files_modified, cwd, result.data.files_read)
+        : 'General');
 
-      for (const { file, rows: fileResults } of fileGroups) {
+      for (const [file, fileResults] of fileGroups) {
         lines.push(`**${file}**`);
         lines.push(this.formatter.formatSearchTableHeader());
 
@@ -1083,7 +1093,7 @@ export class SearchManager {
         timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project), branchScope);
       } else {
         const date = new Date(anchor);
-        if (isNaN(date.getTime())) {
+        if (isNaN(date.getTime()) || !isCalendarDatePrefix(anchor.trim())) {
           return {
             content: [{
               type: 'text' as const,
@@ -1188,10 +1198,7 @@ export class SearchManager {
       };
     }
 
-    // Relevance-ordered results: only add day headers, never
-    // reorder into chronological groups, or the most relevant match could
-    // print below a less relevant but more recent one.
-    const resultsByDate = groupByDate(results, obs => obs.created_at, { order: 'first-seen' });
+    const resultsByDate = adjacentSearchDays(results);
 
     const lines: string[] = [];
     if (keywordFallback) lines.push(KEYWORD_FALLBACK_NOTICE);

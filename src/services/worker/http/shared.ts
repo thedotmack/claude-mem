@@ -2,6 +2,7 @@
 import { logger } from '../../../utils/logger.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { DatabaseManager } from '../DatabaseManager.js';
+import type { SessionStore } from '../../sqlite/SessionStore.js';
 import type { SessionEventBroadcaster } from '../events/SessionEventBroadcaster.js';
 import type { SessionCompletionHandler } from '../session/SessionCompletionHandler.js';
 import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload, stripMemoryTags } from '../../../utils/tag-stripping.js';
@@ -392,6 +393,9 @@ export async function ingestSessionInit(
   }
 
   const nativePromptId = payload.nativePromptId;
+  // Both live paths know the submitting thread. A transcript import can
+  // have a native turn ID without that evidence.
+  const submittedByAgentId = payload.agentId ?? MAIN_THREAD_AGENT_ID;
   const normalizedSdkPrompt = cleanedPrompt.startsWith('/') ? cleanedPrompt.substring(1) : cleanedPrompt;
   // A native slash-only ask is still a real turn. Keep its cleaned text
   // when SDK normalization would erase it; legacy normalization is unchanged.
@@ -399,7 +403,8 @@ export async function ingestSessionInit(
   let nativeAnchor: { id: number; promptNumber: number; duplicate: boolean } | undefined;
   if (nativePromptId) {
     try {
-      nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER, { createdAtEpoch: payload.enqueuedAtEpochMs });
+      nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt,
+        rawPrompt || MEDIA_PROMPT_PLACEHOLDER, { createdAtEpoch: payload.enqueuedAtEpochMs, submittedByAgentId });
     } catch (error) {
       if (error instanceof Error && error.message === 'Native prompt identity was reused with different text') {
         return { status: 'conflict', error: error.message };
@@ -499,7 +504,7 @@ export async function ingestSessionInit(
     store.reopenCompletedSession(sessionDbId);
     savedUserPromptId = store.saveUserPrompt(
       contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, payload.enqueuedAtEpochMs,
-      telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID,
+      submittedByAgentId,
     );
   }
   // Saved: the hand-off point. Synchronously, before the generator kick.
@@ -622,7 +627,15 @@ export function liveEventTime(eventOccurredAtEpochMs: number | null | undefined,
   return delayMs >= 0 && delayMs <= LIVE_CAPTURE_DELAY_MAX_MS ? eventOccurredAtEpochMs : undefined;
 }
 
+function missingCodexPrompt(
+  store: SessionStore, sessionDbId: number | null, promptNumber: number, platform: string, id: unknown,
+): boolean {
+  return platform === 'codex' && typeof id === 'string' && /^codex-turn:[\w-]{1,128}:[a-f0-9]{64}$/.test(id)
+    && (sessionDbId === null || !store.hasNativePrompt(sessionDbId, promptNumber, id));
+}
+
 export interface ObservationPayload {
+  unconfirmedCodexPromptId?: string;
   contentSessionId: string;
   toolName: string;
   /** Host spelling before semantic normalization, used only for exclusion matching. */
@@ -707,6 +720,9 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
       const telemetryStore = dbManager.getSessionStore();
       const knownSession = telemetryStore.findSessionDbIdByContentSessionId(payload.contentSessionId, platformSource);
       const promptNumber = telemetryStore.getPromptNumberFromUserPrompts(payload.contentSessionId, knownSession ?? undefined, payload.enqueuedAtEpochMs);
+      if (missingCodexPrompt(telemetryStore, knownSession, promptNumber, platformSource, payload.unconfirmedCodexPromptId)) {
+        return { ok: true, status: 'skipped', reason: 'codex_prompt_unavailable' };
+      }
       // Missing prompt capture is not evidence that this turn is public.
       const publicPrompt = knownSession === null ? null
         : telemetryStore.getUserPrompt(payload.contentSessionId, promptNumber, knownSession);
@@ -802,6 +818,10 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   );
   if (!privacy.allow) {
     return { ok: true, status: 'skipped', reason: 'private' };
+  }
+
+  if (missingCodexPrompt(store, sessionDbId, promptNumber, platformSource, payload.unconfirmedCodexPromptId)) {
+    return { ok: true, status: 'skipped', reason: 'codex_prompt_unavailable' };
   }
 
   if (!trackedTool && privacy.prompt.trim() && isPublicWorkStateTurn(store.db, telemetryAttribution)) {
@@ -1012,6 +1032,7 @@ export type SessionIngestOutcome =
   | { status: 'unknown_session' };
 
 export interface SummarizePayload {
+  unconfirmedCodexPromptId?: string;
   transcriptTurn?: TranscriptTurn;
   contentSessionId: string;
   /** Already normalized (normalizePlatformSource). */
@@ -1103,6 +1124,10 @@ export async function ingestSummarize(
   );
   if (!privacy.allow) {
     return { status: 'skipped', reason: 'private' };
+  }
+
+  if (missingCodexPrompt(store, sessionDbId, promptNumber, platformSource, payload.unconfirmedCodexPromptId)) {
+    return { status: 'skipped', reason: 'codex_prompt_unavailable' };
   }
 
   const cleanedLastAssistantMessage = payload.lastAssistantMessage

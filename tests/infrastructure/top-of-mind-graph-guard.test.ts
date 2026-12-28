@@ -1,7 +1,8 @@
 // The how-to graph used in tests is a test fixture only. Nothing that ships
 // (src/, plugin/, cowork/) may name it, read it, or carry its text, and nothing
-// but the import route may load a graph into anyone's memory. The top-of-mind
-// model calls use the shared model setting, never a dated model id.
+// but the import route, and the owner's own me.md once they put it in top of
+// mind, may load a graph into anyone's memory. The top-of-mind model calls use
+// the shared model setting, never a dated model id.
 import { describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -45,11 +46,13 @@ describe('the how-to graph fixture stays a test fixture', () => {
     expect(shippedLinesMatching(String.raw`from ['"][./]*tests/`, ['src'])).toEqual([]);
   });
 
-  it('is loaded into memory only by the import route', () => {
+  it('is loaded into memory only by the import route and the owner\'s own me.md', () => {
     const callers = shippedLinesWith('importTopOfMindGraph(', ['src'])
       .filter(line => !line.startsWith('src/services/top-of-mind/import-graph.ts:'));
-    expect(callers.length).toBe(1);
-    expect(callers[0]).toStartWith('src/services/worker/http/routes/TopOfMindRoutes.ts:');
+    expect([...new Set(callers.map(line => line.split(':')[0]))].sort()).toEqual([
+      'src/services/personal-ai/top-of-mind-link.ts',
+      'src/services/worker/http/routes/TopOfMindRoutes.ts',
+    ]);
   });
 });
 

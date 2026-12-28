@@ -75,6 +75,70 @@ async function drain(append: string | Buffer = '', path = file) {
 
 const childEvents = [[child, '/child', 'new'], [child, '/child', 'after'], [child, '/child', 'summary']];
 
+const native = line('session_meta', { id: child, cwd: '/child' });
+const imported = 'external-import-turn-1';
+const startTurn = (turn_id: string) => line('event_msg', { type: 'task_started', turn_id });
+const completeTurn = (turn_id: string) => line('event_msg', { type: 'task_complete', turn_id });
+const importedPrefix = startTurn(imported) + line('turn_context', { cwd: '/old' }) + prompt('copied') + call('old');
+
+it('keeps a Codex Desktop import out of capture across a restart, including its workspace and tools', async () => {
+  await start(native + importedPrefix);
+  expect(events).toEqual([]);
+  watcher.stop();
+  await start();
+  await drain(result('old') + tool('copied') + completeTurn(imported) + prompt('new') + tool('after') + end);
+  expect(events).toEqual(childEvents);
+});
+
+it('resumes native work after an interrupted import without applying a late imported completion', async () => {
+  await start(header + copy + settings(child) + importedPrefix);
+  await drain(startTurn('next') + prompt('new') + call('after') + completeTurn(imported) + result('after') + end);
+  expect(events).toEqual(childEvents);
+});
+
+it('recognizes an import already underway at first watch without replaying compressed history', async () => {
+  file += '.zstd';
+  await start(zstdCompressSync(Buffer.from(native + importedPrefix)), true);
+  await drain(zstdCompressSync(Buffer.from(prompt('still copied') + completeTurn(imported) + fresh)));
+  expect(events).toEqual(childEvents);
+});
+
+it('discards imported calls and cwd at an old cursor but preserves native context', async () => {
+  const prefix = native + line('turn_context', { cwd: '/here' }) + importedPrefix;
+  saveWatchState(join(root, 'state.json'), {
+    offsets: { [file]: Buffer.byteLength(prefix) },
+    cwds: { [file]: '/old' },
+    pendingTools: { [file]: { [`codex:${child}`]: { old: { toolName: 'exec_command' } } } },
+  });
+  await start(prefix + completeTurn(imported) + result('old') + prompt('now'));
+  expect(events).toEqual([[child, '/here', 'now']]);
+});
+
+it('keeps the native call after an import at a legacy checkpoint in its actual workspace', async () => {
+  const prefix = native + importedPrefix + completeTurn(imported) + startTurn('next') + call('new');
+  saveWatchState(join(root, 'state.json'), {
+    offsets: { [file]: Buffer.byteLength(prefix) },
+    cwds: { [file]: '/old' },
+    pendingTools: { [file]: { [`codex:${child}`]: { new: { toolName: 'exec_command' } } } },
+  });
+  await start(prefix + line('turn_context', { cwd: '/moved' }) + result('new'));
+  expect(events).toEqual([[child, '/child', 'new']]);
+});
+
+it('drops an interrupted import when the transcript is replaced', async () => {
+  await start(native + startTurn(imported));
+  const replacement = join(root, 'replacement');
+  writeFileSync(replacement, line('session_meta', { id: parent, cwd: '/other' }) + prompt('replacement'));
+  renameSync(replacement, file);
+  await drain();
+  expect(events).toEqual([[parent, '/other', 'replacement']]);
+});
+
+it('does not apply Codex import markers to other schemas', async () => {
+  await start(native + startTurn(imported) + prompt('native'), false, { ...schema, name: 'other' });
+  expect(events).toEqual([[child, '/child', 'native']]);
+});
+
 it('ignores a nested fork header and its settings without suppressing a separate parent file', async () => {
   const other = join(root, `rollout-${parent}.jsonl`);
   writeFileSync(other, line('session_meta', { id: parent, cwd: '/parent' }));

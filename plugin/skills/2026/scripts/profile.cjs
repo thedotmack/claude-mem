@@ -44,4 +44,16 @@ function preferences(env = process.env, home = homedir()) {
     return { announcements: false, panel: false };
   }
 }
-module.exports = { ReviewError, dataDir, preferences };
+
+// Same folder as src/services/personal-ai/folder.ts: the environment, then the
+// active settings file, then ~/personal-ai. It counts as started once me.md is there.
+function personalAiStarted(env = process.env, home = homedir()) {
+  try {
+    const key = 'CLAUDE_MEM_PERSONAL_AI_DIR';
+    let dir = String(env[key] ?? settings(dataDir(home, env))[key] ?? '').trim();
+    if (dir === '~') dir = home;
+    else if (dir.startsWith('~/') || (process.platform === 'win32' && dir.startsWith('~\\'))) dir = join(home, dir.slice(2));
+    return fs.statSync(join(resolve(home, dir || 'personal-ai'), 'me.md')).isFile();
+  } catch { return false; }
+}
+module.exports = { ReviewError, dataDir, preferences, personalAiStarted };

@@ -221,6 +221,8 @@ const READY_BODY = {
 };
 const setupRequests: string[] = [];
 const signupRequests: Array<Record<string, unknown>> = [];
+/** cmem.ai's answer on saying that the trial needs no card. */
+let noCardWording = true;
 const unexpected: string[] = [];
 const pairingId = 'a'.repeat(32);
 const startOrigin = new URL(CMEM_INSTALLER_OAUTH_START_URL).origin;
@@ -230,6 +232,7 @@ const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: an
     if (url.includes('/api/setup/')) setupRequests.push(url.slice(workerBase.length));
     return realFetch(input, init);
   }
+  if (url === 'https://cmem.ai/api/public/trial-offer') return Response.json({ version: 1, noCardWording });
   if (url === signupUrl) {
     signupRequests.push(JSON.parse(String(init?.body)));
     return Response.json({ ok: true });
@@ -267,7 +270,7 @@ beforeEach(async () => {
   workerStartSessions.length = 0;
   workerStartSettings.length = 0;
   providerMenus.length = 0;
-  backgroundPolls = 0;
+  backgroundPolls = 0; noCardWording = true;
   fixtureWorkerResult = 'ready';
   providerAnswer = 'cmem';
   passwordAnswer = 'new-provider-key';
@@ -471,6 +474,19 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(existsSync(sessionPath)).toBe(false);
     expect(ranTasks).toContain('Claude Code: registering plugin');
     expect(unexpected).toEqual([]);
+    expect(lines.join('\n')).toContain('No card needed for your first trial.');
+  });
+
+  it('offers the trial without the no-card wording while cmem.ai has it switched off', async () => {
+    noCardWording = false;
+    const install = runInstallCommand({});
+    await waitForStage('waiting-for-choice');
+    await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+    await waitForStage('home-ready');
+    await browserPost('/api/setup/complete', {});
+    await install;
+    expect(lines.join('\n')).toContain('Try Cloud Sync and private Work View free for 30 days.');
+    expect(lines.join('\n')).not.toContain('No card needed');
   });
 
   it('clears an interrupted GUI hand-off before the worker starts', async () => {

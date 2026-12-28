@@ -147,6 +147,7 @@ endpoint or model you pinned yourself.
 | `atlara` | `https://api.atlara.ai/v1` | yes |
 | `flatkey` | `https://router.flatkey.ai/v1` | yes |
 | `voight` | `https://gateway.voight.xyz/v1` | yes |
+| `haryai` | `https://api.haryai.com/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `gmicloud` | `https://api.gmi-serving.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
@@ -439,8 +440,10 @@ Gemini stays one event per request, and OpenRouter has its own
 `CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE`.
 
 The observer takes up to that many events already waiting in the session's queue,
-without waiting to fill a batch. A different prompt number, agent ID/type, working
-directory, or a summary request ends the batch. Appended events must fit within
+without waiting to fill a batch. Another agent's events are passed over and
+wait for their own turn, so parallel subagents still batch. A summary request
+ends the batch, and so does the same agent's next event when its prompt number
+or working directory differs. Appended events must fit within
 twice the model's per-field character cap (32,000 characters at most, lower for
 small context windows). A large event that needs condensation waits for its own
 turn, and an event carrying images also waits for its own turn. The first event still uses the normal field-condensation path; the batching
@@ -1194,6 +1197,37 @@ it fails, not the content of prompts or answers. See
 sends `reasoning_effort: "none"`. Models that always think, such as
 `z-ai/glm-5.3-flash`, do not accept that value: set
 `CLAUDE_MEM_OPENAI_COMPAT_REASONING` to `on` for them.
+
+## HaryAI
+
+[HaryAI](https://haryai.com/en) is a third-party gateway for models from OpenAI,
+DeepSeek, Anthropic, MiniMax, Moonshot AI and others, at
+`https://api.haryai.com/v1`. Model ids are unprefixed, such as `gpt-6-luna` (the
+preset's default) or `deepseek-flash`, and are passed verbatim.
+`GET https://api.haryai.com/v1/models` lists them and needs the key; prices are
+on the [pricing page](https://haryai.com/en/pricing). Billing is per token from a
+prepaid balance. Keys come from the
+[dashboard](https://haryai.com/en/dashboard); setup notes are in
+[the HaryAI docs](https://haryai.com/en/docs/api).
+
+HaryAI is operated by JustOG Inc., a Delaware corporation, and its
+[terms](https://haryai.com/en/legal/terms) are governed by Delaware law.
+Observer inputs can include code and tool output. They go through HaryAI's
+gateway in Singapore to the provider that serves the model, which handles them
+under its own terms; HaryAI's policy does not name those providers. Its
+[privacy policy](https://haryai.com/en/legal/privacy) says it records usage
+numbers (tokens, model, timing, IP address), not prompts or responses.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "haryai",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your HaryAI key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "gpt-6-luna"
+}
+```
+
+The preset sends `reasoning_effort: "none"`, which `gpt-6-luna` accepts.
 
 ## Cheaper Inference
 

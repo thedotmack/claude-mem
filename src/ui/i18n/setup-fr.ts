@@ -433,6 +433,11 @@ export const setupFr: Record<string, string> = {
   'Couldn’t end the wait.': 'Impossible de terminer l’attente.',
   // Restored onboarding copy (pre-November 29).
   "No card needed for your first 30 days. Continue for $12/month if you choose.": "Profitez de vos 30 premiers jours sans carte. Vous pourrez ensuite continuer pour 12 $ par mois.",
+  "Your first 30 days are free, then $12/month. Cancel anytime.": "Vos 30 premiers jours sont gratuits, puis 12 $ par mois. Annulez à tout moment.",
+  "Monthly · 30 days free, then $12/month": "Mensuel · 30 jours gratuits, puis 12 $/mois",
+  "30 days free, then {amount}/month": "30 jours gratuits, puis {amount}/mois",
+  "After 30 days": "Après 30 jours",
+  "Your first charge is due when the trial ends. Cancel before then to pay nothing.": "Le premier paiement est dû à la fin de l’essai. Annulez avant cette date pour ne rien payer.",
   "Monthly · 30 days free, then $12/month if you continue": "Mensuel · 30 jours gratuits, puis 12 $/mois si vous continuez",
   "30 days free · {amount}/month if you continue": "30 jours gratuits · {amount}/mois si vous continuez",
   "If you continue after 30 days": "Si vous continuez après 30 jours",

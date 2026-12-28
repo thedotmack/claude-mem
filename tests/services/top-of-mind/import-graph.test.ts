@@ -132,6 +132,16 @@ describe('npx claude-mem top-of-mind import', () => {
     expect(out).toEqual(['Imported example-how-to v1: 14 added, 0 updated, 0 unchanged.']);
   });
 
+  it('imports the same graph when the file starts with a UTF-8 BOM', async () => {
+    const { posts, fetchImpl } = fake();
+    const text = readFileSync(FIXTURE_PATH, 'utf8');
+    const code = await runTopOfMindCommand(['import', FIXTURE_PATH], {
+      readFile: () => '\uFEFF' + text, fetchImpl, baseUrl: 'http://worker.test', log: () => {},
+    });
+    expect(code).toBe(0);
+    expect(posts).toEqual([{ graph: JSON.parse(text) }]);
+  });
+
   it('passes --off', async () => {
     const { posts, fetchImpl } = fake();
     await runTopOfMindCommand(['import', FIXTURE_PATH, '--off'], { fetchImpl, baseUrl: 'http://worker.test', log: () => {} });

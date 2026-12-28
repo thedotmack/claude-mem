@@ -113,6 +113,59 @@ describe('local transcript archive', () => {
     expect(searchArchivedEvents(store.db, { projects, query: '"canary" OR (', dateStart: at, dateEnd: at })).toHaveLength(1);
   });
 
+  const find = (word: string) => searchArchivedEvents(store.db, { projects, query: word });
+  // How every earlier release indexed an event.
+  const writeWithOldIndex = (text: string) => {
+    write(text);
+    const { id } = store.db.query('SELECT id FROM transcript_events').get() as { id: number };
+    store.db.query('DELETE FROM transcript_event_fts WHERE rowid=?').run(id);
+    store.db.query('INSERT INTO transcript_event_fts(rowid,body) VALUES(?,?)').run(id, text);
+  };
+  const thai = 'เมื่อวานรีสตาร์ทเซิร์ฟเวอร์แล้ว คิวการชำระเงินยังค้าง';
+
+  it('finds words in scripts written without spaces and words with combining marks', () => {
+    for (const [text, words] of [
+      ['今天支付队列卡住了，我们决定重启worker进程。', ['支付队列', '重启', '重启worker', 'worker', '队列 重启']],
+      ['支払いキューが止まったのでサーバーを再起動した。', ['キュー', 'サーバー', '再起動']],
+      ['결제 대기열이 멈춰서 서버를 재시작했다.', ['대기열', '서버']],
+      ['পেমেন্ট সারি আটকে গিয়েছিল, আমরা সার্ভার আবার চালু করেছি।', ['সার্ভার', 'সারি']],
+      ['Máy chủ ở Đà Nẵng bị kẹt.', ['Đà Nẵng'.normalize('NFD'), 'kẹt'.normalize('NFD')]],
+    ] as Array<[string, string[]]>) {
+      write(text);
+      for (const word of words) expect([word, find(word).map(hit => hit.excerpt)]).toEqual([word, [text]]);
+    }
+  });
+
+  it('keeps the characters of an unspaced word together, in order and in one clause', () => {
+    write('队伍支持付费，列表正常。先完成支付。队列已经清空。\n重\n启worker，进程');
+    for (const word of ['支付队列', '重启', 'worker进程']) expect([word, find(word)]).toEqual([word, []]);
+    // The archive's own clause mark can also occur in the text, such as an icon in terminal output.
+    write('好'.repeat(400) + '权重，启用\ue000缓存\x1f' + '好'.repeat(400) + '\ue000重启');
+    expect(find('重启')[0].excerpt).toBe('好'.repeat(179) + '\ue000重启');
+    expect(find('启用缓存')).toEqual([]);
+  });
+
+  it('opens an unspaced excerpt at the original match position', () => {
+    write('好，'.repeat(400) + '重启服务器');
+    expect(find('重启')[0].excerpt).toBe('好，'.repeat(90) + '重启服务器');
+  });
+
+  it('finds everything in events with the old index that it found before', () => {
+    writeWithOldIndex(thai);
+    for (const word of ['เซิร์ฟเวอร์', 'ทำไมเซิร์ฟเวอร์ค้าง']) expect([word, find(word).length]).toEqual([word, 1]);
+    writeWithOldIndex('重启，然后观察');
+    expect(find('重启')).toHaveLength(1);
+  });
+
+  it('finds a run-together Thai word in new events and in saved notes', () => {
+    write(thai);
+    expect(find('ทำไมเซิร์ฟเวอร์ค้าง')).toHaveLength(1);
+    write('unrelated');
+    const { id } = store.db.query('SELECT id FROM transcript_events').get() as { id: number };
+    saveMetaObservation(store.db, { projects, text: thai, sourceEventIds: [id], sourceObservationIds: [] });
+    expect(find('เซิร์ฟเวอร์')[0].metaObservation?.text).toBe(thai);
+  });
+
   it('shows the indexed word in a long event even when a substring appears first', () => {
     write('deployment ' + 'x'.repeat(800) + ' deploy failed');
     const [hit] = searchArchivedEvents(store.db, { projects, query: 'deploy' });

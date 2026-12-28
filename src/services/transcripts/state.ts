@@ -18,6 +18,8 @@ export interface TranscriptWatchState {
   checkpointFingerprints?: Record<string, string>;
   headerFingerprints?: Record<string, string>;
   codexForkStarted?: Record<string, boolean>;
+  /** Active native or imported Codex task, null between tasks. Missing on older cursors. */
+  codexTaskId?: Record<string, string | null>;
   /**
    * Each file's tool calls still waiting for their results, by session key
    * and tool id. Only a call made outside the file's current directory needs
@@ -81,6 +83,8 @@ export function loadWatchState(statePath: string): TranscriptWatchState {
     if (parsed.headerFingerprints !== undefined) state.headerFingerprints = continuation(normalizeMap(parsed.headerFingerprints, text));
     if (parsed.codexForkStarted !== undefined) state.codexForkStarted = continuation(normalizeMap(parsed.codexForkStarted,
       (value): value is boolean => typeof value === 'boolean'));
+    if (parsed.codexTaskId !== undefined) state.codexTaskId = continuation(normalizeMap(parsed.codexTaskId,
+      (value): value is string | null => value === null || (text(value) && value.length > 0)));
     if (parsed.cwds !== undefined) state.cwds = continuation(normalizeMap(parsed.cwds, text));
     if (parsed.pendingTools !== undefined) {
       const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);

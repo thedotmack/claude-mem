@@ -1868,15 +1868,17 @@ export class ClaudeProvider {
         if (!(await this.awaitObserverAnswer(session, pacer, answeredBeforeSend, activeResponseContext))) return;
       } else if (message.type === 'summarize') {
         if (await stopIfCaptureDisabled()) return;
+        const project = message.captureProject ?? session.project;
         const summaryPrompt = buildSummaryPrompt({
           id: session.sessionDbId,
           memory_session_id: session.memorySessionId,
-          project: session.project,
+          project,
           user_prompt: session.userPrompt,
           last_assistant_message: message.last_assistant_message || ''
         }, mode);
         activeResponseContext.current = {
           ...snapshotResponseContext(session),
+          project,
           promptNumber: message.prompt_number ?? session.lastPromptNumber,
         };
 
@@ -1904,10 +1906,10 @@ export class ClaudeProvider {
 
   /**
    * One prompt per queued event let a busy session's backlog grow faster than
-   * its single observer could drain it. Claim the queued observations already
-   * at the FIFO head that share this one's prompt number, agent and cwd into
-   * the same prompt, within a count and character budget, without waiting for
-   * more (the CodexProvider pattern). The claimed ids ride on the session, so
+   * its single observer could drain it. Claim the queued observations that
+   * come next for this one's prompt number, agent and cwd into the same prompt,
+   * passing over other agents' events, within a count and character budget,
+   * without waiting for more (the CodexProvider pattern). The claimed ids ride on the session, so
    * the normal confirm/reset covers the whole batch. A field too large for the
    * cap needs its own condensing pass, so it ends the batch.
    */
@@ -1921,9 +1923,9 @@ export class ClaudeProvider {
     return extendObservationPrompt(first, {
       count: boundedInteger(settings.CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE, 1, 32),
       firstPrompt,
-      claim: accepts => session.transientMessageSource
+      claim: (accepts, mayPassOver) => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
-        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts, mayPassOver),
       render: candidate => buildObservationPrompt({
         id: 0,
         tool_name: candidate.tool_name!,

@@ -429,6 +429,11 @@ export const setupRu: Record<string, string> = {
   'Couldn’t end the wait.': 'Не удалось завершить ожидание.',
   // Restored onboarding copy (pre-November 29).
   "No card needed for your first 30 days. Continue for $12/month if you choose.": "Первые 30 дней — без карты. При желании продолжайте за $12/месяц.",
+  "Your first 30 days are free, then $12/month. Cancel anytime.": "Первые 30 дней бесплатно, затем $12/месяц. Отменить можно в любой момент.",
+  "Monthly · 30 days free, then $12/month": "Помесячно · 30 дней бесплатно, затем $12/месяц",
+  "30 days free, then {amount}/month": "30 дней бесплатно, затем {amount}/месяц",
+  "After 30 days": "Через 30 дней",
+  "Your first charge is due when the trial ends. Cancel before then to pay nothing.": "Первый платёж спишется по окончании пробного периода. Отмените до этого срока, и платить не придётся.",
   "Monthly · 30 days free, then $12/month if you continue": "Помесячно · 30 дней бесплатно, затем $12/месяц, если продолжите",
   "30 days free · {amount}/month if you continue": "30 дней бесплатно · {amount}/месяц, если продолжите",
   "If you continue after 30 days": "Если продолжите после 30 дней",

@@ -75,7 +75,7 @@ import { findLegacyClaudeMemAlias, type LegacyClaudeMemAliasFile } from './unins
 import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sitter-cli-provision.js';
 import { checkTreeSitterCliLoadable, resolveTreeSitterBinPathFor, TREE_SITTER_CLI_PATH_WORKAROUND } from '../../services/smart-file-read/tree-sitter-bin-path.js';
 import {
-  CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE, CLAUDE_LOGIN_UNREADABLE_CODE,
+  CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE, CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE, CLAUDE_LOGIN_UNREADABLE_CODE,
   isAuthFailure, isObserverUnhealthy, OBSERVER_HEALTH_FILENAME, readObserverHealth,
 } from '../../shared/observer-health.js';
 import { isObserverCaptureEnabled, type ObserverCaptureSettings } from '../../shared/observer-capture.js';
@@ -1492,7 +1492,7 @@ function localCaptureCheck(dataDir: string, settings: ObserverCaptureSettings): 
   let action = 'Check account access for the configured observer provider.';
   if (state.lastErrorProvider === 'claude') {
     action = 'Check `claude auth status` and the observer account’s access. If signed out, sign in again.';
-    if (state.lastErrorCode === CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE) {
+    if (state.lastErrorCode === CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE || state.lastErrorCode === CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE) {
       action = 'Check `claude auth status` and confirm the worker can read your Claude login from the macOS Keychain.';
     } else if (state.lastErrorCode === CLAUDE_LOGIN_UNREADABLE_CODE) {
       action = 'Check `claude auth status` and confirm the worker uses the same Claude profile as your terminal.';

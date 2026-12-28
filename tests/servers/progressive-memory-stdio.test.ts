@@ -16,7 +16,7 @@ import { WorkStateRoutes } from '../../src/services/worker/http/routes/WorkState
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { join } from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 function modelText(result: CallToolResult): string {
@@ -53,8 +53,12 @@ describe('built local MCP Dumb search stdio integration', () => {
     const linked = store.upsertToolUse({ ...source, toolUseId: 'private-read-id', toolName: 'Read',
       toolInput: '{"file_path":"src/auth.ts"}', toolResponse: '{"content":"Selected raw evidence"}' });
     expect(unrelated).toBe(saved.id);
+    const second = store.storeObservation(memory, project, {
+      type: 'discovery', title: 'Refresh token rotation', subtitle: null, narrative: 'Rotation is enabled.',
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 1, 0, Date.now());
     expect(store.linkToolUsesToObservation({ contentSessionId, memorySessionId: memory,
-      observationId: saved.id, toolUseIds: ['private-read-id'] })).toBe(1);
+      observationId: saved.id, batchObservationIds: [saved.id, second.id], toolUseIds: ['private-read-id'] })).toBe(1);
     const literals = [
       { project: 'stdio-json-object', title: 'Configuration timeout example', body: '{"timeoutSeconds":30}' },
       { project: 'stdio-json-array', title: 'Staging environment example', body: '["use staging"]' },
@@ -138,7 +142,13 @@ describe('built local MCP Dumb search stdio integration', () => {
       expect(details).not.toContain('Selected raw evidence');
       expect(details).not.toContain('private-read-id');
       expect(details).not.toContain(`#T${unrelated}`);
-      const toolId = Number(/#T(\d+) Read/.exec(details)?.[1]);
+      expect(details).toContain(`#T${linked} Read`);
+      const rotation = modelText(await client.callTool({ name: 'get_observations', arguments: { ids: [second.id], project } }) as CallToolResult);
+      expect(rotation).toContain('Rotation is enabled.');
+      expect(rotation).not.toContain('PRIVATE_STDIO_BODY');
+      expect(rotation).not.toContain('Selected raw evidence');
+      expect(rotation).not.toContain('src/auth.ts');
+      const toolId = Number(/#T(\d+) Read/.exec(rotation)?.[1]);
       expect(toolId).toBe(linked);
       const raw = modelText(await client.callTool({ name: 'get_tool_uses', arguments: { ids: [toolId], project } }) as CallToolResult);
       expect(raw).toContain('file_path: src/auth.ts');
@@ -159,6 +169,72 @@ describe('built local MCP Dumb search stdio integration', () => {
       await client.close();
       await transport.close();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      db.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('tracks the project and its inherited memory on an open MCP connection', async () => {
+    ModeManager.getInstance().loadMode('code');
+    const dataDir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-project-scope-')));
+    const db = new Database(':memory:');
+    const store = new SessionStore(db, { syncOpsEnabled: false });
+    const manager = new SearchManager(new SessionSearch(db), store, null, new FormattingService(), new TimelineService());
+    const app = express();
+    app.use(express.json());
+    app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+    new SearchRoutes(manager).setupRoutes(app);
+    const databaseManager = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
+    new MemoryRoutes(databaseManager, 'default').setupRoutes(app);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    const { port } = server.address() as { port: number };
+    const env = { ...process.env };
+    delete env.CLAUDE_MEM_PROJECT_ENVIRONMENTS;
+    const transport = new StdioClientTransport({
+      command: 'node', args: [join(process.cwd(), 'plugin/scripts/mcp-server.cjs')], cwd: dataDir, stderr: 'pipe',
+      env: { ...env, DO_NOT_TRACK: '1', CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_WORKER_PORT: String(port), CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
+        CLAUDE_MEM_WORKER_AUTOSTART: 'false', CLAUDE_MEM_RUNTIME: 'worker' } as Record<string, string>,
+    });
+    const client = new Client({ name: 'project-scope-fixture', version: '1' });
+    let stamp = Math.floor(Date.now() / 1000);
+    function configure(name: string, inherit: string[]) {
+      const file = join(dataDir, 'settings.json');
+      writeFileSync(file, JSON.stringify({ CLAUDE_MEM_PROJECT_ENVIRONMENTS: [{ name, patterns: [dataDir], inherit }] }));
+      stamp += 2;
+      utimesSync(file, stamp, stamp);
+    }
+    async function call(name: string, args: Record<string, unknown>) {
+      const result = await client.callTool({ name, arguments: args }) as CallToolResult;
+      expect(result.isError).not.toBe(true);
+      return modelText(result);
+    }
+    try {
+      configure('app', ['shared']);
+      await client.connect(transport);
+      await call('save_memory', { title: 'Local lantern', text: 'Local release note' });
+      await call('save_memory', { title: 'Shared lantern', text: 'Shared release note', project: 'shared' });
+      const search = { query: 'lantern', project: 'app' };
+      expect(await call('search', search)).toContain('Shared lantern');
+
+      configure('app', []);
+      const local = await call('search', search);
+      expect(local).toContain('Local lantern');
+      expect(local).not.toContain('Shared lantern');
+      expect(await call('search', { ...search, project: 'shared' })).toContain('Shared lantern');
+
+      configure('app', ['']);
+      const invalid = await client.callTool({ name: 'search', arguments: search }) as CallToolResult;
+      expect(invalid.isError).toBe(true);
+      expect(modelText(invalid)).toContain('inherit');
+
+      configure('renamed', []);
+      await call('save_memory', { title: 'New lantern', text: 'After the rename' });
+      expect(db.query("SELECT project FROM observations WHERE title = 'New lantern'").get()).toEqual({ project: 'renamed' });
+    } finally {
+      await client.close();
+      await transport.close();
+      await new Promise<void>(resolve => server.close(() => resolve()));
       db.close();
       rmSync(dataDir, { recursive: true, force: true });
     }

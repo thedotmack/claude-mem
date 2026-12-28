@@ -9,6 +9,15 @@
       <GradientStop Offset=".4" Color="#bcb8ff"/><GradientStop Offset=".6" Color="#fff0b7"/>
       <GradientStop Offset=".8" Color="#acffdb"/><GradientStop Offset="1" Color="#f7c2e2"/>
     </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Warm" StartPoint="0,0" EndPoint="1,0.45">
+      <GradientStop Offset="0" Color="#ffd9a0"/><GradientStop Offset=".2" Color="#ffb38a"/>
+      <GradientStop Offset=".4" Color="#ffa39a"/><GradientStop Offset=".6" Color="#ffd27a"/>
+      <GradientStop Offset=".8" Color="#ffe6b8"/><GradientStop Offset="1" Color="#ffb98f"/>
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="Ember" StartPoint="0,0" EndPoint="1,0.55">
+      <GradientStop Offset="0" Color="#402821"/><GradientStop Offset=".5" Color="#271713"/>
+      <GradientStop Offset="1" Color="#160d0a"/>
+    </LinearGradientBrush>
     <Style TargetType="Button">
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="FontWeight" Value="Bold"/>

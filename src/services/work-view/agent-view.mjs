@@ -21,6 +21,7 @@ const fingerprint = (value) => JSON.stringify(Object.entries(value).sort(([a], [
 const callKey = (project, list, fields) => JSON.stringify([PROJECT_KEY(project), list, fingerprint(fields)]);
 const agentKey = (platform, session, agent) => JSON.stringify(['session', platform ?? 'unknown', String(session ?? ''), agent ?? 'unidentified']);
 const lifecycleKey = (platform, session, agent) => JSON.stringify([platform ?? null, session, agent]);
+const toolLifecycleKey = row => lifecycleKey(row.platform_source, row.content_session_id, row.agent_id);
 
 export function compactText(value, max = 260) {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return null;
@@ -126,13 +127,20 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
     SELECT session_db_id FROM user_prompts
     WHERE created_at_epoch >= ? OR (created_at_epoch >= ? AND created_at_epoch < ${MILLIS_EPOCH_FLOOR})
     GROUP BY session_db_id ORDER BY MAX(${createdMs}) DESC LIMIT ?)`, [since, Math.ceil(since / 1000), requestSessionLimit]);
+  // The observation feed and the child's tool activity age out independently.
+  // Bound discovery before filtering to avoid scanning the full history.
+  const recentChildren = safeRead(database, `SELECT platform_source, content_session_id, agent_id, MAX(${createdMs}) AS last_epoch
+    FROM (SELECT platform_source, content_session_id, agent_id, created_at_epoch FROM tool_uses ORDER BY id DESC LIMIT ?)
+    WHERE platform_source = 'claude' AND agent_id <> '' AND content_session_id IS NOT NULL
+    GROUP BY content_session_id, agent_id HAVING last_epoch >= ? ORDER BY last_epoch DESC LIMIT ?`, [workCallLimit, since, requestSessionLimit]);
   const grouped = Object.keys(ledger?.groups?.conversations ?? {}).flatMap((key) => {
     try { const parsed = JSON.parse(key); return parsed?.[0] === 'conversation' && parsed.length === 3 ? [[parsed[1], parsed[2]]] : []; } catch { return []; }
   });
   // A saved bucket copy is evidence for its request even when the owner's
   // prompts fall outside the recent-ask window. Load its native session just
   // as tool/observation products do, retaining the platform in the identity.
-  const linked = [...new Map([...grouped, ...productDeliverables.map(row => [row.platform_source, row.content_session_id])]
+  const linkedRecords = [...productDeliverables, ...recentChildren];
+  const linked = [...new Map([...grouped, ...linkedRecords.map(row => [row.platform_source, row.content_session_id])]
     .map(pair => [JSON.stringify(pair), pair])).values()];
   const linkedSessions = [];
   for (let index = 0; index < linked.length; index += 400) {
@@ -152,22 +160,37 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
   // Current observations link through memory_session_id, not the optional
   // legacy content_session_id column. Their loaded parent sessions supply it.
   const subagentMemoryIds = new Set(observations.filter((row) => row.agent_id && row.memory_session_id).map((row) => row.memory_session_id));
-  const contentIds = [...new Set([
+  const observed = new Set([
     ...[...observations, ...calls].filter((row) => row.agent_id && row.content_session_id).map((row) => row.content_session_id),
     ...sessions.filter((session) => subagentMemoryIds.has(session.memory_session_id) && session.content_session_id).map((session) => session.content_session_id),
-  ])];
+  ]);
+  const contentIds = [...observed];
+  const recentOnly = recentChildren.filter(row => !observed.has(row.content_session_id));
   const contentArgs = contentIds.map(() => '?').join(', ');
   // Fields are pulled out in SQL: a launch response embeds the whole prompt,
   // so a truncated copy would not parse.
-  const agentLaunches = contentIds.length ? safeRead(database, `SELECT id, session_db_id, content_session_id, platform_source, prompt_number, ${createdMs} AS created_at_epoch,
+  const launchQuery = `SELECT id, session_db_id, content_session_id, platform_source, prompt_number, ${createdMs} AS created_at_epoch,
     json_extract(tool_response, '$.agentId') AS agent_id, json_extract(tool_response, '$.status') AS status,
     json_extract(tool_response, '$.isAsync') AS is_async,
     coalesce(json_extract(tool_input, '$.description'), json_extract(tool_response, '$.description')) AS description,
     substr(coalesce(json_extract(tool_input, '$.prompt'), json_extract(tool_response, '$.prompt')), 1, 600) AS prompt
-    FROM tool_uses WHERE tool_name IN ('Agent', 'Task') AND json_valid(tool_response) AND json_valid(coalesce(tool_input, '{}'))
-    AND content_session_id IN (${contentArgs}) ORDER BY id DESC LIMIT 2000`, contentIds) : [];
+    FROM tool_uses WHERE tool_name IN ('Agent', 'Task') AND json_valid(tool_response) AND json_valid(coalesce(tool_input, '{}'))`;
+  const launchLimit = 2000;
+  const agentLaunches = contentIds.length ? safeRead(database, `${launchQuery}
+    AND content_session_id IN (${contentArgs}) ORDER BY id DESC LIMIT ?`, [...contentIds, launchLimit]) : [];
   const agentToolActivity = contentIds.length ? safeRead(database, `SELECT platform_source, content_session_id, agent_id, MAX(${createdMs}) AS last_epoch
     FROM tool_uses WHERE agent_id IS NOT NULL AND content_session_id IN (${contentArgs}) GROUP BY platform_source, content_session_id, agent_id`, contentIds) : [];
+  // Fill remaining slots with matching launches without displacing any observed child's history.
+  if (recentOnly.length && agentLaunches.length < launchLimit) {
+    const keys = recentOnly.map(() => '(?, ?, ?)').join(', ');
+    const args = recentOnly.flatMap(row => [row.platform_source, row.content_session_id, row.agent_id]);
+    const extra = safeRead(database, `${launchQuery}
+      AND (platform_source, content_session_id, json_extract(tool_response, '$.agentId')) IN (VALUES ${keys})
+      ORDER BY id DESC LIMIT ?`, [...args, launchLimit - agentLaunches.length]);
+    const matched = new Set(extra.map(toolLifecycleKey));
+    agentLaunches.push(...extra);
+    agentToolActivity.push(...recentOnly.filter(row => matched.has(toolLifecycleKey(row))));
+  }
   return { calls, observations, summaries, sessions, prompts, productCalls, productObservations, productDeliverables, agentLaunches, agentToolActivity };
 }
 
@@ -176,7 +199,8 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
 // is a recorded finish; an async launch only says the subagent started.
 export function readAgentLaunches(rows, history = null) {
   const launches = new Map();
-  for (const row of rows) {
+  // A spooled launch can be inserted after a newer one. Keep the input order for ties.
+  for (const row of [...rows].sort((a, b) => (b.created_at_epoch ?? 0) - (a.created_at_epoch ?? 0))) {
     const agentId = typeof row.agent_id === 'string' && row.agent_id ? row.agent_id : null;
     if (!agentId || !row.content_session_id) continue;
     const key = lifecycleKey(row.platform_source, row.content_session_id, agentId);
@@ -197,12 +221,12 @@ export function readAgentLaunches(rows, history = null) {
   return launches;
 }
 
-// Rows are newest first. A later resume must not relabel an earlier write.
-// A foreground Agent row records the return, so its time can follow the write.
-function launchForWrite(history, call) {
+// Rows are newest first. A later resume must not relabel earlier work.
+// A foreground Agent row records the return, so its time can follow the work.
+function launchForRecord(history, record) {
   return history?.find(launch => {
-    if (call.prompt_number != null && launch.promptNumber != null && launch.promptNumber > call.prompt_number) return false;
-    return !launch.isAsync || launch.launchedAtEpoch == null || call.created_at_epoch == null || launch.launchedAtEpoch <= call.created_at_epoch;
+    if (record.prompt_number != null && launch.promptNumber != null && launch.promptNumber > record.prompt_number) return false;
+    return !launch.isAsync || launch.launchedAtEpoch == null || record.created_at_epoch == null || launch.launchedAtEpoch <= record.created_at_epoch;
   });
 }
 
@@ -218,7 +242,7 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
   const { calls = [], observations = [], summaries = [], sessions = [], prompts = [], agentLaunches = [], agentToolActivity = [] } = records;
   const launchHistory = new Map();
   const launches = readAgentLaunches(agentLaunches, launchHistory);
-  const lastToolEpochs = new Map(agentToolActivity.map((row) => [lifecycleKey(row.platform_source, row.content_session_id, row.agent_id), Number(row.last_epoch) || 0]));
+  const lastToolEpochs = new Map(agentToolActivity.map((row) => [toolLifecycleKey(row), Number(row.last_epoch) || 0]));
   const stops = readAgentStops(state);
   const sessionsById = new Map(sessions.map((session) => [session.id, session]));
   const sessionsByMemory = new Map(sessions.filter((session) => session.memory_session_id).map((session) => [session.memory_session_id, session]));
@@ -304,6 +328,8 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
       // Claude Code sets agent_id only inside a subagent. Other hosts (Codex)
       // also tag the main thread, so their groups keep the per-prompt layout.
       const isSubagent = Boolean(lifecycle && platform === 'claude');
+      const launch = launches.get(lifecycle) ?? null;
+      const backgroundStart = launch?.isAsync ? launch.launchedAtEpoch : null;
       groups.set(id, {
         id, kind: session ? 'session' : owner ? 'recorded-owner' : 'unassigned',
         label: session ? label : owner ? compactText(owner, 70) : 'Unassigned work',
@@ -313,10 +339,10 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
         project, projects: [project], inCurrentScope: scopes.has(PROJECT_KEY(project)),
         identityEvidence: session ? 'captured-session' : owner ? 'explicit-owner-field' : agentId ? 'recorded-agent-id' : 'no-attribution',
         presence: { status: 'unknown', isLive: null, evidence: 'recorded-activity-only', lastActivityAt: null },
-        isSubagent, launch: launches.get(lifecycle) ?? null,
+        isSubagent, launch,
         work: [], activity: [],
-        // A tool call can resume a subagent before its next observation.
-        lastActivityEpoch: isSubagent ? lastToolEpochs.get(lifecycle) ?? 0 : 0,
+        // A background launch can resume a stopped subagent before its first tool call.
+        lastActivityEpoch: isSubagent ? Math.max(lastToolEpochs.get(lifecycle) ?? 0, backgroundStart ?? 0) : 0,
       });
     }
     const group = groups.get(id);
@@ -377,7 +403,7 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     // A background subagent writes under the parent's current prompt number,
     // just like its observations. Only its launch ties it to a parent request.
     const launch = group.isSubagent
-      ? launchForWrite(launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)), call)
+      ? launchForRecord(launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)), call)
       : null;
     const requestKey = confirmedRequestKey(session, group.isSubagent ? launch?.promptNumber : call?.prompt_number);
     const inferred = group.isSubagent ? launchRequest(launch) : requestFor(session, call?.prompt_number);
@@ -448,10 +474,14 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
       addActivity(group, { ...observationActivity, requestKey });
       continue;
     }
-    // A subagent's observation carries the parent's current prompt number, so
-    // it says nothing about which parent request the subagent was doing. Its
-    // one row is the task it was launched with, under the launching prompt.
-    const launch = group.launch;
+    // Keep one row for the latest observation. After a resume, each observation
+    // belongs to its own launch even if the parent prompt stayed the same.
+    const history = launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId));
+    const stop = agentStopFor(stops, group.platformSource, group.contentSessionId, group.agentId);
+    // The old launch may have aged out of the read window. A stop before
+    // a background launch still tells us it is a different run.
+    const resumed = history?.length > 1 || (group.launch?.isAsync && stop && group.launch.launchedAtEpoch > stop.stoppedAtEpoch);
+    const launch = resumed ? launchForRecord(history, observation) : group.launch;
     const launchKey = launch ? confirmedRequestKey(session, launch.promptNumber) : null;
     observationBucket(group, observation, session, launchRequest(launch), launchKey, JSON.stringify([group.id]), { withSummary: false });
     addActivity(group, { ...observationActivity, requestKey: launchKey });
@@ -471,14 +501,25 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
   // recorded activity: its SubagentStop (or the owner's Mark finished), the
   // foreground Agent call returning. (sdk_sessions.completed_at is not used: the
   // worker also sets it when its observer goes idle, so it does not prove the
-  // conversation ended.) Any captured
-  // tool call or observation after that evidence means the agent resumed.
+  // conversation ended.) A later background launch, tool call or observation
+  // means the agent resumed.
   function subagentFinish(group) {
     const evidence = [];
     const stop = agentStopFor(stops, group.platformSource, group.contentSessionId, group.agentId);
     if (stop) evidence.push({ evidence: stop.source, atEpoch: stop.stoppedAtEpoch, sourceRef: { kind: 'work-state', id: stop.entryId } });
     if (group.launch?.returnedAtEpoch) evidence.push({ evidence: 'agent-call-returned', atEpoch: group.launch.returnedAtEpoch, sourceRef: group.launch.shared ? null : { kind: 'tool-use', id: group.launch.toolUseId } });
     return evidence.filter((entry) => entry.atEpoch >= group.lastActivityEpoch).sort((a, b) => b.atEpoch - a.atEpoch)[0] ?? null;
+  }
+
+  // Create the presence card only. Work and activity rows still require their own evidence.
+  const byConversation = new Map(sessions.map(session => [conversationKey(session), session]));
+  for (const row of agentToolActivity) {
+    if (row.platform_source !== 'claude' || !row.agent_id || row.last_epoch < now - REQUEST_WINDOW_MS) continue;
+    if (!launches.has(toolLifecycleKey(row))) continue;
+    const key = conversationKey(row);
+    const session = byConversation.get(key);
+    if (!session || ledger?.groups?.ignored?.[key] || groups.has(agentKey(row.platform_source, session.id, row.agent_id))) continue;
+    getGroup({ session, agentId: row.agent_id, project: session.project });
   }
 
   // A session whose only loaded evidence is its asks — its observations aged

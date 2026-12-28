@@ -76,6 +76,18 @@ describe('sessionInitHandler host-submitted prompt', () => {
     expect(workerCalls).toEqual([]);
   });
 
+  it('checks the submitted text for protocol messages when it differs from the event prompt', async () => {
+    const workerCalls: WorkerCall[] = [];
+    install(workerCalls);
+
+    const report = '<agent-message>Finished</agent-message>';
+    const input = { sessionId: 'host-submission', cwd, platform: 'claude-code' as const };
+    await sessionInitHandler.execute({ ...input, prompt: report, submittedPrompt: 'Check the results' });
+    await sessionInitHandler.execute({ ...input, prompt: 'tool result', submittedPrompt: report });
+
+    expect(workerCalls.map(call => call.body.prompt)).toEqual(['Check the results']);
+  });
+
   it('prefers the host-submitted text over the event prompt', async () => {
     const workerCalls: WorkerCall[] = [];
     install(workerCalls);

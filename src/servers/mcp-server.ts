@@ -95,19 +95,10 @@ import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOption
 import { createStdioCwdResolver } from './mcp-project-cwd.js';
 import { buildWorkerOriginPolicy } from '../services/worker/http/origin-policy.js';
 
-/**
- * The checkout of the running tool call, resolved once per directory. Over stdio that is
- * the workspace Claude Code started this process in; over HTTP it is the session's cwd.
- */
-const checkoutByCwd = new Map<string, ProjectContext>();
 function currentCheckout(): ProjectContext {
-  const cwd = getRequestCwd();
-  let checkout = checkoutByCwd.get(cwd);
-  if (!checkout) {
-    checkout = getProjectContext(cwd);
-    checkoutByCwd.set(cwd, checkout);
-  }
-  return checkout;
+  // The project name and inherited keys can change while an MCP client stays
+  // in the same directory. The shared resolver already caches Git roots.
+  return getProjectContext(getRequestCwd());
 }
 
 /**

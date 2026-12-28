@@ -1,5 +1,6 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
+import { getProjectContext } from '../../utils/project-name.js';
 import { logSafeToolSummary } from '../../utils/tag-stripping.js';
 import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData, SessionModeSource } from '../worker-types.js';
 import { SessionMessageBuffer } from './SessionMessageBuffer.js';
@@ -850,6 +851,11 @@ export class SessionManager {
       prompt_number: promptNumber ?? session.lastPromptNumber,
       userRequest,
       last_assistant_message: lastAssistantMessage,
+      // Codex can move to another checkout before the observer runs. A late
+      // Stop may already name a different checkout from the active prompt.
+      ...(session.platformSource === 'codex' ? {
+        captureProject: cwd?.trim() ? getProjectContext(cwd).primary : session.project,
+      } : {}),
       // Carry the checkout like an observation does: the generator resolves
       // the host/project model from the message's cwd, and a summary-only turn
       // has no observation to inherit one from.
@@ -1430,7 +1436,11 @@ export class SessionManager {
   }
 
   /** Extend the current request without advancing the asynchronous iterator. */
-  claimNextObservation(sessionDbId: number, accepts: (message: PendingMessageWithId) => boolean): PendingMessageWithId | null {
+  claimNextObservation(
+    sessionDbId: number,
+    accepts: (message: PendingMessageWithId) => boolean,
+    mayPassOver?: (message: PendingMessageWithId) => boolean,
+  ): PendingMessageWithId | null {
     const session = this.sessions.get(sessionDbId);
     if (!session || session.abortController.signal.aborted) return null;
     // A pending mode switch ends this run at the next boundary, so nothing
@@ -1439,7 +1449,8 @@ export class SessionManager {
     const message = this.buffer.claimNextMatching(sessionDbId,
       candidate => candidate.type === 'observation'
         && !this.leavesSimpleTier(session, candidate)
-        && accepts(candidate));
+        && accepts(candidate),
+      mayPassOver);
     if (message) {
       session.claimedMessageIds.push(message._persistentId);
       session.earliestPendingTimestamp = Math.min(session.earliestPendingTimestamp ?? message._originalTimestamp, message._originalTimestamp);

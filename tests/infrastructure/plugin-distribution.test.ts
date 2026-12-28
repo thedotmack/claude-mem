@@ -496,6 +496,10 @@ describe('Plugin Distribution - package.json Files Field', () => {
     ]) {
       expect(filePaths).toContain(`plugin/skills/2026/${file}`);
     }
+    for (const file of ['me/launch.json', '2026/scripts/campaigns.cjs', '2026/scripts/campaigns.json',
+      '2026/scripts/hide-personal-ai.mjs', '2026/assets/picture-cards.json']) {
+      expect(filePaths).toContain(`plugin/skills/${file}`);
+    }
     expect(filePaths.has('dist/bug-report/index.js')).toBe(true);
     expect(filePaths.has('plugin/sqlite/SessionStore.js')).toBe(true);
     expect(filePaths.has('plugin/sqlite/observations/files.js')).toBe(true);

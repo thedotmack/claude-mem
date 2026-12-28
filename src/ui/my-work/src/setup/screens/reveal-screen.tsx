@@ -183,7 +183,7 @@ function FocusAreaRows({ reveal, loading, workLoading, incomplete, emptyMessage,
 }
 
 /** The first payoff is the same saved focus areas as My Work. Areas and their work land independently. */
-export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recentPrompts, hostedNotice, scanComplete = false, installedAgentCount = 0, skipped = false, back, onContinue, onStartTrial, busy }: {
+export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recentPrompts, hostedNotice, scanComplete = false, installedAgentCount = 0, skipped = false, back, onContinue, onStartTrial, busy, noCardWording = true }: {
   agents: SetupScanAgent[]; reveal: RevealSets; extraction: SetupExtraction | null; uploadedAgents: string[] | null; recentPrompts: SetupRecentPrompt[]; hostedNotice?: string | null
   scanComplete?: boolean
   installedAgentCount?: number
@@ -193,6 +193,8 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
   onContinue: () => void
   onStartTrial?: () => void
   busy?: boolean
+  /** cmem.ai can switch off saying that the trial needs no card (shared/trial-offer.ts). */
+  noCardWording?: boolean
 }) {
   const { t, locale } = useI18n()
   // The results came only from the tools the person chose to upload.
@@ -217,7 +219,7 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
       <p>{firstArea ? interpolate(t('Pick up {area} in another agent or on another device.'), { area: firstArea })
         : hasResults || promptCount > 0 ? t('Pick up this work in another agent or on another device.')
         : nextSessionCopy}</p>
-      <small>{t('No card needed for your first 30 days. Continue for $12/month if you choose.')}{' '}
+      <small>{noCardWording ? t('No card needed for your first 30 days. Continue for $12/month if you choose.') : t('Your first 30 days are free, then $12/month. Cancel anytime.')}{' '}
         {t('Sync saved prompts, memories and summaries to your private account, along with Work View groups, progress, reviews and published links.')}</small>
       <SetupActions back={back}>
         <SetupButton busy={busy} onClick={onStartTrial}>{t('Try Cloud Sync free for 30 days')} <ArrowRightIcon aria-hidden="true" /></SetupButton>

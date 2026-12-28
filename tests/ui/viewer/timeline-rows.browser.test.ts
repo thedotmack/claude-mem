@@ -214,6 +214,32 @@ const openRows = `[...document.querySelectorAll('.mem-record-row[aria-expanded="
   // About 1s here (2026-11-29; the file's 5 tests take 5.0–5.3s); 90s for a slow CI runner.
 }, 90_000);
 
+(chromeExecutablePath ? it : it.skip)('the project picker leaves candidate selection to the IME until composition ends', async () => {
+  let opened: Opened | undefined;
+  try {
+    opened = await openApp({}, 'claude-mem-project-ime-');
+    const { page } = opened;
+    const trigger = `document.querySelector('.project-picker-trigger')`;
+    const field = `document.querySelector('.project-picker [role="combobox"]')`;
+    await page.evaluate(`${trigger}.click()`);
+    await until(page, `document.activeElement === ${field}`, 'the project search field');
+    await page.send('Input.insertText', { text: 'acme' });
+    await until(page, `document.querySelector('.project-picker-option.active')?.dataset.value === '${PROJECT}'`, 'the matching project');
+
+    // Some browsers report the confirming Enter as keyCode 229 after isComposing has cleared.
+    const uncanceled = await page.evaluate(`[
+      { key: 'ArrowDown', isComposing: true }, { key: 'Enter', isComposing: true },
+      { key: 'Escape', isComposing: true }, { key: 'Enter', keyCode: 229 },
+    ].map(init => ${field}.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })))`);
+    await page.settle();
+    expect(await page.evaluate(`({ open: ${trigger}.getAttribute('aria-expanded'), project: ${trigger}.textContent, query: ${field}.value })`))
+      .toEqual({ open: 'true', project: 'All projects', query: 'acme' });
+    expect(uncanceled).toEqual([true, true, true, true]);
+    await key(page, 'Enter');
+    expect(await page.evaluate(`${trigger}.textContent`)).toBe(PROJECT);
+  } finally { await close(opened); }
+}, 90_000);
+
 for (const width of [1440, 390]) {
   (chromeExecutablePath ? it : it.skip)(`the welcome is a panel above the toolbar: dismissed and saved, then brought back from the menu (${width}px)`, async () => {
     let opened: Opened | undefined;

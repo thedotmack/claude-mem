@@ -364,6 +364,18 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     reasoningOff: 'effort-none',
   },
   {
+    id: 'haryai',
+    label: 'HaryAI (haryai.com)',
+    baseUrl: 'https://api.haryai.com/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'gpt-6-luna',
+    requiresApiKey: true,
+    hint: 'Key from haryai.com/en/dashboard; model ids such as gpt-6-luna or deepseek-flash, listed by GET api.haryai.com/v1/models with the key.',
+    // OpenAI's own effort value for no reasoning, which the default model takes.
+    reasoningOff: 'effort-none',
+  },
+  {
     id: 'cheaper-inference',
     label: 'Cheaper Inference',
     baseUrl: 'https://api.cheaperinference.com/v1',

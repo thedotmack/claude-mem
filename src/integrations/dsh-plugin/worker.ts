@@ -19,7 +19,8 @@ import type {
   MemTimelineRequest,
 } from './types.js'
 import { dedupeObservations, dedupeRenderedTable } from './dedupe.js'
-import { resolveHarnessAuthHeaders, withHarnessAuth } from '../harness-worker.js'
+import { branchHeadQuery, parseBranchHead, readBranchHead, readGitHead } from '../../utils/git-head.js'
+import { readHarnessBooleanSetting, resolveHarnessAuthHeaders, withHarnessAuth } from '../harness-worker.js'
 
 /** Resolved client limits. */
 export interface WorkerLimits {
@@ -84,6 +85,14 @@ async function responseError(response: Response): Promise<MemError> {
   return new MemError(`memory worker returned HTTP ${response.status}: ${text.slice(0, 500)}`, 'MEM_PROVIDER_ERROR')
 }
 
+function checkoutQuery(cwd: string | undefined, kind: 'search' | 'timeline' | 'context'): URLSearchParams {
+  if (!cwd || !readHarnessBooleanSetting('CLAUDE_MEM_BRANCH_SCOPED_MEMORY', true)) return new URLSearchParams()
+  // Only cached context needs a fingerprint of the other refs.
+  if (kind === 'context') return new URLSearchParams(branchHeadQuery(readBranchHead(cwd)))
+  const head = readGitHead(cwd)
+  return new URLSearchParams(branchHeadQuery(head && parseBranchHead(head.repoRoot, head.branch, head.commitSha)))
+}
+
 /**
  * The local claude-mem worker HTTP client. The worker is a separate process;
  * network availability fails loudly at execution time.
@@ -92,7 +101,8 @@ export class WorkerClient {
   constructor(private readonly limits: WorkerLimits) {}
 
   async search(request: MemSearchRequest, signal?: AbortSignal): Promise<MemSearchResult> {
-    const query = new URLSearchParams({ query: request.query })
+    const query = checkoutQuery(request.cwd?.trim(), 'search')
+    query.set('query', request.query)
     if (request.limit !== undefined) query.set('limit', String(request.limit))
     if (request.project !== undefined) query.set('project', request.project)
     if (request.platformSource !== undefined) query.set('platformSource', request.platformSource)
@@ -106,7 +116,7 @@ export class WorkerClient {
   }
 
   async timeline(request: MemTimelineRequest, signal?: AbortSignal): Promise<MemSearchResult> {
-    const query = new URLSearchParams()
+    const query = checkoutQuery(request.cwd?.trim(), 'timeline')
     if (request.anchor !== undefined) query.set('anchor', String(request.anchor))
     if (request.query !== undefined) query.set('query', request.query)
     if (request.depthBefore !== undefined) query.set('depth_before', String(request.depthBefore))
@@ -144,7 +154,7 @@ export class WorkerClient {
     const projects = request.projects?.trim()
     const cwd = request.cwd?.trim()
     if (!projects && !cwd) throw new MemError('a project or cwd is required', 'MEM_INVALID_REQUEST')
-    const query = new URLSearchParams()
+    const query = checkoutQuery(cwd, 'context')
     if (projects) query.set('projects', projects)
     // The checkout travels with a project override too, so the worker can
     // still apply CLAUDE_MEM_EXCLUDED_PROJECTS to it.

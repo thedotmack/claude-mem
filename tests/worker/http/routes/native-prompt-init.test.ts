@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { sessionInitHandler, setSessionInitDependenciesForTesting } from '../../../../src/cli/handlers/session-init.js';
+import { observationHandler } from '../../../../src/cli/handlers/observation.js';
+import { summarizeHandler } from '../../../../src/cli/handlers/summarize.js';
+import { settleHookSpoolNudges } from '../../../../src/cli/spool-hook-event.js';
+import * as worker from '../../../../src/shared/worker-utils.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
 import { FormattingService } from '../../../../src/services/worker/FormattingService.js';
@@ -74,6 +78,29 @@ async function createRealSessionFixture() {
 }
 
 describe('Codex turn identity over HTTP', () => {
+  it('keeps native user turns in the compaction history and child briefings out, including on retry', async () => {
+    const f = await createRealSessionFixture();
+    const contentSessionId = 'codex-thread-history';
+    const session = { contentSessionId, platformSource: 'codex', project: 'fixture' };
+    try {
+      const child = { ...session, nativePromptId: 'turn-b', prompt: 'Check the build log' };
+      await f.post('init', { ...session, nativePromptId: 'turn-a', prompt: 'Investigate the release' });
+      await f.post('init', { ...child, agentId: 'child-thread', agentType: 'explorer' });
+      const retry = await f.post('init', child);
+      expect(retry.status).toBe(200);
+      expect(retry.body.promptNumber).toBe(2);
+
+      expect(f.store.getMainThreadPrompts(contentSessionId, 'codex')).toMatchObject({
+        prompts: [{ promptNumber: 1, text: 'Investigate the release' }],
+        unattributedPromptCount: 0,
+      });
+      expect(f.store.db.query('SELECT submitted_by_agent_id FROM user_prompts ORDER BY id').all())
+        .toEqual([{ submitted_by_agent_id: '' }, { submitted_by_agent_id: 'child-thread' }]);
+    } finally {
+      await f.close();
+    }
+  });
+
   it('keeps equal prompts in distinct turns, accepts steering, and deduplicates both retries and imports', async () => {
     const f = await createRealSessionFixture();
     const sessionId = 'codex-turn-fixture';
@@ -110,6 +137,87 @@ describe('Codex turn identity over HTTP', () => {
       }
       expect(claimedHookRowIds.size).toBe(2);
     } finally {
+      setSessionInitDependenciesForTesting();
+      await f.close();
+    }
+  });
+
+  it('does not file a tool or Stop under the previous prompt after a failed Codex submit', async () => {
+    const f = await createRealSessionFixture();
+    const sessionId = 'codex-unconfirmed-submit';
+    const base = { sessionId, platform: 'codex', cwd: process.cwd() };
+    const init = { ...base, hookEventName: 'UserPromptSubmit', turnId: 'second', prompt: 'next request' };
+    const results: unknown[] = [];
+    const receipts: unknown[] = [];
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async (route, options) => {
+      const body = JSON.parse(String(options?.body));
+      receipts.push(body.unconfirmedCodexPromptId);
+      const response = await f.post(route.split('/').pop()!, body);
+      results.push(response.body);
+      return Response.json(response.body);
+    });
+    const tool = async (turnId: string, toolUseId: string, agentId?: string) => {
+      await observationHandler.execute({ ...base, hookEventName: 'PostToolUse', turnId, agentId,
+        toolUseId, toolName: 'Read', toolInput: { file_path: 'example.ts' }, toolResponse: 'test' });
+      await settleHookSpoolNudges();
+    };
+    const stop = async () => {
+      await summarizeHandler.execute({ ...base, hookEventName: 'Stop', turnId: 'second', lastAssistantMessage: 'done' });
+      await settleHookSpoolNudges();
+    };
+    try {
+      await f.post('init', { contentSessionId: sessionId, platformSource: 'codex',
+        project: 'fixture', prompt: 'first request', nativePromptId: 'codex-turn:first:fixture' });
+      const beforeFailure = f.starts.length;
+      let delivery: 'missed' | 'lost-reply' | 'confirmed' = 'missed';
+      setSessionInitDependenciesForTesting({
+        shouldTrackProject: () => true,
+        resolveRuntimeContext: () => ({ runtime: 'worker' }),
+        loadFromFileOnce: () => ({ CLAUDE_MEM_SEMANTIC_INJECT: 'false' }),
+        executeWithWorkerFallback: async (_route: string, _method: string, body: object) => {
+          if (delivery === 'missed') return { fallback: true };
+          const response = await f.post('init', body);
+          return delivery === 'confirmed' ? response.body : { fallback: true };
+        },
+        isWorkerFallback: (result: any) => result.fallback === true,
+        consumeWorkerOutageNotice: async () => undefined,
+      } as any);
+      await sessionInitHandler.execute(init);
+      await tool('second', 'missed');
+      await stop();
+      const skip = { status: 'skipped', reason: 'codex_prompt_unavailable' };
+      expect(results).toEqual([skip, skip]);
+      expect(f.store.db.query('SELECT count(*) AS n FROM tool_uses').get()).toEqual({ n: 0 });
+      expect(f.starts).toHaveLength(beforeFailure);
+
+      // A message between agents has no submit. A child can share its parent's session.
+      await tool('message', 'between-agents');
+      await tool('second', 'child', 'other-thread');
+      expect(results.slice(2)).toEqual([{ status: 'queued' }, { status: 'queued' }]);
+
+      // A timeout can also mean the worker recorded the prompt but the reply was lost.
+      delivery = 'lost-reply';
+      await sessionInitHandler.execute(init);
+      await tool('second', 'after-write');
+      await stop();
+      expect(results.slice(4)).toEqual([{ status: 'queued' }, { status: 'queued' }]);
+      expect(f.store.db.query("SELECT prompt_number FROM tool_uses WHERE tool_use_id='after-write'").get())
+        .toEqual({ prompt_number: 2 });
+      expect(receipts[4]).toMatch(/^codex-turn:second:[a-f0-9]{64}$/);
+
+      // Steering changes the prompt within one turn. An earlier receipt is not a match.
+      delivery = 'missed';
+      const steering = { ...init, prompt: 'one more detail' };
+      await sessionInitHandler.execute(steering);
+      await tool('second', 'missed-steering');
+      expect(results.at(-1)).toEqual(skip);
+      delivery = 'confirmed';
+      await sessionInitHandler.execute(steering);
+      await tool('second', 'confirmed-steering');
+      expect(results.at(-1)).toEqual({ status: 'queued' });
+      expect(receipts.at(-1)).toBeUndefined();
+    } finally {
+      post.mockRestore();
       setSessionInitDependenciesForTesting();
       await f.close();
     }

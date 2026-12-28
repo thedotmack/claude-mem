@@ -12,7 +12,7 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { DATE_ONLY_PATTERN } from '../../../../shared/local-date-bound.js';
-import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { resolveDateBound, wholePeriodDay } from '../../../../shared/date-bounds.js';
 import { epochMs } from '../../../../shared/epoch-ms.js';
 import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
@@ -684,6 +684,9 @@ export class SearchRoutes extends BaseRouteHandler {
       : (query.filePath === undefined && typeof rawFilePath === 'string' && rawFilePath.includes(','))
         ? rawFilePath.split(',')[0].trim()
         : rawFilePath;
+    if (typeof filePath !== 'string' || filePath.trim() === '') {
+      return this.badRequest(res, 'A non-empty filePath or files parameter is required.');
+    }
 
     const { observations, sessions, usedVector, keywordFallback } = await orchestrator.findByFile(filePath, query);
     const totalResults = observations.length + sessions.length;
@@ -761,6 +764,14 @@ export class SearchRoutes extends BaseRouteHandler {
   });
 
   private handleContextPreview = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    // The preview renders stored memory (observation text, summaries, timeline),
+    // so a co-resident localhost page must not read it. Same read-origin guard
+    // as /api/search/status and /api/context/inject: hooks, the CLI and the
+    // viewer's same-origin fetch send no foreign browser headers and keep working.
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Context preview is only available to the worker\'s own viewer' });
+      return;
+    }
     const projectName = req.query.project as string;
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
 
@@ -1564,7 +1575,7 @@ export class SearchRoutes extends BaseRouteHandler {
           throw new AppError(`${key} must be a single date string`, 400, 'INVALID_DATE');
         }
         // Only assume a shared calendar on direct loopback requests.
-        const localDay = DATE_ONLY_PATTERN.test(value.trim()) && req.socket && isLocalhost(req)
+        const localDay = DATE_ONLY_PATTERN.test(wholePeriodDay(value.trim(), boundary)) && req.socket && isLocalhost(req)
           && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req);
         const epoch = resolveDateBound(value, boundary, localDay ? 'local' : 'utc');
         // Pass the same explicit timestamps as the viewer to every search path.
