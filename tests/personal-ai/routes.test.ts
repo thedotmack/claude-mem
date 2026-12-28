@@ -155,3 +155,19 @@ describe('pictures and top of mind', () => {
     stop.abort();
   });
 });
+
+describe('a story’s film', () => {
+  it('is given to our page as plain text, and to nobody else', async () => {
+    expect((await call('/api/me/one-show.film')).status).toBe(404);
+    await call('/api/me/start', 'POST', {});
+    writeFileSync(join(dir, 'one-show.film'), 'title: <b>One show</b>');
+    const film = await call('/api/me/one-show.film');
+    expect(film.status).toBe(200);
+    expect(film.headers.get('content-type')).toContain('text/plain');
+    expect(film.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(new TextDecoder().decode(film.bytes)).toBe('title: <b>One show</b>');
+    expect((await call('/api/me/state')).body.films).toEqual(['one-show']);
+    expect((await call('/api/me/one-show.film', 'GET', undefined, { origin: 'https://example.com' })).status).toBe(403);
+    for (const path of ['me.md', 'gone.film', '..%2Fme.film', 'ONE-SHOW.film']) expect((await call(`/api/me/${path}`)).status).toBe(404);
+  });
+});

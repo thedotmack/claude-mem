@@ -10,7 +10,7 @@
  */
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { parseJsonWithBom, physicalPathOf, writeFileAtomic, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
@@ -55,6 +55,8 @@ export type PersonalAiState = { exists: false } | {
   stories: unknown[];
   page: PersonalAiPage;
   looks: PersonalAiLooks;
+  /** The ids of the stories that have a film. */
+  films: string[];
   /** Files that couldn't be read as what they should be. They show as empty and nothing writes over them. */
   broken: BrokenFile[];
 };
@@ -100,6 +102,7 @@ stories.json
 looks.json
 page.json
 sharing.json
+*.film
 pictures/
 .*.tmp
 `,
@@ -201,7 +204,7 @@ export function readState(dir: string): PersonalAiState {
   for (const name of ['me', 'choices'] as const) if (isBrokenText(dir, name)) broken.push(TEXT_FILES[name]);
   return {
     exists: true, me: readText(dir, 'me'), choices: readText(dir, 'choices'),
-    stories: stories ?? [], page: page ?? emptyJson('page.json'), looks: looks ?? emptyJson('looks.json'), broken,
+    stories: stories ?? [], page: page ?? emptyJson('page.json'), looks: looks ?? emptyJson('looks.json'), films: filmIds(dir), broken,
   };
 }
 
@@ -242,6 +245,35 @@ export function patchPage(dir: string, patch: unknown): { ok: true; page: Person
   return done.ok ? { ok: true, page: done.value } : done;
 }
 
+/** A folder made before one of our files existed has our .gitignore without it. A .gitignore that isn't ours stays as it is. */
+export function ignoreInGit(dir: string, name: string): void {
+  const path = join(dir, '.gitignore'), text = readIfThere(path), lines = text.split(/\r?\n/);
+  if (lines.includes('page.json') && !lines.includes(name)) writeTextFileAtomic(path, `${text.replace(/\n*$/, '\n')}${name}\n`, { mode: FILE_MODE });
+}
+
+/* ---------- films ---------- */
+
+const FILM_NAME = /^([a-z0-9-]{1,100})\.film$/;
+/** A script is a page of text. Anything this long isn't one. */
+const FILM_MAX_BYTES = 64 * 1024;
+
+/** The ids of the stories that have a film. */
+export function filmIds(dir: string): string[] {
+  try { return readdirSync(dir).flatMap(name => FILM_NAME.exec(name)?.[1] ?? []).sort(); }
+  catch { return []; }
+}
+
+/** A film's script, or null. A link that leads out of the folder is not read. */
+export function readFilm(dir: string, name: string): string | null {
+  if (!FILM_NAME.test(name)) return null;
+  try {
+    const path = realpathSync(join(dir, name)), file = statSync(path);
+    return dirname(path) === realpathSync(dir) && file.isFile() && file.size <= FILM_MAX_BYTES ? readFileSync(path, 'utf8') : null;
+  } catch {
+    return null;
+  }
+}
+
 /* ---------- sharing ---------- */
 
 /** What is public, and the key that takes it down. Null when the file is there but can't be read. */
@@ -259,9 +291,7 @@ export function readSharing(dir: string): Sharing | null {
 }
 export function writeSharing(dir: string, next: Sharing): void {
   if (!isStarted(dir)) throw new Error('The folder is gone.');
-  // A folder from before sharing has our .gitignore without this file, and the file holds a key.
-  const ignore = join(dir, '.gitignore'), lines = readIfThere(ignore);
-  if (/^page\.json\r?$/m.test(lines) && !/^sharing\.json\r?$/m.test(lines)) writeTextFileAtomic(ignore, `${lines.replace(/\n*$/, '\n')}sharing.json\n`, { mode: FILE_MODE });
+  ignoreInGit(dir, 'sharing.json'); // it holds a key
   writeJsonFileAtomic(join(dir, 'sharing.json'), next, { mode: FILE_MODE });
 }
 

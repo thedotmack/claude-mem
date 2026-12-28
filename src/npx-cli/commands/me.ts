@@ -5,10 +5,12 @@
  * through the worker, so none of them can fall behind.
  */
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bulk, parts, readChoices, receipt, writeChoices, type Answer, type Menu } from '../../../plugin/ui/personal-ai/core.mjs';
 import menuJson from '../../../plugin/ui/personal-ai/menu.json';
-import { personalAiDir } from '../../services/personal-ai/folder.js';
+import { check } from '../../../plugin/ui/personal-ai/film/check.mjs';
+import { ignoreInGit, personalAiDir, readFilm } from '../../services/personal-ai/folder.js';
 import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -26,6 +28,7 @@ const HELP = `Your personal AI: a private page about you, on this computer.
   npx claude-mem me sync                Put me.md in top of mind, and put me.md in that order
   npx claude-mem me off                 Take me.md out of top of mind
   npx claude-mem me paint [--yes]       Say how many pictures are missing. With --yes, paint them
+  npx claude-mem me film <story id>     Check a story's film, and say what to fix
   npx claude-mem me hide                Never show the invitation to this again
 
   me start --no-open makes the folder without opening the page.`;
@@ -70,6 +73,17 @@ function hideInvitation(): boolean {
   return bun !== null && spawnSync(bun, ['--no-env-file', script], {
     env: sanitizeEnv(process.env), stdio: 'ignore', windowsHide: true, timeout: 10_000,
   }).status === 0;
+}
+
+const plain = (text: string): string => text.replace(/[*“”"]/g, '').replace(/[’']/g, '’').replace(/\s+/g, ' ').trim().toLowerCase();
+/** The film's quotes that aren't word for word in the story. */
+function madeUpQuotes(dir: string, id: string, quotes: string[]): string[] {
+  let stories: { id?: unknown; cards?: { text?: unknown; quote?: unknown; words?: unknown }[] }[] = [];
+  try { stories = JSON.parse(readFileSync(join(dir, 'stories.json'), 'utf8')); } catch { /* the page says so */ }
+  const story = Array.isArray(stories) ? stories.find(one => one?.id === id) : undefined;
+  if (!Array.isArray(story?.cards)) throw new Refused(`There is no story called ${id} in stories.json, so its film has nowhere to play.`);
+  const said = story.cards.flatMap(card => [card?.quote, card?.words, ...(typeof card?.text === 'string' ? card.text.match(/“[^”]+”|"[^"]+"/g) ?? [] : [])]).filter((line): line is string => typeof line === 'string').map(plain);
+  return quotes.filter(quote => !said.some(line => line.includes(plain(quote))));
 }
 
 /** A no, in words for the owner. */
@@ -185,6 +199,25 @@ export async function runMeCommand(args: string[], io: MeCommandIo = {}): Promis
 
   if (verb === 'help' || args.includes('--help') || args.includes('-h')) { log(HELP); return 0; }
   if (verb === 'where') { log(dir()); return 0; }
+  if (verb === 'film') {
+    const id = words(rest[0]).replace(/\.film$/, ''), folder = dir();
+    if (!id) { error('Say which story, by its id: npx claude-mem me film one-show'); return 1; }
+    const script = readFilm(folder, `${id}.film`);
+    if (script === null) { error(`There is no ${id}.film in ${folder}, or it can’t be read. A story’s id has lowercase letters, numbers and dashes.`); return 1; }
+    try {
+      ignoreInGit(folder, '*.film');
+      const { problems, notes, film } = check(script, folder);
+      const quotes = film?.scenes.flatMap(scene => scene.say.filter(line => line.quote).map(line => line.text)) ?? [];
+      const wrong = [...problems, ...madeUpQuotes(folder, id, quotes).map(quote => `“${quote}” isn’t in the story word for word. Use the exact words, or say it as the narrator.`)];
+      if (wrong.length || !film) { error(wrong.join('\n')); return 1; }
+      log(`Good. “${film.title}” runs ${Math.round(film.d)} seconds in ${film.scenes.length} ${film.scenes.length === 1 ? 'scene' : 'scenes'}. It’s on your page, at the end of the story.`);
+      if (notes.length) log(`Worth a look:\n${notes.join('\n')}`);
+      return 0;
+    } catch (cause) {
+      error(cause instanceof Refused ? cause.message : `That film couldn’t be checked (${cause instanceof Error ? cause.message : String(cause)}).`);
+      return 1;
+    }
+  }
   if (verb === 'hide') {
     if (!(io.hide ?? hideInvitation)()) { error('That couldn’t be saved. Run npx claude-mem me hide again.'); return 1; }
     log('The invitation won’t show again. Type /me whenever you want to open yours.');

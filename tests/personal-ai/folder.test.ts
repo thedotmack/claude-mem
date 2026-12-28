@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import {
-  PHOTO_MAX_BYTES, editJson, folderProblem, patchPage, personalAiDir, picturePath, readState, readText, savePhoto, startFolder, watchFolder, writeText,
+  PHOTO_MAX_BYTES, editJson, folderProblem, patchPage, personalAiDir, picturePath, readFilm, readState, readText, savePhoto, startFolder, watchFolder, writeText,
 } from '../../src/services/personal-ai/folder.js';
 import { PEOPLE, addEntry, readMe } from '../../plugin/ui/personal-ai/core.mjs';
 
@@ -196,4 +196,26 @@ describe('watching', () => {
   });
 
   it('gives null where there is no folder', () => { expect(watchFolder(dir, () => {})).toBeNull(); });
+});
+
+describe('films', () => {
+  it('lists the stories that have one, and reads nothing but a script in this folder', () => {
+    startFolder(dir);
+    expect(state().films).toEqual([]);
+    writeFileSync(at('one-show.film'), 'title: One show');
+    writeFileSync(at('Bad Name.film'), 'x');
+    expect(state().films).toEqual(['one-show']);
+    expect(readFilm(dir, 'one-show.film')).toBe('title: One show');
+    for (const name of ['me.md', '../me.film', 'Bad Name.film', 'gone.film', '.film', 'one-show.film/']) expect(readFilm(dir, name)).toBeNull();
+    writeFileSync(at('huge.film'), 'x'.repeat(65 * 1024));
+    mkdirSync(at('folder.film'));
+    expect([readFilm(dir, 'huge.film'), readFilm(dir, 'folder.film')]).toEqual([null, null]);
+    expect(raw('.gitignore')).toContain('*.film');
+  });
+  it.if(POSIX)('does not follow a link out of the folder', () => {
+    startFolder(dir);
+    writeFileSync(join(root, 'secret.txt'), 'secret');
+    symlinkSync(join(root, 'secret.txt'), at('leak.film'));
+    expect(readFilm(dir, 'leak.film')).toBeNull();
+  });
 });

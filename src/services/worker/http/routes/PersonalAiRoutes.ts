@@ -8,7 +8,7 @@ import express, { NextFunction, Request, Response } from 'express';
 import { readFileSync } from 'fs';
 import { z } from 'zod';
 import { extname } from 'path';
-import { folderProblem, personalAiDir, PHOTO_MAX_BYTES, PICTURE_TYPES, picturePath, PICTURES_PATH } from '../../../personal-ai/folder.js';
+import { folderProblem, personalAiDir, PHOTO_MAX_BYTES, PICTURE_TYPES, picturePath, PICTURES_PATH, readFilm } from '../../../personal-ai/folder.js';
 import { isPainting } from '../../../personal-ai/painting.js';
 import { createPersonalAiService, PERSONAL_AI_MENU, type PersonalAiService } from '../../../personal-ai/service.js';
 import { createTopOfMindLink } from '../../../personal-ai/top-of-mind-link.js';
@@ -112,6 +112,8 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     app.patch('/api/me/page', validateBody(pageBody), this.handlePatchPage);
     app.post('/api/me/photo', express.raw({ type: 'image/*', limit: PHOTO_MAX_BYTES }), this.handlePhoto);
     app.get(`${PICTURES_PATH}:file`, this.handlePicture);
+    // Beside pictures/, so a script's photo address works as written.
+    app.get(/^\/api\/me\/([a-z0-9-]+\.film)$/, this.handleFilm);
     app.post('/api/me/used', validateBody(usedBody), this.handleUsed);
     app.post('/api/me/look', validateBody(lookBody), this.handleLook);
     app.post('/api/me/paint', this.handlePaint);
@@ -206,6 +208,13 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     const done = this.service.savePhoto(id, Buffer.isBuffer(req.body) ? req.body : new Uint8Array());
     if (done.ok) res.json({ src: done.src });
     else this.refuse(res, done.why);
+  });
+
+  private handleFilm = this.guarded((req: Request, res: Response): void => {
+    const script = readFilm(this.service.dir(), this.toStringParam(req.params[0]));
+    if (script === null) { this.notFound(res, 'No such film'); return; }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.type('text/plain').send(script);
   });
 
   private handlePicture = this.guarded((req: Request, res: Response): void => {

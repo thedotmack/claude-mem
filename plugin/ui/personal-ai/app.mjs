@@ -355,7 +355,7 @@ function card() {
   else {
     if (c.look) stage.append(h('div.art.in', null, picture(c.look, s.deep, s.pop, { credit })), h('div.shade'), credit);
     if (c.photos) stage.append(h('div.shots.in' + (c.photos.length > 1 ? '.two' : ''), null, c.photos.map(p => pola(p.src, p.cap, p.alt, p.wide))));
-    stage.append(h('div.words.in', { 'aria-live': 'polite' }, c.words ? [h('p.w', null, c.when), quote(c.words)] : [h('p.w', null, c.when), c.text && h('p.s', null, c.text), c.quote && quote(c.quote)], link(c), !ci && filmButton(s)));
+    stage.append(h('div.words.in', { 'aria-live': 'polite' }, c.words ? [h('p.w', null, c.when), quote(c.words)] : [h('p.w', null, c.when), c.text && h('p.s', null, c.text), c.quote && quote(c.quote)], link(c), !ci && filmButton(s), !ci && paintedButton(s)));
     const hold = b => { let t0 = 0, was = false; b.addEventListener('pointerdown', () => { t0 = Date.now(); was = paused; setPaused(true); }); b.addEventListener('pointercancel', () => setPaused(was)); b.addEventListener('click', e => { const long = e.detail && Date.now() - t0 > 350; if (e.detail) { paused = !was; paused = was; V.classList.toggle('paused', was); } if (long) { if (!was) { paused = true; setPaused(false); } } else go(b.classList.contains('n') ? 1 : -1); }); return b; };
     stage.append(hold(h('button.tap', { 'data-v': 'b', 'aria-label': 'Previous card' })), hold(h('button.tap.n', { 'data-v': 'n', 'aria-label': 'Next card' })));
     if (s.cards[ci + 1]?.look) d.find(s.cards[ci + 1].look).then(p => { if (p) new Image().src = d.pictureUrl(p.src); });
@@ -383,12 +383,29 @@ async function film(s) {
   if (ok) { addEventListener('message', heard); $('iframe', V).onload = () => tell({ event: 'listening' }); }
   $('[data-v=x]', V).focus({ preventScroll: true });
 }
+/* A story as a short painted film, from its script in the folder. It is painted here, on this page, and starts when somebody presses play. */
+const paintedButton = s => db.films.includes(s.id) && h('button.btn.film', { 'data-v': 'painted', onclick: () => painted(s) }, icon('play'), 'Watch it as a film');
+let speakers;
+async function painted(s) {
+  const was = paused, story = si, at = ci;
+  clearTimeout(timer); paused = true;
+  // Sound may only be switched on during the press itself, and loading comes after it.
+  speakers ||= new AudioContext(); speakers.resume();
+  const loaded = await import('./film/player.mjs').catch(() => null);
+  if (!V.open || si !== story || ci !== at) return;
+  const player = loaded && h('painted-film', { src: d.pictureUrl(`/api/me/${s.id}.film`), 'aria-label': `${s.title}, the film` });
+  V.replaceChildren(h('div.stage.screen.tall', null, h('div', null, player || h('div.lost', null, h('p', null, 'The film didn’t open. Reload the page and try again.'))),
+    h('button.ib', { 'data-v': 'x', 'aria-label': 'Back to the story', onclick: () => { paused = was; card(); } }, icon('x'))));
+  if (player) player.ctx = speakers;
+  player?.addEventListener('ready', () => player.play(), { once: true });
+  $('[data-v=x]', V).focus({ preventScroll: true });
+}
 function finale(s) {
   const nx = db.stories[(si + 1) % db.stories.length], cast = d.entries().filter(e => s.people?.includes(e.id)), old = db.page.notes[s.id] || '';
   const area = h('textarea', { value: old, maxLength: 1000, 'aria-label': 'What to fix' });
   const form = h('div', { hidden: !old }, h('label', null, 'What should change?', area), h('button.btn', { style: 'margin-top:10px', onclick: () => saved(d.note(s.id, area.value.trim()), 'Noted for the next version') }, 'Save the note'));
   return h('div.fin', null, h('h2', null, s.title), s.thanks && h('p.thanks', null, s.thanks.before, web(s.thanks.link) ? h('a', { href: s.thanks.link, target: '_blank', rel: 'noopener' }, s.thanks.name) : s.thanks.name, s.thanks.after), cast.length ? h('div.cast', null, cast.map(e => h('button', { onclick: () => { V.close(); location.hash = 'people'; route(); sheet(e.id); } }, own(e) ? h('img', { src: d.pictureUrl(own(e)), alt: '' }) : picture(lookOf(e), ...colorsOf(e.id), { square: true }), e.name))) : null,
-    h('div.row', null, h('button.btn', { onclick: () => { ci = 0; card(); } }, 'Watch again'), !db.example && h('button.btn', { onclick: () => share(s) }, 'Share'), h('button.btn', { style: 'background:#ffffff24;color:#fff', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) area.focus(); } }, 'Fix something')), form,
+    h('div.row', null, h('button.btn', { onclick: () => { ci = 0; card(); } }, 'Watch again'), paintedButton(s), !db.example && h('button.btn', { onclick: () => share(s) }, 'Share'), h('button.btn', { style: 'background:#ffffff24;color:#fff', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) area.focus(); } }, 'Fix something')), form,
     db.stories.length > 1 && h('button.next', { style: `--nd:${nx.deep};--np:${nx.pop}`, onclick: () => play((si + 1) % db.stories.length) }, picture(nx.cover, nx.deep, nx.pop), h('span', null, h('small', null, 'Next story'), h('b', null, nx.title))));
 }
 V.addEventListener('keydown', e => {
