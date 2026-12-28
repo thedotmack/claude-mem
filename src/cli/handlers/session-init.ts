@@ -37,7 +37,7 @@ import { isServerClientError } from '../../services/hooks/server-client.js';
 import { readProjectModeId } from '../../utils/project-mode-file.js';
 import { branchHeadBody, readBranchHead } from '../../utils/git-head.js';
 import { isTopOfMindEnabled } from '../../services/top-of-mind/ask.js';
-import { fetchWindsurfContextFromWorker as defaultFetchWindsurfContextFromWorker } from '../../services/integrations/WindsurfHooksInstaller.js';
+import { refreshWindsurfWorkspaceContext } from '../../services/integrations/WindsurfHooksInstaller.js';
 
 interface SessionInitResponse {
   sessionDbId: number;
@@ -69,12 +69,7 @@ const defaultDependencies = {
   logServerFallback: defaultLogServerFallback,
   shouldTrackProject: defaultShouldTrackProject,
   readHookEnvironment: (): NodeJS.ProcessEnv => process.env,
-  refreshWindsurfContext: (projectName: string, workspaceRoot: string, timeoutMs: number): Promise<boolean> =>
-    defaultFetchWindsurfContextFromWorker(projectName, workspaceRoot, {
-      quiet: true,
-      timeoutMs,
-      skipReadinessCheck: true,
-    }),
+  refreshWindsurfContext: refreshWindsurfWorkspaceContext,
 };
 
 let dependencies = defaultDependencies;
@@ -590,7 +585,7 @@ const sessionInit = {
       const refreshTimeoutMs = Math.min(remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs), 2_000);
       if (refreshTimeoutMs >= SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) {
         try {
-          await dependencies.refreshWindsurfContext(project, cwd, refreshTimeoutMs);
+          await dependencies.refreshWindsurfContext(cwd, refreshTimeoutMs);
         } catch (error) {
           logger.debug('HOOK', 'session-init: Windsurf context refresh failed, continuing without updating rules file', {
             error: error instanceof Error ? error.message : String(error),

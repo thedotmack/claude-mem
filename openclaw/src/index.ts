@@ -901,6 +901,9 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
   }
 
   const CONTEXT_CACHE_TTL_MS = 60_000;
+  // A backstop, not a budget: the worker fits memory plus the team brief into
+  // 10,000 characters (CONTEXT_OUTPUT_LIMIT, less teamBriefReserveChars), so
+  // only an unexpected answer is ever cut here.
   const MAX_PROMPT_CONTEXT_CHARS = 16_000;
   const contextCache = new Map<string, { text: string; fetchedAt: number }>();
 
