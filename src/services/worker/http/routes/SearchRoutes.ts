@@ -1196,6 +1196,13 @@ export class SearchRoutes extends BaseRouteHandler {
     // Resolve the same checkout keys as /api/context/inject when none were named.
     const hostCwd = typeof req.body?.cwd === 'string' ? req.body.cwd.trim() : '';
     if (hostCwd) {
+      // Resolving the checkout runs `git` in that folder (findGitRepoRoot), so
+      // another browser page must not choose it, even with a no-cors fetch that
+      // sends no Origin. A page that names a project itself still gets its read.
+      if (!project && projects.length === 0 && isForeignBrowserRead(req)) {
+        res.status(403).json({ error: 'Resolving a project from a folder from another browser page is not allowed.' });
+        return;
+      }
       const excludedProjects = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS
         ?? this.getCachedSettings().CLAUDE_MEM_EXCLUDED_PROJECTS;
       if (isProjectExcluded(hostCwd, excludedProjects)) {
