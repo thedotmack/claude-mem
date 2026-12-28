@@ -136,7 +136,7 @@ it('hands off a restart after the HTTP server closes with only unreferenced clea
         spawnDaemon: () => { console.log('spawned'); return 9999; },
       },
     });
-  `]);
+  `], { env: process.env });
   expect(child.exitCode).toBe(0);
   expect(child.stdout.toString()).toContain('drained\nspawned');
 });

@@ -288,7 +288,7 @@ sync.reconcile().then(() => { console.log(JSON.stringify({ size: readSharedRecor
   return entry;
 }
 async function assertPackagedRun(f: ReturnType<typeof fixture>, command: string[]) {
-  const child = Bun.spawn([...command, f.databasePath, f.ledger], { cwd: f.directory, stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn([...command, f.databasePath, f.ledger], { cwd: f.directory, env: process.env, stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   if (code !== 0) throw new Error(`Shared runtime exited ${code}: ${stderr}\n${stdout}`);
   expect(code, stderr).toBe(0);

@@ -96,7 +96,7 @@ describe('historical observation storage', () => {
         const sessions = new SessionStore(path);
         try { new HistoryReplayStore(sessions).commit(JSON.parse(unit), [JSON.parse(observation)], 'local-model'); }
         finally { sessions.close(); }
-      `, path, JSON.stringify(source(1000)), JSON.stringify(result)]);
+      `, path, JSON.stringify(source(1000)), JSON.stringify(result)], { env: process.env });
       expect(child.exitCode).toBe(0);
       expect(indexer.progress()).toMatchObject({ indexed: 0, total: 1 });
       const deadline = performance.now() + 1_000;
