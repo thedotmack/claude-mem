@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll, mock } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -9,6 +9,8 @@ import * as realSupervisor from '../../src/supervisor/index.js';
 import * as realProcessManager from '../../src/services/infrastructure/ProcessManager.js';
 import * as realKillProcessTree from '../../src/shared/kill-process-tree.js';
 import * as realPortReclaim from '../../src/shared/port-reclaim.js';
+import * as oauthToken from '../../src/shared/oauth-token.js';
+import * as observerHealth from '../../src/shared/observer-health.js';
 import * as realSpawnGate from '../../src/shared/worker-spawn-gate.js';
 import { DATA_DIR } from '../../src/shared/paths.js';
 import { isWorkerAutostartDisabled } from '../../src/shared/worker-autostart.js';
@@ -238,6 +240,27 @@ describe('CLAUDE_MEM_WORKER_AUTOSTART opt-out in the hook path', () => {
     expect(await workerUtils.ensureWorkerAliveOnce()).toBe(true);
     expect(killCalls).toHaveLength(0);
     expect(spawnCalls).toHaveLength(0);
+  });
+
+  it('never replaces a worker that lost its connection to macOS (#5250)', async () => {
+    settings = { CLAUDE_MEM_WORKER_AUTOSTART: 'false' };
+    const originalPlatform = process.platform;
+    const connection = spyOn(oauthToken, 'hasLostMacOsConnection').mockResolvedValue(false);
+    const health = spyOn(observerHealth, 'readObserverHealth').mockReturnValue({
+      consecutiveFailures: 1, lastErrorAt: Date.now(), lastErrorCode: observerHealth.CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE,
+    } as ReturnType<typeof observerHealth.readObserverHealth>);
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+      const workerUtils = await importWorkerUtilsFresh();
+
+      expect(await workerUtils.ensureWorkerAliveOnce()).toBe(true);
+      expect(killCalls).toHaveLength(0);
+      expect(spawnCalls).toHaveLength(0);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      connection.mockRestore();
+      health.mockRestore();
+    }
   });
 
   it('bounds the readiness wait on a mismatched external worker by the hook budget (#3434)', async () => {

@@ -70,6 +70,7 @@ export interface ObserverHealthState {
    * `failingSinceAt`.
    */
   streakStartedAt?: number | null;
+  workerReplacedAt?: number | null;
   /**
    * Intentional pause while the provider quota breaker is withholding
    * generator starts. Distinct from lastError*: a cooldown is not a failure,
@@ -313,8 +314,16 @@ export function recordObserverSuccess(filePath: string = defaultHealthFilePath()
       consecutiveFailures: 0,
       failingSinceAt: null,
       streakStartedAt: null,
+      workerReplacedAt: null,
       lastSuccessAt: Date.now(),
     }, filePath, prior);
+  });
+}
+
+export function recordWorkerReplaced(filePath: string = defaultHealthFilePath()): void {
+  withFileLedgerLock(filePath, () => {
+    const prior = readObserverHealth(filePath) ?? EMPTY_STATE;
+    writeObserverHealth({ ...prior, workerReplacedAt: Date.now() }, filePath, prior);
   });
 }
 
@@ -460,6 +469,8 @@ export const CLAUDE_LOGIN_UNREADABLE_CODE = 'claude_login_unreadable';
  * Claude Code is signed in, and restarting the worker restores it.
  */
 export const CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE = 'claude_keychain_lookup_failed';
+
+export const CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE = 'claude_keychain_connection_lost';
 
 /** True when the current outage is the provider refusing the observer's credential. */
 export function isAuthFailure(state: ObserverHealthState): boolean {
@@ -920,14 +931,20 @@ export function renderObserverHealthWarning(
   // provider's remedy instead of offering a restart that changes nothing.
   // Exception (#5250): a long-running worker on macOS can lose access to the
   // login keychain even while Claude Code is still signed in; restarting the
-  // worker restores keychain access unless a restart already failed.
+  // worker restores keychain access unless a restart already failed or the
+  // worker lost its connection to macOS, which needs stop and start.
   if (isAuthFailure(state)) {
+    const connectionLost = state.lastErrorCode === CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE;
     const keychainLookupFailed = state.lastErrorCode === CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE;
-    if (keychainLookupFailed) {
+    if (keychainLookupFailed || connectionLost) {
       const outageStartedAt = state.streakStartedAt ?? since;
-      const restartedDuringOutageAtMs = workerStartedAtMs !== null && outageStartedAt !== null && workerStartedAtMs > outageStartedAt
-        ? workerStartedAtMs
-        : null;
+      const restartedDuringOutageAtMs = connectionLost
+        ? workerStartedAtMs !== null && workerStartedAtMs > (state.lastErrorAt ?? 0)
+          ? workerStartedAtMs
+          : state.workerReplacedAt ?? null
+        : workerStartedAtMs !== null && outageStartedAt !== null && workerStartedAtMs > outageStartedAt
+          ? workerStartedAtMs
+          : null;
       const failedSinceRestart = restartedDuringOutageAtMs !== null && (state.lastErrorAt ?? 0) > restartedDuringOutageAtMs;
       return [
         "⚠️ Heads up: claude-mem can't save memories right now.",
@@ -955,6 +972,15 @@ export function renderObserverHealthWarning(
           '(Assistant: do NOT restart the worker again; it was already restarted during this outage.',
           'At the very start of your first reply, tell the user about this outage, quoting the error',
           'above, and say the worker was already restarted and memory should resume with the next save.)',
+        ] : connectionLost ? [
+          'The worker lost its connection to macOS. A worker started by it has the same problem, so',
+          '`npx claude-mem restart` does not help. Stop it first, then start a new one:',
+          '  npx claude-mem stop',
+          '  npx claude-mem start',
+          'If something else manages the worker (CLAUDE_MEM_WORKER_AUTOSTART=false), restart it there instead.',
+          '',
+          '(Assistant: do NOT run `npx claude-mem restart`. At the very start of your first reply, tell the',
+          'user about this outage, quoting the error above, and ask them to follow these steps.)',
         ] : [
           'A long-running worker on macOS can lose access to the login keychain even while Claude Code is still signed in.',
           'Restarting the memory worker usually restores keychain access:',
