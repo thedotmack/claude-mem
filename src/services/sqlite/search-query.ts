@@ -53,7 +53,8 @@ export function matchNamedFiles(
   const otherWords: string[] = [];
   for (const word of query.match(/\S+/g) ?? []) {
     if (!/[\p{L}\p{N}]/u.test(word)) continue;
-    const name = word.replace(AROUND_FILE_NAME, '');
+    // A GitHub line anchor belongs to the text query but not to the stored file path.
+    const name = word.replace(AROUND_FILE_NAME, '').replace(/#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/, '');
     // An extension or a folder makes a file name, the dot of a version (2.1) does not.
     // A leading ./, ../, ~/ or / does not say where the stored path begins.
     const path = /[\\/]|\.\p{L}/u.test(name)
