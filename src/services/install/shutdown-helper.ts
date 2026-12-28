@@ -1,5 +1,6 @@
 import { createConnection } from 'node:net';
 import { isConnectionRefusedError } from '../../shared/connection-errors.js';
+import { killProcessTree, type KillProcessTreeOptions } from '../../shared/kill-process-tree.js';
 import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { localApiTokenHeaders } from '../../shared/local-api-token.js';
 import { readOwnedWorkerPidInfo, verifyWorkerPidFileOwnership, type PidInfo } from '../../supervisor/process-registry.js';
@@ -53,6 +54,8 @@ const HEALTH_PID_TIMEOUT_MS = 2000;
 /** Generous per attempt, so a slow refusal (WSL2 mirrored networking) still reads as a refusal (#4107). */
 const PORT_PROBE_TIMEOUT_MS = 3000;
 const POLL_INTERVAL_MS = 500;
+/** How long a forced stop waits for the ended worker's process and port to be gone. */
+const FORCE_STOP_SETTLE_MS = 10000;
 
 /**
  * How long a caller that cannot go on while the old worker lives (the installer, before it overwrites that worker's
@@ -215,4 +218,95 @@ export async function shutdownWorkerAndWait(
 async function workerIsGone(port: number, ownedWorker: PidInfo | null, probes: ShutdownProbes): Promise<boolean> {
   if (ownedWorker && probes.isOwnedWorkerAlive(ownedWorker)) return false;
   return (await probes.probePort(port, PORT_PROBE_TIMEOUT_MS)) !== 'open';
+}
+
+/** How ending an unresponsive verified worker went, so the caller can log it or keep its abort. */
+export type ForceStopOutcome =
+  | { stopped: true }
+  | { stopped: false; reason: 'worker-answers-health' }
+  | { stopped: false; reason: 'kill-failed'; detail: string }
+  | { stopped: false; reason: 'worker-still-running' };
+
+/** Injectable evidence and teardown for forceStopUnresponsiveWorker, so tests never signal a real process. */
+export interface ForceStopDeps {
+  /** Whether the recorded worker (PID plus start token) is still that live process. Defaults to verifyWorkerPidFileOwnership. */
+  isOwnedWorkerAlive?: (worker: PidInfo) => boolean;
+  /** The PID the worker reports from /api/health, or null when it does not answer. Defaults to readAnsweringWorkerPid. */
+  readHealthPid?: (port: number, timeoutMs: number) => Promise<number | null>;
+  probePort?: (port: number, timeoutMs: number) => Promise<PortProbeResult>;
+  /** How the worker's process tree is ended. Defaults to killProcessTree: SIGTERM, a settle, then SIGKILL. */
+  killTree?: (pid: number, options?: KillProcessTreeOptions) => Promise<void>;
+  /** How long to wait for the process and the port to be gone after the kill. */
+  settleMs?: number;
+}
+
+/**
+ * End a verified worker whose event loop cannot serve the shutdown request (#8129).
+ *
+ * Call this only for the PID file's verified owner (PID plus start token) that
+ * `shutdownWorkerAndWait` reported as `worker-still-running`: the caller has
+ * verified the worker as its own and is about to overwrite its files, so its
+ * in-memory configuration would outlive the overwrite either way. The worker
+ * is asked once more whether it can answer /api/health: a worker that answers
+ * is still serving, and the decision to abort stays with the caller — this
+ * function never signals a worker that answers. A silent one is ended by its
+ * start token (SIGTERM first, then the uncatchable SIGKILL, so a wedged event
+ * loop that never runs a signal handler still dies), and the result waits for
+ * the process and the port to be gone. The spawn lock the installer holds
+ * from before the stop keeps hooks from lazily starting a new worker in
+ * between.
+ */
+export async function forceStopUnresponsiveWorker(
+  port: number | string,
+  worker: PidInfo,
+  deps: ForceStopDeps = {},
+): Promise<ForceStopOutcome> {
+  const portNumber = Number(port);
+  const isOwnedWorkerAlive = deps.isOwnedWorkerAlive ?? ((candidate: PidInfo) => verifyWorkerPidFileOwnership(candidate));
+  const readHealthPid = deps.readHealthPid ?? readAnsweringWorkerPid;
+  const probePort = deps.probePort ?? probeLoopbackPort;
+  const killTree = deps.killTree ?? killProcessTree;
+  const settleMs = deps.settleMs ?? FORCE_STOP_SETTLE_MS;
+
+  // The verified worker may have exited between the deadline and this check.
+  // With the process gone, the stop already succeeded as far as it goes; only
+  // a port that still accepts connections keeps this from reading as stopped.
+  if (!isOwnedWorkerAlive(worker)) {
+    return (await probePort(portNumber, PORT_PROBE_TIMEOUT_MS)) === 'open'
+      ? { stopped: false, reason: 'worker-still-running' }
+      : { stopped: true };
+  }
+
+  // A worker that answers anything is still serving: never signal it.
+  // readAnsweringWorkerPid checks the payload, not the status, so a degraded
+  // worker that answers 503 with its PID counts as answering.
+  if ((await readHealthPid(portNumber, HEALTH_PID_TIMEOUT_MS)) !== null) {
+    return { stopped: false, reason: 'worker-answers-health' };
+  }
+
+  try {
+    // No start token on the record (an older worker): passing undefined lets
+    // killProcessTree capture the token itself and revalidate before every
+    // signal, so a PID reissued mid-kill is never signalled.
+    await killTree(worker.pid, {
+      expectedStartToken: worker.startToken ?? undefined,
+      signalMode: 'graceful',
+    });
+  } catch (error) {
+    return {
+      stopped: false,
+      reason: 'kill-failed',
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  const deadline = Date.now() + settleMs;
+  for (;;) {
+    if (!isOwnedWorkerAlive(worker) && (await probePort(portNumber, PORT_PROBE_TIMEOUT_MS)) !== 'open') {
+      return { stopped: true };
+    }
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+  }
+  return { stopped: false, reason: 'worker-still-running' };
 }

@@ -4,9 +4,12 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  forceStopUnresponsiveWorker,
   probeLoopbackPort,
   shutdownWorkerAndWait,
   WORKER_EXIT_WAIT_MS,
+  type ForceStopDeps,
+  type ForceStopOutcome,
   type PortProbeResult,
   type ShutdownProbes,
   type ShutdownResult,
@@ -300,6 +303,29 @@ function fakeStop(result: ShutdownResult | Error) {
   return { stop, calls };
 }
 
+/** A force stop that records its calls and answers `outcomes` in turn (the last one repeats). */
+function fakeForceStop(...outcomes: ForceStopOutcome[]) {
+  const calls: Array<{ port: number | string; pid: number; expectedStartToken?: string }> = [];
+  const queue = outcomes.length > 0 ? [...outcomes] : [{ stopped: false, reason: 'worker-answers-health' } as ForceStopOutcome];
+  const forceStop = async (
+    port: number | string,
+    worker: { pid: number; startToken?: string },
+  ): Promise<ForceStopOutcome> => {
+    calls.push({ port, pid: worker.pid, expectedStartToken: worker.startToken });
+    const next = queue.length > 1 ? queue.shift()! : queue[0];
+    return next;
+  };
+  return { forceStop, calls };
+}
+
+/** A force stop spy for paths that must never reach one. */
+function forceStopMustNotRun() {
+  const forceStop = async (): Promise<ForceStopOutcome> => {
+    throw new Error('force stop must not run in this case');
+  };
+  return { forceStop };
+}
+
 /** A fake stop that answers `results` in turn (the last one repeats) and records each call's port and wait. */
 function sequentialFakeStop(results: Array<ShutdownResult | Error>) {
   const calls: Array<number | string> = [];
@@ -381,7 +407,12 @@ describe('installer pre-overwrite stop — never aborts before sign-in without a
 
   it('aborts only for the verified live worker that did not stop', async () => {
     const { stop } = fakeStop({ workerWasRunning: true, stopped: false, blocker: { kind: 'worker-still-running', pid: 4242 } });
-    await expect(requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), { stopWorker: stop })).rejects.toBeInstanceOf(InstallAbortError);
+    // The worker still answers health, so the #8129 force stop leaves it alone and today's abort stands.
+    const { forceStop, calls } = fakeForceStop({ stopped: false, reason: 'worker-answers-health' });
+    await expect(
+      requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), { stopWorker: stop, readOwnedWorker: () => ownedWorker(), forceStop }),
+    ).rejects.toBeInstanceOf(InstallAbortError);
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -423,7 +454,7 @@ describe('installer holds the spawn lock from the stop through the overwrite', (
       stopped: false,
       blocker: { kind: 'worker-still-running', pid: 4242 },
     });
-    await expect(overwriteWithWorkerStopped(PORT, createInstallSummary(), async () => {}, { stopWorker: stop })).rejects.toBeInstanceOf(InstallAbortError);
+    await expect(overwriteWithWorkerStopped(PORT, createInstallSummary(), async () => {}, { stopWorker: stop, readOwnedWorker: () => null })).rejects.toBeInstanceOf(InstallAbortError);
     expect(existsSync(join(dataDir, 'spawn.lock'))).toBe(false);
   });
 
@@ -500,9 +531,11 @@ describe('installer stop — one request, waited out for as long as the worker m
 
   it('sends one shutdown request to a verified worker that is slow to exit, then aborts', async () => {
     const { stop, calls } = sequentialFakeStop([STILL_RUNNING, SECOND_REQUEST_REFUSED]);
+    // A worker still answering health keeps today's abort; the fake force stop never signals one.
+    const { forceStop } = fakeForceStop({ stopped: false, reason: 'worker-answers-health' });
 
     await expect(
-      requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), { stopWorker: stop, readOwnedWorker: () => ownedWorker() }),
+      requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), { stopWorker: stop, readOwnedWorker: () => ownedWorker(), forceStop }),
     ).rejects.toBeInstanceOf(InstallAbortError);
 
     expect(calls).toHaveLength(1);
@@ -513,10 +546,13 @@ describe('installer stop — one request, waited out for as long as the worker m
       { workerWasRunning: true, stopped: false, blocker: { kind: 'worker-still-running', pid: null } },
       SECOND_REQUEST_REFUSED,
     ]);
+    const { forceStop, calls: forceStopCalls } = fakeForceStop();
 
     await expect(
-      requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), { stopWorker: stop, readOwnedWorker: () => ownedWorker() }),
+      requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), { stopWorker: stop, readOwnedWorker: () => ownedWorker(), forceStop }),
     ).rejects.toBeInstanceOf(InstallAbortError);
+    // A health-only worker (pid: null) is never signalled: an HTTP answer does not verify a PID.
+    expect(forceStopCalls).toEqual([]);
 
     expect(calls).toHaveLength(1);
   });
@@ -551,10 +587,12 @@ describe('installer stop — one request, waited out for as long as the worker m
 
   it('states the real wait, and orders stop, update example, and start in error.remediation, when a verified worker did not stop', async () => {
     const { stop } = sequentialFakeStop([STILL_RUNNING]);
+    const { forceStop } = fakeForceStop({ stopped: false, reason: 'worker-answers-health' });
 
     const error = await requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), {
       stopWorker: stop,
       readOwnedWorker: () => ownedWorker(),
+      forceStop,
     }).catch((e) => e);
 
     expect(error).toBeInstanceOf(InstallAbortError);
@@ -575,5 +613,183 @@ describe('installer stop — one request, waited out for as long as the worker m
       expect(ordered.every((index) => index >= 0)).toBe(true);
       expect(ordered).toEqual([...ordered].sort((a, b) => a - b));
     }
+  });
+});
+
+describe('installer force stop — a wedged verified worker cannot block its own fix (#8129)', () => {
+  const STILL_RUNNING_PID = { kind: 'worker-still-running', pid: 4242 } as const;
+
+  it('force-stops a verified worker that no longer answers health, and proceeds', async () => {
+    const { stop } = fakeStop({ workerWasRunning: true, stopped: false, blocker: STILL_RUNNING_PID });
+    const { forceStop, calls } = fakeForceStop({ stopped: true });
+    const summary = createInstallSummary();
+
+    await expect(
+      requireWorkerStopped(PORT, 'pre-overwrite', summary, { stopWorker: stop, readOwnedWorker: () => ownedWorker({ startToken: 'tok-1' }), forceStop }),
+    ).resolves.toBeUndefined();
+
+    expect(calls).toEqual([{ port: PORT, pid: 4242, expectedStartToken: 'tok-1' }]);
+    expect(summary.warnings).toEqual([]);
+  });
+
+  it('force-stops the same wedged worker at the provider-cutover gate', async () => {
+    const { stop } = fakeStop({ workerWasRunning: true, stopped: false, blocker: STILL_RUNNING_PID });
+    const { forceStop, calls } = fakeForceStop({ stopped: true });
+
+    await expect(
+      requireWorkerStopped(PORT, 'provider-cutover', createInstallSummary(), { stopWorker: stop, readOwnedWorker: () => ownedWorker(), forceStop }),
+    ).resolves.toBeUndefined();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('keeps the abort for a verified worker that still answers health', async () => {
+    const { stop } = fakeStop({ workerWasRunning: true, stopped: false, blocker: STILL_RUNNING_PID });
+    const { forceStop, calls } = fakeForceStop({ stopped: false, reason: 'worker-answers-health' });
+
+    const error = await requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), {
+      stopWorker: stop, readOwnedWorker: () => ownedWorker(), forceStop,
+    }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(InstallAbortError);
+    expect((error as Error).message).not.toContain('forced stop');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('aborts when the forced stop fails, naming the attempt', async () => {
+    const { stop } = fakeStop({ workerWasRunning: true, stopped: false, blocker: STILL_RUNNING_PID });
+    const { forceStop, calls } = fakeForceStop({ stopped: false, reason: 'kill-failed', detail: 'taskkill failed for PID 4242 (exit 5)' });
+
+    const error = await requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), {
+      stopWorker: stop, readOwnedWorker: () => ownedWorker(), forceStop,
+    }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(InstallAbortError);
+    expect((error as Error).message).toContain('did not stop within 25.5 seconds');
+    expect((error as Error).message).toContain('A forced stop of PID 4242 was attempted and did not succeed: taskkill failed for PID 4242 (exit 5)');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('aborts when the forced stop leaves the worker running', async () => {
+    const { stop } = fakeStop({ workerWasRunning: true, stopped: false, blocker: STILL_RUNNING_PID });
+    const { forceStop } = fakeForceStop({ stopped: false, reason: 'worker-still-running' });
+
+    const error = await requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), {
+      stopWorker: stop, readOwnedWorker: () => ownedWorker(), forceStop,
+    }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(InstallAbortError);
+    expect((error as Error).message).toContain('A forced stop of PID 4242 was attempted and it kept running');
+  });
+
+  it('does not force-stop when the PID file no longer verifies that worker', async () => {
+    const { stop } = fakeStop({ workerWasRunning: true, stopped: false, blocker: STILL_RUNNING_PID });
+    const { forceStop } = forceStopMustNotRun();
+
+    const error = await requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), {
+      stopWorker: stop, readOwnedWorker: () => null, forceStop,
+    }).catch((e) => e);
+
+    // The verified owner is gone (or belongs to someone else): today's abort stands.
+    expect(error).toBeInstanceOf(InstallAbortError);
+    expect((error as Error).message).toContain('did not stop within 25.5 seconds');
+  });
+
+  it('does not force-stop a different PID than the one the blocker named', async () => {
+    const { stop } = fakeStop({ workerWasRunning: true, stopped: false, blocker: STILL_RUNNING_PID });
+    const { forceStop } = forceStopMustNotRun();
+
+    const error = await requireWorkerStopped(PORT, 'pre-overwrite', createInstallSummary(), {
+      stopWorker: stop, readOwnedWorker: () => ownedWorker({ pid: 5151 }), forceStop,
+    }).catch((e) => e);
+
+    expect(error).toBeInstanceOf(InstallAbortError);
+  });
+
+  it('never force-stops a port-rebound or foreign-port port (warnings stay warnings)', async () => {
+    for (const blocker of [
+      { kind: 'port-rebound', ownerPid: null },
+      { kind: 'port-held-by-other-process' },
+    ] as const) {
+      const { stop } = fakeStop({ workerWasRunning: true, stopped: false, blocker });
+      const { forceStop } = forceStopMustNotRun();
+      const summary = createInstallSummary();
+
+      await expect(
+        requireWorkerStopped(PORT, 'pre-overwrite', summary, { stopWorker: stop, readOwnedWorker: () => ownedWorker(), forceStop }),
+      ).resolves.toBeUndefined();
+      expect(summary.warnings).toHaveLength(1);
+    }
+  });
+});
+
+describe('forceStopUnresponsiveWorker — evidence, then SIGTERM/SIGKILL by start token (#8129)', () => {
+  function baseDeps(overrides: Partial<ForceStopDeps> = {}): ForceStopDeps & {
+    killCalls: Array<{ pid: number; options?: { expectedStartToken?: string | null; signalMode?: string } }>;
+  } {
+    const killCalls: Array<{ pid: number; options?: { expectedStartToken?: string | null; signalMode?: string } }> = [];
+    return {
+      killCalls,
+      isOwnedWorkerAlive: () => true,
+      readHealthPid: async () => null,
+      probePort: async () => 'refused',
+      killTree: async (pid, options) => { killCalls.push({ pid, options }); },
+      ...overrides,
+    };
+  }
+
+  it('kills a health-silent verified worker with its start token and reports stopped', async () => {
+    // The fake liveness flips to false once the kill runs; settleMs 0 pins the kill call, not the settle (covered below).
+    const deps = baseDeps({
+      settleMs: 0,
+      isOwnedWorkerAlive: () => deps.killCalls.length === 0,
+    });
+    const outcome = await forceStopUnresponsiveWorker(PORT, ownedWorker({ startToken: 'tok-1' }), deps);
+    expect(outcome).toEqual({ stopped: true });
+    expect(deps.killCalls).toEqual([{ pid: 4242, options: { expectedStartToken: 'tok-1', signalMode: 'graceful' } }]);
+  });
+
+  it('lets killProcessTree self-capture when the record carries no start token', async () => {
+    const deps = baseDeps({ settleMs: 0 });
+    await forceStopUnresponsiveWorker(PORT, ownedWorker(), deps);
+    expect(deps.killCalls[0]?.options).toEqual({ expectedStartToken: undefined, signalMode: 'graceful' });
+  });
+
+  it('never signals a worker that answers health', async () => {
+    const deps = baseDeps({ readHealthPid: async () => 4242 });
+    const outcome = await forceStopUnresponsiveWorker(PORT, ownedWorker({ startToken: 'tok-1' }), deps);
+    expect(outcome).toEqual({ stopped: false, reason: 'worker-answers-health' });
+    expect(deps.killCalls).toEqual([]);
+  });
+
+  it('treats a verified worker that already exited as stopped when the port is free', async () => {
+    const deps = baseDeps({ isOwnedWorkerAlive: () => false });
+    const outcome = await forceStopUnresponsiveWorker(PORT, ownedWorker(), deps);
+    expect(outcome).toEqual({ stopped: true });
+    expect(deps.killCalls).toEqual([]);
+  });
+
+  it('does not claim a stop when the worker exited but something still holds the port', async () => {
+    const deps = baseDeps({ isOwnedWorkerAlive: () => false, probePort: async () => 'open' });
+    const outcome = await forceStopUnresponsiveWorker(PORT, ownedWorker(), deps);
+    expect(outcome).toEqual({ stopped: false, reason: 'worker-still-running' });
+    expect(deps.killCalls).toEqual([]);
+  });
+
+  it('reports a failed kill instead of claiming success', async () => {
+    const deps = baseDeps({ killTree: async () => { throw new Error('pgrep exploded'); } });
+    const outcome = await forceStopUnresponsiveWorker(PORT, ownedWorker(), deps);
+    expect(outcome).toEqual({ stopped: false, reason: 'kill-failed', detail: 'pgrep exploded' });
+  });
+
+  it('reports a worker the kill did not end', async () => {
+    const deps = baseDeps({ settleMs: 0 });
+    const outcome = await forceStopUnresponsiveWorker(PORT, ownedWorker(), deps);
+    expect(outcome).toEqual({ stopped: false, reason: 'worker-still-running' });
+  });
+
+  it('reports a worker the kill ended while its port is still bound', async () => {
+    const deps = baseDeps({ settleMs: 0, isOwnedWorkerAlive: () => false, probePort: async () => 'open' });
+    const outcome = await forceStopUnresponsiveWorker(PORT, ownedWorker(), deps);
+    expect(outcome).toEqual({ stopped: false, reason: 'worker-still-running' });
   });
 });
