@@ -45,14 +45,14 @@ const colorsOf = s => COLORS[[...s].reduce((n, c) => (n * 31 + c.charCodeAt(0)) 
 /* A saved painting, then a matching photo, then a drawing. The drawing is there first, so nothing jumps. */
 function picture(look, deep, pop, { square, credit } = {}) {
   const box = h('span.look', null, drawing(look, deep, pop, square)), show = (src, done) => { const im = h('img', { src, alt: '', draggable: false, decoding: 'async', onload: () => { box.append(im); done?.(); } }); };
-  const file = db.looks.painted[look];
+  const file = !d.drawn() && db.looks.painted[look];
   if (file) { box.dataset.kind = 'painted'; show(d.pictureUrl(file.src || file)); }
   else d.find(look).then(p => p && show(d.pictureUrl(p.src), () => { box.dataset.kind = 'photo'; credit?.replaceChildren('Photo by ', by(p)); }));
   return box;
 }
 const by = p => h('a', { href: /^https:\/\//.test(p.link) ? p.link : null, target: '_blank', rel: 'noopener' }, p.by || 'Wikimedia Commons');
 /* Tiles are buttons, so the photographers' names go under the section. */
-const credits = looks => { const all = [...new Map(looks.filter(l => !db.looks.painted[l]).map(l => db.looks.found[l]).filter(Boolean).map(p => [p.by, p])).values()]; return all.length ? h('p.credits', null, 'Photos by ', all.map((p, i) => [i ? ', ' : '', by(p)])) : null; };
+const credits = looks => { if (d.drawn()) return null; const all = [...new Map(looks.filter(l => !db.looks.painted[l]).map(l => db.looks.found[l]).filter(Boolean).map(p => [p.by, p])).values()]; return all.length ? h('p.credits', null, 'Photos by ', all.map((p, i) => [i ? ', ' : '', by(p)])) : null; };
 const lookOf = e => db.looks.words[e.id] || e.name;
 const pola = (src, caption, alt = '', wide) => h('span.pola' + (wide ? '.wide' : ''), null, h('img', { src: d.pictureUrl(src), alt, draggable: false }), caption && h('span', null, caption));
 const own = e => db.page.photos[e.id];
@@ -75,6 +75,8 @@ function render() {
 const note = () => {
   if (db.state === 'example') return h('div.note.start', null, h('p', null, h('b', null, 'This is an example life.'), ' Nobody here is real, and changes aren’t saved.', db.canStart && ' Yours goes in a folder on this computer. Starting it also hides passwords in everything Claude-Mem saves.'),
     db.canStart && h('button.btn', { 'data-f': 'start', onclick: async e => { e.target.disabled = true; try { await d.begin(); begin(); } catch { e.target.disabled = false; toast('That didn’t work. Try again in a moment.'); } } }, 'Start mine'));
+  if (db.exposed) return h('p.note', { role: 'status' }, 'Password hiding is off in Claude-Mem’s settings. Turn it on before any old mail is read.');
+  if (db.broken.length) return h('p.note', { role: 'status' }, `${db.broken.join(' and ')} can’t be read, so nothing is saved over ${db.broken.length > 1 ? 'them' : 'it'}. Ask Claude to fix it.`);
   if (db.painting?.error) return h('p.note', { role: 'status' }, 'Painting stopped. ', db.painting.error);
   if (db.painting && db.painting.done < db.painting.total) return h('p.note', { role: 'status' }, `Painting your pictures: ${db.painting.done} of ${db.painting.total}.`);
   const t = { away: 'Claude-Mem isn’t answering. What you see may be out of date.', failed: 'Your last change didn’t save. Reload the page to try again.' }[db.state]; return t && h('p.note', { role: 'status' }, t);

@@ -30,19 +30,42 @@ export interface OwnerAnswers { choices: string; menu: Menu }
 const quotes = (text: string): string => text.toLowerCase().replace(/[’‘]/g, "'");
 const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** Does a heading or a name belong to a part answered never, going by the words in menu.json? */
-function lockedBy(answers?: OwnerAnswers): (words: string) => boolean {
+/** More words that give a private part away. menu.json's own words are what people answer with; these are what an entry says. */
+const GIVEAWAYS: Record<string, string> = {
+  Health: 'medication medications medicine pills pill prescription diagnosis diagnosed surgery hospital clinic diabetes cancer asthma allergy allergies symptoms',
+  'Mind and mood': 'therapist depression depressed anxiety anxious psychiatrist burnout',
+  'Addiction and recovery': 'sober sobriety rehab addicted relapse',
+  Love: 'girlfriend boyfriend wife husband ex-wife ex-husband divorce breakup crush',
+  Identity: 'gay lesbian bisexual trans queer nonbinary',
+  Faith: 'church mosque synagogue temple prayer god religious',
+  Politics: 'voted vote election democrat republican',
+  Money: 'debt loan loans mortgage credit bank income wage wages savings rent bankruptcy tax',
+  'Legal matters': 'lawsuit lawyer court arrest arrested sued police',
+  Conflict: 'fight argument feud estranged',
+  Loss: 'died funeral widow widowed miscarriage',
+  Children: 'daughter daughters son sons child kid baby toddler',
+  Family: 'mother father mom dad sister brother aunt uncle cousin grandma grandpa grandmother grandfather wife husband daughter son',
+};
+/** In a sentence these mostly mean something else, like "I love it" or "never mind". In a heading or a name they count. */
+const LOOSE = new Set(['love', 'mind', 'mood', 'pay', 'law', 'loss', 'identity', 'work', 'drink', 'drinks', 'drinking', 'art', 'tools', 'habits', 'style', 'places', 'job', 'conflict', 'location']);
+
+/**
+ * Does this belong to a part answered never, going by its words? Leaving out
+ * one entry too many costs little, so what an entry says counts as well.
+ */
+function lockedBy(answers?: OwnerAnswers): (words: string, inside?: boolean) => boolean {
   if (!answers) return () => false;
   const { menu } = answers, given = readChoices(answers.choices, menu).parts;
-  const known = parts(menu)
-    .flatMap(part => [part.name, ...part.words].map(word => ({ word: quotes(word), never: given[part.name] === 'never' })))
-    .sort((a, b) => b.word.length - a.word.length); // longest first, so "mental health" isn't read as "health"
-  if (!known.some(({ never }) => never)) return () => false;
-  return words => {
+  const never = new Map<string, boolean>();
+  for (const part of parts(menu)) for (const word of [part.name, ...part.words, ...(GIVEAWAYS[part.name]?.split(' ') ?? [])].map(quotes)) {
+    never.set(word, never.get(word) || given[part.name] === 'never');
+  }
+  if (![...never.values()].some(Boolean)) return () => false;
+  const known = [...never].sort(([a], [b]) => b.length - a.length) // longest first, so "mental health" isn't read as "health"
+    .map(([word, locks]) => ({ loose: LOOSE.has(word), locks, at: new RegExp(`(?<![\\p{L}\\p{N}])${escaped(word)}(?![\\p{L}\\p{N}])`, 'gu') }));
+  return (words, inside = false) => {
     let left = quotes(words), locked = false;
-    for (const { word, never } of known) {
-      left = left.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(word)}(?![\\p{L}\\p{N}])`, 'gu'), () => { locked ||= never; return '|'; });
-    }
+    for (const { loose, locks, at } of known) if (!(inside && loose)) left = left.replace(at, () => { locked ||= locks; return '|'; });
     return locked;
   };
 }
@@ -55,6 +78,8 @@ const words = (line: string): string => line
   .replace(/<?\b(?:https?:\/\/|mailto:|message:|googlegmail:)[^\s>)]+>?/gi, '')
   .replace(/\s+/g, ' ').trim();
 
+/** Everything an entry says, its dated lines too. */
+const insideOf = (entry: MeEntry): string => [entry.now, ...entry.lines].map(words).join('\n');
 const story = (entry: MeEntry): string | null => entry.lines
   .filter(line => !line.includes(MARK) && !line.includes(UNMARK))
   .map(line => words(line.trim().replace(/^[-*] /, '')))
@@ -87,7 +112,7 @@ export function buildTopOfMindGraph(meText: string, answers?: OwnerAnswers): { g
     }
     const closed = locked(title);
     for (const entry of section.entries) {
-      if (closed || locked(entry.name) || !isNodeKey(ENTRY_NODE_PREFIX + entry.id)) leftOut.push(entry.id);
+      if (closed || locked(entry.name) || locked(insideOf(entry), true) || !isNodeKey(ENTRY_NODE_PREFIX + entry.id)) leftOut.push(entry.id);
       else fits.push({ entry, title });
     }
   }
@@ -176,11 +201,11 @@ export function orderMe(meText: string, scores: ReadonlyMap<string, number> | Re
   return lend ? text.replace(/\r$/, '') : text;
 }
 
-function rebuildTop(rows: string[], me: Me, highestFirst: (a: MeEntry, b: MeEntry) => number, locked: (words: string) => boolean, cr: string): void {
+function rebuildTop(rows: string[], me: Me, highestFirst: (a: MeEntry, b: MeEntry) => number, locked: (words: string, inside?: boolean) => boolean, cr: string): void {
   const before = new Map(me.top.map((name, i) => [name, i]));
   const place = (entry: MeEntry): number => before.get(entry.name) ?? me.top.length;
   const top = me.sections.filter(section => !locked(section.title)).flatMap(section => section.entries)
-    .filter(entry => !locked(entry.name))
+    .filter(entry => !locked(entry.name) && !locked(insideOf(entry), true))
     .sort((a, b) => highestFirst(a, b) || place(a) - place(b))
     .slice(0, TOP_COUNT)
     .map(entry => `- **${entry.name}:** ${entry.now}${cr}`);

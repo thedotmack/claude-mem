@@ -178,6 +178,8 @@ const SKIP = /^(?:let's |please |i'll |maybe )*(?:skip|pass|later|next|ask (?:me
 const IFFY = /\b(?:if|unless|until|when|once|before|after|first|ask|provided|assuming|depends|maybe|perhaps|kidding|jk)\b/;
 // Words that leave even an everyday part closed until they're asked about.
 const UNSURE = /^(?:if|unless|until|ask|depends|maybe|perhaps|provided|assuming|half|some|few|bit|little|certain|most)$/;
+// Said anywhere in the same sentence, these turn a yes for a private part into a question: "health, thanks but no", "check with me about money".
+const WARY = /\bbut (?:no|nope|nah|not)(?: thanks| thank you)?$|\bexclud|\bto yourself\b|\b(?:check|clear|talk|speak|confirm)(?: it| that| this)? (?:with|to) (?:me|us)\b|\bonly (?:with|when|if|after|the)\b|\bbut (?:only|just)\b|^(?:is|are|was|does|do you|did|should|would|could|what|why|how|which|who)\b/;
 const quiet = s => s.toLowerCase().replace(/[’‘]/g, "'"), exact = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Other ways to say a place or a picture, by its name or id in menu.json. */
@@ -357,7 +359,7 @@ export function bulk(menu, reply) {
     if (bare(c) && c.text === 'private' && prev?.hits.length) prev.hits.filter(hit => isPrivate(hit) || (i === 1 && prev.hits.length === 1 && hit.part !== undefined)).forEach(hit => give(prev, hit, 'doubt')); // "money, private"
     for (const t of c.tokens) if (t.kind === 'title') { about = groups[t.group]; if (!c.hits.length) last = null; }
     for (const [hit, say] of saying) { give(c, hit, say); if (hit.group !== undefined) about = null; }
-    if (c.trails && soft(c)) reachBack(c, i);
+    if (c.trails && (soft(c) || c.link === 'plus')) reachBack(c, i);
     if (c.label === 'where' && c.all) for (const p of menu.places) places[p.name] = c.said ? 'not now' : 'yes';
     else if (!c.label && (c.all || c.rest) && !(c.rest && c.hits.length)) everything(c, i, before);
     else if (!c.hits.length && c.said && !c.left.length) bareNo(c, i);
@@ -418,13 +420,19 @@ export function bulk(menu, reply) {
   /** Nothing left over in the clause or beside it, a "health is" that goes on to say yes, and no other name right next to it ("kids books"). */
   function saysPlainly(c, hit) {
     const i = c.tokens.indexOf(hit), near = [c.tokens.slice(0, i).reverse(), c.tokens.slice(i + 1)].map(side => side.find(t => t.kind !== 'fill'));
-    return !c.left.length && !c.doubt && !c.label && (!c.is || c.yes || c.only) && !near.some(t => t?.kind === 'hit');
+    return !c.left.length && !c.doubt && !c.label && (!c.is || c.yes || c.only) && !near.some(t => t?.kind === 'hit') && !wary(hit);
+  }
+  /** "I'm private about money" names money and the word private, and never says yes. */
+  function wary(hit) {
+    const from = Math.max(...[';', '.', '!', '?'].map(mark => text.lastIndexOf(mark, hit.from))) + 1, end = text.slice(hit.from).search(/[;.!?]/), to = end < 0 ? text.length : hit.from + end;
+    const sentence = text.slice(from, to).trim(), yes = clauses.some(c => c.yes && !c.said && c.tokens[0].from >= from && c.tokens[0].from < to);
+    return WARY.test(sentence) || (/(?<!\b(?:it|it's|them|that|that's|is) )\b(?:private|privately|personal)\b/.test(sentence) && !yes);
   }
 
   /** "Health, love and money are off limits": the no at the end is for the whole list. With "health, money never" nobody knows, so ask about health. */
   function reachBack(c, i) {
-    for (let j = i - 1; j >= 0 && soft(clauses[j + 1]) && (bare(clauses[j]) || loose(clauses[j])); j--) {
-      const joined = clauses[j + 1].link === 'and';
+    for (let j = i - 1; j >= 0 && (soft(clauses[j + 1]) || clauses[j + 1].link === 'plus') && (bare(clauses[j]) || loose(clauses[j])); j--) {
+      const joined = clauses[j + 1].link !== 'comma';
       for (const hit of [...clauses[j].hits].reverse()) {
         if (hit.group !== undefined && !joined) return;
         if (loose(clauses[j])) give(clauses[j], hit, 'doubt');

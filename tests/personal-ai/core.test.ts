@@ -185,6 +185,14 @@ describe('a bulk reply', () => {
       expect(showPrivate).toBe(true);
     });
 
+  // Said in passing, or taken back at the end. Each names a private part, and none of them is a yes.
+  it.each(["I'm private about money", 'private about health and love', 'everyday and private about money', 'everyday; private money', 'keep private my health', 'health, thanks but no',
+    'health excluded', 'keep health to yourself', 'health plus money are closed', 'check with me about health', 'health only with me', 'health but only the good parts', 'is health included',
+    'everyday, private: health, love', 'can you see money', 'health only if I ask'])('opens no private part for "%s"', reply => {
+    const { answers } = bulk(menu, reply);
+    expect(privateParts.filter(name => answers[name] === 'yes')).toEqual([]);
+  });
+
   // What each reply means, whole: "ask" is a private part left without an answer, "huh" is that something was not
   // understood, and "only" is that every other part is not now. `shows` is that the private list is shown next.
   const short: Record<string, string> = { Food: 'Food and drink', Music: 'Music, books, shows, games, art', Work: 'Work and projects', Photos: 'Photos, songs and files' };
@@ -264,7 +272,7 @@ describe('a bulk reply', () => {
     ['keep private closed', 'no: private'], ['keep the private side private', 'no: private'], ['money, private', 'ask: Money', 'shows'], ['make money private', 'no: Money | huh'], ['money, keep it private', 'no: Money'],
     ['mind your own business', 'huh'], ["I'm at a loss", 'huh'], ['health is for me', 'ask: Health'], ['kids books', 'yes: Music | ask: Children'], ['faith no more', 'no: Faith'], ['health is ok, but only the recent stuff', 'ask: Health'],
     ['yes and no', 'huh'], ["there's nothing you can't see", 'huh'], ['hide nothing', 'huh'], ["I'm good", 'huh'], ["no, I'm good", 'no: everyday, patterns, private'], ['no, just food', 'only: Food'], ['maybe family', 'no: Family | huh'], ['some of my patterns', 'huh'],
-    ['HEALTH', 'yes: Health'], ['“health”', 'yes: Health'], ['heаlth', 'huh'], ['1. food\r\n2. no family\r\n3. health yes', 'yes: Food, Health | no: Family'], ['everyday\nprivate: health\nwhere: email\npictures: my own key', 'yes: everyday, Health | places: Email | pictures: key'],
+    ['HEALTH', 'yes: Health'], ['“health”', 'yes: Health'], ['heаlth', 'huh'], ['1. food\r\n2. no family\r\n3. health yes', 'yes: Food, Health | no: Family'], ['everyday\nprivate: health\nwhere: email\npictures: my own key', 'yes: everyday | ask: Health | places: Email | pictures: key'],
     ['my health is not yours, food is', 'no: Health | yes: Food | huh'], ['matching photos or drawings', 'huh'], ['health in my email', 'ask: Health | places: Email'],
   ];
   for (const [reply, means, shows] of TABLE) {

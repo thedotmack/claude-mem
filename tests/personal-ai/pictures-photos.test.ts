@@ -30,7 +30,7 @@ function setup(search: (words: string, call: number) => Response | Promise<Respo
     searches.push(words);
     return search(words, searches.length);
   } });
-  return { find: (look: unknown) => find(look, NAMES), looks, pictures, calls, searches };
+  return { find: (look: unknown, wanted?: () => boolean) => find(look, NAMES, wanted), looks, pictures, calls, searches };
 }
 
 describe('finding a photo', () => {
@@ -52,6 +52,24 @@ describe('finding a photo', () => {
     // Asked once, then remembered.
     expect(await t.find('kitchen table')).toEqual(found);
     expect(t.calls.length).toBe(2);
+  });
+  it('stops when the owner chooses something else, also for looks already in line', async () => {
+    let wanted = true;
+    const t = setup(answer(page('Kitchen table', 1)), () => { wanted = false; return new Response(JPEG); });
+    const [first, ...rest] = await Promise.all(['kitchen table', 'garden gate', 'old van'].map(look => t.find(look, () => wanted)));
+    expect(first).not.toBeNull();
+    expect(rest).toEqual([null, null]);
+    expect(t.searches).toHaveLength(1);
+  });
+  it('remembers for a day that nothing fits', async () => {
+    let clock = 0;
+    const t = setup(answer(), undefined, () => clock);
+    await t.find('teapot');
+    await t.find('teapot');
+    expect(t.searches).toHaveLength(1);
+    clock = 25 * 60 * 60 * 1000;
+    await t.find('teapot');
+    expect(t.searches).toHaveLength(2);
   });
   it('sends nothing for a look with a name in it', async () => {
     const t = setup(answer(page('Drum kit', 1)));

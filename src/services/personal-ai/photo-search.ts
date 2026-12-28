@@ -81,6 +81,9 @@ function candidates(answer: unknown): Candidate[] {
 }
 const showsPeople = (title: string): boolean => title.toLowerCase().split(/[^a-z]+/).some(word => PEOPLE.has(word));
 
+/** A look with no photo is asked about again after a day. */
+const MISS_MS = 24 * 60 * 60 * 1000;
+
 export interface PhotoSearchDependencies {
   store: PictureStore;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -91,6 +94,8 @@ export interface PhotoSearchDependencies {
 export function createPhotoSearch({ store, fetch: request = fetch, now = Date.now }: PhotoSearchDependencies) {
   let last: Promise<unknown> = Promise.resolve();
   let quietUntil = 0;
+  /** Looks nothing fits, and when to ask again. */
+  const missed = new Map<string, number>();
 
   /** The response, or null for anything but a plain yes from one of these hosts. */
   async function get(address: string, hosts: readonly string[]): Promise<Response | null> {
@@ -126,17 +131,23 @@ export function createPhotoSearch({ store, fetch: request = fetch, now = Date.no
     return bytes ? candidates(JSON.parse(Buffer.from(bytes).toString('utf8'))) : null;
   }
 
-  async function findNow(look: string): Promise<FoundPhoto | null> {
+  async function findNow(look: string, wanted: () => boolean): Promise<FoundPhoto | null> {
+    // The owner may have chosen something else while this waited in line.
+    if (!wanted()) return null;
     // Someone else in the line may have found it meanwhile.
     const known = savedLook((await store.readLooks()).found, look);
     if (known) return known as FoundPhoto;
-    if (now() < quietUntil) return null;
+    if (now() < quietUntil || now() < (missed.get(look) ?? 0)) return null;
     let found = await search(look);
     const lastWord = look.split(' ').at(-1)!;
     if (found?.length === 0 && lastWord !== look && lastWord.length > 1) found = await search(lastWord);
     const usable = (found ?? []).filter(photo => !showsPeople(photo.title));
     const photo = usable.find(one => one.portrait) ?? usable[0];
-    if (!photo) return null;
+    if (!photo) {
+      if (found) missed.set(look, now() + MISS_MS); // null means nobody answered
+      return null;
+    }
+    if (!wanted()) return null;
     const response = await get(photo.address, PHOTO_HOSTS);
     const bytes = response && await readCapped(response, MAX_PHOTO_BYTES);
     const kind = bytes && pictureKind(bytes);
@@ -151,12 +162,12 @@ export function createPhotoSearch({ store, fetch: request = fetch, now = Date.no
   /**
    * A photo for the look, saved in the folder. Null when the look may not
    * leave this computer, nothing fits or Commons can't be reached; the page
-   * then draws one. Call it only when the owner chose photos.
+   * then draws one. `wanted` is asked again just before anything is sent.
    */
-  function find(words: unknown, names: readonly string[]): Promise<FoundPhoto | null> {
+  function find(words: unknown, names: readonly string[], wanted: () => boolean = () => true): Promise<FoundPhoto | null> {
     const look = cleanLook(words, names);
     if (!look) return Promise.resolve(null);
-    const mine = last.then(() => findNow(look)).catch((error: unknown) => {
+    const mine = last.then(() => findNow(look, wanted)).catch((error: unknown) => {
       // The kind of failure only: its message can hold the address, and so the look.
       logger.debug('WORKER', 'No photo for a look', { error: error instanceof Error ? error.name : 'unknown' });
       return null;

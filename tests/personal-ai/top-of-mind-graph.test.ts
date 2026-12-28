@@ -95,6 +95,15 @@ describe('me.md as a how-to graph', () => {
     expect(graph.nodes.filter(node => node.parent !== null).length + leftOut.length).toBe(600);
   });
 
+  it('keeps out an entry that only says inside what it is about', () => {
+    const text = `## Odds and ends\n\n- **Student loan:** nearly done.\n- **Emmet:** my son.\n- **Dr. Ode:** for the asthma.\n- **Tea:** I love it, never mind the hour.\n  - May 2, 2011: [the mail](https://example.com/bank/church) says so.\n\n## Debt\n\n- **The car:** paid.\n`;
+    const choices = writeChoices('', menu, { parts: { Money: 'never', Health: 'never', Children: 'never', Love: 'never', Faith: 'never', 'Mind and mood': 'never' } }, day);
+    const { graph, leftOut } = buildTopOfMindGraph(text, { choices, menu });
+    expect(leftOut.sort()).toEqual(['dr-ode', 'emmet', 'student-loan', 'the-car']);
+    expect(graph.nodes.map(node => node.key)).toContain('me/tea');
+    expect(readMe(orderMe(text, {}, { choices, menu })).top).toEqual(['Tea']);
+  });
+
   it('keeps out what the owner locked', () => {
     const text = `${ME}\n## Money and work\n\n- **First salary:** long ago.\n\n## Odds and ends\n\n- **My old salary:** small.\n- **Mental health days:** yes.\n- **Red socks:** always.\n`;
     const choices = writeChoices('', menu, { parts: { Money: 'never', Health: 'never', Family: 'not now' } }, day);

@@ -4,7 +4,7 @@
  * requests into these calls. One of these lives in the worker, with one photo
  * search, one painter and one watcher on the folder.
  */
-import { PEOPLE, parts, readChoices, readMe, slug, type Menu } from '../../../plugin/ui/personal-ai/core.mjs';
+import { PEOPLE, parts, readChoices, readMe, type Menu } from '../../../plugin/ui/personal-ai/core.mjs';
 import menuJson from '../../../plugin/ui/personal-ai/menu.json';
 import { logger } from '../../utils/logger.js';
 import {
@@ -36,8 +36,10 @@ export interface PersonalAiServiceDependencies {
   /** Read each time, so a change in the settings file counts at once. */
   dir: () => string;
   topOfMind: TopOfMindLink;
-  /** Turns on password hiding, once, when the folder is made. False when the settings couldn't be saved. */
-  hidePasswords: () => boolean;
+  /** Turns on password hiding. */
+  hidePasswords: () => void;
+  /** Is it really on? */
+  hidesPasswords: () => boolean;
   photoSearch?: (store: PictureStore) => ReturnType<typeof createPhotoSearch>;
   painter?: (store: PictureStore, onChange: () => void) => ReturnType<typeof createPainter>;
   refreshWaitMs?: number;
@@ -52,10 +54,13 @@ export function peopleNames(meText: string): string[] {
     .flatMap(section => section.entries.map(entry => entry.name));
 }
 
+/** The parts of the menu whose entries are things, so their names may be looked up. */
+const NAMED_BY_THINGS = ['Food and drink', 'Music, books, shows, games, art', 'Style and things'];
+
 /**
  * Every picture the page can show, with its story's colors. An entry with no
- * picture words of its own is asked for by name, unless it's a person or it
- * touches a private part of the menu.
+ * picture words of its own is asked for by name only in a section about plain
+ * things, like Food. Anywhere else its name could be a person's or a secret.
  */
 export function scenesOf(state: Extract<PersonalAiState, { exists: true }>, menu: Menu = PERSONAL_AI_MENU): { painted: Scene[]; photos: Set<string> } {
   const painted: Scene[] = [];
@@ -66,15 +71,14 @@ export function scenesOf(state: Extract<PersonalAiState, { exists: true }>, menu
     if (Array.isArray(story.cards)) for (const card of story.cards) if (isRecord(card)) add(card.look, story.deep, story.pop);
   }
   const looks = new Set(painted.map(scene => scene.look));
-  const closed = parts(menu).filter(part => menu.groups.some(group => group.id === part.group && !group.bulk))
-    .flatMap(part => [part.name, ...part.words].map(words => ` ${slug(words).replace(/-/g, ' ')} `));
-  const isPrivate = (words: string): boolean => { const said = ` ${slug(words).replace(/-/g, ' ')} `; return closed.some(word => said.includes(word)); };
+  const plainThings = new Set(parts(menu).filter(part => NAMED_BY_THINGS.includes(part.name)).flatMap(part => part.words));
+  const isThings = (title: string): boolean => title.toLowerCase().split(/[^\p{L}]+/u).every(word => plainThings.has(word) || word === 'and');
   for (const section of readMe(state.me.text).sections) for (const entry of section.entries) {
     const own = Object.hasOwn(state.looks.words, entry.id) ? text(state.looks.words[entry.id]) : '';
     if (own) {
       looks.add(own);
       if (!state.page.photos[entry.id]) add(own);
-    } else if (section.title !== PEOPLE && !isPrivate(section.title) && !isPrivate(entry.name)) {
+    } else if (isThings(section.title) && !/\s\p{Lu}/u.test(entry.name)) { // a capital inside is a name, like a street or a person
       looks.add(entry.name);
     }
   }
@@ -82,7 +86,7 @@ export function scenesOf(state: Extract<PersonalAiState, { exists: true }>, menu
 }
 
 export function createPersonalAiService(dependencies: PersonalAiServiceDependencies) {
-  const { dir, topOfMind, hidePasswords, refreshWaitMs = REFRESH_WAIT_MS } = dependencies;
+  const { dir, topOfMind, hidePasswords, hidesPasswords, refreshWaitMs = REFRESH_WAIT_MS } = dependencies;
   const listeners = new Set<() => void>();
   const tell = () => { for (const listener of listeners) listener(); };
 
@@ -126,10 +130,15 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
 
   /* ---------- top of mind follows the files ---------- */
 
-  let refreshSoon: ReturnType<typeof setTimeout> | undefined;
+  let refreshSoon: ReturnType<typeof setTimeout> | null = null;
+  const refreshNow = () => {
+    if (refreshSoon) clearTimeout(refreshSoon);
+    refreshSoon = null;
+    quietly('refresh', () => topOfMind.refresh(dir()));
+  };
   const refreshTopOfMind = () => {
-    clearTimeout(refreshSoon);
-    refreshSoon = setTimeout(() => quietly('refresh', () => topOfMind.refresh(dir())), refreshWaitMs);
+    if (refreshSoon) clearTimeout(refreshSoon);
+    refreshSoon = setTimeout(refreshNow, refreshWaitMs);
     refreshSoon.unref?.();
   };
   /** Top of mind is a copy. When it can't keep up, the files are still right. */
@@ -151,11 +160,12 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
       return { ...state, can: await canNow(), painting: painter.state(), missing };
     },
 
-    start(): { ok: true; dir: string; made: string[]; hidesPasswords?: boolean } | { ok: false; error: string } {
+    start(): { ok: true; dir: string; made: string[]; hidesPasswords: boolean } | { ok: false; error: string } {
       const started = startFolder(dir());
       if (!started.ok) return started;
       // Only for a new folder: an owner who turned it off again keeps it off.
-      return { ...started, dir: dir(), ...(started.made.includes('me.md') ? { hidesPasswords: hidePasswords() } : {}) };
+      if (started.made.includes('me.md')) hidePasswords();
+      return { ...started, dir: dir(), hidesPasswords: hidesPasswords() };
     },
 
     readFile: (name: TextFile): PersonalAiText | null => isStarted(dir()) ? readText(dir(), name) : null,
@@ -176,7 +186,7 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
       const asked = text(words), names = peopleNames(state.me.text), known = savedLook(state.looks.found, asked);
       if (known) return known as FoundPhoto;
       if (picturesChoice() !== 'photos' || !cleanLook(asked, names) || !scenesOf(state).photos.has(asked)) return null;
-      return photoSearch.find(asked, names);
+      return photoSearch.find(asked, names, () => picturesChoice() === 'photos');
     },
 
     /** Paints what's missing, on the plan or key the owner chose. Null when they chose neither. */
@@ -203,7 +213,11 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
       const now = dir();
       if (watched && watched.dir !== now) stopWatching();
       if (!watched) {
-        const stop = isStarted(now) ? watchFolder(now, tell) : null;
+        const stop = isStarted(now) ? watchFolder(now, () => {
+          // A folder that was taken away is watched anew once it's back.
+          if (!isStarted(now)) stopWatching();
+          tell();
+        }) : null;
         if (!stop) return null;
         watched = { dir: now, stop };
       }
@@ -212,7 +226,7 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
     },
 
     async close(): Promise<void> {
-      clearTimeout(refreshSoon);
+      if (refreshSoon) refreshNow(); // a lock made a moment ago still counts
       listeners.clear();
       stopWatching();
       if (isPainting(painter.state())) await painter.cancel();

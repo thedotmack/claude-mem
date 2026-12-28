@@ -202,7 +202,7 @@ A `look` is two to four plain words for a thing or a scene, like `bowling shoes`
 - A person gets an object, like `drum kit` for the friend who played. Never a face, and never a stranger standing in for someone real.
 - Use the same look again when it's the same thing. It's found or painted once.
 
-In `looks.json`, `words` gives an entry of `me.md` its picture, by id: `"words": { "black-coffee": "black coffee", "theo": "drum kit" }`. Without one, the page uses the entry's name, so always give people one. Leave `found` and `painted` alone.
+In `looks.json`, `words` gives an entry of `me.md` its picture, by id: `"words": { "black-coffee": "black coffee", "theo": "drum kit" }`. Without one, things under food, music or style are looked up by name, and everything else is drawn. So give people one, and anything else worth seeing. Leave `found` and `painted` alone.
 
 ### Where the pictures come from
 

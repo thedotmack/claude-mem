@@ -37,7 +37,7 @@ describe('npx claude-mem me', () => {
   });
 
   it('says less the second time, and can stay closed', async () => {
-    made = { ok: true, dir: '/d', made: [] };
+    made = { ok: true, dir: '/d', made: [], hidesPasswords: true };
     expect(await run(['--no-open'])).toBe(0);
     expect(lines).toEqual(['Your folder: /d', 'Your page: http://localhost:4100/me']);
     expect(opened).toEqual([]);
@@ -46,7 +46,7 @@ describe('npx claude-mem me', () => {
   it('owns up when password hiding did not turn on, and does not open a locked page', async () => {
     made = { ...made, hidesPasswords: false };
     await run(['start'], { token: () => 'secret-token' });
-    expect(said()).toContain('could not be turned on');
+    expect(said()).toContain('Password hiding is off');
     expect(said()).not.toContain('secret-token');
     expect(opened).toEqual([]);
   });

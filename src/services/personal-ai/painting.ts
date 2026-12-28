@@ -219,16 +219,13 @@ export function choosePaintingKey(settings: { openRouter: { apiKey: string; apiU
 }
 
 async function readPaintingKey(): Promise<PaintingKey | null> {
-  const [{ resolveOpenRouterConfig }, { SettingsDefaultsManager }, { paths }, { getCredential }, { buildKeyPool }] = await Promise.all([
-    import('../worker/OpenRouterProvider.js'), import('../../shared/SettingsDefaultsManager.js'), import('../../shared/paths.js'),
-    import('../../shared/EnvManager.js'), import('../../shared/api-key-pool.js'),
+  const [{ resolveOpenRouterConfig }, { resolveGeminiKeys }, { SettingsDefaultsManager }, { paths }] = await Promise.all([
+    import('../worker/OpenRouterProvider.js'), import('../worker/GeminiProvider.js'),
+    import('../../shared/SettingsDefaultsManager.js'), import('../../shared/paths.js'),
   ]);
-  const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
-  // The Gemini keys as GeminiProvider reads them.
-  return choosePaintingKey({ openRouter: resolveOpenRouterConfig(paths.settings()), gemini: buildKeyPool(
-    settings.CLAUDE_MEM_GEMINI_API_KEY || getCredential('GEMINI_API_KEY') || '',
-    settings.CLAUDE_MEM_GEMINI_API_KEYS || getCredential('GEMINI_API_KEYS') || '',
-  ) });
+  return choosePaintingKey({
+    openRouter: resolveOpenRouterConfig(paths.settings()), gemini: resolveGeminiKeys(SettingsDefaultsManager.loadFromFile(paths.settings())),
+  });
 }
 
 interface ImageAnswer {

@@ -82,9 +82,8 @@ export async function runMeCommand(args: string[], io: MeCommandIo = {}): Promis
     const made = await ask('start', 'POST', {});
     const isNew = Array.isArray(made.made) && made.made.includes('me.md');
     log(isNew ? `Made your folder: ${words(made.dir)}` : `Your folder: ${words(made.dir)}`);
-    if (isNew) log(made.hidesPasswords === false
-      ? 'Password hiding could not be turned on, because Claude-Mem’s settings file could not be changed. Do that before any old mail is read.'
-      : 'Passwords are hidden in everything Claude-Mem saves, in all your projects.');
+    if (made.hidesPasswords === false) log('Password hiding is off. Before any old mail is read, set CLAUDE_MEM_REDACT_ENABLED and CLAUDE_MEM_REDACT_GENERIC_ENABLED to "true" in Claude-Mem’s settings.');
+    else if (isNew) log('Passwords are hidden in everything Claude-Mem saves, in all your projects.');
     const page = `http://localhost:${(io.port ?? getWorkerPort)()}/me`;
     log(`Your page: ${page}`);
     if ((io.token ?? readLocalApiToken)()) log('Claude-Mem is locked with a token here. Open the page with ?token= and your token at the end.');

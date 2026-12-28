@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,12 +21,12 @@ const call = async (path: string, method = 'GET', body?: unknown, headers: Recor
 
 beforeAll(async () => {
   const service = createPersonalAiService({
-    dir: () => dir, hidePasswords: () => true,
+    dir: () => dir, hidePasswords: () => {}, hidesPasswords: () => true,
     topOfMind: { isOn: () => false, sync: () => ({ entries: 2, leftOut: ['x'], changed: 1 }), refresh: () => {}, off: () => 3, opened: () => {}, said: () => {} },
     photoSearch: () => ({ find: async () => ({ src: '/api/me/pictures/a.jpg', by: 'B', link: 'https://commons.wikimedia.org/c' }) }) as never,
     painter: () => ({ state: () => null, cancel: async () => {}, ended: async () => {}, can: async () => ({ photos: true, chatgpt: false, key: null }), start: async (_: unknown, source: string) => { painted.push(source); return { done: 0, total: 2 }; } }) as never,
   });
-  routes = new PersonalAiRoutes({ store: () => { throw new Error('unused'); }, written: () => {} }, service);
+  routes = new PersonalAiRoutes({ store: () => { throw new Error('unused'); }, written: () => {} }, service, () => readFileSync(join(import.meta.dir, '../../plugin/ui/personal-ai/index.html')));
   const app = express();
   app.use(express.json());
   routes.setupRoutes(app);
@@ -102,11 +102,24 @@ describe('the files', () => {
     expect((await call('/api/me/photo?for=toast', 'POST', new Uint8Array([1, 2]), { 'x-personal-ai': '1', 'content-type': 'image/jpeg' })).status).toBe(400);
   });
 
+  it('says what is wrong with a folder it cannot use', async () => {
+    writeFileSync(dir, 'a file');
+    expect(await call('/api/me/sync', 'POST', {})).toMatchObject({ status: 400, body: { error: expect.stringContaining('is a file') } });
+  });
+
+  it('never repeats a file name in an error', async () => {
+    await call('/api/me/start', 'POST', {});
+    writeFileSync(join(dir, 'pictures'), 'in the way');
+    const failed = await call('/api/me/photo?for=sam-porter', 'POST', JPEG, { 'x-personal-ai': '1', 'content-type': 'image/jpeg' });
+    expect(failed.status).toBe(500);
+    expect(JSON.stringify(failed.body)).not.toContain('sam-porter');
+  });
+
   it('writes nothing over a file it cannot read', async () => {
     await call('/api/me/start', 'POST', {});
     writeFileSync(join(dir, 'page.json'), '{ broken');
     const refused = await call('/api/me/page', 'PATCH', { seen: { a: true } });
-    expect(refused.status).toBe(500);
+    expect(refused.status).toBe(422);
     expect(refused.body.error).toContain('nothing was written');
   });
 });

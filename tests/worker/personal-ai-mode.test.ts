@@ -7,7 +7,7 @@ import { validateMode } from '../../src/services/domain/mode-validation.js';
 import { resolveSessionMode } from '../../src/services/worker/session/session-mode.js';
 import { parseAgentXml } from '../../src/sdk/parser.js';
 import { buildInitPrompt, buildObserverSystemPrompt } from '../../src/sdk/prompts.js';
-import { bulk, parts, readChoices, type Menu } from '../../plugin/ui/personal-ai/core.mjs';
+import { bulk, parts, type Menu } from '../../plugin/ui/personal-ai/core.mjs';
 
 /**
  * The folder `claude-mem me` makes picks the personal-ai mode in its
@@ -121,12 +121,9 @@ describe('the /me questions name what the menu holds', () => {
     expect(Object.values(answers('no everyday, no patterns, no private'))).toEqual(Array(allParts.length).fill('not now'));
   });
 
-  it('writes places and pictures in lines the page can read back', () => {
-    const saved = readChoices(onboarding.match(/```\n(## Where to look[\s\S]*?)```/)![1], menu);
-    expect(Object.keys(saved.places)).toEqual(menu.places.map(place => place.name));
-    expect(saved.pictures).toBe(menu.pictures[0].id);
-    const names = onboarding.match(/The last line is one of: (.+)\./)![1].split(', ');
-    expect(names).toEqual(menu.pictures.map(picture => picture.name));
+  it('gives a reply that sets the parts, the places and the pictures at once', () => {
+    const reply = onboarding.match(/me answer "([^"]+)"/)![1];
+    expect(bulk(menu, reply)).toMatchObject({ answers: { Family: 'not now', Money: 'never' }, places: { Email: 'yes', 'Old chats': 'yes' }, pictures: 'photos', unknown: [] });
   });
 
   it('shows stories the page can play', () => {

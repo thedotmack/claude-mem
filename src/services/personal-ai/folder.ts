@@ -8,6 +8,7 @@
  * Every save names the version it changed. If the file moved on meanwhile,
  * nothing is written and the newer version comes back.
  */
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -44,7 +45,7 @@ const JSON_PARTS = {
   'page.json': ['seen', 'notes', 'photos', 'hidden'],
   'looks.json': ['words', 'found', 'painted'],
 } as const;
-export type BrokenFile = keyof JsonFiles | 'stories.json';
+export type BrokenFile = keyof JsonFiles | 'stories.json' | typeof TEXT_FILES[TextFile];
 
 export type PersonalAiState = { exists: false } | {
   exists: true;
@@ -146,10 +147,17 @@ function readIfThere(path: string): string {
   catch (error) { if (errorCode(error) === 'ENOENT') return ''; throw error; }
 }
 
+/** The rev is of the bytes, so it also tells apart two files that read the same. */
 export function readText(dir: string, name: TextFile): PersonalAiText {
-  const text = readIfThere(join(dir, TEXT_FILES[name]));
-  return { text, rev: revOf(text) };
+  const bytes = readBytes(dir, name);
+  return { text: bytes.toString('utf8'), rev: revOf(bytes) };
 }
+function readBytes(dir: string, name: TextFile): Buffer {
+  try { return readFileSync(join(dir, TEXT_FILES[name])); }
+  catch (error) { if (errorCode(error) === 'ENOENT') return Buffer.alloc(0); throw error; }
+}
+/** Saved in an older encoding, it would lose its accents on the first save from here. */
+const isBrokenText = (dir: string, name: TextFile): boolean => !isUtf8(readBytes(dir, name));
 
 /** The file's parts, each an object. Null when it's there but isn't that. */
 function readJson<K extends keyof JsonFiles>(dir: string, name: K): JsonFiles[K] | null {
@@ -188,6 +196,7 @@ export function readState(dir: string): PersonalAiState {
   if (!stories) broken.push('stories.json');
   if (!page) broken.push('page.json');
   if (!looks) broken.push('looks.json');
+  for (const name of ['me', 'choices'] as const) if (isBrokenText(dir, name)) broken.push(TEXT_FILES[name]);
   return {
     exists: true, me: readText(dir, 'me'), choices: readText(dir, 'choices'),
     stories: stories ?? [], page: page ?? emptyJson('page.json'), looks: looks ?? emptyJson('looks.json'), broken,
@@ -198,8 +207,9 @@ export function readState(dir: string): PersonalAiState {
 
 /** Saves me.md or choices.md if it's still at `rev`. No rev means the file wasn't there. */
 export function writeText(dir: string, name: TextFile, next: { text: string; rev?: string }):
-  { ok: true; rev: string } | { ok: false; why: 'not-started' } | ({ ok: false; why: 'conflict' } & PersonalAiText) {
+  { ok: true; rev: string } | { ok: false; why: 'not-started' | 'broken' } | ({ ok: false; why: 'conflict' } & PersonalAiText) {
   if (!isStarted(dir)) return { ok: false, why: 'not-started' };
+  if (isBrokenText(dir, name)) return { ok: false, why: 'broken' };
   const now = readText(dir, name);
   if (now.rev !== (next.rev || revOf(''))) return { ok: false, why: 'conflict', ...now };
   writeTextFileAtomic(join(dir, TEXT_FILES[name]), next.text, { mode: FILE_MODE });

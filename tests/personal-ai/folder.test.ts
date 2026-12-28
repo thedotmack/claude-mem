@@ -96,6 +96,15 @@ describe('me.md and choices.md', () => {
     if (POSIX) expect(mode(at('me.md'))).toBe(0o600);
   });
 
+  it('leaves a file in an older encoding as it is', () => {
+    startFolder(dir);
+    const old = Buffer.from('# Me\n\nCaf\xe9\n', 'latin1');
+    writeFileSync(at('me.md'), old);
+    expect(readState(dir)).toMatchObject({ broken: ['me.md'] });
+    expect(writeText(dir, 'me', { text: 'new', rev: readText(dir, 'me').rev })).toEqual({ ok: false, why: 'broken' });
+    expect(readFileSync(at('me.md')).equals(old)).toBe(true);
+  });
+
   it('makes choices.md the first time, and only once without a version', () => {
     startFolder(dir);
     expect(writeText(dir, 'choices', { text: 'one' }).ok).toBe(true);

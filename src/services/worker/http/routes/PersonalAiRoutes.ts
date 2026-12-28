@@ -17,6 +17,7 @@ import { noteUserSettingsSaved } from '../../../../shared/context-invalidation.j
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { updateSettingsDocument } from '../../../../shared/settings-document.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
+import { loadRedactionConfig } from '../../../../utils/redaction.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
@@ -25,7 +26,6 @@ import { workViewLoopbackOnly } from './WorkViewRoutes.js';
 
 /** The page loads its own files and nothing else. blob: is the photo the owner just picked. */
 const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-const getPageHtml = lazyUiHtml('personal-ai/index.html');
 
 const fileBody = z.object({ text: z.string().max(2_000_000), rev: z.string().max(64).optional() });
 const pageBody = z.object({ seen: z.unknown(), notes: z.unknown(), photos: z.unknown(), hidden: z.unknown() }).partial();
@@ -33,7 +33,7 @@ const usedBody = z.object({ entry: z.string().min(1).max(200), kind: z.string().
 const lookBody = z.object({ look: z.string().max(200) });
 const syncBody = z.object({ off: z.boolean().optional() });
 
-const STATUS = { 'not-started': 404, broken: 409, 'bad-name': 400, 'not-a-picture': 400, 'too-big': 413 } as const;
+const STATUS = { 'not-started': 404, broken: 422, 'bad-name': 400, 'not-a-picture': 400, 'too-big': 413 } as const;
 const WORDS = {
   'not-started': 'There is no personal AI folder yet. Run npx claude-mem me start.',
   broken: 'A file in the folder can’t be read, so nothing was written over it.',
@@ -63,7 +63,10 @@ function defaultService({ store, written }: PersonalAiTopOfMind): PersonalAiServ
     hidePasswords: () => {
       const { status } = updateSettingsDocument(USER_SETTINGS_PATH, { CLAUDE_MEM_REDACT_GENERIC_ENABLED: 'true' });
       if (status !== 'refused') noteUserSettingsSaved();
-      return status !== 'refused';
+    },
+    hidesPasswords: () => {
+      const { enabled, genericEnabled } = loadRedactionConfig(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH) as unknown as Record<string, string>);
+      return enabled && genericEnabled === true;
     },
   });
 }
@@ -72,9 +75,23 @@ export class PersonalAiRoutes extends BaseRouteHandler {
   private readonly service: PersonalAiService;
   private readonly pages = new Set<Response>();
 
-  constructor(topOfMind: PersonalAiTopOfMind, service?: PersonalAiService) {
+  constructor(topOfMind: PersonalAiTopOfMind, service?: PersonalAiService, private readonly pageHtml = lazyUiHtml('personal-ai/index.html')) {
     super();
     this.service = service ?? defaultService(topOfMind);
+  }
+
+  /**
+   * A file error names the file, and a picture is named after a person. Only
+   * the kind of error goes on to the log and to error tracking.
+   */
+  private guarded(handler: (req: Request, res: Response) => void | Promise<void>): (req: Request, res: Response) => void {
+    return this.wrapHandler(async (req, res) => {
+      try { await handler(req, res); }
+      catch (error) {
+        const { code, name } = error as NodeJS.ErrnoException;
+        throw new Error(`Personal AI could not do that (${code ?? name ?? 'unknown'})`);
+      }
+    });
   }
 
   setupRoutes(app: express.Application): void {
@@ -108,7 +125,7 @@ export class PersonalAiRoutes extends BaseRouteHandler {
   }
 
   private handlePage = this.wrapHandler((_req: Request, res: Response): void => {
-    const html = getPageHtml();
+    const html = this.pageHtml();
     if (!html) {
       sendUiMissingPage(res, 'Personal AI');
       return;
@@ -122,11 +139,11 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     res.send(html);
   });
 
-  private handleState = this.wrapHandler(async (_req: Request, res: Response): Promise<void> => {
+  private handleState = this.guarded(async (_req: Request, res: Response): Promise<void> => {
     res.json(await this.service.state());
   });
 
-  private handleWatch = this.wrapHandler((_req: Request, res: Response): void => {
+  private handleWatch = this.guarded((_req: Request, res: Response): void => {
     const stop = this.service.watch(() => { res.write('data: changed\n\n'); });
     if (!stop) {
       res.status(404).json({ error: WORDS['not-started'] });
@@ -144,12 +161,12 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     res.on('error', () => { cleanup(); res.destroy(); });
   });
 
-  private handleStart = this.wrapHandler((_req: Request, res: Response): void => {
+  private handleStart = this.guarded((_req: Request, res: Response): void => {
     const started = this.service.start();
     res.status(started.ok ? 200 : 400).json(started);
   });
 
-  private handleReadFile = this.wrapHandler((req: Request, res: Response): void => {
+  private handleReadFile = this.guarded((req: Request, res: Response): void => {
     const name = req.params.name;
     if (name !== 'me' && name !== 'choices') { this.notFound(res, 'No such file'); return; }
     const file = this.service.readFile(name);
@@ -157,7 +174,7 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     else this.refuse(res, 'not-started');
   });
 
-  private handleWriteFile = this.wrapHandler((req: Request, res: Response): void => {
+  private handleWriteFile = this.guarded((req: Request, res: Response): void => {
     const name = req.params.name;
     if (name !== 'me' && name !== 'choices') { this.notFound(res, 'No such file'); return; }
     const done = this.service.writeFile(name, req.body as z.infer<typeof fileBody>);
@@ -166,20 +183,20 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     else this.refuse(res, done.why);
   });
 
-  private handlePatchPage = this.wrapHandler((req: Request, res: Response): void => {
+  private handlePatchPage = this.guarded((req: Request, res: Response): void => {
     const done = this.service.patchPage(req.body);
     if (done.ok) res.json({ ok: true });
-    else this.refuse(res, done.why, 500);
+    else this.refuse(res, done.why);
   });
 
-  private handlePhoto = this.wrapHandler((req: Request, res: Response): void => {
+  private handlePhoto = this.guarded((req: Request, res: Response): void => {
     const id = typeof req.query.for === 'string' ? req.query.for : '';
     const done = this.service.savePhoto(id, Buffer.isBuffer(req.body) ? req.body : new Uint8Array());
     if (done.ok) res.json({ src: done.src });
     else this.refuse(res, done.why);
   });
 
-  private handlePicture = this.wrapHandler((req: Request, res: Response): void => {
+  private handlePicture = this.guarded((req: Request, res: Response): void => {
     const path = picturePath(this.service.dir(), this.toStringParam(req.params.file));
     if (!path) { this.notFound(res, 'No such picture'); return; }
     res.setHeader('Content-Type', PICTURE_TYPES[extname(path).slice(1) as keyof typeof PICTURE_TYPES] ?? 'application/octet-stream');
@@ -189,23 +206,23 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     res.send(readFileSync(path));
   });
 
-  private handleUsed = this.wrapHandler((req: Request, res: Response): void => {
+  private handleUsed = this.guarded((req: Request, res: Response): void => {
     const { entry, kind } = req.body as z.infer<typeof usedBody>;
     this.service.used(entry, kind);
     res.json({ ok: true });
   });
 
-  private handleLook = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+  private handleLook = this.guarded(async (req: Request, res: Response): Promise<void> => {
     res.json(await this.service.look((req.body as z.infer<typeof lookBody>).look) ?? {});
   });
 
-  private handlePaint = this.wrapHandler(async (_req: Request, res: Response): Promise<void> => {
+  private handlePaint = this.guarded(async (_req: Request, res: Response): Promise<void> => {
     const painting = await this.service.paint();
     if (painting) res.json({ painting });
     else res.status(400).json({ error: 'Choose My ChatGPT or My own image key first, on the Privacy tab.' });
   });
 
-  private handleSync = this.wrapHandler((req: Request, res: Response): void => {
+  private handleSync = this.guarded((req: Request, res: Response): void => {
     if ((req.body as z.infer<typeof syncBody>).off) {
       res.json({ turnedOff: this.service.syncOff() });
       return;
@@ -215,7 +232,8 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     else this.refuse(res, 'not-started');
   });
 
-  private refuse(res: Response, why: keyof typeof STATUS, status: number = STATUS[why]): void {
-    res.status(status).json({ error: why === 'not-started' ? folderProblem(this.service.dir()) ?? WORDS[why] : WORDS[why] });
+  private refuse(res: Response, why: keyof typeof STATUS): void {
+    const problem = why === 'not-started' ? folderProblem(this.service.dir()) : null;
+    res.status(problem ? 400 : STATUS[why]).json({ error: problem ?? WORDS[why] });
   }
 }

@@ -15,6 +15,11 @@ const ME = `# Me
   - May 2, 2011: made nine jars.
 - **Toast:** guess. <!-- id: toast -->
 
+## Bandmates
+
+- **Dana Wells:** drums. <!-- id: dana-wells -->
+- **Lexington:** a street. <!-- id: lexington -->
+
 ## Health notes
 
 - **Bad knee:** better now. <!-- id: bad-knee -->
@@ -35,7 +40,7 @@ function make(over: { can?: () => Promise<{ photos: true; chatgpt: boolean; key:
   return createPersonalAiService({
     dir: () => dir,
     refreshWaitMs: 5,
-    hidePasswords: () => { calls.push('hide'); return true; },
+    hidePasswords: () => { calls.push('hide'); }, hidesPasswords: () => true,
     topOfMind: {
       isOn: () => false, sync: () => { calls.push('sync'); return { entries: 1, leftOut: [], changed: 1 }; }, refresh: () => { calls.push('refresh'); },
       off: () => 2, opened: id => { calls.push(`opened ${id}`); }, said: () => { throw new Error('- **Plum jam** secret'); },
@@ -61,7 +66,7 @@ describe('starting', () => {
     const service = make();
     expect(await service.state()).toEqual({ exists: false });
     expect(service.start()).toMatchObject({ ok: true, dir, hidesPasswords: true });
-    expect(service.start()).toEqual({ ok: true, dir, made: [] });
+    expect(service.start()).toEqual({ ok: true, dir, made: [], hidesPasswords: true });
     expect(calls).toEqual(['hide']);
     expect(await service.state()).toMatchObject({ exists: true, can: { chatgpt: true }, painting: null, missing: 0 });
   });
@@ -89,7 +94,7 @@ describe('what may leave', () => {
     const service = make();
     service.start(); fill(); choose('photos');
     for (const look of ['jam jars', 'copper pot', 'Plum jam', 'drum kit']) expect(await service.look(look)).toEqual(photo);
-    for (const look of ['Bad knee', 'Osric', 'Wendeline', 'osric kitchen', 'made nine jars', 'anything else', '', null]) expect(await service.look(look)).toBeNull();
+    for (const look of ['Bad knee', 'Dana Wells', 'Lexington', 'Osric', 'Wendeline', 'osric kitchen', 'made nine jars', 'anything else', '', null]) expect(await service.look(look)).toBeNull();
     expect(calls.filter(call => call.startsWith('find'))).toEqual(['find jam jars', 'find copper pot', 'find Plum jam', 'find drum kit']);
   });
 
@@ -130,6 +135,14 @@ describe('top of mind', () => {
     await Bun.sleep(30);
     expect(calls.filter(call => call === 'refresh')).toHaveLength(1);
     expect(readFileSync(join(dir, 'me.md'), 'utf8')).toBe('c');
+  });
+
+  it('does not lose a change made just before closing', async () => {
+    const service = make();
+    service.start();
+    service.writeFile('me', { text: 'a', rev: service.readFile('me')!.rev });
+    await service.close();
+    expect(calls.filter(call => call === 'refresh')).toHaveLength(1);
   });
 
   it('never fails the page', () => {

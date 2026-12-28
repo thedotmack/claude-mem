@@ -15,7 +15,7 @@ export const pictureUrl = src => src.startsWith('blob:') ? src : withToken(src.s
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 const subs = new Set(), files = { me: { text: '', rev: '' }, choices: { text: '', rev: '' } };
-export const db = { menu: null, stories: [], page: { seen: {}, notes: {}, photos: {}, hidden: {} }, looks: { words: {}, found: {}, painted: {} }, example: false, canStart: false, state: 'loading', can: {}, painting: null, missing: 0 };
+export const db = { menu: null, stories: [], page: { seen: {}, notes: {}, photos: {}, hidden: {} }, looks: { words: {}, found: {}, painted: {} }, example: false, canStart: false, state: 'loading', can: {}, painting: null, missing: 0, broken: [], exposed: false };
 export const onChange = f => subs.add(f);
 const tell = () => subs.forEach(f => f());
 const ask = async (path, method = 'GET', body, type = 'application/json') => {
@@ -30,7 +30,10 @@ const api = async (path, method, body) => {
   if (!r.ok && r.status !== 409) throw new Error(String(r.status));
   return { status: r.status, ...(await r.json()) };
 };
-const take = s => { files.me = s.me; files.choices = s.choices; db.stories = s.stories; Object.assign(db.page, s.page); Object.assign(db.looks, s.looks); db.can = s.can || {}; db.painting = s.painting || null; db.missing = s.missing || 0; };
+const take = s => {
+  if (s.exists === false) return location.reload(); // the folder was taken away
+  files.me = s.me; files.choices = s.choices; db.stories = s.stories.filter(x => x?.id && Array.isArray(x.cards)); db.broken = s.broken || []; Object.assign(db.page, s.page); Object.assign(db.looks, s.looks); db.can = s.can || {}; db.painting = s.painting || null; db.missing = s.missing || 0;
+};
 
 export async function open() {
   db.menu = await (await fetch(BASE.app + 'menu.json', { headers: signed() })).json();
@@ -43,7 +46,7 @@ export async function open() {
 }
 /** Makes the owner's folder, then opens it. */
 export async function begin() {
-  await api('start', 'POST', {});
+  db.exposed = (await api('start', 'POST', {})).hidesPasswords === false;
   db.stories = []; db.page = { seen: {}, notes: {}, photos: {}, hidden: {} }; db.looks = { words: {}, found: {}, painted: {} };
   await open();
 }
@@ -51,7 +54,11 @@ function watch() {
   const es = new EventSource(withToken(BASE.api + 'watch'));
   es.onmessage = async () => { try { take(await api('state')); if (db.state === 'failed') db.state = 'saved'; tell(); } catch {} };
   es.onopen = () => { if (db.state === 'away') { db.state = 'saved'; es.onmessage(); } };
-  es.onerror = () => { if (db.state === 'saved') { db.state = 'away'; tell(); } };
+  es.onerror = () => {
+    if (db.state === 'saved') { db.state = 'away'; tell(); }
+    // A no while Claude-Mem starts again ends an EventSource for good, so make a new one.
+    if (es.readyState === EventSource.CLOSED) setTimeout(watch, 3000);
+  };
 }
 /* One change at a time. If the file moved on meanwhile, the same change is made again on the newer one. */
 let line = Promise.resolve();
@@ -105,11 +112,16 @@ export const photo = async (id, blob) => {
   const r = await ask('photo?for=' + encodeURIComponent(id), 'POST', blob, 'image/jpeg');
   if (!r.ok) return false; db.page.photos[id] = (await r.json()).src; return true;
 };
+/** Did they ask for simple drawings, or for nothing yet? */
+export const drawn = () => !db.example && [null, 'shapes'].includes(choices().pictures);
 /* A matching photo for a few plain words. Asked once, then remembered in looks.json. */
-const asking = new Map(); let soon;
+const asking = new Map(), lines = [Promise.resolve(), Promise.resolve()]; let soon, turn = 0;
+/* Two at a time, so a star or a lock never waits behind a page full of pictures. */
+const inLine = go => { const n = turn++ % lines.length; return lines[n] = lines[n].then(go, go); };
 export function find(look) {
+  if (drawn()) return Promise.resolve(null);
   if (db.looks.found[look] || db.example || !db.can.photos || choices().pictures !== 'photos') return Promise.resolve(db.looks.found[look] || null);
-  if (!asking.has(look)) asking.set(look, api('look', 'POST', { look }).then(r => { if (!r.src) return null; db.looks.found[look] = r; clearTimeout(soon); soon = setTimeout(tell, 400); return r; }, () => null));
+  if (!asking.has(look)) asking.set(look, inLine(() => choices().pictures === 'photos' ? api('look', 'POST', { look }) : {}).then(r => { if (!r.src) return null; db.looks.found[look] = r; clearTimeout(soon); soon = setTimeout(tell, 400); return r; }, () => null));
   return asking.get(look);
 }
 
