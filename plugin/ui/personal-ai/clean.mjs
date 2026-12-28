@@ -7,6 +7,7 @@
 const MONTHS = 'January|February|March|April|May|June|July|August|September|October|November|December', MON = 'Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec';
 const HOLIDAYS = { 'New Year’s Eve': 'December', 'New Year’s Day': 'January', 'New Year’s': 'January', 'Valentine’s Day': 'February', 'St. Patrick’s Day': 'March', 'the Fourth of July': 'July', 'Fourth of July': 'July', Halloween: 'October', Thanksgiving: 'November', 'Christmas Eve': 'December', 'Christmas Day': 'December', Christmas: 'December', Hanukkah: 'December' };
 const RELATION = 'mom|mother|mama|dad|father|papa|grandma|grandmother|nana|grandpa|grandfather|aunt|auntie|uncle|cousin|brother|sister|wife|husband|partner|girlfriend|boyfriend|son|daughter|nephew|niece|neighbou?r|boss|manager|coworker|colleague|roommate|bandmate|teacher|professor|coach|trainer|doctor|landlord|client|classmate|friend';
+const AFTER_RELATION = new RegExp(`\\b(?:your|my|his|her|their|our|a|an) (?:[a-z]+ )?(?:${RELATION})(,? )$`, 'i');
 const PETS = { cat: 'cat', cats: 'cat', dog: 'dog', dogs: 'dog', pet: 'pet', pets: 'pet', bird: 'bird', horse: 'horse', rabbit: 'rabbit' };
 const PLACES = {
   'a city': 'New York City|New York|NYC|Manhattan|Brooklyn|Queens|the Bronx|Los Angeles|Chicago|Houston|Phoenix|Philadelphia|Philly|San Antonio|San Diego|Dallas|San Jose|Austin|Jacksonville|Fort Worth|Columbus|Charlotte|San Francisco|Indianapolis|Seattle|Denver|Boston|El Paso|Nashville|Detroit|Portland|Las Vegas|Memphis|Louisville|Baltimore|Milwaukee|Albuquerque|Tucson|Fresno|Sacramento|Kansas City|Atlanta|Omaha|Raleigh|Miami|Oakland|Minneapolis|Tampa|Orlando|New Orleans|Cleveland|Pittsburgh|Cincinnati|St\\. Louis|Salt Lake City|Honolulu|Toronto|Montreal|Vancouver|London|Manchester|Dublin|Edinburgh|Paris|Berlin|Munich|Hamburg|Amsterdam|Brussels|Madrid|Barcelona|Lisbon|Rome|Milan|Vienna|Zurich|Prague|Warsaw|Budapest|Athens|Istanbul|Stockholm|Oslo|Copenhagen|Helsinki|Moscow|Kyiv|Tel Aviv|Dubai|Cairo|Lagos|Nairobi|Johannesburg|Cape Town|Mumbai|Delhi|Bangalore|Bengaluru|Karachi|Lahore|Dhaka|Bangkok|Singapore|Jakarta|Manila|Hanoi|Hong Kong|Shanghai|Beijing|Shenzhen|Taipei|Seoul|Tokyo|Osaka|Kyoto|Sydney|Melbourne|Brisbane|Auckland|Mexico City|Bogot[aá]|Lima|Santiago|Buenos Aires|S[aã]o Paulo|Rio de Janeiro',
@@ -101,11 +102,13 @@ function spans(t, ctx) {
 /** A line as pieces: plain strings, and { was, now, kind, on } for every detail. `on` means it is swapped out. */
 function pieces(text, ctx, on) {
   const t = tidy(text), out = []; let at = 0;
-  for (const [a, b, to, kind, start = true] of spans(t, ctx)) {
+  for (let [a, b, to, kind, start = true] of spans(t, ctx)) {
     let now = typeof to === 'string' ? to : to.now;
     if (typeof to === 'object') { // the first friend is "a friend", then "your friend". A second one is "another friend".
       if (to.friend) { const i = ctx.friends.indexOf(to.friend); if (i < 0) { now = ctx.friends.length ? 'another friend' : 'a friend'; ctx.friends.push(to.friend); } else now = i ? 'your other friend' : 'your friend'; }
     }
+    const gap = kind === 'person' && t.slice(0, a).match(AFTER_RELATION)?.[1]; // "your friend Theo" and "your friend, Theo," are just "your friend"
+    if (gap) { a -= gap.length; now = ''; if (gap === ', ' && /^, /.test(t.slice(b))) b++; }
     if (startOf(t, a) && now) now = cap(now);
     if (a > at) out.push(t.slice(at, a));
     out.push({ was: t.slice(a, b), now, kind, on: kind === 'secret' || (on && start) }); at = b;
@@ -134,7 +137,7 @@ export function draft(story, people, mode) {
     return { on: !(clean && c.words && theirs), when: heading(c.when), text, words: c.words ? line(c.words) : null, quote: c.quote ? { on: !(clean && theirs), theirs: !!theirs, sure: !!c.by, line: line(c.quote) } : null,
       photos: (c.photos || []).map(p => ({ src: p.src, wide: !!p.wide, cap: p.cap ? line(p.cap) : null, on: !clean })), look: c.look || c.scene || story.cover || 'open road', theirs: !!theirs, sure: !!c.by || !!c.words && /^(?:you|claude)\b/i.test(c.when || '') };
   });
-  return Object.defineProperty({ mode: clean ? 'cleaned' : 'as-is', deep: story.deep, pop: story.pop, title, when, cards, ...(story.thanks ? { thanks: story.thanks } : {}) }, 'ctx', { value: ctx });
+  return Object.defineProperty({ mode: clean ? 'cleaned' : 'as-is', deep: story.deep, pop: story.pop, title, when, cards, ...(story.thanks?.name && !hasSecret(Object.values(story.thanks).join(' ')) ? { thanks: { ...story.thanks, on: !clean } } : {}) }, 'ctx', { value: ctx });
 }
 /** Words the owner typed on the last look. They stay as typed, with every detail pointed out. Secrets still come out. */
 export const retype = (d, text) => pieces(text, d.ctx, false);
@@ -144,11 +147,12 @@ const lines = d => [d.title, d.when, ...d.cards.filter(c => c.on).flatMap(c => [
 /** What the owner should see before posting: the names, photos and other people's words still in it. */
 export function heads(d) {
   const all = lines(d).flat().filter(p => typeof p === 'object'), still = k => [...new Set(all.filter(p => p.kind === k && !p.on).map(p => p.was))];
-  return { people: still('person'), places: still('place'), companies: still('company'), contact: still('contact'), maybe: still('maybe'), photos: d.cards.filter(c => c.on).flatMap(c => c.photos).filter(p => p.on).length, theirWords: d.cards.filter(c => c.on && c.theirs && (c.words || c.quote?.on)).length, secrets: all.filter(p => p.on && p.kind === 'secret').length, out: all.filter(p => p.on && p.kind !== 'secret').length };
+  return { people: [...new Set([...still('person'), ...(d.thanks?.on ? [d.thanks.name] : [])])], places: still('place'), companies: still('company'), contact: still('contact'), maybe: still('maybe'), photos: d.cards.filter(c => c.on).flatMap(c => c.photos).filter(p => p.on).length, theirWords: d.cards.filter(c => c.on && c.theirs && (c.words || c.quote?.on)).length, secrets: all.filter(p => p.on && p.kind === 'secret').length, out: all.filter(p => p.on && p.kind !== 'secret').length + (d.thanks && !d.thanks.on ? 1 : 0) };
 }
 /** The story as it would be posted. No links, no ids, no picture words: only what a card shows. */
 export function finished(d) {
-  return { title: read(d.title), when: read(d.when), deep: d.deep, pop: d.pop, ...(d.thanks ? { thanks: d.thanks } : {}), cards: d.cards.filter(c => c.on).map(c => {
+  const { on, ...thanks } = d.thanks || {};
+  return { title: read(d.title), when: read(d.when), deep: d.deep, pop: d.pop, ...(on ? { thanks } : {}), cards: d.cards.filter(c => c.on).map(c => {
     const o = { when: read(c.when) }, shots = c.photos.filter(p => p.on);
     if (c.words) o.words = read(c.words); else { if (c.text) o.text = read(c.text); if (c.quote?.on) o.quote = read(c.quote.line); }
     if (shots.length) o.photos = shots.map(p => ({ src: p.src, wide: p.wide, ...(p.cap ? { cap: read(p.cap) } : {}) })); else if (!c.words) o.look = c.look;

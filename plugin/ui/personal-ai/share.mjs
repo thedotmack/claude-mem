@@ -109,6 +109,7 @@ function look(story, v, mode) {
     still.length > 0 && h('p.warn', null, mode === 'as-is' ? 'Everyone will see ' : 'Still in it: ', list(still), '. ', mode === 'as-is' && (hd.people.length || hd.photos || hd.theirWords) ? 'Is that OK with them?' : ''),
     hd.maybe.length > 0 && h('p.tip', null, `Check these, they may be names: ${some(hd.maybe)}.`), hd.secrets > 0 && h('p.tip', null, 'A password, an account number or a link to private mail came out. That one can’t go back in.'),
     h('p.tip', null, 'Tap anything underlined to swap it out or put it back.'), h('ol.cards', null, dr.cards.map(card)),
+    dr.thanks && h('p.off', null, `${dr.thanks.on ? 'The last screen says' : 'Left out of the last screen'}: “${[dr.thanks.before, dr.thanks.name, dr.thanks.after].join('')}” `, h('button.link', { 'data-f': 'thanks', onclick: () => { dr.thanks.on = !dr.thanks.on; redo(); } }, dr.thanks.on ? 'Leave it out' : 'Put it back')),
     h('div.go', null, note, h('button.btn', { 'data-f': 'go', disabled: !on.length, onclick: () => handOver('story', { story: story.id }, async () => ({ type: 'my-space:story', ...await pack(dr) }), note) }, 'See it on my-space.ai'), h('small', null, 'One more look there, then you press Post.')));
 }
 
