@@ -26,6 +26,7 @@ Claude-Mem has always remembered your work. Now it can know you: your stories, t
 ### Codex, OpenCode and other agents
 
 - Subagents: their findings, summaries and replies stay with the right session, branch and turn. (#8241, #8247, #8269, #8270, #8274, #8279, #8289, #8291 by @JennyMa11, #8298 by @LuckVd)
+- Codex: a failed prompt submit no longer files later findings under the wrong prompt. (#8322 by @Puipipi)
 - OpenCode, Pi and DSH keep memory to the Git branch you have checked out. (#8245, #8257, #8264, #8266, #8277 by @JennyMa11, #8271 by @Wrestle7)
 - A HaryAI preset for the OpenAI-compatible provider, and fewer calls at once to bridges on your own computer. (#8285 by @sunsiyuan, #8226 by @Screddyice)
 - Messages between agents stay out of your own turns. (#8284 by @JennyMa11, #8286 by @LuckVd)
