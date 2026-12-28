@@ -69,6 +69,16 @@ describe('me.md', () => {
     }
   });
 
+  it('adds a first entry under the words already in its section, so they stay nobody\'s lines', () => {
+    const text = `# Me\n\n## Food\n\nI am picky. Ask before you order.\n\n## ${PEOPLE}\n\nIn no order.\n`;
+    const food = addEntry(text, 'Food', { name: 'Plum jam', now: 'yes.' });
+    expect(food.text).toBe(text.replace('order.\n\n## ', 'order.\n\n- **Plum jam:** yes. <!-- id: plum-jam -->\n\n## '));
+    expect(entry(food.text, 'plum-jam')?.lines).toEqual([]);
+    const people = addEntry(text, PEOPLE, { name: 'Theo' });
+    expect(people.text).toBe(`${text}\n- **Theo:**  <!-- id: theo -->\n`);
+    expect(entry(setImportant(people.text, 'theo', true, day), 'theo')?.lines).toEqual(['  - January 4, 2027: I marked this important.']);
+  });
+
   it('gives names in any script an id of their own, the same one each time', () => {
     const names = ['音楽', '映画', 'Дима', 'Мила', '🎸', '🎹', '音楽 2', '映画 2'];
     expect(new Set(names.map(slug)).size).toBe(names.length);
