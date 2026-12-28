@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, mock } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dreamFromArchive } from '../../src/cli/observer-dream.js';
+import { dreamFromArchive, runObserverDream } from '../../src/cli/observer-dream.js';
+import { replayJson, replayObserver } from '../../src/services/history-import/observer-replay.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { readArchivedTurn, readArchiveSeries, saveArchivedTurn, saveMetaObservation, searchArchivedEvents } from '../../src/services/sqlite/transcript-archive.js';
 
@@ -911,4 +912,68 @@ it('never discards completed work when a different subject in the same event was
       ] }));
     expect(await run('--dynamic', '--apply', '--question', 'How many jobs were processed?')).toMatchObject({ count: expected });
   }
+});
+
+it('refuses to apply without the configured observer, and the CLI sends an applied replay to the worker', async () => {
+  await expect(dreamFromArchive([...args, '--apply'], { dbPath, settingsPath })).rejects.toThrow('Claude-Mem observer');
+  const request = mock(async (_path: string, _init: any) => new Response(JSON.stringify({ preview: false, calls: 1, findings: [] }), { status: 200 }));
+  const write = process.stdout.write;
+  process.stdout.write = (() => true) as typeof process.stdout.write;
+  try {
+    const local = { dbPath, settingsPath, workerSettingsPath: settingsPath, checkoutPath: dir, request: request as any, resolveWorkerBaseUrl: () => 'http://127.0.0.1:37777' };
+    expect(await runObserverDream([...args, '--apply'], local)).toBe(0);
+    // A remote worker never receives the question or the checkout path.
+    const stderr = process.stderr.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      expect(await runObserverDream([...args, '--apply'], { ...local, resolveWorkerBaseUrl: () => 'https://worker.example.com' })).toBe(1);
+      // A worker URL in the worker's own settings file counts too, even when it is a loopback forward.
+      const workerSettings = join(dir, 'worker-settings.json');
+      writeFileSync(workerSettings, JSON.stringify({ CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:9999' }));
+      expect(await runObserverDream([...args, '--apply'], { ...local, workerSettingsPath: workerSettings })).toBe(1);
+    } finally {
+      process.stderr.write = stderr;
+    }
+  } finally {
+    process.stdout.write = write;
+  }
+  expect(request).toHaveBeenCalledTimes(1);
+  const [path, init] = request.mock.calls[0];
+  expect(path).toBe('/api/transcript/dream');
+  expect(JSON.parse(init.body)).toEqual({ args: [...args, '--apply'], checkoutPath: dir });
+  // An Ollama model name is no longer an option: the observer's model comes from settings.
+  await expect(dreamFromArchive([...args, '--model', 'llama3'], { dbPath, settingsPath })).rejects.toThrow('Usage');
+});
+
+it('applies through the configured observer, within its off switch and quota cooldown', async () => {
+  const calls: any[] = [];
+  let health: any = null;
+  let enabled = 'true';
+  const configured = async (input: any) => {
+    calls.push(input);
+    return { text: 'Found:\n```json\n' + JSON.stringify([finding()]) + '\n```', model: 'observer-model', usage: { inputTokens: 9, outputTokens: 3 } };
+  };
+  const factory = replayObserver({
+    db: () => store.db, configured: () => configured, readHealth: () => health,
+    settings: () => ({ CLAUDE_MEM_OBSERVER_ENABLED: enabled }) as any, now: () => 1_000,
+  });
+  const result = await dreamFromArchive([...args, '--apply'], { dbPath, settingsPath, observer: factory });
+  expect(result).toMatchObject({ preview: false, calls: 1, model: 'observer-model' });
+  expect((result as any).findings).toHaveLength(1);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({ sessionDbId, contentSessionId: 'build-session', project: 'builds', promptNumber: 1, purpose: 'history_replay' });
+  health = { quotaCooldown: { until: 2_000 } };
+  await expect(dreamFromArchive([...args, '--apply'], { dbPath, settingsPath, observer: factory })).rejects.toThrow('quota');
+  health = null;
+  enabled = 'false';
+  await expect(dreamFromArchive([...args, '--apply'], { dbPath, settingsPath, observer: factory })).rejects.toThrow('turned off');
+  expect(calls).toHaveLength(1);
+});
+
+it('reads the JSON out of a hosted observer reply', () => {
+  expect(replayJson('[]')).toBe('[]');
+  expect(replayJson('```json\n{"findings":[]}\n```')).toBe('{"findings":[]}');
+  expect(replayJson('Sure. {"answer":"x","matched":[0]} Done.')).toBe('{"answer":"x","matched":[0]}');
+  expect(replayJson('{"findings":[]}\nThat is all I found.')).toBe('{"findings":[]}');
+  expect(replayJson('no json here')).toBe('no json here');
 });

@@ -31,12 +31,20 @@ export interface ConversationObserverInput {
   platformSource: string;
   promptNumber: number;
   prompt: string;
+  /**
+   * Who asks, when it is not TITANS: an applied history replay
+   * (history-import/observer-replay.ts) sends each of its requests through
+   * the same path. It names the request for the provider's usage records.
+   */
+  purpose?: 'history_replay';
 }
 
 export interface ConversationObserverReply {
   text: string;
   /** The model that answered, recorded on the stored rows when known. */
   model?: string;
+  /** The tokens the provider reported for this request, when it reported them. Never an estimate. */
+  usage?: { inputTokens?: number; outputTokens?: number };
 }
 
 /** Sends one conversation-observation request through the session's provider. */
