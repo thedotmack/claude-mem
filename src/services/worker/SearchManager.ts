@@ -20,6 +20,7 @@ import { sanitizeToolErrorMetadataForExport } from '../../shared/tool-error-qual
 import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import { KEYWORD_FALLBACK_NOTICE, type MeaningSearchCoverage, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { epochMs } from '../../shared/epoch-ms.js';
+import { isCalendarDatePrefix } from '../../shared/date-bounds.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens, parseJsonArray } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
@@ -1092,7 +1093,7 @@ export class SearchManager {
         timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project), branchScope);
       } else {
         const date = new Date(anchor);
-        if (isNaN(date.getTime())) {
+        if (isNaN(date.getTime()) || !isCalendarDatePrefix(anchor.trim())) {
           return {
             content: [{
               type: 'text' as const,

@@ -55,7 +55,7 @@ export function resolveDateBound(
  * calendar. `new Date("2025-02-30")` does not fail: it rolls over to March 2,
  * so a range ending on "February 30" silently ran into March.
  */
-function isCalendarDatePrefix(value: string): boolean {
+export function isCalendarDatePrefix(value: string): boolean {
   const match = ISO_DATE_PREFIX.exec(value);
   if (!match) return true;
   const [year, month, day] = match.slice(1).map(Number);
