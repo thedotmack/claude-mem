@@ -1048,6 +1048,8 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       contentSessionId,
       last_assistant_message: lastAssistantMessage,
       platformSource: PLATFORM_SOURCE,
+      // Without a time a private turn's reply is filed under the last public prompt.
+      enqueuedAtEpochMs: Date.now(),
     }, api.logger);
   });
 

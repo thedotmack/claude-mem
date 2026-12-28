@@ -734,6 +734,9 @@ async function recordPrompt(
       target.excluded = true;
       return false;
     }
+    // A wholly private prompt is not recorded here either: as in server mode,
+    // it anchors nothing, and its tool calls and closing reply stay back.
+    if (reply?.reason === "private") return false;
     target.anchored = true;
     return true;
   } catch {
@@ -803,14 +806,15 @@ function finalize(target: OmpSession | undefined, assistantMessage: string): voi
   void Promise.all([target.lastInit ?? Promise.resolve(false), target.observations]).then(([lastRecorded]) => {
     if (!target.anchored || target.excluded) return;
     const rt = target.runtime ?? runtime();
-    if (rt.mode === "server") {
-      // When the last prompt was not recorded (wholly private, or its send
-      // failed) its closing reply is dropped too; the session still ends.
-      return finalizeServerSession(rt, target, lastRecorded ? assistantMessage : "");
-    }
+    // When the last prompt was not recorded (wholly private, or its send
+    // failed) its closing reply is dropped too; the session still ends.
+    const closingReply = lastRecorded ? assistantMessage : "";
+    if (rt.mode === "server") return finalizeServerSession(rt, target, closingReply);
+    // No enqueue time: it would place the summary on a private last prompt and
+    // drop it, losing the earlier public work.
     return post(rt, "/api/sessions/summarize", {
       contentSessionId: target.id,
-      last_assistant_message: assistantMessage,
+      last_assistant_message: closingReply,
       platformSource: "omp",
     });
   });

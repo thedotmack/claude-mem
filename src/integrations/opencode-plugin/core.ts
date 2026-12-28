@@ -510,6 +510,9 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     sessionID: string,
     options: { lastAssistantMessage?: string } = {},
   ): Promise<void> {
+    // Taken before the reply is read back, which the next prompt can overtake.
+    // Without a time a private turn's reply is filed under the last public prompt.
+    const turnEndedAtEpochMs = Date.now();
     const contentSessionId = resolveContentSessionId(sessionID);
     const head = gitHeadFields(ctx.directory);
     const provided = options.lastAssistantMessage?.trim()
@@ -524,6 +527,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       // The worker skips an excluded checkout; the plugin cannot check it.
       cwd: ctx.directory,
       platform_source: PLATFORM_SOURCE,
+      enqueuedAtEpochMs: turnEndedAtEpochMs,
     });
   }
 
