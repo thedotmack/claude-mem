@@ -369,17 +369,15 @@ export function parseTeamBrainTeamRef(value: unknown): TeamBrainTeamRef | null {
   return { id, name };
 }
 
-/** Match the hosted normalizeProject contract, including its qualified repository alias. */
+/**
+ * Match the hosted normalizeProject contract, including its qualified repository alias.
+ * cmem.ai groups folders by their first segment, so sharing acme/web shares acme/api too.
+ * Splitting them here first would show, and hold apps back for, only one of the two.
+ */
 export function teamProjectKey(project: string): string {
   const qualified = project.trim().toLowerCase();
-  if (!qualified || qualified.startsWith('/')) return '';
-  if (qualified === 'thedotmack/claude-mem' || qualified.startsWith('thedotmack/claude-mem/')) {
-    return 'claude-mem';
-  }
-  const segs = qualified.split('/');
-  if (segs[0] === 'claude-mem') return 'claude-mem';
-  if (segs.length >= 2 && segs[1] !== '') return `${segs[0]}/${segs[1]}`;
-  return segs[0] ?? '';
+  if (qualified === 'thedotmack/claude-mem' || qualified.startsWith('thedotmack/claude-mem/')) return 'claude-mem';
+  return qualified.split('/')[0].trim();
 }
 
 /** Single-segment folder names (excluding org/repo slugs and empty entries) used for path-mode worktree folding. */

@@ -11,6 +11,7 @@
 import { resolveTelemetryConsent, loadTelemetryConfig, getOrCreateInstallId, getOrCreateAnonymousDistinctId } from './consent.js';
 import { scrubProperties } from './scrub.js';
 import { getTelemetryApiKey, getTelemetryHost, buildBaseProperties, buildPersonSet } from './common.js';
+import { mirrorRow, mirrorToken, sendMirror } from '../../shared/telemetry-mirror.js';
 import { observeTelemetryVolume } from './daily-volume.js';
 
 const CAPTURE_TIMEOUT_MS = 2000;
@@ -93,15 +94,19 @@ async function postCaptureEvent(
   signal: AbortSignal,
   distinctId: string,
 ): Promise<void> {
-  await fetch(`${getTelemetryHost()}/capture/`, {
+  const token = mirrorToken(process.env);
+  const row = token && mirrorRow('cli', { event, properties, distinctId });
+  const primary = fetch(`${getTelemetryHost()}/capture/`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       api_key: apiKey,
       event,
       distinct_id: distinctId,
-      properties,
+      ...(row && { uuid: row.fact_id, timestamp: row.occurred_at }),
+      properties: row ? { ...properties, cmem_mirror_source: row.source } : properties,
     }),
     signal,
   });
+  await Promise.allSettled([primary, row && token && sendMirror([row], token, fetch, signal)]);
 }

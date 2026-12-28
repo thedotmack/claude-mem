@@ -1,5 +1,6 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
+import { spawnSync } from 'child_process';
 import { existsSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { homedir } from 'os';
 import { join, posix } from 'path';
@@ -23,10 +24,12 @@ import { resolveNpmCacheRoot } from '../utils/npx-cache.js';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { isShellRcSkipRequested, SKIP_SHELL_RC_ENV_VAR } from '../../launcher/install-launcher.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
-import { USER_SETTINGS_PATH, resolveDataDir } from '../../shared/paths.js';
+import { USER_SETTINGS_PATH, WIRE_GATEWAY_DIR, paths, resolveDataDir } from '../../shared/paths.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { shutdownWorkerAndWait, type ShutdownResult } from '../../services/install/shutdown-helper.js';
-import { getWorkerPort } from '../../shared/worker-utils.js';
+import { getWorkerPort, resolvePluginRoot } from '../../shared/worker-utils.js';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { getBunPath } from '../install/setup-runtime.js';
 import {
   normalizeRuntimeFlag,
   SERVER_RUNTIME_SETTINGS_KEYS,
@@ -429,6 +432,28 @@ export async function removeCursorIntegration(): Promise<number> {
   return uninstallCursorHooks('user') || (failed > 0 ? 1 : 0);
 }
 
+/**
+ * An agent connected with `claude-mem wire connect` sends its model requests
+ * to the wire gateway, so removing claude-mem without disconnecting it would
+ * leave that agent unable to reach its provider. Runs the installed gateway's
+ * own `disconnect --all` while the plugin is still there. `not-used` when
+ * nothing was ever connected, which is every install that never turned the
+ * gateway on. Exported for tests.
+ */
+export function disconnectWireGatewayAgents(onStart: () => void = () => {}): { status: 'not-used' | 'disconnected' | 'failed' | 'gateway-missing'; output: string } {
+  if (!existsSync(paths.wireGatewayRoutes()) && !existsSync(join(WIRE_GATEWAY_DIR, 'wiring', 'applied.json'))) return { status: 'not-used', output: '' };
+  const pluginRoot = resolvePluginRoot()?.root;
+  const bunPath = getBunPath();
+  const script = pluginRoot ? join(pluginRoot, 'scripts', 'wire-gateway-service.cjs') : null;
+  if (!script || !existsSync(script) || !bunPath) {
+    return { status: 'gateway-missing', output: '' };
+  }
+  onStart();
+  const child = spawnSync(bunPath, [script, 'disconnect', '--all'], { cwd: pluginRoot, env: sanitizeEnv(process.env), encoding: 'utf-8', windowsHide: true });
+  const output = `${child.stdout ?? ''}${child.stderr ?? ''}${child.error ? child.error.message : ''}`.trim();
+  return { status: child.status === 0 ? 'disconnected' : 'failed', output };
+}
+
 export async function runUninstallCommand(): Promise<void> {
   p.intro(styleText(['bgRed', 'white'], ' claude-mem uninstall '));
 
@@ -468,6 +493,18 @@ export async function runUninstallCommand(): Promise<void> {
     else if (notice) p.log.info(notice.message);
   } catch (error: unknown) {
     console.warn('[uninstall] Worker shutdown attempt failed:', error instanceof Error ? error.message : String(error));
+  }
+
+  // Before the plugin folder goes: it holds the script that puts the agents back.
+  const wireGateway = disconnectWireGatewayAgents(() => p.log.info('Disconnecting the agents connected to the wire gateway. A reply still running through it is let finish first, so this can take a few minutes.'));
+  if (wireGateway.status !== 'not-used' && wireGateway.output) p.log.info(wireGateway.output);
+  if (wireGateway.status === 'failed') {
+    p.log.error('The agents connected to the wire gateway could not all be put back, so claude-mem was not removed. The lines above say why. Fix that, or run `npx claude-mem wire disconnect <agent>`, then uninstall again.');
+    process.exitCode = 1;
+    return;
+  }
+  if (wireGateway.status === 'gateway-missing') {
+    p.log.warn('The wire gateway was used here but its script or Bun is gone, so its agents could not be checked. If one cannot reach its provider, remove the http://127.0.0.1 base URL from its config.');
   }
 
   // #2568 — server-runtime teardown. Gated on the installed/selected runtime so

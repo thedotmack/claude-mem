@@ -165,6 +165,7 @@ export function isSharedProjectionValue(kind, key, value, deleted = false, write
       && optional(item.promptNumber, number => Number.isInteger(number) && number >= 0) && optional(item.atEpoch, epoch))
     && list(value.products, item => sharedProduct(item) && (item.availability !== 'origin-only' || writer === undefined || item.originDeviceId === writer))
     && list(value.launches, item => object(item) && string(item.agent_id, 256) && optional(item.status, status => string(status, 80))
+      && optional(item.prompt_number, number => Number.isInteger(number) && number >= 0)
       && optional(item.is_async, flag => typeof flag === 'boolean' || flag === 0 || flag === 1) && optional(item.description, text => string(text, 160)) && optional(item.created_at_epoch, epoch))
     && list(value.activity, item => object(item) && optional(item.agent_id, id => string(id, 256)) && optional(item.last_epoch, epoch));
   if (kind === 'copy') {
@@ -420,7 +421,11 @@ export function buildSharedProjectionUpdates(database, { ledger, records = {}, v
       }
     }
     const products = [...productsByIdentity.values()];
-    const launches = (launchesByConversation.get(key) ?? []).filter(row => typeof row.agent_id === 'string').map(row => ({ agent_id: row.agent_id, status: row.status ?? null, is_async: row.is_async ?? null, description: typeof row.description === 'string' ? row.description.slice(0, 160) : null, created_at_epoch: row.created_at_epoch ?? null }));
+    const launches = (launchesByConversation.get(key) ?? []).filter(row => typeof row.agent_id === 'string').map(row => ({
+      agent_id: row.agent_id, status: row.status ?? null, is_async: row.is_async ?? null,
+      description: typeof row.description === 'string' ? row.description.slice(0, 160) : null,
+      prompt_number: row.prompt_number ?? null, created_at_epoch: row.created_at_epoch ?? null,
+    }));
     const activity = (activityByConversation.get(key) ?? []).map(row => ({ agent_id: row.agent_id, last_epoch: row.last_epoch }));
     const sessionValue = Object.fromEntries(sessionFields.map(field => [field, clean(session[field])]));
     sessionValue.project = sharedProjectKey(sessionValue.project);
@@ -459,6 +464,7 @@ export function applySharedProjection(database, shared, { ledger = null, records
     progress: { ...ledger?.progress }, agentWrittenPromptIds: new Set(ledger?.agentWrittenPromptIds ?? []) };
   const copyEntries = new Map();
   const excludedOpenings = new Set();
+  const localLaunches = groupRecords(records.agentLaunches, conversationKey);
   const merged = { ...records, sessions: [...(records.sessions ?? [])], sharedAttributions: new Map(), sharedProducts: [], agentLaunches: [...(records.agentLaunches ?? [])], agentToolActivity: [...(records.agentToolActivity ?? [])] };
   // The reviewer reads its own asset and feedback rows. Keep them outside the ordinary work ledger.
   const ordered = values(shared).filter(record => !isReviewStackKind(record.kind)).sort((a, b) => {
@@ -529,7 +535,11 @@ export function applySharedProjection(database, shared, { ledger = null, records
       }
       merged.sharedProducts.push({ conversationKey: key, products: (value.products ?? []).filter(product => sharedProduct(product)
         && (product.availability !== 'origin-only' || product.originDeviceId === record.writer)) });
-      for (const launch of value.launches ?? []) if (!merged.agentLaunches.some(row => conversationKey(row) === key && row.agent_id === launch.agent_id)) merged.agentLaunches.push({ ...launch, platform_source: session.platform_source, content_session_id: session.content_session_id, shared: true });
+      // Prefer local evidence, but keep all launches of a remote agent in order.
+      const localAgents = new Set(localLaunches.get(key)?.map(row => row.agent_id));
+      for (const launch of value.launches ?? []) if (!localAgents.has(launch.agent_id)) {
+        merged.agentLaunches.push({ ...launch, platform_source: session.platform_source, content_session_id: session.content_session_id, shared: true });
+      }
       for (const activity of value.activity ?? []) if (!merged.agentToolActivity.some(row => conversationKey(row) === key && row.agent_id === activity.agent_id)) merged.agentToolActivity.push({ ...activity, platform_source: session.platform_source, content_session_id: session.content_session_id });
     }
   }

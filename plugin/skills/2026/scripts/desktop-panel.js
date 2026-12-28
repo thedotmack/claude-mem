@@ -153,11 +153,41 @@ function ownerState(pid, number, active) {
   if (!number) return top;
   return !exists ? 'gone' : active && top === number ? 'front' : 'away';
 }
+// What each invitation looks like and says on its controls. The helper names
+// one of these. Geometry, focus and the window's lifetime are the same for both.
+const looks = {
+  wrapped: {
+    foil: [0xf6bde3,0xacf0ff,0xbcb8ff,0xfff0b7,0xacffdb,0xf7c2e2],
+    paper: [0x202039,0x101120,0x090a13],
+    ink: 0x0c1021, ice: 0xacf0ff, silver: 0xcfd4e6, orange: 0xffa35c,
+    dots: [0xff9430,0xffffff,0x7affb3], snow: true,
+    strip: '❄  Wrapped', narrow: 'Your 2026 Wrapped', spare: 'Your 2026 recap',
+    command: '/2026',
+    shortcuts: 'Enter opens X · /2026 + Enter opens your recap · Esc hides Wrapped for good',
+    spoken: 'Wrapped shortcuts. Enter opens X. Type /2026 and press Enter for your recap. Escape hides Wrapped for good.',
+    open: 'View recap', openKeys: 'Recap  /2026 ↵', openHelp: 'Open your private 2026 recap (/2026 then Enter)',
+    thread: 'Our year on X  ↗', threadKeys: 'Open X  ↵', threadHelp: 'Open our year in review on X (Enter)',
+    closeHelp: 'Hide Wrapped for good on this profile (Esc)',
+  },
+  'personal-ai': {
+    foil: [0xffd9a0,0xffb38a,0xffa39a,0xffd27a,0xffe6b8,0xffb98f],
+    paper: [0x402821,0x271713,0x160d0a],
+    ink: 0x2a1410, ice: 0xffd9a0, silver: 0xeadbd0, orange: 0xffbd7a,
+    dots: [0xff8a4c,0xfff6ea,0x6fae8f], snow: false,
+    strip: 'Personal AI', narrow: 'Your AI can know you', spare: 'A private memory of you',
+    command: '/me',
+    shortcuts: 'Enter opens the video · /me + Enter opens yours · Esc hides this for good',
+    spoken: 'Personal AI shortcuts. Enter opens the video. Type /me and press Enter to open yours. Escape hides this for good.',
+    open: 'Open mine', openKeys: 'Open  /me ↵', openHelp: 'Make your private folder and open your page (/me then Enter)',
+    thread: 'Watch  ↗', threadKeys: 'Watch  ↵', threadHelp: 'Watch what a Personal AI is (Enter)',
+    closeHelp: 'Hide this invitation for good on this profile (Esc)',
+  },
+};
 // Measure the actual placeholder, including the text cell's insets. A count
 // and a reminder of the same length can need very different widths.
-function fitSummary(field, summary, style) {
+function fitSummary(field, summary, style, spare = looks.wrapped.spare) {
   const width = field.frame.size.width;
-  for (const line of new Set([summary, ...summary.split(' · '), 'Your 2026 recap'])) {
+  for (const line of new Set([summary, ...summary.split(' · '), spare])) {
     field.placeholderAttributedString = style(line);
     if (Math.ceil(field.cell.cellSize.width) <= width) break;
   }
@@ -165,6 +195,10 @@ function fitSummary(field, summary, style) {
 function run(args) {
   const [host, command, headline, summary, compact, dry, markPath] = args;
   const single = args[7] === 'single';
+  const look = looks[args[9]] || looks.wrapped;
+  // A YouTube id and the packaged page that plays it. Never an address.
+  const filmId = /^[\w-]{11}$/.test(args[10] || '') ? args[10] : '';
+  const filmPage = args[11] || '';
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   const front = () => ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier);
@@ -208,9 +242,9 @@ function run(args) {
     values.forEach(hex => colors.addObject(rgb(hex)));
     return $.NSGradient.alloc.initWithColors(colors);
   }
-  const foil = gradient([0xf6bde3,0xacf0ff,0xbcb8ff,0xfff0b7,0xacffdb,0xf7c2e2]);
-  const navy = gradient([0x202039,0x101120,0x090a13]);
-  const white = rgb(0xffffff), ink = rgb(0x0c1021), ice = rgb(0xacf0ff), silver = rgb(0xcfd4e6);
+  const foil = gradient(look.foil);
+  const navy = gradient(look.paper);
+  const white = rgb(0xffffff), ink = rgb(look.ink), ice = rgb(look.ice), silver = rgb(look.silver);
   const font = (size, bold) => bold ? $.NSFont.boldSystemFontOfSize(size) : $.NSFont.systemFontOfSize(size);
   function styled(text, face, color) {
     const attrs = $.NSMutableDictionary.alloc.init;
@@ -263,15 +297,15 @@ function run(args) {
   const snow = [];
   let mark;
   if (compact) {
-    label('❄  Wrapped', left, height-35, 14, ice, true, true);
+    label(look.strip, left, height-35, 14, ice, true, true);
   } else {
-    const title = width < 480 ? 'Your 2026 Wrapped' : headline;
+    const title = width < 480 ? look.narrow : headline;
     label(title, left, height-(wide ? 45 : 38), width >= 725 ? 18 : 16, white, true);
     if (left > 20) {
-      for (let i=0; i<9; i++) snow.push(label(i%3===0?'❄':'·',0,0,9,ice));
+      if (look.snow) for (let i=0; i<9; i++) snow.push(label(i%3===0?'❄':'·',0,0,9,ice));
       // Rasterize the pilot's pixel coordinates once, then move only the
       // small image and snow layers. No per-frame drawing across the bridge.
-      const colors = [null, rgb(0xff9430), white, rgb(0x7affb3)];
+      const colors = [null, ...look.dots.map(rgb)];
       const dots = JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(markPath,$.NSUTF8StringEncoding,null)));
       const inks = Array.from({length:101}, (_,i)=>foil.interpolatedColorAtLocation(i/100));
       mark = paint(68,68,()=>{
@@ -303,12 +337,11 @@ function run(args) {
   field.font = font(14,false);
   const start = compact ? 122 : left;
   const end = wide ? support.origin.x - 5 : width - 37;
-  const shortcuts = 'Enter opens X · /2026 + Enter opens your recap · Esc hides Wrapped for good';
   field.usesSingleLineMode = true;
   field.frame = box(start,compact ? height-39 : height-(wide ? 74 : 68),end-start,22);
-  fitSummary(field, summary, line => compact ? styled(line,field.font,silver) : chromatic(line,field.font));
-  field.toolTip = 'Click here for shortcuts. ' + shortcuts;
-  field.setAccessibilityLabel('Wrapped shortcuts. Enter opens X. Type /2026 and press Enter for your recap. Escape hides Wrapped for good.');
+  fitSummary(field, summary, line => compact ? styled(line,field.font,silver) : chromatic(line,field.font), look.spare);
+  field.toolTip = 'Click here for shortcuts. ' + look.shortcuts;
+  field.setAccessibilityLabel(look.spoken);
   body.addSubview(field);
   let result = '';
   ObjC.registerSubclass({
@@ -334,28 +367,73 @@ function run(args) {
     return b;
   }
   const mono = $.NSFont.monospacedSystemFontOfSizeWeight(14,$.NSFontWeightBold);
-  const orange = rgb(0xffa35c);
-  const title = single ? 'Reveal my 2026' : 'View recap';
+  const orange = rgb(look.orange);
+  const title = single ? 'Reveal my 2026' : look.open;
   const face = single ? font(13,true) : mono;
-  const recap = button(title,cta,face,ink,1,'Open your private 2026 recap (/2026 then Enter)');
-  const close = button('×',box(width-34,strip ? 12 : height-34,28,28),font(18,false),white,2,'Hide Wrapped for good on this profile (Esc)');
-  const thread = button('Our year on X  ↗',support,font(13,true),orange,3,'Open our year in review on X (Enter)');
+  const recap = button(title,cta,face,ink,1,look.openHelp);
+  const close = button('×',box(width-34,strip ? 12 : height-34,28,28),font(18,false),white,2,look.closeHelp);
+  const thread = button(look.thread,support,font(13,true),orange,3,look.threadHelp);
   thread.hidden = single;
   // Display key equivalents only when the panel is ready to receive them.
   function showKeys(active) {
     // Reveal the Enter destination before accepting shortcut input. Keep
     // that control present if clicking it moves focus away from the field.
     if (active) thread.hidden = false;
-    recap.attributedTitle = styled(active ? 'Recap  /2026 ↵' : title,active ? font(13,true) : face,ink);
+    recap.attributedTitle = styled(active ? look.openKeys : title,active ? font(13,true) : face,ink);
     close.attributedTitle = styled(active ? 'Esc' : '×',font(active ? 11 : 18,false),white);
-    thread.attributedTitle = styled(active ? 'Open X  ↵' : 'Our year on X  ↗',font(13,true),orange);
+    thread.attributedTitle = styled(active ? look.threadKeys : look.thread,font(13,true),orange);
+  }
+  // Watch turns the invitation into a small player, in the same place. When the
+  // film can't play here, the helper opens its page instead. Nothing is loaded
+  // before the press.
+  let film = null;
+  function startFilm() {
+    try {
+      const html = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(filmPage,$.NSUTF8StringEncoding,null));
+      if (!html || !html.includes('FILM_ID')) return null;
+      ObjC.import('WebKit');
+      const area = (panel.screen.isNil() ? $.NSScreen.mainScreen : panel.screen).visibleFrame;
+      const bar = 52, edge = 4;
+      const w = Math.floor(Math.min(720, area.size.width-40, (area.size.height-bar-60)*16/9));
+      if (w < 320) return null;
+      const h = Math.round((w-edge*2)*9/16) + bar + edge;
+      const was = panel.frame;
+      const clamp = (value, low, high) => Math.round(Math.max(low, Math.min(high, value)));
+      const x = clamp(was.origin.x+was.size.width/2-w/2, area.origin.x+8, area.origin.x+area.size.width-w-8);
+      const y = clamp(was.origin.y, area.origin.y+8, area.origin.y+area.size.height-h-8);
+      const setup = $.WKWebViewConfiguration.alloc.init;
+      setup.mediaTypesRequiringUserActionForPlayback = 0; // They already pressed Watch.
+      setup.websiteDataStore = $.WKWebsiteDataStore.nonPersistentDataStore;
+      const web = $.WKWebView.alloc.initWithFrameConfiguration(box(edge,bar,w-edge*2,h-bar-edge), setup);
+      while (Number(body.subviews.count)) body.subviews.objectAtIndex(0).removeFromSuperview;
+      panel.setFrameDisplay($.NSMakeRect(x,y,w,h), true);
+      const go = box(w-164,9,118,34);
+      paint(w, h, () => {
+        const rounded = (r, radius) => $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(r,radius,radius);
+        foil.drawInBezierPathAngle(rounded(box(1,1,w-2,h-2),13),-22);
+        navy.drawInBezierPathAngle(rounded(box(edge,edge,w-edge*2,h-edge*2),10),-30);
+        foil.drawInBezierPathAngle(rounded(go,8),-32);
+      });
+      body.addSubview(web);
+      if (w >= 480) label('Personal AI, now in Claude-Mem', 18, 17, 14, white, true);
+      button(look.open,go,mono,ink,1,look.openHelp);
+      button('\u00d7',box(w-38,12,28,28),font(18,false),white,2,'Close the film (Esc)');
+      frame.track = false;
+      mark = null;
+      // YouTube wants to know which site plays it.
+      web.loadHTMLStringBaseURL($(html.replace('FILM_ID',filmId)), $.NSURL.URLWithString('https://cmem.ai/'));
+      return {
+        failed: () => /load$/.test(ObjC.unwrap(web.title) || ''),
+        end() { web.stopLoading; web.loadHTMLStringBaseURL($(''), $()); },
+      };
+    } catch (_) { return null; }
   }
   let focused = false;
   function shortcut(code, value) {
     if (code === 53) return 'dismiss';
     if (code !== 36 && code !== 76) return '';
     if (value === '') return 'thread';
-    if (value === '/2026' || value === command) return 'open';
+    if (value === look.command || value === command) return 'open';
     return '';
   }
   // JXA rounds the 64-bit NSEventMaskAny to a value with no mouse or key bits.
@@ -382,6 +460,12 @@ function run(args) {
     panel.becomesKeyOnlyIfNeeded, panel.isKeyWindow, field.acceptsFirstResponder]);
   if (dry === 'keys') return JSON.stringify([shortcut(36, ''), shortcut(36, '/2026'),
     shortcut(53, ''), shortcut(36, '/202'), shortcut(76, command)]);
+  if (dry === 'film') {
+    const made = startFilm();
+    const size = panel.frame.size;
+    if (made) made.end();
+    return made ? `film ${size.width}x${size.height}` : 'none';
+  }
   if (dry) return result || 'ready';
   if (front() !== host || ownerState(pid, owner, true) !== 'front') return 'not_foreground';
   panel.orderFrontRegardless;
@@ -390,7 +474,13 @@ function run(args) {
   const opened = Date.now();
   let checkLayout = opened + 500;
   let checkOwner = 0, hidden = false, wasActive = true;
-  while (!result) {
+  while (true) {
+    if (result === 'thread' && filmId && !film) {
+      film = startFilm();
+      if (film) result = '';
+    }
+    if (result) break;
+    if (film && !hidden && film.failed()) { result = 'thread'; break; }
     const now = Date.now();
     // Reading the front app is cheap, so switching apps is noticed at once.
     // Listing every window takes about 20 ms, and this can run for days.
@@ -440,6 +530,10 @@ function run(args) {
     // At most 25 idle animation frames per second. Input wakes the loop immediately.
     const e = nextEvent(mark && !reduced && now-opened < 15000 ? 0.04 : 0.125);
     if (!e || e.isNil()) continue;
+    if (film && Number(e.type) === Number($.NSEventTypeKeyDown) && Number(e.keyCode) === 53 && panel.isKeyWindow) {
+      result = 'dismiss';
+      continue;
+    }
     if (Number(e.type) === Number($.NSEventTypeKeyDown) && panel.isKeyWindow &&
         Number(e.windowNumber) === Number(panel.windowNumber) && !field.currentEditor.isNil() &&
         !(Number(e.modifierFlags) & 0x1e0000)) {
@@ -457,6 +551,9 @@ function run(args) {
       showKeys(focused);
     }
   }
+  if (film) film.end();
   panel.orderOut(null);
+  // Closing the film isn't hiding the invitation: they already watched.
+  if (film && (!result || result === 'dismiss')) return 'watched';
   return result || (shown ? 'shown' : 'skip');
 }

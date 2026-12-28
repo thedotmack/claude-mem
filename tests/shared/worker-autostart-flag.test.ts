@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll, mock } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -9,6 +9,8 @@ import * as realSupervisor from '../../src/supervisor/index.js';
 import * as realProcessManager from '../../src/services/infrastructure/ProcessManager.js';
 import * as realKillProcessTree from '../../src/shared/kill-process-tree.js';
 import * as realPortReclaim from '../../src/shared/port-reclaim.js';
+import * as oauthToken from '../../src/shared/oauth-token.js';
+import * as observerHealth from '../../src/shared/observer-health.js';
 import * as realSpawnGate from '../../src/shared/worker-spawn-gate.js';
 import { DATA_DIR } from '../../src/shared/paths.js';
 import { isWorkerAutostartDisabled } from '../../src/shared/worker-autostart.js';
@@ -120,6 +122,16 @@ function hookFailureCount(): number {
 }
 
 describe('isWorkerAutostartDisabled', () => {
+  it('keeps discard-proxy launchers from taking over, leaving normal proxies and environment intact', () => {
+    const blocked = Object.freeze({HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY:'http://127.0.0.1:9/',
+      ALL_PROXY:'socks5://127.0.0.1:9'});
+    expect(isWorkerAutostartDisabled({CLAUDE_MEM_WORKER_AUTOSTART:'true'}, blocked)).toBe(true);
+    expect(isWorkerAutostartDisabled({}, {...blocked, ALL_PROXY:'http://127.0.0.1:7890'})).toBe(false);
+    expect(isWorkerAutostartDisabled({}, {ALL_PROXY:'http://127.0.0.1:9'})).toBe(false);
+    expect(isWorkerAutostartDisabled({}, {...blocked, HTTP_PROXY:'invalid'})).toBe(false);
+    expect(isWorkerAutostartDisabled({}, {})).toBe(false);
+    expect(isWorkerAutostartDisabled({CLAUDE_MEM_WORKER_AUTOSTART:'false'}, {})).toBe(true);
+  });
   it('is disabled only by an explicit false', () => {
     expect(isWorkerAutostartDisabled({ CLAUDE_MEM_WORKER_AUTOSTART: 'false' })).toBe(true);
     expect(isWorkerAutostartDisabled({ CLAUDE_MEM_WORKER_AUTOSTART: ' FALSE ' })).toBe(true);
@@ -176,6 +188,28 @@ describe('CLAUDE_MEM_WORKER_AUTOSTART opt-out in the hook path', () => {
     rmSync(scriptDir, { recursive: true, force: true });
   });
 
+  for (const available of [true, false]) {
+    it(`keeps a discard-proxy hook read-only toward the daemon when available=${available}`, async () => {
+      const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'];
+      const saved = keys.map(key => process.env[key]);
+      try {
+        for (const key of keys) process.env[key] = 'http://127.0.0.1:9';
+        settings = { CLAUDE_MEM_WORKER_AUTOSTART: 'true' };
+        versionMatch = { matches: false, pluginVersion: '13.4.1', workerVersion: '13.3.0' };
+        workerUp = available;
+        const workerUtils = await importWorkerUtilsFresh();
+        expect(await workerUtils.ensureWorkerAliveOnce()).toBe(available);
+        expect(killCalls).toHaveLength(0);
+        expect(spawnCalls).toHaveLength(0);
+      } finally {
+        keys.forEach((key, i) => {
+          if (saved[i] === undefined) delete process.env[key];
+          else process.env[key] = saved[i];
+        });
+      }
+    });
+  }
+
   it('still uses a worker that is already running', async () => {
     settings = { CLAUDE_MEM_WORKER_AUTOSTART: 'false' };
     const workerUtils = await importWorkerUtilsFresh();
@@ -206,6 +240,27 @@ describe('CLAUDE_MEM_WORKER_AUTOSTART opt-out in the hook path', () => {
     expect(await workerUtils.ensureWorkerAliveOnce()).toBe(true);
     expect(killCalls).toHaveLength(0);
     expect(spawnCalls).toHaveLength(0);
+  });
+
+  it('never replaces a worker that lost its connection to macOS (#5250)', async () => {
+    settings = { CLAUDE_MEM_WORKER_AUTOSTART: 'false' };
+    const originalPlatform = process.platform;
+    const connection = spyOn(oauthToken, 'hasLostMacOsConnection').mockResolvedValue(false);
+    const health = spyOn(observerHealth, 'readObserverHealth').mockReturnValue({
+      consecutiveFailures: 1, lastErrorAt: Date.now(), lastErrorCode: observerHealth.CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE,
+    } as ReturnType<typeof observerHealth.readObserverHealth>);
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+      const workerUtils = await importWorkerUtilsFresh();
+
+      expect(await workerUtils.ensureWorkerAliveOnce()).toBe(true);
+      expect(killCalls).toHaveLength(0);
+      expect(spawnCalls).toHaveLength(0);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      connection.mockRestore();
+      health.mockRestore();
+    }
   });
 
   it('bounds the readiness wait on a mismatched external worker by the hook budget (#3434)', async () => {

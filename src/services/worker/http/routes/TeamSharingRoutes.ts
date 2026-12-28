@@ -1,8 +1,9 @@
+import { recoverTeamDefault } from '../../../../shared/teambrain-default.js';
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { logger } from '../../../../utils/logger.js';
 import {
-  clearTeamApps, heldSince, mergeTeamAppChoices, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
+  clearTeamApps, heldSince, isTeamProject, mergeTeamAppChoices, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
 } from '../../../../shared/team-apps.js';
 import {
   classifyTeamApp, isTempOrFixtureFolder,
@@ -52,7 +53,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     res.setHeader('Cache-Control', 'no-store');
     const connection = teamBrainConnection(this.readSettings());
     if (!connection) { res.json({ configured: false } satisfies TeamSharing); return; }
-    const found = await this.findTeam(res, connection, BaseRouteHandler.firstString(req.query.team_id) || connection.teamId);
+    const found = await this.findTeam(res, connection, BaseRouteHandler.firstString(req.query.team_id) || undefined);
     if (found) res.json(this.describe(found.team, readTeamApps(), this.readLocalWork(), connection));
   });
 
@@ -91,7 +92,12 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     after.byTeam = nextByTeam;
     after.teamProjects = Object.fromEntries(updatedTeams.filter(other => other.broadcasting).map(other => [other.id, other.projects]));
     after.apps = sharingIds.length > 0 ? mergeTeamAppChoices(sharingIds, nextByTeam) : nextTeamChoices;
-    after.heldSince = heldSince(before, after, after.checkedAt);
+    // An app already used in a shared folder and not answered about is held back only from this save on.
+    const unanswered = (choices: TeamApps['apps']) => this.apps(before, work, team.id).some(app =>
+      !Object.hasOwn(choices, app.key) && app.projects.some(project => isTeamProject(change.projects, project)));
+    const cutoff = (next: TeamApps, choices: TeamApps['apps']) =>
+      heldSince(before, next, after.checkedAt) ?? (unanswered(choices) ? after.checkedAt : undefined);
+    after.heldSince = cutoff(after, nextTeamChoices);
     // Someone who shared with this team before app choices existed keeps what they have until they make one.
     const sharedBefore = found.team.broadcasting && found.team.projects?.length !== 0;
     const keep = before !== null || change.apps !== undefined || !sharedBefore;
@@ -108,7 +114,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       byTeam: duringByTeam,
       apps: sharingIds.length > 0 ? mergeTeamAppChoices(sharingIds, duringByTeam) : duringTeamChoices,
     };
-    during.heldSince = heldSince(before, during, after.checkedAt);
+    during.heldSince = cutoff(during, duringTeamChoices);
     if (keep) writeTeamApps(during);
     const result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects: change.projects }, this.timeoutMs);
     if (result.ok) {
@@ -131,10 +137,11 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     this.refuse(res, result);
   }
 
-  private async findTeam(res: Response, connection: TeamBrainConnection, teamId: string) {
+  private async findTeam(res: Response, connection: TeamBrainConnection, requestedId?: string) {
     const status = await fetchTeamBrainStatus(connection, this.timeoutMs);
     if (!status.ok) { this.refuse(res, status); return null; }
     const teams = status.value;
+    const teamId = requestedId ?? recoverTeamDefault(connection, teams);
     const team = teamId ? teams.find(candidate => candidate.id === teamId) : teams.length === 1 ? teams[0] : undefined;
     if (!team) { res.status(404).json({ error: 'This account is not in that TeamBrain team.' }); return null; }
     return { team, teams };

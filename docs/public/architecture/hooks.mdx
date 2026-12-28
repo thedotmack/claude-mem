@@ -317,6 +317,12 @@ sequenceDiagram
 2. Call: `GET http://127.0.0.1:<worker-port>/api/context/inject?project={project}`
 3. Return formatted context as `additionalContext` in `hookSpecificOutput`
 
+The local context reader finishes any read already running. While a live injection
+is open, cache refreshes yield between reads, including reads for the same
+variant. Each background read yields for up to two seconds (one normal cache
+debounce interval) before taking the next available queue slot. New sessions
+do not restart that timer. Queue and SQLite execution time are additional.
+
 **Output** (via stdout):
 ```json
 {

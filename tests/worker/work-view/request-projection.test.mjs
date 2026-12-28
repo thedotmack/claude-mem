@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { buildHumanRequests, conversationKey, humanRequestTitle, isHumanActionRequest, REQUEST_MEDIA_PREVIEW_LIMIT, requestText } from '../../../src/services/work-view/request-projection.mjs';
+import { buildHumanRequests, conversationKey, copiesOpeningAsk, humanRequestTitle, isHumanActionRequest, placeholderTitleFromAsk, REQUEST_MEDIA_PREVIEW_LIMIT, requestText } from '../../../src/services/work-view/request-projection.mjs';
 
 const session = { id: 7, platform_source: 'codex', content_session_id: 'native-seven', user_prompt: 'Build a live tracker of my work.', started_at_epoch: 1 };
 const prompts = [
@@ -120,6 +120,54 @@ test('attachment envelopes yield My request content instead of file metadata', (
 test('quoted following title, Markdown links, and multiplication stay readable', () => {
   assert.equal(humanRequestTitle('write me a post for my blog called\n"Prompt Engineering for Assholes"\nuse this as our example'), 'write me a post for my blog called "Prompt Engineering for Assholes"');
   assert.equal(humanRequestTitle('Fix [multiplication](https://example.com/math) so 2*3 is 6'), 'Fix multiplication so 2*3 is 6');
+});
+
+test('an ask that opens with a list or a code block is titled by its words', () => {
+  assert.equal(humanRequestTitle('1. Fix the login page\n2. Add tests'), 'Fix the login page');
+  assert.equal(humanRequestTitle('2) Fix the login page'), 'Fix the login page');
+  assert.equal(humanRequestTitle('- Fix the login page\n- Add tests'), 'Fix the login page');
+  assert.equal(humanRequestTitle('GOAL: 1. Ship the login page'), 'Ship the login page');
+  assert.equal(humanRequestTitle('```ts\nthrow new Error("x")\n```\nFix this error'), 'Fix this error');
+  assert.equal(humanRequestTitle('```\nTypeError: x is not a function\n```'), 'TypeError: x is not a function');
+  assert.equal(humanRequestTitle('3.5 is the wrong default'), '3.5 is the wrong default');
+});
+
+test('an abbreviation does not end the title of an ask', () => {
+  for (const ask of ['Compare Postgres vs. MySQL for the event store', 'Use a smaller model, e.g. Haiku, for the summaries', 'Rename St. Louis in the seeds'])
+    assert.equal(humanRequestTitle(ask), ask);
+  assert.equal(humanRequestTitle('Raise the timeout to 500 ms. Then test it'), 'Raise the timeout to 500 ms.');
+  assert.equal(humanRequestTitle('fix the login. then add tests'), 'fix the login.');
+});
+
+test('punctuation inside inline code does not end the title of an ask', () => {
+  for (const [ask, expected] of [
+    ['Fix `git add .; git commit` handling in work-product.mjs.', 'Fix git add .; git commit handling in work-product.mjs.'],
+    ['Why does `git add .` stage ignored files?', 'Why does git add . stage ignored files?'],
+    ['Why does `cmd1; cmd2` fail on Windows?', 'Why does cmd1; cmd2 fail on Windows?'],
+    ['Debug `SELECT * FROM obs; DROP TABLE x` escaping in search.', 'Debug SELECT * FROM obs; DROP TABLE x escaping in search.'],
+    ['Fix `foo. bar` parsing in tokenizer. Then add tests.', 'Fix foo. bar parsing in tokenizer.'],
+    ['Check `a! b` and `c? d` in parser. Next step.', 'Check a! b and c? d in parser.'],
+    ['Check [`foo; bar`](https://example.com) in parser. Then ship.', 'Check foo; bar in parser.'],
+    ['Fix **`a; b`** handling. Then ship.', 'Fix a; b handling.'],
+    ['Fix ``use `foo; bar` `` handling. Then test.', 'Fix use `foo; bar` handling.'],
+    ['Use ``use `foo; bar` ``. Then test.', 'Use use `foo; bar`.'],
+    ['Fix `` typo in `a; b`. Then test.', 'Fix `` typo in a; b.'],
+    ['Use ` foo `. Then test.', 'Use foo.'],
+  ]) assert.equal(humanRequestTitle(ask), expected, ask);
+  const ask = 'Fix `git add .; git commit` handling in work-product.mjs. Then add tests.';
+  assert.equal(placeholderTitleFromAsk(ask), 'Fix git add .; git commit handling in work-product.mjs.');
+  assert.equal(copiesOpeningAsk('Fix git add .; git commit handling in work-product.mjs.', ask), true);
+});
+
+test('sentence boundaries after inline code and unclosed or empty backticks still split', () => {
+  for (const [ask, expected] of [
+    ['Use `a; b`. Then test.', 'Use a; b.'],
+    ['Use `a; b`. Then run `c; d`. Then ship.', 'Use a; b.'],
+    ['Update `foo.bar`! Next step.', 'Update foo.bar!'],
+    ['Run `cmd1; cmd2`; then verify.', 'Run cmd1; cmd2'],
+    ['Fix `typo. Then test.', 'Fix `typo.'],
+    ['Fix `` empty backticks. Then test.', 'Fix `` empty backticks.'],
+  ]) assert.equal(humanRequestTitle(ask), expected, ask);
 });
 
 test('vague assurances and testing permission do not override a later actionable request', () => {

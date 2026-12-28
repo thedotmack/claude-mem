@@ -131,4 +131,40 @@ describe('MCP server instructions', () => {
     expect(extracted).toContain('Worker runtime:');
     expect(extracted).toContain('Server runtime:');
   });
+
+  it('replaces npx claude-mem restart directive when worker is managed externally (EN and ZH)', () => {
+    for (const language of [undefined, 'zh'] as const) {
+      const standard = mcpServerInstructions({
+        runtime: 'worker',
+        language,
+        workStateEnabled: true,
+        memoryInstructionsEnabled: true,
+        workerManagedExternally: false,
+      });
+      const defaultOpt = mcpServerInstructions({
+        runtime: 'worker',
+        language,
+        workStateEnabled: true,
+        memoryInstructionsEnabled: true,
+      });
+      expect(standard).toBe(defaultOpt);
+      expect(standard).toContain('npx claude-mem restart');
+
+      const external = mcpServerInstructions({
+        runtime: 'worker',
+        language,
+        workStateEnabled: true,
+        memoryInstructionsEnabled: true,
+        repoIndexEnabled: true,
+        workerManagedExternally: true,
+      });
+      expect(external).not.toContain('npx claude-mem restart');
+      expect(external.length).toBeLessThanOrEqual(CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS);
+      if (language === 'zh') {
+        expect(external).toContain('外部');
+      } else {
+        expect(external).toContain('managed externally');
+      }
+    }
+  });
 });

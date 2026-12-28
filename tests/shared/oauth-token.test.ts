@@ -15,6 +15,7 @@ import {
   readMacOsKeychain,
   readClaudeCredentialsFile,
   resetMacOsKeychainReadHistoryForTests,
+  MACOS_CONNECTION_LOST_REASON,
   sanitizeMacOsKeychainAccount,
 } from '../../src/shared/oauth-token.js';
 import { paths, CLAUDE_CONFIG_DIR, DEFAULT_CLAUDE_CONFIG_DIR } from '../../src/shared/paths.js';
@@ -843,6 +844,30 @@ describe('readMacOsKeychain (#4037) — keychain -a account follows Claude Code 
       const lost = reasonOf(await readMacOsKeychain('Claude Code-credentials', itemsByAccount({}), 'kirat'));
       expect(lost).toStartWith('macOS keychain lookup failed');
       expect(lost).toContain('account=claude-code-user');
+    });
+
+    const withLaunchctl = (failure: object | null) => mock(async (command: string) => {
+      if (command !== '/bin/launchctl') throw notFound();
+      if (failure) throw Object.assign(new Error('Command failed: launchctl managername'), failure);
+      return { stdout: 'Aqua\n', stderr: '' };
+    }) as unknown as KeychainExec;
+
+    it.each([
+      ['its exit code', { code: 153, stderr: '' }],
+      ['its message', { code: 1, stderr: 'Could not get manager name.' }],
+    ])('launchctl confirms the lost connection by %s, also for an item never read', async (_by, failure) => {
+      const reason = reasonOf(await readMacOsKeychain('Claude Code-credentials', withLaunchctl(failure), 'kirat'));
+      expect(reason).toStartWith('macOS keychain lookup failed');
+      expect(reason).toContain(MACOS_CONNECTION_LOST_REASON);
+    });
+
+    it.each([
+      ['answers (logged out)', null],
+      ['is missing', { code: 'ENOENT' }],
+      ['times out', { code: null, signal: 'SIGTERM' }],
+    ])('the connection is not reported as lost when launchctl %s', async (_how, failure) => {
+      const reason = reasonOf(await readMacOsKeychain('Claude Code-credentials', withLaunchctl(failure), 'kirat'));
+      expect(reason).toStartWith('No macOS keychain entry');
     });
   });
 });

@@ -1,22 +1,26 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import campaigns from '../../plugin/skills/2026/scripts/campaigns.json';
 import panelFailures from '../../plugin/skills/2026/scripts/panel-failures.json';
 import statsFailures from '../../plugin/skills/2026/scripts/stats-failures.json';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
+import { openPersonalAi } from './personal-ai-open.js';
+import { getWorkerPort } from '../shared/worker-utils.js';
 import { getOrCreateAnonymousDistinctId, getTelemetryConfigPath, loadTelemetryConfig, resolveTelemetryConsent } from '../services/telemetry/consent.js';
 
 // The detached panel returns one native result, when acted on or the owner closes.
 // This keeps each action paired with exactly one impression. The enclosing
 // hook's offer, ledger claim and terminal text are never evidence of display.
 export function panelOutcome(result: string) {
-  switch (result) {
-    case 'shown': return 'closed';
-    case 'open': return 'view_recap';
-    case 'thread': return 'support_x';
-    case 'dismiss': return 'dismissed';
-    default: return null;
-  }
+  return outcomeFor(campaigns.wrapped, result);
 }
+type Campaign = typeof campaigns[keyof typeof campaigns];
+function outcomeFor(campaign: Campaign, result: string): string | null {
+  return Object.entries(campaign.outcomes).find(([choice]) => choice === result)?.[1] ?? null;
+}
+// Each host command belongs to one invitation, so it also names the events.
+const campaignFor = (command: string): Campaign | undefined =>
+  Object.values(campaigns).find(({ claude, codex }) => command === claude || command === codex);
 
 export function wrappedTelemetryPermitted() {
   try {
@@ -35,6 +39,8 @@ type NativePanel = (
   args: string[],
   onResult: (result: string, layout?: string) => boolean,
   onFailure: (category: string) => void,
+  openMine: () => Promise<boolean>,
+  workerPort: () => number,
 ) => void | string | Promise<string>;
 
 // Keep reason values closed. No native output, command lines, profile
@@ -50,8 +56,9 @@ const statsCategories = new Set(Object.keys(statsFailures));
 
 export async function reportDelivery(args: string[], reason: unknown, category?: unknown) {
   const [host, command, , , compact] = args;
+  const campaign = campaignFor(command);
   if (!wrappedTelemetryPermitted() || typeof reason !== 'string' ||
-      !checkResults.has(reason) || !['/2026', '$claude-mem:2026'].includes(command)) return;
+      !checkResults.has(reason) || !campaign) return;
   // Concurrent first checks can race to create the anonymous ID. Retry
   // only local initialization in this detached reporter, never the POST.
   // Never break another writer's lock or bypass a changed opt-out.
@@ -64,7 +71,7 @@ export async function reportDelivery(args: string[], reason: unknown, category?:
     }
   }
   if (!wrappedTelemetryPermitted()) return;
-  await captureCliEvent('wrapped_2026_delivery', {
+  await captureCliEvent(campaign.delivery, {
     ...panelProperties(host, command, compact), outcome: reason,
     ...(typeof category === 'string' && ((reason === 'helper_failed' && failureCategories.has(category)) ||
       (reason === 'stats_failed' && statsCategories.has(category)))
@@ -76,7 +83,7 @@ function panelProperties(host: string, command: string, compact: string) {
   const desktop = ['Claude', 'Codex', 'com.anthropic.claudefordesktop', 'com.openai.codex'].includes(host);
   return {
     delivery_version: 'v2',
-    ide: command === '/2026' ? 'claude-code' : 'codex',
+    ide: command.startsWith('/') ? 'claude-code' : 'codex',
     offer_surface: !host ? 'text' : desktop ? 'desktop' : 'terminal',
     trigger: compact === 'compact' ? 'compact' : 'startup',
   };
@@ -89,6 +96,7 @@ export async function runWrappedPanel(
   show: NativePanel = require(join(__dirname, '..', 'skills', '2026', 'scripts', 'announcement-panel.mjs')).showPanel,
 ) {
   const [host, command, , , compact] = args;
+  const campaign = campaignFor(command) ?? campaigns.wrapped;
   const consent = wrappedTelemetryPermitted();
   let delivery: Promise<void> | undefined;
   let impression: Promise<void> | undefined;
@@ -99,20 +107,20 @@ export async function runWrappedPanel(
       // Record reach immediately for long-lived invitations. Keep this
       // diagnostic separate from the one final popup outcome.
       if (result === 'visible' && !impression && !delivery && consent && wrappedTelemetryPermitted()) {
-        impression = captureCliEvent('wrapped_2026_delivery', {
+        impression = captureCliEvent(campaign.delivery, {
           ...panelProperties(host, command, compact), outcome: 'visible',
           ...(layout === 'single' || layout === 'dual' ? { wrapped_layout: layout } : {}),
         }, { bypassVolume: true }).catch(() => {});
         return false;
       }
-      const outcome = panelOutcome(result);
+      const outcome = outcomeFor(campaign, result);
       if (!outcome || delivery || !consent || !wrappedTelemetryPermitted()) return false;
-      delivery = captureCliEvent('wrapped_2026_popup_shown', {
+      delivery = captureCliEvent(campaign.shown, {
         ...panelProperties(host, command, compact), outcome,
         ...(layout === 'single' || layout === 'dual' ? { wrapped_layout: layout } : {}),
       }, { bypassVolume: true });
       return true;
-    }, failure => { category = failure; });
+    }, failure => { category = failure; }, openPersonalAi, getWorkerPort);
   } catch { reason = 'unavailable'; }
   if (impression) await impression;
   if (delivery) await delivery;

@@ -57,7 +57,12 @@ const escapeHtmlAttribute = (value: string) => value
  * reads are local-only on the worker, but this gate makes every request look
  * local, so the worker's own check cannot stop them here.
  */
-const BLOCKED_READ_PREFIXES = ['/api/settings', '/api/logs', '/api/admin', '/api/backup', '/api/setup', '/api/sync/recovery', '/restart'];
+const BLOCKED_READ_PREFIXES = [
+  '/api/settings', '/api/logs', '/api/admin', '/api/backup', '/api/setup', '/api/sync/recovery', '/restart',
+  // requireRecoveryLocal on ObserverCoverageRoutes, same guard as /api/sync/recovery.
+  // /api/observer/usage is the viewer's usage panel and stays readable.
+  '/api/observer/gaps', '/api/observer/recovery',
+];
 
 /** Narrow owner actions. Persistence scope is determined by the worker and its writer setting. */
 const ALLOWED_WRITES = new Set([
@@ -228,6 +233,7 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
           { event: parsed.event, distinctId: anon.id, properties: parsed.properties },
           options.env ?? process.env,
           options.posthogFetch ?? fetch,
+          request.headers.get('DNT') !== '1' && request.headers.get('Sec-GPC') !== '1',
         );
       } catch {
         // The page does not retry on a failed ingest; answering 204 keeps the viewer quiet.

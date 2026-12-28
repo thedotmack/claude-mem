@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { transcriptEventSchema, type TranscriptEvent } from '../../shared/archived-turn.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
+import { UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 import { chunkTranscriptText } from './transcript-segments.js';
 import { projectScopeSql } from './project-read-keys.js';
 import {
@@ -40,6 +41,19 @@ interface Page {
 }
 
 const ARCHIVE_TOKENIZER = 'unicode61 remove_diacritics 2';
+
+// The tokenizer reads a whole Chinese or Japanese clause as one token, so a word inside
+// it never matches. Index those scripts by character and look a word up as a phrase.
+// Leave Thai, Lao, Khmer and Burmese to the tokenizer, which splits them at vowel signs.
+const CHARACTER = `(?![\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}])${UNSEGMENTED_SCRIPT.source}`;
+const CHARACTERS = new RegExp(CHARACTER, 'gu');
+const SEPARATOR = '\x1f';
+// A phrase ignores the punctuation between two tokens. This private-use character is a
+// token itself, so where a clause starts or ends it keeps a phrase from running on.
+const CLAUSE_EDGE = '\ue000';
+const CLAUSE_EDGES = new RegExp(`(?<=${CHARACTER})(?=[^\\p{L}\\p{N}\\p{M}])|(?<=[^\\p{L}\\p{N}\\p{M}])(?=${CHARACTER})`, 'gu');
+const ADDED = new RegExp(`[${SEPARATOR}${CLAUSE_EDGE}]`, 'g');
+const separateCharacters = (text: string) => text.replace(CLAUSE_EDGES, CLAUSE_EDGE).replace(CHARACTERS, `${SEPARATOR}$&${SEPARATOR}`);
 
 /** Whether this database holds the archive. The table name alone is not proof: old
  * releases created an unrelated transcript_events table, keyed by a text session_id. */
@@ -103,7 +117,7 @@ function encode(events: TranscriptEvent[]) {
       const body = Buffer.from(JSON.stringify({ ...event, text }) + '\n');
       return {
         payload: gzipSync(body, { level: 3 }), digest: digestOf(body),
-        terms: [event.toolName, text].join(' '), part, parts: pieces.length, at: event.createdAtEpoch,
+        terms: separateCharacters([event.toolName, text].join(' ')), part, parts: pieces.length, at: event.createdAtEpoch,
       };
     });
   });
@@ -243,22 +257,28 @@ const FILLER = new Set('the what when where which who why how did does can could
 function firstMatchOffset(db: Database, text: string, match: string): number {
   // highlight() can truncate at a NUL in tool output. Substitute an equally wide
   // separator only in this copy, so the offset still addresses the original text.
-  const { lastInsertRowid } = db.query('INSERT INTO blocks(body) VALUES(?)').run(text.replaceAll('\0', ' '));
+  const { lastInsertRowid } = db.query('INSERT INTO blocks(body) VALUES(?)')
+    .run(separateCharacters(text.replaceAll('\0', ' ').replace(ADDED, ' ')));
   const marker = randomUUID();
   const hit = db.query(`SELECT highlight(blocks, 0, ?, '') AS marked FROM blocks
     WHERE rowid=? AND blocks MATCH ?`).get(marker, lastInsertRowid, match) as { marked: string } | null;
   // A tool name or linked note can match without the event text matching.
-  return hit ? hit.marked.indexOf(marker) : 0;
+  return hit ? hit.marked.slice(0, hit.marked.indexOf(marker)).replace(ADDED, '').length : 0;
 }
 
 /** Search a question without evaluating user-supplied FTS syntax. Inflate
  * only the highest ranked blocks. No observation ID is needed. */
 export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[] {
   if (!options.projects.length || !hasTranscriptArchive(db)) return [];
-  const words = [...new Set(options.query.slice(0,2048).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
-    .filter(w => w.length > 1 && !FILLER.has(w)).slice(0,24);
-  if (!words.length) return [];
-  const match = words.map(w => '"'+w+'"').join(' OR ');
+  const query = options.query.slice(0,2048).toLowerCase();
+  const wordsOf = (pattern: RegExp) => [...new Set(query.match(pattern) ?? [])]
+    .filter(w => w.replace(/\p{M}/gu, '').length > 1 && !FILLER.has(w)).slice(0,24);
+  // Runs of letters are the tokens in saved notes and in what earlier releases indexed.
+  // Whole words keep their combining marks: some have no two letters without one between.
+  const runs = wordsOf(/[\p{L}\p{N}]+/gu);
+  const terms = new Set([...runs, ...[...runs, ...wordsOf(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)].map(separateCharacters)]);
+  if (!terms.size) return [];
+  const match = [...terms].map(w => '"'+w+'"').join(' OR ');
   const limit = Math.min(12, Math.max(1, Math.floor(options.limit ?? 5)));
   const where = scope(options);
   const args: Array<string|number> = [...where.params];

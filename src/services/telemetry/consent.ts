@@ -27,7 +27,7 @@ export type TelemetryConfig = {
   accountLink?: { version: number; at: string };
   /** Recorded when the user explicitly declined account linking. */
   linkDeclinedAt?: string;
-  /** Last Cloud Sync account UUID aliased to `installId` in PostHog, so linking runs once per account. */
+  /** Cloud Sync account UUID reserved for this install's one PostHog alias attempt. */
   linkedCloudSyncUserId?: string;
 };
 
@@ -285,21 +285,16 @@ export function getOrCreateAnonymousDistinctId(): string {
 }
 
 /**
- * Records that `installId` has been aliased to `cloudSyncUserId` in PostHog.
- * Returns true if this call newly recorded the link, false if already linked.
+ * Reserve the alias before queueing it. A PostHog alias can belong to only
+ * one account. Two workers can observe the same unlinked install, or consent
+ * can change between the account read and this write.
  */
-export function recordLinkedCloudSyncUserId(cloudSyncUserId: string): boolean {
-  const existing = loadTelemetryConfig();
-  if (existing?.linkedCloudSyncUserId === cloudSyncUserId) return false;
+export function claimCloudSyncAlias(installId: string, cloudSyncUserId: string): boolean {
   return withTelemetryConfigLock(() => {
     const current = loadTelemetryConfig();
-    if (current?.linkedCloudSyncUserId === cloudSyncUserId) return false;
-    writeTelemetryConfig({
-      ...current,
-      installId: current?.installId || randomUUID(),
-      decidedAt: current?.decidedAt ?? '',
-      linkedCloudSyncUserId: cloudSyncUserId,
-    });
+    if (!current?.installId || current.installId !== installId || current.linkedCloudSyncUserId
+        || !installIdLinkAllowed(process.env, current)) return false;
+    writeTelemetryConfig({ ...current, linkedCloudSyncUserId: cloudSyncUserId });
     return true;
   });
 }

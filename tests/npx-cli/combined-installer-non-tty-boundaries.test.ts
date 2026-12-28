@@ -98,6 +98,7 @@ const spawnGate = { ...await import('../../src/shared/worker-spawn-gate.js') };
 const runtime = { ...await import('../../src/npx-cli/install/setup-runtime.js') };
 const npmInstall = { ...await import('../../src/npx-cli/install/npm-install-helper.js') };
 const launcher = { ...await import('../../src/launcher/install-launcher.js') };
+const cache = { ...await import('../../src/npx-cli/utils/prune-cache.js') };
 mock.module('../../src/npx-cli/install/npm-install-helper.js', () => ({
   ...npmInstall, runNpmStrict: async () => ({ code: 0, stdout: '', stderr: '' }),
 }));
@@ -105,12 +106,10 @@ mock.module('../../src/launcher/install-launcher.js', () => ({
   ...launcher, ensureLauncherOnPath: () => ({ status: 'bun-not-found' }),
 }));
 mock.module('../../src/npx-cli/utils/prune-cache.js', () => ({
+  ...cache,
   prunePluginCacheSafely: async () => ({ removed: [], failed: [], retainedForLiveWorker: false, keptByProcessNameOverride: [] }),
   describePrunedVersion: (version: string) => version,
   describeProcessNameOverride: () => '',
-  // npx-cache.ts, which uninstall.ts loads, imports these two.
-  isDirectChildPath: () => false,
-  isVersionDirectoryName: () => false,
 }));
 mock.module('@clack/prompts', () => ({
   ...prompts,

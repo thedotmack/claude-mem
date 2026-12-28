@@ -5,7 +5,10 @@
 // the one-time `only=top-of-mind` catch-up. Same behavior as cmem.ai.
 
 import { afterAll, describe, expect, it } from "bun:test";
-import { hasTopOfMindListsCapability, TOP_OF_MIND_HELD_BACK, TOP_OF_MIND_PROJECT } from "../src/store";
+import {
+	hasTopOfMindListsCapability, mayBeTopOfMindOpBody, topOfMindPullFor, TOP_OF_MIND_HELD_BACK, TOP_OF_MIND_OBSERVATIONS_CAPABILITY,
+	TOP_OF_MIND_OBSERVATIONS_HELD_BACK, TOP_OF_MIND_PROJECT,
+} from "../src/store";
 import { authHeaders, observationOp, pushRequest, stopTrackedApps, tombstoneOp, trackedApp, uniqueUser, waitUntil, workStateOp } from "./helpers";
 
 afterAll(stopTrackedApps);
@@ -149,5 +152,103 @@ describe("top-of-mind holdback", () => {
 		const { app, userId } = await seededHub();
 		const { status } = await changes(app.url, userId, "since=0&only=everything", "top-of-mind-lists");
 		expect(status).toBe(400);
+	});
+});
+
+// Top of mind version 2 (docs/architecture/top-of-mind.md): top-of-mind observations are held
+// back from any pull without `top-of-mind-observations`, decided apart from the work_state lists,
+// so a 17.20.x client (lists, not observations) gets the lists and never the observations.
+describe("top-of-mind observation holdback", () => {
+	const LISTS = "quarantine-unknown-kinds,top-of-mind-lists";
+	const BOTH = "quarantine-unknown-kinds,top-of-mind-lists,top-of-mind-observations";
+
+	/** Log: 1 observation, 2 top-of-mind marker, 3 top-of-mind observation, 4 ordinary observation. */
+	async function seeded() {
+		const started = await trackedApp();
+		const userId = uniqueUser();
+		const ops = [
+			await observationOp("1"),
+			await workStateOp("10", TOP_OF_MIND_PROJECT, "top-of-mind:items"),
+			await observationOp("3", "1", "dev-a", { project: TOP_OF_MIND_PROJECT, type: "top_of_mind" }),
+			await observationOp("4"),
+		];
+		expect((await pushRequest(started.app, userId, "dev-a", ops)).status).toBe(200);
+		return { ...started, userId, ops };
+	}
+
+	it("decides the pull from both capabilities", () => {
+		expect(topOfMindPullFor(null, BOTH)).toBe("include");
+		expect(topOfMindPullFor(null, LISTS)).toBe("hold-observations");
+		expect(topOfMindPullFor(null, "quarantine-unknown-kinds")).toBe("hold");
+		expect(topOfMindPullFor(null, null)).toBe("hold");
+		expect(topOfMindPullFor("top-of-mind", null)).toBe("only");
+		expect(topOfMindPullFor("top-of-mind-observations", BOTH)).toBe("only-observations");
+		expect(topOfMindPullFor("everything", BOTH)).toBeNull();
+	});
+
+	it("gives a 17.20.x client the lists and a stand-in for the observation", async () => {
+		const { app, userId, ops } = await seeded();
+		const { page } = await changes(app.url, userId, "since=0", LISTS);
+		expect(page.ops.map((op) => [op.seq, op.held_back ?? null])).toEqual([
+			["1", null], ["2", null], ["3", TOP_OF_MIND_OBSERVATIONS_HELD_BACK], ["4", null],
+		]);
+		expect(page.ops[1].body).toBe(ops[1].body);
+		expect(page.ops[2].body).toBe("");
+		expect(page.ops[2].operation_sha256).toBe("");
+		expect(page.ops.some((op) => op.body.includes('"top_of_mind"'))).toBe(false);
+	});
+
+	it("gives a client with both capabilities everything", async () => {
+		const { app, userId, ops } = await seeded();
+		const { page } = await changes(app.url, userId, "since=0", BOTH);
+		expect(page.ops.map((op) => op.body)).toEqual(ops.map((op) => op.body));
+		expect(page.ops.some((op) => "held_back" in op)).toBe(false);
+	});
+
+	it("gives a client with neither a stand-in for each, each with its own value", async () => {
+		const { app, userId } = await seeded();
+		const { page } = await changes(app.url, userId, "since=0", "quarantine-unknown-kinds");
+		expect(page.ops.map((op) => [op.seq, op.held_back ?? null])).toEqual([
+			["1", null], ["2", TOP_OF_MIND_HELD_BACK], ["3", TOP_OF_MIND_OBSERVATIONS_HELD_BACK], ["4", null],
+		]);
+	});
+
+	it("holds an observation tombstone of a top-of-mind observation, and no other observation tombstone", async () => {
+		const { app, userId } = await seeded();
+		const tombstones = [await tombstoneOp("observation", "3"), await tombstoneOp("observation", "4")];
+		expect((await pushRequest(app, userId, "dev-a", tombstones)).status).toBe(200);
+		const { page } = await changes(app.url, userId, "since=4", LISTS);
+		expect(page.ops.map((op) => [op.seq, op.held_back ?? null])).toEqual([["5", TOP_OF_MIND_OBSERVATIONS_HELD_BACK], ["6", null]]);
+		expect(page.ops[1].body).toBe(tombstones[1].body);
+		const catchUp = await changes(app.url, userId, "since=0&only=top-of-mind-observations", BOTH);
+		expect(catchUp.page.ops.map((op) => op.seq)).toEqual(["3", "5"]);
+	});
+
+	it("keeps only=top-of-mind to work_state rows and pages only=top-of-mind-observations in seq order without acknowledging", async () => {
+		const { app, userId, ops } = await seeded();
+		const lists = await changes(app.url, userId, "since=0&only=top-of-mind", BOTH);
+		expect(lists.page.ops.map((op) => op.seq)).toEqual(["2"]);
+		const observations = await changes(app.url, userId, "since=0&only=top-of-mind-observations", BOTH);
+		expect(observations.status).toBe(200);
+		expect(observations.page.ops.map((op) => op.seq)).toEqual(["3"]);
+		expect(observations.page.ops[0].body).toBe(ops[2].body);
+		expect(observations.page.head_seq).toBe("4");
+		const devices = await app.sql<{ last_ack_seq: string }[]>`
+			SELECT last_ack_seq FROM sync_devices WHERE user_id = ${userId} AND device_id = 'dev-b'
+		`;
+		expect(devices.map((row) => row.last_ack_seq)).toEqual(["0"]);
+	});
+
+	it("lists the capability in its status record", async () => {
+		const { app } = await trackedApp();
+		const res = await fetch(`${app.url}/v1/sync/status`, { headers: authHeaders(uniqueUser(), "dev-b") });
+		const status = await res.json() as { capabilities?: string[] };
+		expect(status.capabilities).toEqual([TOP_OF_MIND_OBSERVATIONS_CAPABILITY]);
+	});
+
+	it("sends a socket only `advance` for a push of a top-of-mind observation", () => {
+		expect(mayBeTopOfMindOpBody(JSON.stringify({ kind: "observation", deleted: false, payload: { project: TOP_OF_MIND_PROJECT } }))).toBe(true);
+		expect(mayBeTopOfMindOpBody(JSON.stringify({ kind: "observation", deleted: false, payload: { project: "/real" } }))).toBe(false);
+		expect(mayBeTopOfMindOpBody(JSON.stringify({ kind: "observation", deleted: true, payload: null }))).toBe(false);
 	});
 });

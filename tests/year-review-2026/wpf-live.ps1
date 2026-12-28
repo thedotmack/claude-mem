@@ -1,6 +1,6 @@
 # Load the packaged controls and handlers without requiring a foreground agent.
 # Use a fresh PowerShell process for each case. No browser or global input.
-param([string]$Client, [string]$Layout, [string]$Action, [switch]$FocusRecap, [switch]$Handshake, [string]$FrameSeen)
+param([string]$Client, [string]$Layout, [string]$Action, [switch]$FocusRecap, [switch]$Handshake, [string]$FrameSeen, [string]$Look = 'wrapped')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore
 # Hosted runners can lack a hardware compositor. Keep the real window and
@@ -8,7 +8,7 @@ Add-Type -AssemblyName PresentationCore
 [Windows.Media.RenderOptions]::ProcessRenderMode = [Windows.Interop.RenderMode]::SoftwareOnly
 $panel = Join-Path $PSScriptRoot '..\..\plugin\skills\2026\scripts\windows-panel.ps1'
 if (!$Handshake) { [Console]::WriteLine("Loading $Client $Layout $Action") }
-$ready = . $panel -Client $Client -Layout $Layout -CheckLayout -FocusRecap:$FocusRecap -ConfirmStart:$Handshake -Headline 'Wrapped' -Summary '12 memories'
+$ready = . $panel -Client $Client -Layout $Layout -CheckLayout -FocusRecap:$FocusRecap -ConfirmStart:$Handshake -Look $Look -Headline $(if ($Look -eq 'wrapped') { 'Wrapped' } else { 'Want your AI to know you?' }) -Summary $(if ($Look -eq 'wrapped') { '12 memories' } else { 'A private memory of you, on your computer.' })
 $window.Width = 738
 $window.Height = $ui.Card.Height
 try {
@@ -53,6 +53,16 @@ try {
     $window.UpdateLayout()
     if (!$window.IsVisible) { throw 'Panel did not return to owner' }
     [Console]::WriteLine('Testing controls')
+    if ($Look -ne 'wrapped') {
+        if ($ui.Recap.Content -ne 'Open mine' -or $ui.Card.BorderBrush -ne $window.Resources['Warm']) { throw 'Incorrect look' }
+        # The longest words this panel shows, without the space it has for them.
+        foreach ($text in $ui.Heading, $ui.Count) {
+            $text.Width = [double]::NaN
+            $text.TextTrimming = 'None'
+            $text.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+            if ($text.DesiredSize.Width -gt $(if ($text -eq $ui.Count) { 340 } elseif ($Layout -eq 'compact') { 102 } else { 345 })) { throw "No room for $($text.Text)" }
+        }
+    }
     if ($FocusRecap) {
         if ($ui.Thread.IsVisible -or $ui.Recap.Content -ne 'Reveal my 2026') { throw 'Incorrect primary action' }
         $focusEvent = [Windows.Input.KeyboardFocusChangedEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, 0, $null, $ui.Keys)
@@ -71,7 +81,7 @@ try {
     } else {
         $source = [Windows.PresentationSource]::FromVisual($window)
         $key = if ($Action -eq 'dismiss') { [Windows.Input.Key]::Escape } else { [Windows.Input.Key]::Return }
-        if ($Action -eq 'open') { $ui.Keys.Text = '/2026' }
+        if ($Action -eq 'open') { $ui.Keys.Text = $words.Command }
         $keyEvent = [Windows.Input.KeyEventArgs]::new([Windows.Input.Keyboard]::PrimaryDevice, $source, 0, $key)
         $keyEvent.RoutedEvent = [Windows.UIElement]::PreviewKeyDownEvent
         $keyEvent.Source = $ui.Keys

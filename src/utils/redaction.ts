@@ -201,6 +201,7 @@ const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
 const PREFILTER_AZURE_KEY = /accountkey|sharedaccesskey/i;
 const PREFILTER_GITHUB_PAT =/gh[oprsu]_|github_pat_/;
 const PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
+const PREFILTER_INFISICAL = /st\.[0-9a-f]{8}-[0-9a-f]{4}-/;
 const PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
 const PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
 const PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
@@ -208,6 +209,7 @@ const PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]key/i;
 const PREFILTER_AUTHORIZATION = /authorization/i;
 const PREFILTER_BEARER = /bearer/i;
 const PREFILTER_BASIC = /basic/i;
+const PREFILTER_RESEND = /re_[1-9A-HJ-NP-Za-km-z]{8}_/;
 
 // Necessary-condition guards for each built-in and generic pattern. Returning
 // false proves the full regex cannot match; omitting a key fails safe by always
@@ -218,55 +220,79 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   url_credentials: (t) => t.includes('://') && t.includes('@'),
   aws_access_key: (t) => t.includes('AKIA') || t.includes('ASIA'),
   aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+  posthog_key: (t) => t.includes('phx_'),
   aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
   azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
+  readme_key: (t) => t.includes('rdme_'),
   github_pat: (t) => t.includes('_') && PREFILTER_GITHUB_PAT.test(t),
   openai_key: (t) => t.includes('sk-'),
+  resend_key: (t) => PREFILTER_RESEND.test(t),
   anthropic_key: (t) => t.includes('sk-ant-'),
   slack_token: (t) => t.includes('xox') || t.includes('xapp-'),
+  sourcegraph_token: (t) => t.includes('sgp_') || t.includes('slk_'),
   telegram_bot_token: (t) => t.includes(':A'),
   jwt: (t) =>t.includes('eyJ'),
+  langsmith_key: (t) => t.includes('lsv2_'),
   private_key_pem: (t) => t.includes('PRIVATE KEY'),
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
+  shippo_token: (t) => t.includes('shippo_'),
   square_token: (t) => t.includes('EAAA') || t.includes('sq0'),
   google_api_key: (t) => t.includes('AIza'),
+  pinecone_key: (t) => t.includes('pcsk_'),
   google_oauth_token: (t) => t.includes('ya29.'),
   google_oauth_secret: (t) => t.includes('GOCSPX-'),
+  duffel_token: (t) => t.includes('duffel_'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
+  apify_token: (t) => t.includes('apify_api_'),
   replicate_token: (t) => t.includes('r8_'),
   planetscale_token: (t) => t.includes('pscale_'),
+  contentful_token: (t) => t.includes('CFPAT-'),
   npm_token: (t) => t.includes('npm_'),
   docker_pat: (t) => t.includes('dckr_'),
+  onepassword_token: (t) => t.includes('ops_eyJ') || t.includes('A3-'),
   linear_key: (t) => t.includes('lin_api_'),
   notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
+  buildkite_token: (t) => t.includes('bkua_'),
   sendgrid_key: (t) => t.includes('SG.'),
   brevo_key: (t) => t.includes('sib-'),
+  age_secret_key: (t) => t.includes('AGE-SECRET-KEY-1'),
   digitalocean_token: (t) => t.includes('_v1_'),
   shopify_token: (t) => t.includes('shp') && t.includes('_'),
+  circleci_token: (t) => t.includes('CCIPAT_'),
   pypi_token: (t) => t.includes('pypi-AgE'),
   rubygems_key: (t) => t.includes('rubygems_'),
+  frameio_token: (t) => t.includes('fio-u-'),
   databricks_token: (t) => t.includes('dapi'),
+  clojars_token: (t) => t.includes('CLOJARS_'),
   vault_token: (t) => t.includes('hvs.') || t.includes('hvb.'),
+  terraform_cloud_token: (t) => t.includes('.atlasv1.'),
   nvidia_nim_key: (t) => t.includes('nvapi-'),
   runcrate_key: (t) => t.includes('rc_live_'),
+  infracost_key: (t) => t.includes('ico-'),
   cloudflare_token: (t) => t.includes('cfk_') || t.includes('cfut_') || t.includes('cfat_'),
   netlify_token: (t) => t.includes('nfp_') || t.includes('nfc_') || t.includes('nfo_'),
   vercel_token: (t) => t.includes('vc') && t.includes('_'),
   tailscale_key: (t) => t.includes('tskey-'),
+  fly_token: (t) => t.includes('fo1_') || t.includes('fm1') || t.includes('fm2_'),
   groq_key: (t) => t.includes('gsk_'),
   xai_key: (t) => t.includes('xai-'),
   perplexity_key: (t) => t.includes('pplx-'),
+  neon_api_key: (t) => t.includes('napi_'),
   supabase_token: (t) => t.includes('sbp_') || t.includes('sb_secret_'),
   sentry_token: (t) => t.includes('sntry'),
   grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
   postman_key: (t) => t.includes('PMAK-'),
+  sonar_token: (t) => t.includes('sqa_') || t.includes('sqp_') || t.includes('squ_') || t.includes('sqco_'),
   new_relic_key: (t) => t.includes('NRAK-'),
   figma_token: (t) => t.includes('figd_'),
+  scalingo_token: (t) => t.includes('tk-us-'),
   airtable_token: (t) => t.includes('pat'),
   pulumi_token: (t) => t.includes('pul-'),
+  infisical_token: (t) => PREFILTER_INFISICAL.test(t),
   doppler_token: (t) => t.includes('dp.'),
   heroku_key: (t) => t.includes('HRKU-AA'),
+  prefect_key: (t) => t.includes('pnu_'),
   atlassian_token: (t) => t.includes('ATATT3'),
   slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
   discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
@@ -316,6 +342,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // export-credentials` JSON, which prints it beside the ASIA key ID and the
   // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
   { name: 'aws_secret_key',  regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, 'gi') },
+  // PostHog personal API keys (`phx_` + 43-48 characters, the format TruffleHog's
+  // posthog detector matches), which POSTHOG_PERSONAL_API_KEY / POSTHOG_CLI_API_KEY
+  // lines, `personalApiKey` SDK options and `Authorization: Bearer` headers print.
+  // `phc_` project keys are public and stay readable.
+  { name: 'posthog_key',     regex: /\bphx_[A-Za-z0-9_]{43,48}(?!\w)/g },
   // The session token of temporary credentials (STS, SSO, `aws configure
   // export-credentials`) grants access together with the key pair, so it is
   // anchored to its key names the same way: `AWS_SESSION_TOKEN=…` in env
@@ -328,6 +359,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Hubs and IoT Hub (32 bytes). The account and endpoint around it stay readable
   // (https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string).
   { name: 'azure_connection_key', regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:AccountKey|SharedAccessKey)`)}(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])`, 'gi') },
+  // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
+  // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
+  // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
+  { name: 'readme_key', regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
   { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
   // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
   // class that includes `-`. A closing `\b` after a `-` needs a word character
@@ -335,15 +370,30 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // others left their final `-` in the stored text. `(?!\w)` is the same
   // "the token ends here" check without that gap.
   { name: 'openai_key',      regex: /\bsk-(?!ant-)[A-Za-z0-9_-]{20,}(?!\w)/g },
+  // Resend API keys (`re_` + 8 base58 characters + `_` + 24, the format
+  // TruffleHog's resend detector matches), which RESEND_API_KEY lines,
+  // `resend … --api-key` commands, `new Resend('…')` calls and
+  // `Authorization: Bearer` headers print.
+  { name: 'resend_key',      regex: /\bre_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}(?!\w)/g },
   { name: 'anthropic_key',   regex: /\bsk-ant-[A-Za-z0-9_-]{20,}(?!\w)/g },
   // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
   // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
   { name: 'slack_token',     regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
+  // Sourcegraph access tokens (`sgp_` + 40 hex, optionally with a 16-hex or
+  // `local` instance part) and Cody Gateway keys (`slk_` + 64 hex), per Gitleaks
+  // and TruffleHog, which SRC_ACCESS_TOKEN lines and `Authorization: token`
+  // headers print. Bare 40-hex legacy tokens look like git SHAs and are kept.
+  { name: 'sourcegraph_token', regex: /\b(?:sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|slk_[a-f0-9]{64})(?!\w)/g },
   // Telegram bot tokens (`<bot id>:A` + 34 characters), which
   // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
   // URLs print; the `bot` in the URL is kept.
   { name: 'telegram_bot_token', regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
   { name: 'jwt',            regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
+  // LangSmith personal access tokens (`lsv2_pt_`) and service keys (`lsv2_sk_`),
+  // 32 hex + `_` + 10 hex (the format TruffleHog's langsmith detector matches),
+  // which LANGSMITH_API_KEY / LANGCHAIN_API_KEY lines, `--api-key` flags,
+  // `Client(api_key=…)` calls and `x-api-key` headers print.
+  { name: 'langsmith_key',   regex: /\blsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}(?!\w)/g },
   // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
   // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
   // -5 key.pem`, a tool's own limit) still holds key material, so without an END
@@ -353,12 +403,21 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
   // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
   { name: 'stripe_key',      regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
+  // Shippo API tokens (`shippo_live_` / `shippo_test_` + 40 hex, the shape in
+  // Gitleaks `shippo-api-token`), which SHIPPO_API_TOKEN lines and
+  // `Authorization: ShippoToken` headers print.
+  { name: 'shippo_token', regex: /\bshippo_(?:live|test)_[a-fA-F0-9]{40}(?!\w)/g },
   // Square access tokens (`EAAA…`, older ones `sq0atp-…`) and OAuth application
   // secrets (`sq0csp-…`, `sandbox-sq0csb-…`), with the lengths Gitleaks and
   // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
   // `=` next to an `EAAA…` run means it is part of a longer base64 text.
   { name: 'square_token',    regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
   { name: 'google_api_key',  regex: /\bAIza[0-9A-Za-z_-]{35}(?!\w)/g },
+  // Pinecone API keys (`pcsk_` + 5-6 characters + `_` + 63, the format
+  // TruffleHog's pinecone detector matches), which PINECONE_API_KEY lines,
+  // `pc auth configure --api-key` commands, `Pinecone(api_key=…)` calls and
+  // `Api-Key` headers print.
+  { name: 'pinecone_key',    regex: /\bpcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g },
   // Google OAuth 2.0 access tokens: `ya29.` + a base64url body, plus the
   // `ya29.c.` form the GCE metadata server hands out. `gcloud auth
   // print-access-token`, `curl -H "Authorization: Bearer …"` lines and token
@@ -367,6 +426,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Google OAuth client secrets (`GOCSPX-` + 28 base64url chars), which
   // `client_secret_*.json` files, `.env` lines and token requests print.
   { name: 'google_oauth_secret', regex: /\bGOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g },
+  // Duffel API tokens (`duffel_test_` / `duffel_live_` + 43 characters, the shape
+  // in Gitleaks `duffel-api-token`), which DUFFEL_ACCESS_TOKEN lines and
+  // `Authorization: Bearer` headers print.
+  { name: 'duffel_token', regex: /\bduffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g },
   // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
   // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
   // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
@@ -377,6 +440,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
   { name: 'gitlab_token',    regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
   { name: 'huggingface_token', regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
+  // Apify API tokens (`apify_api_` + 36 alphanumerics, the length TruffleHog
+  // uses), which APIFY_TOKEN lines, `apify login -t …`, Apify MCP server
+  // configs and `?token=` API URLs print.
+  { name: 'apify_token',     regex: /\bapify_api_[A-Za-z0-9]{36}(?!\w)/g },
   // Replicate API tokens (`r8_`, 40 characters in all;
   // https://replicate.com/docs/topics/security/api-tokens), which
   // REPLICATE_API_TOKEN lines and `curl -H "Authorization: …"` commands print.
@@ -386,8 +453,18 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `mysql -p…` commands take as an argument with no key name next to them. mysql
   // wants its password joined to `-p`, where there is no word boundary.
   { name: 'planetscale_token', regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
+  // Contentful personal access tokens (`CFPAT-` + 43 characters, the format
+  // TruffleHog's contentfulpersonalaccesstoken detector matches), which
+  // CONTENTFUL_MANAGEMENT_TOKEN lines, `contentful … --management-token`
+  // commands, SDK `accessToken` options and `Authorization: Bearer` headers print.
+  { name: 'contentful_token', regex: /\bCFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { name: 'docker_pat',     regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
+  // 1Password service account tokens (`ops_` + base64 JSON, so `ops_eyJ…`) and
+  // account Secret Keys (`A3-…`), per Gitleaks `1password-service-account-token`
+  // and `1password-secret-key`, which OP_SERVICE_ACCOUNT_TOKEN lines and
+  // `op account add --secret-key` print.
+  { name: 'onepassword_token', regex: /\bops_eyJ[A-Za-z0-9+/]{250,}={0,3}(?![\w+/=])|\bA3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?![\w-])/g },
   // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
   // integration tokens (`ntn_` + 46 alphanumerics, and the older `secret_` +
   // 43): what `LINEAR_API_KEY=…` / `NOTION_TOKEN=…` lines, MCP server configs
@@ -395,10 +472,19 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `secret_` words and short look-alikes out.
   { name: 'linear_key',      regex: /\blin_api_[A-Za-z0-9]{40}(?!\w)/g },
   { name: 'notion_token',    regex: /\b(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g },
+  // Buildkite API access tokens (`bkua_` + 40 characters, the format TruffleHog's
+  // buildkite v2 detector matches), which BUILDKITE_API_TOKEN lines,
+  // `bk configure … --token` commands, MCP server configs and
+  // `Authorization: Bearer` headers print.
+  { name: 'buildkite_token', regex: /\bbkua_[a-z0-9]{40}(?!\w)/g },
   // Brevo (formerly Sendinblue) API keys (`xkeysib-`) and SMTP keys
   // (`xsmtpsib-`), both + 64 hex + `-` + 16 alphanumerics, which BREVO_API_KEY
   // lines, mailer configs and `curl -H 'api-key: …'` commands print.
   { name: 'brevo_key',       regex: /\bx(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g },
+  // age secret keys (`AGE-SECRET-KEY-1` + 58 Bech32 characters, the shape in
+  // Gitleaks `age-secret-key`), which `age-keygen`, `cat keys.txt` and
+  // SOPS_AGE_KEY lines print. Public `age1…` recipients are kept.
+  { name: 'age_secret_key', regex: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![\w-])/g },
   // SendGrid API keys (`SG.` + 22 + `.` + 43 base64url chars), DigitalOcean
   // personal access, OAuth and refresh tokens (`dop_v1_`/`doo_v1_`/`dor_v1_` +
   // 64 hex) and Shopify Admin API, app and shared-secret tokens (`shpat_`,
@@ -407,6 +493,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'sendgrid_key',    regex: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g },
   { name: 'digitalocean_token', regex: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
   { name: 'shopify_token',   regex: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
+  // CircleCI personal API tokens (`CCIPAT_` + 22 characters + `_` + 40 hex, the
+  // format TruffleHog's circleci v2 detector matches), which CIRCLECI_CLI_TOKEN
+  // lines, `circleci setup --no-prompt --host https://circleci.com --token …` commands,
+  // MCP server configs and `Circle-Token` headers print.
+  { name: 'circleci_token',  regex: /\bCCIPAT_[A-Za-z0-9]{22}_[a-fA-F0-9]{40}(?!\w)/g },
   // PyPI API tokens: `pypi-` + a base64url macaroon whose header always
   // starts `AgE` (pypi.org and test.pypi.org alike), printed by `twine`,
   // `uv publish` and `~/.pypirc` dumps. Real tokens run past 150 characters.
@@ -414,6 +505,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // RubyGems API keys (`rubygems_` + 48 hex, as rubygems.org generates them),
   // which GEM_HOST_API_KEY lines and `~/.gem/credentials` dumps print.
   { name: 'rubygems_key',    regex: /\brubygems_[a-f0-9]{48}(?!\w)/g },
+  // Frame.io developer tokens (`fio-u-` + 64 characters, the shape in Gitleaks
+  // `frameio-api-token` and TruffleHog's `frameio` detector), which
+  // FRAMEIO_TOKEN lines and `Authorization: Bearer` headers print.
+  { name: 'frameio_token', regex: /\bfio-u-[A-Za-z0-9_=-]{64}(?![\w=-])/g },
   // Databricks personal access tokens (`dapi` + 32 hex, sometimes with a
   // `-<digit>` suffix) that DATABRICKS_TOKEN, `~/.databrickscfg` and
   // `databricks tokens create` print, and HashiCorp Vault service and batch
@@ -421,7 +516,16 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // VAULT_TOKEN, `~/.vault-token` and `vault login` / `vault token create`
   // print.
   { name: 'databricks_token', regex: /\bdapi[a-f0-9]{32}(?:-\d)?(?!\w)/g },
+  // Clojars deploy tokens (`CLOJARS_` + 60 alphanumerics, the shape in Gitleaks
+  // `clojars-api-token`), which CLOJARS_PASSWORD lines, Leiningen credentials
+  // and Maven settings.xml print.
+  { name: 'clojars_token', regex: /\bCLOJARS_[A-Za-z0-9]{60}(?!\w)/g },
   { name: 'vault_token',     regex: /\b(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g },
+  // HCP Terraform / Terraform Cloud API tokens (14 characters + `.atlasv1.` + 67,
+  // the format TruffleHog's terraformcloudpersonaltoken detector matches), which
+  // TF_TOKEN_app_terraform_io lines, `credentials.tfrc.json` dumps, `token = …`
+  // CLI config and `Authorization: Bearer` headers print.
+  { name: 'terraform_cloud_token', regex: /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9]{67}(?!\w)/g },
   // Two OpenAI-compatible providers this project onboards users for
   // (src/shared/openai-compat-presets.ts): NVIDIA NIM issues `nvapi-` keys and
   // Runcrate issues `rc_live_` keys. Both presets tell the user the prefix in
@@ -430,6 +534,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // verbatim. 32+ trailing chars keeps short placeholders out.
   { name: 'nvidia_nim_key',  regex: /\bnvapi-[A-Za-z0-9_-]{32,}(?!\w)/g },
   { name: 'runcrate_key',    regex: /\brc_live_[A-Za-z0-9_-]{24,}(?!\w)/g },
+  // Infracost API keys (`ico-` + 32 alphanumerics, the shape in Gitleaks
+  // `infracost-api-token`), which INFRACOST_API_KEY lines, `infracost configure
+  // get api_key` and ~/.config/infracost/credentials.yml print.
+  { name: 'infracost_key', regex: /\bico-[A-Za-z0-9]{32}(?![\w-])/g },
   // Cloudflare global API keys (`cfk_`), user API tokens (`cfut_`) and account
   // API tokens (`cfat_`): 40 characters plus a checksum
   // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
@@ -451,6 +559,13 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
   // --auth-key=…` commands, TS_AUTHKEY lines and Compose files print.
   { name: 'tailscale_key', regex: /\btskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g },
+  // Fly.io tokens: the older `fo1_` + 43 characters, and the macaroon tokens that
+  // `fly tokens create` and `fly auth token` print, `fm1a_`, `fm1r_` or `fm2_` and
+  // 100+ base64 characters, usually after `FlyV1 ` and joined by commas
+  // (`FlyV1 fm2_…,fm2_…`). The space after `FlyV1` ends generic_token's value, so a
+  // FLY_API_TOKEN line was stored verbatim. Each macaroon is replaced on its own,
+  // so `FlyV1` and the commas stay readable.
+  { name: 'fly_token',       regex: /\b(?:fo1_[A-Za-z0-9_-]{43}|fm(?:1[ar]|2)_[A-Za-z0-9+\/]{100,}={0,3})(?![A-Za-z0-9+\/=_-])/g },
   // Groq API keys (`gsk_` + 52 alphanumerics) and xAI API keys (`xai-` + 80
   // chars): LLM provider keys that `.env` files, `export GROQ_API_KEY=…` /
   // `XAI_API_KEY=…` lines and `curl -H "Authorization: Bearer …"` commands
@@ -463,6 +578,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // openai_key, and Perplexity model ids share it (`pplx-embed-v1-4b`), so
   // the fixed 48-char alphanumeric body keeps the model ids out.
   { name: 'perplexity_key',  regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
+  // Neon API keys (`napi_` + 64 characters, the format
+  // https://neon.com/docs/manage/api-keys documents), which NEON_API_KEY lines,
+  // `neonctl … --api-key`, Neon MCP server configs and `Authorization: Bearer`
+  // headers print.
+  { name: 'neon_api_key',    regex: /\bnapi_[A-Za-z0-9]{64}(?!\w)/g },
   // Supabase personal access tokens (`sbp_` + 40 hex, what `supabase login`
   // stores and SUPABASE_ACCESS_TOKEN holds), Supabase project secret keys
   // (`sb_secret_`, which replace the service_role JWT; `sb_publishable_` keys
@@ -479,6 +599,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // POSTMAN_API_KEY lines and `newman` / `postman` CLI commands print.
   { name: 'grafana_token',   regex: /\b(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+\/]{32,400}={0,2}(?![\w+\/=]))/g },
   { name: 'postman_key',     regex: /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g },
+  // SonarQube tokens (`squ_` user, `sqa_` global and `sqp_` project analysis,
+  // + 40 hex) and SonarCloud `sqco_` tokens (+ 59 characters), the formats
+  // TruffleHog's sonarqube and sonarcloud v2 detectors match, which SONAR_TOKEN
+  // lines, `-Dsonar.token=…` scanner flags and `curl -u <token>:` commands print.
+  { name: 'sonar_token',     regex: /\b(?:sq[apu]_[0-9a-f]{40}|sqco_[A-Za-z0-9]{59})(?!\w)/g },
   // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
   // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
   { name: 'new_relic_key', regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
@@ -486,6 +611,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
   // headers print.
   { name: 'figma_token', regex: /\bfigd_[A-Za-z0-9_-]{40,}(?!\w)/g },
+  // Scalingo API tokens (`tk-us-` + 48 characters, the shape in Gitleaks
+  // `scalingo-api-token`), which SCALINGO_API_TOKEN lines and
+  // `scalingo login --api-token` print.
+  { name: 'scalingo_token', regex: /\btk-us-[\w-]{48}(?![\w-])/g },
   // Airtable personal access tokens (`pat` + 14 alphanumerics + `.` + 64 hex),
   // which AIRTABLE_API_KEY lines and Airtable MCP server configs print.
   { name: 'airtable_token', regex: /\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g },
@@ -495,12 +624,22 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // https://docs.doppler.com/reference/auth-token-formats lists; a service
   // token (`dp.st.`) can name its config before the body.
   { name: 'pulumi_token',    regex: /\bpul-[a-f0-9]{40}(?!\w)/g },
+  // Infisical service tokens (`st.` + a UUID + `.` + 32 hex, often followed by
+  // another `.` + 32 hex; the format TruffleHog's infisical detector matches),
+  // which INFISICAL_TOKEN lines, `infisical run --token=…` commands, SDK configs
+  // and `Authorization: Bearer` headers print.
+  { name: 'infisical_token', regex: /\bst\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9a-f]{32}(?:\.[0-9a-f]{32})?(?!\w|\.\w)/g },
   { name: 'doppler_token',   regex: /\bdp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g },
   // Heroku API keys in the current format (`HRKU-AA` + 58 characters), which
   // HEROKU_API_KEY lines, `heroku auth:token` output and ~/.netrc dumps print.
   // Atlassian API tokens (`ATATT3` + 186 characters), which JIRA_API_TOKEN /
   // CONFLUENCE_API_TOKEN lines and `acli` / `curl -u user:token` commands print.
   { name: 'heroku_key',      regex: /\bHRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g },
+  // Prefect Cloud API keys (`pnu_` + 36 alphanumerics, the format Gitleaks'
+  // prefect-api-token rule and TruffleHog's prefect detector match), which
+  // PREFECT_API_KEY lines, `prefect cloud login -k` commands, profiles.toml
+  // dumps and `Authorization: Bearer` headers print.
+  { name: 'prefect_key',     regex: /\bpnu_[A-Za-z0-9]{36}(?!\w)/g },
   { name: 'atlassian_token', regex: /\bATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g },
   // Incoming webhook URLs carry their secret in the path, so anyone holding
   // one can post to the channel: Slack (`hooks.slack.com/services/T…/B…/…`,
@@ -1074,4 +1213,279 @@ export function _resetRedactionConfigCache(): void {
   cacheStamp = 0;
   lastLoadedConfig = null;
   warnedUnreadableSettings = false;
+}
+
+// ---------------------------------------------------------------------------
+// Secret detectors with kinds (wire gateway, plan Phase 6 task 2)
+//
+// magpie's secret rules (internal/redact/redact.go:104-143, MIT, Copyright (c)
+// 2026 yetone): API_KEY families, TOKEN (JWT), PRIVATE_KEY, the PASSWORD of
+// scheme://user:password@, and SECRET name=value. Each finding keeps its kind,
+// so a scrubbed copy reads `[REDACTED:KIND]` and the wire gateway's outbound
+// redaction can make a `{{KIND_…}}` placeholder from the same finding.
+//
+// These are deliberately a list of their own, not entries in
+// BUILTIN_REDACTION_PATTERNS: the wire gateway scrubs what it keeps always,
+// while the hook path's opt-in redaction (CLAUDE_MEM_REDACT_ENABLED, its
+// markers and its generic patterns) stays exactly as it is.
+//
+// Go's RE2 never backtracks; JavaScript's engine does. The patterns that
+// would rescan the rest of the text from many starts (PASSWORD's scheme,
+// SECRET's field name and value, PRIVATE_KEY's lazy body) are found from
+// their fixed text ("://", the secret names, the BEGIN/END lines) instead,
+// so every detector stays linear in the text.
+
+/** One secret found in a text: `text.slice(start, end)` is the value, `kind` what it is. */
+export interface SecretSpan {
+  start: number;
+  end: number;
+  kind: string;
+}
+
+const ALPHANUMERIC_CHARACTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const TOKEN_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}_-`;
+const IDENTIFIER_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}_.-`;
+/** A secret's value characters (magpie `secretCh`). */
+const SECRET_VALUE_CLASS = String.raw`[A-Za-z0-9_\-./+=~!@#%^&*]`;
+/** A field's or a value's quote, if it has one: " or ', or \" in JSON written inside a string (magpie `quote`). */
+const FIELD_QUOTE = String.raw`(?:\\?["'])?`;
+/** A secret field name is at most this long on each side of its secret word; past it nothing is found (RE2's unbounded run, bounded so JS stays linear). */
+const SECRET_FIELD_NAME_MAX_SIDE_CHARACTERS = 256;
+
+/** magpie `notAVariable`: what stands in for a value (${PASS}, <password>, ****) is no value. */
+function isNotAVariable(value: string): boolean {
+  if ('$%{<[*'.includes(value[0] ?? '')) return false;
+  return value.replace(/^[*xX.]+|[*xX.]+$/g, '') !== '';
+}
+
+/** magpie `secretValue`: letters and digits both, and not a call, a reference or a placeholder of its own. */
+function isSecretLookingValue(value: string): boolean {
+  if (!isNotAVariable(value) || value.startsWith('process.env') || value.startsWith('os.')) return false;
+  return /[0-9]/.test(value) && /[A-Za-z]/.test(value);
+}
+
+interface PatternSecretDetector {
+  kind: string;
+  /** Global, with no capturing group: the whole match is the value. */
+  pattern: RegExp;
+  /** One of these is in any text the pattern can match. */
+  markers: string[];
+  /** Characters that may not touch the value on either side (a key inside a longer word is no key). */
+  boundCharacters?: string;
+  isValue?: (value: string) => boolean;
+}
+
+const PATTERN_SECRET_DETECTORS: PatternSecretDetector[] = [
+  { kind: 'API_KEY', pattern: /sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g, markers: ['sk-'], boundCharacters: TOKEN_CHARACTERS },
+  // a gateway's or a relay's own: oc_sk_…, or_sk_…
+  { kind: 'API_KEY', pattern: /[a-z]{2,4}_sk_[A-Za-z0-9_-]{20,}/g, markers: ['_sk_'], boundCharacters: TOKEN_CHARACTERS, isValue: isSecretLookingValue },
+  { kind: 'API_KEY', pattern: /(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})/g, markers: ['gh', 'github_pat_', 'glpat-'], boundCharacters: TOKEN_CHARACTERS },
+  { kind: 'API_KEY', pattern: /AIza[0-9A-Za-z_-]{35}/g, markers: ['AIza'], boundCharacters: TOKEN_CHARACTERS },
+  { kind: 'API_KEY', pattern: /xox[abposr]-[0-9A-Za-z-]{10,}/g, markers: ['xox'], boundCharacters: TOKEN_CHARACTERS },
+  { kind: 'API_KEY', pattern: /(?:sk|rk)_live_[0-9A-Za-z]{20,}/g, markers: ['_live_'], boundCharacters: TOKEN_CHARACTERS },
+  { kind: 'API_KEY', pattern: /(?:AKIA|ASIA)[0-9A-Z]{16}/g, markers: ['AKIA', 'ASIA'], boundCharacters: ALPHANUMERIC_CHARACTERS },
+  {
+    kind: 'API_KEY',
+    pattern: /(?:hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|dop_v1_[a-f0-9]{64}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})/g,
+    markers: ['hf_', 'gsk_', 'xai-', 'npm_', 'pypi-', 'dop_v1_', 'SG.'],
+    boundCharacters: TOKEN_CHARACTERS,
+  },
+  // claude-mem's own credentials (BUILTIN_REDACTION_PATTERNS claude_mem_key).
+  { kind: 'API_KEY', pattern: /cmem_[A-Za-z0-9_-]{32,}|cm_pro_[A-Za-z0-9_-]{8,}/g, markers: ['cmem_', 'cm_pro_'], boundCharacters: TOKEN_CHARACTERS },
+  { kind: 'TOKEN', pattern: /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, markers: ['eyJ'], boundCharacters: TOKEN_CHARACTERS },
+];
+
+/** What a field holding a secret has in its name: DB_PASSWORD, apiKey, x-api-key, client_secret (magpie `secretNames`). */
+const SECRET_NAME_WORDS = String.raw`password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential`;
+const SECRET_NAME_WORD_PATTERN = new RegExp(SECRET_NAME_WORDS, 'gi');
+/** After a secret field's name: `= value`, `: "value"`, `\": \"value` (magpie's SECRET rule from its `[:=]` on). */
+const SECRET_ASSIGNMENT_AFTER_NAME = new RegExp(`${FIELD_QUOTE}[ \\t]*[:=][ \\t]*${FIELD_QUOTE}(${SECRET_VALUE_CLASS}{8,})`, 'y');
+/**
+ * A field called key and nothing more ("key": "oc_sk_…"). Only a long value of
+ * letters and digits both, since code calls anything a key.
+ */
+const BARE_KEY_FIELD_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9_.-])${FIELD_QUOTE}key${FIELD_QUOTE}[ \\t]*[:=][ \\t]*${FIELD_QUOTE}(${SECRET_VALUE_CLASS}{16,})`, 'gi');
+/** The user:password@ of a URL, matched from just after its "://". */
+const URL_USER_PASSWORD_AFTER_SCHEME = /[^\s:@/?#"'<>]+:([^\s@/?#"'<>]{3,})@/y;
+const URL_SCHEME_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}+.-`;
+
+function touchesBoundCharacter(text: string, start: number, end: number, boundCharacters: string | undefined): boolean {
+  if (!boundCharacters) return false;
+  return (start > 0 && boundCharacters.includes(text[start - 1])) || (end < text.length && boundCharacters.includes(text[end]));
+}
+
+function patternSecretSpans(text: string, detector: PatternSecretDetector, found: SecretSpan[]): void {
+  if (!detector.markers.some(marker => text.includes(marker))) return;
+  detector.pattern.lastIndex = 0;
+  for (const match of text.matchAll(detector.pattern)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    if (end <= start || touchesBoundCharacter(text, start, end, detector.boundCharacters)) continue;
+    const value = text.slice(start, end);
+    if (detector.isValue && !detector.isValue(value)) continue;
+    found.push({ start, end, kind: detector.kind });
+  }
+}
+
+/** A PEM private key's first and last lines (magpie's PRIVATE_KEY rule, split so its lazy body cannot rescan). */
+const PRIVATE_KEY_BEGIN_LINE = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g;
+const PRIVATE_KEY_END_LINE = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g;
+
+/**
+ * PRIVATE_KEY: a BEGIN line through the first END line after it, with at
+ * least one character between (the RE2 rule's `[\s\S]+?`). A BEGIN with no
+ * END after it means no later BEGIN has one either, so the search stops.
+ */
+function privateKeySpans(text: string, found: SecretSpan[]): void {
+  if (!text.includes('PRIVATE KEY')) return;
+  let searchFrom = 0;
+  for (;;) {
+    PRIVATE_KEY_BEGIN_LINE.lastIndex = searchFrom;
+    const begin = PRIVATE_KEY_BEGIN_LINE.exec(text);
+    if (!begin) return;
+    PRIVATE_KEY_END_LINE.lastIndex = begin.index + begin[0].length + 1;
+    const end = PRIVATE_KEY_END_LINE.exec(text);
+    if (!end) return;
+    const spanEnd = end.index + end[0].length;
+    found.push({ start: begin.index, end: spanEnd, kind: 'PRIVATE_KEY' });
+    searchFrom = spanEnd;
+  }
+}
+
+/** PASSWORD: scheme://user:password@, found from each "://" (a scheme is a letter, then letters, digits, + . -). */
+function urlPasswordSpans(text: string, found: SecretSpan[]): void {
+  let searchFrom = 0;
+  for (;;) {
+    const separator = text.indexOf('://', searchFrom);
+    if (separator < 0) return;
+    searchFrom = separator + 3;
+    // The scheme run before "://" needs a letter somewhere in it; stop at the first one.
+    let schemeStart = separator;
+    let schemeHasLetter = false;
+    while (!schemeHasLetter && schemeStart > 0 && URL_SCHEME_CHARACTERS.includes(text[schemeStart - 1])) {
+      schemeStart--;
+      schemeHasLetter = /[A-Za-z]/.test(text[schemeStart]);
+    }
+    if (!schemeHasLetter) continue;
+    URL_USER_PASSWORD_AFTER_SCHEME.lastIndex = separator + 3;
+    const match = URL_USER_PASSWORD_AFTER_SCHEME.exec(text);
+    if (!match) continue;
+    const passwordEnd = match.index + match[0].length - 1;
+    const passwordStart = passwordEnd - match[1].length;
+    if (isNotAVariable(match[1])) found.push({ start: passwordStart, end: passwordEnd, kind: 'PASSWORD' });
+    searchFrom = passwordEnd + 1;
+  }
+}
+
+/** SECRET: a value assigned to a field whose name has a secret word in it (DB_PASSWORD=…, "apiKey": "…"). */
+function secretAssignmentSpans(text: string, found: SecretSpan[]): void {
+  SECRET_NAME_WORD_PATTERN.lastIndex = 0;
+  // The end of the run of name characters the last secret word was in: every
+  // secret word in one run (password_token, tokentoken…) ends its name there,
+  // so the run is walked once, and looked at once.
+  let identifierRunEnd = -1;
+  let lastNameEnd = -1;
+  for (;;) {
+    const nameMatch = SECRET_NAME_WORD_PATTERN.exec(text);
+    if (!nameMatch) return;
+    const wordEnd = nameMatch.index + nameMatch[0].length;
+    if (wordEnd > identifierRunEnd) {
+      identifierRunEnd = wordEnd;
+      while (identifierRunEnd < text.length && IDENTIFIER_CHARACTERS.includes(text[identifierRunEnd])) identifierRunEnd++;
+    }
+    const nameEnd = identifierRunEnd;
+    if (nameEnd === lastNameEnd || nameEnd - wordEnd > SECRET_FIELD_NAME_MAX_SIDE_CHARACTERS) continue;
+    lastNameEnd = nameEnd;
+    SECRET_ASSIGNMENT_AFTER_NAME.lastIndex = nameEnd;
+    const match = SECRET_ASSIGNMENT_AFTER_NAME.exec(text);
+    if (!match) continue;
+    const valueEnd = match.index + match[0].length;
+    // RE2's matches never overlap: the next name is looked for after this value.
+    SECRET_NAME_WORD_PATTERN.lastIndex = valueEnd;
+    if (isSecretLookingValue(match[1])) found.push({ start: valueEnd - match[1].length, end: valueEnd, kind: 'SECRET' });
+  }
+}
+
+function bareKeyFieldSpans(text: string, found: SecretSpan[]): void {
+  if (!text.includes('key') && !text.includes('KEY') && !text.includes('Key')) return;
+  BARE_KEY_FIELD_PATTERN.lastIndex = 0;
+  for (const match of text.matchAll(BARE_KEY_FIELD_PATTERN)) {
+    if (!isSecretLookingValue(match[1])) continue;
+    const valueEnd = (match.index ?? 0) + match[0].length;
+    found.push({ start: valueEnd - match[1].length, end: valueEnd, kind: 'SECRET' });
+  }
+}
+
+/** Every secret the detectors find in `text`, in detector order (overlaps are resolved by replaceSecretSpans). */
+export function findSecretSpans(text: string): SecretSpan[] {
+  const found: SecretSpan[] = [];
+  if (text.length < 3) return found;
+  privateKeySpans(text, found);
+  for (const detector of PATTERN_SECRET_DETECTORS) patternSecretSpans(text, detector, found);
+  urlPasswordSpans(text, found);
+  secretAssignmentSpans(text, found);
+  bareKeyFieldSpans(text, found);
+  return found;
+}
+
+/** A placeholder as the wire gateway's outbound redaction writes it: {{KIND_<8 of base32>}} (magpie `placeholderRe`). */
+const OUTBOUND_PLACEHOLDER = String.raw`\{\{[A-Z][A-Z0-9_]*_[a-z2-7]{8}\}\}`;
+const OUTBOUND_PLACEHOLDER_PATTERN = new RegExp(OUTBOUND_PLACEHOLDER, 'g');
+/** One placeholder and nothing else (a value that is one is not masked again). */
+export const WHOLE_OUTBOUND_PLACEHOLDER_PATTERN = new RegExp(`^${OUTBOUND_PLACEHOLDER}$`);
+
+/**
+ * Swap each of `spans` in `text` for what `replacementFor` makes of its
+ * value: the first to start, and of those the longest, wins where they
+ * overlap; of two the same, the one found first; nothing inside a placeholder
+ * already there (magpie `apply`). Returns the text and how many were swapped.
+ */
+export function replaceSecretSpans(
+  text: string,
+  spans: SecretSpan[],
+  replacementFor: (kind: string, value: string) => string,
+): { text: string; replacedCount: number } {
+  if (spans.length === 0) return { text, replacedCount: 0 };
+  let candidates = spans;
+  if (text.includes('{{')) {
+    OUTBOUND_PLACEHOLDER_PATTERN.lastIndex = 0;
+    for (const placeholder of text.matchAll(OUTBOUND_PLACEHOLDER_PATTERN)) {
+      const placeholderStart = placeholder.index ?? 0;
+      const placeholderEnd = placeholderStart + placeholder[0].length;
+      candidates = candidates.filter(span => !(span.start < placeholderEnd && span.end > placeholderStart));
+    }
+    if (candidates.length === 0) return { text, replacedCount: 0 };
+  }
+  // Array.prototype.sort is stable, so equal spans keep the order they were found in.
+  const ordered = [...candidates].sort((a, b) => (a.start !== b.start ? a.start - b.start : b.end - a.end));
+  let replaced = '';
+  let last = 0;
+  let replacedCount = 0;
+  for (const span of ordered) {
+    if (span.start < last) continue;
+    replaced += text.slice(last, span.start) + replacementFor(span.kind, text.slice(span.start, span.end));
+    last = span.end;
+    replacedCount++;
+  }
+  return { text: replaced + text.slice(last), replacedCount };
+}
+
+/** What a field or header named for a secret holds once scrubbed (magpie `Scrubbed`). */
+export const SECRET_NAMED_FIELD_MARKER = '[REDACTED]';
+
+/** Every secret the detectors find, replaced by `[REDACTED:KIND]` for good: nothing is held to put it back (magpie `Scrub`). */
+export function scrubSecretsToKindMarkers(text: string): string {
+  return replaceSecretSpans(text, findSecretSpans(text), kind => `[REDACTED:${kind}]`).text;
+}
+
+const SECRET_FIELD_NAME_PATTERN = new RegExp(`${SECRET_NAME_WORDS}|authori[sz]ation|cookie|^key$`);
+
+/**
+ * A field or header called `name` holds a secret: a token, key, password or
+ * cookie, but not a count of tokens (max_tokens, input_tokens) (magpie `SecretName`).
+ */
+export function isSecretFieldName(name: string): boolean {
+  const lowerName = name.toLowerCase();
+  return SECRET_FIELD_NAME_PATTERN.test(lowerName) && !lowerName.endsWith('tokens') && !lowerName.endsWith('token_count');
 }

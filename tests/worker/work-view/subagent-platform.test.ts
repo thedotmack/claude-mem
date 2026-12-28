@@ -27,7 +27,7 @@ function state(store: SessionStore, deviceId: string) {
   return reduceWorkState(entries, { currentProject: 'repo', currentProjectScope: ['repo'], localDeviceId: deviceId });
 }
 
-function fixture(asyncClaude: boolean, activityPlatform?: string) {
+function fixture(asyncClaude: boolean, activityPlatform?: string, childWrites = true) {
   const source = store();
   for (const platform of ['claude', 'codex']) {
     const sessionDbId = source.createSDKSession(CONTENT, 'repo', `Work in ${platform}`, undefined, platform);
@@ -36,7 +36,7 @@ function fixture(asyncClaude: boolean, activityPlatform?: string) {
     const context = { contentSessionId: CONTENT, sessionDbId, memorySessionId, project: 'repo', platformSource: platform };
     const fields = { task: `${platform} task`, status: 'doing' };
     source.appendWorkStateEntry({ project: 'repo', listName: platform, fields, createdAtEpoch: NOW - 500 });
-    upsertToolUse(source.db, { ...context, toolUseId: `work-${platform}`, agentId: AGENT, toolName: 'work_state_write',
+    upsertToolUse(source.db, { ...context, toolUseId: `work-${platform}`, agentId: childWrites ? AGENT : undefined, toolName: 'work_state_write',
       toolInput: JSON.stringify({ list: platform, fields }), createdAtEpoch: NOW - 500 });
     if (platform === 'claude' || asyncClaude) {
       upsertToolUse(source.db, { ...context, toolUseId: `launch-${platform}`, toolName: 'Agent',
@@ -76,13 +76,38 @@ function view(source: SessionStore, replica: boolean) {
   return buildAgentView(receivedState, merged.records, { ledger: merged.ledger, now: NOW });
 }
 
+test('discovery respects the tool window and only shares activity with a matching launch', () => {
+  const source = fixture(true, 'claude', false);
+  // The final two calls belong to Codex.
+  expect(readAgentRecords(source.db, { now: NOW, workCallLimit: 2 }).agentToolActivity).toEqual([]);
+  source.db.run("UPDATE tool_uses SET agent_id = 'another-child' WHERE tool_name = 'Read'");
+  const records = readAgentRecords(source.db, { now: NOW });
+  expect(records.agentToolActivity).toEqual([]);
+  expect(records.agentLaunches).toEqual([]);
+});
+
 for (const replica of [false, true]) {
   const location = replica ? 'canonical replica' : 'native reader';
+  test(`${location}: a launched child with only a Read stays visible without taking the parent's work`, () => {
+    const result = view(fixture(true, 'claude', false), replica);
+    const children = result.agents.filter((agent: any) => agent.isSubagent);
+    expect(children).toHaveLength(1);
+    expect(children[0]).toMatchObject({
+      platformSource: 'claude', agentId: AGENT, canMarkFinished: true, work: [],
+      launch: { description: 'claude task' },
+      presence: { status: 'recent', lastActivityAt: new Date(NOW).toISOString() },
+    });
+  });
+  test(`${location}: an identically named Codex tool call cannot create a Claude child`, () => {
+    const result = view(fixture(true, 'codex', false), replica);
+    expect(result.agents.some((agent: any) => agent.isSubagent)).toBe(false);
+  });
   test(`${location}: a tool call recorded in seconds resumes a subagent after a millisecond return`, () => {
     const source = fixture(false, 'claude');
     source.db.run("UPDATE tool_uses SET created_at_epoch = ? WHERE tool_name = 'Read'", [NOW / 1000]);
     const claude = view(source, replica).agents.find((agent: any) => agent.platformSource === 'claude' && agent.agentId === AGENT);
-    expect(claude.presence.status).not.toBe('finished');
+    expect(claude.presence.status).toBe('recent');
+    expect(claude.presence.lastActivityAt).toBe(new Date(NOW).toISOString());
   });
 
   test(`${location}: a foreground return recorded in seconds finishes earlier work`, () => {

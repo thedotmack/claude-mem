@@ -155,6 +155,48 @@ describe('DataRoutes platform-scoped hydration', () => {
     return ids;
   }
 
+  it('shows only linked tool IDs and names within the selected session and raw project scope', () => {
+    const ids = seedPlatformRows();
+    const observationId = ids.claude.observationId;
+    const second = store.storeObservation('claude-data-route-memory', project, {
+      type: 'discovery', title: 'Second finding', subtitle: null, narrative: 'Same batch',
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 1, 0, Date.now());
+    function link(toolUseId: string, platformSource = 'claude', session = contentSessionId, source = project) {
+      const id = store.upsertToolUse({ contentSessionId: session, platformSource, toolUseId, project: source,
+        toolName: 'Read', toolInput: 'private input', toolResponse: 'private output' });
+      store.linkToolUsesToObservation({ contentSessionId: session, platformSource, toolUseIds: [toolUseId],
+        observationId, batchObservationIds: [observationId, second.id] });
+      return { id, tool_name: 'Read' };
+    }
+    const refs = Array.from({ length: 6 }, (_, i) => link(`call-${i}`));
+    // Older calls have only their original observation_id. Never infer a second link for them.
+    store.db.run("DELETE FROM tool_use_observation_batches WHERE tool_use_id = 'call-5'");
+    link('wrong-platform', 'cursor');
+    link('another-session', 'claude', 'other');
+    link('another-project', 'claude', contentSessionId, 'other');
+    const batch = captureRoute(routes, 'post', '/api/observations/batch');
+    function read(options: Record<string, unknown>) {
+      const response = makeResponse();
+      batch(makeRequest({ body: { ids: [observationId], countAccess: false, includeToolUseRefs: true, ...options } }), response.res);
+      return response.json.mock.calls[0][0];
+    }
+    const [selected] = read({ project: project.toUpperCase() });
+    expect(selected.id).toBe(observationId);
+    expect(selected.tool_use_refs).toEqual(refs.slice(1).reverse());
+    expect(selected.more_tool_uses).toBe(true);
+    const [later] = read({ ids: [second.id], project });
+    expect(later.tool_use_refs).toEqual(refs.slice(0, 5).reverse());
+    expect(later.more_tool_uses).toBe(false);
+    expect(read({})[0].tool_use_refs).toEqual(selected.tool_use_refs);
+    expect(read({ includeToolUseRefs: false })[0]).not.toHaveProperty('tool_use_refs');
+    expect(read({ platformSource: 'cursor' })).toEqual([]);
+    // A partial merge makes this observation visible without adopting the source project's raw calls.
+    store.db.run('UPDATE observations SET merged_into_project = ? WHERE id IN (?, ?)', ['target', observationId, second.id]);
+    expect(read({ project: 'target' })[0]).not.toHaveProperty('tool_use_refs');
+    expect(read({ ids: [second.id], project: 'target' })[0]).not.toHaveProperty('tool_use_refs');
+  });
+
   it('scopes batch observations, summaries, prompts, and by-file results by platform', () => {
     const ids = seedPlatformRows();
 

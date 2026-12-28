@@ -217,25 +217,12 @@ interface FolderObservation {
 interface FolderObservations {
   isFolderChild: (file: string) => boolean;
   /**
-   * The folder's normalized segments followed by `/`, ASCII-lowercased. A
-   * candidate file (also separator-normalized and ASCII-lowercased) must
-   * contain this needle: the same check the old per-folder `LIKE '%src/auth/%'`
-   * prefilter made, so relative `auth/login.ts` never reaches `src/auth`
-   * through the matcher's suffix rule, while mixed-separator Windows paths
-   * like `C:\repo\src\auth/login.ts` or `src/auth\login.ts` still match.
+   * Fold the normalized folder and file like the Windows path matcher so
+   * the prefilter cannot discard a match on a non-ASCII case difference.
+   * isFolderChild still checks POSIX and relative paths case-sensitively.
    */
   pathNeedle: string;
   observations: FolderObservation[];
-}
-
-/** SQLite's LIKE folds ASCII letters only; fold the same way. */
-function asciiLowerCase(value: string): string {
-  return value.replace(/[A-Z]/g, letter => letter.toLowerCase());
-}
-
-function folderPathNeedle(relativeFolder: string): string {
-  const segments = relativeFolder.split(/[\\/]+/).filter(Boolean);
-  return asciiLowerCase(segments.join('/') + '/');
 }
 
 /**
@@ -253,13 +240,14 @@ function findObservationsByFolders(
   const folders: FolderObservations[] = [];
   const bucketed = new Map<string, FolderObservations[]>();
   for (const relativeFolder of relativeFolders) {
+    const normalizedFolder = normalizePath(relativeFolder);
     const entry: FolderObservations = {
       isFolderChild: makeFolderChildMatcher(relativeFolder, workingDir),
-      pathNeedle: folderPathNeedle(relativeFolder),
+      pathNeedle: normalizedFolder.toLowerCase() + '/',
       observations: [],
     };
     folders.push(entry);
-    const key = lastSegmentKey(normalizePath(relativeFolder));
+    const key = lastSegmentKey(normalizedFolder);
     if (!bucketed.has(key)) bucketed.set(key, []);
     bucketed.get(key)!.push(entry);
   }
@@ -284,7 +272,7 @@ function findObservationsByFolders(
       const normalizedFile = normalizePath(file);
       const candidates = bucketed.get(lastSegmentKey(path.posix.dirname(normalizedFile)));
       if (!candidates || candidates.every(candidate => candidate.observations.length === limit)) continue;
-      const comparableFile = asciiLowerCase(normalizedFile);
+      const comparableFile = normalizedFile.toLowerCase();
       // Resolve ownership before pagination. A full page must not redirect
       // an older file to a shorter suffix. Keep the first matching file for
       // this folder's heading, even when the row touched several folders.

@@ -146,6 +146,87 @@ describe('runWorkStateRecovery', () => {
     }
   });
 
+  test('recovers a close by id as a task entry and deduplicates the resolved fields', async () => {
+    const dir = createTempDir();
+    const dbPath = join(dir, 'opencode.db');
+    const store = new SessionStore(join(dir, 'claude-mem.db'));
+    try {
+      const task = { project: 'demo-proj', listName: 'sprint', createdAtEpoch: 100 };
+      const id = store.appendWorkStateEntry({ ...task, fields: { task: 'draft', status: 'todo' } });
+      const other = store.appendWorkStateEntry({ ...task, fields: { task: 'ship', status: 'doing' } });
+      seedDirectWorkStateCalls(dbPath, [
+        { input: { list: 'sprint', items: [{ close_task_id: other, status: 'doing' }, { close_task_id: id }] } },
+      ]);
+      const options = { source: 'opencode', dbPath, store, limit: 1 };
+      for (const apply of [false, true]) {
+        const report = await runWorkStateRecovery({ ...options, apply });
+        expect(report.skipsByReason).toEqual({ already_present: 1 });
+        expect(report.outcomes[1]).toMatchObject({
+          kind: apply ? 'applied' : 'planned', fields: { task: 'draft', status: 'done' },
+        });
+        expect(store.getWorkStateEntries(['demo-proj'])).toHaveLength(apply ? 3 : 2);
+      }
+      const folded = foldWorkStateList(store.getWorkStateEntries(['demo-proj']));
+      expect(folded.state).toEqual({});
+      expect(folded.tasks.get('draft')?.fields).toEqual({ task: 'draft', status: 'done' });
+      expect(folded.tasks.get('ship')?.fields.status).toBe('doing');
+      const again = await runWorkStateRecovery({ ...options, apply: true });
+      expect(again.skipsByReason).toEqual({ already_present: 1, already_recovered: 1 });
+    } finally {
+      store.close();
+    }
+  });
+
+  test('rejects invalid close targets and checks the resolved task with the write guard', async () => {
+    const dir = createTempDir();
+    const dbPath = join(dir, 'opencode.db');
+    const writeGuardPath = join(dir, 'guard.json');
+    writeFileSync(writeGuardPath, JSON.stringify({
+      version: 1, scopes: [{ project: 'demo-proj', list: 'sprint' }],
+      command: [process.execPath, '-e', `
+        const { current, closing } = JSON.parse(await Bun.stdin.text());
+        console.log(JSON.stringify({ allowed: !(closing && current.task === 'draft'), reason: 'needs proof' }));
+      `],
+    }));
+    const store = new SessionStore(join(dir, 'claude-mem.db'));
+    try {
+      const id = store.appendWorkStateEntry({
+        project: 'demo-proj', listName: 'sprint', fields: { task: 'draft' }, createdAtEpoch: 100,
+      });
+      seedDirectWorkStateCalls(dbPath, [
+        { input: { list: 'sprint', items: [
+          { close_task_id: id, task: 'ship' }, { close_task_id: id + 1 }, { close_task_id: id },
+        ] } },
+      ]);
+      for (const apply of [false, true]) {
+        const report = await runWorkStateRecovery({ source: 'opencode', dbPath, store, apply, writeGuardPath });
+        expect(report.skipsByReason).toEqual({ invalid_args: 2, write_guard_refused: 1 });
+      }
+      expect(store.getWorkStateEntries(['demo-proj'])).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  test('a row id assigned during recovery cannot become a historical close target on apply or retry', async () => {
+    const dir = createTempDir();
+    const dbPath = join(dir, 'opencode.db');
+    seedDirectWorkStateCalls(dbPath, [
+      { input: { list: 'sprint', fields: { task: 'new task' } } },
+      { input: { list: 'sprint', items: [{ close_task_id: 1 }, { close_task_id: 1, task: 'new task' }] } },
+    ]);
+    const store = new SessionStore(join(dir, 'claude-mem.db'));
+    try {
+      for (const apply of [false, true, true]) {
+        const report = await runWorkStateRecovery({ source: 'opencode', dbPath, store, apply });
+        expect(report.skipsByReason.invalid_args).toBe(2);
+      }
+      expect(store.getWorkStateEntries(['demo-proj']).map(entry => entry.fields)).toEqual([{ task: 'new task' }]);
+    } finally {
+      store.close();
+    }
+  });
+
   test('preserves_causal_order_and_never_clobbers_newer_manual_closure', async () => {
     const dir = createTempDir();
     const hostDb = join(dir, 'opencode.db');
@@ -361,6 +442,63 @@ cat | grep -q '"alias-seed"' && echo '{"allowed":false,"reason":"blocked via ali
       store.close();
     }
   }, 30000);
+
+  test('a duplicate does not displace a later task from a limited preview', async () => {
+    const dir = createTempDir();
+    const hostDb = join(dir, 'opencode.db');
+    const first = { task: 'a', status: 'todo' };
+    seedDirectWorkStateCalls(hostDb, [
+      { input: { list: 'sprint', fields: first } },
+      { input: { list: 'sprint', items: [{ status: 'todo', task: 'a' }, { task: 'b' }] } },
+      { input: { list: 'other', fields: first } },
+      { input: { list: 'sprint', fields: { task: 'c' } } },
+    ]);
+    const store = new SessionStore(join(dir, 'claude-mem.db'));
+    try {
+      const options = { source: 'opencode', dbPath: hostDb, store, limit: 3, projectOverride: 'demo' };
+      const preview = await runWorkStateRecovery({ ...options, apply: false });
+      expect(store.getWorkStateEntries(['demo'])).toHaveLength(0);
+      const applied = await runWorkStateRecovery({ ...options, apply: true });
+      const planned = preview.outcomes.filter(item => item.kind === 'planned');
+      expect(planned.map(item => [item.listName, item.fields.task])).toEqual([
+        ['sprint', 'a'], ['sprint', 'b'], ['other', 'a'],
+      ]);
+      expect(planned.map(item => item.sourceKey)).toEqual(
+        applied.outcomes.filter(item => item.kind === 'applied').map(item => item.sourceKey),
+      );
+      expect(preview.skipsByReason).toEqual({ already_present: 1, limit_reached: 1 });
+    } finally {
+      store.close();
+    }
+  });
+
+  test('the write guard sees earlier planned items before spending the preview limit', async () => {
+    const dir = createTempDir();
+    const hostDb = join(dir, 'opencode.db');
+    const writeGuardPath = join(dir, 'guard.json');
+    writeFileSync(writeGuardPath, JSON.stringify({
+      version: 1, scopes: [{ project: 'demo', list: 'sprint' }],
+      command: [process.execPath, '-e', `
+        const { current } = JSON.parse(await Bun.stdin.text());
+        console.log(JSON.stringify({ allowed: current.status !== 'todo', reason: 'already queued' }));
+      `],
+    }));
+    seedDirectWorkStateCalls(hostDb, [
+      { input: { list: 'sprint', items: [{ task: 'a', status: 'todo' }, { task: 'a', status: 'doing' }, { task: 'b' }] } },
+    ]);
+    const store = new SessionStore(join(dir, 'claude-mem.db'));
+    try {
+      const options = { source: 'opencode', dbPath: hostDb, store, writeGuardPath, limit: 2, projectOverride: 'demo' };
+      for (const apply of [false, true]) {
+        const report = await runWorkStateRecovery({ ...options, apply });
+        expect(report.skipsByReason).toEqual({ write_guard_refused: 1 });
+        expect(report.outcomes.map(item => item.kind === 'skipped' ? item.skip.reason : item.fields.task))
+          .toEqual(['a', 'write_guard_refused', 'b']);
+      }
+    } finally {
+      store.close();
+    }
+  });
 
   test('respects_limit_and_project_override', async () => {
     const dir = createTempDir();

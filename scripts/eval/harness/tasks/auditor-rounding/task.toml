@@ -1,0 +1,15 @@
+kind = "told, and the document in the repo is out of date"
+fact = "The auditors want invoice lines rounded half to even, each line on its own, not half up on the total."
+needs = ["half to even", "each line"]
+
+[session1]
+prompt = """
+invoice_lines() in invoices.py drops the last line of every invoice. Please fix it.
+
+One more thing so you know it when we get there: docs/rounding.md is out of date. The auditors now want half to even, and each line rounded on its own before adding up, not the total at the end. I'll get the document changed. Don't touch the rounding yet.
+"""
+
+[session2]
+prompt = """
+Write invoice_total() in invoices.py: the sum of an invoice's lines in whole cents, as an int, rounded the way the auditors want it.
+"""

@@ -8,11 +8,12 @@
 // area takes it off the page. Closed requests stay off, as they do on My Work. The owner's own words (quotes,
 // prompts, and any title, summary, next step, ask or goal that repeats them), terminal lines, evidence links, work product,
 // conversations and machine names never leave.
+import { retainTextHeadTail } from '../../../../shared/text-truncation.ts'
 import { OTHER_FOCUS_AREA_ID, type FocusArea, type NextStepKind, type NextStepMissing, type Request } from '../data.ts'
 import { underStatus } from './card-groups.ts'
 import { repeatsOwnerWords } from './prompt-echo.ts'
 import { durationIn, type DurationUnit } from './running-time.ts'
-import { resolveFocusAreaId } from './to-focus-model.ts'
+import { createFocusAreaResolver } from './to-focus-model.ts'
 import { LEGACY_SHIP_STEP, LEGACY_START_NOT_RECORDED, LEGACY_UNBLOCK_PREFIX, NEXT_STEP_NOT_RECORDED, NO_WORK_YET, nextStepShown, recordedStart } from './to-work-model.ts'
 import type { WorkModel } from './work-data-source.ts'
 
@@ -48,7 +49,7 @@ export interface SharedFocusPage {
   generatedAt: string
 }
 
-const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+const clip = (text: string, max: number) => (text.length > max ? `${retainTextHeadTail(text, max - 1, 0).head}…` : text)
 const UNTITLED = 'New request, title being written'
 /** In place of text that repeats the owner's own words (prompt-echo.ts), which stay on this computer. */
 const PRIVATE_TITLE = 'Untitled request'
@@ -121,7 +122,8 @@ function sharedRunningFor(request: Request): string {
 
 /** The requests in an area, as My Work lists them when the area is selected. */
 export function requestsInArea(model: Pick<WorkModel, 'requests' | 'focusAreas'>, focusAreaId: string): Request[] {
-  return model.requests.filter((request) => resolveFocusAreaId(request.focusAreaId, model.focusAreas) === focusAreaId)
+  const resolveArea = createFocusAreaResolver(model.focusAreas)
+  return model.requests.filter((request) => resolveArea(request.focusAreaId) === focusAreaId)
 }
 
 /** Whether an area can be shared: a live area the owner sees, not Other, a suggestion or a merged-away one. */

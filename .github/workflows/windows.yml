@@ -108,6 +108,8 @@ jobs:
           & $bun test tests/year-review-2026/announcement.test.ts --test-name-pattern 'Windows (panel routes|builds both WPF layouts)'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $bun test tests/year-review-2026/panel-transport.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bun test tests/personal-ai-invite/panel.test.ts
 
       - name: Path and executable assertions
         shell: pwsh

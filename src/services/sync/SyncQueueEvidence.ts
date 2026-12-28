@@ -5,6 +5,7 @@ import type { ContentKind } from './CanonicalContent.js';
 import { createWorkViewReadWorker } from '../work-view/WorkViewReadWorkerClient.js';
 import { sharedWorkListSql } from '../work-view/shared-records.mjs';
 import { asMs } from '../telemetry/common.js';
+import { topOfMindObservationPushGateSql } from './sync-capabilities.js';
 import { affectedByMutationSql, FROZEN_SCOPE, HEAD_MUTATION_SQL, mutationPrerequisiteSql, nativeScope, PENDING_MUTATIONS_SQL } from './SyncScheduling.js';
 
 export function hasSqliteTable(db: Database, tableName: string): boolean {
@@ -32,11 +33,30 @@ export function readAccountUploadAfterEpochMs(db: Database, settingsEpochRaw?: s
   return effective;
 }
 
+/** Whether the active account left this row unsent before an earlier switch, so it may send it now. */
+export function ownedByActiveAccountSql(kindSql: string, localIdSql: string): string {
+  return `EXISTS (
+    SELECT 1 FROM sync_account_exclusions AS own
+    JOIN sync_state AS active ON active.k = 'account_user_id' AND active.v = own.owner_user_id
+    WHERE own.kind = ${kindSql} AND own.origin_local_id = ${localIdSql}
+  )`;
+}
+
+function allowedOrOwnedSql(db: Database, clauses: string[], kind: ContentKind, localIdSql: string): string {
+  if (clauses.length === 0) return '1';
+  const allowed = clauses.join(' AND ');
+  return hasSqliteTable(db, 'sync_account_exclusions') && hasSqliteTable(db, 'sync_state')
+    ? `(${ownedByActiveAccountSql(`'${kind}'`, localIdSql)} OR (${allowed}))`
+    : allowed;
+}
+
 export function accountAllowedNativeSql(
   db: Database,
   kind: ContentKind,
   alias: string,
   uploadAfterEpochMs: number | null,
+  /** False only for a read that decides nothing about sending (reconcileAckedContent, readLocalConflictEvidence). */
+  applyTopOfMindPushGate = true,
 ): string {
   const clauses: string[] = [];
   if (hasSqliteTable(db, 'sync_account_exclusions')) {
@@ -56,7 +76,11 @@ export function accountAllowedNativeSql(
   if (uploadAfterEpochMs !== null) {
     clauses.push(`${asMs(`${alias}.created_at_epoch`)} > ${uploadAfterEpochMs}`);
   }
-  return clauses.length > 0 ? clauses.join(' AND ') : '1';
+  const allowed = allowedOrOwnedSql(db, clauses, kind, `CAST(${alias}.id AS TEXT)`);
+  // Top-of-mind observations wait in the local outbox until the hub holds them back from older clients.
+  return applyTopOfMindPushGate && kind === 'observation' && hasSqliteTable(db, 'sync_state')
+    ? `(${allowed}) AND ${topOfMindObservationPushGateSql(`${alias}.project`)}`
+    : allowed;
 }
 
 export function frozenAccountAllowedSql(
@@ -98,7 +122,12 @@ export function frozenAccountAllowedSql(
       OR (${outboxAlias}.deleted = 1 AND ${asMs(`${outboxAlias}.created_at_epoch`)} > ${uploadAfterEpochMs})
     )`);
   }
-  return clauses.length > 0 ? clauses.join(' AND ') : '1';
+  const allowed = allowedOrOwnedSql(db, clauses, kind, `${outboxAlias}.origin_local_id`);
+  // A saved snapshot of a top-of-mind observation waits like the native row. A
+  // tombstone carries no project or content, so it is not held.
+  return kind === 'observation' && hasSqliteTable(db, 'sync_state')
+    ? `(${allowed}) AND (${outboxAlias}.deleted = 1 OR ${topOfMindObservationPushGateSql(`CASE WHEN json_valid(${outboxAlias}.body) THEN json_extract(${outboxAlias}.body, '$.payload.project') END`)})`
+    : allowed;
 }
 
 export interface SyncQueueFlags {

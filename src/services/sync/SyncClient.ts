@@ -63,7 +63,9 @@ import { isLoopbackHostname } from '../../shared/worker-url.js';
 import { ResponseBodyTooLargeError } from '../../shared/capped-error-body.js';
 import type { SyncDownloadStatus } from '../../shared/viewer-sync-status.js';
 import type { SyncApply, SyncOp, UndecodableOp } from './SyncApply.js';
-import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER, TOP_OF_MIND_CATCH_UP_ONLY } from './sync-capabilities.js';
+import {
+  SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER, TOP_OF_MIND_CATCH_UP_ONLY, TOP_OF_MIND_OBSERVATIONS_CATCH_UP_ONLY,
+} from './sync-capabilities.js';
 import { TOP_OF_MIND_PROJECT } from '../work-view/top-of-mind-lists.mjs';
 import { readSyncErrorBody, readSyncJson } from './http-body.js';
 import {
@@ -138,6 +140,23 @@ export function decodeChanges(values: unknown[]): Array<SyncOp | UndecodableOp> 
       };
     }
   });
+}
+
+/**
+ * True for an op an `only=top-of-mind-observations` page may carry: an
+ * observation under the top-of-mind project, an observation tombstone, or a
+ * change this build cannot decode (set aside like any other).
+ */
+function isTopOfMindObservationCatchUpOp(op: SyncOp | UndecodableOp): boolean {
+  if ('undecodable' in op) return true;
+  if (op.kind !== 'observation') return false;
+  if (op.deleted === true) return true;
+  try {
+    const payload = JSON.parse(op.body) as { project?: unknown } | null;
+    return payload !== null && typeof payload === 'object' && payload.project === TOP_OF_MIND_PROJECT;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -368,6 +387,9 @@ export class SyncClient {
    */
   private topOfMindCatchUp: 'unchecked' | 'pending' | 'done' = 'unchecked';
   private topOfMindCatchUpTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The same one-time catch-up for top-of-mind observations (docs/architecture/top-of-mind.md). */
+  private topOfMindObservationsCatchUp: 'unchecked' | 'pending' | 'done' = 'unchecked';
+  private topOfMindObservationsCatchUpTimer: ReturnType<typeof setTimeout> | null = null;
 
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Pending min-gap follow-up pull (page cap, unmet announced head, pre-join cycle). */
@@ -548,6 +570,10 @@ export class SyncClient {
     if (this.followUpPullTimer) {
       clearTimeout(this.followUpPullTimer);
       this.followUpPullTimer = null;
+    }
+    if (this.topOfMindObservationsCatchUpTimer) {
+      clearTimeout(this.topOfMindObservationsCatchUpTimer);
+      this.topOfMindObservationsCatchUpTimer = null;
     }
     if (this.topOfMindCatchUpTimer) {
       clearTimeout(this.topOfMindCatchUpTimer);
@@ -763,6 +789,7 @@ export class SyncClient {
     // Before this cycle moves the cursor: a database still at cursor 0 gets
     // every top-of-mind row from the main pull itself.
     this.checkTopOfMindCatchUp();
+    this.checkTopOfMindObservationsCatchUp();
     // Catch-up accounting: only a cycle that began after the current join
     // can prove the gap since the socket was down is closed.
     const liveGenerationAtStart = this.socketLive ? this.liveGeneration : null;
@@ -867,6 +894,7 @@ export class SyncClient {
       this.httpCaughtUp = succeeded && reachedHead;
       this.settleRealtimeCatchUp(liveGenerationAtStart, succeeded, reachedHead, hitPageCap);
       if (succeeded) this.scheduleTopOfMindCatchUp();
+      if (succeeded) this.scheduleTopOfMindObservationsCatchUp();
     }
   }
 
@@ -970,6 +998,104 @@ export class SyncClient {
     } catch (error) {
       try {
         logger.warn('SYNC_CLIENT', 'Top-of-mind catch-up failed; the next start retries', { pages, applied },
+          error instanceof Error ? error : new Error(String(error)));
+      } catch { /* never propagate */ }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // One-time top-of-mind observation catch-up (docs/architecture/top-of-mind.md)
+  //
+  // The hub holds top-of-mind observations back from a pull without
+  // `top-of-mind-observations` (17.20.x and older), and the cursor moves past
+  // their stand-ins, which those builds set aside. A database that holds such
+  // a stand-in lacks those observations below its cursor: once per database,
+  // after the first successful pull of a process and a short delay, page
+  // `only=top-of-mind-observations` from 0 and apply those ops without moving
+  // the cursor. A database with no such stand-in was never held from: it is
+  // marked done at once. An older hub (400/404, or a page that is not only
+  // top-of-mind observations) and any failure leave the marker unset.
+  // -------------------------------------------------------------------------
+
+  private checkTopOfMindObservationsCatchUp(): void {
+    if (this.topOfMindObservationsCatchUp !== 'unchecked') return;
+    try {
+      if (this.apply.hasTopOfMindObservationsCatchUp()) {
+        this.topOfMindObservationsCatchUp = 'done';
+      } else if (this.apply.getCursor() === '0' || !this.apply.hasTopOfMindObservationStandIns()) {
+        this.apply.markTopOfMindObservationsCatchUp();
+        this.topOfMindObservationsCatchUp = 'done';
+      } else {
+        this.topOfMindObservationsCatchUp = 'pending';
+      }
+    } catch (error) {
+      this.topOfMindObservationsCatchUp = 'done';
+      logger.debug('SYNC_CLIENT', 'Top-of-mind observation catch-up check failed; the next start retries', {},
+        error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  private scheduleTopOfMindObservationsCatchUp(): void {
+    if (this.stopped || this.topOfMindObservationsCatchUp !== 'pending' || this.topOfMindObservationsCatchUpTimer) return;
+    const timer = setTimeout(() => {
+      this.topOfMindObservationsCatchUpTimer = null;
+      void this.runTopOfMindObservationsCatchUp();
+    }, this.topOfMindCatchUpDelayMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this.topOfMindObservationsCatchUpTimer = timer;
+  }
+
+  /** Never throws. One attempt per process; the marker is set only when every page applied. */
+  private async runTopOfMindObservationsCatchUp(): Promise<void> {
+    if (this.stopped || this.topOfMindObservationsCatchUp !== 'pending') return;
+    if (this.authPausedUntil > this.now() || this.transientRetryAt > this.now()) return;
+    this.topOfMindObservationsCatchUp = 'done';
+    let since = '0';
+    let applied = 0;
+    let pages = 0;
+    try {
+      for (;;) {
+        if (this.stopped) return;
+        const res = await this.fetchImpl(
+          `${this.hubUrl}/v1/sync/changes?since=${since}&limit=${this.pageLimit}&only=${TOP_OF_MIND_OBSERVATIONS_CATCH_UP_ONLY}`,
+          {
+            method: 'GET',
+            redirect: 'error',
+            headers: this.hubHeaders(),
+            signal: AbortSignal.timeout(this.requestTimeoutMs),
+          },
+        );
+        if (res.status === 400 || res.status === 404) {
+          await readSyncErrorBody(res).catch(() => '');
+          logger.debug('SYNC_CLIENT', 'Sync hub has no top-of-mind observation catch-up yet; the next start asks again', { status: res.status });
+          return;
+        }
+        if (!res.ok) {
+          const body = await readSyncErrorBody(res).catch(() => '');
+          throw new SyncRequestError(res.status, 'sync hub top-of-mind observation catch-up', body);
+        }
+        const page = await readSyncJson<ChangesPage | null>(res);
+        if (!page || page.protocol_version !== 2 || !Array.isArray(page.ops) || typeof page.more !== 'boolean') {
+          throw new Error('sync hub top-of-mind observation catch-up: malformed /changes response');
+        }
+        const epoch = assertCanonicalDecimal(page.epoch);
+        if (this.stopped) return;
+        const ops = decodeChanges(page.ops);
+        if (!ops.every(isTopOfMindObservationCatchUpOp)) {
+          logger.debug('SYNC_CLIENT', 'Sync hub ignored only=top-of-mind-observations; the next start asks again');
+          return;
+        }
+        applied += this.apply.applyOps(ops, { epoch, keepCursor: true }).applied;
+        pages++;
+        if (!page.more) break;
+        if (ops.length === 0) throw new Error('sync hub top-of-mind observation catch-up: empty page with more=true');
+        since = ops[ops.length - 1].seq;
+      }
+      this.apply.markTopOfMindObservationsCatchUp();
+      logger.info('SYNC_CLIENT', 'Fetched the top-of-mind observations the sync hub held back from this computer', { pages, applied });
+    } catch (error) {
+      try {
+        logger.warn('SYNC_CLIENT', 'Top-of-mind observation catch-up failed; the next start retries', { pages, applied },
           error instanceof Error ? error : new Error(String(error)));
       } catch { /* never propagate */ }
     }

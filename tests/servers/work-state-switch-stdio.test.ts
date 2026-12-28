@@ -178,13 +178,29 @@ describe('CLAUDE_MEM_WORK_STATE_ENABLED over stdio (#4606)', () => {
 describe('MCP server instructions over stdio', () => {
   it('hands the host the work-state rule, then the memory guidance, at initialize', async () => {
     await withServer({}, async (client) => {
-      expect(client.getInstructions()).toBe(mcpServerInstructions({ runtime: 'worker', workStateEnabled: true, memoryInstructionsEnabled: true }));
+      // withServer sets CLAUDE_MEM_WORKER_AUTOSTART=false, so the server omits npx claude-mem restart.
+      expect(client.getInstructions()).toBe(mcpServerInstructions({
+        runtime: 'worker',
+        workStateEnabled: true,
+        memoryInstructionsEnabled: true,
+        workerManagedExternally: true,
+      }));
+      expect(client.getInstructions()).not.toContain('npx claude-mem restart');
       expect(client.getInstructions()).toStartWith('# Work state: your to-do lists and working state');
       expect(client.getInstructions()).toContain('Search Claude-Mem first');
       const search = (await client.listTools()).tools.find(tool => tool.name === 'search');
       expect(search?.description).toContain('Search Claude-Mem first');
     });
-  }, 20_000);
+    await withServer({ CLAUDE_MEM_WORKER_AUTOSTART: 'true' }, async (client) => {
+      expect(client.getInstructions()).toBe(mcpServerInstructions({
+        runtime: 'worker',
+        workStateEnabled: true,
+        memoryInstructionsEnabled: true,
+        workerManagedExternally: false,
+      }));
+      expect(client.getInstructions()).toContain('npx claude-mem restart');
+    });
+  }, 30_000);
 
   it('leaves out each part its setting turns off', async () => {
     await withServer({ CLAUDE_MEM_WORK_STATE_ENABLED: 'false' }, async (client) => {

@@ -51,6 +51,16 @@ summaries from the export attach to that existing session. If it has no memory
 session ID yet, the import registers the exported ID before adding those memories.
 Re-importing the same export still skips the memories already restored.
 
+Newly imported observations and summaries keep their Git commit and branch
+when available. With branch-scoped memory on, work unique to an unmerged
+local branch stays out of searches on other branches. A memory stays visible
+if it has no commit, the local repository doesn't know the commit, or the
+worker cannot read the checkout. Re-importing a backup won't add missing
+branch information to memories you already restored.
+
+Newly imported prompts also keep which thread sent them, so the compaction
+note can still quote a restored session's own requests.
+
 Large files are sent in multiple requests within the worker's 5 MiB JSON body
 limit, measured in UTF-8 bytes. Parent sessions are imported first, and later
 requests use the local session identities returned by the worker. Use a worker
@@ -94,7 +104,10 @@ npx tsx scripts/export-memories.ts "progressive disclosure" progressive-disclosu
 **Parameters:**
 1. `<query>` - Search query (uses hybrid semantic + full-text search)
 2. `<output-file>` - Output JSON file path
-3. `--project=name` - Optional: filter results to a specific project
+3. `--project=name` or `--project name` - Filter results to a single project. Omit this option to include all projects.
+
+A missing or blank project name, a repeated `--project`, or an unknown option
+stops the export before it searches or replaces the output file.
 
 **Example Output:**
 ```

@@ -7,11 +7,13 @@ import { resolveOpenAICompatPreset, type OpenAICompatPreset } from '../../shared
 import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
 import {
+  MAX_FALLBACK_MODELS,
   describeProfileKeySelectionProblem,
   parseOpenAICompatProfiles,
   safeProfileNameForLog,
   selectProfileKeys,
 } from '../../shared/openai-compat-profiles.js';
+export { MAX_FALLBACK_MODELS };
 import { redactUserinfo } from '../../shared/openai-compat-session-endpoints.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
 import { normalizeEndpointForScope, resolveQuotaCooldownMs } from '../../shared/quota-cooldown.js';
@@ -26,9 +28,6 @@ import {
   paidSendOutcomeOf,
 } from './provider-errors.js';
 
-// Bounds the CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS list read from settings, so a pasted list cannot make every
-// refusal walk an unbounded candidate set; extra ids are dropped with a warning.
-export const MAX_FALLBACK_MODELS = 8;
 // Bounds the in-memory target-cooldown map (endpoint x model x key pool). Expired entries go first; when every
 // entry is still active, the one closest to expiry is dropped with a warning, never silently.
 export const MAX_TARGET_COOLDOWNS = 64;
@@ -47,6 +46,7 @@ export interface FailoverTargetConfig {
   failoverSecondary?: boolean;
   profileName?: string;
   profileKeyIndexes?: readonly number[];
+  profileFallbackModels?: readonly string[];
   extraBody?: Record<string, unknown>;
 }
 
@@ -239,6 +239,7 @@ export function resolveOpenAICompatFallbackConfig(
       failoverSecondary: true,
       profileName: profile.name,
       ...(profile.keyIndexes ? { profileKeyIndexes: profile.keyIndexes } : {}),
+      ...(profile.fallbackModels !== undefined ? { profileFallbackModels: [...profile.fallbackModels] } : {}),
       ...(profile.extraBody ? { extraBody: { ...profile.extraBody } } : {}),
     };
   }
@@ -470,16 +471,22 @@ export function buildFailoverCandidates<T extends FailoverTargetConfig>(
     return [primary];
   }
   const candidates: T[] = [primary];
-  const fallbackModels = parseOpenAICompatFallbackModels(
-    settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS,
-    primary.model,
-  );
-  for (const model of fallbackModels) {
+  // An explicit profile fallbackModels field (including []) takes precedence over the global list.
+  const primaryFallbacks = primary.profileFallbackModels !== undefined
+    ? primary.profileFallbackModels.filter((model) => model !== primary.model)
+    : parseOpenAICompatFallbackModels(settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS, primary.model);
+  for (const model of primaryFallbacks) {
     candidates.push({ ...primary, model });
   }
   const secondary = resolveOpenAICompatFallbackConfig(settings, primary);
   if (secondary) {
     candidates.push(secondary as T);
+    if (secondary.profileFallbackModels && secondary.profileFallbackModels.length > 0) {
+      for (const model of secondary.profileFallbackModels) {
+        if (model === secondary.model) continue;
+        candidates.push({ ...(secondary as T), model });
+      }
+    }
   }
   return candidates;
 }

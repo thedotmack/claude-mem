@@ -1,5 +1,5 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
-import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
+import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubstringClause, matchNamedFiles, substringTerms, viewerRecordIdText } from './search-query.js';
 import {
   SEARCH_STOP_WORDS, computeWorkspaceCommonTokens, conceptSiblings, countMatchedTopicTerms,
   foldDiacritics, isPriorDecisionQuery, queryTopicTerms, reorderDecisionChains,
@@ -35,7 +35,7 @@ import {
   SchemaNewerThanBinaryError,
 } from './connection.js';
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
-import { promptSearchProjectScopeSql, searchProjectScopeSql } from './search-project-scope.js';
+import { searchProjectScopeSql } from './search-project-scope.js';
 import { pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
@@ -155,6 +155,8 @@ type AnyTermFtsTable = 'observations_fts' | 'session_summaries_fts';
 export interface KeywordSearchResult<T> {
   rows: T[];
   widened: boolean;
+  /** Ordered observation IDs per decision in the bounded keyword window, for hybrid ranking. */
+  decisionChains?: number[][];
 }
 
 /** Rows of an FTS table holding a word, and the table's row count, for one any-term query. */
@@ -407,7 +409,8 @@ export class SessionSearch {
     filters: VectorScopeFilters,
     params: any[],
     tableAlias: string = 'o',
-    requireCriterion = false
+    requireCriterion = false,
+    excludeTopOfMind = true,
   ): string {
     const conditions: string[] = [];
 
@@ -498,6 +501,8 @@ export class SessionSearch {
     const scope = searchProjectScopeSql(tableAlias, {
       ...filters,
       viewerSearch: filters.viewerSearch && (!requireCriterion || conditions.length > 0),
+      // Outside the viewer only observations need it: top of mind writes no summaries or prompts.
+      defaultExclusion: (!requireCriterion || conditions.length > 0) && (filters.viewerSearch === true || (tableAlias === 'o' && excludeTopOfMind)),
     }, { includeMerged: true });
     if (scope) {
       conditions.push(scope.sql);
@@ -840,7 +845,8 @@ export class SessionSearch {
 
     const scoped = kind === 'summary' ? { ...filters, type: undefined, concepts: undefined } : filters;
     const alias = kind === 'summary' ? 's' : 'o';
-    const where = this.buildFilterClause(scoped, params, alias);
+    // Top of mind's observations are never embedded, so a vector scope needs no clause for them.
+    const where = this.buildFilterClause(scoped, params, alias, false, false);
     if (!where) return undefined;
     const table = kind === 'summary' ? 'session_summaries' : 'observations';
     return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
@@ -876,7 +882,10 @@ export class SessionSearch {
     offset: number,
   ): ObservationSearchResult[] {
     const { viewerSearch = false } = filters;
-    const match = indexedMemorySubstringClause(this.db, 'observations', 'o', query, viewerSearch);
+    // The viewer's columns include the file lists. A query with non-ASCII case is rechecked against the text alone.
+    const named = viewerSearch || hasUnicodeCase(query) ? null
+      : matchNamedFiles(query, words => indexedMemorySubstringClause(this.db, 'observations', 'o', words));
+    const match = named ?? indexedMemorySubstringClause(this.db, 'observations', 'o', query, viewerSearch);
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
     const relevance = this.substringRelevanceOrder(query, 'o', filters, orderBy, { title: 3, subtitle: 2, narrative: 1, facts: 1, text: 0.5 });
@@ -999,24 +1008,35 @@ export class SessionSearch {
       }
 
       const isRelevance = orderBy === 'relevance';
+      const decisionChains: number[][] = [];
+      const named = matchNamedFiles(query, words => ({
+        clause: 'o.id IN (SELECT rowid FROM observations_fts WHERE observations_fts MATCH ?)',
+        params: [SessionSearch.buildFTSMatchQuery(words)],
+      }));
+      // Text matches keep their rank. Observations that only read or changed a named file follow, newest first.
+      const readRows = (count: number, start: number) => (named
+        ? this.searchFtsWithSubstrings(
+            'observations_fts', 'observations o', 'o', named,
+            filterClause, params, isRelevance ? undefined : orderClause, count, start,
+          ) ?? []
+        : this.db.prepare(sql).all(...params, count, start)) as Array<ObservationSearchResult & { metadata?: unknown }>;
 
       let exactRows: Array<ObservationSearchResult & { metadata?: unknown }> | null;
       try {
         if (isRelevance) {
-          exactRows = this.queryWithDecisionChainOrdering<ObservationSearchResult & { metadata?: unknown }>(
-            sql,
-            params,
+          exactRows = this.queryWithDecisionChainOrdering(
+            readRows,
             limit,
             offset,
             headRows => reorderDecisionChains(
               headRows.map(row => ({ row, score: 1 })),
               query,
-              { isExactMatch: true },
+              { isExactMatch: true, orderedChains: decisionChains },
             ).map(entry => entry.row),
           );
         } else {
-          const rows = this.db.prepare(sql).all(...params, limit, offset) as Array<ObservationSearchResult & { metadata?: unknown }>;
-          exactRows = (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...params, 1, 0).length > 0))
+          const rows = readRows(limit, offset);
+          exactRows = (rows.length > 0 || (offset > 0 && readRows(1, 0).length > 0))
             ? rows
             : null;
         }
@@ -1026,7 +1046,11 @@ export class SessionSearch {
       }
       // An empty page past the end of real FTS matches stays empty.
       if (exactRows !== null) {
-        return { rows: exactRows.map(row => SessionSearch.projectObservationRow(row)), widened: false };
+        return {
+          rows: exactRows.map(row => SessionSearch.projectObservationRow(row)),
+          widened: false,
+          ...(decisionChains.length > 0 && { decisionChains }),
+        };
       }
       // No FTS match at all. unicode61 folds a Latin run glued to ideographs (`payload优先使用LLM`)
       // into one token that no FTS term can reach, so answer by substring, the same way queries in
@@ -1040,11 +1064,15 @@ export class SessionSearch {
       const { topicTokens, workspaceWords } = this.queryTopicContext(query, filters);
       const widenedRows = topicTokens.length > 0
         ? this.searchObservationTopics<ObservationSearchResult & { metadata?: unknown }>(
-            sql, query, topicTokens, workspaceWords, params, limit, offset, isRelevance,
+            sql, query, topicTokens, workspaceWords, params, limit, offset, isRelevance, decisionChains,
           )
         : this.searchFtsAnyTerm<ObservationSearchResult & { metadata?: unknown }>(sql, query, params, limit, offset, 'observations_fts');
       if (widenedRows) {
-        return { rows: widenedRows.map(row => SessionSearch.projectObservationRow(row)), widened: true };
+        return {
+          rows: widenedRows.map(row => SessionSearch.projectObservationRow(row)),
+          widened: true,
+          ...(decisionChains.length > 0 && { decisionChains }),
+        };
       }
       return { rows: substringRows, widened: false };
     }
@@ -1256,8 +1284,7 @@ export class SessionSearch {
    * with zero missed or duplicated rows. Returns null when the query matches nothing.
    */
   private queryWithDecisionChainOrdering<T extends ObservationSearchResult & { metadata?: unknown }>(
-    sql: string,
-    queryParams: readonly any[],
+    readRows: (count: number, start: number) => T[],
     limit: number,
     offset: number,
     reorder: (rows: T[]) => T[],
@@ -1267,8 +1294,8 @@ export class SessionSearch {
     const windowSize = SessionSearch.DECISION_CHAIN_REORDER_WINDOW;
 
     if (start >= windowSize) {
-      const tailRows = this.db.prepare(sql).all(...queryParams, take, start) as T[];
-      if (tailRows.length > 0 || this.db.prepare(sql).all(...queryParams, 1, 0).length > 0) {
+      const tailRows = readRows(take, start);
+      if (tailRows.length > 0 || readRows(1, 0).length > 0) {
         return tailRows;
       }
       return null;
@@ -1277,7 +1304,7 @@ export class SessionSearch {
     // One statement reads the window and whatever the page needs past it, so a note saved meanwhile
     // cannot shift a row between two reads and repeat or drop it within the page.
     const end = start + take;
-    const rows = this.db.prepare(sql).all(...queryParams, Math.max(windowSize, end), 0) as T[];
+    const rows = readRows(Math.max(windowSize, end), 0);
     if (rows.length === 0) return null;
 
     const head = rows.slice(0, windowSize);
@@ -1300,6 +1327,7 @@ export class SessionSearch {
     limit: number,
     offset: number,
     isRelevance: boolean,
+    decisionChains: number[][],
   ): T[] | null {
     const queryTokens = (query.match(/\S+/g) ?? []).filter(token => /[\p{L}\p{N}]/u.test(token));
     if (queryTokens.length === 2 && topicTokens.length === 2) return null;
@@ -1320,14 +1348,13 @@ export class SessionSearch {
       const topicParams = [kept.map(term => `"${term.replace(/"/g, '""')}"`).join(' OR '), ...params.slice(1)];
       if (isRelevance) {
         const reordered = this.queryWithDecisionChainOrdering<T>(
-          sql,
-          topicParams,
+          (count, start) => this.db.prepare(sql).all(...topicParams, count, start) as T[],
           limit,
           offset,
           headRows => reorderDecisionChains(
             headRows.map(row => ({ row, score: countMatchedTopicTerms(row, topicTokens) })),
             query,
-            { isExactMatch: false, qTopicToks: topicTokens, wsCommon: workspaceWords },
+            { isExactMatch: false, qTopicToks: topicTokens, wsCommon: workspaceWords, orderedChains: decisionChains },
           ).map(entry => entry.row),
         );
         if (reordered !== null) return reordered;
@@ -1696,7 +1723,8 @@ export class SessionSearch {
   }
 
   private addPromptScope(scopeFilters: VectorScopeFilters, conditions: string[], params: any[]): void {
-    const scope = promptSearchProjectScopeSql(this.db, scopeFilters);
+    // Top of mind writes no prompts, so only the viewer's exclusion applies here.
+    const scope = searchProjectScopeSql('s', { ...scopeFilters, defaultExclusion: scopeFilters.viewerSearch === true }, { includeMerged: false });
     if (scope) {
       conditions.push(scope.sql);
       params.push(...scope.params);

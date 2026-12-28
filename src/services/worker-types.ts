@@ -79,6 +79,8 @@ export interface ActiveSession {
   consecutiveInvalidOutputs: number;
   /** The claimed message ids `consecutiveInvalidOutputs` counts against. */
   invalidOutputBatchKey?: string | null;
+  /** Billed provider output failures in a row, across batches. A valid answer resets it (OutputRecovery). */
+  consecutiveProviderOutputFailures?: number;
   /**
    * Replies in a row that drifted off the observation schema and were salvaged
    * (#3461). Reaching ResponseProcessor's limit ends the generation so the next
@@ -318,6 +320,8 @@ export interface ActiveSession {
 }
 
 export interface PendingMessage {
+  /** Captured project, frozen before a live session can change checkout. */
+  captureProject?: string;
   /** Privacy-checked at ingest, before a newer prompt can replace session.userPrompt. */
   userRequest?: string;
   mediaRefs?: MediaAttachmentRef[];
@@ -345,6 +349,7 @@ export interface PendingMessageWithId extends PendingMessage {
 }
 
 export interface ObservationData {
+  captureProject?: string;
   userRequest?: string;
   mediaRefs?: MediaAttachmentRef[];
   mediaEventKey?: string;

@@ -9,15 +9,15 @@ import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsMan
 
 describe('claudeProviderOptionLabel', () => {
   it('labels each auth method the settings validator accepts', () => {
-    expect(claudeProviderOptionLabel('subscription')).toBe('Claude (uses your Claude account)');
-    expect(claudeProviderOptionLabel('api-key')).toBe('Claude (uses an API key)');
-    expect(claudeProviderOptionLabel('gateway')).toBe('Claude (via a gateway)');
-    expect(claudeProviderOptionLabel('cli')).toBe('Claude (via Claude Code CLI)');
+    expect(claudeProviderOptionLabel('subscription')).toBe('Claude (configured for account login)');
+    expect(claudeProviderOptionLabel('api-key')).toBe('Claude (configured for an API key)');
+    expect(claudeProviderOptionLabel('gateway')).toBe('Claude (configured for a gateway)');
+    expect(claudeProviderOptionLabel('cli')).toBe('Claude (configured for Claude Code CLI)');
   });
 
   it('falls back to the subscription wording for missing and unknown values', () => {
     for (const value of [undefined, '', 'bogus']) {
-      expect(claudeProviderOptionLabel(value as string | undefined)).toBe('Claude (uses your Claude account)');
+      expect(claudeProviderOptionLabel(value)).toBe('Claude (configured for account login)');
     }
   });
 });

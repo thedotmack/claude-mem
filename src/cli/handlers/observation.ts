@@ -4,6 +4,7 @@
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import { spoolHookEvent } from '../spool-hook-event.js';
+import { unconfirmedCodexSubmit } from './codex-unconfirmed-submit.js';
 import { logger } from '../../utils/logger.js';
 import { getRedactionConfig, redactCredentialReaderResponse } from '../../utils/redaction.js';
 import { logSafeToolSummary } from '../../utils/tag-stripping.js';
@@ -38,6 +39,7 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
   // #6996: only the opt-in changes the shape; undefined keeps the old payload.
   const observerClaudeConfigDir = observerConfigDirForHook(loadFromFileOnce());
   spoolHookEvent('observation', {
+    ...unconfirmedCodexSubmit(input),
     contentSessionId: input.sessionId,
     platformSource,
     telemetryPlatformSource: workStatePlatform(input.platform),

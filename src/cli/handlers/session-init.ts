@@ -2,6 +2,8 @@
 // HookResult and MUST NOT call process.stderr.write / process.stdout.write /
 // console.* / process.exit. logger.* calls are DIAGNOSTIC; thrown errors are
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
+import { createHash } from 'node:crypto';
+import { noteCodexSubmit } from './codex-unconfirmed-submit.js';
 import { repositoryRecall } from '../../shared/repository-recall.js';
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import {
@@ -207,6 +209,8 @@ interface TopOfMindQuery {
   platformSource: string;
   agentId?: string;
   observerClaudeConfigDir?: string | null;
+  /** The prompt's number in its session, so a miss can name the prompt without storing it. */
+  promptNumber?: number;
 }
 
 /**
@@ -258,13 +262,6 @@ const sessionInit = {
 
     if (!dependencies.shouldTrackProject(cwd)) {
       logger.info('HOOK', 'Project excluded from tracking', { cwd });
-      return { continue: true, suppressOutput: true };
-    }
-
-    if (rawPrompt && isInternalProtocolPayload(rawPrompt)) {
-      logger.debug('HOOK', 'session-init: skipping internal protocol payload', {
-        preview: rawPrompt.slice(0, 80),
-      });
       return { continue: true, suppressOutput: true };
     }
 
@@ -327,6 +324,10 @@ const sessionInit = {
     // the text the human submitted, where `prompt` may be a tool result or a
     // hook send that merely reuses this event.
     const effectivePrompt = submittedPrompt ?? rawPrompt;
+    if (effectivePrompt && isInternalProtocolPayload(effectivePrompt)) {
+      logger.debug('HOOK', 'session-init: skipping internal protocol payload', { sessionId });
+      return { continue: true, suppressOutput: true };
+    }
     const prompt = (!effectivePrompt || !effectivePrompt.trim()) ? '[media prompt]' : effectivePrompt;
 
     const projectContext = getProjectContext(cwd);
@@ -403,6 +404,12 @@ const sessionInit = {
     }
 
     logger.debug('HOOK', 'session-init: Calling /api/sessions/init', { contentSessionId: sessionId, project });
+    // A retry has the same turn and body. Steering can submit a different
+    // body in one turn, and separate turns may repeat exactly the same text.
+    const nativePromptId = platformSource === 'codex' && input.turnId && /^[\w-]{1,128}$/.test(input.turnId)
+      ? 'codex-turn:' + input.turnId + ':' +
+        createHash('sha256').update(input.turnId).update('\0').update(prompt).digest('hex')
+      : undefined;
     const initTimeoutMs = remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs);
     if (initTimeoutMs < SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) {
       logger.warn('HOOK', 'session-init: skipping the worker call because the prompt budget is spent', {
@@ -411,6 +418,7 @@ const sessionInit = {
         remainingMs: initTimeoutMs,
       });
       if (requireRecordedPrompt) throw new SessionPromptNotRecordedError('budget_exhausted');
+      noteCodexSubmit(input, nativePromptId, false);
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
@@ -422,6 +430,7 @@ const sessionInit = {
         project,
         prompt,
         platformSource,
+        ...(nativePromptId ? { nativePromptId } : {}),
         telemetryPlatformSource: workStatePlatform(input.platform),
         telemetryPromptEpochMs,
         eventOccurredAtEpochMs,
@@ -440,9 +449,16 @@ const sessionInit = {
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       },
       workerSessionInitOptions(platformSource, initTimeoutMs),
-    );
+    ).catch(error => {
+      if (!requireRecordedPrompt) noteCodexSubmit(input, nativePromptId, false);
+      throw error;
+    });
 
-    if (dependencies.isWorkerFallback(initResult)) {
+    const fallback = dependencies.isWorkerFallback(initResult);
+    if (!requireRecordedPrompt) {
+      noteCodexSubmit(input, nativePromptId, !fallback && typeof initResult?.sessionDbId === 'number');
+    }
+    if (fallback) {
       if (requireRecordedPrompt) {
         throw new SessionPromptNotRecordedError('reason' in initResult ? initResult.reason : 'worker_fallback');
       }
@@ -549,6 +565,7 @@ const sessionInit = {
         platformSource,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
+        ...(Number.isSafeInteger(promptNumber) && promptNumber > 0 ? { promptNumber } : {}),
       }, sessionInitStartedAt, sessionInitTimeoutMs);
       if (topOfMind) additionalContext = [additionalContext, topOfMind].filter(Boolean).join('\n\n');
     }

@@ -590,6 +590,32 @@ describe('Codex provider integration', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  for (const [stage, charged] of [['thread/start', 0], ['turn/start', 1]] as const) {
+    it(`charges ${charged} paid sends when a hook runs during ${stage}`, async () => {
+      const provider = new CodexProvider(null as any, null as any) as any;
+      const sent = stubCompletedAppServerTurns(provider, ['unused']);
+      for (const client of provider.appServer.clients) {
+        const answer = client.request;
+        client.request = (method: string) => {
+          if (method !== stage) return answer(method);
+          sent.push(method);
+          return new Promise((resolve, reject) => {
+            client.pending.set(1, { resolve, reject });
+            client.handleNotification('hook/started', { run: { status: 'running' } });
+          });
+        };
+      }
+      const { PaidSendBudget } = await import('../../src/services/worker/paid-send-budget.js');
+      const budget = new PaidSendBudget(1, 2);
+      const error = await provider.query([{ role: 'user', content: 'input' }], config, undefined, undefined, budget)
+        .catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ kind: 'setup_required' });
+      expect(sent.filter(method => method === stage)).toHaveLength(1);
+      expect(budget.spentPaidSends).toBe(charged);
+      await provider.close();
+    });
+  }
+
   it('uses the shared LLM deadline, or the caller\'s own (the field pass)', async () => {
     const provider = new CodexProvider(null as any, null as any) as any;
     const turn = mock(async () => ({ content: 'ok' }));
@@ -607,6 +633,37 @@ describe('Codex provider integration', () => {
     expect((turn.mock.calls[1] as any)[0].timeoutMs).toBe(9000);
   });
 
+  it('retires only a deadline-stalled client before its next job, without resending', async () => {
+    process.env.CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS = '1';
+    const provider = new CodexProvider(null as any, null as any) as any;
+    expect(provider.appServer.clients).toHaveLength(1);
+    const client = provider.appServer.clients[0];
+    const order: string[] = [];
+    client.recycle = mock(async () => {
+      await Bun.sleep(10);
+      order.push('retired');
+    });
+    client.runTurn = mock(async ({signal}: any) => {
+      if (order.length) {
+        order.push('next');
+        return { content: 'ok' };
+      }
+      order.push('stalled');
+      return new Promise((_, reject) => signal.addEventListener('abort',
+        () => reject(new Error('Codex app-server turn aborted')), { once: true }));
+    });
+    const { PaidSendBudget } = await import('../../src/services/worker/paid-send-budget.js');
+    const budget = new PaidSendBudget(1, 2);
+    const first = provider.query([{ role: 'user', content: 'input' }], config, undefined, 30, budget);
+    const next = provider.query([{ role: 'user', content: 'next' }], config);
+    await expect(first).rejects.toThrow('deadline');
+    await next;
+    expect(order).toEqual(['stalled', 'retired', 'next']);
+    expect(client.runTurn).toHaveBeenCalledTimes(2);
+    expect(budget.spentPaidSends).toBe(1);
+    await provider.close();
+  });
+
   for (const source of ['session', 'caller'] as const) {
     it(`cancels the native request when the ${source} signal aborts`, async () => {
       const provider = new CodexProvider(null as any, null as any) as any;
@@ -614,6 +671,8 @@ describe('Codex provider integration', () => {
       const c = { ...config };
       provider.prepareSessionExtras(s, c);
       const caller = new AbortController();
+      const recycled = mock(async () => {});
+      for (const client of provider.appServer.clients) client.recycle = recycled;
       let started!: () => void;
       let nativeSignal: AbortSignal | undefined;
       const ready = new Promise<void>(resolve => { started = resolve; });
@@ -628,6 +687,7 @@ describe('Codex provider integration', () => {
       else caller.abort(new Error('field deadline'));
       await expect(result).rejects.toThrow('Aborted');
       expect(nativeSignal?.aborted).toBe(true);
+      expect(recycled).not.toHaveBeenCalled();
     });
   }
 

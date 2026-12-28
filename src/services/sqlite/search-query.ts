@@ -34,6 +34,51 @@ export function buildSubstringClause(query: string, columns: string[], viewerSea
   return { clause: `(${groups.join(' AND ')})`, params };
 }
 
+// What stands around a file name: quotes, brackets, punctuation, the @ of a mention, a line number (`cart.ts:42:7`).
+// The lookbehind lets a match start only where a run of punctuation starts, so that a long run is read once.
+const AROUND_FILE_NAME = /^["'`“‘(<@]+|(?<!["'`”’)>.,;:!?])(?::[\d-]+){0,2}["'`”’)>.,;:!?]*$/gu;
+
+// Every name can read all stored paths once. A pasted listing with more names is only looked up in the text.
+const MAX_NAMED_FILES = 10;
+
+/**
+ * Matches the observations `o` that hold every word of a query that names files (`ci.yml`, `src/cart.ts`). A file name
+ * can also be the end of a path that the observation read or changed, which its text often does not mention.
+ * `inText` matches words in the text. Null when the query names no file.
+ */
+export function matchNamedFiles(
+  query: string, inText: (words: string) => { clause: string; params: string[] },
+): { clause: string; params: string[] } | null {
+  const files: { word: string; path: string }[] = [];
+  const otherWords: string[] = [];
+  for (const word of query.match(/\S+/g) ?? []) {
+    if (!/[\p{L}\p{N}]/u.test(word)) continue;
+    const name = word.replace(AROUND_FILE_NAME, '');
+    // An extension or a folder makes a file name, the dot of a version (2.1) does not.
+    // A leading ./, ../, ~/ or / does not say where the stored path begins.
+    const path = /[\\/]|\.\p{L}/u.test(name)
+      ? name.replace(/[\\/]+/g, '/').replace(/^(?:(?:~|\.{1,2})?\/)+/, '') : '';
+    if (path) files.push({ word, path });
+    else otherWords.push(word);
+  }
+  if (files.length === 0 || files.length > MAX_NAMED_FILES) return null;
+
+  const matches = files.map(({ word, path }) => {
+    const mention = inText(word);
+    const ending = path.replace(/[%_]/g, '\\$&');
+    return {
+      // The first LIKE only saves time: it rules out nearly every path before replace() has to copy it.
+      clause: `(${mention.clause} OR o.id IN (
+        SELECT observation_id FROM observation_files
+        WHERE path LIKE ? ESCAPE '\\' AND '/' || replace(path, '\\', '/') LIKE ? ESCAPE '\\'
+      ))`,
+      params: [...mention.params, `%${ending.slice(ending.lastIndexOf('/') + 1)}`, `%/${ending}`],
+    };
+  });
+  // The other words go first, so that no path is read when no text holds them.
+  if (otherWords.length > 0) matches.unshift(inText(otherWords.join(' ')));
+  return { clause: matches.map(match => match.clause).join(' AND '), params: matches.flatMap(match => match.params) };
+}
 
 export function buildFTSMatchQuery(query: string): string {
   const tokens = (query.match(/\S+/g) ?? []).filter(token => /[\p{L}\p{N}]/u.test(token));

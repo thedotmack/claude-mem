@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tomorrow, I Promise</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font:16px/1.5 system-ui,sans-serif}
+iframe{display:block;width:100%;height:100%;border:0}
+p{margin:0;height:100%;display:grid;place-items:center;text-align:center}
+a,b{color:#ffbd7a}
+.end{font-size:clamp(18px,4vw,30px)}
+</style>
+</head>
+<body>
+<script>
+// The film on its own, for the small player the invitation opens. The Mac panel
+// loads this file and writes the id in; the worker serves it to Windows with
+// the id after the #. Nothing here can be anything but a YouTube video.
+const id = [('FILM_ID'), location.hash.slice(1)].find(one => /^[\w-]{11}$/.test(one));
+const host = 'https://www.youtube-nocookie.com';
+const page = 'https://cmem.ai/me';
+let answered = false, started = false, over = false;
+// The panel reads the title and opens the page itself. A window of its own goes there.
+function failed() {
+  if (over) return;
+  over = true;
+  document.title = 'The film didn’t load';
+  if (navigator.onLine && location.hash.slice(1) === id) return location.replace(page);
+  document.body.innerHTML = '<p><span>The film didn’t load.<br><a href="' + page + '">Watch it on cmem.ai</a></span></p>';
+}
+if (!id || !navigator.onLine) failed();
+else {
+  const player = document.createElement('iframe');
+  player.title = 'Tomorrow, I Promise, the film';
+  player.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+  player.allowFullscreen = true;
+  player.referrerPolicy = 'strict-origin-when-cross-origin';
+  player.src = `${host}/embed/${id}?autoplay=1&rel=0&playsinline=1&enablejsapi=1`;
+  const say = message => player.contentWindow.postMessage(JSON.stringify({ id: 1, channel: 'widget', ...message }), host);
+  // YouTube asks some networks to sign in first, or keeps loading for good. So
+  // it gets ten seconds from its first answer to show a picture, on one clock.
+  const wait = ms => setTimeout(() => { if (!started) failed(); }, ms);
+  player.onload = () => say({ event: 'listening' });
+  addEventListener('message', ({ origin, data }) => {
+    if (origin !== host) return;
+    try {
+      const { event, info } = JSON.parse(data);
+      if (event === 'onError') return failed();
+      if (!answered) { answered = true; wait(10000); }
+      if (!started && [1, 2].includes(info?.playerState)) {
+        started = true;
+        // The captions are YouTube's own guess at the words.
+        say({ event: 'command', func: 'unloadModule', args: ['captions'] });
+      }
+      if (started && !over && info?.playerState === 0) {
+        over = true;
+        document.body.innerHTML = '<p class="end"><span>Personal AI, now in Claude-Mem.<br><b>Use /me</b></span></p>';
+      }
+    } catch { /* not for us */ }
+  });
+  document.body.append(player);
+  wait(15000);
+}
+</script>
+</body>
+</html>

@@ -7,7 +7,7 @@ export function boundedInteger(value: unknown, fallback: number, max: number): n
 }
 
 type Client = Pick<CodexAppServerClient, 'runTurn' | 'close' | 'recycle'>;
-type TurnClient = Pick<Client, 'runTurn'>;
+type TurnClient = Pick<Client, 'runTurn' | 'recycle'>;
 interface Job {
   signal?: AbortSignal;
   run: (client: TurnClient, signal: AbortSignal) => Promise<void>;

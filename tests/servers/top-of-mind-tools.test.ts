@@ -48,13 +48,15 @@ describe('top of mind MCP tools (contract names and inputs)', () => {
     expect(tool!.annotations?.readOnlyHint).not.toBe(true);
   });
 
-  it('top_of_mind_mark takes observation, kind, text, skill, status and event', () => {
+  it('top_of_mind_mark takes a rule, a tool or a how node of the graph', () => {
     const tool = tools.find(candidate => candidate.name === 'top_of_mind_mark');
     expect(tool).toBeDefined();
     const properties = tool!.inputSchema.properties ?? {};
-    expect(Object.keys(properties).sort()).toEqual(['event', 'kind', 'observation', 'skill', 'status', 'text']);
-    expect([...(tool!.inputSchema.required ?? [])].sort()).toEqual(['kind', 'observation', 'text']);
-    expect(properties.kind.enum).toEqual(['rule', 'tool']);
+    expect(Object.keys(properties).sort()).toEqual([
+      'event', 'kind', 'links', 'narrative', 'node', 'observation', 'parent', 'skill', 'sources', 'status', 'text', 'title',
+    ]);
+    expect([...(tool!.inputSchema.required ?? [])].sort()).toEqual(['kind']);
+    expect(properties.kind.enum).toEqual(['rule', 'tool', 'how']);
     expect(properties.status.enum).toEqual(['on', 'off']);
     expect(properties.event.enum).toEqual(['repeat', 'correction']);
     expect(tool!.annotations?.readOnlyHint).toBe(false);

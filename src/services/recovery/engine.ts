@@ -9,6 +9,7 @@ import { isMyFocusList } from '../work-view/my-focus.mjs';
 import { isTopOfMindList } from '../work-view/top-of-mind-lists.mjs';
 import { isMyRulesList } from '../work-view/my-rules.mjs';
 import { isSharedWorkList } from '../work-view/shared-records.mjs';
+import { resolveWorkStateClose, WORK_STATE_CLOSE_TASK_ID_FIELD } from '../worker/http/work-state-close.js';
 import { buildWorkStateGuardContext, checkWorkStateWrite } from '../worker/http/work-state-write-guard.js';
 import { buildRecoverySourceKey, computePayloadDigest, WorkStateRecoveryStore } from './recovery-store.js';
 import { getRecoverySource, listRecoverySourceIds } from './sources.js';
@@ -81,7 +82,7 @@ async function evaluateCandidateItem(
   writeGuardPath: string,
   remainingBudget: { value: number },
 ): Promise<RecoveryOutcome> {
-  const { candidate, itemIndex, listName, fields } = item;
+  const { candidate, itemIndex, listName } = item;
   const targetDir = candidate.directory.trim();
 
   if (!options.projectOverride && !targetDir) {
@@ -108,30 +109,46 @@ async function evaluateCandidateItem(
     callIndex: candidate.callIndex,
     itemIndex,
   });
-  const payloadDigest = computePayloadDigest(checkout.primary, listName, fields);
-
-  const existing = recoveryStore.checkExisting(
-    sourceKey,
-    payloadDigest,
-    checkout.primary,
-    checkout.allProjects,
-    listName,
-    fields,
-  );
-  if (existing.kind === 'already_recovered') {
-    return makeSkipOutcome(candidate, itemIndex, 'already_recovered', `Already recovered (entry #${existing.entryId ?? 'unknown'})`);
+  // Receipts identify the original call. Duplicate detection and the guard need the actual write.
+  const payloadDigest = computePayloadDigest(checkout.primary, listName, item.fields);
+  const receipt = recoveryStore.checkReceipt(sourceKey, payloadDigest);
+  if (receipt?.kind === 'already_recovered') {
+    return makeSkipOutcome(candidate, itemIndex, 'already_recovered', `Already recovered (entry #${receipt.entryId ?? 'unknown'})`);
   }
-  if (existing.kind === 'digest_mismatch') {
+  if (receipt?.kind === 'digest_mismatch') {
     return makeSkipOutcome(candidate, itemIndex, 'digest_mismatch', `Source payload changed since previous recovery for ${sourceKey}`);
   }
+
+  let fields = item.fields;
+  const closeId = fields[WORK_STATE_CLOSE_TASK_ID_FIELD];
+  if (closeId !== undefined) {
+    // Row ids are local. Neither another checkout nor a row allocated by replay proves the target.
+    if (options.projectOverride && (!targetDir || getProjectContext(targetDir).primary !== checkout.primary)) {
+      return makeSkipOutcome(candidate, itemIndex, 'invalid_args', 'Cannot recover a task id outside its original checkout');
+    }
+    if (typeof closeId === 'number' && recoveryStore.isRecoveredEntry(closeId)) {
+      return makeSkipOutcome(candidate, itemIndex, 'invalid_args', 'This id was assigned by recovery. Close the task by its exact name instead.');
+    }
+    const entries = options.store.getWorkStateEntries(checkout.allProjects, listName)
+      .filter(entry => entry.created_at_epoch <= candidate.sourceEventEpoch);
+    const close = resolveWorkStateClose(entries, checkout.primary, listName, fields);
+    if (close.kind === 'refusal') return makeSkipOutcome(candidate, itemIndex, 'invalid_args', close.reason);
+    const parsed = parseWorkStateWriteArgs({ list: listName, fields: close.fields });
+    if (parsed.kind === 'error') return makeSkipOutcome(candidate, itemIndex, 'invalid_args', parsed.message);
+    fields = close.fields;
+  }
+
+  const existing = recoveryStore.checkFields(checkout.primary, checkout.allProjects, listName, fields);
   if (existing.kind === 'already_present') {
-    return makeSkipOutcome(candidate, itemIndex, 'already_present', `Identical work_state entry already exists (#${existing.entryId})`);
+    return makeSkipOutcome(candidate, itemIndex, 'already_present', existing.entryId === null
+      ? 'Identical work_state entry already in this preview'
+      : `Identical work_state entry already exists (#${existing.entryId})`);
   }
 
   const scope = { project: checkout.primary, projects: checkout.allProjects, list: listName };
   const guard = await checkWorkStateWrite(writeGuardPath, scope, () =>
     buildWorkStateGuardContext(
-      options.store.getWorkStateEntries(checkout.allProjects, listName),
+      recoveryStore.getGuardEntries(checkout.allProjects, listName),
       scope,
       fields,
     ),
@@ -146,6 +163,7 @@ async function evaluateCandidateItem(
   remainingBudget.value--;
 
   if (!options.apply) {
+    recoveryStore.planEntry(checkout.primary, listName, fields, candidate.sourceEventEpoch);
     return {
       kind: 'planned',
       sourceKey,

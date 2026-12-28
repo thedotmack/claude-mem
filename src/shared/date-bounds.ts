@@ -4,6 +4,19 @@ import { DATE_ONLY_PATTERN, localDateBound } from './local-date-bound.js';
 const ISO_DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})/;
 const EPOCH_MS_PATTERN = /^\d{5,}$/;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const YEAR_OR_MONTH_PATTERN = /^(\d{4})(?:-(\d{2}))?$/;
+
+/**
+ * The first or last day of a year (`2025`) or month (`2025-10`), so that a range
+ * includes all of it. Any other value comes back unchanged.
+ */
+export function wholePeriodDay(value: string, boundary: 'start' | 'end'): string {
+  const match = YEAR_OR_MONTH_PATTERN.exec(value);
+  if (!match) return value;
+  const [, year, month = boundary === 'start' ? '01' : '12'] = match;
+  const day = boundary === 'start' ? '01' : new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+  return `${year}-${month}-${day}`;
+}
 
 /**
  * Convert a date-range bound to an epoch for a `created_at_epoch` comparison.
@@ -22,7 +35,7 @@ export function resolveDateBound(
   if (typeof value === 'number') return requireValidEpoch(value, value, boundary);
 
   // Trim before classification so padding cannot change which time zone applies.
-  const normalized = value.trim();
+  const normalized = wholePeriodDay(value.trim(), boundary);
   // HTTP and MCP deliver every bound as a string, so an epoch ms arrives as
   // digits. Date parsing reads only four digits as a year and returns NaN for
   // an epoch, so read anything longer as the number it is.
@@ -42,7 +55,7 @@ export function resolveDateBound(
  * calendar. `new Date("2025-02-30")` does not fail: it rolls over to March 2,
  * so a range ending on "February 30" silently ran into March.
  */
-function isCalendarDatePrefix(value: string): boolean {
+export function isCalendarDatePrefix(value: string): boolean {
   const match = ISO_DATE_PREFIX.exec(value);
   if (!match) return true;
   const [year, month, day] = match.slice(1).map(Number);

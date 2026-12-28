@@ -3,7 +3,9 @@
 import { fstatSync, lstatSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'fs';
 import { basename, dirname, join, resolve } from 'path';
 import { pathToFileURL } from 'url';
+import { parseArgs } from 'node:util';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
+import { epochMs } from '../src/shared/epoch-ms.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from '../src/shared/worker-http-limits.js';
 import { resolveDataDir } from '../src/shared/paths.js';
 import { writeJsonFileAtomic } from '../src/shared/atomic-json.js';
@@ -107,7 +109,7 @@ async function fetchSdkSessions(baseUrl: string, memorySessionIds: string[], pro
     }
     if (rows.length) await flush();
   }
-  return [...sessions.values()].sort((a, b) => b.started_at_epoch - a.started_at_epoch);
+  return [...sessions.values()].sort((a, b) => epochMs(b.started_at_epoch) - epochMs(a.started_at_epoch) || b.id - a.id);
 }
 
 export async function exportMemories(query: string, outputFile: string, project?: string) {
@@ -248,16 +250,26 @@ function isDirectRun(): boolean {
 }
 
 if (isDirectRun()) {
-  const args = process.argv.slice(2);
-  if (args.length < 2) {
-    console.error('Usage: npx tsx scripts/export-memories.ts <query> <output-file> [--project=name]');
+  const [query, outputFile, ...flags] = process.argv.slice(2);
+  let project: string | undefined;
+  try {
+    if (!outputFile || outputFile === '--project' || outputFile.startsWith('--project=')) {
+      throw new Error('Provide a query and an output file before any options.');
+    }
+    const { values } = parseArgs({
+      args: flags, options: { project: { type: 'string', multiple: true } },
+    });
+    if (values.project && (values.project.length !== 1 || !values.project[0].trim())) {
+      throw new Error('Specify --project once with a nonempty project name.');
+    }
+    project = values.project?.[0];
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : 'Invalid export arguments.');
+    console.error('Usage: npx tsx scripts/export-memories.ts <query> <output-file> [--project=name | --project name]');
     console.error('Example: npx tsx scripts/export-memories.ts "windows" windows-memories.json --project=claude-mem');
     console.error('         npx tsx scripts/export-memories.ts "authentication" auth.json');
     process.exit(1);
   }
-
-  const [query, outputFile, ...flags] = args;
-  const project = flags.find(f => f.startsWith('--project='))?.slice('--project='.length);
 
   exportMemories(query, outputFile, project).catch((error) => {
     console.error('❌ Export failed:', error);

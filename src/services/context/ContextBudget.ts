@@ -45,13 +45,11 @@ export interface ContextBudgetResult {
  * The order things are given up in, cheapest loss first.
  *
  * Full observation narratives go first: they are the largest per-item cost and
- * their titles remain in the timeline either way. The last-session summary
- * block goes next, being a single 1-5K item, then the prior session's final
- * reply ("Include last message"), a single item with no size bound at all:
- * kept to the end, a long one leaves the block over the limit after every
- * other reduction. Only then do we start losing timeline entries, sessions
- * before observations, because an observation is the smaller unit and the one
- * the timeline is mostly made of.
+ * their titles remain in the timeline either way. Before giving up the
+ * newest summary's details, the fitter checks whether dropping older session
+ * titles alone would suffice. Otherwise it drops the details, then the prior
+ * session's final reply ("Include last message"), which has no size bound.
+ * If the block still overflows, reduce session titles before observations.
  */
 function reduceConfig(config: ContextConfig, observationCount: number): { config: ContextConfig; observationCount: number } | null {
   if (config.fullObservationCount > 0) {
@@ -83,7 +81,8 @@ export function fitContextToBudget<T>(
   observations: T[],
   config: ContextConfig,
   render: (observations: T[], config: ContextConfig) => string,
-  limit: number = CONTEXT_OUTPUT_LIMIT
+  limit: number = CONTEXT_OUTPUT_LIMIT,
+  newestEntryHasSummaryDetails = false,
 ): ContextBudgetResult {
   let currentConfig = config;
   let currentCount = observations.length;
@@ -97,9 +96,22 @@ export function fitContextToBudget<T>(
     }
     const previousConfig = currentConfig;
     const previousCount = currentCount;
+    // At the step that would drop the handoff, try its own row with all
+    // observations and lead sections intact. If it fits, the same prefix
+    // search below adds back as many older session titles as possible.
+    let fittingText: string | undefined;
+    if (newestEntryHasSummaryDetails && currentConfig.showLastSummary && !next.config.showLastSummary
+        && currentConfig.sessionCount > 1) {
+      const latestOnly = { ...currentConfig, sessionCount: 1 };
+      const candidate = render(observations, latestOnly);
+      if (candidate.length <= limit) {
+        next.config = latestOnly;
+        fittingText = candidate;
+      }
+    }
     currentConfig = next.config;
     currentCount = next.observationCount;
-    text = render(observations.slice(0, currentCount), currentConfig);
+    text = fittingText ?? render(observations.slice(0, currentCount), currentConfig);
     reductions++;
 
     // Halving finds a fitting interval quickly, but stopping there can discard

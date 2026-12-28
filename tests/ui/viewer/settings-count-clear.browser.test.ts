@@ -88,8 +88,15 @@ const COUNT_FIELDS = [
     expect(posted).toBeUndefined();
     expect(COUNT_FIELDS.map(({ key }) => JSON.parse(readFileSync(settingsPath, 'utf8'))[key]))
       .toEqual(COUNT_FIELDS.map(({ stored }) => stored));
-    for (const { label } of COUNT_FIELDS) {
-      await evaluate(`${input(label)}.closest('.form-field').querySelector('.settings-field-reset').click()`);
+    for (const { label, key } of COUNT_FIELDS) {
+      // Reset disappears once the default is restored. The count must keep keyboard focus.
+      const reset = `${input(label)}.closest('.form-field').querySelector('.settings-field-reset')`;
+      await evaluate(`${reset}.focus()`);
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      await settle();
+      expect(await evaluate(`!!${reset}`)).toBe(false);
+      expect(await evaluate('document.activeElement.id')).toBe(key);
     }
     expect(await shown()).toEqual(shipped);
     await evaluate('document.querySelector(".save-btn").click()');

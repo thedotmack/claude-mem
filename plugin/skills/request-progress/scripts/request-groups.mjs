@@ -62,10 +62,12 @@ import {
   existsSync,
   fchmodSync,
   fsyncSync,
+  ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -146,53 +148,75 @@ function renameWithWindowsRetry(from, to, rename = renameSync, onWindows = IS_WI
     }
   }
 }
-function writeBufferAtomic(filepath, payload, options = {}) {
-  const resolved = resolveSymlinkWriteTarget(filepath);
-  ensureDirectoryExists(dirname(resolved));
-  const dir = dirname(resolved);
-  const base = basename(resolved);
-  const tmpPath = join(dir, `.${base}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
-  let mode = options.mode;
-  if (mode === void 0) {
+function writeJsonFileAtomic(filepath, data, options = {}) {
+  writeFileAtomic(filepath, Buffer.from(JSON.stringify(data, null, 2) + "\n", "utf-8"), { ...options, writeHardLinksInPlace: false });
+}
+function atomicTempFilePath(resolvedTargetPath) {
+  return join(dirname(resolvedTargetPath), `.${basename(resolvedTargetPath)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+}
+function isAtomicTempFileNameOf(fileName, targetBaseName) {
+  const prefix = `.${targetBaseName}.`;
+  return fileName.startsWith(prefix) && /^[0-9]+\.[0-9a-f]+\.tmp$/.test(fileName.slice(prefix.length));
+}
+function removeStaleAtomicTempFiles(resolvedTargetPath) {
+  const dir = dirname(resolvedTargetPath);
+  const base = basename(resolvedTargetPath);
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!isAtomicTempFileNameOf(entry, base)) continue;
     try {
-      mode = statSync(resolved).mode & 511;
+      const entryPath = join(dir, entry);
+      if (now - statSync(entryPath).mtimeMs > STALE_ATOMIC_TEMP_FILE_AGE_MS) unlinkSync(entryPath);
     } catch {
     }
   }
+}
+function writeAllBytes(fd, payload, position) {
+  let written = 0;
+  while (written < payload.length) {
+    const n = writeSync(fd, payload, written, payload.length - written, position === null ? null : position + written);
+    if (n === 0) {
+      throw new Error(`writeSync stalled at ${written}/${payload.length} bytes`);
+    }
+    written += n;
+  }
+}
+function fsyncDirectory(dir) {
+  if (IS_WINDOWS_PLATFORM) return;
+  let dirFd;
+  try {
+    dirFd = openSync(dir, "r");
+    fsyncSync(dirFd);
+  } catch (dirSyncErr) {
+    const dirSyncError = dirSyncErr instanceof Error ? dirSyncErr : new Error(String(dirSyncErr));
+    emitDiagnostic(`claude-mem: directory fsync failed for ${dir}: ${dirSyncError.message}
+`);
+  } finally {
+    if (dirFd !== void 0) {
+      try {
+        closeSync(dirFd);
+      } catch {
+      }
+    }
+  }
+}
+function writeSyncedTempFile(resolvedTargetPath, payload, mode) {
+  const tmpPath = atomicTempFilePath(resolvedTargetPath);
   let fd;
   try {
     fd = mode !== void 0 ? openSync(tmpPath, "wx", mode) : openSync(tmpPath, "wx");
     if (mode !== void 0 && !IS_WINDOWS_PLATFORM) fchmodSync(fd, mode);
-    let written = 0;
-    while (written < payload.length) {
-      const n = writeSync(fd, payload, written, payload.length - written);
-      if (n === 0) {
-        throw new Error(`writeSync stalled at ${written}/${payload.length} bytes`);
-      }
-      written += n;
-    }
+    writeAllBytes(fd, payload, null);
     fsyncSync(fd);
     closeSync(fd);
     fd = void 0;
-    renameWithWindowsRetry(tmpPath, resolved);
-    if (!IS_WINDOWS_PLATFORM) {
-      let dirFd;
-      try {
-        dirFd = openSync(dir, "r");
-        fsyncSync(dirFd);
-      } catch (dirSyncErr) {
-        const dirSyncError = dirSyncErr instanceof Error ? dirSyncErr : new Error(String(dirSyncErr));
-        emitDiagnostic(`claude-mem: directory fsync failed for ${dir}: ${dirSyncError.message}
-`);
-      } finally {
-        if (dirFd !== void 0) {
-          try {
-            closeSync(dirFd);
-          } catch {
-          }
-        }
-      }
-    }
+    return tmpPath;
   } catch (err) {
     if (fd !== void 0) {
       try {
@@ -207,10 +231,73 @@ function writeBufferAtomic(filepath, payload, options = {}) {
     throw err;
   }
 }
-function writeJsonFileAtomic(filepath, data, options = {}) {
-  writeBufferAtomic(filepath, Buffer.from(JSON.stringify(data, null, 2) + "\n", "utf-8"), options);
+function writeHardLinkedFileInPlace(resolvedTargetPath, payload, mode, modeIsForced) {
+  let targetFd;
+  try {
+    targetFd = openSync(resolvedTargetPath, "r+");
+  } catch (err) {
+    const code = err.code;
+    if (code === "EACCES" || code === "EPERM") return false;
+    throw err;
+  }
+  let tmpPath;
+  try {
+    tmpPath = writeSyncedTempFile(resolvedTargetPath, payload, mode);
+  } catch (err) {
+    try {
+      closeSync(targetFd);
+    } catch {
+    }
+    throw err;
+  }
+  try {
+    writeAllBytes(targetFd, payload, 0);
+    ftruncateSync(targetFd, payload.length);
+    if (modeIsForced && mode !== void 0) fchmodSync(targetFd, mode);
+    fsyncSync(targetFd);
+  } catch (err) {
+    try {
+      closeSync(targetFd);
+    } catch {
+    }
+    const error62 = err instanceof Error ? err : new Error(String(err));
+    throw new Error(`${error62.message}; the new text is kept in ${tmpPath}`, { cause: error62 });
+  }
+  closeSync(targetFd);
+  try {
+    unlinkSync(tmpPath);
+  } catch {
+  }
+  return true;
 }
-var IS_WINDOWS_PLATFORM, WINDOWS_RENAME_RETRY_CODES, WINDOWS_RENAME_RETRY_DELAYS_MS;
+function writeFileAtomic(filepath, payload, options = {}) {
+  const resolved = resolveSymlinkWriteTarget(filepath);
+  const dir = dirname(resolved);
+  ensureDirectoryExists(dir);
+  let existing;
+  try {
+    existing = statSync(resolved);
+  } catch {
+  }
+  const mode = options.mode ?? (existing ? Number(existing.mode) & 511 : void 0);
+  if (options.writeHardLinksInPlace !== false && existing && existing.isFile() && existing.nlink > 1 && writeHardLinkedFileInPlace(resolved, payload, mode, options.mode !== void 0)) {
+    removeStaleAtomicTempFiles(resolved);
+    return;
+  }
+  const tmpPath = writeSyncedTempFile(resolved, payload, mode);
+  try {
+    renameWithWindowsRetry(tmpPath, resolved);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+    }
+    throw err;
+  }
+  fsyncDirectory(dir);
+  if (options.writeHardLinksInPlace !== false) removeStaleAtomicTempFiles(resolved);
+}
+var IS_WINDOWS_PLATFORM, WINDOWS_RENAME_RETRY_CODES, WINDOWS_RENAME_RETRY_DELAYS_MS, STALE_ATOMIC_TEMP_FILE_AGE_MS;
 var init_atomic_json = __esm({
   "src/shared/atomic-json.ts"() {
     "use strict";
@@ -218,6 +305,7 @@ var init_atomic_json = __esm({
     IS_WINDOWS_PLATFORM = process.platform === "win32";
     WINDOWS_RENAME_RETRY_CODES = /* @__PURE__ */ new Set(["EPERM", "EBUSY", "EACCES"]);
     WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80, 160, 320];
+    STALE_ATOMIC_TEMP_FILE_AGE_MS = 10 * 60 * 1e3;
   }
 });
 
@@ -504,7 +592,7 @@ function ensurePrivateDir(dirPath) {
   } catch {
   }
 }
-var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, OWNER_ONLY_DIR_MODE, paths;
+var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, MY_RULES_FILE_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, WIRE_GATEWAY_DIR, OWNER_ONLY_DIR_MODE, paths;
 var init_paths = __esm({
   "src/shared/paths.ts"() {
     "use strict";
@@ -519,10 +607,12 @@ var init_paths = __esm({
     MARKETPLACE_ROOT = join5(CLAUDE_CONFIG_DIR, "plugins", "marketplaces", "thedotmack");
     LOGS_DIR = join5(DATA_DIR, "logs");
     USER_SETTINGS_PATH = join5(DATA_DIR, "settings.json");
+    MY_RULES_FILE_PATH = join5(DATA_DIR, "MY-RULES.md");
     DB_FILENAME = "claude-mem.db";
     DB_PATH = join5(DATA_DIR, DB_FILENAME);
     OBSERVER_SESSIONS_DIR = join5(DATA_DIR, "observer-sessions");
     OBSERVER_SESSIONS_PROJECT = basename2(OBSERVER_SESSIONS_DIR);
+    WIRE_GATEWAY_DIR = join5(DATA_DIR, "wire-gateway");
     OWNER_ONLY_DIR_MODE = 448;
     paths = {
       dataDir: () => DATA_DIR,
@@ -552,7 +642,20 @@ var init_paths = __esm({
       corpora: () => join5(DATA_DIR, "corpora"),
       supervisorRegistry: () => join5(DATA_DIR, "supervisor.json"),
       envFile: () => join5(DATA_DIR, ".env"),
-      logsDir: () => LOGS_DIR
+      logsDir: () => LOGS_DIR,
+      wireGatewayRoutes: () => join5(WIRE_GATEWAY_DIR, "routes.json"),
+      wireGatewayConsent: () => join5(WIRE_GATEWAY_DIR, "consent.json"),
+      wireGatewayRedactKey: () => join5(WIRE_GATEWAY_DIR, "redact.key"),
+      wireGatewayPid: () => join5(WIRE_GATEWAY_DIR, "state", "wire-gateway.pid"),
+      wireGatewayPort: () => join5(WIRE_GATEWAY_DIR, "state", "wire-gateway.port"),
+      wireGatewayRuntime: () => join5(WIRE_GATEWAY_DIR, "state", "wire-gateway.runtime.json"),
+      wireGatewayProcessRegistry: () => join5(WIRE_GATEWAY_DIR, "state", "supervisor.json"),
+      wireGatewayMagpieFollowerState: () => join5(WIRE_GATEWAY_DIR, "state", "magpie-follower.json"),
+      wireGatewayPushEventLedger: () => join5(WIRE_GATEWAY_DIR, "state", "push-events.jsonl"),
+      /** Shared team gateway client keys (plan Phase 16): scrypt hashes and each key's server destination, 0600. */
+      wireGatewayClientKeys: () => join5(WIRE_GATEWAY_DIR, "keys", "keys.json"),
+      /** Shared team gateway: events waiting for (or delivered to) the claude-mem server runtime (plan Phase 16). */
+      wireGatewayOutbox: () => join5(WIRE_GATEWAY_DIR, "outbox")
     };
   }
 });
@@ -571,7 +674,11 @@ function escapeLineBreaks(value) {
 function escapeStackText(stack) {
   return "  " + stack.replace(/\r/g, "\\r").replace(/\n(?![ \t]+at )/g, "\\n");
 }
-var LogLevel, errorSink, Logger, logger;
+function redactWireClientKeys(line) {
+  if (!line.includes("cmw_")) return line;
+  return line.replace(WIRE_CLIENT_KEY_PATH_PATTERN, "/k/[REDACTED]").replace(WIRE_CLIENT_KEY_PATTERN, "cmw_[REDACTED]");
+}
+var LogLevel, errorSink, Logger, WIRE_CLIENT_KEY_SHAPE, WIRE_CLIENT_KEY_PATH_PATTERN, WIRE_CLIENT_KEY_PATTERN, logger;
 var init_logger = __esm({
   "src/utils/logger.ts"() {
     "use strict";
@@ -846,7 +953,7 @@ ${escapeStackText(data.stack)}`;
             contextStr = ` {${pairs.join(", ")}}`;
           }
         }
-        const logLine = `[${timestamp}] [${levelStr}] [${componentStr}] ${correlationStr}${escapeLineBreaks(message)}${contextStr}${dataStr}`;
+        const logLine = redactWireClientKeys(`[${timestamp}] [${levelStr}] [${componentStr}] ${correlationStr}${escapeLineBreaks(message)}${contextStr}${dataStr}`);
         if (this.logFilePath) {
           try {
             this.appendLine(this.logFilePath, logLine + "\n");
@@ -909,6 +1016,9 @@ ${err.stack ?? ""}
         this.error(component, `\u2717 ${message}`, context, data);
       }
     };
+    WIRE_CLIENT_KEY_SHAPE = "(?<![A-Za-z0-9_-])cmw_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])";
+    WIRE_CLIENT_KEY_PATH_PATTERN = new RegExp(`/k/${WIRE_CLIENT_KEY_SHAPE}`, "g");
+    WIRE_CLIENT_KEY_PATTERN = new RegExp(WIRE_CLIENT_KEY_SHAPE, "g");
     logger = new Logger();
   }
 });
@@ -1263,6 +1373,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_CODEX_PATH: "codex",
         CLAUDE_MEM_CODEX_REASONING_EFFORT: "low",
         CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS: "2",
+        CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: "0",
+        // 0 keeps field compression unchanged at every queue depth.
         CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: "8",
         CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: "32000",
         CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE: "1",
@@ -1306,7 +1418,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: "1",
         // Queued same-context events per OpenRouter observer prompt (1-32); opt-in.
         CLAUDE_MEM_OPENAI_COMPAT_PRESET: "",
-        // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx). Empty = 'custom', configure the base URL by hand.
+        // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx, dory2-metal). Empty = 'custom', configure the base URL by hand.
         CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "",
         // Key for the openai-compatible provider. Never shares the OpenRouter key or its attribution headers.
         CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: "",
@@ -1400,6 +1512,8 @@ var init_SettingsDefaultsManager = __esm({
         // Claude Code mod (src/mods/auto-clear, in plugin/hooks/hooks-module.js): at CLAUDE_MEM_AUTO_CLEAR_PERCENT of the context window, Claude saves its work state, then /clear runs and a continuation prompt built from that save is sent ("continue" when the save left its blanks out). Off unless set to 'true'. Needs work state on
         CLAUDE_MEM_AUTO_CLEAR_PERCENT: "40",
         // Context window use (1-95) that starts the auto-clear. 40: the maintainer's choice (raised from 33 on 2026-11-17); src/mods/auto-clear/settings.ts keeps the same value
+        CLAUDE_MEM_ENDLESS_MODE_ENABLED: "false",
+        // Claude Code mod (src/mods/endless-mode, in plugin/hooks/hooks-module.js): after a turn, tool calls that have an observation leave the conversation and the observations' timeline rows stand in their place. Off unless set to 'true'. The Wire Gateway's Endless Mode is CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE
         CLAUDE_MEM_FILE_READ_GATE_ENABLED: "true",
         // 'false' = never block a full-file Read; the file's observation timeline is still added as context
         CLAUDE_MEM_LINE_ANCHORS_ENABLED: "false",
@@ -1688,6 +1802,10 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_GBRAIN_ENABLED: "false",
         CLAUDE_MEM_GBRAIN_BIN: "gbrain",
         CLAUDE_MEM_GBRAIN_SLUG_PREFIX: "claude-mem",
+        // The owner's personal AI folder (src/services/personal-ai/folder.ts).
+        // Empty means ~/personal-ai. File/env only: it decides where files about
+        // the owner's life are written and read.
+        CLAUDE_MEM_PERSONAL_AI_DIR: "",
         // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
         // observations land. Default on; no-op when no Grok Bot seats exist.
         CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: "true",
@@ -1760,8 +1878,50 @@ var init_SettingsDefaultsManager = __esm({
         // only 'true' (any case) is on; 'false' or any other value = never check for or install an update
         CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL: "",
         // Empty = the built-in release switch (DEFAULT_PROMOTED_RELEASE_URL in src/services/auto-update/auto-update-check.ts), so a saved settings.json never pins it; tests and the sandbox run point it at a local server or a file:// path in settings.json, since the updater never reads its environment variable
-        CLAUDE_MEM_PROJECT_NAME_SOURCE: "path"
+        CLAUDE_MEM_PROJECT_NAME_SOURCE: "path",
         // 'path' (default) = folder/git-root basename; 'git-remote' = stable org/repo slug from the git `origin` URL (survives directory renames). Opt-in; default preserves existing behavior.
+        // Mirrors the worker formula above, 100 ports lower: 37600–37699 sits below
+        // the worker (37700–37799) and the server runtime (37877+). 37677 on Windows.
+        CLAUDE_MEM_WIRE_GATEWAY_PORT: String(37600 + (process.getuid?.() ?? 77) % 100),
+        CLAUDE_MEM_WIRE_GATEWAY_HOST: "127.0.0.1",
+        CLAUDE_MEM_WIRE_GATEWAY_AUTOSTART: "true",
+        // worker starts the wire gateway at boot while routes.json has a route
+        CLAUDE_MEM_WIRE_GATEWAY_DRAIN_TIMEOUT_MS: "600000",
+        // stop/restart waits this long for in-flight streams before force-closing
+        CLAUDE_MEM_WIRE_GATEWAY_MAX_REQUEST_BYTES: "67108864",
+        // 64 MiB: largest request body the relay reads; larger ones get a protocol-native 413
+        CLAUDE_MEM_WIRE_GATEWAY_RETENTION_DAYS: "7",
+        // days of raw wire recordings (turns.jsonl) kept, when recording is consented to
+        CLAUDE_MEM_WIRE_GATEWAY_RECORDING: "",
+        // 'false' forces raw recording off; nothing here turns it on (consent.json decides)
+        CLAUDE_MEM_WIRE_GATEWAY_OUTBOUND_REDACTION: "false",
+        // routes without their own setting swap secrets for placeholders before the provider sees them
+        CLAUDE_MEM_WIRE_GATEWAY_FORWARD_SUBSCRIPTION_SIGNINS: "false",
+        // 'true' lifts D4 locally: subscription sign-ins are forwarded instead of refused
+        CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE: "false",
+        // routes without their own features.endlessMode fold finished work into one growing timeline (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_ROW_FORMAT: "timeline",
+        // how the timeline shows each observation: timeline | observation | observation-with-narrative (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_MEMORY_INJECTION: "true",
+        // captureSource:'wire' routes without their own features.memoryInjection get claude-mem context once per conversation (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_DURABLE_HEADER: "true",
+        // captureSource:'wire' routes without their own features.durableHeader get the owner's rules as a cached system block, changed only at a turn start (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_CONTEXT_TIMEOUT_MS: "1500",
+        // how long a conversation's first request waits for that context (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_MEMORY_SEARCH_TOOL: "false",
+        // routes without their own features.memorySearchTool get the hidden memory_search tool (extra billed rounds; read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_OTLP: "true",
+        // POST /v1/traces takes OTLP/HTTP JSON spans (magpie, GenAI emitters) into memory capture; 'false' answers 404 (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_MAGPIE_RECORDINGS_DIR: "",
+        // magpie's gateway-conversations folder to follow into memory capture; '' = off (`claude-mem wire magpie enable` sets it; read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_SHARED: "false",
+        // 'true' = shared team gateway: a second, team listener (SHARED_HOST:SHARED_PORT) where every request needs a client key in the base URL (/k/<key>/r/<route>); capture goes to each key's claude-mem server runtime; CLAUDE_MEM_WIRE_GATEWAY_HOST stays loopback (read at gateway start)
+        CLAUDE_MEM_WIRE_GATEWAY_SHARED_HOST: "0.0.0.0",
+        // shared mode: the team listener's address (every interface by default; a client key is always required there, loopback peers included)
+        CLAUDE_MEM_WIRE_GATEWAY_SHARED_PORT: "",
+        // shared mode: the team listener's port, required when SHARED=true (the port a TLS proxy forwards to; never the loopback listener's)
+        CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS: ""
+        // shared mode: IPs/CIDR ranges (comma or space separated) other computers may connect from, judged on the socket address only; '' = every address; a malformed entry lets nothing in (read at gateway start)
       };
       static getAllDefaults() {
         return { ...this.DEFAULTS };
@@ -1780,7 +1940,7 @@ var init_SettingsDefaultsManager = __esm({
       static get(key) {
         const value = process.env[key] ?? this.DEFAULTS[key];
         if (key === "CLAUDE_MEM_WORKER_HOST") {
-          return this.normalizeWorkerHost(value);
+          return this.normalizeLoopbackHost(value);
         }
         if (key === "CLAUDE_MEM_DATA_DIR") {
           return expandHome(value);
@@ -1790,13 +1950,14 @@ var init_SettingsDefaultsManager = __esm({
       // 'localhost' resolves IPv6-first on modern Windows resolvers while
       // server.listen(port, 'localhost') binds ::1 only, so the hook client and
       // the worker can land on different loopback families (#2992). Pin the
-      // documented IPv4 loopback so every consumer of the setting agrees.
-      static normalizeWorkerHost(host) {
+      // documented IPv4 loopback so every consumer of the setting agrees (the
+      // worker's host here, the wire gateway's in its config.ts).
+      static normalizeLoopbackHost(host) {
         return host === "localhost" ? "127.0.0.1" : host;
       }
       static finalizeSettings(settings2, applyEnvOverrides, warn = console.warn) {
         const result = applyEnvOverrides ? this.applyEnvOverrides(settings2, warn) : settings2;
-        result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
+        result.CLAUDE_MEM_WORKER_HOST = this.normalizeLoopbackHost(result.CLAUDE_MEM_WORKER_HOST);
         const dataDir = result.CLAUDE_MEM_DATA_DIR?.trim();
         if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
           result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join7(expandHome(dataDir), "transcript-watch.json");
@@ -2374,7 +2535,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_INFISICAL, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, PREFILTER_RESEND, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY, ALPHANUMERIC_CHARACTERS, TOKEN_CHARACTERS, IDENTIFIER_CHARACTERS, SECRET_VALUE_CLASS, FIELD_QUOTE, SECRET_NAME_WORDS, SECRET_NAME_WORD_PATTERN, SECRET_ASSIGNMENT_AFTER_NAME, BARE_KEY_FIELD_PATTERN, URL_SCHEME_CHARACTERS, OUTBOUND_PLACEHOLDER, OUTBOUND_PLACEHOLDER_PATTERN, WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, SECRET_FIELD_NAME_PATTERN;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2433,6 +2594,7 @@ var init_redaction = __esm({
     PREFILTER_AZURE_KEY = /accountkey|sharedaccesskey/i;
     PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
     PREFILTER_GITLAB = /gl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-/;
+    PREFILTER_INFISICAL = /st\.[0-9a-f]{8}-[0-9a-f]{4}-/;
     PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
     PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
     PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
@@ -2440,61 +2602,86 @@ var init_redaction = __esm({
     PREFILTER_AUTHORIZATION = /authorization/i;
     PREFILTER_BEARER = /bearer/i;
     PREFILTER_BASIC = /basic/i;
+    PREFILTER_RESEND = /re_[1-9A-HJ-NP-Za-km-z]{8}_/;
     REDACTION_PREFILTERS = {
       cookie_header: (t) => PREFILTER_COOKIE.test(t),
       curl_cookie: (t) => PREFILTER_CURL_COOKIE.test(t),
       url_credentials: (t) => t.includes("://") && t.includes("@"),
       aws_access_key: (t) => t.includes("AKIA") || t.includes("ASIA"),
       aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+      posthog_key: (t) => t.includes("phx_"),
       aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
       azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
+      readme_key: (t) => t.includes("rdme_"),
       github_pat: (t) => t.includes("_") && PREFILTER_GITHUB_PAT.test(t),
       openai_key: (t) => t.includes("sk-"),
+      resend_key: (t) => PREFILTER_RESEND.test(t),
       anthropic_key: (t) => t.includes("sk-ant-"),
       slack_token: (t) => t.includes("xox") || t.includes("xapp-"),
+      sourcegraph_token: (t) => t.includes("sgp_") || t.includes("slk_"),
       telegram_bot_token: (t) => t.includes(":A"),
       jwt: (t) => t.includes("eyJ"),
+      langsmith_key: (t) => t.includes("lsv2_"),
       private_key_pem: (t) => t.includes("PRIVATE KEY"),
       stripe_key: (t) => t.includes("_live_") || t.includes("_test_") || t.includes("whsec_"),
+      shippo_token: (t) => t.includes("shippo_"),
       square_token: (t) => t.includes("EAAA") || t.includes("sq0"),
       google_api_key: (t) => t.includes("AIza"),
+      pinecone_key: (t) => t.includes("pcsk_"),
       google_oauth_token: (t) => t.includes("ya29."),
       google_oauth_secret: (t) => t.includes("GOCSPX-"),
+      duffel_token: (t) => t.includes("duffel_"),
       gitlab_token: (t) => PREFILTER_GITLAB.test(t),
       huggingface_token: (t) => t.includes("hf_"),
+      apify_token: (t) => t.includes("apify_api_"),
       replicate_token: (t) => t.includes("r8_"),
       planetscale_token: (t) => t.includes("pscale_"),
+      contentful_token: (t) => t.includes("CFPAT-"),
       npm_token: (t) => t.includes("npm_"),
       docker_pat: (t) => t.includes("dckr_"),
+      onepassword_token: (t) => t.includes("ops_eyJ") || t.includes("A3-"),
       linear_key: (t) => t.includes("lin_api_"),
       notion_token: (t) => t.includes("ntn_") || t.includes("secret_"),
+      buildkite_token: (t) => t.includes("bkua_"),
       sendgrid_key: (t) => t.includes("SG."),
       brevo_key: (t) => t.includes("sib-"),
+      age_secret_key: (t) => t.includes("AGE-SECRET-KEY-1"),
       digitalocean_token: (t) => t.includes("_v1_"),
       shopify_token: (t) => t.includes("shp") && t.includes("_"),
+      circleci_token: (t) => t.includes("CCIPAT_"),
       pypi_token: (t) => t.includes("pypi-AgE"),
       rubygems_key: (t) => t.includes("rubygems_"),
+      frameio_token: (t) => t.includes("fio-u-"),
       databricks_token: (t) => t.includes("dapi"),
+      clojars_token: (t) => t.includes("CLOJARS_"),
       vault_token: (t) => t.includes("hvs.") || t.includes("hvb."),
+      terraform_cloud_token: (t) => t.includes(".atlasv1."),
       nvidia_nim_key: (t) => t.includes("nvapi-"),
       runcrate_key: (t) => t.includes("rc_live_"),
+      infracost_key: (t) => t.includes("ico-"),
       cloudflare_token: (t) => t.includes("cfk_") || t.includes("cfut_") || t.includes("cfat_"),
       netlify_token: (t) => t.includes("nfp_") || t.includes("nfc_") || t.includes("nfo_"),
       vercel_token: (t) => t.includes("vc") && t.includes("_"),
       tailscale_key: (t) => t.includes("tskey-"),
+      fly_token: (t) => t.includes("fo1_") || t.includes("fm1") || t.includes("fm2_"),
       groq_key: (t) => t.includes("gsk_"),
       xai_key: (t) => t.includes("xai-"),
       perplexity_key: (t) => t.includes("pplx-"),
+      neon_api_key: (t) => t.includes("napi_"),
       supabase_token: (t) => t.includes("sbp_") || t.includes("sb_secret_"),
       sentry_token: (t) => t.includes("sntry"),
       grafana_token: (t) => t.includes("glsa_") || t.includes("glc_"),
       postman_key: (t) => t.includes("PMAK-"),
+      sonar_token: (t) => t.includes("sqa_") || t.includes("sqp_") || t.includes("squ_") || t.includes("sqco_"),
       new_relic_key: (t) => t.includes("NRAK-"),
       figma_token: (t) => t.includes("figd_"),
+      scalingo_token: (t) => t.includes("tk-us-"),
       airtable_token: (t) => t.includes("pat"),
       pulumi_token: (t) => t.includes("pul-"),
+      infisical_token: (t) => PREFILTER_INFISICAL.test(t),
       doppler_token: (t) => t.includes("dp."),
       heroku_key: (t) => t.includes("HRKU-AA"),
+      prefect_key: (t) => t.includes("pnu_"),
       atlassian_token: (t) => t.includes("ATATT3"),
       slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
       discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
@@ -2543,6 +2730,11 @@ var init_redaction = __esm({
       // export-credentials` JSON, which prints it beside the ASIA key ID and the
       // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
       { name: "aws_secret_key", regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, "gi") },
+      // PostHog personal API keys (`phx_` + 43-48 characters, the format TruffleHog's
+      // posthog detector matches), which POSTHOG_PERSONAL_API_KEY / POSTHOG_CLI_API_KEY
+      // lines, `personalApiKey` SDK options and `Authorization: Bearer` headers print.
+      // `phc_` project keys are public and stay readable.
+      { name: "posthog_key", regex: /\bphx_[A-Za-z0-9_]{43,48}(?!\w)/g },
       // The session token of temporary credentials (STS, SSO, `aws configure
       // export-credentials`) grants access together with the key pair, so it is
       // anchored to its key names the same way: `AWS_SESSION_TOKEN=…` in env
@@ -2555,6 +2747,10 @@ var init_redaction = __esm({
       // Hubs and IoT Hub (32 bytes). The account and endpoint around it stay readable
       // (https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string).
       { name: "azure_connection_key", regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:AccountKey|SharedAccessKey)`)}(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])`, "gi") },
+      // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
+      // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
+      // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
+      { name: "readme_key", regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
       { name: "github_pat", regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
       // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
       // class that includes `-`. A closing `\b` after a `-` needs a word character
@@ -2562,15 +2758,30 @@ var init_redaction = __esm({
       // others left their final `-` in the stored text. `(?!\w)` is the same
       // "the token ends here" check without that gap.
       { name: "openai_key", regex: /\bsk-(?!ant-)[A-Za-z0-9_-]{20,}(?!\w)/g },
+      // Resend API keys (`re_` + 8 base58 characters + `_` + 24, the format
+      // TruffleHog's resend detector matches), which RESEND_API_KEY lines,
+      // `resend … --api-key` commands, `new Resend('…')` calls and
+      // `Authorization: Bearer` headers print.
+      { name: "resend_key", regex: /\bre_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24}(?!\w)/g },
       { name: "anthropic_key", regex: /\bsk-ant-[A-Za-z0-9_-]{20,}(?!\w)/g },
       // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
       // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
       { name: "slack_token", regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
+      // Sourcegraph access tokens (`sgp_` + 40 hex, optionally with a 16-hex or
+      // `local` instance part) and Cody Gateway keys (`slk_` + 64 hex), per Gitleaks
+      // and TruffleHog, which SRC_ACCESS_TOKEN lines and `Authorization: token`
+      // headers print. Bare 40-hex legacy tokens look like git SHAs and are kept.
+      { name: "sourcegraph_token", regex: /\b(?:sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|slk_[a-f0-9]{64})(?!\w)/g },
       // Telegram bot tokens (`<bot id>:A` + 34 characters), which
       // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
       // URLs print; the `bot` in the URL is kept.
       { name: "telegram_bot_token", regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
       { name: "jwt", regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
+      // LangSmith personal access tokens (`lsv2_pt_`) and service keys (`lsv2_sk_`),
+      // 32 hex + `_` + 10 hex (the format TruffleHog's langsmith detector matches),
+      // which LANGSMITH_API_KEY / LANGCHAIN_API_KEY lines, `--api-key` flags,
+      // `Client(api_key=…)` calls and `x-api-key` headers print.
+      { name: "langsmith_key", regex: /\blsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}(?!\w)/g },
       // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
       // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
       // -5 key.pem`, a tool's own limit) still holds key material, so without an END
@@ -2580,12 +2791,21 @@ var init_redaction = __esm({
       // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
       // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
       { name: "stripe_key", regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
+      // Shippo API tokens (`shippo_live_` / `shippo_test_` + 40 hex, the shape in
+      // Gitleaks `shippo-api-token`), which SHIPPO_API_TOKEN lines and
+      // `Authorization: ShippoToken` headers print.
+      { name: "shippo_token", regex: /\bshippo_(?:live|test)_[a-fA-F0-9]{40}(?!\w)/g },
       // Square access tokens (`EAAA…`, older ones `sq0atp-…`) and OAuth application
       // secrets (`sq0csp-…`, `sandbox-sq0csb-…`), with the lengths Gitleaks and
       // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
       // `=` next to an `EAAA…` run means it is part of a longer base64 text.
       { name: "square_token", regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
       { name: "google_api_key", regex: /\bAIza[0-9A-Za-z_-]{35}(?!\w)/g },
+      // Pinecone API keys (`pcsk_` + 5-6 characters + `_` + 63, the format
+      // TruffleHog's pinecone detector matches), which PINECONE_API_KEY lines,
+      // `pc auth configure --api-key` commands, `Pinecone(api_key=…)` calls and
+      // `Api-Key` headers print.
+      { name: "pinecone_key", regex: /\bpcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g },
       // Google OAuth 2.0 access tokens: `ya29.` + a base64url body, plus the
       // `ya29.c.` form the GCE metadata server hands out. `gcloud auth
       // print-access-token`, `curl -H "Authorization: Bearer …"` lines and token
@@ -2594,6 +2814,10 @@ var init_redaction = __esm({
       // Google OAuth client secrets (`GOCSPX-` + 28 base64url chars), which
       // `client_secret_*.json` files, `.env` lines and token requests print.
       { name: "google_oauth_secret", regex: /\bGOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g },
+      // Duffel API tokens (`duffel_test_` / `duffel_live_` + 43 characters, the shape
+      // in Gitleaks `duffel-api-token`), which DUFFEL_ACCESS_TOKEN lines and
+      // `Authorization: Bearer` headers print.
+      { name: "duffel_token", regex: /\bduffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g },
       // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
       // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
       // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
@@ -2604,6 +2828,10 @@ var init_redaction = __esm({
       // (`glab`, `huggingface-cli`, `npm`, `docker login`), and env dumps.
       { name: "gitlab_token", regex: /\bgl(?:pat|dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g },
       { name: "huggingface_token", regex: /\bhf_[A-Za-z0-9]{30,}\b/g },
+      // Apify API tokens (`apify_api_` + 36 alphanumerics, the length TruffleHog
+      // uses), which APIFY_TOKEN lines, `apify login -t …`, Apify MCP server
+      // configs and `?token=` API URLs print.
+      { name: "apify_token", regex: /\bapify_api_[A-Za-z0-9]{36}(?!\w)/g },
       // Replicate API tokens (`r8_`, 40 characters in all;
       // https://replicate.com/docs/topics/security/api-tokens), which
       // REPLICATE_API_TOKEN lines and `curl -H "Authorization: …"` commands print.
@@ -2613,8 +2841,18 @@ var init_redaction = __esm({
       // `mysql -p…` commands take as an argument with no key name next to them. mysql
       // wants its password joined to `-p`, where there is no word boundary.
       { name: "planetscale_token", regex: /(?<=\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g },
+      // Contentful personal access tokens (`CFPAT-` + 43 characters, the format
+      // TruffleHog's contentfulpersonalaccesstoken detector matches), which
+      // CONTENTFUL_MANAGEMENT_TOKEN lines, `contentful … --management-token`
+      // commands, SDK `accessToken` options and `Authorization: Bearer` headers print.
+      { name: "contentful_token", regex: /\bCFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g },
       { name: "npm_token", regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
       { name: "docker_pat", regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
+      // 1Password service account tokens (`ops_` + base64 JSON, so `ops_eyJ…`) and
+      // account Secret Keys (`A3-…`), per Gitleaks `1password-service-account-token`
+      // and `1password-secret-key`, which OP_SERVICE_ACCOUNT_TOKEN lines and
+      // `op account add --secret-key` print.
+      { name: "onepassword_token", regex: /\bops_eyJ[A-Za-z0-9+/]{250,}={0,3}(?![\w+/=])|\bA3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?![\w-])/g },
       // Linear personal API keys (`lin_api_` + 40 alphanumerics) and Notion
       // integration tokens (`ntn_` + 46 alphanumerics, and the older `secret_` +
       // 43): what `LINEAR_API_KEY=…` / `NOTION_TOKEN=…` lines, MCP server configs
@@ -2622,10 +2860,19 @@ var init_redaction = __esm({
       // `secret_` words and short look-alikes out.
       { name: "linear_key", regex: /\blin_api_[A-Za-z0-9]{40}(?!\w)/g },
       { name: "notion_token", regex: /\b(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g },
+      // Buildkite API access tokens (`bkua_` + 40 characters, the format TruffleHog's
+      // buildkite v2 detector matches), which BUILDKITE_API_TOKEN lines,
+      // `bk configure … --token` commands, MCP server configs and
+      // `Authorization: Bearer` headers print.
+      { name: "buildkite_token", regex: /\bbkua_[a-z0-9]{40}(?!\w)/g },
       // Brevo (formerly Sendinblue) API keys (`xkeysib-`) and SMTP keys
       // (`xsmtpsib-`), both + 64 hex + `-` + 16 alphanumerics, which BREVO_API_KEY
       // lines, mailer configs and `curl -H 'api-key: …'` commands print.
       { name: "brevo_key", regex: /\bx(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}(?!\w)/g },
+      // age secret keys (`AGE-SECRET-KEY-1` + 58 Bech32 characters, the shape in
+      // Gitleaks `age-secret-key`), which `age-keygen`, `cat keys.txt` and
+      // SOPS_AGE_KEY lines print. Public `age1…` recipients are kept.
+      { name: "age_secret_key", regex: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![\w-])/g },
       // SendGrid API keys (`SG.` + 22 + `.` + 43 base64url chars), DigitalOcean
       // personal access, OAuth and refresh tokens (`dop_v1_`/`doo_v1_`/`dor_v1_` +
       // 64 hex) and Shopify Admin API, app and shared-secret tokens (`shpat_`,
@@ -2634,6 +2881,11 @@ var init_redaction = __esm({
       { name: "sendgrid_key", regex: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g },
       { name: "digitalocean_token", regex: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
       { name: "shopify_token", regex: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
+      // CircleCI personal API tokens (`CCIPAT_` + 22 characters + `_` + 40 hex, the
+      // format TruffleHog's circleci v2 detector matches), which CIRCLECI_CLI_TOKEN
+      // lines, `circleci setup --no-prompt --host https://circleci.com --token …` commands,
+      // MCP server configs and `Circle-Token` headers print.
+      { name: "circleci_token", regex: /\bCCIPAT_[A-Za-z0-9]{22}_[a-fA-F0-9]{40}(?!\w)/g },
       // PyPI API tokens: `pypi-` + a base64url macaroon whose header always
       // starts `AgE` (pypi.org and test.pypi.org alike), printed by `twine`,
       // `uv publish` and `~/.pypirc` dumps. Real tokens run past 150 characters.
@@ -2641,6 +2893,10 @@ var init_redaction = __esm({
       // RubyGems API keys (`rubygems_` + 48 hex, as rubygems.org generates them),
       // which GEM_HOST_API_KEY lines and `~/.gem/credentials` dumps print.
       { name: "rubygems_key", regex: /\brubygems_[a-f0-9]{48}(?!\w)/g },
+      // Frame.io developer tokens (`fio-u-` + 64 characters, the shape in Gitleaks
+      // `frameio-api-token` and TruffleHog's `frameio` detector), which
+      // FRAMEIO_TOKEN lines and `Authorization: Bearer` headers print.
+      { name: "frameio_token", regex: /\bfio-u-[A-Za-z0-9_=-]{64}(?![\w=-])/g },
       // Databricks personal access tokens (`dapi` + 32 hex, sometimes with a
       // `-<digit>` suffix) that DATABRICKS_TOKEN, `~/.databrickscfg` and
       // `databricks tokens create` print, and HashiCorp Vault service and batch
@@ -2648,7 +2904,16 @@ var init_redaction = __esm({
       // VAULT_TOKEN, `~/.vault-token` and `vault login` / `vault token create`
       // print.
       { name: "databricks_token", regex: /\bdapi[a-f0-9]{32}(?:-\d)?(?!\w)/g },
+      // Clojars deploy tokens (`CLOJARS_` + 60 alphanumerics, the shape in Gitleaks
+      // `clojars-api-token`), which CLOJARS_PASSWORD lines, Leiningen credentials
+      // and Maven settings.xml print.
+      { name: "clojars_token", regex: /\bCLOJARS_[A-Za-z0-9]{60}(?!\w)/g },
       { name: "vault_token", regex: /\b(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g },
+      // HCP Terraform / Terraform Cloud API tokens (14 characters + `.atlasv1.` + 67,
+      // the format TruffleHog's terraformcloudpersonaltoken detector matches), which
+      // TF_TOKEN_app_terraform_io lines, `credentials.tfrc.json` dumps, `token = …`
+      // CLI config and `Authorization: Bearer` headers print.
+      { name: "terraform_cloud_token", regex: /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9]{67}(?!\w)/g },
       // Two OpenAI-compatible providers this project onboards users for
       // (src/shared/openai-compat-presets.ts): NVIDIA NIM issues `nvapi-` keys and
       // Runcrate issues `rc_live_` keys. Both presets tell the user the prefix in
@@ -2657,6 +2922,10 @@ var init_redaction = __esm({
       // verbatim. 32+ trailing chars keeps short placeholders out.
       { name: "nvidia_nim_key", regex: /\bnvapi-[A-Za-z0-9_-]{32,}(?!\w)/g },
       { name: "runcrate_key", regex: /\brc_live_[A-Za-z0-9_-]{24,}(?!\w)/g },
+      // Infracost API keys (`ico-` + 32 alphanumerics, the shape in Gitleaks
+      // `infracost-api-token`), which INFRACOST_API_KEY lines, `infracost configure
+      // get api_key` and ~/.config/infracost/credentials.yml print.
+      { name: "infracost_key", regex: /\bico-[A-Za-z0-9]{32}(?![\w-])/g },
       // Cloudflare global API keys (`cfk_`), user API tokens (`cfut_`) and account
       // API tokens (`cfat_`): 40 characters plus a checksum
       // (https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/),
@@ -2678,6 +2947,13 @@ var init_redaction = __esm({
       // (https://tailscale.com/docs/reference/key-prefixes), which `tailscale up
       // --auth-key=…` commands, TS_AUTHKEY lines and Compose files print.
       { name: "tailscale_key", regex: /\btskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{16,}(?!\w)/g },
+      // Fly.io tokens: the older `fo1_` + 43 characters, and the macaroon tokens that
+      // `fly tokens create` and `fly auth token` print, `fm1a_`, `fm1r_` or `fm2_` and
+      // 100+ base64 characters, usually after `FlyV1 ` and joined by commas
+      // (`FlyV1 fm2_…,fm2_…`). The space after `FlyV1` ends generic_token's value, so a
+      // FLY_API_TOKEN line was stored verbatim. Each macaroon is replaced on its own,
+      // so `FlyV1` and the commas stay readable.
+      { name: "fly_token", regex: /\b(?:fo1_[A-Za-z0-9_-]{43}|fm(?:1[ar]|2)_[A-Za-z0-9+\/]{100,}={0,3})(?![A-Za-z0-9+\/=_-])/g },
       // Groq API keys (`gsk_` + 52 alphanumerics) and xAI API keys (`xai-` + 80
       // chars): LLM provider keys that `.env` files, `export GROQ_API_KEY=…` /
       // `XAI_API_KEY=…` lines and `curl -H "Authorization: Bearer …"` commands
@@ -2690,6 +2966,11 @@ var init_redaction = __esm({
       // openai_key, and Perplexity model ids share it (`pplx-embed-v1-4b`), so
       // the fixed 48-char alphanumeric body keeps the model ids out.
       { name: "perplexity_key", regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
+      // Neon API keys (`napi_` + 64 characters, the format
+      // https://neon.com/docs/manage/api-keys documents), which NEON_API_KEY lines,
+      // `neonctl … --api-key`, Neon MCP server configs and `Authorization: Bearer`
+      // headers print.
+      { name: "neon_api_key", regex: /\bnapi_[A-Za-z0-9]{64}(?!\w)/g },
       // Supabase personal access tokens (`sbp_` + 40 hex, what `supabase login`
       // stores and SUPABASE_ACCESS_TOKEN holds), Supabase project secret keys
       // (`sb_secret_`, which replace the service_role JWT; `sb_publishable_` keys
@@ -2706,6 +2987,11 @@ var init_redaction = __esm({
       // POSTMAN_API_KEY lines and `newman` / `postman` CLI commands print.
       { name: "grafana_token", regex: /\b(?:glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}(?!\w)|glc_[A-Za-z0-9+\/]{32,400}={0,2}(?![\w+\/=]))/g },
       { name: "postman_key", regex: /\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}(?!\w)/g },
+      // SonarQube tokens (`squ_` user, `sqa_` global and `sqp_` project analysis,
+      // + 40 hex) and SonarCloud `sqco_` tokens (+ 59 characters), the formats
+      // TruffleHog's sonarqube and sonarcloud v2 detectors match, which SONAR_TOKEN
+      // lines, `-Dsonar.token=…` scanner flags and `curl -u <token>:` commands print.
+      { name: "sonar_token", regex: /\b(?:sq[apu]_[0-9a-f]{40}|sqco_[A-Za-z0-9]{59})(?!\w)/g },
       // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
       // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
       { name: "new_relic_key", regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
@@ -2713,6 +2999,10 @@ var init_redaction = __esm({
       // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
       // headers print.
       { name: "figma_token", regex: /\bfigd_[A-Za-z0-9_-]{40,}(?!\w)/g },
+      // Scalingo API tokens (`tk-us-` + 48 characters, the shape in Gitleaks
+      // `scalingo-api-token`), which SCALINGO_API_TOKEN lines and
+      // `scalingo login --api-token` print.
+      { name: "scalingo_token", regex: /\btk-us-[\w-]{48}(?![\w-])/g },
       // Airtable personal access tokens (`pat` + 14 alphanumerics + `.` + 64 hex),
       // which AIRTABLE_API_KEY lines and Airtable MCP server configs print.
       { name: "airtable_token", regex: /\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}(?!\w)/g },
@@ -2722,12 +3012,22 @@ var init_redaction = __esm({
       // https://docs.doppler.com/reference/auth-token-formats lists; a service
       // token (`dp.st.`) can name its config before the body.
       { name: "pulumi_token", regex: /\bpul-[a-f0-9]{40}(?!\w)/g },
+      // Infisical service tokens (`st.` + a UUID + `.` + 32 hex, often followed by
+      // another `.` + 32 hex; the format TruffleHog's infisical detector matches),
+      // which INFISICAL_TOKEN lines, `infisical run --token=…` commands, SDK configs
+      // and `Authorization: Bearer` headers print.
+      { name: "infisical_token", regex: /\bst\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9a-f]{32}(?:\.[0-9a-f]{32})?(?!\w|\.\w)/g },
       { name: "doppler_token", regex: /\bdp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g },
       // Heroku API keys in the current format (`HRKU-AA` + 58 characters), which
       // HEROKU_API_KEY lines, `heroku auth:token` output and ~/.netrc dumps print.
       // Atlassian API tokens (`ATATT3` + 186 characters), which JIRA_API_TOKEN /
       // CONFLUENCE_API_TOKEN lines and `acli` / `curl -u user:token` commands print.
       { name: "heroku_key", regex: /\bHRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g },
+      // Prefect Cloud API keys (`pnu_` + 36 alphanumerics, the format Gitleaks'
+      // prefect-api-token rule and TruffleHog's prefect detector match), which
+      // PREFECT_API_KEY lines, `prefect cloud login -k` commands, profiles.toml
+      // dumps and `Authorization: Bearer` headers print.
+      { name: "prefect_key", regex: /\bpnu_[A-Za-z0-9]{36}(?!\w)/g },
       { name: "atlassian_token", regex: /\bATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g },
       // Incoming webhook URLs carry their secret in the path, so anyone holding
       // one can post to the channel: Slack (`hooks.slack.com/services/T…/B…/…`,
@@ -2822,6 +3122,23 @@ var init_redaction = __esm({
     AWS_SECRET_KEY_KEY = /^(?:aws_secret_access_key|SecretAccessKey)$/i;
     WHOLE_AWS_SECRET_KEY_VALUE = /^[A-Za-z0-9/+=]{40}$/;
     COOKIE_KEY = /^(?:set-)?cookie$/i;
+    ALPHANUMERIC_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    TOKEN_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}_-`;
+    IDENTIFIER_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}_.-`;
+    SECRET_VALUE_CLASS = String.raw`[A-Za-z0-9_\-./+=~!@#%^&*]`;
+    FIELD_QUOTE = String.raw`(?:\\?["'])?`;
+    SECRET_NAME_WORDS = String.raw`password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential`;
+    SECRET_NAME_WORD_PATTERN = new RegExp(SECRET_NAME_WORDS, "gi");
+    SECRET_ASSIGNMENT_AFTER_NAME = new RegExp(`${FIELD_QUOTE}[ \\t]*[:=][ \\t]*${FIELD_QUOTE}(${SECRET_VALUE_CLASS}{8,})`, "y");
+    BARE_KEY_FIELD_PATTERN = new RegExp(
+      `(?<![A-Za-z0-9_.-])${FIELD_QUOTE}key${FIELD_QUOTE}[ \\t]*[:=][ \\t]*${FIELD_QUOTE}(${SECRET_VALUE_CLASS}{16,})`,
+      "gi"
+    );
+    URL_SCHEME_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}+.-`;
+    OUTBOUND_PLACEHOLDER = String.raw`\{\{[A-Z][A-Z0-9_]*_[a-z2-7]{8}\}\}`;
+    OUTBOUND_PLACEHOLDER_PATTERN = new RegExp(OUTBOUND_PLACEHOLDER, "g");
+    WHOLE_OUTBOUND_PLACEHOLDER_PATTERN = new RegExp(`^${OUTBOUND_PLACEHOLDER}$`);
+    SECRET_FIELD_NAME_PATTERN = new RegExp(`${SECRET_NAME_WORDS}|authori[sz]ation|cookie|^key$`);
   }
 });
 
@@ -3160,7 +3477,7 @@ function commitSubjects(command2) {
     };
     const substituted = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))"\$\(\s*cat\s+<<-?\s*['"]?\w+['"]?[^\n]*\n([^\n]*)/);
     if (substituted) return short(substituted[1]);
-    const inline = matchArgument(/\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+)/);
+    const inline = matchArgument(new RegExp(String.raw`\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)(${SHELL_WORD})`));
     const heredoc = matchArgument(/\s-F\s+-\s*<<-?\s*['"]?\w+['"]?\n([^\n]*)/);
     const text6 = inline ? unquoteShellWord(inline[1]) : heredoc?.[1];
     return short(text6?.split("\n")[0]);
@@ -3404,13 +3721,134 @@ function createdBranchesFrom(command2, out) {
   }
   return requested.filter((branch) => out.includes(`'${branch}'`)).map((branch) => ({ branch, repo: null, heads: [] }));
 }
-function pullRequestTitle(command2, shell) {
-  if (shell === "PowerShell") {
-    const title2 = command2.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"`]|`[\s\S]|"")+)"|'((?:[^']|'')+)'|([^\s"'-][^\s;}]*))/);
-    return title2?.[1]?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (escape, character) => character ?? '"') ?? title2?.[2]?.replaceAll("''", "'") ?? title2?.[3];
+function shellArgs(text6, ps) {
+  const esc2 = ps ? "`" : "\\", stop = ps ? /[\s;|&><)}]/ : /[\s;|&><()]/;
+  const space = ps ? /(?:[ \t]|`\r?\n)+/y : /(?:[ \t]|\\\r?\n)+/y, redir = ps ? POWERSHELL_REDIRECTION : BASH_REDIRECTION;
+  const advance = (pattern, at) => {
+    pattern.lastIndex = at;
+    return pattern.exec(text6) ? pattern.lastIndex : at;
+  };
+  const skipSingle = (at) => ps ? advance(POWERSHELL_SINGLE_QUOTED, at) : text6.indexOf("'", at + 1) + 1 || text6.length;
+  const isHereString = (at) => ps && text6[at] === "@" && /^['"]\r?\n/.test(text6.slice(at + 1, at + 4));
+  const skipHereString = (at) => {
+    const end = advance(POWERSHELL_HERE_STRING, at);
+    return end > at ? end : text6.length;
+  };
+  const skipQuoted = (from) => {
+    for (let i = from; i < text6.length; i++) {
+      if (text6[i] === esc2) i += ps && text6[i + 1] === "\r" && text6[i + 2] === "\n" ? 2 : 1;
+      else if (ps && text6[i] === '"' && text6[i + 1] === '"') i++;
+      else if (text6[i] === "$" && text6[i + 1] === "(") i = skipGroup(i + 2);
+      else if (!ps && text6[i] === "`") i = advance(BASH_BACKTICK, i) - 1;
+      else if (text6[i] === '"') return i;
+    }
+    return text6.length;
+  };
+  const skipGroup = (from) => {
+    let depth = 1;
+    const heredocs = [];
+    for (let i = from; i < text6.length; i++) {
+      const ch = text6[i];
+      if (!ps && ch === "\n" && heredocs.length) {
+        for (const { delim, stripTabs } of heredocs.splice(0)) while (i < text6.length) {
+          const nl = text6.indexOf("\n", i + 1), end = nl === -1 ? text6.length : nl;
+          const raw = text6.slice(i + 1, end).replace(/\r$/, "");
+          i = end;
+          if ((stripTabs ? raw.replace(/^\t+/, "") : raw) === delim) break;
+        }
+        continue;
+      }
+      if (ch === esc2) i += ps && text6[i + 1] === "\r" && text6[i + 2] === "\n" ? 2 : 1;
+      else if (isHereString(i)) i = skipHereString(i) - 1;
+      else if (ch === "'") i = skipSingle(i) - 1;
+      else if (ch === '"') i = skipQuoted(i + 1);
+      else if (!ps && ch === "`") i = advance(BASH_BACKTICK, i) - 1;
+      else if (ch === "#" && (i === from || /[\s;|&(]/.test(text6[i - 1]))) {
+        const nl = text6.indexOf("\n", i + 1);
+        i = (nl === -1 ? text6.length : nl) - 1;
+      } else if (!ps && ch === "<" && text6[i + 1] === "<" && text6[i + 2] !== "<") {
+        HEREDOC_OP.lastIndex = i;
+        const match = HEREDOC_OP.exec(text6);
+        if (match) {
+          heredocs.push({ delim: unquoteShellWord(match[2]), stripTabs: match[1] === "-" });
+          i = HEREDOC_OP.lastIndex - 1;
+        }
+      } else if (ch === "(") depth++;
+      else if (ch === ")" && --depth === 0) return i;
+    }
+    return text6.length;
+  };
+  const readWord = (start) => {
+    let i = start;
+    while (i < text6.length) {
+      const ch = text6[i];
+      if (ch === esc2) {
+        const cont = text6[i + 1] === "\n" ? 2 : text6[i + 1] === "\r" && text6[i + 2] === "\n" ? 3 : 0;
+        if (cont && (ps || i + cont >= text6.length || /[\s;|&><()]/.test(text6[i + cont]))) break;
+        i += cont || 2;
+      } else if (!ps && (ch === "<" || ch === ">") && text6[i + 1] === "(") i = skipGroup(i + 2) + 1;
+      else if (ps && ch === "(") i = skipGroup(i + 1) + 1;
+      else if (ch === "$" && text6[i + 1] === "(") i = skipGroup(i + 2) + 1;
+      else if (stop.test(ch)) break;
+      else if (isHereString(i)) i = skipHereString(i);
+      else if (ch === "'") i = skipSingle(i);
+      else if (ch === '"') i = skipQuoted(i + 1) + 1;
+      else if (!ps && ch === "`") i = advance(BASH_BACKTICK, i);
+      else i++;
+    }
+    return Math.min(i, text6.length);
+  };
+  const tokens = [];
+  for (let i = 0; (i = advance(space, i)) < text6.length; ) {
+    const afterRedir = advance(redir, i);
+    if (afterRedir > i) {
+      i = readWord(advance(space, afterRedir));
+      continue;
+    }
+    const ch = text6[i];
+    if (/[\n\r;|&)#]/.test(ch) || ch === "}" && (ps || i + 1 === text6.length || /[\s;|&)]/.test(text6[i + 1]))) break;
+    const end = readWord(i);
+    if (end === i) break;
+    tokens.push(text6.slice(i, end));
+    i = end;
   }
-  const title = command2.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
-  return title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? title?.[2] ?? title?.[3];
+  return tokens;
+}
+function pullRequestTitle(command2, shell) {
+  const ps = shell === "PowerShell", unquote2 = ps ? unquotePowerShellWord : unquoteShellWord;
+  const tokens = shellArgs(command2, ps);
+  let title;
+  const accept = (raw, attached = false) => {
+    if (raw && (attached || !raw.startsWith("-"))) {
+      title = unquote2(raw);
+      return true;
+    }
+    return false;
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === "--") break;
+    if (token === "--title") {
+      if (accept(tokens[i + 1])) i++;
+    } else if (token.startsWith("--title=")) accept(token.slice("--title=".length), true);
+    else if (GH_PR_LONG_VALUE_FLAGS.has(token)) i++;
+    else if (token.startsWith("-") && !token.startsWith("--")) {
+      for (let j = 1; j < token.length; j++) {
+        const flag = token[j];
+        if (flag === "t") {
+          const rest = token.slice(j + 1);
+          if (accept(rest ? rest.startsWith("=") ? rest.slice(1) : rest : tokens[i + 1], Boolean(rest)) && !rest) i++;
+          break;
+        }
+        if (GH_PR_SHORT_VALUE_FLAGS.has(flag)) {
+          if (j === token.length - 1) i++;
+          break;
+        }
+        if (!GH_PR_SHORT_BOOL_FLAGS.has(flag)) break;
+      }
+    }
+  }
+  return title;
 }
 function pullRequestFrom(command2, response, out, { atEpoch, sourceRef: sourceRef2, shell }) {
   const creation = GH_PR_CREATE.exec(command2);
@@ -3662,7 +4100,7 @@ function readProductRecords(read, sinceEpoch, limit = 2e3, { database } = {}) {
     FROM deliverables WHERE created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   return { productCalls, productObservations, productDeliverables };
 }
-var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
+var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, SHELL_WORD, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, unquotePowerShellWord, GH_PR_LONG_VALUE_FLAGS, GH_PR_SHORT_VALUE_FLAGS, GH_PR_SHORT_BOOL_FLAGS, BASH_REDIRECTION, POWERSHELL_REDIRECTION, HEREDOC_OP, BASH_BACKTICK, POWERSHELL_HERE_STRING, POWERSHELL_SINGLE_QUOTED, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
 var init_work_product = __esm({
   "src/services/work-view/work-product.mjs"() {
     "use strict";
@@ -3714,6 +4152,7 @@ var init_work_product = __esm({
     unquote = (token) => token.replace(/^(["'])(.*)\1$/, "$2");
     matchingCommitSha = (left, right) => left.startsWith(right) || right.startsWith(left);
     BASH_DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])/g;
+    SHELL_WORD = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+`;
     unquoteShellWord = (word) => word.replace(
       /"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g,
       (_, double, single, escaped) => double?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? single ?? escaped
@@ -3730,6 +4169,19 @@ var init_work_product = __esm({
     WRITES_TEXT = /^(?:echo|printf|print|cat|tee|Write-(?:Output|Host)|Set-Content|Add-Content|Out-File)(?:\.exe)?$/i;
     BRANCH_OPTIONS = String.raw`(?:\s+(?:--conflict\s+\w+|(?!--conflict\s)-[-\w=]+))*?`;
     POWERSHELL_DOUBLE_QUOTE_ESCAPE = /`([\s\S])|""/g;
+    unquotePowerShellWord = (word) => word.replace(
+      /"((?:[^"`]|`[\s\S]|"")*)"|'((?:[^']|'')*)'|`([\s\S])/g,
+      (_, double, single, escaped) => double?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (__, character) => character ?? '"') ?? single?.replaceAll("''", "'") ?? escaped
+    );
+    GH_PR_LONG_VALUE_FLAGS = /* @__PURE__ */ new Set(["--assignee", "--attach", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project", "--recover", "--repo", "--reviewer", "--template"]);
+    GH_PR_SHORT_VALUE_FLAGS = new Set("aBbFHlmpRrT");
+    GH_PR_SHORT_BOOL_FLAGS = new Set("defw");
+    BASH_REDIRECTION = /&>>?|\d*(?:>[&|]|>>|>(?!\()|<<<|<<-?|<&|<(?!\())/y;
+    POWERSHELL_REDIRECTION = /(?:\*|\d*)(?:>&|>>?)|</y;
+    HEREDOC_OP = /<<(-?)[ \t]*((?:\\[\s\S]|'[^']*'|"[^"]*"|[^\s'"\\();&|<>])+)/y;
+    BASH_BACKTICK = /`(?:\\[\s\S]|[^`\\])*`?/y;
+    POWERSHELL_HERE_STRING = /@'\r?\n(?:[\s\S]*?\r?\n)?'@|@"\r?\n(?:[\s\S]*?\r?\n)?"@/y;
+    POWERSHELL_SINGLE_QUOTED = /'(?:[^']|'')*'?/y;
     GH_REPO = String.raw`(?:(?:-R|--repo)(?:=|\s+)\S+\s+)?`;
     GH_PR_CREATE = new RegExp(String.raw`${COMMAND_START}(?:rtk\s+)?gh\s+${GH_REPO}pr\s+${GH_REPO}(?:create|new)\b`);
     productKey = (product) => product.kind === "commit" && product.sha ? `commit:${product.sha}` : product.kind === "branch" && product.branch ? `branch:${product.repo ?? ""}:${product.branch}` : product.productId ?? product.url ?? product.path;
@@ -3883,12 +4335,18 @@ var init_worktree = __esm({
 // src/utils/project-filter.ts
 import { realpathSync as realpathSync2 } from "fs";
 import { basename as basename5, isAbsolute as isAbsolute2 } from "path";
+function normalizePath(path4) {
+  const forward = path4.replace(/\\/g, "/");
+  if (/^\/+$/.test(forward)) return "/";
+  if (/^[A-Za-z]:\/+$/.test(forward)) return `${forward.slice(0, 2)}/`;
+  return forward.replace(/\/+$/, "");
+}
 function expandPattern(pattern) {
-  return expandHome(pattern.replace(/\\/g, "/")).replace(/\\/g, "/");
+  return normalizePath(expandHome(pattern.replace(/\\/g, "/")));
 }
 function realpathOrSelf(path4) {
   try {
-    return realpathSync2(path4).replace(/\\/g, "/");
+    return normalizePath(realpathSync2(path4));
   } catch {
     return path4;
   }
@@ -3911,13 +4369,13 @@ function matchesPattern(pattern, normalizedPath, pathBasename) {
   const ignoreCase = /^[A-Za-z]:(?:\/|$)/.test(normalizedPath);
   const regex = globToRegex(pattern, ignoreCase);
   if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
-  if (pattern.replace(/\\/g, "/").endsWith("/**")) {
-    return globToRegex(pattern.slice(0, -3), ignoreCase).test(normalizedPath.replace(/\/+$/, ""));
+  if (pattern.endsWith("/**")) {
+    return globToRegex(pattern.slice(0, -3), ignoreCase).test(normalizedPath);
   }
   return false;
 }
 function matchesGlobPattern(rawPattern, normalizedPath, pathBasename) {
-  const pattern = rawPattern.replace(/[\\/]+$/, "") || rawPattern;
+  const pattern = normalizePath(rawPattern);
   if (matchesPattern(pattern, normalizedPath, pathBasename)) return true;
   const expandedPattern = expandPattern(pattern);
   const symlinkPattern = resolvePatternSymlinks(expandedPattern);
@@ -3927,7 +4385,7 @@ function matchesGlobPattern(rawPattern, normalizedPath, pathBasename) {
 }
 function matchesAnyGlob(folderPath, patterns) {
   if (!patterns.length) return false;
-  const normalizedPath = folderPath.replace(/\\/g, "/");
+  const normalizedPath = normalizePath(folderPath);
   const pathBasename = basename5(normalizedPath);
   for (const rawPattern of patterns) {
     const pattern = rawPattern.trim();
@@ -4424,8 +4882,12 @@ function folderNeedsProject(folder, storedProject, repoRootCache = /* @__PURE__ 
   return isAgentScratchFolder(folder);
 }
 function projectFromToolPaths(toolInputs, repoRootCache = /* @__PURE__ */ new Map()) {
-  const byRoot = /* @__PURE__ */ new Map(), nameOf = /* @__PURE__ */ new Map();
+  const pathCounts = /* @__PURE__ */ new Map();
   for (const input2 of toolInputs) for (const path4 of pathsIn(input2)) {
+    pathCounts.set(path4, (pathCounts.get(path4) ?? 0) + 1);
+  }
+  const byRoot = /* @__PURE__ */ new Map(), nameOf = /* @__PURE__ */ new Map();
+  for (const [path4, count2] of pathCounts) {
     const checkout = checkoutForPath(path4, repoRootCache);
     if (!checkout) continue;
     if (!nameOf.has(checkout)) nameOf.set(checkout, getProjectContext(checkout).primary);
@@ -4433,8 +4895,8 @@ function projectFromToolPaths(toolInputs, repoRootCache = /* @__PURE__ */ new Ma
     const root = projectRoot(project);
     if (!byRoot.has(root)) byRoot.set(root, { count: 0, projects: /* @__PURE__ */ new Map() });
     const entry = byRoot.get(root);
-    entry.count++;
-    entry.projects.set(project, (entry.projects.get(project) ?? 0) + 1);
+    entry.count += count2;
+    entry.projects.set(project, (entry.projects.get(project) ?? 0) + count2);
   }
   let best = null;
   for (const entry of byRoot.values()) if (!best || entry.count > best.count) best = entry;
@@ -4543,6 +5005,25 @@ var init_request_limits = __esm({
   }
 });
 
+// src/shared/text-truncation.ts
+function retainTextHeadTail(text6, headChars, tailChars) {
+  let headEnd = Math.min(text6.length, Math.max(0, Math.floor(headChars)));
+  let tailStart = Math.max(headEnd, text6.length - Math.max(0, Math.floor(tailChars)));
+  const splitsPair = (offset) => {
+    const before = text6.charCodeAt(offset - 1);
+    const after = text6.charCodeAt(offset);
+    return before >= 55296 && before <= 56319 && after >= 56320 && after <= 57343;
+  };
+  if (splitsPair(headEnd)) headEnd--;
+  if (splitsPair(tailStart)) tailStart++;
+  return { head: text6.slice(0, headEnd), tail: text6.slice(tailStart) };
+}
+var init_text_truncation = __esm({
+  "src/shared/text-truncation.ts"() {
+    "use strict";
+  }
+});
+
 // src/services/work-view/request-projection.mjs
 import { createHash as createHash4 } from "node:crypto";
 function requestMediaSummary(activity) {
@@ -4557,7 +5038,7 @@ function requestText(value, max = REQUEST_ASK_CHARS) {
   const text6 = (requestSection?.[1] ?? value).replace(/<(environment_context|instructions|system-reminder|turn_aborted|permissions|collaboration_mode|skills_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/^\s*#\s*AGENTS\.md instructions[^\n]*(?:\n|$)/gim, " ").replace(/<\/?pasted_content\b[^>]*>/gi, "").trim();
   if (/^\s*#{1,2}\s+Files mentioned by the user\s*:/i.test(text6)) return null;
   if (!text6 || /^\s*<(?:environment_context|instructions|system-reminder)\b/i.test(text6)) return null;
-  return text6.length > max ? `${text6.slice(0, max - 1).trimEnd()}\u2026` : text6;
+  return text6.length > max ? `${retainTextHeadTail(text6, max - 1, 0).head.trimEnd()}\u2026` : text6;
 }
 function isHumanActionRequest(value) {
   const text6 = requestText(value);
@@ -4575,17 +5056,42 @@ function isHumanActionRequest(value) {
   if (/[^\x00-\x7F]/.test(plain)) return new RegExp("\\p{L}.*\\p{L}", "u").test(plain);
   return !ENGLISH_WORDS.test(plain) && (plain.match(/\b[a-z]{3,}\b/gi) ?? []).length >= 2;
 }
+function firstClauseFromLine(line) {
+  if (!line.includes("`")) return line.split(CLAUSE_BREAK)[0];
+  const runs = [...line.matchAll(/`+/g)], spans = [];
+  for (let i = 0; i < runs.length; i++) {
+    const len = runs[i][0].length;
+    const close = runs.findIndex((run, idx) => idx > i && run[0].length === len);
+    if (close < 0) continue;
+    spans.push([runs[i].index, runs[close].index + len, len]);
+    i = close;
+  }
+  let end = line.length;
+  for (const m of line.matchAll(CLAUSE_BREAK)) if (!spans.some(([start, stop]) => m.index >= start && m.index < stop)) {
+    end = m.index;
+    break;
+  }
+  let out = "", at = 0;
+  for (const [start, stop, len] of spans) {
+    if (start >= end) break;
+    out += line.slice(at, start) + line.slice(start + len, stop - len).replace(/^ | $/g, "");
+    at = stop;
+  }
+  return (out + line.slice(at, end)).replace(/\s+/g, " ").trim();
+}
 function humanRequestTitle(original) {
   const text6 = requestText(typeof original === "string" ? original : original?.text);
   if (!text6) return "";
   const goal = text6.match(/(?:^|\n)\s*GOAL\s*:\s*([^\n]+)/i);
-  const lines = text6.split(/\n+/).map((line2) => line2.trim()).filter(Boolean);
+  const wordLines = (value) => value.split(/\n+/).map((line2) => line2.trim()).filter((line2) => line2 && !/^`{3,}[^`]*$/.test(line2));
+  const outsideCode = wordLines(text6.replace(/^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, ""));
+  const lines = outsideCode.length ? outsideCode : wordLines(text6);
   const first = goal?.[1] ?? lines[0] ?? "";
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? "") ? ` ${lines[1]}` : "";
-  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/\s+/g, " ").trim();
-  const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
+  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/^#{1,6}\s*/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim();
+  const clause = firstClauseFromLine(line);
   if (clause.length <= 100) return clause;
-  const cut = clause.slice(0, 99), boundary2 = cut.lastIndexOf(" ");
+  const cut = retainTextHeadTail(clause, 99, 0).head, boundary2 = cut.lastIndexOf(" ");
   return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}\u2026`;
 }
 function placeholderTitleFromAsk(askText) {
@@ -4873,7 +5379,7 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
   }
   return { humanRequests: [...requests.values()].sort((a, b) => b.updatedAtEpoch - a.updatedAtEpoch), unlinkedWork };
 }
-var REQUEST_MEDIA_PREVIEW_LIMIT, ENGLISH_ACTION, IMPERATIVE_OPENING, NOT_A_VERB, ENGLISH_WORDS, isConversationKey, FOCUS_ASK_CHARS;
+var REQUEST_MEDIA_PREVIEW_LIMIT, ENGLISH_ACTION, IMPERATIVE_OPENING, NOT_A_VERB, ENGLISH_WORDS, CLAUSE_BREAK, isConversationKey, FOCUS_ASK_CHARS;
 var init_request_projection = __esm({
   "src/services/work-view/request-projection.mjs"() {
     "use strict";
@@ -4881,11 +5387,13 @@ var init_request_projection = __esm({
     init_work_product();
     init_session_project();
     init_request_limits();
+    init_text_truncation();
     REQUEST_MEDIA_PREVIEW_LIMIT = 4;
     ENGLISH_ACTION = /\b(?:make|build|create|implement|design|fix|investigate|audit|review|write|rewrite|show|see|find|search|explain|compare|help|convert|add|remove|update|rename|run|test|verify|deploy|analyze|analyse|read|tell|open|generate|ship|merge|commit|push|release|publish|set up|i want|i need|can you|could you|would you|how (?:can|do|does|is)|what (?:is|are|does|did)|why (?:is|are|does|did)|do we|do you|(?:is|are|seems?|looks?) (?:broken|failing|wrong)|doesn'?t work|not working)\b/i;
     IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|those|all|every|each|my|our|your|its|it|them|any|some|a|an)\b/i;
     NOT_A_VERB = /^(?:the|and|for|with|from|now|then|just|not|about|after|before|into|onto|over|under|like|also|here|there|when|where|what|which|who|why|how|but|yet|all|any|some|its|our|your|this|that|these|those|they|she|his|her|one|two|three)$/i;
     ENGLISH_WORDS = /\b(?:the|a|an|this|that|it|is|are|to|of|and|for|with|in|on|my|me|you|we|please|just|all|so|now|then|from|be|not)\b/i;
+    CLAUSE_BREAK = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/g;
     isConversationKey = (value) => {
       try {
         const parsed = JSON.parse(value);
@@ -6309,7 +6817,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.20.8";
+  if (true) return "18.0.1";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -6681,7 +7189,7 @@ var init_request_judge = __esm({
 // src/services/work-view/request-groups.mjs
 import { createRequire } from "node:module";
 import { createHash as createHash6 } from "node:crypto";
-import { readFileSync as readFileSync10, readdirSync, statSync as statSync6 } from "node:fs";
+import { readFileSync as readFileSync10, readdirSync as readdirSync2, statSync as statSync6 } from "node:fs";
 import { join as join11 } from "node:path";
 function placeholders(values2) {
   return values2.map(() => "?").join(",");
@@ -7514,7 +8022,7 @@ function readLedger(dir = LEDGER_DIR) {
   const progress = {};
   let names = [];
   try {
-    names = readdirSync(join11(dir, "progress")).filter((name) => /^g_[0-9a-f]{12}\.json$/.test(name));
+    names = readdirSync2(join11(dir, "progress")).filter((name) => /^g_[0-9a-f]{12}\.json$/.test(name));
   } catch (error62) {
     if (error62.code !== "ENOENT") throw error62;
   }
@@ -8385,7 +8893,7 @@ import { existsSync as existsSync13 } from "node:fs";
 
 // src/services/work-view/shared-ledger-adapter.mjs
 init_request_groups();
-import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync2, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
+import { readFileSync as readFileSync11, readdirSync as readdirSync3, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync2, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
 import { join as join12 } from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
 
@@ -8515,6 +9023,7 @@ function judgedStatusFor(recordedStatus, judgedState) {
 var GROK_BUILD_PLATFORM_SOURCE = "grok-build";
 
 // src/services/work-view/agent-view.mjs
+init_text_truncation();
 var PROJECT_KEY = (value) => String(value ?? "").replace(/[A-Z]/g, (c) => c.toLowerCase());
 var PLATFORMS = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", "gemini-cli": "Gemini CLI", "antigravity-cli": "Antigravity CLI", [GROK_BUILD_PLATFORM_SOURCE]: "Grok Build", kimi: "Kimi", "hermes-cli": "Hermes", "pi-agent": "Pi" };
 var platformLabel = (platform) => PLATFORMS[platform] ?? compactText(platform, 48) ?? "Unassigned";
@@ -8523,10 +9032,11 @@ var fingerprint = (value) => JSON.stringify(Object.entries(value).sort(([a], [b]
 var callKey = (project, list2, fields) => JSON.stringify([PROJECT_KEY(project), list2, fingerprint(fields)]);
 var agentKey = (platform, session, agent) => JSON.stringify(["session", platform ?? "unknown", String(session ?? ""), agent ?? "unidentified"]);
 var lifecycleKey = (platform, session, agent) => JSON.stringify([platform ?? null, session, agent]);
+var toolLifecycleKey = (row) => lifecycleKey(row.platform_source, row.content_session_id, row.agent_id);
 function compactText(value, max = 260) {
   if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") return null;
   const text6 = String(value).replace(/\s+/g, " ").trim();
-  return text6 ? text6.length > max ? `${text6.slice(0, max - 1).trimEnd()}\u2026` : text6 : null;
+  return text6 ? text6.length > max ? `${retainTextHeadTail(text6, max - 1, 0).head.trimEnd()}\u2026` : text6 : null;
 }
 function fieldText(fields, names, max = 260) {
   for (const name of names) {
@@ -8606,6 +9116,10 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
     SELECT session_db_id FROM user_prompts
     WHERE created_at_epoch >= ? OR (created_at_epoch >= ? AND created_at_epoch < ${MILLIS_EPOCH_FLOOR})
     GROUP BY session_db_id ORDER BY MAX(${createdMs}) DESC LIMIT ?)`, [since, Math.ceil(since / 1e3), requestSessionLimit]);
+  const recentChildren = safeRead(database, `SELECT platform_source, content_session_id, agent_id, MAX(${createdMs}) AS last_epoch
+    FROM (SELECT platform_source, content_session_id, agent_id, created_at_epoch FROM tool_uses ORDER BY id DESC LIMIT ?)
+    WHERE platform_source = 'claude' AND agent_id <> '' AND content_session_id IS NOT NULL
+    GROUP BY content_session_id, agent_id HAVING last_epoch >= ? ORDER BY last_epoch DESC LIMIT ?`, [workCallLimit, since, requestSessionLimit]);
   const grouped = Object.keys(ledger?.groups?.conversations ?? {}).flatMap((key) => {
     try {
       const parsed = JSON.parse(key);
@@ -8614,7 +9128,8 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
       return [];
     }
   });
-  const linked = [...new Map([...grouped, ...productDeliverables.map((row) => [row.platform_source, row.content_session_id])].map((pair) => [JSON.stringify(pair), pair])).values()];
+  const linkedRecords = [...productDeliverables, ...recentChildren];
+  const linked = [...new Map([...grouped, ...linkedRecords.map((row) => [row.platform_source, row.content_session_id])].map((pair) => [JSON.stringify(pair), pair])).values()];
   const linkedSessions = [];
   for (let index = 0; index < linked.length; index += 400) {
     const chunk = linked.slice(index, index + 400);
@@ -8626,31 +9141,45 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
   const prompts = sessionIds.length ? safeRead(database, `SELECT id, session_db_id, prompt_number, substr(prompt_text, 1, 1200) AS prompt_text, ${createdMs} AS created_at_epoch
     FROM user_prompts WHERE session_db_id IN (${sessionIds.map(() => "?")}) ORDER BY id DESC LIMIT 12000`, sessionIds) : [];
   const subagentMemoryIds = new Set(observations.filter((row) => row.agent_id && row.memory_session_id).map((row) => row.memory_session_id));
-  const contentIds = [.../* @__PURE__ */ new Set([
+  const observed = /* @__PURE__ */ new Set([
     ...[...observations, ...calls].filter((row) => row.agent_id && row.content_session_id).map((row) => row.content_session_id),
     ...sessions.filter((session) => subagentMemoryIds.has(session.memory_session_id) && session.content_session_id).map((session) => session.content_session_id)
-  ])];
+  ]);
+  const contentIds = [...observed];
+  const recentOnly = recentChildren.filter((row) => !observed.has(row.content_session_id));
   const contentArgs = contentIds.map(() => "?").join(", ");
-  const agentLaunches = contentIds.length ? safeRead(database, `SELECT id, session_db_id, content_session_id, platform_source, prompt_number, ${createdMs} AS created_at_epoch,
+  const launchQuery = `SELECT id, session_db_id, content_session_id, platform_source, prompt_number, ${createdMs} AS created_at_epoch,
     json_extract(tool_response, '$.agentId') AS agent_id, json_extract(tool_response, '$.status') AS status,
     json_extract(tool_response, '$.isAsync') AS is_async,
     coalesce(json_extract(tool_input, '$.description'), json_extract(tool_response, '$.description')) AS description,
     substr(coalesce(json_extract(tool_input, '$.prompt'), json_extract(tool_response, '$.prompt')), 1, 600) AS prompt
-    FROM tool_uses WHERE tool_name IN ('Agent', 'Task') AND json_valid(tool_response) AND json_valid(coalesce(tool_input, '{}'))
-    AND content_session_id IN (${contentArgs}) ORDER BY id DESC LIMIT 2000`, contentIds) : [];
+    FROM tool_uses WHERE tool_name IN ('Agent', 'Task') AND json_valid(tool_response) AND json_valid(coalesce(tool_input, '{}'))`;
+  const launchLimit = 2e3;
+  const agentLaunches = contentIds.length ? safeRead(database, `${launchQuery}
+    AND content_session_id IN (${contentArgs}) ORDER BY id DESC LIMIT ?`, [...contentIds, launchLimit]) : [];
   const agentToolActivity = contentIds.length ? safeRead(database, `SELECT platform_source, content_session_id, agent_id, MAX(${createdMs}) AS last_epoch
     FROM tool_uses WHERE agent_id IS NOT NULL AND content_session_id IN (${contentArgs}) GROUP BY platform_source, content_session_id, agent_id`, contentIds) : [];
+  if (recentOnly.length && agentLaunches.length < launchLimit) {
+    const keys = recentOnly.map(() => "(?, ?, ?)").join(", ");
+    const args2 = recentOnly.flatMap((row) => [row.platform_source, row.content_session_id, row.agent_id]);
+    const extra = safeRead(database, `${launchQuery}
+      AND (platform_source, content_session_id, json_extract(tool_response, '$.agentId')) IN (VALUES ${keys})
+      ORDER BY id DESC LIMIT ?`, [...args2, launchLimit - agentLaunches.length]);
+    const matched = new Set(extra.map(toolLifecycleKey));
+    agentLaunches.push(...extra);
+    agentToolActivity.push(...recentOnly.filter((row) => matched.has(toolLifecycleKey(row))));
+  }
   return { calls, observations, summaries, sessions, prompts, productCalls, productObservations, productDeliverables, agentLaunches, agentToolActivity };
 }
-function readAgentLaunches(rows) {
+function readAgentLaunches(rows, history = null) {
   const launches = /* @__PURE__ */ new Map();
-  for (const row of rows) {
+  for (const row of [...rows].sort((a, b) => (b.created_at_epoch ?? 0) - (a.created_at_epoch ?? 0))) {
     const agentId = typeof row.agent_id === "string" && row.agent_id ? row.agent_id : null;
     if (!agentId || !row.content_session_id) continue;
     const key = lifecycleKey(row.platform_source, row.content_session_id, agentId);
-    if (launches.has(key)) continue;
+    if (!history && launches.has(key)) continue;
     const isAsync = row.is_async === 1 || row.is_async === true || row.status === "async_launched";
-    launches.set(key, {
+    const launch = {
       toolUseId: row.id,
       promptNumber: row.prompt_number ?? null,
       launchedAtEpoch: row.created_at_epoch,
@@ -8659,9 +9188,20 @@ function readAgentLaunches(rows) {
       returnedAtEpoch: !isAsync && row.status === "completed" ? row.created_at_epoch : null,
       description: compactText(row.description, 160),
       prompt: compactText(row.prompt, 500)
-    });
+    };
+    if (!launches.has(key)) launches.set(key, launch);
+    if (history) {
+      if (!history.has(key)) history.set(key, []);
+      history.get(key).push(launch);
+    }
   }
   return launches;
+}
+function launchForRecord(history, record2) {
+  return history?.find((launch) => {
+    if (record2.prompt_number != null && launch.promptNumber != null && launch.promptNumber > record2.prompt_number) return false;
+    return !launch.isAsync || launch.launchedAtEpoch == null || record2.created_at_epoch == null || launch.launchedAtEpoch <= record2.created_at_epoch;
+  });
 }
 function launchRequest(launch) {
   if (!launch) return null;
@@ -8671,8 +9211,9 @@ function launchRequest(launch) {
 var DEFAULT_RECENT_ACTIVITY_MS = 15 * 60 * 1e3;
 function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, activityLimit = 160, recentMs = DEFAULT_RECENT_ACTIVITY_MS, titleCache = {}, ledger = null, onProductFile = null, workStateLabels = null, localFiles = true, getProjectRoot } = {}) {
   const { calls = [], observations = [], summaries = [], sessions = [], prompts = [], agentLaunches = [], agentToolActivity = [] } = records2;
-  const launches = readAgentLaunches(agentLaunches);
-  const lastToolEpochs = new Map(agentToolActivity.map((row) => [lifecycleKey(row.platform_source, row.content_session_id, row.agent_id), Number(row.last_epoch) || 0]));
+  const launchHistory = /* @__PURE__ */ new Map();
+  const launches = readAgentLaunches(agentLaunches, launchHistory);
+  const lastToolEpochs = new Map(agentToolActivity.map((row) => [toolLifecycleKey(row), Number(row.last_epoch) || 0]));
   const stops = readAgentStops(state);
   const sessionsById = new Map(sessions.map((session) => [session.id, session]));
   const sessionsByMemory = new Map(sessions.filter((session) => session.memory_session_id).map((session) => [session.memory_session_id, session]));
@@ -8760,6 +9301,10 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     const id = session ? agentKey(platform, session.id, agentId) : JSON.stringify([owner ? "owner" : "unassigned", PROJECT_KEY(project), owner, agentId]);
     if (!groups.has(id)) {
       const label = platformLabel(platform);
+      const lifecycle = session && agentId ? lifecycleKey(platform, session.content_session_id, agentId) : null;
+      const isSubagent = Boolean(lifecycle && platform === "claude");
+      const launch = launches.get(lifecycle) ?? null;
+      const backgroundStart = launch?.isAsync ? launch.launchedAtEpoch : null;
       groups.set(id, {
         id,
         kind: session ? "session" : owner ? "recorded-owner" : "unassigned",
@@ -8776,15 +9321,12 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
         inCurrentScope: scopes.has(PROJECT_KEY(project)),
         identityEvidence: session ? "captured-session" : owner ? "explicit-owner-field" : agentId ? "recorded-agent-id" : "no-attribution",
         presence: { status: "unknown", isLive: null, evidence: "recorded-activity-only", lastActivityAt: null },
-        // A subagent works inside its parent's conversation; only its own
-        // captured tool calls and observations are credited to it. Claude Code
-        // sets agent_id only inside a subagent; other hosts (Codex) also tag
-        // the main thread, so their groups keep the per-prompt layout.
-        isSubagent: Boolean(session && agentId && platform === "claude"),
-        launch: session && agentId ? launches.get(lifecycleKey(platform, session.content_session_id, agentId)) ?? null : null,
+        isSubagent,
+        launch,
         work: [],
         activity: [],
-        lastActivityEpoch: 0
+        // A background launch can resume a stopped subagent before its first tool call.
+        lastActivityEpoch: isSubagent ? Math.max(lastToolEpochs.get(lifecycle) ?? 0, backgroundStart ?? 0) : 0
       });
     }
     const group = groups.get(id);
@@ -8838,8 +9380,10 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     else if (owner) ownerWork++;
     else unattributedWork++;
     const explicitRequest = fieldText(item.fields, ["request", "human_request", "user_request"], 500);
-    const requestKey = confirmedRequestKey(session, call?.prompt_number);
-    const request = { ...explicitRequest ?? requestFor(session, call?.prompt_number) ?? { text: compactText(item.name, 500), source: item.recordKind === "task" ? "task-label" : "list-label", sourceId: item.id, url: null }, key: requestKey };
+    const launch = group.isSubagent ? launchForRecord(launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)), call) : null;
+    const requestKey = confirmedRequestKey(session, group.isSubagent ? launch?.promptNumber : call?.prompt_number);
+    const inferred = group.isSubagent ? launchRequest(launch) : requestFor(session, call?.prompt_number);
+    const request = { ...explicitRequest ?? inferred ?? { text: compactText(item.name, 500), source: item.recordKind === "task" ? "task-label" : "list-label", sourceId: item.id, url: null }, key: requestKey };
     const labeled = appliedLabel(item, workStateLabels?.labels);
     const jevField = (name) => {
       const found = name ? fieldText(item.fields, [name]) : null;
@@ -8924,7 +9468,10 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
       addActivity(group, { ...observationActivity, requestKey });
       continue;
     }
-    const launch = group.launch;
+    const history = launchHistory.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId));
+    const stop = agentStopFor(stops, group.platformSource, group.contentSessionId, group.agentId);
+    const resumed = history?.length > 1 || group.launch?.isAsync && stop && group.launch.launchedAtEpoch > stop.stoppedAtEpoch;
+    const launch = resumed ? launchForRecord(history, observation) : group.launch;
     const launchKey = launch ? confirmedRequestKey(session, launch.promptNumber) : null;
     observationBucket(group, observation, session, launchRequest(launch), launchKey, JSON.stringify([group.id]), { withSummary: false });
     addActivity(group, { ...observationActivity, requestKey: launchKey });
@@ -8937,13 +9484,20 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     }
   }
   function subagentFinish(group) {
-    const lastToolEpoch = lastToolEpochs.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)) ?? 0;
-    const lastActive = Math.max(group.lastActivityEpoch, lastToolEpoch);
     const evidence2 = [];
     const stop = agentStopFor(stops, group.platformSource, group.contentSessionId, group.agentId);
     if (stop) evidence2.push({ evidence: stop.source, atEpoch: stop.stoppedAtEpoch, sourceRef: { kind: "work-state", id: stop.entryId } });
     if (group.launch?.returnedAtEpoch) evidence2.push({ evidence: "agent-call-returned", atEpoch: group.launch.returnedAtEpoch, sourceRef: group.launch.shared ? null : { kind: "tool-use", id: group.launch.toolUseId } });
-    return evidence2.filter((entry) => entry.atEpoch >= lastActive).sort((a, b) => b.atEpoch - a.atEpoch)[0] ?? null;
+    return evidence2.filter((entry) => entry.atEpoch >= group.lastActivityEpoch).sort((a, b) => b.atEpoch - a.atEpoch)[0] ?? null;
+  }
+  const byConversation = new Map(sessions.map((session) => [conversationKey(session), session]));
+  for (const row of agentToolActivity) {
+    if (row.platform_source !== "claude" || !row.agent_id || row.last_epoch < now - REQUEST_WINDOW_MS) continue;
+    if (!launches.has(toolLifecycleKey(row))) continue;
+    const key = conversationKey(row);
+    const session = byConversation.get(key);
+    if (!session || ledger?.groups?.ignored?.[key] || groups.has(agentKey(row.platform_source, session.id, row.agent_id))) continue;
+    getGroup({ session, agentId: row.agent_id, project: session.project });
   }
   const promptsBySessionId = /* @__PURE__ */ new Map();
   for (const prompt of prompts) {
@@ -9075,12 +9629,13 @@ init_request_projection();
 init_work_product();
 
 // src/services/work-view/human-copy.mjs
+init_text_truncation();
 import { createHash as createHash7 } from "node:crypto";
 var HUMAN_COPY_MAX_CHARS = 18e3;
 function text4(value, max) {
   if (typeof value !== "string") return "";
   const clean3 = value.replace(/\s+/g, " ").trim();
-  return clean3.length > max ? `${clean3.slice(0, Math.max(0, max - 1)).trimEnd()}\u2026` : clean3;
+  return clean3.length > max ? `${retainTextHeadTail(clean3, Math.max(0, max - 1), 0).head.trimEnd()}\u2026` : clean3;
 }
 function sourceRef(value) {
   if (!value || typeof value !== "object") return null;
@@ -29175,7 +29730,7 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
     }
     return originRef(value.ref) && value.ref.kind === "prompt" && ["kind", "device", "row"].every((field) => identity?.[field] === value.ref[field]) && (value.conversation == null || conversation(value.conversation)) && (value.opening == null || typeof value.opening === "boolean");
   }
-  if (kind === "provenance") return conversationKey(value.session) === key && object3(value.session) && ["project", "platform_source", "content_session_id", "memory_session_id", "custom_title", "status"].every((key2) => optional2(value.session[key2], (text6) => string4(text6, 2e3))) && optional2(value.session.user_prompt, (prompt) => string4(prompt, 1200)) && ["started_at_epoch", "completed_at_epoch"].every((key2) => optional2(value.session[key2], epoch)) && list(value.attributions, (item) => object3(item) && originRef(item.work) && item.work.kind === "work-state" && optional2(item.agentId, (id) => string4(id, 256)) && optional2(item.agentType, (type) => string4(type, 256)) && optional2(item.promptNumber, (number4) => Number.isInteger(number4) && number4 >= 0) && optional2(item.atEpoch, epoch)) && list(value.products, (item) => sharedProduct(item) && (item.availability !== "origin-only" || writer === void 0 || item.originDeviceId === writer)) && list(value.launches, (item) => object3(item) && string4(item.agent_id, 256) && optional2(item.status, (status) => string4(status, 80)) && optional2(item.is_async, (flag) => typeof flag === "boolean" || flag === 0 || flag === 1) && optional2(item.description, (text6) => string4(text6, 160)) && optional2(item.created_at_epoch, epoch)) && list(value.activity, (item) => object3(item) && optional2(item.agent_id, (id) => string4(id, 256)) && optional2(item.last_epoch, epoch));
+  if (kind === "provenance") return conversationKey(value.session) === key && object3(value.session) && ["project", "platform_source", "content_session_id", "memory_session_id", "custom_title", "status"].every((key2) => optional2(value.session[key2], (text6) => string4(text6, 2e3))) && optional2(value.session.user_prompt, (prompt) => string4(prompt, 1200)) && ["started_at_epoch", "completed_at_epoch"].every((key2) => optional2(value.session[key2], epoch)) && list(value.attributions, (item) => object3(item) && originRef(item.work) && item.work.kind === "work-state" && optional2(item.agentId, (id) => string4(id, 256)) && optional2(item.agentType, (type) => string4(type, 256)) && optional2(item.promptNumber, (number4) => Number.isInteger(number4) && number4 >= 0) && optional2(item.atEpoch, epoch)) && list(value.products, (item) => sharedProduct(item) && (item.availability !== "origin-only" || writer === void 0 || item.originDeviceId === writer)) && list(value.launches, (item) => object3(item) && string4(item.agent_id, 256) && optional2(item.status, (status) => string4(status, 80)) && optional2(item.prompt_number, (number4) => Number.isInteger(number4) && number4 >= 0) && optional2(item.is_async, (flag) => typeof flag === "boolean" || flag === 0 || flag === 1) && optional2(item.description, (text6) => string4(text6, 160)) && optional2(item.created_at_epoch, epoch)) && list(value.activity, (item) => object3(item) && optional2(item.agent_id, (id) => string4(id, 256)) && optional2(item.last_epoch, epoch));
   if (kind === "copy") {
     if (!/^[a-f0-9]{64}$/.test(value.fingerprint ?? "") || !object3(value.copy) || !optional2(value.generatedAt, epoch)) return false;
     try {
@@ -29428,7 +29983,14 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
       }
     }
     const products = [...productsByIdentity.values()];
-    const launches = (launchesByConversation.get(key) ?? []).filter((row) => typeof row.agent_id === "string").map((row) => ({ agent_id: row.agent_id, status: row.status ?? null, is_async: row.is_async ?? null, description: typeof row.description === "string" ? row.description.slice(0, 160) : null, created_at_epoch: row.created_at_epoch ?? null }));
+    const launches = (launchesByConversation.get(key) ?? []).filter((row) => typeof row.agent_id === "string").map((row) => ({
+      agent_id: row.agent_id,
+      status: row.status ?? null,
+      is_async: row.is_async ?? null,
+      description: typeof row.description === "string" ? row.description.slice(0, 160) : null,
+      prompt_number: row.prompt_number ?? null,
+      created_at_epoch: row.created_at_epoch ?? null
+    }));
     const activity = (activityByConversation.get(key) ?? []).map((row) => ({ agent_id: row.agent_id, last_epoch: row.last_epoch }));
     const sessionValue = Object.fromEntries(sessionFields.map((field) => [field, clean2(session[field])]));
     sessionValue.project = sharedProjectKey(sessionValue.project);
@@ -29466,6 +30028,7 @@ function applySharedProjection(database, shared, { ledger = null, records: recor
   };
   const copyEntries = /* @__PURE__ */ new Map();
   const excludedOpenings = /* @__PURE__ */ new Set();
+  const localLaunches = groupRecords(records2.agentLaunches, conversationKey);
   const merged = { ...records2, sessions: [...records2.sessions ?? []], sharedAttributions: /* @__PURE__ */ new Map(), sharedProducts: [], agentLaunches: [...records2.agentLaunches ?? []], agentToolActivity: [...records2.agentToolActivity ?? []] };
   const ordered = values(shared).filter((record2) => !isReviewStackKind(record2.kind)).sort((a, b) => {
     const left = BigInt(a.revision ?? "0"), right = BigInt(b.revision ?? "0");
@@ -29546,7 +30109,10 @@ function applySharedProjection(database, shared, { ledger = null, records: recor
         if (id != null) merged.sharedAttributions.set(id, { ...attribution, session_db_id: session.id, memory_session_id: session.memory_session_id, content_session_id: session.content_session_id, agent_id: attribution.agentId, agent_type: attribution.agentType, prompt_number: attribution.promptNumber, created_at_epoch: attribution.atEpoch, shared: true });
       }
       merged.sharedProducts.push({ conversationKey: key, products: (value.products ?? []).filter((product) => sharedProduct(product) && (product.availability !== "origin-only" || product.originDeviceId === record2.writer)) });
-      for (const launch of value.launches ?? []) if (!merged.agentLaunches.some((row) => conversationKey(row) === key && row.agent_id === launch.agent_id)) merged.agentLaunches.push({ ...launch, platform_source: session.platform_source, content_session_id: session.content_session_id, shared: true });
+      const localAgents = new Set(localLaunches.get(key)?.map((row) => row.agent_id));
+      for (const launch of value.launches ?? []) if (!localAgents.has(launch.agent_id)) {
+        merged.agentLaunches.push({ ...launch, platform_source: session.platform_source, content_session_id: session.content_session_id, shared: true });
+      }
       for (const activity of value.activity ?? []) if (!merged.agentToolActivity.some((row) => conversationKey(row) === key && row.agent_id === activity.agent_id)) merged.agentToolActivity.push({ ...activity, platform_source: session.platform_source, content_session_id: session.content_session_id });
     }
   }
@@ -30266,7 +30832,7 @@ var SharedLedgerAdapter = class {
       const groups = safe("request-groups.json", { groups: {}, conversations: {}, ignored: {} });
       const progress = {};
       try {
-        for (const name of readdirSync2(join12(this.directory, "progress"))) if (/^g_[a-f0-9]{12}\.json$/.test(name)) {
+        for (const name of readdirSync3(join12(this.directory, "progress"))) if (/^g_[a-f0-9]{12}\.json$/.test(name)) {
           const value = safe(`progress/${name}`, null);
           if (value) progress[name.slice(0, -5)] = value;
         }
@@ -30284,7 +30850,7 @@ var SharedLedgerAdapter = class {
   signature(captureActivity, dataVersion = this.db.prepare("PRAGMA data_version").get()) {
     const names = [...fixedFiles, "human-copy.json"];
     try {
-      names.push(...readdirSync2(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
+      names.push(...readdirSync3(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
     } catch {
     }
     const files = names.sort().map((name) => {
@@ -30639,7 +31205,7 @@ var SharedLedgerAdapter = class {
     let transientFileFailure = false;
     const names = [.../* @__PURE__ */ new Set([...fixedFiles, ...this.db.prepare("SELECT name FROM my_work_file_state").all().map((row) => row.name)])];
     try {
-      names.push(...readdirSync2(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
+      names.push(...readdirSync3(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
     } catch (error62) {
       if (error62.code !== "ENOENT") throw error62;
     }

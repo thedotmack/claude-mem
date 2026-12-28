@@ -8,6 +8,7 @@ import { Database } from 'bun:sqlite';
 import { runOneTimeV12_4_3Cleanup } from '../../src/services/infrastructure/CleanupV12_4_3.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { OBSERVER_SESSIONS_PROJECT } from '../../src/shared/paths.js';
+import { TOP_OF_MIND_PROJECT, markTopOfMind } from '../../src/services/top-of-mind/top-of-mind.js';
 import { removeTempDir } from '../helpers/temp-dir.js';
 import { logger } from '../../src/utils/logger.js';
 
@@ -135,6 +136,28 @@ describe('runOneTimeV12_4_3Cleanup', () => {
     expect(realCount).toBe(1);
     expect(survivingPrompts).toBe(1); 
     expect(survivingPending).toBe(0);
+  });
+
+  it('counts and deletes nothing under the top-of-mind project', () => {
+    const dbPath = path.join(tmpDataDir, 'claude-mem.db');
+    seedDatabase(dbPath, { observerSessions: 2, stuckCount: 0 });
+    const seeded = new SessionStore(dbPath);
+    seeded.setLocalSyncDeviceId('device-a');
+    const marked = markTopOfMind(seeded, { observation: `observation:${'t'.repeat(43)}`, kind: 'rule', text: 'Keep this rule' });
+    expect(marked.ok).toBe(true);
+    seeded.close();
+
+    runOneTimeV12_4_3Cleanup(tmpDataDir);
+
+    const payload = JSON.parse(readFileSync(path.join(tmpDataDir, '.cleanup-v12.4.3-applied'), 'utf8'));
+    expect(payload.counts.observerSessions).toBe(2);
+    expect(payload.counts.observerCascadeRows).toBe(4);
+    const verify = new Database(dbPath, { readonly: true });
+    const sessions = (verify.prepare('SELECT COUNT(*) AS n FROM sdk_sessions WHERE project = ?').get(TOP_OF_MIND_PROJECT) as { n: number }).n;
+    const observations = (verify.prepare('SELECT COUNT(*) AS n FROM observations WHERE project = ?').get(TOP_OF_MIND_PROJECT) as { n: number }).n;
+    verify.close();
+    expect(sessions).toBe(1);
+    expect(observations).toBe(1);
   });
 
   it('preserves pending_messages when stuck count is below the threshold of 10', () => {

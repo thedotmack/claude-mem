@@ -50,18 +50,47 @@ export const TOP_OF_MIND_LISTS_CAPABILITY = "top-of-mind-lists";
 export const TOP_OF_MIND_ONLY = "top-of-mind";
 /** `held_back` of the stand-in change sent in place of a held-back op. */
 export const TOP_OF_MIND_HELD_BACK = "top-of-mind";
+/**
+ * Top of mind version 2 (docs/architecture/top-of-mind.md): observations under
+ * the top-of-mind project. Clients before it would store them as ordinary
+ * notes and show them in search, so they reach only a client that says this.
+ * 17.20.x says `top-of-mind-lists` and not this, so the two are decided apart.
+ */
+export const TOP_OF_MIND_OBSERVATIONS_CAPABILITY = "top-of-mind-observations";
+/** `only=` value of the observation catch-up. */
+export const TOP_OF_MIND_OBSERVATIONS_ONLY = "top-of-mind-observations";
+/** `held_back` of the stand-in for a held-back top-of-mind observation op. */
+export const TOP_OF_MIND_OBSERVATIONS_HELD_BACK = "top-of-mind-observations";
+/** What this hub tells clients in GET /v1/sync/status `capabilities`: it holds top-of-mind observations back from older clients. */
+export const HUB_CAPABILITIES: readonly string[] = [TOP_OF_MIND_OBSERVATIONS_CAPABILITY];
 
 /**
- * How a pull treats top-of-mind ops: `include` (the client understands them),
- * `hold` (a stand-in keeps each one's seq: from v17.17.0 a client refuses a
- * page with a gap, and an older one sets the undecodable stand-in aside), or
- * `only` (the one-time catch-up: just those ops, in seq order).
+ * How a pull treats top-of-mind ops: `include` (the client understands both
+ * kinds), `hold-observations` (it understands the work_state lists but not
+ * the observations: 17.20.x), `hold` (neither; a stand-in keeps each held op's
+ * seq: from v17.17.0 a client refuses a page with a gap, and an older one sets
+ * the undecodable stand-in aside), `only` (the work_state catch-up) or
+ * `only-observations` (the observation catch-up): just those ops, in seq order.
  */
-export type TopOfMindPull = "include" | "hold" | "only";
+export type TopOfMindPull = "include" | "hold" | "hold-observations" | "only" | "only-observations";
+
+/** True when a comma-separated X-Sync-Capabilities value names `capability`. */
+export function hasSyncCapability(header: string | null, capability: string): boolean {
+	return (header ?? "").split(",").some((value) => value.trim() === capability);
+}
 
 /** True when a comma-separated X-Sync-Capabilities value names `top-of-mind-lists`. */
 export function hasTopOfMindListsCapability(header: string | null): boolean {
-	return (header ?? "").split(",").some((value) => value.trim() === TOP_OF_MIND_LISTS_CAPABILITY);
+	return hasSyncCapability(header, TOP_OF_MIND_LISTS_CAPABILITY);
+}
+
+/** The pull for a request's `only` and capabilities; null when `only` names no catch-up. */
+export function topOfMindPullFor(only: string | null, capabilities: string | null): TopOfMindPull | null {
+	if (only === TOP_OF_MIND_ONLY) return "only";
+	if (only === TOP_OF_MIND_OBSERVATIONS_ONLY) return "only-observations";
+	if (only !== null) return null;
+	if (!hasTopOfMindListsCapability(capabilities)) return "hold";
+	return hasSyncCapability(capabilities, TOP_OF_MIND_OBSERVATIONS_CAPABILITY) ? "include" : "hold-observations";
 }
 
 /**
@@ -71,6 +100,7 @@ export function hasTopOfMindListsCapability(header: string | null): boolean {
  */
 export function mayBeTopOfMindOpBody(body: string): boolean {
 	const parsed = parseOpBody(body);
+	if (parsed?.kind === "observation") return parsed.deleted !== true && parsed.payload?.project === TOP_OF_MIND_PROJECT;
 	return parsed?.kind === "work_state" && (parsed.deleted === true || parsed.payload?.project === TOP_OF_MIND_PROJECT);
 }
 const ADVANCE_MAX_OPS = 100;
@@ -125,7 +155,7 @@ export interface ChangeOp {
 	body: string;
 	operation_sha256: string;
 	server_ts: string;
-	/** Only on the stand-in for a held-back top-of-mind op (TOP_OF_MIND_HELD_BACK). */
+	/** Only on the stand-in for a held-back top-of-mind op (TOP_OF_MIND_HELD_BACK or TOP_OF_MIND_OBSERVATIONS_HELD_BACK). */
 	held_back?: string;
 }
 
@@ -147,6 +177,8 @@ export interface StatusResult {
 	op_count: number;
 	device_count: number;
 	content_kinds: readonly string[];
+	/** What this hub does that clients wait for (HUB_CAPABILITIES). */
+	capabilities: readonly string[];
 }
 
 export interface DeviceMetadata {
@@ -275,7 +307,16 @@ function parseOpBody(body: string): { kind?: unknown; deleted?: unknown; id?: un
 }
 
 /** A page row, with whether it is top of mind (a tombstone counts when its entity was). */
-type ChangeRow = ChangeOp & { top_of_mind: boolean };
+/** Which holdback a row falls under: the work_state lists, the observations, or neither. */
+type TopOfMindRowKind = "lists" | "observations";
+type ChangeRow = ChangeOp & { top_of_mind: TopOfMindRowKind | null };
+
+/** True when this pull replaces the row with a stand-in. */
+function isHeld(row: ChangeRow, topOfMind: TopOfMindPull): boolean {
+	if (topOfMind === "hold") return row.top_of_mind !== null;
+	if (topOfMind === "hold-observations") return row.top_of_mind === "observations";
+	return false;
+}
 
 function changesPage(
 	epoch: string,
@@ -290,15 +331,16 @@ function changesPage(
 		protocol_version: 2 as const,
 		epoch,
 		// Same seqs, head and `more` either way, so the cursor moves as usual.
-		ops: page.map((row) => topOfMind === "hold" && row.top_of_mind ? heldBack(row) : toChange(row)),
+		ops: page.map((row) => isHeld(row, topOfMind) ? heldBack(row) : toChange(row)),
 		head_seq: headSeq,
 		more,
 	};
 }
 
-/** The stand-in for a held-back op: its seq, and nothing a client can decode. */
-function heldBack(row: { seq: string; server_ts: string }): ChangeOp {
-	return { seq: String(row.seq), body: "", operation_sha256: "", server_ts: String(row.server_ts), held_back: TOP_OF_MIND_HELD_BACK };
+/** The stand-in for a held-back op: its seq, and nothing a client can decode. Each holdback has its own value. */
+function heldBack(row: { seq: string; server_ts: string; top_of_mind: TopOfMindRowKind | null }): ChangeOp {
+	const value = row.top_of_mind === "observations" ? TOP_OF_MIND_OBSERVATIONS_HELD_BACK : TOP_OF_MIND_HELD_BACK;
+	return { seq: String(row.seq), body: "", operation_sha256: "", server_ts: String(row.server_ts), held_back: value };
 }
 
 type Tx = postgres.TransactionSql;
@@ -658,7 +700,8 @@ export class HubStore {
 		if (typeof deviceId !== "string" || deviceId.length === 0) throw invalid("deviceId must be non-empty");
 		const since = assertCanonicalDecimal(sinceSeq);
 		// The catch-up reads below the device's cursor and never acknowledges anything.
-		const acknowledge = (headSeq: string): string => topOfMind === "only" ? "0" : decimalMin(since, headSeq);
+		const acknowledge = (headSeq: string): string =>
+			topOfMind === "only" || topOfMind === "only-observations" ? "0" : decimalMin(since, headSeq);
 		const lim = Number.isFinite(limit) ? Math.min(MAX_PAGE, Math.max(1, Math.floor(limit))) : MAX_PAGE;
 		const normalizedId = this.normalizeDeviceId(deviceId);
 		const name = normalizeDeviceName(deviceName);
@@ -693,14 +736,17 @@ export class HubStore {
 	}
 
 	/**
-	 * One page after `since`, each row flagged `top_of_mind`: a work_state row
-	 * under the top-of-mind project, or a work_state tombstone of an entity that
-	 * was one. `only` keeps just those rows (the catch-up); `hold` needs the flag.
+	 * One page after `since`, each row flagged with the holdback it falls under:
+	 * `lists` for a work_state row under the top-of-mind project or a
+	 * work_state tombstone of an entity that was one; `observations` for an
+	 * observation under that project or an observation tombstone of an entity
+	 * that was one. `only` and `only-observations` keep just those rows (the
+	 * catch-ups); the holds need the flags.
 	 */
 	private async selectChangesPage(db: Db, userId: string, since: string, limit: number, topOfMind: TopOfMindPull): Promise<ChangeRow[]> {
 		if (topOfMind === "only") {
 			return db<ChangeRow[]>`
-				SELECT o.seq, o.body, o.operation_sha256, o.server_ts, true AS top_of_mind
+				SELECT o.seq, o.body, o.operation_sha256, o.server_ts, 'lists'::text AS top_of_mind
 				FROM sync_ops AS o
 				WHERE o.user_id = ${userId}
 				  AND (length(o.seq), o.seq) > (length(${since}), ${since})
@@ -717,6 +763,25 @@ export class HubStore {
 				LIMIT ${limit + 1}
 			`;
 		}
+		if (topOfMind === "only-observations") {
+			return db<ChangeRow[]>`
+				SELECT o.seq, o.body, o.operation_sha256, o.server_ts, 'observations'::text AS top_of_mind
+				FROM sync_ops AS o
+				WHERE o.user_id = ${userId}
+				  AND (length(o.seq), o.seq) > (length(${since}), ${since})
+				  AND o.kind = 'observation'
+				  AND (
+				    (o.deleted = 0 AND (o.body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT})
+				    OR (o.deleted = 1 AND EXISTS (
+				      SELECT 1 FROM sync_ops AS p
+				      WHERE p.user_id = o.user_id AND p.entity_id = o.entity_id AND p.deleted = 0
+				        AND p.kind = 'observation' AND (p.body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT}
+				    ))
+				  )
+				ORDER BY length(o.seq), o.seq
+				LIMIT ${limit + 1}
+			`;
+		}
 		const rows = await db<ChangeOp[]>`
 			SELECT seq, body, operation_sha256, server_ts
 			FROM sync_ops
@@ -725,26 +790,29 @@ export class HubStore {
 			ORDER BY length(seq), seq
 			LIMIT ${limit + 1}
 		`;
-		if (topOfMind === "include") return rows.map((row) => ({ ...row, top_of_mind: false }));
+		if (topOfMind === "include") return rows.map((row) => ({ ...row, top_of_mind: null }));
+		// Only the kinds this pull holds need their tombstones looked up.
+		const heldKinds = topOfMind === "hold" ? ["work_state", "observation"] : ["observation"];
 		const flagged = rows.map((row) => ({ row, body: parseOpBody(row.body) }));
 		const tombstones = [...new Set(flagged
-			.filter(({ body }) => body?.kind === "work_state" && body.deleted === true && typeof body.id === "string")
+			.filter(({ body }) => heldKinds.includes(String(body?.kind)) && body?.deleted === true && typeof body.id === "string")
 			.map(({ body }) => body!.id as string))];
 		const topOfMindEntities = new Set<string>();
 		if (tombstones.length > 0) {
 			const found = await db<{ entity_id: string }[]>`
 				SELECT DISTINCT entity_id FROM sync_ops
 				WHERE user_id = ${userId} AND entity_id = ANY(${tombstones}::text[]) AND deleted = 0
-				  AND kind = 'work_state' AND (body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT}
+				  AND kind = ANY(${heldKinds}::text[]) AND (body::jsonb -> 'payload' ->> 'project') = ${TOP_OF_MIND_PROJECT}
 			`;
 			for (const { entity_id } of found) topOfMindEntities.add(entity_id);
 		}
-		return flagged.map(({ row, body }) => ({
-			...row,
-			top_of_mind: body?.kind === "work_state" && (body.deleted === true
-				? typeof body.id === "string" && topOfMindEntities.has(body.id)
-				: body.payload?.project === TOP_OF_MIND_PROJECT),
-		}));
+		return flagged.map(({ row, body }) => {
+			const kind = body?.kind;
+			const topOfMindRow = (kind === "work_state" || kind === "observation") && (body!.deleted === true
+				? typeof body!.id === "string" && topOfMindEntities.has(body!.id)
+				: body!.payload?.project === TOP_OF_MIND_PROJECT);
+			return { ...row, top_of_mind: topOfMindRow ? (kind === "observation" ? "observations" : "lists") : null };
+		});
 	}
 
 	/**
@@ -813,6 +881,7 @@ export class HubStore {
 			op_count: Number(status.head_seq),
 			device_count: status.device_count,
 			content_kinds: CONTENT_KIND_NAMES,
+			capabilities: HUB_CAPABILITIES,
 		};
 	}
 

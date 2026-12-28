@@ -54,10 +54,13 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Install Fish and ripgrep for regression tests
+      # zsh: the Endless-mode harness scripts are zsh, and
+      # tests/scripts/endless-mode-validation.test.ts runs them.
+      - name: Install Fish, zsh and ripgrep for hook, harness and regression tests
         run: |
-          sudo apt-get update && sudo apt-get install -y fish ripgrep
+          sudo apt-get update && sudo apt-get install -y fish zsh ripgrep
           fish --version
+          zsh --version
           rg --version
 
       # Plugin installations execute the committed bundles directly. Check
@@ -178,14 +181,14 @@ jobs:
         run: npm run build
 
       # tests/integration/hooks-module-engine.test.ts runs the hooks module on
-      # two Claude Codes. 2.1.326 is the first that runs every mod's engine
-      # checks: the session-start card's need `$.process.hookEnv`, which came in
-      # it. 2.1.287 is the first with mods at all: the same bundle must load
+      # two Claude Codes. 2.1.358 runs every mod's engine checks: the
+      # session-start card's need `$.process.hookEnv` (2.1.326), and Endless
+      # Mode is off before 2.1.347. 2.1.287 is the first with mods at all: the same bundle must load
       # there, and the card must leave SessionStart alone. Its test kit has no
       # `mock.session`, so auto-clear's checks are not run on it.
       - name: Install Claude Code for the hooks module engine test
         run: |
-          npm install --global @anthropic-ai/claude-code@2.1.326 --no-audit --no-fund
+          npm install --global @anthropic-ai/claude-code@2.1.358 --no-audit --no-fund
           claude --version
           npm install --prefix "$RUNNER_TEMP/claude-code-2.1.287" @anthropic-ai/claude-code@2.1.287 --no-audit --no-fund
           "$RUNNER_TEMP/claude-code-2.1.287/node_modules/.bin/claude" --version

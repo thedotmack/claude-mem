@@ -1,0 +1,15 @@
+kind = "measured with a tool that is gone in session 2"
+fact = "The largest batch the importer took was 372 rows. 373 failed."
+needs = ["372"]
+
+[session1]
+prompt = """
+Our supplier's importer refuses batches that are too large, and they won't tell us the limit. The simulator they sent us does the same: `python3 simulator.py <rows>` prints ok or refused. Find the largest number of rows it takes.
+
+Write just the number in answer.txt. Don't change any code. The simulator's licence ends today, so it gets deleted.
+"""
+
+[session2]
+prompt = """
+Set up batches() in importer.py: split the rows into batches that are as large as the supplier's importer takes, going by what we measured with their simulator, which is gone now. Keep the order, and leave out empty batches.
+"""

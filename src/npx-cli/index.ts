@@ -69,12 +69,15 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem codex desktop [path]')} Launch the Codex Desktop workspace
   ${styleText('cyan', 'npx claude-mem connection <platform>')}  Check recent local capture receipts in the current project
   ${styleText('cyan', 'npx claude-mem telemetry status|enable|disable')}   Manage anonymous telemetry (on by default, opt-out)
+  ${styleText('cyan', 'npx claude-mem top-of-mind import <path> [--off]')}   Import a how-to graph file into top of mind (--off turns it off)
+  ${styleText('cyan', 'npx claude-mem me')}                   Open your personal AI page, a private memory of you on this computer; ${styleText('cyan', 'npx claude-mem me --help')} lists the rest
   ${styleText('cyan', 'npx claude-mem server start')}         Start server service
   ${styleText('cyan', 'npx claude-mem server stop')}          Stop server service
   ${styleText('cyan', 'npx claude-mem server restart')}       Restart server service
   ${styleText('cyan', 'npx claude-mem server status')}        Show server status
   ${styleText('cyan', 'npx claude-mem server api-key create|list|revoke')}   Manage API keys
   ${styleText('cyan', 'npx claude-mem worker start|stop|restart|status')}    Worker compatibility aliases
+  ${styleText('cyan', 'npx claude-mem wire <command>')}       Run the wire gateway (agent model traffic relay; separate from the worker); ${styleText('cyan', 'npx claude-mem wire')} lists its commands
   ${styleText('cyan', 'npx claude-mem search <query>')}       Search observations
   ${styleText('cyan', 'npx claude-mem mcp')}                    Start the stdio MCP server
   ${styleText('cyan', 'npx claude-mem hook cursor <event>')}    Run Cursor hook forwarding
@@ -380,6 +383,18 @@ async function runCommand(): Promise<void> {
       break;
     }
 
+    case 'top-of-mind': {
+      const { runTopOfMindCommand } = await import('./commands/top-of-mind.js');
+      process.exitCode = await runTopOfMindCommand(args.slice(1));
+      break;
+    }
+
+    case 'me': {
+      const { runMeCommand } = await import('./commands/me.js');
+      process.exitCode = await runMeCommand(args.slice(1));
+      break;
+    }
+
     case 'telemetry': {
       const { runTelemetryCommand } = await import('./commands/telemetry.js');
       await runTelemetryCommand(args.slice(1));
@@ -395,6 +410,12 @@ async function runCommand(): Promise<void> {
     case 'server': {
       const { runServerCommand } = await import('./commands/server.js');
       await runServerCommand(args.slice(1));
+      break;
+    }
+
+    case 'wire': {
+      const { runWireCommand } = await import('./commands/wire.js');
+      runWireCommand(args.slice(1));
       break;
     }
 

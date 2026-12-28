@@ -51,19 +51,34 @@ export interface DedupRuntimeConfig {
  *
  * Returns null when the title normalizes to empty (null/punctuation/emoji-only):
  * those must NOT collapse into each other (data-loss guard), and a NULL key never
- * matches via `title_norm_key = ?`.
+ * matches via `title_norm_key IN (…)`.
  */
 export function computeTitleNormKey(
   project: string,
   platformSource: string | null | undefined,
   title: string | null | undefined,
   fromSubagent: boolean = false,
+  fold?: (text: string) => string,
 ): string | null {
-  const norm = normalizeTitle(title);
+  const norm = normalizeTitle(title, fold);
   if (norm === '') return null;
   const platform = normalizePlatformSource(platformSource);
   const agentScope = fromSubagent ? 'subagent' : 'main';
   return createHash('sha256').update(`${project}\x00${platform}\x00${agentScope}\x00${norm}`).digest('hex').slice(0, 32);
+}
+
+/**
+ * The key rows got before titles were compared through foldCase, which also folds
+ * İ and final ς. Lookups try it too, so those rows keep matching their own title
+ * without a schema version or a startup rewrite; the dedup scan stores the new key.
+ */
+export function computePreFoldCaseTitleNormKey(
+  project: string,
+  platformSource: string | null | undefined,
+  title: string | null | undefined,
+  fromSubagent: boolean = false,
+): string | null {
+  return computeTitleNormKey(project, platformSource, title, fromSubagent, text => text.normalize('NFC').toLowerCase());
 }
 
 /** Indexed Tier-0 lookup, with a raw-title check before accepting a lossy normalized key. */
@@ -72,18 +87,19 @@ export function findTier0Canonical(
   project: string,
   normKey: string | null,
   title: string | null | undefined,
+  preFoldCaseNormKey: string | null = normKey,
 ): { id: number; occurrence_count: number; created_at_epoch: number } | null {
   if (normKey === null) return null;
   const statement = db.prepare(
     'SELECT id, title, occurrence_count, created_at_epoch FROM observations ' +
-    'WHERE project = ? AND title_norm_key = ? ' +
+    'WHERE project = ? AND title_norm_key IN (?, ?) ' +
     // A legacy seconds row is about a thousand times smaller than any millisecond row, so a raw
     // ASC would file a 2025 row as older than a 2023 one and hand every later duplicate to it.
     // The index narrows to this project and title key first, so ordering the instant costs nothing.
     `ORDER BY ${asMs('created_at_epoch')} ASC, id ASC`
   );
   try {
-    for (const value of streamRows(statement, project, normKey)) {
+    for (const value of streamRows(statement, project, normKey, preFoldCaseNormKey)) {
       const row = value as { id: number; title: string | null; occurrence_count: number; created_at_epoch: number };
       if (exactTitleMatch(title, row.title)) {
         return { id: row.id, occurrence_count: row.occurrence_count, created_at_epoch: row.created_at_epoch };

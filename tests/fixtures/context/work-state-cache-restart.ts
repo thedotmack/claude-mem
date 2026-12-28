@@ -41,15 +41,16 @@ try {
 
   service = new ContextCacheService({
     debounceMs: 60_000,
-    expandProjectReadKeys: async projects => {
+    expandProjectReadKeys: projects => store.getProjectReadKeys(projects),
+    renderVariant: async () => {
+      const result = render();
       if (blockExpansion) {
         started();
         await gate;
         blockExpansion = false;
       }
-      return store.getProjectReadKeys(projects);
+      return result;
     },
-    renderVariant: async () => render(),
   });
   service.start();
   const before = readContextCache(keys)?.body;

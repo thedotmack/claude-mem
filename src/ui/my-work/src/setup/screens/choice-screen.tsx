@@ -36,7 +36,7 @@ const OFFER_LABELS: Record<SetupCloudSyncOffer, string> = {
  * Step 3: At Home / On The Go (PROTO #route-choice). People already on Pro arrive with On The Go selected. The cards
  * are real radio buttons with four plain looks (E13: rest, hover, keyboard focus, selected), so the pointer light is gone.
  */
-export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, alreadyPro = false, saving = false, back, onChoose }: { branch: MemoryBranch; cloudSyncOffer?: SetupCloudSyncOffer; alreadyPro?: boolean; saving?: boolean; back?: SetupBack | null; onChoose: (branch: MemoryBranch, cloudSyncOffer: SetupCloudSyncOffer) => void }) {
+export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, alreadyPro = false, saving = false, back, onChoose, noCardWording = true }: { branch: MemoryBranch; cloudSyncOffer?: SetupCloudSyncOffer; alreadyPro?: boolean; saving?: boolean; back?: SetupBack | null; onChoose: (branch: MemoryBranch, cloudSyncOffer: SetupCloudSyncOffer) => void; noCardWording?: boolean }) {
   const { t } = useI18n()
   const [selected, setSelected] = useState<MemoryBranch>(branch)
   const [offer, setOffer] = useState<SetupCloudSyncOffer>(cloudSyncOffer)
@@ -61,7 +61,7 @@ export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER
               <span className="card-title">{t(BRANCH_NAMES.go)}</span>
               <span className="card-price">{alreadyPro ? t('Keep your existing plan') : offer === 'cloud_sync_annual'
                 ? t('$99 today · $99/year · No trial')
-                : interpolate(t('30 days free · {amount}/month if you continue'), { amount: money(CLOUD_SYNC_OFFER_TERMS.cloud_sync_monthly.cents) })}</span>
+                : interpolate(t(noCardWording ? '30 days free · {amount}/month if you continue' : '30 days free, then {amount}/month'), { amount: money(CLOUD_SYNC_OFFER_TERMS.cloud_sync_monthly.cents) })}</span>
               <span className="card-gets">
                 <span><CheckIcon aria-hidden="true" />{t('Your memory on every device')}</span>
                 <span><CheckIcon aria-hidden="true" />{goTools}</span>
@@ -89,9 +89,9 @@ export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER
           <p>{t('Sync saved prompts, memories and summaries to your private account, along with Work View groups, progress, reviews and published links.')}</p>
           {SETUP_CLOUD_SYNC_OFFERS.map(value => <label key={value} className="cloud-sync-offer">
             <input type="radio" name="cloud-sync-offer" value={value} checked={offer === value} onChange={() => setOffer(value)} />
-            <span>{t(OFFER_LABELS[value])}</span>
+            <span>{t(!noCardWording && value === 'cloud_sync_monthly' ? 'Monthly · 30 days free, then $12/month' : OFFER_LABELS[value])}</span>
           </label>)}
-          {offer === 'cloud_sync_monthly' && <p>{t('No card needed for your first trial.')}</p>}
+          {noCardWording && offer === 'cloud_sync_monthly' && <p>{t('No card needed for your first trial.')}</p>}
         </fieldset>}
         <SetupActions back={saving ? null : back}>
           <SetupButton type="submit" busy={saving}>{selected === 'go' && !alreadyPro ? t(offer === 'cloud_sync_monthly' ? 'Try Cloud Sync free for 30 days' : 'Get annual Cloud Sync for $99') : t(selected === 'home' ? 'Use this computer' : 'Continue with my plan')} <ArrowRightIcon aria-hidden="true" /></SetupButton>

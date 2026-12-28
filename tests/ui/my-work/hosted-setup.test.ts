@@ -359,6 +359,9 @@ describe('hosted setup scan control', () => {
     expect(render()).toContain('Try Cloud Sync free for 30 days');
     expect(render()).toContain('No card needed for your first 30 days.');
     expect(render()).toContain('Continue for $12/month if you choose.');
+    const quiet = render(empty, 'ok', { ...ready, noCardWording: false } as typeof ready);
+    expect(quiet).toContain('Your first 30 days are free, then $12/month. Cancel anytime.');
+    expect(quiet).not.toContain('No card needed');
     expect(render()).not.toContain('No focus areas found');
     expect(render()).not.toContain('What else came through');
     expect(render({ ...empty, focusAreas: app.SAMPLE_FOCUS_AREAS })).toContain('Your recent work');

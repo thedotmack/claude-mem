@@ -1,3 +1,4 @@
+import { preferNumericCorrections } from './numeric-decision-order.js';
 import { SessionSearch } from '../../sqlite/SessionSearch.js';
 import { SessionStore } from '../../sqlite/SessionStore.js';
 import type { DocKind } from '../../vector/doc-kind.js';
@@ -14,7 +15,7 @@ import type {
 } from './types.js';
 import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, SEARCH_CONSTANTS, acceptsSemanticDistance, isCategoryRequested } from './types.js';
 import { MeaningSearchUnavailableError } from './errors.js';
-import { projectReadKeysFor, requestedSearchProjects } from './project-where-filter.js';
+import { projectReadKeysFor } from './project-where-filter.js';
 import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
@@ -130,6 +131,27 @@ function takeTurns<T>(first: T[], second: T[]): T[] {
     (_, index) => [...first.slice(index, index + 1), ...second.slice(index, index + 1)]).flat();
 }
 
+/**
+ * A strong match for the name of a past choice can undo the order SQLite
+ * picked for "what did we use before X?". Keep the fused positions of each
+ * decision, filling just those slots in the requested order. Only use the
+ * fixed keyword voters so a deeper page cannot change an earlier one.
+ */
+function keepDecisionOrder<T extends { id: number }>(ranked: T[], voters: T[], chains: number[][]): void {
+  const eligible = new Set(voters.map(row => row.id));
+  const slots = new Map<number, number>();
+  ranked.forEach((row, index) => {
+    if (eligible.has(row.id)) slots.set(row.id, index);
+  });
+  for (const chain of chains) {
+    const positions = chain.map(id => slots.get(id)).filter((index): index is number => index !== undefined);
+    if (positions.length < 2) continue;
+    const ordered = positions.map(index => ranked[index]);
+    positions.sort((a, b) => a - b);
+    for (let i = 0; i < positions.length; i++) ranked[positions[i]] = ordered[i];
+  }
+}
+
 export class SearchOrchestrator {
   private sqliteStrategy: SQLiteSearchStrategy;
   private hybridStrategy: HybridSearchStrategy | null = null;
@@ -189,9 +211,7 @@ export class SearchOrchestrator {
     } = options;
     const offset = Number(options.offset ?? 0);
     const pageEnd = offset + Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
-    // The viewer lists a project's own rows; every other search also reads the projects merged into it.
-    const scopeProjects = viewerSearch ? requestedSearchProjects(project, projects)
-      : projectReadKeysFor(this.sessionStore, project, projects);
+    const scopeProjects = projectReadKeysFor(this.sessionStore, project, projects);
     const scope = {
       project, projects: scopeProjects.length > 0 ? scopeProjects : undefined, platformSource,
       ...(viewerSearch && { viewerSearch: true }),
@@ -222,9 +242,17 @@ export class SearchOrchestrator {
       if (current) allowedIds.set('summary', current);
     }
     const ids: Record<DocKind, number[]> = { observation: [], summary: [], prompt: [] };
+    const distances: Record<DocKind, Map<number, number>> = {
+      observation: new Map(),
+      summary: new Map(),
+      prompt: new Map(),
+    };
     for (const hit of hits) {
       if (kinds.includes(hit.kind) && (allowedIds.get(hit.kind)?.has(hit.id) ?? true)
-        && acceptsSemanticDistance(hit.distance, this.maxDistance)) ids[hit.kind].push(hit.id);
+        && acceptsSemanticDistance(hit.distance, this.maxDistance)) {
+        ids[hit.kind].push(hit.id);
+        distances[hit.kind].set(hit.id, hit.distance);
+      }
     }
 
     // Cloud Sync may change a row while the query is being embedded, so the
@@ -250,6 +278,11 @@ export class SearchOrchestrator {
     const { indexed, total, quarantined = 0 } = this.vectorSearch.status();
     const base = {
       usedVector: true, strategy: 'vector' as const,
+      semanticDistances: {
+        observations: distances.observation,
+        sessions: distances.summary,
+        prompts: distances.prompt,
+      },
       // A quarantined record stays out until its text is edited, so it does not keep the index "still being built".
       ...(indexed + quarantined < total && { semanticIncomplete: true }),
     };
@@ -381,9 +414,13 @@ export class SearchOrchestrator {
         ? voting.map(row => keywordRowWeight(category, row as unknown as Record<string, unknown>, queryTokens))
         : undefined;
       const fused = fuseByReciprocalRank([semanticRows, voting], undefined, weights ? [undefined, weights] : undefined);
+      if (this.hybridFusion && category === 'observations') preferNumericCorrections(fused, options.query ?? '');
       const bestKeywordMatchWaits = waiting.length > 0 && waiting[0] === voters[0];
       // With fusion off, no keyword match goes ahead of the best match by meaning.
       const ranked = this.hybridFusion && bestKeywordMatchWaits ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
+      if (this.hybridFusion && category === 'observations' && semanticRows.length > 0 && keyword.decisionChains) {
+        keepDecisionOrder(ranked, voters, keyword.decisionChains);
+      }
       const seen = new Set<number>();
       // Read at least `end` keyword rows above. Until that leg is exhausted,
       // its union with the ranked prefix already fills the page, so semantic
@@ -409,6 +446,12 @@ export class SearchOrchestrator {
       usedVector: true,
       strategy: !keywordRows ? 'vector' : !semanticRows ? 'sqlite' : 'hybrid',
       ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
+      ...(vectorResult.semanticDistances && { semanticDistances: vectorResult.semanticDistances }),
+      keywordMatchIds: {
+        observations: new Set(keyword.results.observations.map(row => row.id)),
+        sessions: new Set(keyword.results.sessions.map(row => row.id)),
+        prompts: new Set(keyword.results.prompts.map(row => row.id)),
+      },
     };
   }
 
@@ -477,6 +520,11 @@ export class SearchOrchestrator {
     });
 
     const mergedResults: SearchResults = { ...vectorResult.results };
+    const keywordMatchIds: Record<SearchCategory, Set<number>> = {
+      observations: new Set(),
+      sessions: new Set(),
+      prompts: new Set(),
+    };
     let supplemented = false;
     for (const category of refillCategories) {
       const semanticRows = vectorResult.results[category];
@@ -487,6 +535,7 @@ export class SearchOrchestrator {
         ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
       const sqliteResult = await this.sqliteStrategy.search({ ...options, dateRange, searchType: category });
       if (sqliteResult.results[category].length > 0) {
+        for (const row of sqliteResult.results[category]) keywordMatchIds[category].add(row.id);
         if (semanticRows.length === 0) {
           copyCategory(mergedResults, sqliteResult.results, category);
         } else {
@@ -511,6 +560,8 @@ export class SearchOrchestrator {
       ? {
           results: mergedResults, usedVector: true, strategy: 'hybrid',
           ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
+          ...(vectorResult.semanticDistances && { semanticDistances: vectorResult.semanticDistances }),
+          keywordMatchIds,
         }
       : vectorResult;
   }

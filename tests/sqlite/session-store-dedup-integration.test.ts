@@ -47,6 +47,45 @@ describe('storeObservation dedup integration (#3038)', () => {
     expect(seat.id).toBe(main.id);
   });
 
+  for (const enabled of ['false', 'true']) {
+    it(`keeps same-session retries in the agent scope SessionStart can see (dedup ${enabled})`, () => {
+      process.env.CLAUDE_MEM_DEDUP_ENABLED = enabled;
+      const mem = session('shared');
+      const main = { agent_id: 'seat' };
+      const child = { agent_id: 'child', agent_type: 'Explore' };
+      const visible: number[] = [];
+      for (const childFirst of [true, false]) {
+        const finding = obs(childFirst ? 'Child first' : 'Parent first');
+        const write = (agent: typeof main) => store.storeObservation(mem, 'p', { ...finding, ...agent }).id;
+        const first = write(childFirst ? child : main);
+        const second = write(childFirst ? main : child);
+        expect(second).not.toBe(first);
+        expect(write(main)).toBe(childFirst ? second : first);
+        expect(write(child)).toBe(childFirst ? first : second);
+        visible.push(childFirst ? second : first);
+      }
+      const rows = store.db.prepare(`SELECT id FROM observations o WHERE ${mainAgentRowSql('o')} ORDER BY id`).all();
+      expect(rows.map((r: { id: number }) => r.id)).toEqual(visible);
+      expect(rowCount()).toBe(4);
+    });
+  }
+
+  it('retains the agent scope of a structured variant after its original row is deleted', () => {
+    process.env.CLAUDE_MEM_DEDUP_ENABLED = 'false';
+    const mem = session('variants');
+    const original = store.storeObservation(mem, 'p', obs('Same title'));
+    const main = { ...obs('Same title'), facts: ['A second finding'] };
+    const child = { ...main, agent_id: 'a', agent_type: 'Explore' };
+    const childId = store.storeObservation(mem, 'p', child).id;
+    const mainId = store.storeObservation(mem, 'p', main).id;
+    expect(mainId).not.toBe(childId);
+
+    store.db.prepare('DELETE FROM observations WHERE id = ?').run(original.id);
+    expect(store.storeObservation(mem, 'p', main).id).toBe(mainId);
+    expect(store.storeObservation(mem, 'p', { ...child, agent_id: 'b' }).id).toBe(childId);
+    expect(rowCount()).toBe(2);
+  });
+
   it('Tier-0: collapses a normalized-equal title across sessions and bumps occurrence_count', () => {
     process.env.CLAUDE_MEM_DEDUP_ENABLED = 'true';
     const t = Date.now();

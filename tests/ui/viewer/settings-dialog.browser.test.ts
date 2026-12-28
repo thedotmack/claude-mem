@@ -485,16 +485,17 @@ const previewOf = (project: string, rows: number) => [
   ...Array.from({ length: rows }, (_, index) => `  ${ESC}[2m#${index + 1}${ESC}[0m  ${ESC}[2m5:2${index} PM${ESC}[0m  🔵  ${project} row ${index + 1} `), '',
 ].join('\n');
 
-(chromeExecutablePath ? it : it.skip)('names the source and project it previews, and never pairs a new choice with the old preview\'s counts', async () => {
+(chromeExecutablePath ? it : it.skip)('keeps the preview name, counts and copied text with the selected source and project', async () => {
   let releaseAlpha!: () => void;
   const alphaHeld = new Promise<void>(resolve => { releaseAlpha = resolve; });
   let releaseBeta!: () => void;
   const betaHeld = new Promise<void>(resolve => { releaseBeta = resolve; });
   const previewReads: string[] = [];
+  const projects = ['alpha', 'beta', 'unavailable'];
   const { server, ready } = serveSettingsFixture({
     settings: { CLAUDE_MEM_PROVIDER: 'codex' },
     post: () => Response.json({ success: true }),
-    projects: { projects: ['alpha', 'beta'], sources: ['claude'], projectsBySource: { claude: ['alpha', 'beta'] } },
+    projects: { projects, sources: ['claude'], projectsBySource: { claude: projects } },
     route: async request => {
       const url = new URL(request.url);
       if (url.pathname !== '/api/context/preview') return undefined;
@@ -502,6 +503,7 @@ const previewOf = (project: string, rows: number) => [
       previewReads.push(`${url.searchParams.get('platformSource') ?? 'all'}:${project}`);
       if (project === 'alpha') await alphaHeld;
       if (project === 'beta') await betaHeld;
+      if (project === 'unavailable') return new Response('Unavailable', { status: 503 });
       return new Response(previewOf(project, project === 'beta' ? 3 : 2));
     },
   });
@@ -532,11 +534,21 @@ const previewOf = (project: string, rows: number) => [
       labels: [...document.querySelectorAll('.context-preview-choices label')].map(label => label.textContent),
     })`);
     const first = await look();
+    await evaluate(`
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.previewCopies.push(text); } } });
+      window.previewCopies = [];
+    `);
+    const copyPreview = () => evaluate(`(() => {
+      const button = document.querySelector('.context-preview-tools .copy-button');
+      button.click();
+      return { disabled: button.disabled, copies: window.previewCopies };
+    })()`);
 
-    // A new project: the select names it at once, so the size line waits for its own preview.
+    // Neither the debounce nor the pending read should let Copy pick up alpha under beta's name.
     await evaluate(choose(`${selects}[1]`, 'beta'));
     await settle();
     const justChosen = await look();
+    expect(await copyPreview()).toEqual({ disabled: true, copies: [] });
     const deadline = Date.now() + 10000;
     while (!previewReads.includes('claude:beta')) {
       if (Date.now() > deadline) throw new Error('The beta preview was never read');
@@ -544,14 +556,20 @@ const previewOf = (project: string, rows: number) => [
     }
     await settle();
     const whileRead = await look();
+    expect(await copyPreview()).toEqual({ disabled: true, copies: [] });
     releaseBeta();
     await until(page, `/^3 observations · /.test(document.querySelector('.context-preview-size').textContent)`, 'The beta preview');
     const arrived = await look();
+    const betaText = await evaluate(`document.querySelector('.context-preview-text').textContent`);
+    expect(await copyPreview()).toEqual({ disabled: false, copies: [betaText] });
 
     // "All sources" is the empty choice; the preview's name says it rather than dropping it.
     await evaluate(choose(`${selects}[0]`, ''));
     await until(page, `document.querySelector('.context-preview-text')?.getAttribute('aria-label') === 'Saved context preview: All sources · beta'`, 'The all-sources preview');
     const allSources = await look();
+    await evaluate(choose(`${selects}[1]`, 'unavailable'));
+    await until(page, `!!document.querySelector('.context-preview-error')`, 'The failed preview');
+    expect(await evaluate(`!!document.querySelector('.context-preview-text, .context-preview-tools .copy-button')`)).toBe(false);
 
     expect(words).toEqual({
       // The bounds come from SETTING_RANGES (0 to 200 for this field).

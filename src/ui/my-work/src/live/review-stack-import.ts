@@ -1,5 +1,5 @@
 import { REVIEW_STACK_IMPORT_LIMIT, type ReviewStackImportCard } from '../../../../shared/review-stack.ts'
-import { sendReviewCards } from './review-stack-client.ts'
+import { ReviewStackHttpError, sendReviewCards } from './review-stack-client.ts'
 
 type ImportFile = File & { webkitRelativePath?: string }
 type Thumbnail = (file: File) => Promise<string>
@@ -30,6 +30,9 @@ export async function readReviewManifest(files: ImportFile[]): Promise<ReviewImp
       if (typeof entry[field] !== 'string') throw new Error(`Card ${index + 1}: ${field} must be text.`)
       card[field] = entry[field]
     }
+    if (![card.source, card.preview, card.imageData, card.imageFile, card.excerpt].some(value => value?.trim())) {
+      throw new Error(`Card ${index + 1}. Include the original source, preview or an excerpt.`)
+    }
     if (card.imageFile) originalImage(card.imageFile, files)
     return card
   })
@@ -57,7 +60,16 @@ export async function importReviewManifest(job: ReviewImport, progress: () => vo
     const batch = job.cards.slice(job.offset, job.offset + REVIEW_STACK_IMPORT_LIMIT)
     const cards: ReviewStackImportCard[] = []
     for (const card of batch) cards.push(await importCard(card, job.files, thumbnail))
-    const result = await send(cards, job.batchKey)
+    let result
+    try {
+      result = await send(cards, job.batchKey)
+    } catch (error) {
+      // The worker numbers validation errors within the submitted batch.
+      if (job.offset && error instanceof ReviewStackHttpError && error.status === 400) {
+        error.message = error.message.replace(/^Card (\d+)\./, (_, number) => `Card ${job.offset + Number(number)}.`)
+      }
+      throw error
+    }
     job.added += result.added; job.existing += result.existing; job.offset += batch.length
     job.batchKey = crypto.randomUUID()
     progress()

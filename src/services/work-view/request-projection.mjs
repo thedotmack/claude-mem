@@ -5,6 +5,7 @@ import { canonicalJson } from '../sync/CanonicalContent.js';
 import { bucketFileAvailable, copyCoversSource, fileUrl, mergeProducts, productsFromDeliverable, productsFromObservation, productsFromToolUse, servableFile } from './work-product.mjs';
 import { NO_PROJECT, projectRoot } from './session-project.mjs';
 import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from './request-limits.mjs';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 // The card shows at most four thumbnails: the card strip in both existing
 // galleries shows four (MAX_CARD_THUMBNAILS in src/ui/viewer/utils/media.ts,
@@ -31,7 +32,7 @@ export function requestText(value, max = REQUEST_ASK_CHARS) {
     .trim();
   if (/^\s*#{1,2}\s+Files mentioned by the user\s*:/i.test(text)) return null;
   if (!text || /^\s*<(?:environment_context|instructions|system-reminder)\b/i.test(text)) return null;
-  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+  return text.length > max ? `${retainTextHeadTail(text, max - 1, 0).head.trimEnd()}…` : text;
 }
 
 export function isHumanActionRequest(value) {
@@ -63,21 +64,47 @@ const IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|
 const NOT_A_VERB = /^(?:the|and|for|with|from|now|then|just|not|about|after|before|into|onto|over|under|like|also|here|there|when|where|what|which|who|why|how|but|yet|all|any|some|its|our|your|this|that|these|those|they|she|his|her|one|two|three)$/i;
 const ENGLISH_WORDS = /\b(?:the|a|an|this|that|it|is|are|to|of|and|for|with|in|on|my|me|you|we|please|just|all|so|now|then|from|be|not)\b/i;
 
+const CLAUSE_BREAK = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/g;
+
+// Find the first clause boundary outside inline code spans, then unwrap their backticks.
+function firstClauseFromLine(line) {
+  if (!line.includes('`')) return line.split(CLAUSE_BREAK)[0];
+  const runs = [...line.matchAll(/`+/g)], spans = [];
+  for (let i = 0; i < runs.length; i++) {
+    const len = runs[i][0].length;
+    const close = runs.findIndex((run, idx) => idx > i && run[0].length === len);
+    if (close < 0) continue;
+    spans.push([runs[i].index, runs[close].index + len, len]);
+    i = close;
+  }
+  let end = line.length;
+  for (const m of line.matchAll(CLAUSE_BREAK)) if (!spans.some(([start, stop]) => m.index >= start && m.index < stop)) { end = m.index; break; }
+  let out = '', at = 0;
+  for (const [start, stop, len] of spans) {
+    if (start >= end) break;
+    out += line.slice(at, start) + line.slice(start + len, stop - len).replace(/^ | $/g, '');
+    at = stop;
+  }
+  return (out + line.slice(at, end)).replace(/\s+/g, ' ').trim();
+}
+
 export function humanRequestTitle(original) {
   const text = requestText(typeof original === 'string' ? original : original?.text);
   if (!text) return '';
   const goal = text.match(/(?:^|\n)\s*GOAL\s*:\s*([^\n]+)/i);
-  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const wordLines = (value) => value.split(/\n+/).map((line) => line.trim()).filter((line) => line && !/^`{3,}[^`]*$/.test(line));
+  // Prefer the words around a pasted code block to the code itself.
+  const outsideCode = wordLines(text.replace(/^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, ''));
+  const lines = outsideCode.length ? outsideCode : wordLines(text);
   const first = goal?.[1] ?? lines[0] ?? '';
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? '') ? ` ${lines[1]}` : '';
   const line = `${first}${nextQuotedLine}`
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/^#{1,6}\s*/, '').replace(/\s+/g, ' ').trim();
-  const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
+    .replace(/^#{1,6}\s*/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
+  const clause = firstClauseFromLine(line);
   if (clause.length <= 100) return clause;
-  const cut = clause.slice(0, 99), boundary = cut.lastIndexOf(' ');
+  const cut = retainTextHeadTail(clause, 99, 0).head, boundary = cut.lastIndexOf(' ');
   return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}…`;
 }
 

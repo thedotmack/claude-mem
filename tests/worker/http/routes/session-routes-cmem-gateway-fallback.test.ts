@@ -86,7 +86,8 @@ import {
   recordQuotaExhausted,
   resetQuotaCooldownsForTesting,
 } from '../../../../src/shared/quota-cooldown.js';
-import { CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE, CLAUDE_LOGIN_UNREADABLE_CODE, OBSERVER_HEALTH_FILENAME, readObserverHealth } from '../../../../src/shared/observer-health.js';
+import { CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE, CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE, CLAUDE_LOGIN_UNREADABLE_CODE, OBSERVER_HEALTH_FILENAME, readObserverHealth } from '../../../../src/shared/observer-health.js';
+import { MACOS_CONNECTION_LOST_REASON } from '../../../../src/shared/oauth-token.js';
 import { RELAYED_TEXT_MAX_CHARS } from '../../../../src/shared/relayed-text.js';
 import { observerHealthWarning } from '../../../../src/services/context/ContextBuilder.js';
 import { setClaudeFallbackReadinessForTesting } from '../../../../src/shared/claude-fallback-readiness-override.js';
@@ -1154,6 +1155,24 @@ describe('SessionRoutes — cmem gateway integrity', () => {
       expect(notice).toContain('could not access the macOS keychain');
       expect(notice).toContain('npx claude-mem restart');
       expect(notice).not.toContain('Restarting will NOT help here');
+    });
+
+    it('when the worker lost its connection to macOS, books that and never advises a restart (#5250)', async () => {
+      const id = 924008;
+      seedSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+      const { routes, claudeAgent, discards } = makeHarness([id]);
+      claudeAgent.startSession.mockImplementationOnce((s: ActiveSession) => {
+        s.unusableClaudeLoginReason = `macOS keychain lookup failed for service "Claude Code-credentials": ${MACOS_CONNECTION_LOST_REASON}; No credentials file at ~/.claude/.credentials.json`;
+        return answerSignedOut(s);
+      });
+      await routes.ensureGeneratorRunning(id, 'observation');
+      await settle(id);
+
+      const health = readObserverHealth();
+      expect(health?.lastErrorKind).toBe('auth_invalid');
+      expect(health?.lastErrorCode).toBe(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+      expect(health?.lastErrorAction).not.toContain('restart');
+      expect(discards.map(d => d.sessionDbId)).toEqual([id]);
     });
 
     it('an org that disabled subscription access is booked with the API-key / admin remedy, not /login (#4677)', async () => {

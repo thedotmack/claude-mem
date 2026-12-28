@@ -272,7 +272,7 @@ describe('uiStaticPaths', () => {
       mkdirSync(join(root, 'plugin', 'ui'), { recursive: true });
       writeFileSync(join(root, 'plugin', 'ui', 'viewer.html'), '');
       expect([...uiStaticPaths(root)].sort()).toEqual([
-        '/', '/restart', '/space%20name.css', '/viewer', '/viewer-bundle.js', '/viewer.html', '/work-view/assets/index-abc.js',
+        '/', '/me', '/restart', '/space%20name.css', '/viewer', '/viewer-bundle.js', '/viewer.html', '/work-view/assets/index-abc.js',
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -280,7 +280,7 @@ describe('uiStaticPaths', () => {
   });
 
   it('is only the shells when no UI directory exists', () => {
-    expect([...uiStaticPaths(join(tmpdir(), 'cm-ui-static-missing-dir'))].sort()).toEqual(['/', '/restart', '/viewer']);
+    expect([...uiStaticPaths(join(tmpdir(), 'cm-ui-static-missing-dir'))].sort()).toEqual(['/', '/me', '/restart', '/viewer']);
   });
 });
 

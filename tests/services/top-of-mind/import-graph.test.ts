@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+// The generic graph import, proven with a made-up graph that has the shape of
+// a real one (tests/fixtures/top-of-mind/example-how-to.json). Nothing outside
+// tests/ reads that file, and no shipped code names a graph.
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import {
+  TOP_OF_MIND_PROJECT, formatTopOfMindListing, markTopOfMind, rankTopOfMind, rankTopOfMindHowNodes, readTopOfMind, readTopOfMindForRanking,
+} from '../../../src/services/top-of-mind/top-of-mind.js';
+import { importTopOfMindGraph, validateTopOfMindGraph, type TopOfMindGraph } from '../../../src/services/top-of-mind/import-graph.js';
+import { runTopOfMindCommand } from '../../../src/npx-cli/commands/top-of-mind.js';
+
+const FIXTURES = join(import.meta.dir, '../../fixtures/top-of-mind');
+const FIXTURE_PATH = join(FIXTURES, 'example-how-to.json');
+const NOW = Date.parse('2026-12-27T12:00:00Z');
+
+function loadFixture(): TopOfMindGraph {
+  const checked = validateTopOfMindGraph(JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')));
+  if (!checked.ok) throw new Error(checked.error);
+  return checked.graph;
+}
+
+const EXPECTED_TREE = [
+  'How-to graph (open a node with get_observations and its top-of-mind: link):',
+  '- Answer a question (top-of-mind:answer-a-question)',
+  '- build (top-of-mind:build)',
+  '  - a single feature: plan, then build in phases, then open a pull request (top-of-mind:build/a-single-feature)',
+  '    → top-of-mind:plan',
+  '  - an entire app: plan, then build each single feature (top-of-mind:build/an-entire-app)',
+  '    → top-of-mind:plan',
+  '    → top-of-mind:build/a-single-feature',
+  '- plan (top-of-mind:plan)',
+  '  - a fresh idea: /make-plan (top-of-mind:plan/a-fresh-idea)',
+  '  - from a backlog: triage the backlog first, then /make-plan (top-of-mind:plan/from-a-backlog)',
+  '- publish a blog post: A choice comes first, because there are two blogs: (top-of-mind:publish-a-blog-post)',
+  '  - newsletter: a separate site with its own RSS feed. (top-of-mind:publish-a-blog-post/newsletter)',
+  '  - project blog: a markdown file in `docs/blog/`, with the newest post as the template. (top-of-mind:publish-a-blog-post/project-blog)',
+];
+
+describe('the example graph fixture', () => {
+  it('parses, with 10 nodes and 4 rules', () => {
+    const graph = loadFixture();
+    expect(graph.graph).toBe('example-how-to');
+    expect(graph.version).toBe(1);
+    expect(graph.nodes).toHaveLength(10);
+    expect(graph.rules).toHaveLength(4);
+  });
+});
+
+describe('importTopOfMindGraph', () => {
+  let store: SessionStore;
+  const observationCount = () => (store.db.prepare('SELECT COUNT(*) AS n FROM observations WHERE project = ?').get(TOP_OF_MIND_PROJECT) as { n: number }).n;
+
+  beforeEach(() => {
+    store = new SessionStore(':memory:', { syncOpsEnabled: false });
+    store.setLocalSyncDeviceId('device-a');
+  });
+  afterEach(() => store.close());
+
+  it('imports 10 how nodes and 4 rules, all on, and lists the graph as a tree', () => {
+    expect(importTopOfMindGraph(store, loadFixture(), { nowEpoch: NOW })).toEqual({ added: 14, updated: 0, unchanged: 0, turnedOff: 0 });
+    const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
+    expect(items.filter(item => item.kind === 'how' && item.status === 'on')).toHaveLength(10);
+    expect(items.filter(item => item.kind === 'rule' && item.status === 'on')).toHaveLength(4);
+    expect(items.every(item => item.importStamp?.graph === 'example-how-to' && item.setBy === 'owner')).toBe(true);
+    const listing = formatTopOfMindListing([], rankTopOfMindHowNodes(items, events, NOW));
+    expect(listing.split('\n')).toEqual(EXPECTED_TREE);
+    expect(rankTopOfMind(items, events, NOW)).toHaveLength(4);
+    const build = items.find(item => item.node === 'build')!;
+    expect(build.narrative).toStartWith('1. Plan it.');
+  });
+
+  it('writes nothing the second time', () => {
+    importTopOfMindGraph(store, loadFixture(), { nowEpoch: NOW });
+    const before = observationCount();
+    expect(importTopOfMindGraph(store, loadFixture(), { nowEpoch: NOW + 1000 })).toEqual({ added: 0, updated: 0, unchanged: 14, turnedOff: 0 });
+    expect(observationCount()).toBe(before);
+  });
+
+  it('turns everything it added off with off, deletes nothing, and turns it back on with a new import', () => {
+    importTopOfMindGraph(store, loadFixture(), { nowEpoch: NOW });
+    const before = observationCount();
+    expect(importTopOfMindGraph(store, loadFixture(), { off: true, nowEpoch: NOW + 1000 }).turnedOff).toBe(14);
+    expect(observationCount()).toBe(before + 14);
+    expect(readTopOfMind(store.db, 'device-a').items.every(item => item.status === 'off')).toBe(true);
+    expect(importTopOfMindGraph(store, loadFixture(), { nowEpoch: NOW + 2000 })).toEqual({ added: 0, updated: 14, unchanged: 0, turnedOff: 0 });
+    expect(readTopOfMind(store.db, 'device-a').items.every(item => item.status === 'on')).toBe(true);
+  });
+
+  it('reuses a rule already marked by hand on the same target instead of adding a second', () => {
+    const target = `observation:${'h'.repeat(43)}`;
+    const hand = markTopOfMind(store, { observation: target, kind: 'rule', text: 'Old words', setBy: 'owner' }, NOW - 1000);
+    if (!hand.ok) throw new Error('mark failed');
+    const counts = importTopOfMindGraph(store, { graph: 'g', version: 1, nodes: [], rules: [{ key: 'rule/x', text: 'New words', target }] }, { nowEpoch: NOW });
+    expect(counts).toEqual({ added: 0, updated: 1, unchanged: 0, turnedOff: 0 });
+    const items = readTopOfMind(store.db, 'device-a').items;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ itemId: hand.item.itemId, text: 'New words', observation: target });
+  });
+
+  it('refuses a malformed graph before writing anything', () => {
+    expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'Bad Key', text: 'x' }], rules: [] }).ok).toBe(false);
+    expect(validateTopOfMindGraph({ graph: 'g', version: 0, nodes: [], rules: [] }).ok).toBe(false);
+    expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a' }], rules: [] }).ok).toBe(false);
+    expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [], rules: [{ key: 'rule/a', text: 'x', target: 'observation:short' }] }).ok).toBe(false);
+    expect(validateTopOfMindGraph([]).ok).toBe(false);
+    // Parents that loop refuse the whole file, not just the node that closes the loop.
+    const loop = validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', text: 'x', parent: 'b' }, { key: 'b', text: 'y', parent: 'a' }], rules: [] });
+    expect(loop).toMatchObject({ ok: false, error: expect.stringContaining('loop') });
+    expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', text: 'x', parent: 'a' }], rules: [] }).ok).toBe(false);
+  });
+});
+
+describe('npx claude-mem top-of-mind import', () => {
+  const fake = () => {
+    const posts: unknown[] = [];
+    const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+      posts.push(JSON.parse(String(init?.body)));
+      return Response.json({ graph: 'example-how-to', version: 1, added: 14, updated: 0, unchanged: 0, turnedOff: 0 });
+    }) as typeof fetch;
+    return { posts, fetchImpl };
+  };
+
+  it("posts the file's JSON and prints the counts", async () => {
+    const { posts, fetchImpl } = fake();
+    const out: string[] = [];
+    const code = await runTopOfMindCommand(['import', FIXTURE_PATH], { fetchImpl, baseUrl: 'http://worker.test', log: line => out.push(line) });
+    expect(code).toBe(0);
+    expect(posts).toEqual([{ graph: JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) }]);
+    expect(out).toEqual(['Imported example-how-to v1: 14 added, 0 updated, 0 unchanged.']);
+  });
+
+  it('imports the same graph when the file starts with a UTF-8 BOM', async () => {
+    const { posts, fetchImpl } = fake();
+    const text = readFileSync(FIXTURE_PATH, 'utf8');
+    const code = await runTopOfMindCommand(['import', FIXTURE_PATH], {
+      readFile: () => '\uFEFF' + text, fetchImpl, baseUrl: 'http://worker.test', log: () => {},
+    });
+    expect(code).toBe(0);
+    expect(posts).toEqual([{ graph: JSON.parse(text) }]);
+  });
+
+  it('passes --off', async () => {
+    const { posts, fetchImpl } = fake();
+    await runTopOfMindCommand(['import', FIXTURE_PATH, '--off'], { fetchImpl, baseUrl: 'http://worker.test', log: () => {} });
+    expect(posts[0]).toMatchObject({ off: true });
+  });
+
+  it('writes nothing for a missing file, bad JSON or a bad command', async () => {
+    const { posts, fetchImpl } = fake();
+    const errors: string[] = [];
+    const error = (line: string) => errors.push(line);
+    expect(await runTopOfMindCommand(['import', join(FIXTURES, 'no-such-file.json')], { fetchImpl, error })).toBe(1);
+    expect(await runTopOfMindCommand(['import', 'graph.json'], { fetchImpl, error, readFile: () => '{not json' })).toBe(1);
+    expect(await runTopOfMindCommand(['export'], { fetchImpl, error })).toBe(1);
+    expect(posts).toEqual([]);
+    expect(errors[0]).toContain('Nothing was written');
+  });
+});

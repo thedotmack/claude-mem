@@ -19,6 +19,7 @@ import { spoolWorkStateMcpInstruction, spoolWorkStateMcpResult } from '../cli/wo
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../shared/work-state-fields.js';
 import { ModeManager } from '../services/domain/ModeManager.js';
 import { SEARCH_FIRST_HINT } from '../shared/search-first.js';
+import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
 import { mcpServerInstructions } from '../shared/memory-instructions.js';
 import { claudeCodeAlreadyLoadsInstructions } from '../shared/claude-code-rules-import.js';
 
@@ -94,19 +95,10 @@ import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOption
 import { createStdioCwdResolver } from './mcp-project-cwd.js';
 import { buildWorkerOriginPolicy } from '../services/worker/http/origin-policy.js';
 
-/**
- * The checkout of the running tool call, resolved once per directory. Over stdio that is
- * the workspace Claude Code started this process in; over HTTP it is the session's cwd.
- */
-const checkoutByCwd = new Map<string, ProjectContext>();
 function currentCheckout(): ProjectContext {
-  const cwd = getRequestCwd();
-  let checkout = checkoutByCwd.get(cwd);
-  if (!checkout) {
-    checkout = getProjectContext(cwd);
-    checkoutByCwd.set(cwd, checkout);
-  }
-  return checkout;
+  // The project name and inherited keys can change while an MCP client stays
+  // in the same directory. The shared resolver already caches Git roots.
+  return getProjectContext(getRequestCwd());
 }
 
 /**
@@ -843,11 +835,11 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'timeline',
-    description: 'Step 2: Get context around results. Params: anchor (observation ID) OR query (finds anchor automatically), depth_before, depth_after, project',
+    description: 'Step 2: Get context around an observation ID or query. Use an S-prefixed summary ID (e.g. S42) as anchor to read its recorded progress and next steps. Params: anchor OR query, depth_before, depth_after, project',
     inputSchema: {
       type: 'object',
       properties: {
-        anchor: { type: ['number', 'string'], description: 'Observation ID to center the timeline around (string ID in server runtime)' },
+        anchor: { type: ['number', 'string'], description: 'Observation ID (string ID in server runtime) or S-prefixed session summary ID (worker only)' },
         query: { type: 'string', description: 'Query to find anchor automatically' },
         depth_before: { type: 'number', description: 'Items before anchor (default 3)' },
         depth_after: { type: 'number', description: 'Items after anchor (default 3)' },
@@ -901,7 +893,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         return formatMcpPayload('observations', await ctx.client.selectedObservations({ projectId: args.projectId || ctx.projectId, ids: args.ids.map(String) }));
       }
       return workerProjectIdRefusal('get_observations', args)
-        ?? await callWorker('/api/observations/batch', { body: withCheckoutProjects(args ?? {}, currentCheckout()) });
+        ?? await callWorker('/api/observations/batch', { body: { ...withCheckoutProjects(args ?? {}, currentCheckout()), includeToolUseRefs: true } });
     }
   },
   {
@@ -914,7 +906,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
           type: 'array',
           maxItems: 100,
           items: { type: ['number', 'string'] },
-          description: 'Tool-use ids to fetch (required, at most 100; split larger selections). Numeric tool_uses.id or opaque tool_use_id strings.'
+          description: 'Tool-use ids to fetch (required, at most 100; split larger selections). For #T42 in get_observations or deep search, pass the number 42. Never reuse observation IDs. Also accepts opaque tool_use_id strings.'
         },
         limit: { type: 'number', description: 'Max rows to return (default 100, max 200)' },
         project: { type: 'string', description: 'Filter by project name' },
@@ -1079,27 +1071,32 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'top_of_mind_mark',
-    description: "Mark an observation as one of the user's standing rules or the tool for a job, so it is checked on every prompt (see the top-of-mind skill for when). observation: its observation:<43> id, or a local observation id from search. kind: rule or tool. text: one line, the rule in the user's words or what the tool is for. skill: where the steps are (a skill name, an observation:<43> id or an https link). Marking an item again records a repeat; pass event \"correction\" when the user corrected a reach for it, and status \"off\" to take it out of top of mind (it stays searchable). One strong reaction is not a repeat. Params: observation, kind, text (required), skill, status, event.",
+    description: "Mark one of the user's standing rules, the tool for a job, or a step of their how-to graph, so it is checked on every prompt (see the top-of-mind skill for when). kind: rule, tool or how. For a rule or tool, observation is the observation it marks (its observation:<43> id, or a local observation id from search) and text is one line, the rule in the user's words or what the tool is for. For a how node (a job the user keeps asking for), node is its key (lower-case words joined by -, levels by /, e.g. publish-a-blog-post/newsletter), parent the key of the node above it, text the step in one line, narrative the full steps, links the node keys a step points to. skill: where the steps are (a skill name, an observation:<43> id or an https link). Marking an item again records a repeat; pass event \"correction\" when the user corrected a reach for it, and status \"off\" to take it out of top of mind (it stays searchable). One strong reaction is not a repeat. Params: kind (required), observation, text, node, parent, links, sources, title, narrative, skill, status, event.",
     inputSchema: {
       type: 'object',
       properties: {
-        observation: { type: ['string', 'number'], description: 'The observation: observation:<43 characters> id, or a local observation id' },
-        kind: { type: 'string', enum: [...TOP_OF_MIND_KINDS], description: 'rule: a standing rule. tool: the tool or steps for a job' },
-        text: { type: 'string', description: "One line, at most 280 characters: the rule in the user's words, or what the tool is for" },
+        observation: { type: ['string', 'number'], description: 'For a rule or tool: the observation, as observation:<43 characters> id or a local observation id' },
+        kind: { type: 'string', enum: [...TOP_OF_MIND_KINDS], description: 'rule: a standing rule. tool: the tool or steps for a job. how: a node of the how-to graph' },
+        text: { type: 'string', description: "One line, at most 280 characters: the rule in the user's words, what the tool is for, or the step" },
+        node: { type: 'string', description: 'For a how node: its key, e.g. publish-a-blog-post/newsletter' },
+        parent: { type: 'string', description: 'For a how node: the key of the node above it; omit for a top node' },
+        links: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'For a how node: node keys a step points to' },
+        sources: { type: 'array', items: { type: 'string' }, maxItems: 20, description: 'Related observations, as observation:<43> ids' },
+        title: { type: 'string', description: 'A short name, e.g. "publish a blog post"' },
+        narrative: { type: 'string', description: 'For a how node: the full steps' },
         skill: { type: 'string', description: 'Where the steps are: a skill name, an observation:<43> id, or an https link' },
         status: { type: 'string', enum: [...TOP_OF_MIND_STATUSES], description: 'on (default) keeps it in top of mind; off takes it out' },
         event: { type: 'string', enum: [...TOP_OF_MIND_MARK_EVENTS], description: 'For an item already marked: repeat (default) when the user said it again, correction when they corrected a reach for it' },
       },
-      required: ['observation', 'kind', 'text'],
+      required: ['kind'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     handler: async (args: any) => callWorker('/api/top-of-mind/mark', {
       body: {
-        observation: args?.observation, kind: args?.kind, text: args?.text,
-        ...(args?.skill !== undefined ? { skill: args.skill } : {}),
-        ...(args?.status !== undefined ? { status: args.status } : {}),
-        ...(args?.event !== undefined ? { event: args.event } : {}),
+        kind: args?.kind,
+        ...Object.fromEntries(['observation', 'text', 'node', 'parent', 'links', 'sources', 'title', 'narrative', 'skill', 'status', 'event']
+          .filter(key => args?.[key] !== undefined).map(key => [key, args[key]])),
         format: 'text',
       },
       text: true,
@@ -1583,13 +1580,15 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     isWorkStateBatchEnabled(loadFromFileOnce().CLAUDE_MEM_WORK_STATE_BATCH_ENABLED) ? 'true' : 'false'
   ];
   const runtime = selectRuntime();
-  const memoryInstructionsEnabled = loadFromFileOnce().CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false';
+  const settings = loadFromFileOnce();
+  const memoryInstructionsEnabled = settings.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false';
   const toolInstructions = mcpServerInstructions({
-    language: ModeManager.getInstance().languageForMode(loadFromFileOnce().CLAUDE_MEM_MODE),
+    language: ModeManager.getInstance().languageForMode(settings.CLAUDE_MEM_MODE),
     runtime,
     workStateEnabled: workStateRuleIncluded,
     memoryInstructionsEnabled,
     repoIndexEnabled: runtime === 'worker' && repoIndexTraceEnabled(),
+    workerManagedExternally: isWorkerAutostartDisabled(settings),
   });
   const instructions = claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions;
   const server = new Server(

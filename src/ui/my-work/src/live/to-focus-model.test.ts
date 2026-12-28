@@ -159,6 +159,19 @@ test('an older worker with no focusAreas: no areas, and every request reads "Not
   assert.equal(model.requests[0].focusAreaId, undefined)
 })
 
+test('quotes appear once even when the same goal repeats an evidence row', () => {
+  const first = goalItem('first', 'focus-area', 'fa_ship', 'Publish the draft')
+  const second = goalItem('second', 'focus-area', 'fa_old', 'Publish the draft')
+  const earlier = { at: '2026-10-19 09:15', quote: 'Publish the draft' }
+  const repeated = { ...first, evidence: [...first.evidence, ...first.evidence, earlier] }
+  const model = mapFocus([area('fa_ship'), area('fa_old', { mergedInto: 'fa_ship' })], [], {
+    goals: goals([repeated, second], []),
+  })
+  const ship = model.focusAreas.find(entry => entry.id === 'fa_ship')!
+  assert.deepEqual(ship.quotes.map(quote => quote.at), ['10-20 09:15', '10-19 09:15'])
+  assert.equal(ship.timesAsked, 6)
+})
+
 const yearBoundaryGoals = () => {
   const december = { ...goalItem('december', 'focus-area', 'fa_old', 'Prepare the draft'), latestAt: '2025-12-31 23:50', evidence: [{ at: '2025-12-31 23:50', quote: 'Prepare the draft' }] }
   const january = { ...goalItem('january', 'focus-area', 'fa_ship', 'Publish the final release'), latestAt: '2026-01-02 09:00', evidence: [{ at: '2026-01-02 09:00', quote: 'Publish the final release' }] }

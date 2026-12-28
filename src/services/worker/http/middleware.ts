@@ -245,9 +245,9 @@ export interface LocalApiTokenOptions {
   openStaticPaths?: ReadonlySet<string>;
 }
 
-// The HTML shells ViewerRoutes serves from static bytes: My Work, the viewer and the
-// inert restart page. No data, the same on every install.
-const UI_SHELL_PATHS: readonly string[] = ['/', '/viewer', '/restart'];
+// The HTML shells served from static bytes: My Work, the viewer, the inert restart page
+// (ViewerRoutes) and Personal AI (PersonalAiRoutes). No data, the same on every install.
+const UI_SHELL_PATHS: readonly string[] = ['/', '/viewer', '/restart', '/me'];
 
 /**
  * The request paths of every file under the UI directories that express.static serves

@@ -6,6 +6,9 @@ import { OpenAICompatibleProvider, type ProviderQueryResult } from '../../src/se
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import { SessionManager, type TransportResumeClock } from '../../src/services/worker/SessionManager.js';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
+import { startGeneratorWithProvider, type GeneratorRunnerDependencies } from '../../src/services/worker/session/GeneratorRunner.js';
 import { computeBackoffMs, MAX_RETRY_AFTER_MS, withRetry } from '../../src/services/worker/retry.js';
 import {
   ClassifiedProviderError,
@@ -41,6 +44,9 @@ const HISTORY: ConversationMessage[] = [{ role: 'user', content: 'observe this' 
 const OK_BODY = JSON.stringify({ model: 'test/model', choices: [{ message: { content: '<observation/>' }, finish_reason: 'stop' }] });
 
 class TestOpenRouterProvider extends OpenRouterProvider {
+  protected getConfig() { return { ...CONFIG }; }
+  protected async resolveContextWindow() { return 200_000; }
+
   runQuery(paidSendBudget?: PaidSendBudget) {
     return this.query(HISTORY, CONFIG as never, undefined, 5_000, paidSendBudget);
   }
@@ -334,7 +340,7 @@ describe('PaidSendBudget: one allowance per claimed batch, shared by withRetry a
   });
 
   it('a 429 refusal costs nothing: it is retried in place without spending the budget', async () => {
-    const budget = new PaidSendBudget(9);
+    const budget = new PaidSendBudget(9, 1);
     let attempts = 0;
     const result = await withRetry(async () => {
       attempts += 1;
@@ -462,6 +468,67 @@ describe('an output failure consumes only its own batch; the work behind it is s
       expect(observer.sentHistories[1]).toContain('NextBatchTool');
       expect(session.abortReason ?? null).toBeNull();
       expect(session.conversationHistory.some(turn => turn.role === 'assistant' && turn.content === 'NEXT_BATCH_REPLY')).toBe(true);
+    });
+  }
+
+  for (const kind of ['observation', 'summary'] as const) {
+    it(`settles a claimed ${kind} on a billed output failure without scheduling a new generation`, async () => {
+      stubModeAndSettings();
+      const store = new SessionStore(':memory:');
+      const db = {
+        getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
+        getCloudSync: () => null,
+      } as unknown as DatabaseManager;
+      const manager = new SessionManager(db);
+      const sid = store.createSDKSession('output-failure', 'test', 'Inspect source');
+      const session = manager.initializeSession(sid, 'Inspect source', 1);
+      try {
+        const turn = { prompt_number: 2, userRequest: 'Investigate the follow-up request' };
+        const first = manager.getMessageBuffer().enqueue(sid, kind === 'observation'
+          ? { ...turn, type: 'observation', tool_name: 'Read', tool_input: {}, tool_response: 'failed-turn-payload', toolUseId: 'tool' }
+          : { ...turn, type: 'summarize', last_assistant_message: 'failed-turn-payload' });
+        const next = manager.getMessageBuffer().enqueue(sid, {
+          ...turn, type: 'summarize', last_assistant_message: 'Fresh summary',
+        });
+        const sent: number[][] = [];
+        const requests = scriptFetch([
+          () => {
+            sent.push([...session.claimedMessageIds]);
+            return new Response(LITELLM_OUTPUT_FAILURE_BODY, { status: 200 });
+          },
+          () => {
+            sent.push([...session.claimedMessageIds]);
+            return Response.json({ choices: [{ message: { content: '<summary><completed>Fresh work</completed></summary>' } }] });
+          },
+        ]);
+        const ensureGeneratorRunning = mock(async () => {});
+        const deps = {
+          sessionManager: manager, openRouterAgent: new TestOpenRouterProvider(db, manager),
+          completionHandler: { finalizeSession: mock(async () => {}) }, ensureGeneratorRunning,
+          maybeSelfHealStaleClaudeSpawn: () => false,
+          workerService: { broadcastProcessingStatus() {
+            if (manager.getTotalQueueDepth() === 0) session.abortController.abort();
+          } },
+        } as unknown as GeneratorRunnerDependencies;
+        await startGeneratorWithProvider(session, 'openrouter', kind, null, null, deps);
+        await session.generatorPromise;
+        expect(sent).toEqual([[first], [next]]);
+        const bodies = requests.spy.mock.calls.map(([, init]) => String(init?.body));
+        expect(bodies[0]).toContain('failed-turn-payload');
+        expect(bodies[1]).not.toContain('failed-turn-payload');
+        expect(bodies[1]).toContain(turn.userRequest);
+        expect(bodies[1]).toContain('Fresh summary');
+        expect(ensureGeneratorRunning).not.toHaveBeenCalled();
+        expect(session.scheduledResumeTimer).toBeUndefined();
+        expect(session.abortReason ?? null).toBeNull();
+        expect(manager.getTotalQueueDepth()).toBe(0);
+        expect(store.hasCommittedToolUse(session.platformSource, session.contentSessionId, 'tool')).toBe(false);
+        expect(store.db.query('SELECT completed FROM session_summaries').all()).toEqual([{ completed: 'Fresh work' }]);
+      } finally {
+        session.abortController.abort();
+        manager.removeSessionImmediate(sid);
+        store.close();
+      }
     });
   }
 

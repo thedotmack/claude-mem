@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SyncApply, TOP_OF_MIND_CATCH_UP_MARKER } from '../../../src/services/sync/SyncApply.js';
+import { TOP_OF_MIND_OBSERVATIONS_HELD_BACK } from '../../../src/services/sync/sync-capabilities.js';
 import { SyncClient, decodeChanges, type SyncClientOptions } from '../../../src/services/sync/SyncClient.js';
 import { buildContentOperation } from '../../../src/services/sync/CanonicalContent.js';
 import { TOP_OF_MIND_HELD_BACK } from '../../../src/services/sync/sync-capabilities.js';
@@ -130,7 +131,7 @@ describe('top-of-mind catch-up', () => {
     'SELECT list_name FROM work_state_entries WHERE project = ? ORDER BY list_name',
   ).all(TOP_OF_MIND_PROJECT) as Array<{ list_name: string }>).map(row => row.list_name);
   const marked = () => apply.hasTopOfMindCatchUp();
-  const onlyRequests = (requests: Array<{ only: string | null }>) => requests.filter(request => request.only !== null);
+  const onlyRequests = (requests: Array<{ only: string | null }>) => requests.filter(request => request.only === 'top-of-mind');
 
   beforeEach(() => {
     db = new Database(':memory:');
@@ -144,10 +145,10 @@ describe('top-of-mind catch-up', () => {
     db.close();
   });
 
-  it('says top-of-mind-lists alongside quarantine-unknown-kinds on every pull', async () => {
+  it('says top-of-mind-lists and top-of-mind-observations alongside quarantine-unknown-kinds on every pull', async () => {
     const hub = makeHub();
     await makeClient(hub.impl).pullOnce({ timeoutMs: 5_000 });
-    expect(hub.requests[0].headers['X-Sync-Capabilities']).toBe('quarantine-unknown-kinds,top-of-mind-lists');
+    expect(hub.requests[0].headers['X-Sync-Capabilities']).toBe('quarantine-unknown-kinds,top-of-mind-lists,top-of-mind-observations');
   });
 
   it('applies the held-back rows after the first pull and leaves the main cursor where it was', async () => {
@@ -165,7 +166,7 @@ describe('top-of-mind catch-up', () => {
       [0, 'top-of-mind'], [2, 'top-of-mind'],
     ]);
     for (const request of onlyRequests(hub.requests)) {
-      expect(request.headers['X-Sync-Capabilities']).toBe('quarantine-unknown-kinds,top-of-mind-lists');
+      expect(request.headers['X-Sync-Capabilities']).toBe('quarantine-unknown-kinds,top-of-mind-lists,top-of-mind-observations');
     }
     // The stand-ins an older build set aside are gone with the marker.
     expect(db.prepare('SELECT COUNT(*) AS n FROM sync_pull_quarantine').get()).toEqual({ n: 0 });
@@ -254,5 +255,116 @@ describe('top-of-mind catch-up', () => {
     expect(apply.getEpoch()).toBe(EPOCH);
     expect(apply.getCursor()).toBe('5');
     expect(topOfMindRows()).toEqual([]);
+  });
+});
+
+// Top of mind version 2 (docs/architecture/top-of-mind.md): top-of-mind observations are held back
+// from a pull without `top-of-mind-observations`. A database whose older build set aside such a
+// stand-in pages `only=top-of-mind-observations` once; each catch-up clears only its own stand-ins.
+describe('top-of-mind observation catch-up', () => {
+  let db: Database;
+  let apply: SyncApply;
+  let clients: SyncClient[];
+
+  /** Log: 1 observation, 2 top-of-mind marker, 3 top-of-mind observation, 4 observation. */
+  function makeHub(mode: 'supports-only' | 'unknown-only-404' = 'supports-only') {
+    const log: TestHubChange[] = [
+      observationChange(1, '11', REMOTE),
+      workStateChange(2, '21', TOP_OF_MIND_PROJECT, 'top-of-mind:items'),
+      observationChange(3, '13', REMOTE, { project: TOP_OF_MIND_PROJECT, type: 'top_of_mind', title: 'Top of mind: mark how plan' }),
+      observationChange(4, '14', REMOTE),
+    ];
+    const requests: Array<{ since: number; only: string | null }> = [];
+    const impl = (async (input: unknown) => {
+      const url = new URL(String(input));
+      const since = Number(url.searchParams.get('since') ?? '0');
+      const only = url.searchParams.get('only');
+      requests.push({ since, only });
+      if (only !== null && mode === 'unknown-only-404') return new Response('not found', { status: 404 });
+      const source = only === 'top-of-mind'
+        ? log.filter(change => (JSON.parse(change.body) as { kind: string }).kind === 'work_state')
+        : only === 'top-of-mind-observations'
+          ? [log[2]]
+          : log;
+      const matching = source.filter(change => Number(change.seq) > since);
+      return Response.json({ protocol_version: 2, epoch: EPOCH, ops: matching, head_seq: '4', more: false });
+    }) as typeof fetch;
+    return { requests, impl };
+  }
+
+  function makeClient(fetchImpl: typeof fetch): SyncClient {
+    const client = new SyncClient(apply, {
+      hubUrl: 'https://hub.test', token: 'test-token-1234', userId: 'user-42', deviceId: SELF, fetchImpl,
+      wsEnabled: false, idlePollMs: 60_000, minPullGapMs: 0, topOfMindCatchUpDelayMs: 0,
+    });
+    clients.push(client);
+    return client;
+  }
+
+  /** A 17.20.x database: cursor 4, the lists caught up, the observation's stand-in set aside. */
+  function seed1720Database(): void {
+    db.prepare("INSERT INTO sync_state (k, v) VALUES ('cursor', '4'), ('epoch', ?)").run(EPOCH);
+    apply.markTopOfMindCatchUp();
+    db.prepare(`
+      INSERT INTO sync_pull_quarantine (epoch, seq, reason, raw_body, retryable, created_at_epoch)
+      VALUES (?, '3', 'undecodable', ?, 0, 1), (?, '9', 'undecodable', ?, 0, 1)
+    `).run(
+      EPOCH, JSON.stringify({ seq: '3', body: '', operation_sha256: '', server_ts: '1', held_back: TOP_OF_MIND_OBSERVATIONS_HELD_BACK }),
+      EPOCH, JSON.stringify({ seq: '9', body: '', operation_sha256: '', server_ts: '1', held_back: TOP_OF_MIND_HELD_BACK }),
+    );
+  }
+
+  const topOfMindObservations = () => (db.prepare('SELECT type FROM observations WHERE project = ?').all(TOP_OF_MIND_PROJECT) as Array<{ type: string }>).map(row => row.type);
+  const observationRequests = (requests: Array<{ only: string | null }>) => requests.filter(request => request.only === 'top-of-mind-observations');
+
+  beforeEach(() => {
+    db = new Database(':memory:');
+    new SessionStore(db);
+    apply = new SyncApply(db, { deviceId: SELF });
+    clients = [];
+  });
+
+  afterEach(() => {
+    for (const client of clients) client.stop();
+    db.close();
+  });
+
+  it('applies the held observation once, leaves the cursor, and clears only its own stand-in', async () => {
+    seed1720Database();
+    const hub = makeHub();
+    const first = makeClient(hub.impl);
+    await first.pullOnce({ timeoutMs: 5_000 });
+    await waitFor(() => apply.hasTopOfMindObservationsCatchUp());
+    expect(topOfMindObservations()).toEqual(['top_of_mind']);
+    expect(apply.getCursor()).toBe('4');
+    const left = (db.prepare('SELECT raw_body FROM sync_pull_quarantine').all() as Array<{ raw_body: string }>)
+      .map(row => (JSON.parse(row.raw_body) as { held_back: string }).held_back);
+    expect(left).toEqual([TOP_OF_MIND_HELD_BACK]);
+    first.stop();
+
+    const second = makeClient(hub.impl);
+    await second.pullOnce({ timeoutMs: 5_000, force: true });
+    await sleep(50);
+    expect(observationRequests(hub.requests)).toHaveLength(1);
+  });
+
+  it('needs no catch-up on a database that holds no observation stand-in', async () => {
+    db.prepare("INSERT INTO sync_state (k, v) VALUES ('cursor', '4'), ('epoch', ?)").run(EPOCH);
+    apply.markTopOfMindCatchUp();
+    const hub = makeHub();
+    await makeClient(hub.impl).pullOnce({ timeoutMs: 5_000 });
+    await sleep(50);
+    expect(apply.hasTopOfMindObservationsCatchUp()).toBe(true);
+    expect(observationRequests(hub.requests)).toHaveLength(0);
+  });
+
+  it('asks again at the next start when the hub has no observation catch-up', async () => {
+    seed1720Database();
+    const hub = makeHub('unknown-only-404');
+    await makeClient(hub.impl).pullOnce({ timeoutMs: 5_000 });
+    await waitFor(() => observationRequests(hub.requests).length === 1);
+    await sleep(20);
+    expect(apply.hasTopOfMindObservationsCatchUp()).toBe(false);
+    expect(topOfMindObservations()).toEqual([]);
   });
 });

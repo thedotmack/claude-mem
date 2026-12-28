@@ -42,6 +42,7 @@ import { extendObservationPrompt } from './observation-batch.js';
 
 import {
   processAgentResponse,
+  settleProviderOutputFailure,
   snapshotResponseContext,
   takeObserverSchemaReminder,
   isAbortError,
@@ -80,6 +81,9 @@ export interface ProviderQueryResult {
   deliveredImageLabels?: string[];
 }
 
+/** A billed provider failure must never enter the ordinary empty-text retry path. */
+type ObserverTurnResult = ProviderQueryResult & { outputFailure?: true };
+
 /**
  * What one request is and whose it is. OpenRouterProvider sends it to
  * OpenRouter-family endpoints as `session_id` and `trace`. The usage sink
@@ -95,6 +99,12 @@ export interface ObserverRequestLabel {
    */
   generationId?: string;
   onUsage?: (sample: ObserverUsageSample, servedModel: string | undefined) => void;
+  /**
+   * The live session behind the request, for a provider that waits for an
+   * agent slot before sending: its abort cancels the wait, and its database id
+   * is what SessionRoutes looks a parked session up by. Local only, never sent.
+   */
+  slotOwner?: { sessionDbId: number; signal: AbortSignal };
 }
 
 /**
@@ -113,6 +123,7 @@ function generationLabel(session: ActiveSession, kind: ObserverRequestLabel['kin
     kind,
     sessionId: anonymousSessionId(session.contentSessionId),
     generationId: session.observerGenerationId,
+    slotOwner: { sessionDbId: session.sessionDbId, signal: session.abortController.signal },
   };
 }
 
@@ -680,6 +691,11 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
    */
   protected readonly rejectAbortedObservation: boolean = false;
 
+  /** Whether this live request should skip optional field model calls. */
+  protected preferBoundedFields(_session: ActiveSession): boolean {
+    return false;
+  }
+
   /** Providers may extend an observation request with immediately available work. */
   protected observationTurnPrompt(session: ActiveSession, first: PendingMessageWithId, prompt: ObservationPromptParts): string {
     const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
@@ -688,9 +704,9 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       // The first event keeps its normal condensation/rendering path: the
       // batch budget only bounds the events appended after it.
       firstPrompt: renderObservationPrompt(prompt),
-      claim: accepts => session.transientMessageSource
+      claim: (accepts, mayPassOver) => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
-        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts, mayPassOver),
       render: candidate => buildObservationPrompt({
         id: candidate._persistentId,
         tool_name: candidate.tool_name!,
@@ -735,15 +751,29 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     // Retire a full generation BEFORE sending, so the request that would cross
     // the ceiling is never paid for. The batch is preserved and drained by the
     // fresh generation the next ingest starts (#3800).
-    if (shouldRecycleConversation(session.conversationHistory, this.conversationMaxChars(session), session.lastContextTokens)) {
-      await recycleObserverConversation(
-        session,
-        this.sessionManager,
-        worker,
-        'budget',
-        describeGenerationUsage(session.conversationHistory, session.lastContextTokens),
-      );
-      return true;
+    const maxChars = this.conversationMaxChars(session);
+    if (shouldRecycleConversation(session.conversationHistory, maxChars, session.lastContextTokens)) {
+      // Transient runs cannot resume after a generator exit. Before paying for
+      // the next batch, reopen just the approved frame of this same turn.
+      // Keep the original queue, abort signal, admission and fixed budget.
+      // A rejected request still takes the ordinary failure path.
+      const frame = session.conversationHistory[0];
+      if (session.isTransientRecovery && session.transientMessageSource && session.fixedPaidSendBudget
+          && session.conversationHistory.length > 1 && frame?.framing && frame.role === 'user'
+          && session.observerPromptNumber === session.lastPromptNumber
+          && message.prompt_number === session.lastPromptNumber
+          && !shouldRecycleConversation([frame], maxChars)) {
+        openObserverGeneration(session, frame.content);
+      } else {
+        await recycleObserverConversation(
+          session,
+          this.sessionManager,
+          worker,
+          'budget',
+          describeGenerationUsage(session.conversationHistory, session.lastContextTokens),
+        );
+        return true;
+      }
     }
 
     // An oversized payload is condensed by a bounded model pass before the
@@ -753,6 +783,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     // A newer user prompt may arrive while the payload is being condensed.
     let responseContext = {
       ...snapshotResponseContext(session),
+      project: message.captureProject ?? session.project,
       promptNumber: message.prompt_number ?? session.lastPromptNumber,
     };
     const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
@@ -767,7 +798,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       resolveFieldOptimizeTimeoutMs,
       session.observerContextWindowTokens,
       () => this.fieldCompressionMaxOutputTokens(),
-      resolveFieldCondenseEnabled,
+      () => !this.preferBoundedFields(session) && resolveFieldCondenseEnabled(),
     );
     // A cancelled field pass falls back to its raw value. Its ended session
     // must not turn that fallback into another paid observation request.
@@ -795,6 +826,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     }
     const turnPrompt = this.observationTurnPrompt(session, message, obsPrompt);
     if (this.rejectAbortedObservation) session.abortController.signal.throwIfAborted();
+    const previousPromptNumber = session.observerPromptNumber;
     appendObserverTurn(session, message, turnPrompt);
 
     // Keep completed turns unchanged within this bounded generation so every
@@ -803,7 +835,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
 
     session.lastPromptSentAt = Date.now();
     session.lastGeneratorSource = 'ingest';
-    let obsResponse: ProviderQueryResult;
+    let obsResponse: ObserverTurnResult;
     try {
       obsResponse = await this.queryObserverTurn(
         session, config, paidSendBudgetForClaimedBatch(session), 'observation',
@@ -834,7 +866,9 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     // The assistant turn is appended once, by processAgentResponse below.
     // Appending it here too stored every reply twice (#3619), inflating the
     // window — and therefore every subsequent request — by ~50%.
-    if (obsResponse.content || this.forwardEmptyMessageResponse) {
+    if (obsResponse.outputFailure) {
+      await settleProviderOutputFailure(session, previousPromptNumber, responseContext, this.dbManager, this.sessionManager, worker);
+    } else if (obsResponse.content || this.forwardEmptyMessageResponse) {
       // Scoped to this reply: processAgentResponse consumes and clears it.
       session.lastFinishReason = obsResponse.finishReason ?? null;
       await processAgentResponse(
@@ -892,18 +926,21 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       return true;
     }
 
+    const project = message.captureProject ?? session.project;
     const summaryPrompt = buildSummaryPrompt({
       id: session.sessionDbId,
       memory_session_id: session.memorySessionId,
-      project: session.project,
+      project,
       user_prompt: session.userPrompt,
       last_assistant_message: message.last_assistant_message || ''
     }, mode);
     const responseContext = {
       ...snapshotResponseContext(session),
+      project,
       promptNumber: message.prompt_number ?? session.lastPromptNumber,
     };
 
+    const previousPromptNumber = session.observerPromptNumber;
     appendObserverTurn(session, message, summaryPrompt);
 
     session.lastPromptSentAt = Date.now();
@@ -916,7 +953,9 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     const tokensUsed = summaryResponse.tokensUsed || 0;
 
     // Appended once, by processAgentResponse below — see processObservationMessage.
-    if (summaryResponse.content || this.forwardEmptyMessageResponse) {
+    if (summaryResponse.outputFailure) {
+      await settleProviderOutputFailure(session, previousPromptNumber, responseContext, this.dbManager, this.sessionManager, worker);
+    } else if (summaryResponse.content || this.forwardEmptyMessageResponse) {
       session.lastFinishReason = summaryResponse.finishReason ?? null;
       await processAgentResponse(
         summaryResponse.content || '', session, this.dbManager, this.sessionManager,
@@ -947,8 +986,8 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
    * conversation. An output failure (the backend answered and billed it, but
    * the body was unreadable, a 200 carried litellm's "Unable to get json", or
    * Codex completed without usable output) is never resent and never ends the
-   * session: it is passed on as an empty reply, so the empty-reply handling
-   * settles this batch alone and the work buffered behind it keeps flowing.
+   * session. Keep the classification so only this batch is settled and the
+   * work buffered behind it keeps flowing.
    * withRetry has already charged it to the batch's PaidSendBudget.
    */
   private async queryObserverTurn(
@@ -957,14 +996,14 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     paidSendBudget: PaidSendBudget | undefined,
     kind: ObserverRequestLabel['kind'],
     turnImages?: TurnImageRequest,
-  ): Promise<ProviderQueryResult> {
+  ): Promise<ObserverTurnResult> {
     try {
       return await this.query(
         session.conversationHistory, config, undefined, undefined, paidSendBudget, this.observerRequestLabel(session, kind, config), turnImages,
       );
     } catch (error: unknown) {
       if (!isClassified(error) || paidSendOutcomeOf(error) !== 'output_failure') throw error;
-      logger.warn('SDK', `${this.providerName} answered with unusable output; passing an empty reply on, not resending`, {
+      logger.warn('SDK', `${this.providerName} answered with unusable output, skipping this turn without resending`, {
         sessionId: session.sessionDbId,
         claimedMessageIds: [...session.claimedMessageIds],
         code: error.code,
@@ -972,7 +1011,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
         clientAttemptId: error.clientAttemptId ?? paidSendBudget?.clientAttemptId,
         paidSendsSpent: paidSendBudget?.spentPaidSends,
       });
-      return { content: '' };
+      return { content: '', outputFailure: true };
     }
   }
 

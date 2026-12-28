@@ -228,8 +228,13 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     mkdirSync(join(repo, 'src'), { recursive: true });
 
+    const rankedPaths = Array.from({ length: 6 }, (_, i) => join(repo, 'src', `rank-${i}.py`));
+    for (const path of rankedPaths) writeFileSync(path, 'def computeWidget(): return 1\n');
+    writeFileSync(join(repo, 'src', 'measure.py'), '# pre\u2028amble\r\n\r\ndef measure_gain():\r\n    return 1  # cal\u2028ibration');
     writeFileSync(join(repo, 'src', 'ledger.ts'), 'export function writeLedgerEntry(n: number) {\n  return n * 100;\n}\n');
     writeFileSync(join(repo, 'src', '隔振控制器.py'), 'def 隔振控制器(): return 1\n');
+    const wideLines = Array.from({ length: 35 }, (_, i) => `// ${i + 1}: ${'x'.repeat(480)}`);
+    writeFileSync(join(repo, 'src', 'wide.ts'), wideLines.join('\n') + '\n');
     writeFileSync(join(repo, 'src', '启动'), '#!/bin/sh\necho start\n');
     writeFileSync(join(repo, '隔振控制器'), '#!/bin/sh\necho controller\n');
     writeFileSync(join(repo, 'src', 'checkout.ts'), "import { writeLedgerEntry } from './ledger';\nexport function pay(n: number) {\n  return writeLedgerEntry(n);\n}\n");
@@ -270,6 +275,8 @@ with closing(indexer.db(Path(${JSON.stringify(riDir)}))) as c:
     }, share=True, at=1766300000000)
 `], { env: { ...process.env, HOME: homeDir, CMEM_REPO_HOME: riDir, CLAUDE_MEM_DATA_DIR: dataDir } });
 
+    for (const path of rankedPaths.slice(0, 5)) rmSync(path);
+
     try {
       await withMcpServer({ homeDir, dataDir, cwd: repo }, async (client) => {
         const traced = await client.callTool({
@@ -283,6 +290,44 @@ with closing(indexer.db(Path(${JSON.stringify(riDir)}))) as c:
         expect(body).toContain('### Blast Radius (Dependents)');
         expect(body).toContain('src/checkout.ts');
         expect(body).toContain('1 | export function writeLedgerEntry');
+
+        const measured = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: 'measure_gain' },
+        }) as CallToolResult;
+        expect(measured.isError).toBeFalsy();
+        expect(text(measured)).toContain('src/measure.py:3-4');
+        expect(text(measured)).toContain('   3 | def measure_gain():\n   4 |     return 1  # cal\u2028ibration');
+
+        const wide = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: 'src/wide.ts' },
+        }) as CallToolResult;
+        expect(wide.isError).toBeFalsy();
+        const wideText = text(wide);
+        const span = wideText.match(/src\/wide\.ts:1-(\d+)` \(partial\)/);
+        const numberedLines = wideText.match(/^ *\d+ \| .*$/gm) ?? [];
+        expect(span).not.toBeNull();
+        expect(Number(span?.[1])).toBe(numberedLines.length);
+        expect(numberedLines.length).toBeGreaterThan(0);
+        expect(numberedLines.length).toBeLessThan(wideLines.length);
+        expect(numberedLines).toEqual(
+          wideLines.slice(0, numberedLines.length).map((line, i) =>
+            `${String(i + 1).padStart(4)} | ${line}`),
+        );
+        expect(wideText).toContain('truncated by character budget');
+
+        // No-watch checkout changed after the scan: deleted hits cannot consume the cap.
+        for (const query of ['computeWidget', 'compute widget']) {
+          const ranked = await client.callTool({
+            name: 'repo_index_trace',
+            arguments: { query },
+          }) as CallToolResult;
+          expect(ranked.isError).toBeFalsy();
+          expect(text(ranked)).toContain('src/rank-5.py:1');
+          expect(text(ranked)).toContain('1 | def computeWidget()');
+          expect(text(ranked)).not.toContain('src/rank-0.py');
+        }
 
         const exact = await client.callTool({
           name: 'repo_index_trace',

@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync, existsSync } from 'fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { postHogAliasCalls } from '../preload';
+import { captureCliEvent } from '../../src/services/telemetry/cli-telemetry';
 import { linkCloudSyncIdentity, __resetTelemetryForTests } from '../../src/services/telemetry/telemetry';
 import {
   ACCOUNT_LINK_VERSION,
@@ -106,11 +107,52 @@ describe('Cloud Sync PostHog identity linking (explicit opt-in)', () => {
     expect(linkCloudSyncIdentity(userA)).toBe(false);
     expect(postHogAliasCalls.length).toBe(1);
 
-    // Switching to another valid account links the new account once.
-    expect(linkCloudSyncIdentity(userB)).toBe(true);
-    expect(postHogAliasCalls.length).toBe(2);
-    expect(postHogAliasCalls[1]).toEqual({ distinctId: userB, alias: installId });
-    expect(loadTelemetryConfig()?.linkedCloudSyncUserId).toBe(userB);
+    // A shared machine must never move the same install history to another account.
+    expect(linkCloudSyncIdentity(userB)).toBe(false);
+    recordTelemetryDecision(false);
+    recordTelemetryDecision(true, { accountLink: true });
+    expect(linkCloudSyncIdentity(userB)).toBe(false);
+    expect(linkCloudSyncIdentity(userA)).toBe(false);
+    expect(postHogAliasCalls).toEqual([{ distinctId: userA, alias: installId }]);
+    expect(loadTelemetryConfig()?.linkedCloudSyncUserId).toBe(userA);
+  });
+
+  it('queues no alias when a concurrent consent change owns the lock', () => {
+    recordTelemetryDecision(true, { accountLink: true });
+    const lock = getTelemetryConfigPath() + '.lock';
+    mkdirSync(lock);
+    expect(linkCloudSyncIdentity(userA)).toBe(false);
+    expect(postHogAliasCalls).toHaveLength(0);
+    expect(loadTelemetryConfig()?.linkedCloudSyncUserId).toBeUndefined();
+    rmSync(lock, { recursive: true });
+    recordTelemetryDecision(true, { accountLink: false });
+    expect(linkCloudSyncIdentity(userA)).toBe(false);
+    expect(postHogAliasCalls).toHaveLength(0);
+  });
+
+  it('keeps the installer OS on the lifecycle ID and requires separate account consent to link it', async () => {
+    recordTelemetryDecision(true);
+    const calls: unknown[] = [];
+    const original = globalThis.fetch;
+    try {
+      globalThis.fetch = (async (_url, init) => {
+        calls.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+      await captureCliEvent('install_completed', { is_update: false }, { person: true });
+    } finally {
+      globalThis.fetch = original;
+    }
+    const installId = getOrCreateInstallId();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      event: 'install_completed', distinct_id: installId, properties: { os: process.platform, is_update: false },
+    });
+    expect(linkCloudSyncIdentity(userA)).toBe(false);
+    expect(postHogAliasCalls).toHaveLength(0);
+    recordTelemetryDecision(true, { accountLink: true });
+    expect(linkCloudSyncIdentity(userA)).toBe(true);
+    expect(postHogAliasCalls).toEqual([{ distinctId: userA, alias: installId }]);
   });
 
   it('debug mode prints without recording linkedCloudSyncUserId so a later normal run still sends the alias', () => {

@@ -52,6 +52,7 @@ what the program does at run time.
 | Where a Memory session's name comes from | `SESSION_NAME_SOURCES` in `src/ui/viewer/utils/sessions.ts` | the session list and page, and the words in `SESSION_NAME_SOURCE_WORDS` |
 | Top of mind: item kind, item status, who set it, timeline event | `TOP_OF_MIND_KINDS`, `TOP_OF_MIND_STATUSES`, `TOP_OF_MIND_SET_BY`, `TOP_OF_MIND_EVENTS` in `src/services/work-view/top-of-mind-lists.mjs` (the shared top-of-mind contract with cmem.ai) | the worker's request checks in `TopOfMindRoutes.ts`, the fold and score, and the agent's lines in `MATCH_LINE` (`top-of-mind/ask.ts`) |
 | Observer recovery run status and its wording | `RECOVERY_RUN_STATUSES` and `RECOVERY_RUN_STATUS_LABELS` in `src/services/worker/observer-recovery.ts` | `ObserverRecoveryRunner` (its one writer), `GET /api/observer/recovery/:id`, and `claude-mem observer recover` |
+| Cloud sync status: state, delivery mode, completeness scope | `VIEWER_SYNC_STATES`, `VIEWER_SYNC_MODES`, `VIEWER_SYNC_SCOPES` in `src/shared/viewer-sync-status.ts` | the worker's `composeViewerSyncStatus`, `sync-status-line.ts`, and the viewer's `SyncStatusForDisplay`, `isSyncStatus` and `SYNC_STATE_LABELS` in `src/ui/viewer/utils/sync-presentation.ts` |
 
 My Work compiles on its own settings and cannot load every worker file. A
 shared state for it goes in a module with no Node imports

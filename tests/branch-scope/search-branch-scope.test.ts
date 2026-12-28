@@ -2,8 +2,11 @@
 // leave out what was learned on another live branch's unmerged commits. The
 // worker works the scope out from the head the client sends; a request can
 // never hand it a scope.
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { execFileSync } from 'child_process';
+import express from 'express';
+import * as branchVisibility from '../../src/services/git/branch-visibility.js';
+import { DataRoutes } from '../../src/services/worker/http/routes/DataRoutes.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -78,6 +81,30 @@ describe('search with a branch head', () => {
     expect(titles(scoped)).toEqual(['Widget cache on main', 'Widget cache unstamped']);
   });
 
+  it('keeps unmerged observations and summaries off main after restoring an export', async () => {
+    store.storeObservations('mem-1', PROJECT, [], {
+      request: 'Widget cache on feature', investigated: null, learned: null, completed: null, next_steps: null, notes: null,
+    }, 1, 0, undefined, undefined, { summaryGitHead: { branch: 'feature', commitSha: featureSha } });
+    const query = { query: 'widget', project: PROJECT, format: 'json' };
+    const archived = await manager.search({ ...query, format: 'export' });
+    const restored = new SessionStore(':memory:');
+    try {
+      restored.importSdkSession(store.getSdkSessionsBySessionIds(['mem-1'])[0]);
+      for (const row of archived.observations) restored.importObservation(row);
+      for (const row of archived.sessions) restored.importSessionSummary(row);
+      const search = new SearchManager(new SessionSearch(restored.db), restored, null, new FormattingService(), new TimelineService());
+      const main = await search.search({ ...query, ...head() });
+      expect(titles(main)).toEqual(['Widget cache on main', 'Widget cache unstamped']);
+      expect(main.sessions).toEqual([]);
+
+      // A remote worker that cannot read the checkout still shows all memories.
+      const remote = await search.search({ ...query, ...head(), headRepo: path.join(root, 'missing') });
+      expect(titles(remote)).toHaveLength(3);
+      expect(remote.sessions).toMatchObject([{ branch: 'feature', commit_sha: featureSha }]);
+      expect(remote.observations).toContainEqual(expect.objectContaining({ branch: 'feature', commit_sha: featureSha }));
+    } finally { restored.close(); }
+  });
+
   it('shows everything without a head, in the viewer, and ignores a scope in the request', async () => {
     expect(titles(await manager.search({ query: 'widget', project: PROJECT, format: 'json' }))).toHaveLength(3);
     const forged = { repoRoot: repo, branch: 'main', headSha: mainSha, hiddenCommitShas: [mainSha] };
@@ -93,7 +120,74 @@ describe('search with a branch head', () => {
   });
 });
 
+describe('file history with a branch head', () => {
+  it('leaves unmerged history out of the Read gate and applies the limit to visible rows', async () => {
+    const file = 'src/checkout.ts';
+    for (const [title, branch, commit_sha] of [
+      ['Existing checkout', 'main', mainSha],
+      ['Experimental provider', 'feature', featureSha],
+    ]) {
+      store.storeObservations('mem-1', PROJECT, [{
+        type: 'discovery', title, branch, commit_sha, subtitle: null, facts: [], narrative: title,
+        concepts: [], files_read: [file, ...(branch === 'feature' ? ['src/payment.ts'] : [])], files_modified: [],
+      }], null, 4, 0, Date.now() + (branch === 'feature' ? 1000 : 0));
+    }
+    const app = express();
+    new DataRoutes({} as never, { getSessionStore: () => store } as never, {} as never, {} as never, {} as never, Date.now()).setupRoutes(app);
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await new Promise<void>(resolve => server.once('listening', resolve));
+      const { port } = server.address() as { port: number };
+      const read = async (path: string, headers = {}) => {
+        const query = new URLSearchParams({ path, projects: PROJECT, limit: '1', ...head() });
+        const response = await fetch(`http://127.0.0.1:${port}/api/observations/by-file?${query}`, { headers });
+        expect(response.ok).toBe(true);
+        return titles(await response.json());
+      };
+      expect(await read(file)).toEqual(['Existing checkout']);
+      expect(await read('src/payment.ts')).toEqual([]);
+      // Every Read asks this, so a file with no stamped history must not start git.
+      const resolved = spyOn(branchVisibility, 'resolveBranchScope');
+      try {
+        expect(await read('src/never-observed.ts')).toEqual([]);
+        expect(resolved).not.toHaveBeenCalled();
+        await read(file);
+        expect(resolved).toHaveBeenCalledTimes(1);
+      } finally {
+        resolved.mockRestore();
+      }
+      // A foreign browser cannot choose the checkout in which the worker runs git.
+      expect(await read(file, { Origin: 'https://example.org' })).toEqual(['Experimental provider']);
+    } finally {
+      server.close();
+    }
+  });
+});
+
 describe('timeline with a branch head', () => {
+  it('does not build a timeline around an observation hidden on this branch', async () => {
+    const [hidden] = new SessionSearch(store.db).searchObservations('feature', { project: PROJECT });
+    const anchor = `#${hidden.id}`;
+    const scoped = await manager.timeline({ anchor, project: PROJECT, ...head() });
+    expect(scoped.content[0].text).toBe(`Observation #${hidden.id} not found`);
+
+    const unscoped = await manager.timeline({ anchor, project: PROJECT });
+    expect(unscoped.content[0].text).toContain('Widget cache on feature');
+  });
+
+  it('does not use a hidden summary as a timestamp anchor', async () => {
+    const request = git(repo, 'log', '-1', '--format=%s', featureSha);
+    const { summaryId } = store.storeObservations('mem-1', PROJECT, [], {
+      request, investigated: null, learned: null, completed: request, next_steps: null, notes: null,
+    }, 1, 0, Date.UTC(2026, 0, 1), undefined, { summaryGitHead: { branch: 'feature', commitSha: featureSha } });
+    const anchor = `S${summaryId}`;
+    const scoped = await manager.timeline({ anchor, project: PROJECT, ...head() });
+    expect(scoped.content[0].text).toBe(`Session #${summaryId} not found`);
+
+    const unscoped = await manager.timeline({ anchor, project: PROJECT });
+    expect(unscoped.content[0].text).toContain(request);
+  });
+
   it('leaves the other branch\'s rows out of the window', async () => {
     const result = await manager.timeline({ query: 'widget', project: PROJECT, depth_before: 5, depth_after: 5, ...head() });
     const text = result.content.map((item: any) => item.text).join('\n');

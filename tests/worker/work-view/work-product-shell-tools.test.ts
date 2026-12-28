@@ -107,6 +107,24 @@ test('PowerShell pull request titles keep their quotes', () => {
   expect(title("gh pr create --title 'Don''t log out' --body x")).toBe("Don't log out");
   expect(title('gh pr create --title "Keep the `"remember me`" box" --body x')).toBe('Keep the "remember me" box');
   expect(title('gh pr create --title "Keep the ""remember me"" box" --body x')).toBe('Keep the "remember me" box');
+  expect(title('gh pr create --body "Fix --title parsing" --title "Real title"')).toBe('Real title');
+  expect(title('gh pr create --body (Get-Content -Raw pr.md) --title "Real title"')).toBe('Real title');
+  expect(title('gh pr create --body $(cat pr.md) --title "Real title"')).toBe('Real title');
+  expect(title('gh pr create --body $(Get-Content -Raw pr.md | Out-String) --title "Real title"')).toBe('Real title');
+  expect(title('gh pr create --body $(# don\'t )\nGet-Content "pr.md") --title "Real title"')).toBe('Real title');
+  expect(title('gh pr create --body "foo $(Get-Content "bar") baz" --title "Real title"')).toBe('Real title');
+  expect(title('gh pr create --body $(@\'\nDon\'t )\n\'@) --title "Real title"')).toBe('Real title');
+  expect(title('gh pr create --body @\'\nDon\'t break --title "Fake"\n\'@ --title "Real title"')).toBe('Real title');
+  expect(title('gh pr create --body @"\nSay "hi\n"@ --title "Real title"')).toBe('Real title');
+  expect(title('gh pr create --body "x"`\r\n  --title "CRLF continued"')).toBe('CRLF continued');
+  expect(title('gh pr create --title Real` title --body x')).toBe('Real title');
+  expect(title('gh pr create -t"Attached title" --body x')).toBe('Attached title');
+  expect(title('gh pr create --fill; gh issue create --title "Later"')).toBe('PR #42');
+  expect(title('if ($?) { gh pr create --fill }; gh issue create --title "Later"')).toBe('PR #42');
+  expect(title('gh pr create 2>&1 --title "After redirect"')).toBe('After redirect');
+  expect(title('gh pr create --title --draft')).toBe('PR #42');
+  expect(title('gh pr create --title "--draft"')).toBe('--draft');
+  expect(title('gh pr create `\n  --title "Continued"')).toBe('Continued');
   // Bash keeps Bash's quoting rules.
   expect(recorded([{ toolName: 'Bash', input: { command: 'gh pr create --title "Keep the \\"remember me\\" box" --body x' }, response: { stdout: OPENED, stderr: '' } }])[0]?.title)
     .toBe('Keep the "remember me" box');

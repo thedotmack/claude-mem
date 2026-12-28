@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runWorkStateRecoverCli } from '../../src/services/recovery/cli.js';
-import { WORK_STATE_RECOVERY_SKIP_LABELS } from '../../src/services/recovery/types.js';
+import { RECOVERY_TOOL_STATUSES, WORK_STATE_RECOVERY_SKIP_LABELS } from '../../src/services/recovery/types.js';
 
 const tempDirs: string[] = [];
 
@@ -167,5 +167,31 @@ describe('runWorkStateRecoverCli', () => {
     );
     expect(code).toBe(1);
     expect(err).toContain('local SQLite');
+  });
+
+  test('accepts every exported recovery tool status and all, and names the list on a bad value', async () => {
+    const dir = createTempDir();
+    const hostDb = join(dir, 'opencode.db');
+    const localDb = join(dir, 'claude-mem.db');
+    const settingsPath = join(dir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_RUNTIME: 'worker', CLAUDE_MEM_WORKER_URL: '' }));
+    createHostDb(hostDb);
+
+    for (const status of [...RECOVERY_TOOL_STATUSES, 'all']) {
+      let err = '';
+      const code = await runWorkStateRecoverCli(
+        ['--from', 'opencode', '--db', hostDb, '--status', status, '--json'],
+        { stdout: () => {}, stderr: s => { err += s + '\n'; }, dbPath: localDb, settingsPath },
+      );
+      expect({ status, code, err }).toEqual({ status, code: 0, err: '' });
+    }
+
+    let err = '';
+    const code = await runWorkStateRecoverCli(
+      ['--from', 'opencode', '--db', hostDb, '--status', 'bogus'],
+      { stdout: () => {}, stderr: s => { err += s + '\n'; }, dbPath: localDb, settingsPath },
+    );
+    expect(code).toBe(1);
+    expect(err).toContain(`Allowed: ${RECOVERY_TOOL_STATUSES.join(', ')}, all.`);
   });
 });

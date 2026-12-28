@@ -4,6 +4,8 @@ import { join } from 'path';
 import type { TranscriptSchema, WatchTarget } from '../../src/services/transcripts/types.js';
 import { TranscriptEventProcessor } from '../../src/services/transcripts/processor.js';
 import { CODEX_SUBAGENT_SOURCE } from '../../src/services/transcripts/config.js';
+import { isSubagentEvent } from '../../src/shared/subagent-predicate.js';
+import type { ObservationPayload } from '../../src/services/worker/http/shared.js';
 import * as realSessionInit from '../../src/cli/handlers/session-init.js';
 import * as realIngest from '../../src/services/worker/http/shared.js';
 import * as realProjectName from '../../src/utils/project-name.js';
@@ -28,7 +30,7 @@ mock.module('../../src/shared/worker-utils.js', () => ({
 }));
 
 const sessionInitIds: string[] = [];
-const observationSessionIds: string[] = [];
+const observations: ObservationPayload[] = [];
 
 const fakeSessionInit = async (input: { sessionId: string }) => {
   sessionInitIds.push(input.sessionId);
@@ -41,8 +43,8 @@ mock.module('../../src/cli/handlers/session-init.js', () => ({
 
 mock.module('../../src/services/worker/http/shared.js', () => ({
   ingestSummarize: async () => ({ status: 'accepted' }),
-  ingestObservation: async (payload: { contentSessionId: string }) => {
-    observationSessionIds.push(payload.contentSessionId);
+  ingestObservation: async (payload: ObservationPayload) => {
+    observations.push(payload);
     return { ok: true };
   },
 }));
@@ -133,12 +135,12 @@ describe('TranscriptEventProcessor subagent gating', () => {
   beforeEach(() => {
     processor = new TranscriptEventProcessor();
     sessionInitIds.length = 0;
-    observationSessionIds.length = 0;
+    observations.length = 0;
   });
 
   afterEach(() => {
     sessionInitIds.length = 0;
-    observationSessionIds.length = 0;
+    observations.length = 0;
   });
 
   const subagentSource = { ...CODEX_SUBAGENT_SOURCE };
@@ -148,7 +150,26 @@ describe('TranscriptEventProcessor subagent gating', () => {
     await replay(processor, watch, SUBAGENT_SOURCE);
 
     expect(sessionInitIds).toEqual(['s1']);
-    expect(observationSessionIds).toEqual(['s1']);
+    expect(observations).toMatchObject([{ contentSessionId: 's1', agentId: 's1', agentType: 'thread_spawn' }]);
+  });
+
+  it('keeps the Codex role when tailing a full watch past the rollout header', async () => {
+    const watch = makeWatch({});
+    const marker = { ...SUBAGENT_SOURCE.subagent.thread_spawn, agent_role: 'explorer' };
+    await processor.primeSessionContext(metaEntry({ subagent: { thread_spawn: marker } }), watch, schema);
+    await processor.processEntry(obsEntry, watch, schema);
+
+    expect(observations).toMatchObject([{ agentId: 's1', agentType: 'explorer' }]);
+  });
+
+  it('does not treat a seat id or a role without a spawn marker as a subagent', async () => {
+    const watch = makeWatch({ agentId: 'seat' });
+    const meta = metaEntry('cli');
+    await processor.processEntry({ ...meta, payload: { ...meta.payload, agent_role: 'worker' } }, watch, schema);
+    await processor.processEntry(obsEntry, watch, schema);
+
+    expect(observations).toMatchObject([{ agentId: 'seat' }]);
+    expect(isSubagentEvent(observations[0].agentId, observations[0].agentType)).toBe(false);
   });
 
   it.each([
@@ -160,7 +181,7 @@ describe('TranscriptEventProcessor subagent gating', () => {
     await replay(processor, watch, source);
 
     expect(sessionInitIds).toEqual([]);
-    expect(observationSessionIds).toEqual([]);
+    expect(observations).toEqual([]);
   });
 
   it('ingests every session when the watch is not scoped (opt-in)', async () => {
@@ -168,7 +189,8 @@ describe('TranscriptEventProcessor subagent gating', () => {
     await replay(processor, watch, 'cli');
 
     expect(sessionInitIds).toEqual(['s1']);
-    expect(observationSessionIds).toEqual(['s1']);
+    expect(observations.map(o => o.contentSessionId)).toEqual(['s1']);
+    expect(observations[0].agentType).toBeUndefined();
   });
 
   // R4-12: Codex ends a session per turn (turn_completed, task_complete) but
@@ -179,7 +201,9 @@ describe('TranscriptEventProcessor subagent gating', () => {
     // The watcher passes the rollout file's context, which keeps the session's
     // working directory past session_end (a turn without one is skipped, R5-3).
     const file = {};
-    await processor.processEntry(metaEntry(SUBAGENT_SOURCE), watch, schemaWithEnd, undefined, file);
+    const meta = metaEntry(SUBAGENT_SOURCE);
+    const header = { ...meta, payload: { ...meta.payload, agent_type: 'worker' } };
+    await processor.processEntry(header, watch, schemaWithEnd, undefined, file);
     await processor.processEntry(userEntry, watch, schemaWithEnd, undefined, file);
     await processor.processEntry(obsEntry, watch, schemaWithEnd, undefined, file);
     await processor.processEntry(endEntry, watch, schemaWithEnd, undefined, file);
@@ -187,7 +211,10 @@ describe('TranscriptEventProcessor subagent gating', () => {
     await processor.processEntry(obsEntry, watch, schemaWithEnd, undefined, file);
 
     expect(sessionInitIds).toEqual(['s1', 's1']);
-    expect(observationSessionIds).toEqual(['s1', 's1']);
+    expect(observations.map(o => o.contentSessionId)).toEqual(['s1', 's1']);
+    for (const observation of observations) {
+      expect(observation).toMatchObject({ agentId: 's1', agentType: 'worker' });
+    }
   });
 
   it('still suppresses a top-level rollout after its first turn ends', async () => {
@@ -199,7 +226,7 @@ describe('TranscriptEventProcessor subagent gating', () => {
     await processor.processEntry(obsEntry, watch, schemaWithEnd);
 
     expect(sessionInitIds).toEqual([]);
-    expect(observationSessionIds).toEqual([]);
+    expect(observations).toEqual([]);
   });
 
   it('drops a suppressed top-level session from the map on session_end', async () => {

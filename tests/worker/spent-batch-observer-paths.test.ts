@@ -182,6 +182,55 @@ describe('a batch whose paid sends are spent', () => {
     }
   });
 
+  // The LiteLLM envelope is a billed output failure, so each batch gets one send.
+  for (const { name, replies, held } of [
+    { name: 'two in a row hold the provider and move new work to Claude', replies: ['failure', 'failure'], held: true },
+    { name: 'an answer in between starts the count again', replies: ['failure', 'answer', 'failure'], held: false },
+  ] as const) {
+    it(`billed output failures are never resent: ${name}`, async () => {
+      Object.assign(process.env, {
+        CLAUDE_MEM_PROVIDER: 'openrouter',
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'cm_pro_0123456789abcdef01234567',
+        CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: '',
+      });
+      const previousReadiness = setClaudeFallbackReadinessForTesting(() => true);
+      const gatewayBodies: string[] = [];
+      globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+        const body = String(init?.body ?? '');
+        if (!body.includes('"messages"')) return Response.json({ data: [] });
+        const reply = replies[gatewayBodies.push(body) - 1];
+        return reply === 'failure'
+          ? Response.json({ error: { code: 200, message: 'Unable to get json response - Expecting value: line 45 column 1' } })
+          : Response.json({ choices: [{ message: { role: 'assistant', content: SKIP_REPLY }, finish_reason: 'stop' }] });
+      }) as typeof fetch;
+      const claude = answerClaude(sdk => sdk.answer(SKIP_REPLY));
+      try {
+        const h = build();
+        for (let sent = 1; sent <= replies.length; sent++) {
+          await h.capture();
+          await until(() => gatewayBodies.length === sent && h.pending() === 0 && h.session.claimedMessageIds.length === 0, `batch ${sent} settled`);
+        }
+        expect(getQuotaCooldown('openrouter')?.window ?? null).toBe(held ? 'unavailable' : null);
+        expect(claude.prompts).toEqual([]);
+
+        await h.capture();
+        if (held) {
+          await until(() => claude.prompts.length === 1 && h.pending() === 0, 'the next batch answered by Claude');
+          expect(claude.prompts[0]).toContain(`step ${replies.length} end`);
+          expect(claude.prompts[0]).not.toContain('step 0 end');
+        } else {
+          await until(() => gatewayBodies.length === replies.length + 1 && h.pending() === 0, 'the next batch answered by the gateway');
+          expect(claude.prompts).toEqual([]);
+        }
+        expect(gatewayBodies).toHaveLength(held ? replies.length : replies.length + 1);
+      } finally {
+        claude.stop();
+        setClaudeFallbackReadinessForTesting(previousReadiness);
+      }
+    });
+  }
+
   it('still raises the session-start warning when every turn of the observer fails without text', async () => {
     process.env.CLAUDE_MEM_PROVIDER = 'claude';
     const claude = answerClaude(sdk => sdk.failTurn());
