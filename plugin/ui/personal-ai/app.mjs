@@ -366,7 +366,7 @@ const filmButton = s => s.film === true && h('button.btn.film', { 'data-v': 'fil
 async function film(s) {
   const was = paused, story = si, back = () => { removeEventListener('message', heard); paused = was; card(); };
   const host = 'https://www.youtube-nocookie.com', tell = message => $('iframe', V)?.contentWindow.postMessage(JSON.stringify({ id: 1, channel: 'widget', ...message }), host);
-  // The captions are YouTube's own guess at the words, so they start off.
+  // Captions start off, and the player's CC button turns them on.
   const heard = e => { if (e.origin === host && /"playerState":1\b/.test(e.data)) { removeEventListener('message', heard); tell({ event: 'command', func: 'unloadModule', args: ['captions'] }); } };
   clearTimeout(timer); paused = true;
   const { youtube } = await fetch('/personal-ai/film.json').then(r => r.json()).catch(() => ({}));
