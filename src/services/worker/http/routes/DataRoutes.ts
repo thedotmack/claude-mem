@@ -575,6 +575,12 @@ export class DataRoutes extends BaseRouteHandler {
    * observations it may read.
    */
   private handleGetTranscriptSegment = this.wrapHandler((req: Request, res: Response): void => {
+    // The turn text is kept on this device only, like the other transcript
+    // routes: another localhost page must not read it through worker CORS.
+    if (!isTrustedMediaRead(req)) {
+      res.status(403).json({ error: 'Local transcript access required.' });
+      return;
+    }
     const { observation_id, query, project, projects } = req.body as z.infer<typeof transcriptSegmentSchema>;
     const store = this.dbManager.getSessionStore();
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);

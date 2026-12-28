@@ -21,11 +21,18 @@ function captureChain(mockApp: any, targetPath: string): (req: Request, res: Res
   };
 }
 
-function reqRes(body: unknown) {
+function reqRes(body: unknown, headers: Record<string, string> = { host: '127.0.0.1:37777' }) {
   const json = mock(() => {});
   const status = mock(() => ({ json }));
   return {
-    req: { body, path: '/api/transcript/segment', query: {}, headers: {} } as unknown as Request,
+    req: {
+      body,
+      path: '/api/transcript/segment',
+      query: {},
+      headers,
+      protocol: 'http',
+      socket: { remoteAddress: '127.0.0.1' },
+    } as unknown as Request,
     res: { json, status } as unknown as Response,
     json,
     status,
@@ -95,5 +102,28 @@ describe('POST /api/transcript/segment (Layer 3)', () => {
     const { req, res, status } = reqRes({});
     handler(req, res);
     expect(status).toHaveBeenCalledWith(400);
+  });
+
+  for (const [label, headers] of [
+    ['another localhost page', { origin: 'http://localhost:3000', host: '127.0.0.1:37777' }],
+    ['a cross-site fetch with no Origin', { 'sec-fetch-site': 'cross-site', host: '127.0.0.1:37777' }],
+    ['a foreign Referer', { referer: 'http://localhost:3000/', host: '127.0.0.1:37777' }],
+    ['a forwarded request', { 'x-forwarded-for': '192.0.2.1', host: '127.0.0.1:37777' }],
+  ] as Array<[string, Record<string, string>]>) {
+    it(`refuses the transcript to ${label}`, () => {
+      const { req, res, status, json } = reqRes({ observation_id: observationId }, headers);
+      handler(req, res);
+      expect(status).toHaveBeenCalledWith(403);
+      expect(json).toHaveBeenCalledWith({ error: 'Local transcript access required.' });
+    });
+  }
+
+  it('serves the viewer on the same loopback host and port', () => {
+    const { req, res, json } = reqRes({ observation_id: observationId }, {
+      origin: 'http://localhost:37777', referer: 'http://localhost:37777/', 'sec-fetch-site': 'same-origin', host: '127.0.0.1:37777',
+    });
+    handler(req, res);
+    const body = (json.mock.calls[0] as unknown[])[0] as { available: boolean };
+    expect(body.available).toBe(true);
   });
 });
