@@ -43,8 +43,8 @@ export const OPENROUTER_APP_TITLE = 'Claude-Mem';
  * Not claimed: ide-extension and writing-assistant rank well (#4 and #1) in
  * categories with no visible surface, so they bought nothing and cost a
  * rotation mechanism to hold. video-gen / image-gen / audio-gen and
- * roleplay / game would be false — claude-mem generates no media and runs no
- * roleplay — and image-gen/audio-gen are uncontested, which is the tell.
+ * roleplay / game would be false — claude-mem's own work generates no media (only a
+ * Personal AI owner can ask for pictures, on their own key) and runs no roleplay — and image-gen/audio-gen are uncontested, which is the tell.
  *
  * OpenRouter drops unrecognized values silently — a typo costs the category
  * with no error — so these are checked against its published list in

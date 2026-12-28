@@ -147,6 +147,12 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     catch (error) { logger.debug('HTTP', 'top of mind: could not schedule the corpus', { error: error instanceof Error ? error.message : String(error) }); }
   }
 
+  /** Records were written outside these routes (Personal AI): nudge Cloud Sync and the corpus. */
+  written(): void {
+    this.notifySync();
+    this.noteWrite();
+  }
+
   setupRoutes(app: express.Application): void {
     app.get('/api/top-of-mind', this.handleList);
     app.post('/api/top-of-mind/ask', validateBody(askSchema), this.handleAsk);

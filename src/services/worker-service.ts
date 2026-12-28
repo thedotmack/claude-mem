@@ -241,6 +241,7 @@ import { MediaRoutes } from './worker/http/routes/MediaRoutes.js';
 import { AdvisorRoutes } from './worker/http/routes/AdvisorRoutes.js';
 import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
 import { TopOfMindRoutes } from './worker/http/routes/TopOfMindRoutes.js';
+import { PersonalAiRoutes } from './worker/http/routes/PersonalAiRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
 import { HarnessCaptureRoutes } from './worker/http/routes/HarnessCaptureRoutes.js';
 import { ObserverUsageRoutes } from './worker/http/routes/ObserverUsageRoutes.js';
@@ -431,6 +432,7 @@ export class WorkerService implements WorkerRef {
   private corpusRoutes: CorpusRoutes | null = null;
   private workViewRoutes: WorkViewRoutes | null = null;
   private logsRoutes: LogsRoutes | null = null;
+  private personalAiRoutes: PersonalAiRoutes | null = null;
   private titansBackfill?: TitansBackfill;
   private observerRecoveryRunner: ObserverRecoveryRunner | null = null;
   private sessionRoutes: SessionRoutes | null = null;
@@ -645,13 +647,13 @@ export class WorkerService implements WorkerRef {
   }
 
   /**
-   * Viewer, My Work and log tabs connected to their event streams. Viewer sync,
+   * Viewer, My Work, log and Personal AI tabs connected to their event streams. Viewer sync,
    * the idle-exit monitor and the auto-update quiet check all read this one
    * count. My Work's routes are null before they mount and after shutdown.
    */
   private viewerEventStreamClientCount(): number {
     return this.sseBroadcaster.getClientCount() + (this.workViewRoutes?.getClientCount() ?? 0)
-      + (this.logsRoutes?.getClientCount() ?? 0);
+      + (this.logsRoutes?.getClientCount() ?? 0) + (this.personalAiRoutes?.getClientCount() ?? 0);
   }
 
   /**
@@ -1168,7 +1170,13 @@ export class WorkerService implements WorkerRef {
     ));
     this.server.registerRoutes(new AdvisorRoutes(this.dbManager));
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
-    this.server.registerRoutes(new TopOfMindRoutes(this.dbManager));
+    const topOfMindRoutes = new TopOfMindRoutes(this.dbManager);
+    this.server.registerRoutes(topOfMindRoutes);
+    this.personalAiRoutes = new PersonalAiRoutes({
+      store: () => this.dbManager.getSessionStore(),
+      written: () => topOfMindRoutes.written(),
+    });
+    this.server.registerRoutes(this.personalAiRoutes);
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
     this.server.registerRoutes(new HarnessCaptureRoutes(this.dbManager, this.sessionManager, this.publicViewerUrl));
@@ -1989,6 +1997,8 @@ export class WorkerService implements WorkerRef {
         this.workViewRoutes = null;
         this.logsRoutes?.close();
         this.logsRoutes = null;
+        void this.personalAiRoutes?.close();
+        this.personalAiRoutes = null;
         this.observerRecoveryRunner?.abortAll();
         this.observerRecoveryRunner = null;
         this.stopDeliverableReviewMaintenance?.();

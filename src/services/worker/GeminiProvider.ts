@@ -727,7 +727,7 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
  * through the shared cmem key lock. Google is never the cmem gateway, so a
  * cm_pro_ key pasted into either setting is dropped rather than sent to Google.
  */
-function resolveGeminiKeys(settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>): string[] {
+export function resolveGeminiKeys(settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>): string[] {
   const stored = settings.CLAUDE_MEM_GEMINI_API_KEY;
   const primaryKey = (typeof stored === 'string' ? stored : '') || getCredential('GEMINI_API_KEY') || '';
   return keysForEndpoint(GEMINI_API_URL, buildKeyPool(

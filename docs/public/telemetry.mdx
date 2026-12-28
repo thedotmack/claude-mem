@@ -210,6 +210,8 @@ One value is derived server-side rather than sent by the client: PostHog resolve
 | `wrapped_2026_generated` | A nonempty private report was saved. This does not confirm a browser view. | `trigger`, `wrapped_layout` (single or dual for assigned popups only) |
 | `wrapped_2026_empty` | The renderer saved the empty-history page. | `trigger` |
 | `wrapped_2026_failed` | The render attempt failed or timed out. No error message is sent. | `trigger` |
+| `personal_ai_invite_delivery` | A check for the Personal AI invitation skipped a display, or its panel became visible for the first time. Repeated early skips are throttled by host, trigger, command and reason for 24 hours. | `delivery_version`, `ide`, `offer_surface` (desktop, terminal or text), `trigger`, `outcome` (visible or a fixed reason such as cooldown or not_foreground), `error_category` (optional fixed helper stage for helper_failed, never native output or error text) |
+| `personal_ai_invite_shown` | Once when a displayed Personal AI invitation panel closes. Background skips and hook text are excluded. Nothing about the person or their Personal AI is sent. | `delivery_version`, `ide` (claude-code or codex), `offer_surface` (desktop or terminal), `trigger` (startup or compact), `outcome` (closed, dismissed, open_mine or watch) |
 | `skill_invoked` | A bundled skill is invoked — the host Skill tool loads its instructions, or the user types a first-party `/skill` at session-init. **Not** work completion; no `duration_ms` / outcome. Worker path only. Unknown `/foo` emits nothing. | `skill_id` (closed enum + `other`), `skill_source` (`first_party` / `third_party`), `skill_trigger` (`tool` / `prompt`), `ide` |
 | `work_view_opened` | The local My Work viewer (`http://localhost:37777`) is opened in a browser. The page reports it over `POST /api/work-view/usage` (loopback and same-origin only) and the worker sends it; the page loads no PostHog SDK | `view` (setup / work / rules / suggested / past-focus) |
 | `work_view_switched` | The viewer switches between its pages — My Work, My Rules, Suggested, Past focus, or setup finishing into My Work | `view`, `previous_view` |
@@ -427,7 +429,7 @@ Every bundled skill already emits `skill_invoked` when the host loads it or
 the user types it. That did not change. The skills are `agent-cost-report`,
 `babysit`, `backup-setup`, `build`, `build-and-release`, `ccs-align`,
 `childhood`, `cloud-sync`, `design-is`, `do`, `gbrain`, `handoff`, `how-it-works`,
-`knowledge-agent`, `learn-codebase`, `make-plan`, `mem-search`, `mode-creator`,
+`knowledge-agent`, `learn-codebase`, `make-plan`, `me`, `mem-search`, `mode-creator`,
 `oh-my-issues`, `owner-goals`, `pathfinder`, `release`, `request-progress`,
 `screenpipe`, `set-mode`, `smart-explore`, `standup`, `timeline-report`, `top-of-mind`, `version-bump`,
 `weekly-digests`, `what-the`, `wowerpoint`. A third-party skill is
@@ -442,7 +444,7 @@ the user types it. That did not change. The skills are `agent-cost-report`,
 | `telemetry` | the opt-out command itself | unchanged (no usage event) |
 | `hook` | `hook_failed` when a hook fails; success is the rollups above | unchanged |
 | `start` | `worker_started` when a worker actually starts | unchanged |
-| `stop`, `restart`, `status`, `doctor`, `prune`, `repair`, `search`, `backup`, `restore`, `import`, `sync`, `memory`, `transcript`, `project`, `cleanup`, `adopt`, `mcp`, `worker`, `server`, `teambrain`, `messages`, `imessage`, `gbrain`, and the per-IDE helpers (`pi`, `gemini`, `kimi`, `hermes`, `grok`, `aider`, `devin`, `zcode`, `kiro`, `mcode`, `muse-code`, `atomcode`, `antigravity-cli`, `t3code`) | none | `cli_command` |
+| `stop`, `restart`, `status`, `doctor`, `prune`, `repair`, `search`, `backup`, `restore`, `import`, `sync`, `memory`, `transcript`, `project`, `cleanup`, `adopt`, `mcp`, `worker`, `server`, `teambrain`, `messages`, `imessage`, `gbrain`, `me`, and the per-IDE helpers (`pi`, `gemini`, `kimi`, `hermes`, `grok`, `aider`, `devin`, `zcode`, `kiro`, `mcode`, `muse-code`, `atomcode`, `antigravity-cli`, `t3code`) | none | `cli_command` |
 
 ### MCP tools
 

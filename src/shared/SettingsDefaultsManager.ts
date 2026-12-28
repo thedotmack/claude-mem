@@ -578,6 +578,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_GBRAIN_ENABLED: string;
   CLAUDE_MEM_GBRAIN_BIN: string;
   CLAUDE_MEM_GBRAIN_SLUG_PREFIX: string;
+  CLAUDE_MEM_PERSONAL_AI_DIR: string;
   CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: string;
   CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS: string;
   CLAUDE_MEM_GROK_BOT_INJECT_TIER: string;
@@ -1003,6 +1004,10 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_GBRAIN_ENABLED: 'false',
     CLAUDE_MEM_GBRAIN_BIN: 'gbrain',
     CLAUDE_MEM_GBRAIN_SLUG_PREFIX: 'claude-mem',
+    // The owner's personal AI folder (src/services/personal-ai/folder.ts).
+    // Empty means ~/personal-ai. File/env only: it decides where files about
+    // the owner's life are written and read.
+    CLAUDE_MEM_PERSONAL_AI_DIR: '',
     // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
     // observations land. Default on; no-op when no Grok Bot seats exist.
     CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'true',

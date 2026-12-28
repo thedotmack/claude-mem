@@ -262,3 +262,28 @@ Changes during a scan can delay an invitation until a later session. On a busy
 profile with only older eligible memories, repeated writes and slow counts can
 keep a text invitation from appearing. You can still run the recap command
 directly for a fresh read. The campaign ends January 13, 2027 at 08:00 UTC.
+
+### The Personal AI invitation
+
+The same panel can invite people to `/me` instead. `campaigns.cjs` describes both
+invitations: address, dates, words and ledger. `announcement.cjs` holds the
+limits they share, so both show at most four times, a day apart, and stop for
+good when someone dismisses them.
+
+Only one can show. The Personal AI campaign has the spot from December 28, 2026
+to February 8, 2027 at 08:00 UTC, while `plugin/skills/me/launch.json` holds
+`https://cmem.ai/me`. No other address is accepted. Wrapped's invitation is
+silent for that time, and `/2026`, its menu and its recap don't change. Leave
+`pageUrl` blank until the page is public. Blank gives the spot back to Wrapped.
+
+An older version of the plugin can still be running in another window. The
+Personal AI invitation holds the lease in Wrapped's ledger while it is up, so an
+older panel closes and no new one starts. What was shown or dismissed there stays
+as it was. Its own record is `year-in-review/personal-ai-invitation.sqlite`.
+
+It needs no history, and anyone who already has a `me.md` isn't invited.
+**Watch** and Enter open the page. **Open mine** and `/me` then Enter make the
+folder and open the person's own page. Watching ends the reminders, as opening
+the X thread does for Wrapped. `npx claude-mem me hide` hides it for good.
+`CLAUDE_MEM_ANNOUNCEMENTS=off` turns off both, and `CLAUDE_MEM_WRAPPED_PANEL=off`
+keeps both to hook messages.

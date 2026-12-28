@@ -123,6 +123,10 @@ export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   // above.
   'CLAUDE_MEM_CLAUDE_CONFIG_DIR',
   'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
+  // The folder that holds files about the owner's life. A caller that could
+  // point it elsewhere over HTTP would choose where those are written and what
+  // the page reads back.
+  'CLAUDE_MEM_PERSONAL_AI_DIR',
 ]);
 
 // The GET mask set, derived: schema-flagged secrets (incl. the rotation
