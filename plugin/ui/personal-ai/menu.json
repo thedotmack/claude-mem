@@ -72,6 +72,7 @@
   ],
   "pictures": [
     { "id": "photos", "name": "Matching photos", "what": "Free photos that Unsplash photographers gave away, from Wikimedia Commons. It gets a plain word like “bowling shoes”, never your story." },
+    { "id": "cmem", "name": "Painted by Claude-Mem", "what": "Comes with your paid cmem.ai plan. Our image model gets a few plain words and two colors for each scene, never your story, and we don’t keep the words. When a month’s pictures are used up, matching photos fill in." },
     { "id": "shapes", "name": "Simple drawings", "what": "Made on this computer. Nothing leaves it." },
     { "id": "chatgpt", "name": "My ChatGPT", "what": "Paints each scene through Codex, on your plan. OpenAI gets a short description of the scene." },
     { "id": "key", "name": "My own image key", "what": "Paints each scene on your own account, and you pay for it." }

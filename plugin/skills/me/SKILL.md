@@ -209,11 +209,12 @@ In `looks.json`, `words` gives an entry of `me.md` its picture, by id: `"words":
 Their own photo comes first, always. After that it's what they chose:
 
 - **Matching photos:** free photos that Unsplash photographers gave away, found on Wikimedia Commons and saved into the folder. No key and no account. Only the look is sent.
+- **Painted by Claude-Mem:** painted by cmem.ai's own image model, for people on a paid cmem.ai plan. A trial doesn't have it. The look and the story's two colors are sent. They paint by themselves as the page shows them, a set number a month, and matching photos fill in after that.
 - **Simple drawings:** made on the computer. Nothing is sent. Also what shows when anything else isn't there.
 - **My ChatGPT:** painted through Codex, on their own plan.
 - **My own image key:** painted with the OpenRouter or Gemini key already in Claude-Mem's settings. Each picture costs them a little. Never ask for a key in the chat.
 
-Photos and drawings appear by themselves. For the last two, run `npx claude-mem me paint`, tell them how many are missing and whose plan or money it uses, and ask. On a yes, run it again with `--yes`. It stays for a minute and a half, and the rest show up on the page as they're done. If it stops early, tell them why and leave it there. Don't run it again unless they ask.
+All but the last two appear by themselves. For those, run `npx claude-mem me paint`, tell them how many are missing and whose plan or money it uses, and ask. On a yes, run it again with `--yes`. It stays for a minute and a half, and the rest show up on the page as they're done. If it stops early, tell them why and leave it there. Don't run it again unless they ask.
 
 ## Top of mind
 

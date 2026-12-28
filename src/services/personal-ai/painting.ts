@@ -40,8 +40,7 @@ import { logger } from '../../utils/logger.js';
 import { runCommand, type CommandResult } from '../agent-runner/detect.js';
 import { runtimeReadRoots } from '../agent-runner/runtime-read-roots.js';
 import { resolveCodexExecutable } from '../worker/codex-executable.js';
-import { PICTURES_PATH, PICTURE_TYPES, pictureKind } from './folder.js';
-import { cleanLook, lookSlug, MAX_PICTURE_BYTES, readCapped, savedLook, type PaintingSource, type PictureStore } from './pictures.js';
+import { cleanLook, lookSlug, MAX_PICTURE_BYTES, readCapped, savedLook, savePainting, shrinkPicture, type PaintingSource, type PictureStore, type Scene } from './pictures.js';
 
 /**
  * The model both image services paint with: Google's current general one, and
@@ -91,8 +90,6 @@ class Stopped extends Error {
   constructor(readonly why: PaintingStop) { super(why); }
 }
 
-/** One picture to paint: the look and the story's dark and bright colors. */
-export interface Scene { look: string; deep: string; pop: string }
 /** An image key and whose it is. */
 export interface PaintingKey { service: 'openrouter' | 'gemini'; key: string }
 
@@ -115,10 +112,10 @@ export interface PainterDependencies {
 
 /* ---------- what is asked for ---------- */
 
-const color = (value: string, otherwise: string): string => /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : otherwise;
+export const paintColor = (value: string, otherwise: string): string => /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : otherwise;
 /** Everything an image service is told. */
 export function paintingPrompt({ look, deep, pop }: Scene): string {
-  return `${look}. Main colors ${color(deep, '#3b2a20')} and ${color(pop, '#f2b45a')}. ${PAINTING_STYLE}`;
+  return `${look}. Main colors ${paintColor(deep, '#3b2a20')} and ${paintColor(pop, '#f2b45a')}. ${PAINTING_STYLE}`;
 }
 
 /* ---------- Codex, on the ChatGPT plan ---------- */
@@ -266,12 +263,6 @@ async function paintWithKey(scene: Scene, { service, key }: PaintingKey, request
   return Buffer.from(image, 'base64');
 }
 
-/** The full-size copy Claude-Mem would keep of any picture: WebP, under 1 MB. */
-async function shrinkPicture(bytes: Uint8Array, mime: string): Promise<Uint8Array> {
-  const { convertMedia } = await import('../media/converter.js');
-  return (await convertMedia(bytes, mime, 'photo-v1')).viewer.bytes;
-}
-
 /* ---------- the runs ---------- */
 
 /** The scenes that may leave this computer and have no painting yet, each once. */
@@ -331,19 +322,8 @@ export function createPainter(dependencies: PainterDependencies) {
   }
 
   async function save(look: string, came: Uint8Array): Promise<void> {
-    let bytes = came, kind = came.length <= MAX_PICTURE_BYTES ? pictureKind(came) : null;
-    if (!kind) throw new Stopped('not-a-picture');
-    try {
-      const smaller = await shrink(came, PICTURE_TYPES[kind]), smallerKind = pictureKind(smaller);
-      if (smallerKind && smaller.length < came.length) { bytes = smaller; kind = smallerKind; }
-    } catch { /* no converter here: it stays as it came */ }
-    const name = `painted-${lookSlug(look)}.${kind}`;
-    try {
-      await store.savePicture(name, bytes);
-      await store.saveLook('painted', look, { src: PICTURES_PATH + name });
-    } catch {
-      throw new Stopped('not-saved');
-    }
+    try { await savePainting(store, shrink, look, came); }
+    catch (error) { throw new Stopped(error instanceof Error && error.message === 'not-a-picture' ? 'not-a-picture' : 'not-saved'); }
   }
 
   async function paintAll(scenes: Scene[], source: PaintingSource, state: Painting, stop: AbortSignal): Promise<void> {

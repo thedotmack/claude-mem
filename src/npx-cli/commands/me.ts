@@ -100,6 +100,7 @@ export async function runMeCommand(args: string[], io: MeCommandIo = {}): Promis
     log(isNew ? `Made your folder: ${words(made.dir)}` : `Your folder: ${words(made.dir)}`);
     if (made.hidesPasswords === false) log('Password hiding is off. Before any old mail is read, set CLAUDE_MEM_REDACT_ENABLED and CLAUDE_MEM_REDACT_GENERIC_ENABLED to "true" in Claude-Mem’s settings.');
     else if (isNew) log('Passwords are hidden in everything Claude-Mem saves, in all your projects.');
+    if (made.planPaints === true) log('Your cmem.ai plan paints story pictures: answer "Pictures: painted by Claude-Mem" for those.');
     const page = `http://localhost:${(io.port ?? getWorkerPort)()}/me`;
     log(`Your page: ${page}`);
     if ((io.token ?? readLocalApiToken)()) log('Claude-Mem is locked with a token here. Open the page with ?token= and your token at the end.');
@@ -137,7 +138,11 @@ export async function runMeCommand(args: string[], io: MeCommandIo = {}): Promis
       const open = menu.places.filter(({ name }) => now.places[name] === 'yes').map(({ name }) => name.toLowerCase());
       log(open.length ? `Where I can look: ${open.join(', ')}.` : 'I can’t look anywhere. I go by what you tell me.');
     }
-    if (said.pictures) log(`Pictures: ${menu.pictures.find(({ id }) => id === said.pictures)?.name.toLowerCase()}.`);
+    if (said.pictures) log(`Pictures: ${menu.pictures.find(({ id }) => id === said.pictures)?.name.replace(/^[A-Z]/, first => first.toLowerCase())}.`);
+    if (said.pictures === 'cmem') {
+      const can = (await ask('state', 'GET')).can as { cmem?: unknown } | undefined;
+      if (typeof can?.cmem !== 'number') log('Those come with a paid cmem.ai plan, and I don’t see one here. Until there is one, matching photos fill in.');
+    }
     if (said.showPrivate) {
       const closed = menu.groups.filter(group => !group.bulk).flatMap(group => group.parts).filter(({ name }) => all[name] !== 'yes').map(({ name }) => name.toLowerCase());
       if (closed.length) log(`The private side opens only by name. Still closed: ${closed.join(', ')}.`);
@@ -150,6 +155,7 @@ export async function runMeCommand(args: string[], io: MeCommandIo = {}): Promis
     const state = await ask('state', 'GET');
     if (state.exists !== true) throw new Refused('There is no personal AI folder yet. Run npx claude-mem me start.');
     const source = readChoices(words((state.choices as { text?: unknown }).text), menu).pictures;
+    if (source === 'cmem') { log('Those paint themselves as your page shows them.'); return 0; }
     if (source !== 'chatgpt' && source !== 'key') throw new Refused('Your pictures aren’t painted. To change that: npx claude-mem me answer "pictures: my ChatGPT"');
     const missing = Number(state.missing) || 0, whose = source === 'chatgpt' ? 'your ChatGPT plan' : 'your own image key, which costs you a little each';
     const going = state.painting as { done: number; total: number; error?: string } | null;

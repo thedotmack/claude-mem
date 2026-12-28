@@ -34,7 +34,7 @@ const ME = `# Me
 `;
 const STORIES = [{ id: 'jam', title: 'Jam', deep: '#102030', pop: '#ffcc00', cover: 'jam jars', cards: [{ look: 'copper pot' }, { look: 'osric kitchen' }, { words: 'more' }] }];
 
-let dir: string, calls: string[];
+let dir: string, calls: string[], left: number | null, paintsNow: boolean;
 const photo = { src: '/api/me/pictures/found-jam.jpg', by: 'Someone', link: 'https://commons.wikimedia.org/x' };
 function make(over: { can?: () => Promise<{ photos: true; chatgpt: boolean; key: null }> } = {}) {
   return createPersonalAiService({
@@ -46,6 +46,7 @@ function make(over: { can?: () => Promise<{ photos: true; chatgpt: boolean; key:
       off: () => 2, opened: id => { calls.push(`opened ${id}`); }, said: () => { throw new Error('- **Plum jam** secret'); },
     },
     photoSearch: () => ({ find: async (words: unknown) => { calls.push(`find ${words}`); return photo; } }) as never,
+    planPictures: () => ({ left: async () => left, draw: async (scene: { look: string; deep: string; pop: string }) => { calls.push(`draw ${scene.look} ${scene.deep} ${scene.pop}`); return paintsNow ? { src: `/api/me/pictures/painted-${scene.look}.webp` } : null; } }) as never,
     painter: (_store: PictureStore) => ({
       state: () => null, cancel: async () => {}, ended: async () => {}, can: over.can ?? (async () => ({ photos: true, chatgpt: true, key: null })),
       start: async (scenes: Array<{ look: string }>, source: string) => { calls.push(`paint ${source}: ${scenes.map(s => s.look).join(', ')}`); return { done: 0, total: 1 }; },
@@ -58,7 +59,7 @@ const fill = () => {
   writeFileSync(join(dir, 'stories.json'), JSON.stringify(STORIES));
   writeFileSync(join(dir, 'looks.json'), JSON.stringify({ words: { osric: 'drum kit' }, found: {}, painted: {} }));
 };
-beforeEach(() => { dir = join(mkdtempSync(join(tmpdir(), 'pai-service-')), 'mine'); calls = []; });
+beforeEach(() => { dir = join(mkdtempSync(join(tmpdir(), 'pai-service-')), 'mine'); calls = []; left = null; paintsNow = true; });
 afterEach(() => rmSync(join(dir, '..'), { recursive: true, force: true }));
 
 describe('starting', () => {
@@ -96,6 +97,23 @@ describe('what may leave', () => {
     for (const look of ['jam jars', 'copper pot', 'Plum jam', 'drum kit']) expect(await service.look(look)).toEqual(photo);
     for (const look of ['Bad knee', 'Dana Wells', 'Lexington', 'Osric', 'Wendeline', 'osric kitchen', 'made nine jars', 'anything else', '', null]) expect(await service.look(look)).toBeNull();
     expect(calls.filter(call => call.startsWith('find'))).toEqual(['find jam jars', 'find copper pot', 'find Plum jam', 'find drum kit']);
+  });
+
+  it('takes the plan’s painting first, and a matching photo without one', async () => {
+    const service = make();
+    left = 12;
+    service.start(); fill(); choose('cmem');
+    expect((await service.state() as { can: { cmem: number } }).can.cmem).toBe(12);
+    expect(await service.look('jam jars')).toEqual({ src: '/api/me/pictures/painted-jam jars.webp' });
+    expect(await service.look('drum kit')).toEqual({ src: '/api/me/pictures/painted-drum kit.webp' });
+    expect(calls).toEqual(['hide', 'draw jam jars #102030 #ffcc00', 'draw drum kit #3b2a20 #f2b45a']);
+    // A name from me.md is looked up, never painted. The rest of the rules are the photos'.
+    expect(await service.look('Plum jam')).toEqual(photo);
+    for (const look of ['Bad knee', 'Osric', 'osric kitchen', 'made nine jars']) expect(await service.look(look)).toBeNull();
+    paintsNow = false;
+    expect(await service.look('copper pot')).toEqual(photo);
+    expect(calls.slice(3)).toEqual(['find Plum jam', 'draw copper pot #102030 #ffcc00', 'find copper pot']);
+    expect(await service.paint()).toBeNull();
   });
 
   it('asks nobody when the owner chose something else, or nothing yet', async () => {

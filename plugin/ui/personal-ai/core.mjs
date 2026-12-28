@@ -184,8 +184,8 @@ const quiet = s => s.toLowerCase().replace(/[’‘]/g, "'"), exact = s => s.rep
 
 /** Other ways to say a place or a picture, by its name or id in menu.json. */
 const ALSO = { Email: ['emails', 'e-mail', 'e-mails', 'gmail'], 'Old chats': ['chats'], 'Old web pages and GitHub': ['web pages'], 'Notes, documents and calendars': ['calendar', 'docs'], 'Photos and old drives': ['files'],
-  shapes: ['drawings'], chatgpt: ['chatgpt'], key: ['my own key', 'my key', 'my own image key'] };
-const ALSO_AFTER_LABEL = { photos: ['photos'], key: ['key', 'image key'] };
+  cmem: ['claude-mem pictures', 'claude-mem paintings', 'painted by you', 'your image model', 'your own model'], shapes: ['drawings'], chatgpt: ['chatgpt'], key: ['my own key', 'my key', 'my own image key'] };
+const ALSO_AFTER_LABEL = { photos: ['photos'], cmem: ['claude-mem', 'cmem', 'cmem.ai', 'painted'], key: ['key', 'image key'] };
 /** Every name the menu has, longest first, so "drifted from" isn't read as anything shorter. */
 function namesOf(menu) {
   const list = parts(menu), names = new Map(), later = [];

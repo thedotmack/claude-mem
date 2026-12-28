@@ -11,17 +11,21 @@ import {
   editJson, isStarted, patchPage, readState, readText, savePhoto, savePicture, startFolder, watchFolder, writeText,
   type PersonalAiState, type PersonalAiText, type TextFile,
 } from './folder.js';
-import { createPainter, isPainting, toPaint, type Painting, type Scene } from './painting.js';
+import { createPainter, isPainting, paintColor, toPaint, type Painting } from './painting.js';
 import { createPhotoSearch } from './photo-search.js';
-import { cleanLook, PAINTING_SOURCES, savedLook, type FoundPhoto, type PaintingSource, type PictureStore } from './pictures.js';
+import { cleanLook, PAINTING_SOURCES, savedLook, type FoundPhoto, type PaintedPicture, type PaintingSource, type PictureStore, type Scene } from './pictures.js';
+import { createPlanPictures } from './plan-pictures.js';
 import type { SyncResult, TopOfMindLink } from './top-of-mind-link.js';
 
-/** The page waits this long for the answer about ChatGPT, then hears it from the watcher. */
+/** The page waits this long for the answers about ChatGPT and the cmem.ai plan, then hears them from the watcher. */
 const CAN_WAIT_MS = 800;
 /** A few picks in a row become one update of top of mind. */
 const REFRESH_WAIT_MS = 1_500;
 
-type Can = Awaited<ReturnType<ReturnType<typeof createPainter>['can']>>;
+type Can = Awaited<ReturnType<ReturnType<typeof createPainter>['can']>> & {
+  /** Pictures left this month on a paid cmem.ai plan. Null without one. */
+  cmem: number | null;
+};
 export type PageState = { exists: false } | (Extract<PersonalAiState, { exists: true }> & {
   can: Can;
   painting: Painting | null;
@@ -42,6 +46,7 @@ export interface PersonalAiServiceDependencies {
   hidesPasswords: () => boolean;
   photoSearch?: (store: PictureStore) => ReturnType<typeof createPhotoSearch>;
   painter?: (store: PictureStore, onChange: () => void) => ReturnType<typeof createPainter>;
+  planPictures?: (store: PictureStore) => ReturnType<typeof createPlanPictures>;
   refreshWaitMs?: number;
 }
 
@@ -53,6 +58,9 @@ export function peopleNames(meText: string): string[] {
     .filter(section => section.title === PEOPLE || /\b(?:people|family|friends?|partners?|kids|children)\b/i.test(section.title))
     .flatMap(section => section.entries.map(entry => entry.name));
 }
+
+/** An entry's picture has no story to take colors from. These are paintingPrompt's too. */
+const withColors = (scene: Scene): Scene => ({ ...scene, deep: paintColor(scene.deep, '#3b2a20'), pop: paintColor(scene.pop, '#f2b45a') });
 
 /** The parts of the menu whose entries are things, so their names may be looked up. */
 const NAMED_BY_THINGS = ['Food and drink', 'Music, books, shows, games, art', 'Style and things'];
@@ -106,19 +114,21 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
   };
   const photoSearch = (dependencies.photoSearch ?? (pictures => createPhotoSearch({ store: pictures })))(store);
   const painter = (dependencies.painter ?? ((pictures, onChange) => createPainter({ store: pictures, onChange })))(store, tell);
+  const planPictures = (dependencies.planPictures ?? (pictures => createPlanPictures({ store: pictures })))(store);
 
   /* ---------- what this computer can do ---------- */
 
-  let lastCan: Can = { photos: true, chatgpt: false, key: null };
+  let lastCan: Can = { photos: true, chatgpt: false, key: null, cmem: null };
   async function canNow(): Promise<Can> {
     let late = false;
-    const asked = painter.can().then(can => {
-      const moved = can.chatgpt !== lastCan.chatgpt || can.key !== lastCan.key;
-      lastCan = can;
+    const learn = (news: Partial<Can>) => {
+      const moved = (Object.keys(news) as Array<keyof Can>).some(id => news[id] !== lastCan[id]);
+      lastCan = { ...lastCan, ...news };
       if (late && moved) tell();
-    }).catch(() => {});
+    };
+    const asked = Promise.all([painter.can().then(learn).catch(() => {}), planPictures.left().then(cmem => learn({ cmem })).catch(() => {})]);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([asked, new Promise<void>(resolve => { timer = setTimeout(() => { late = true; resolve(); }, CAN_WAIT_MS); })]);
+    await Promise.race<unknown>([asked, new Promise<void>(resolve => { timer = setTimeout(() => { late = true; resolve(); }, CAN_WAIT_MS); })]);
     clearTimeout(timer);
     return lastCan;
   }
@@ -179,14 +189,27 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
     patchPage: (patch: unknown): ReturnType<typeof patchPage> => patchPage(dir(), patch),
     savePhoto: (id: string, bytes: Uint8Array): ReturnType<typeof savePhoto> => savePhoto(dir(), id, bytes),
 
-    /** A photo for picture words the page really shows, when the owner chose photos. */
-    async look(words: unknown): Promise<FoundPhoto | null> {
+    /** Does the owner's cmem.ai plan paint pictures? */
+    planPaints: async (): Promise<boolean> => await planPictures.left().catch(() => null) !== null,
+
+    /**
+     * A picture for words the page really shows, when the owner chose one of
+     * the sources that work by themselves. Their plan's painting comes first;
+     * without one, a matching photo.
+     */
+    async look(words: unknown): Promise<FoundPhoto | PaintedPicture | null> {
       const state = readState(dir());
       if (!state.exists || state.broken.includes('looks.json')) return null;
-      const asked = text(words), names = peopleNames(state.me.text), known = savedLook(state.looks.found, asked);
-      if (known) return known as FoundPhoto;
-      if (picturesChoice() !== 'photos' || !cleanLook(asked, names) || !scenesOf(state).photos.has(asked)) return null;
-      return photoSearch.find(asked, names, () => picturesChoice() === 'photos');
+      const asked = text(words), names = peopleNames(state.me.text), chose = picturesChoice();
+      const known = savedLook(state.looks.found, asked) as FoundPhoto | undefined;
+      if ((chose !== 'photos' && chose !== 'cmem') || !cleanLook(asked, names)) return known ?? null;
+      const { painted, photos } = scenesOf(state), scene = painted.find(one => one.look === asked);
+      if (chose === 'cmem' && scene) {
+        const painting = savedLook(state.looks.painted, asked) as PaintedPicture | undefined ?? await planPictures.draw(withColors(scene), names, () => picturesChoice() === 'cmem');
+        if (painting) return painting;
+      }
+      if (known || !photos.has(asked)) return known ?? null;
+      return photoSearch.find(asked, names, () => ['photos', 'cmem'].includes(picturesChoice() ?? ''));
     },
 
     /** Paints what's missing, on the plan or key the owner chose. Null when they chose neither. */

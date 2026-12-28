@@ -114,15 +114,17 @@ export const photo = async (id, blob) => {
 };
 /** Did they ask for simple drawings, or for nothing yet? */
 export const drawn = () => !db.example && [null, 'shapes'].includes(choices().pictures);
-/* A matching photo for a few plain words. Asked once, then remembered in looks.json. */
+/* A painting from their cmem.ai plan, or a matching photo, for a few plain words. Asked once, then remembered in looks.json. */
 const asking = new Map(), lines = [Promise.resolve(), Promise.resolve()]; let soon, turn = 0;
 /* Two at a time, so a star or a lock never waits behind a page full of pictures. */
 const inLine = go => { const n = turn++ % lines.length; return lines[n] = lines[n].then(go, go); };
 export function find(look) {
   if (drawn()) return Promise.resolve(null);
-  if (db.looks.found[look] || db.example || !db.can.photos || choices().pictures !== 'photos') return Promise.resolve(db.looks.found[look] || null);
-  if (!asking.has(look)) asking.set(look, inLine(() => choices().pictures === 'photos' ? api('look', 'POST', { look }) : {}).then(r => { if (!r.src) return null; db.looks.found[look] = r; clearTimeout(soon); soon = setTimeout(tell, 400); return r; }, () => null));
-  return asking.get(look);
+  const chose = choices().pictures, had = db.looks.found[look] || null, paints = chose === 'cmem' && db.can.cmem > 0;
+  if (db.example || !db.can.photos || !['photos', 'cmem'].includes(chose) || (had && !paints)) return Promise.resolve(had);
+  const key = (paints ? 'paint ' : '') + look; // a plan that turns up later asks once more
+  if (!asking.has(key)) asking.set(key, inLine(() => choices().pictures === chose ? api('look', 'POST', { look }) : {}).then(r => { if (!r.src) return had; db.looks[r.link === undefined ? 'painted' : 'found'][look] = r; clearTimeout(soon); soon = setTimeout(tell, 400); return r; }, () => had));
+  return asking.get(key);
 }
 
 /** Paints what's missing, the way the owner chose. */

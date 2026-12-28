@@ -6,12 +6,12 @@
  * A look is two to four plain words for an object or a scene, like "bowling
  * shoes". It's the only thing about the owner either one ever sends.
  */
-import type { PersonalAiLooks } from './folder.js';
+import { PICTURES_PATH, PICTURE_TYPES, pictureKind, type PersonalAiLooks } from './folder.js';
 
 /** Where the owner's pictures come from. The ids of `pictures` in menu.json. */
-export const PICTURE_SOURCES = ['photos', 'shapes', 'chatgpt', 'key'] as const;
+export const PICTURE_SOURCES = ['photos', 'cmem', 'shapes', 'chatgpt', 'key'] as const;
 export type PictureSource = typeof PICTURE_SOURCES[number];
-/** The sources that paint. They use the owner's plan or money, so they only start when asked. */
+/** The sources that paint on the owner's own plan or money, so they only start when asked. `cmem` comes with a paid cmem.ai plan and paints by itself. */
 export const PAINTING_SOURCES = ['chatgpt', 'key'] as const satisfies readonly PictureSource[];
 export type PaintingSource = typeof PAINTING_SOURCES[number];
 
@@ -19,6 +19,8 @@ export type PaintingSource = typeof PAINTING_SOURCES[number];
 export interface FoundPhoto { src: string; by: string; link: string }
 /** What looks.json keeps for a painted picture. */
 export interface PaintedPicture { src: string }
+/** A drawn picture's words and the story's dark and bright colors. */
+export interface Scene { look: string; deep: string; pop: string }
 
 type Maybe<T> = T | Promise<T>;
 /** The folder, as far as pictures go. */
@@ -74,4 +76,24 @@ export async function readCapped(response: Response, max: number): Promise<Uint8
     pieces.push(value);
   }
   return Buffer.concat(pieces);
+}
+
+/** The full-size copy Claude-Mem would keep of any picture: WebP, under 1 MB. */
+export async function shrinkPicture(bytes: Uint8Array, mime: string): Promise<Uint8Array> {
+  const { convertMedia } = await import('../media/converter.js');
+  return (await convertMedia(bytes, mime, 'photo-v1')).viewer.bytes;
+}
+
+/** Keeps a painting for its look, smaller where it can be. Throws 'not-a-picture' for bytes that aren't one. */
+export async function savePainting(store: PictureStore, shrink: typeof shrinkPicture, look: string, came: Uint8Array): Promise<PaintedPicture> {
+  let bytes = came, kind = came.length <= MAX_PICTURE_BYTES ? pictureKind(came) : null;
+  if (!kind) throw new Error('not-a-picture');
+  try {
+    const smaller = await shrink(came, PICTURE_TYPES[kind]), smallerKind = pictureKind(smaller);
+    if (smallerKind && smaller.length < came.length) { bytes = smaller; kind = smallerKind; }
+  } catch { /* no converter here: it stays as it came */ }
+  const name = `painted-${lookSlug(look)}.${kind}`, value: PaintedPicture = { src: PICTURES_PATH + name };
+  await store.savePicture(name, bytes);
+  await store.saveLook('painted', look, value);
+  return value;
 }

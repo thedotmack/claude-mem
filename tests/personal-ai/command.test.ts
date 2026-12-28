@@ -5,13 +5,13 @@ import { PERSONAL_AI_MENU as menu } from '../../src/services/personal-ai/service
 
 let lines: string[], errors: string[], opened: string[], choices: string, asked: string[], painting: unknown[], missing: number, made: Record<string, unknown>;
 /** Stands in for the worker, with choices.md in memory. */
-let onPut: (() => void) | null;
+let onPut: (() => void) | null, cmem: number | null;
 const request = async (path: string, method: string, body?: any) => {
   asked.push(`${method} ${path}`);
   const ok = (value: Record<string, unknown>) => ({ status: 200, body: value });
   const rev = () => String(choices.length);
   if (path === 'start') return ok(made);
-  if (path === 'state') return ok({ exists: true, choices: { text: choices }, missing, painting: painting.length > 1 ? painting.shift() : painting[0] ?? null });
+  if (path === 'state') return ok({ exists: true, choices: { text: choices }, missing, can: { cmem }, painting: painting.length > 1 ? painting.shift() : painting[0] ?? null });
   if (path === 'paint') return ok({ painting: { done: 0, total: missing } });
   if (path === 'sync') return ok(body.off ? { turnedOff: 0 } : { entries: 1, leftOut: ['a'] });
   if (path === 'file/choices' && method === 'GET') return ok({ text: choices, rev: rev() });
@@ -25,7 +25,7 @@ const run = (args: string[], over = {}) => runMeCommand(args, {
   request, ready: async () => true, open: url => { opened.push(url); }, log: line => { lines.push(line); }, error: line => { errors.push(line); },
   dir: () => '/home/me/personal-ai', token: () => '', port: () => 4100, wait: async ms => { clock += ms; }, now: () => clock, ...over,
 });
-beforeEach(() => { lines = []; errors = []; opened = []; choices = ''; asked = []; painting = []; missing = 0; onPut = null; clock = 0; made = { ok: true, dir: '/home/me/personal-ai', made: ['me.md'], hidesPasswords: true }; });
+beforeEach(() => { lines = []; errors = []; opened = []; choices = ''; asked = []; painting = []; missing = 0; onPut = null; clock = 0; cmem = null; made = { ok: true, dir: '/home/me/personal-ai', made: ['me.md'], hidesPasswords: true }; });
 const said = () => lines.join('\n');
 
 describe('npx claude-mem me', () => {
@@ -49,6 +49,28 @@ describe('npx claude-mem me', () => {
     expect(said()).toContain('Password hiding is off');
     expect(said()).not.toContain('secret-token');
     expect(opened).toEqual([]);
+  });
+
+  it('says when their plan paints pictures, and saves that choice', async () => {
+    await run([]);
+    expect(said()).not.toContain('cmem.ai');
+    made = { ...made, planPaints: true };
+    await run([]);
+    expect(said()).toContain('Your cmem.ai plan paints story pictures');
+    for (const words of ['Pictures: painted by Claude-Mem', 'pictures: claude-mem', 'pictures: cmem']) {
+      lines = []; choices = ''; cmem = 20;
+      expect(await run(['answer', words])).toBe(0);
+      expect(readChoices(choices, menu).pictures).toBe('cmem');
+      expect(said()).toContain('Pictures: painted by Claude-Mem.');
+      expect(said()).not.toContain('don’t see one');
+    }
+    lines = []; asked = [];
+    expect(await run(['paint', '--yes'])).toBe(0);
+    expect(lines).toEqual(['Those paint themselves as your page shows them.']);
+    expect(asked).toEqual(['GET state']);
+    lines = []; cmem = null;
+    await run(['answer', 'Pictures: painted by Claude-Mem']);
+    expect(said()).toContain('I don’t see one here');
   });
 
   it('prints the folder without the worker', async () => {

@@ -79,6 +79,22 @@ function candidates(answer: unknown): Candidate[] {
     return [{ title, index: Number(page.index) || Infinity, portrait: height > width, address, by: photographer(image.extmetadata?.Artist?.value), link }];
   }).sort((a, b) => a.index - b.index);
 }
+const wordsIn = (text: string): string[] => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+/** The same word in one or many: "bike" and "bikes", "berry" and "berries". */
+const stem = (word: string): string => word.replace(/ies$/, 'y').replace(/(?<=[sxz]|[cs]h)es$/, '').replace(/(?<=[^s])s$/, '');
+const COLORS = new Set(['black', 'white', 'red', 'green', 'blue', 'yellow', 'orange', 'purple', 'pink', 'brown', 'gray', 'grey', 'golden', 'silver']);
+/**
+ * How well a photo's title fits: how many of the words it has, or -1 for one
+ * that doesn't name the thing, which is the last word, or names another color.
+ * Commons also finds words deep in a description, where they mean little.
+ */
+function fits(title: string, look: string): number {
+  const asked = wordsIn(look).map(stem), said = new Set(wordsIn(title).map(stem));
+  if (!said.has(asked.at(-1)!)) return -1;
+  const color = asked.find(word => COLORS.has(word));
+  if (color && !said.has(color) && [...said].some(word => COLORS.has(word))) return -1;
+  return asked.filter(word => said.has(word)).length;
+}
 const showsPeople = (title: string): boolean => title.toLowerCase().split(/[^a-z]+/).some(word => PEOPLE.has(word));
 
 /** A look with no photo is asked about again after a day. */
@@ -123,7 +139,7 @@ export function createPhotoSearch({ store, fetch: request = fetch, now = Date.no
   async function search(words: string): Promise<Candidate[] | null> {
     const query = new URLSearchParams({
       action: 'query', format: 'json', formatversion: '2',
-      generator: 'search', gsrsearch: `${words.toLowerCase()} Unsplash haslicense:unrestricted`, gsrnamespace: '6', gsrlimit: '8',
+      generator: 'search', gsrsearch: `${words.toLowerCase()} Unsplash haslicense:unrestricted`, gsrnamespace: '6', gsrlimit: '20',
       prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiurlwidth: String(WIDTH), iiextmetadatafilter: 'LicenseShortName|Artist',
     });
     const response = await get(`https://commons.wikimedia.org/w/api.php?${query}`, SEARCH_HOSTS);
@@ -138,11 +154,13 @@ export function createPhotoSearch({ store, fetch: request = fetch, now = Date.no
     const known = savedLook((await store.readLooks()).found, look);
     if (known) return known as FoundPhoto;
     if (now() < quietUntil || now() < (missed.get(look) ?? 0)) return null;
-    let found = await search(look);
+    // The best fit first, then a tall one, then Commons' own order.
+    const pick = (list: Candidate[] | null): Candidate | undefined => (list ?? []).map(photo => ({ photo, fit: fits(photo.title, look) }))
+      .filter(({ photo, fit }) => fit > 0 && !showsPeople(photo.title))
+      .sort((a, b) => b.fit - a.fit || Number(b.photo.portrait) - Number(a.photo.portrait) || a.photo.index - b.photo.index)[0]?.photo;
+    let found = await search(look), photo = pick(found);
     const lastWord = look.split(' ').at(-1)!;
-    if (found?.length === 0 && lastWord !== look && lastWord.length > 1) found = await search(lastWord);
-    const usable = (found ?? []).filter(photo => !showsPeople(photo.title));
-    const photo = usable.find(one => one.portrait) ?? usable[0];
+    if (found && !photo && lastWord !== look && lastWord.length > 1) photo = pick(found = await search(lastWord));
     if (!photo) {
       if (found) missed.set(look, now() + MISS_MS); // null means nobody answered
       return null;

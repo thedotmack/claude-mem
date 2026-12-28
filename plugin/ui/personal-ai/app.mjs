@@ -47,7 +47,7 @@ function picture(look, deep, pop, { square, credit } = {}) {
   const box = h('span.look', null, drawing(look, deep, pop, square)), show = (src, done) => { const im = h('img', { src, alt: '', draggable: false, decoding: 'async', onload: () => { box.append(im); done?.(); } }); };
   const file = !d.drawn() && db.looks.painted[look];
   if (file) { box.dataset.kind = 'painted'; show(d.pictureUrl(file.src || file)); }
-  else d.find(look).then(p => p && show(d.pictureUrl(p.src), () => { box.dataset.kind = 'photo'; credit?.replaceChildren('Photo by ', by(p)); }));
+  else d.find(look).then(p => p && show(d.pictureUrl(p.src), () => { box.dataset.kind = p.link === undefined ? 'painted' : 'photo'; if (p.link !== undefined) credit?.replaceChildren('Photo by ', by(p)); }));
   return box;
 }
 const by = p => h('a', { href: /^https:\/\//.test(p.link) ? p.link : null, target: '_blank', rel: 'noopener' }, p.by || 'Wikimedia Commons');
@@ -242,6 +242,9 @@ function syncEyes() {
 }
 const switches = (list, on, tap, one) => h('div.picks', one ? { role: 'radiogroup' } : null, list.map(p => h('button.pick', one ? { role: 'radio', 'aria-checked': String(on(p)), 'data-f': 'x-' + idOf(p.name), onclick: () => tap(p) } : { 'aria-pressed': String(on(p)), 'data-f': 'x-' + idOf(p.name), onclick: () => tap(p) },
   h('span.dot', null, icon('check')), h('span', null, h('b', null, p.name), h('small', null, p.what)))));
+/* What a paid cmem.ai plan paints is offered only to somebody who has one, or who chose it already. */
+const pictureChoices = chose => db.menu.pictures.filter(p => p.id !== 'cmem' || typeof db.can.cmem === 'number' || chose === 'cmem');
+const planNote = id => id !== 'cmem' ? null : h('p.lead', null, typeof db.can.cmem !== 'number' ? 'I don’t see a paid cmem.ai plan here, so matching photos fill in.' : db.can.cmem ? `${db.can.cmem} left this month.` : 'This month’s pictures are used up. Matching photos fill in until the next one.');
 const NEEDS = { chatgpt: 'Sign in to Codex with your ChatGPT account first.', key: 'Add an image key to Claude-Mem’s settings first.' };
 /* Painting spends the owner's own plan or money, so it says how many and waits for the press. */
 const painter = id => { if (!NEEDS[id]) return null; const n = db.missing, busy = db.painting && !db.painting.error && db.painting.done < db.painting.total;
@@ -255,7 +258,7 @@ function privacy() {
     h('div.row', { style: 'margin-top:16px' }, h('button.btn.quiet', { 'data-f': 'again', onclick: () => begin() }, 'Answer all at once')),
     ...db.menu.groups.map(g => h('section.sec', null, h('h2', null, g.title), g.note && h('p.lead', { style: 'margin:-6px 0 14px' }, g.note), h('div.vaults', null, g.parts.map(part)))),
     h('section.sec', null, h('h2', null, 'Where Claude can look'), switches(db.menu.places, p => c.places[p.name] === 'yes', p => { saved(d.choose({ places: { [p.name]: c.places[p.name] === 'yes' ? 'not now' : 'yes' } }), c.places[p.name] === 'yes' ? `Closed: ${p.name}` : `Claude can look in ${p.name}`); render(); })),
-    h('section.sec', null, h('h2', null, 'How your stories look'), switches(db.menu.pictures, p => (c.pictures || 'shapes') === p.id, p => { saved(d.choose({ pictures: p.id }), p.name); render(); }, true), painter(c.pictures)),
+    h('section.sec', null, h('h2', null, 'How your stories look'), switches(pictureChoices(c.pictures), p => (c.pictures || 'shapes') === p.id, p => { saved(d.choose({ pictures: p.id }), p.name); render(); }, true), planNote(c.pictures), painter(c.pictures)),
     h('p.lead.sec', null, 'These are rules Claude follows. They’re written in choices.md, beside me.md in your folder.')];
 }
 
@@ -264,7 +267,7 @@ let draft = null;
 const stepNames = ['What can Claude look at?', 'The private side', 'Where can Claude look?', 'How should your stories look?'];
 function begin() {
   const c = d.choices(), was = Object.fromEntries(ALL().map(p => [p.name, c.parts[p.name] || 'not now']));
-  draft = { parts: was, places: Object.fromEntries(db.menu.places.map(p => [p.name, c.places[p.name] || 'not now'])), pictures: c.pictures || 'photos' };
+  draft = { parts: was, places: Object.fromEntries(db.menu.places.map(p => [p.name, c.places[p.name] || 'not now'])), pictures: c.pictures };
   step = 0; render(); scrollTo(0, 0); $('#main').focus({ preventScroll: true });
 }
 const move = n => { step = n; render(); scrollTo(0, 0); $('#main').focus({ preventScroll: true }); };
@@ -297,8 +300,9 @@ function onboarding() {
     return [...top, h('p.lead', null, 'Pick any. With none, Claude goes by what you tell it.'), h('div.row', { style: 'margin-top:18px' }, h('button.btn.quiet', { 'data-f': 'every', onclick: () => { db.menu.places.forEach(p => { draft.places[p.name] = every ? 'not now' : 'yes'; }); render(); } }, every ? 'None of them' : 'All of them')),
       switches(db.menu.places, p => draft.places[p.name] === 'yes', p => { draft.places[p.name] = draft.places[p.name] === 'yes' ? 'not now' : 'yes'; render(); }), foot(n ? 'Next' : 'Only what I tell it', () => move(3))];
   }
-  return [...top, h('p.lead', null, 'Your real photos always come first. This is for the rest.'), switches(db.menu.pictures, p => draft.pictures === p.id, p => { draft.pictures = p.id; render(); }, true),
-    foot('Done', async () => { const p = d.choose(draft); move(4); if (await p === false) toast('That didn’t save. Try again in a moment.'); })];
+  const picked = draft.pictures || (typeof db.can.cmem === 'number' ? 'cmem' : 'photos'); // until they pick: what their plan paints, or free photos
+  return [...top, h('p.lead', null, 'Your real photos always come first. This is for the rest.'), switches(pictureChoices(picked), p => picked === p.id, p => { draft.pictures = p.id; render(); }, true),
+    foot('Done', async () => { const p = d.choose({ ...draft, pictures: picked }); move(4); if (await p === false) toast('That didn’t save. Try again in a moment.'); })];
 }
 function finished() {
   const n = opened(ALL()), l = ALL().filter(p => draft.parts[p.name] === 'never').length;

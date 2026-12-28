@@ -24,6 +24,7 @@ beforeAll(async () => {
     dir: () => dir, hidePasswords: () => {}, hidesPasswords: () => true,
     topOfMind: { isOn: () => false, sync: () => ({ entries: 2, leftOut: ['x'], changed: 1 }), refresh: () => {}, off: () => 3, opened: () => {}, said: () => {} },
     photoSearch: () => ({ find: async () => ({ src: '/api/me/pictures/a.jpg', by: 'B', link: 'https://commons.wikimedia.org/c' }) }) as never,
+    planPictures: () => ({ left: async () => 7, draw: async () => null }) as never,
     painter: () => ({ state: () => null, cancel: async () => {}, ended: async () => {}, can: async () => ({ photos: true, chatgpt: false, key: null }), start: async (_: unknown, source: string) => { painted.push(source); return { done: 0, total: 2 }; } }) as never,
   });
   routes = new PersonalAiRoutes({ store: () => { throw new Error('unused'); }, written: () => {} }, service, () => readFileSync(join(import.meta.dir, '../../plugin/ui/personal-ai/index.html')));

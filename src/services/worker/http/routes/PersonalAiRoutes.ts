@@ -161,9 +161,11 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     res.on('error', () => { cleanup(); res.destroy(); });
   });
 
-  private handleStart = this.guarded((_req: Request, res: Response): void => {
+  private handleStart = this.guarded(async (_req: Request, res: Response): Promise<void> => {
     const started = this.service.start();
-    res.status(started.ok ? 200 : 400).json(started);
+    // The onboarding offers these pictures first to somebody whose plan has them.
+    if (started.ok) res.json({ ...started, planPaints: await this.service.planPaints() });
+    else res.status(400).json(started);
   });
 
   private handleReadFile = this.guarded((req: Request, res: Response): void => {

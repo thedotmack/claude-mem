@@ -94,8 +94,19 @@ describe('finding a photo', () => {
     expect((await mixed.find('banjo'))?.link).toContain('Banjo_on_a_chair');
     const only = setup(answer(page('Portrait of a girl', 1), page('Couple on a green bicycle', 2)));
     expect(await only.find('green bicycle')).toBeNull();
-    expect(only.calls.length).toBe(1);
+    expect(only.searches).toHaveLength(2); // two searches, no picture
+    expect(only.calls).toHaveLength(2);
     expect(only.looks.found).toEqual({});
+  });
+  it('takes the photo whose name fits best, not the first or the tallest', async () => {
+    const tall = { width: 2000, height: 3000 };
+    const pick = async (look: string, ...names: Array<[string, object?]>) => (await setup(answer(...names.map(([name, over], n) => page(name, n + 1, over)))).find(look))?.link.split('File:')[1] ?? null;
+    expect(await pick('green bicycle', ['White bicycle', tall], ['Garden', tall], ['Bicycle, green and old'])).toBe('Bicycle,_green_and_old_(Unsplash).jpg');
+    expect(await pick('green bicycle', ['White bicycle', tall], ['Old bicycles'])).toBe('Old_bicycles_(Unsplash).jpg');
+    expect(await pick('green bicycle', ['White bicycle', tall])).toBeNull();
+    expect(await pick('pot on stove', ['Street food', tall], ['Stove'])).toBe('Stove_(Unsplash).jpg');
+    expect(await pick('stage lights', ['Lost in the lights'])).toBe('Lost_in_the_lights_(Unsplash).jpg');
+    expect(await pick('glass', ['Glasses'], ['Glass'])).toBe('Glasses_(Unsplash).jpg');
   });
   it('tries the last word once when nothing comes back, then gives up and remembers nothing', async () => {
     const t = setup((_words, call) => call === 1 ? answer()() : answer(page('Bakery', 1))());
@@ -141,7 +152,7 @@ describe('finding a photo', () => {
   it('asks one thing at a time, and the same look only once', async () => {
     let open = 0, most = 0;
     const slow = async (response: Response) => { most = Math.max(most, ++open); await Bun.sleep(3); open--; return response; };
-    const t = setup(() => slow(answer(page('Banjo', 1))()), () => slow(new Response(JPEG)));
+    const t = setup(() => slow(answer(page('Banjo', 1), page('Drum kit', 2))()), () => slow(new Response(JPEG)));
     const [one, two, other] = await Promise.all([t.find('banjo'), t.find('banjo'), t.find('drum kit')]);
     expect(two).toEqual(one!);
     expect(other).not.toBeNull();

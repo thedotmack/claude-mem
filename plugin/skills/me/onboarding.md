@@ -46,9 +46,12 @@ If you have the question card (`AskUserQuestion`), ask these four together:
 | Where | Where can I look? (pick any) | Email · Old chats · Old web pages and GitHub · Notes, photos and files |
 | Pictures | How should your stories look? Your own photos always come first. | Matching photos · Simple drawings · My ChatGPT · My own image key |
 
+If `npx claude-mem me` said their cmem.ai plan paints story pictures, put **Painted by Claude-Mem** first, in the place of My own image key. Never offer it to anyone else.
+
 Say in the choices what each one sends out:
 
 - **Matching photos:** a plain word like "bowling shoes" goes to Wikimedia Commons, never your story.
+- **Painted by Claude-Mem:** it comes with their paid plan. Our image model gets a few plain words and two colors for each scene, never the story, and the words aren't kept.
 - **Simple drawings:** nothing leaves this computer.
 - **My ChatGPT:** OpenAI gets a short description of each scene, and it uses your plan.
 - **My own image key:** the same, on your own account, and you pay for it.
