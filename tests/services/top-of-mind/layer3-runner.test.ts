@@ -313,7 +313,8 @@ describe('only the observer, no cap', () => {
     for (const gone of ['ConversationObserverCall', 'conversation-observation', 'verify(', 'MAX_PAID', 'DailyCap', 'RunsSince', 'skipped_capped']) {
       expect(source).not.toContain(gone);
     }
-    for (let n = 0; n < 40; n++) {
+    // From 10: a job's key leaves one-character words out, so "job 1" and "job 2" are one job.
+    for (let n = 10; n < 50; n++) {
       expect((await runLayer3(deps(), turn(), miss(`job number ${n} widget`))).outcome).toBe('reobserved');
     }
     expect(handed).toHaveLength(40);

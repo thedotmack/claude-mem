@@ -112,7 +112,8 @@ describe('TopOfMindLayer3Service', () => {
     expect(layer3.pendingCount()).toBe(2);
     await layer3.runNow();
     expect(handed).toHaveLength(1);
-    expect(captured).toEqual([expect.objectContaining({ outcome: 'reobserved', evidence_events: 1 })]);
+    // The missed turn's reply, and the other turn's reply that matches the job.
+    expect(captured).toEqual([expect.objectContaining({ outcome: 'reobserved', evidence_events: 2 })]);
     expect(captured[0]).not.toHaveProperty('layer3_runner');
     expect(captured[0]).not.toHaveProperty('layer3_calls');
     expect(wrote).toBe(1);

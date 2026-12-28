@@ -152,7 +152,9 @@ describe('layer 3, end to end', () => {
     // The re-observation went through the observer's own ingest into its queue: one tool event, filed under the missed turn.
     expect(observed()).toBe(1);
     const [handOver] = queued;
-    expect(handOver).toMatchObject({ sessionDbId, data: { tool_name: TOP_OF_MIND_REOBSERVE_TOOL, prompt_number: 1, toolUseId: expect.stringMatching(/^top-of-mind-layer3:/) } });
+    expect(handOver).toMatchObject({ sessionDbId, data: { tool_name: TOP_OF_MIND_REOBSERVE_TOOL, prompt_number: 1 } });
+    // On its own: Bun's toMatchObject writes an asymmetric matcher into the object it checks.
+    expect(handOver.data.toolUseId).toMatch(/^top-of-mind-layer3:/);
     expect(handOver.data.tool_response).toContain('scripts/rotate-key.sh --env prod');
     expect(handOver.data.tool_response).not.toContain('Rotate the signing key for prod');
     // Its page is not copied into the tool_uses backup, and it is not archived as past work.
