@@ -129,5 +129,8 @@ export function find(look) {
   return asking.get(key);
 }
 
+/** Sharing on my-space.ai: with nothing, what's up and what's switched on. Else 'ready', 'like' or 'take-down'. */
+export const sharing = (act, body) => api('sharing' + (act ? '/' + act : ''), act ? 'POST' : 'GET', body).then(r => 'ok' in r ? r.ok : r);
+
 /** Paints what's missing, the way the owner chose. */
 export const paint = () => api('paint', 'POST', {}).then(s => { db.painting = s.painting; tell(); return true; }, () => false);

@@ -31,6 +31,12 @@ const fileBody = z.object({ text: z.string().max(2_000_000), rev: z.string().max
 const pageBody = z.object({ seen: z.unknown(), notes: z.unknown(), photos: z.unknown(), hidden: z.unknown() }).partial();
 const usedBody = z.object({ entry: z.string().min(1).max(200), kind: z.string().max(40) });
 const lookBody = z.object({ look: z.string().max(200) });
+const readyBody = z.object({
+  story: z.string().min(1).max(200),
+  page: z.array(z.object({ title: z.string().max(200), name: z.string().max(200), id: z.string().max(200) })).max(500),
+}).partial();
+const likeBody = z.object({ id: z.string().min(1).max(200).refine(id => !['__proto__', 'constructor', 'prototype'].includes(id)), on: z.boolean() });
+const takeDownBody = z.object({ story: z.string().min(1).max(200) });
 const syncBody = z.object({ off: z.boolean().optional() });
 
 const STATUS = { 'not-started': 404, broken: 422, 'bad-name': 400, 'not-a-picture': 400, 'too-big': 413 } as const;
@@ -110,6 +116,10 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     app.post('/api/me/look', validateBody(lookBody), this.handleLook);
     app.post('/api/me/paint', this.handlePaint);
     app.post('/api/me/sync', validateBody(syncBody), this.handleSync);
+    app.get('/api/me/sharing', this.handleSharing);
+    app.post('/api/me/sharing/ready', validateBody(readyBody), this.handleSharingReady);
+    app.post('/api/me/sharing/like', validateBody(likeBody), this.handleSharingLike);
+    app.post('/api/me/sharing/take-down', validateBody(takeDownBody), this.handleSharingTakeDown);
   }
 
   /** Open pages, and a painting run: Claude-Mem shouldn't stop for being idle meanwhile. */
@@ -232,6 +242,26 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     const synced = this.service.sync();
     if (synced) res.json(synced);
     else this.refuse(res, 'not-started');
+  });
+
+  private handleSharing = this.guarded(async (_req: Request, res: Response): Promise<void> => {
+    const now = await this.service.sharing.look();
+    if (now) res.json(now);
+    else this.refuse(res, 'broken');
+  });
+
+  /** An empty answer: that story is locked, so it stays here. */
+  private handleSharingReady = this.guarded((req: Request, res: Response): void => {
+    res.json(this.service.sharing.ready(req.body as z.infer<typeof readyBody>) ?? {});
+  });
+
+  private handleSharingLike = this.guarded(async (req: Request, res: Response): Promise<void> => {
+    const { id, on } = req.body as z.infer<typeof likeBody>;
+    res.json({ ok: await this.service.sharing.like(id, on) });
+  });
+
+  private handleSharingTakeDown = this.guarded(async (req: Request, res: Response): Promise<void> => {
+    res.json({ ok: await this.service.sharing.takeDown((req.body as z.infer<typeof takeDownBody>).story) });
   });
 
   private refuse(res: Response, why: keyof typeof STATUS): void {
