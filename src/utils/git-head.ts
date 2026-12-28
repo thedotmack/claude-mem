@@ -27,9 +27,10 @@ const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const MAX_PARENT_WALK = 64;
 const MAX_SYMREF_HOPS = 5;
 
-function readTrimmed(file: string): string | null {
+function readGitFile(file: string): string | null {
   try {
-    return readFileSync(file, 'utf-8').trim();
+    // Git permits Unicode whitespace in refs. trim() can select a different branch.
+    return readFileSync(file, 'utf-8').replace(/[\r\n]+$/, '');
   } catch {
     return null;
   }
@@ -48,7 +49,7 @@ function findGitDir(start: string): { repoRoot: string; gitDir: string } | null 
     }
     if (stat?.isDirectory()) return { repoRoot: dir, gitDir: dotGit };
     if (stat?.isFile()) {
-      const content = readTrimmed(dotGit);
+      const content = readGitFile(dotGit);
       // Git paths may contain line terminators; keep the capture single-path.
       const match = content?.match(/^gitdir:\s*(.+)$/s);
       if (!match) return null;
@@ -64,7 +65,7 @@ function findGitDir(start: string): { repoRoot: string; gitDir: string } | null 
 }
 
 function readPackedRef(commonDir: string, ref: string): string | null {
-  const packed = readTrimmed(path.join(commonDir, 'packed-refs'));
+  const packed = readGitFile(path.join(commonDir, 'packed-refs'));
   if (!packed) return null;
   for (const line of packed.split('\n')) {
     if (line.startsWith('#') || line.startsWith('^')) continue;
@@ -82,10 +83,10 @@ function resolveRef(gitDir: string, commonDir: string, ref: string): string | nu
   let current = ref;
   for (let hop = 0; hop < MAX_SYMREF_HOPS; hop++) {
     if (!current.startsWith('refs/') || current.includes('..')) return null;
-    const loose = readTrimmed(path.join(gitDir, current)) ?? readTrimmed(path.join(commonDir, current));
+    const loose = readGitFile(path.join(gitDir, current)) ?? readGitFile(path.join(commonDir, current));
     if (loose === null) return readPackedRef(commonDir, current);
     if (SHA_RE.test(loose)) return loose;
-    const symref = loose.match(/^ref:\s*(\S+)$/);
+    const symref = loose.match(/^ref:[ \t]*([^\x00-\x20\x7f]+)$/);
     if (!symref) return null;
     current = symref[1];
   }
@@ -110,16 +111,16 @@ function locateGitHead(cwd: string | undefined | null): { head: GitHead; commonD
     const found = findGitDir(cwd);
     if (!found) return null;
     const { repoRoot, gitDir } = found;
-    const commonRel = readTrimmed(path.join(gitDir, 'commondir'));
+    const commonRel = readGitFile(path.join(gitDir, 'commondir'));
     const commonDir = commonRel ? path.resolve(gitDir, commonRel) : gitDir;
     // Reftable repositories keep refs in binary tables; don't guess.
     if (existsSync(path.join(commonDir, 'reftable'))) return null;
 
-    const head = readTrimmed(path.join(gitDir, 'HEAD'));
+    const head = readGitFile(path.join(gitDir, 'HEAD'));
     if (!head) return null;
     if (SHA_RE.test(head)) return { head: { repoRoot, branch: null, commitSha: head }, commonDir };
 
-    const symref = head.match(/^ref:\s*(\S+)$/);
+    const symref = head.match(/^ref:[ \t]*([^\x00-\x20\x7f]+)$/);
     if (!symref) return null;
     const ref = symref[1];
     const commitSha = resolveRef(gitDir, commonDir, ref);
@@ -204,7 +205,7 @@ export function readRefsDigest(commonDir: string, nowMs: number = Date.now()): s
         if (stat.isDirectory()) {
           if (!walk(full, relName)) return false;
         } else {
-          entries.push(`${relName} ${readTrimmed(full) ?? ''}`);
+          entries.push(`${relName} ${readGitFile(full) ?? ''}`);
         }
       }
       return true;
@@ -223,7 +224,7 @@ export function readRefsDigest(commonDir: string, nowMs: number = Date.now()): s
       packedSize = 0;
     }
     if (packedSize > MAX_PACKED_REFS_BYTES) return minuteValue;
-    const packed = packedSize > 0 ? readTrimmed(packedPath) ?? '' : '';
+    const packed = packedSize > 0 ? readGitFile(packedPath) ?? '' : '';
     for (const line of packed.split('\n')) {
       if (!/ refs\/(?:heads|remotes)\//.test(line)) continue;
       if (++count > MAX_REF_FILES) return minuteValue;
