@@ -64,7 +64,16 @@ jobs:
           if (-not (Test-Path $bun)) { throw "Bun 1.4.4 was not installed to $bun" }
           & $bun --version
 
-      - run: npm install --no-audit --no-fund
+      - name: Cache node_modules
+        id: node-modules-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-node22-${{ hashFiles('package.json') }}
+
+      - name: Install dependencies
+        if: steps.node-modules-cache.outputs.cache-hit != 'true'
+        run: npm install --no-audit --no-fund
 
       - run: npm run build
 
