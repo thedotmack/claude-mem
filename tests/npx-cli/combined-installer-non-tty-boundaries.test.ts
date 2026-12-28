@@ -26,6 +26,21 @@ if (process.env.CLAUDE_MEM_INSTALLER_FIXTURE_CHILD !== import.meta.path) {
 // Run this file alone in a fresh Bun process, separate from the TTY suite.
 // install.ts caches isInteractive at import: set false before every public import.
 const fixture = mkdtempSync(join(tmpdir(), 'cmem-combined-install-non-tty-'));
+const hostHome = join(fixture, 'host-home');
+mkdirSync(hostHome, { recursive: true });
+// An install rewrites the shell files in the home directory: scope its home root to this fixture.
+// Snapshot exports before mocking so afterAll restores both module spellings.
+const realOs = { ...await import('node:os') };
+const scopedOs = { ...realOs, homedir: () => hostHome };
+const originalOsDefault = Object.getOwnPropertyDescriptor(realOs, 'default');
+if (originalOsDefault) {
+  Object.defineProperty(scopedOs, 'default', {
+    ...originalOsDefault,
+    value: { ...originalOsDefault.value, homedir: scopedOs.homedir },
+  });
+}
+mock.module('os', () => scopedOs);
+mock.module('node:os', () => scopedOs);
 const keys = [
   'CLAUDE_MEM_DATA_DIR', 'CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_ENV_FILE',
   'PI_CODING_AGENT_DIR', 'DSH_HOME', 'PATH', 'CLAUDE_MEM_SERVER_DATABASE_URL',
@@ -216,6 +231,8 @@ afterAll(() => {
   mock.module('../../src/shared/worker-spawn-gate.js', () => spawnGate);
   mock.module('../../src/npx-cli/install/setup-runtime.js', () => runtime);
   mock.module('../../src/npx-cli/utils/paths.js', () => installPaths);
+  mock.module('os', () => realOs);
+  mock.module('node:os', () => realOs);
   if (priorTTY) Object.defineProperty(process.stdin, 'isTTY', priorTTY);
   else delete (process.stdin as { isTTY?: boolean }).isTTY;
   for (const key of keys) {
@@ -268,6 +285,20 @@ it('keeps a persisted OpenRouter account without making an OAuth request', async
   for (const key of ['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_OPENROUTER_API_KEY', 'CLAUDE_MEM_CLOUD_SYNC_TOKEN']) {
     expect(stored[key]).toBe(personalSettings[key as keyof typeof personalSettings]);
   }
+});
+
+it('takes a legacy alias out of the fixture home\'s shell file, not the real one', async () => {
+  allowInstall = true;
+  const zshrc = join(hostHome, '.zshrc');
+  writeFileSync(zshrc, 'export KEEP=1\nalias claude-mem=\'bun worker-service.cjs\'\n');
+  // The fixture skips shell edits everywhere else.
+  delete process.env.CLAUDE_MEM_SKIP_SHELL_RC;
+  try {
+    await runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true });
+  } finally {
+    process.env.CLAUDE_MEM_SKIP_SHELL_RC = '1';
+  }
+  expect(readFileSync(zshrc, 'utf8')).toBe('export KEEP=1\n');
 });
 
 for (const provider of ['claude', 'openrouter']) {
