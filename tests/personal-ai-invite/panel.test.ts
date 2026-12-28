@@ -93,6 +93,30 @@ test('one YouTube id everywhere, and the player takes nothing else', () => {
   expect(open('#' + youtube, false)).toEndWith('load');
 });
 
+test('a film that never starts moves on after ten seconds, and one that plays gets its ending', () => {
+  const root = join(skills, '..', '..'), read = (path: string) => readFileSync(join(root, path), 'utf8');
+  const script = read('plugin/ui/personal-ai/film.html').match(/<script>([\s\S]*)<\/script>/)![1];
+  const youtube = JSON.parse(read('plugin/ui/personal-ai/film.json')).youtube, host = 'https://www.youtube-nocookie.com';
+  const play = (states: number[], origin = host) => {
+    const said: any[] = [], clocks: [() => void, number][] = [], went: string[] = [];
+    let hear: any;
+    const document = { title: '', createElement: () => ({ contentWindow: { postMessage: (text: string, to: string) => said.push([JSON.parse(text), to]) } }), body: { append() {}, innerHTML: '' } };
+    runInNewContext(script, { location: { hash: '#' + youtube, replace: (to: string) => went.push(to) }, navigator: { onLine: true }, document,
+      addEventListener: (_: string, fn: any) => { hear = fn; }, setTimeout: (fn: () => void, ms: number) => clocks.push([fn, ms]) });
+    for (const playerState of states) hear({ origin, data: JSON.stringify({ event: 'infoDelivery', info: { playerState } }) });
+    clocks.toSorted((a, b) => a[1] - b[1]).forEach(([fn]) => fn());
+    return { said, went, clocks: clocks.map(clock => clock[1]), shows: document.body.innerHTML };
+  };
+  // Loading forever, back and forth, is one wait from the first answer.
+  expect(play([-1, 3, -1, 3, -1])).toMatchObject({ went: ['https://cmem.ai/me'], clocks: [15000, 10000] });
+  expect(play([])).toMatchObject({ went: ['https://cmem.ai/me'], clocks: [15000] });
+  expect(play([1], 'https://x.io')).toMatchObject({ went: ['https://cmem.ai/me'], said: [] });
+  const playing = play([-1, 3, 1, 3, 1]);
+  expect(playing).toMatchObject({ went: [], shows: '' });
+  expect(playing.said).toEqual([[expect.objectContaining({ func: 'unloadModule', args: ['captions'] }), host]]);
+  expect(play([-1, 1, 0])).toMatchObject({ went: [], shows: expect.stringContaining('Use /me') });
+});
+
 /** Runs the real macOS script against an AppKit that only remembers the words it was given. */
 function mac(look: string | undefined, dry: string, compact = '', width = 738) {
   const said: string[] = [];

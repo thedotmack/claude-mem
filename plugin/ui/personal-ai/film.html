@@ -9,7 +9,8 @@
 html,body{margin:0;height:100%;background:#000;color:#fff;font:16px/1.5 system-ui,sans-serif}
 iframe{display:block;width:100%;height:100%;border:0}
 p{margin:0;height:100%;display:grid;place-items:center;text-align:center}
-a{color:#ffbd7a}
+a,b{color:#ffbd7a}
+.end{font-size:clamp(18px,4vw,30px)}
 </style>
 </head>
 <body>
@@ -20,7 +21,7 @@ a{color:#ffbd7a}
 const id = [('FILM_ID'), location.hash.slice(1)].find(one => /^[\w-]{11}$/.test(one));
 const host = 'https://www.youtube-nocookie.com';
 const page = 'https://cmem.ai/me';
-let loaded = false, state = null, over = false;
+let answered = false, started = false, over = false;
 // The panel reads the title and opens the page itself. A window of its own goes there.
 function failed() {
   if (over) return;
@@ -37,19 +38,30 @@ else {
   player.allowFullscreen = true;
   player.referrerPolicy = 'strict-origin-when-cross-origin';
   player.src = `${host}/embed/${id}?autoplay=1&rel=0&playsinline=1&enablejsapi=1`;
-  player.onload = () => { loaded = true; player.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', host); };
+  const say = message => player.contentWindow.postMessage(JSON.stringify({ id: 1, channel: 'widget', ...message }), host);
+  // YouTube asks some networks to sign in first, or keeps loading for good. So
+  // it gets ten seconds from its first answer to show a picture, on one clock.
+  const wait = ms => setTimeout(() => { if (!started) failed(); }, ms);
+  player.onload = () => say({ event: 'listening' });
   addEventListener('message', ({ origin, data }) => {
     if (origin !== host) return;
     try {
       const { event, info } = JSON.parse(data);
-      if (event === 'onError') failed();
-      if (Number.isInteger(info?.playerState)) state = Math.max(state ?? -1, info.playerState);
+      if (event === 'onError') return failed();
+      if (!answered) { answered = true; wait(10000); }
+      if (!started && [1, 2].includes(info?.playerState)) {
+        started = true;
+        // The captions are YouTube's own guess at the words.
+        say({ event: 'command', func: 'unloadModule', args: ['captions'] });
+      }
+      if (started && !over && info?.playerState === 0) {
+        over = true;
+        document.body.innerHTML = '<p class="end"><span>Personal AI, now in Claude-Mem.<br><b>Use /me</b></span></p>';
+      }
     } catch { /* not for us */ }
   });
   document.body.append(player);
-  // YouTube asks some networks to sign in first. Then the player answers but
-  // never gets past "not started", so the same film plays from cmem.ai.
-  setTimeout(() => { if (!loaded || state === -1) failed(); }, 12000);
+  wait(15000);
 }
 </script>
 </body>

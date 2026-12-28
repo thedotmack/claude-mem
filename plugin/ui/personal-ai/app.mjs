@@ -364,16 +364,20 @@ function card() {
 /* The film behind a story, in YouTube's own player. This page calls nobody by itself, so it loads only when somebody presses play. */
 const filmButton = s => s.film === true && h('button.btn.film', { 'data-v': 'film', onclick: () => film(s) }, icon('play'), 'Watch the film');
 async function film(s) {
-  const was = paused, story = si, back = () => { paused = was; card(); };
+  const was = paused, story = si, back = () => { removeEventListener('message', heard); paused = was; card(); };
+  const host = 'https://www.youtube-nocookie.com', tell = message => $('iframe', V)?.contentWindow.postMessage(JSON.stringify({ id: 1, channel: 'widget', ...message }), host);
+  // The captions are YouTube's own guess at the words, so they start off.
+  const heard = e => { if (e.origin === host && /"playerState":1\b/.test(e.data)) { removeEventListener('message', heard); tell({ event: 'command', func: 'unloadModule', args: ['captions'] }); } };
   clearTimeout(timer); paused = true;
   const { youtube } = await fetch('/personal-ai/film.json').then(r => r.json()).catch(() => ({}));
   if (!V.open || si !== story) return;
   const ok = /^[\w-]{11}$/.test(youtube || '') && navigator.onLine;
   const page = { href: 'https://cmem.ai/me', target: '_blank', rel: 'noopener' };
   V.replaceChildren(h('div.stage.screen', null, ok
-    ? h('div', null, h('iframe', { src: `https://www.youtube-nocookie.com/embed/${youtube}?autoplay=1&rel=0&playsinline=1`, title: 'Tomorrow, I Promise, the film', allow: 'autoplay; encrypted-media; fullscreen; picture-in-picture', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' }), h('p', null, h('a', page, 'Watch it on cmem.ai instead')))
+    ? h('div', null, h('iframe', { src: `${host}/embed/${youtube}?autoplay=1&rel=0&playsinline=1&enablejsapi=1`, title: 'Tomorrow, I Promise, the film', allow: 'autoplay; encrypted-media; fullscreen; picture-in-picture', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' }), h('p', null, h('a', page, 'Watch it on cmem.ai instead')))
     : h('div.lost', null, h('p', null, 'The film didn’t load. It needs a connection.'), h('a.btn', page, 'Watch it on cmem.ai')),
   h('button.ib', { 'data-v': 'x', 'aria-label': 'Back to the story', onclick: back }, icon('x'))));
+  if (ok) { addEventListener('message', heard); $('iframe', V).onload = () => tell({ event: 'listening' }); }
   $('[data-v=x]', V).focus({ preventScroll: true });
 }
 function finale(s) {
