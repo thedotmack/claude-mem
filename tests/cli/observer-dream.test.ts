@@ -920,13 +920,17 @@ it('refuses to apply without the configured observer, and the CLI sends an appli
   const write = process.stdout.write;
   process.stdout.write = (() => true) as typeof process.stdout.write;
   try {
-    const local = { dbPath, settingsPath, checkoutPath: dir, request: request as any, resolveWorkerBaseUrl: () => 'http://127.0.0.1:37777' };
+    const local = { dbPath, settingsPath, workerSettingsPath: settingsPath, checkoutPath: dir, request: request as any, resolveWorkerBaseUrl: () => 'http://127.0.0.1:37777' };
     expect(await runObserverDream([...args, '--apply'], local)).toBe(0);
     // A remote worker never receives the question or the checkout path.
     const stderr = process.stderr.write;
     process.stderr.write = (() => true) as typeof process.stderr.write;
     try {
       expect(await runObserverDream([...args, '--apply'], { ...local, resolveWorkerBaseUrl: () => 'https://worker.example.com' })).toBe(1);
+      // A worker URL in the worker's own settings file counts too, even when it is a loopback forward.
+      const workerSettings = join(dir, 'worker-settings.json');
+      writeFileSync(workerSettings, JSON.stringify({ CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:9999' }));
+      expect(await runObserverDream([...args, '--apply'], { ...local, workerSettingsPath: workerSettings })).toBe(1);
     } finally {
       process.stderr.write = stderr;
     }

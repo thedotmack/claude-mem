@@ -12,7 +12,7 @@ import { stripMemoryTags } from '../utils/tag-stripping.js';
 import { isToolSkipped } from '../shared/is-tool-skipped.js';
 import { isTranscriptArchiveEnabled } from '../shared/archived-turn.js';
 import { assertSchemaWriterCompatible, LATEST_SCHEMA_VERSION, openReaderDatabase } from '../services/sqlite/connection.js';
-import { getWorkerBaseUrl, workerHttpRequest } from '../shared/worker-utils.js';
+import { getWorkerBaseUrl, getWorkerSettingsPath, workerHttpRequest } from '../shared/worker-utils.js';
 import { isLoopbackHostname } from '../shared/worker-url.js';
 import type { ChatObserver } from '../services/history-import/replay.js';
 import type { ReplayAnchor } from '../services/history-import/observer-replay.js';
@@ -306,17 +306,23 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
 export interface DreamCommandDeps extends DreamDependencies {
   request?: typeof workerHttpRequest;
   resolveWorkerBaseUrl?: () => string;
+  /** The settings file the worker URL comes from (getWorkerSettingsPath), when it differs from settingsPath. */
+  workerSettingsPath?: string;
 }
 
 async function applyInWorker(args: string[], checkoutPath: string, deps: DreamCommandDeps) {
   const { request = workerHttpRequest, resolveWorkerBaseUrl = getWorkerBaseUrl, settingsPath = paths.settings() } = deps;
   parse(args); // The same checks as a preview, before anything is sent.
   // The same local-only rule as a preview: the question and checkout path never leave this machine.
+  // Both settings files count: the request goes to the URL in the worker's own settings file.
   if (loadDocument(settingsPath).error) throw new DreamError('Unreadable local settings.');
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+  const remote = [...new Set([settingsPath, deps.workerSettingsPath ?? getWorkerSettingsPath()])].some(file => {
+    const settings = SettingsDefaultsManager.loadFromFile(file, true, { readOnly: true });
+    return settings.CLAUDE_MEM_RUNTIME !== 'worker' || settings.CLAUDE_MEM_WORKER_URL.trim() !== '';
+  });
   let host = '';
   try { host = new URL(resolveWorkerBaseUrl()).hostname; } catch { /* refused below */ }
-  if (settings.CLAUDE_MEM_RUNTIME !== 'worker' || settings.CLAUDE_MEM_WORKER_URL.trim() || !isLoopbackHostname(host)) {
+  if (remote || !isLoopbackHostname(host)) {
     throw new DreamError('Dreaming requires a local worker. No request was sent.');
   }
   const response = await request('/api/transcript/dream', {
