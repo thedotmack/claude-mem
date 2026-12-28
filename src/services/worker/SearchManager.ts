@@ -773,7 +773,7 @@ export class SearchManager {
         }), observations);
       }
       if (searchSessions) {
-        sessions = pageWithExact(this.sessionSearch.searchSessions(undefined, exactOptions), sessions);
+        sessions = pageWithExact(this.sessionSearch.searchSessions(undefined, { ...exactOptions, files }), sessions);
       }
       if (searchPrompts) {
         prompts = pageWithExact(this.sessionSearch.searchUserPrompts(undefined, exactOptions), prompts);
