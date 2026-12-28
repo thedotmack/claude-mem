@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
@@ -178,6 +178,52 @@ describe('drainHookSpool', () => {
       expect(ingest).not.toHaveBeenCalled();
       expect(ensureGeneratorRunning).not.toHaveBeenCalled();
     } finally { ingest.mockRestore(); }
+  });
+
+  it('takes the wire gateway\'s live observer handoff once while fresh, and never replays it', async () => {
+    const spool = new HookSpool(join(spoolDir, 'spool'));
+    store.createSDKSession('wire-live', 'repo', 'prompt', undefined, 'codex');
+    const ingest = spyOn(ingestShared, 'ingestObservation').mockResolvedValue({ ok: false, reason: 'provider unavailable' } as never);
+    try {
+      spool.enqueueLiveObserverHandoff('observation', { contentSessionId: 'wire-live', platformSource: 'codex', toolName: 'shell', toolUseId: 'call_fresh', cwd: '/repo' });
+      // A handoff older than the live window (a worker that was down) is dropped unread.
+      const stale = { contentSessionId: 'wire-live', platformSource: 'codex', toolName: 'shell', toolUseId: 'call_stale', cwd: '/repo' };
+      writeFileSync(join(spool.directory, `observation-${hookSpoolKeyFor('observation', stale)}.json`),
+        JSON.stringify({ kind: 'observation', payload: stale, enqueuedAtEpochMs: Date.now() - 3 * 24 * 60 * 60_000, liveObserverHandoff: true }));
+
+      expect((await drainHookSpool(spool)).drained).toBe(2);
+      expect(ingest).toHaveBeenCalledTimes(1);
+      expect((ingest.mock.calls[0][0] as { toolUseId?: string }).toolUseId).toBe('call_fresh');
+      // A failed live ingest is skipped, not kept for the next drain.
+      expect(spoolFiles(spool)).toEqual([]);
+      expect((await drainHookSpool(new HookSpool(spool.directory))).drained).toBe(0);
+      expect(ingest).toHaveBeenCalledTimes(1);
+    } finally { ingest.mockRestore(); }
+  });
+
+  it('never retries a live handoff whose ingest threw, and never takes one from before the worker started', async () => {
+    const spool = new HookSpool(join(spoolDir, 'live-handoff-outage'));
+    const handOff = (toolUseId: string) => spool.enqueueLiveObserverHandoff('observation', { contentSessionId: 'wire-outage', platformSource: 'codex', toolName: 'shell', toolUseId, cwd: '/repo' });
+    const ingest = spyOn(ingestShared, 'ingestObservation').mockRejectedValue(new Error('database is locked'));
+    try {
+      handOff('call_failed');
+      await drainHookSpool(spool);
+      expect(ingest).toHaveBeenCalledTimes(1);
+      expect(spoolFiles(spool)).toEqual([]);
+      // Written while no worker ran, drained by the one that started after it.
+      handOff('call_during_outage');
+      await drainHookSpool(spool, Date.now() + 1_000);
+      expect(ingest).toHaveBeenCalledTimes(1);
+      expect(spoolFiles(spool)).toEqual([]);
+    } finally {
+      ingest.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps a live handoff file readable by its owner alone', () => {
+    const spool = new HookSpool(join(spoolDir, 'live-handoff-mode'));
+    const path = spool.enqueueLiveObserverHandoff('observation', { contentSessionId: 'wire-mode', platformSource: 'codex', toolName: 'shell', toolUseId: 'call_mode', cwd: '/repo' });
+    expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
   it('reports discarded legacy inference in the drain log and warns at most every ten minutes', async () => {

@@ -203,6 +203,25 @@ Used automatically for pages sent by [`claude-mem gbrain import`](/gbrain-import
 - `idea`: A proposal, plan or open question not yet settled
 - `fact`: Any other durable fact worth finding later
 
+### Personal AI Mode
+Used in the folder that [`npx claude-mem me`](/usage/personal-ai) makes, whatever `CLAUDE_MEM_MODE` is set to; coding sessions keep the configured mode. The folder's `.claude-mem.json` picks it. It records what the owner likes and the life it came from, each note with the date it was really true and the original it came from. Parts of life the owner hasn't opened stay closed, and passwords, account numbers and other people's private lives are never recorded.
+
+**ID:** `personal-ai`
+
+**Observation Types:**
+- `preference`: Something the owner likes, dislikes or wants done a certain way, on a given date
+- `moment`: One dated thing that happened
+- `chapter`: An era that began or ended, such as a job, a home or a pet
+- `person`: Who someone is to the owner, and over which years
+- `artifact`: A thing that still exists, such as a photo, a song or a page
+- `name`: A name or handle the owner has used
+- `theme`: The same kind of thing seen at least three times
+- `thread`: One line worth following through the years
+- `connection`: Two things from different times that belong together
+- `lesson`: Something the owner says they learned
+- `story`: A stretch of life told from start to finish
+- `closed`: Something left shut on purpose, with no word of what it is
+
 ## Mode Inheritance
 
 The system supports inheritance using the `--` separator. For example, `code--es` means:

@@ -58,6 +58,28 @@ describe('worker Dumb search with real SQLite fixtures', () => {
     expect(response.observations.every(row => row.project === project)).toBe(true);
   });
 
+  it('keeps unselected neighbors out of a partially merged project', async () => {
+    const target = 'selected-history';
+    db.prepare('UPDATE observations SET merged_into_project = ? WHERE id = ?').run(target, authId);
+    store.storeSummary(store.getOrCreateManualSession(project), project, {
+      request: 'Authentication notes', investigated: 'PRIVATE_SUMMARY', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, 0, epoch);
+
+    const result = await progressive.run({ query: 'authentication', project: target, maxDetails: 5 });
+    expect(result.observations.map(row => row.id)).toEqual([authId]);
+    expect(result.index.map(row => row.id)).toEqual([authId]);
+
+    // Neither an unselected observation nor a source prompt can take the one neighbor slot.
+    const session = store.createSDKSession('source-session', project, 'Source prompt');
+    store.saveUserPrompt('source-session', 1, 'Source prompt', session, undefined, undefined, epoch - 500);
+    const earlier = seed(project, 'Authentication history', 'EARLIER_DETAIL', epoch - 2000);
+    db.prepare('UPDATE observations SET merged_into_project = ? WHERE id = ?').run(target, earlier);
+    const expanded = await progressive.run({
+      query: 'authentication expiry', limit: 1, depthBefore: 1, depthAfter: 0,
+    }, [target]);
+    expect(expanded.observations.map(row => row.id)).toEqual([authId, earlier]);
+  });
+
   it('keeps a strongly matching summary when observations fill their entire candidate budget', async () => {
     const memory = store.getOrCreateManualSession(project);
     const summary = store.storeSummary(memory, project, {
@@ -231,6 +253,30 @@ describe('worker Dumb search with real SQLite fixtures', () => {
       expect(error.isError).toBe(true);
       expect(error.content[0].text).toContain('limit must be an integer');
       expect(() => JSON.parse(error.content[0].text)).toThrow();
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('scopes the HTTP route to a folder\'s project keys when a host sends only its cwd (the wire gateway)', async () => {
+    const app = express();
+    app.use(express.json());
+    new SearchRoutes(manager).setupRoutes(app);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    try {
+      const address = server.address() as { port: number };
+      const post = (body: Record<string, unknown>, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${address.port}/api/dumb-search`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+      });
+      const ask = async (body: Record<string, unknown>) => (await post(body)).json();
+      const byFolder = await ask({ query: 'authentication', cwd: `/no/such/dir/${project}` });
+      expect(byFolder).toEqual(progressiveSearchToolResult(await progressive.run({ query: 'authentication' }, [project])));
+      expect(await ask({ query: 'authentication', cwd: '/no/such/dir/some-other-project' })).not.toEqual(byFolder);
+      // Resolving a folder runs git in it, so a page on another local port may not choose one.
+      const fromAnotherPage = { Origin: 'http://localhost:4999' };
+      expect((await post({ query: 'authentication', cwd: `/no/such/dir/${project}` }, fromAnotherPage)).status).toBe(403);
+      expect((await post({ query: 'authentication', project }, fromAnotherPage)).status).toBe(200);
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }

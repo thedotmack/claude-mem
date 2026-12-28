@@ -251,6 +251,35 @@ describe('CLAUDE.md direct-child pagination', () => {
     expect(auth).not.toContain('Deeper mixed-separator edit');
   }, 30_000);
 
+  it('keeps a Windows edit in the most specific folder across non-ASCII case changes', () => {
+    const project = generateIn({
+      files: ['src/index.ts', 'MÜNCHEN/src/handler.ts'],
+      settings: { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '1' },
+      seed: `
+      const rows = [
+        ['Top-level edit', 'src/index.ts'],
+        ['Windows edit', ${JSON.stringify('C:\\repo\\münchen\\src\\handler.ts')}],
+        ['Wrong-case relative edit', 'münchen/src/other.ts'],
+      ];
+      rows.forEach(([title, file], i) => {
+        const memory = 'memory-' + i;
+        const id = store.createSDKSession('content-' + i, project, 'prompt');
+        store.ensureMemorySessionIdRegistered(id, memory);
+        store.storeObservation(memory, project, {
+          type: 'discovery', title, subtitle: null, narrative: 'native fixture', facts: [], concepts: [],
+          files_read: [], files_modified: [file]
+        }, 1, 0, 100 + i);
+      });
+      `,
+    });
+    const top = readFileSync(join(project, 'src', 'CLAUDE.md'), 'utf8');
+    expect(top).toContain('Top-level edit');
+    expect(top).not.toContain('Windows edit');
+    const nested = readFileSync(join(project, 'MÜNCHEN', 'src', 'CLAUDE.md'), 'utf8');
+    expect(nested).toContain('Windows edit');
+    expect(nested).not.toContain('Wrong-case relative edit');
+  }, 30_000);
+
   it('keeps an older file in its own folder when the more specific page is full', () => {
     // The fixture checkout is named project. Its name must not become part
     // of the relative folder when matching the local auth/top.ts path.

@@ -12,9 +12,9 @@ const DEVICE = 'fixture-native';
 describe('selected historical recovery', () => {
   let db: Database; let store: SessionStore; let sync: CloudSync; let recovery: SyncRecovery;
   let pages: any[][]; let reject = false; let onPush: (() => Promise<void>) | null; let nextTitle = 0;
-  let supportedKinds: string[]; let statusCalls: number;
+  let supportedKinds: string[]; let capabilities: string[]; let statusCalls: number;
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith('/status')) { statusCalls++; return Response.json({ protocol_version: 2, epoch: '1', head_seq: '0', projected_seq: '0', content_kinds: supportedKinds }); }
+    if (String(input).endsWith('/status')) { statusCalls++; return Response.json({ protocol_version: 2, epoch: '1', head_seq: '0', projected_seq: '0', content_kinds: supportedKinds, capabilities }); }
     const { ops } = JSON.parse(String(init?.body)); pages.push(ops);
     await onPush?.();
     if (reject) return new Response('retry', { status: 503 });
@@ -27,7 +27,7 @@ describe('selected historical recovery', () => {
   }
   beforeEach(() => {
     db = new Database(':memory:'); store = new SessionStore(db); pages = []; reject = false; onPush = null; nextTitle = 0;
-    supportedKinds = ['observation', 'summary', 'prompt', 'work_state']; statusCalls = 0;
+    supportedKinds = ['observation', 'summary', 'prompt', 'work_state']; capabilities = []; statusCalls = 0;
     db.prepare("INSERT INTO sync_state(k,v) VALUES ('epoch','1')").run();
     db.prepare("INSERT INTO sdk_sessions(content_session_id,memory_session_id,project,started_at,started_at_epoch,status) VALUES ('content','memory','test','2026-07-01T00:00:00Z',?,'active')").run(NOW);
     sync = makeSync(); recovery = sync.recovery;
@@ -277,6 +277,35 @@ describe('selected historical recovery', () => {
     expect(statusCalls).toBe(1); expect(pages.flat().map(op => JSON.parse(op.body).kind)).toEqual(['observation']);
     expect(state(held.id).items.every((item: any) => item.status === 'selected')).toBe(true);
     expect(state(eligible.id).status).toBe('complete');
+  });
+  describe('a selected top-of-mind observation waiting on the hub holdback', () => {
+    const scope: RecoveryScope = { ...SCOPE, project: '__top_of_mind__' };
+    const restart = () => { sync.stop(); sync = makeSync(); recovery = sync.recovery; };
+    async function selectHeldBackRecord() {
+      capabilities = ['top-of-mind-observations']; await sync.statusWithHubProbe();
+      const id = historical('__top_of_mind__');
+      const job = recovery.create({ scope, previewToken: recovery.preview(scope).previewToken }); resume(job.id);
+      return { id, jobId: job.id };
+    }
+    const sent = () => pages.flat().map(op => JSON.parse(op.body).origin_local_id);
+
+    it('stays selected while the hub does not hold it back, then goes once it does', async () => {
+      const { id, jobId } = await selectHeldBackRecord();
+      capabilities = []; restart(); statusCalls = 0;
+      await sync.flush();
+      expect(statusCalls).toBe(1); expect(sent()).toEqual([]);
+      expect(state(jobId)).toMatchObject({ status: 'running', items: [{ status: 'selected' }] });
+      capabilities = ['top-of-mind-observations']; restart();
+      await sync.flush();
+      expect(sent()).toEqual([id]); expect(state(jobId).status).toBe('complete');
+    });
+    it('asks the hub again after a restart when its saved snapshot was not accepted', async () => {
+      const { id, jobId } = await selectHeldBackRecord();
+      reject = true; await sync.flush(); expect(state(jobId).items[0].status).toBe('queued');
+      reject = false; pages = []; restart();
+      await sync.flush();
+      expect(sent()).toEqual([id]); expect(state(jobId).status).toBe('complete');
+    });
   });
   it('rejects a foreign device job and does not select another project', () => {
     historical(); historical('other'); const job = create();

@@ -80,6 +80,58 @@ describe('context budget retains the largest fitting timeline prefix', () => {
     expect(result.text.length).toBeLessThanOrEqual(CONTEXT_OUTPUT_LIMIT);
   });
 
+  it('keeps the complete newest handoff and as many older titles as fit alongside the same observations', () => {
+    const observations = [observation(1), observation(2)];
+    const summaries = Array.from({ length: 7 }, (_, i) => summary(i + 1));
+    const latest = summaries[0];
+    latest.created_at_epoch = observations[0].created_at_epoch;
+    latest.created_at = observations[0].created_at;
+    latest.completed = 'The export tests passed.';
+    latest.next_steps = 'Check Excel on Windows.';
+    latest.notes = 'Hold the release until the manual check passes.';
+    const cfg = { ...config, sessionCount: summaries.length, showLastSummary: true };
+    const workStateSection = 'Open work\n' + 'w'.repeat(2000);
+    const render = (sessionCount: number, full: boolean, reserveChars = 0, forHuman = false) =>
+      renderContextFromRows({ observations, summaries }, {
+        workStateSection, full, reserveChars, includeHealthWarning: false,
+      }, forHuman, scope({ ...cfg, sessionCount }));
+
+    // Space for exactly four titles with details. The work state is agent-only,
+    // so the preview has room to show the whole selection.
+    const expected = render(4, true).text;
+    const reserve = CONTEXT_OUTPUT_LIMIT - expected.length;
+    expect(reserve).toBeGreaterThan(0);
+    expect(expected).toContain(latest.notes);
+    expect(render(5, true).text.length).toBeGreaterThan(expected.length);
+    const result = render(7, false, reserve);
+    expect(result.text).toBe(expected);
+    expect(result.stats?.observation_count).toBe(observations.length);
+    expect(render(7, false, reserve, true).text).toBe(render(4, true, 0, true).text);
+    expect(render(7, false, reserve + 1).text).toBe(render(3, true).text);
+    const one = render(1, true).text;
+    expect(render(7, false, CONTEXT_OUTPUT_LIMIT - one.length).text).toBe(one);
+    latest.next_steps = 'Check LibreOffice on Linux.';
+    expect(render(7, false, reserve).text).toContain(latest.next_steps);
+  });
+
+  it('keeps the old title selection when even one complete handoff would displace observations', () => {
+    const observations = [observation(1), observation(2)];
+    const summaries = [summary(1), summary(2), summary(3)];
+    const latest = summaries[0];
+    latest.next_steps = 'x'.repeat(3000);
+    const cfg = { ...config, sessionCount: 3, showLastSummary: true };
+    const render = (reserveChars = 0) => renderContextFromRows({ observations, summaries }, {
+      includeHealthWarning: false, reserveChars,
+    }, false, scope(cfg)).text;
+    // A newer observation already suppresses these fields.
+    expect(render()).toBe(unlimited(observations, summaries, { ...cfg, showLastSummary: false }));
+    latest.created_at_epoch = observations[0].created_at_epoch;
+    latest.created_at = observations[0].created_at;
+    const onlyLatest = unlimited(observations, summaries, { ...cfg, sessionCount: 1 });
+    const reserve = CONTEXT_OUTPUT_LIMIT - onlyLatest.length + 1;
+    expect(render(reserve)).toBe(unlimited(observations, summaries, { ...cfg, showLastSummary: false }));
+  });
+
   it('refines a coarse reduction with logarithmically many render probes', () => {
     const items = Array.from({ length: 4096 }, (_, i) => i);
     let renders = 0;

@@ -157,7 +157,12 @@ def _read_numbered_snippet(root, path, start_line, end_line, *, full_end_line=No
         st = target.stat()
         if st.st_size > MAX_FILE_BYTES:
             return None, False, start_line, start_line
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        # Tree-sitter source rows count LF, not Unicode separators or bare CR.
+        # Normalize CRLF only and avoid adding a phantom line at EOF.
+        with target.open(encoding="utf-8", errors="replace", newline="") as source:
+            lines = source.read().replace("\r\n", "\n").split("\n")
+        if lines[-1] == "":
+            lines.pop()
     except OSError:
         return None, False, start_line, start_line
     if not lines:
@@ -222,7 +227,7 @@ def trace(
                 if len(raw_rows) == 5:
                     break
     else:
-        raw_rows = idx.rank(query, expand=False, include_stale=True)
+        raw_rows = idx.rank(query, expand=False, include_stale=True, allowed=visible)
 
     entry_points = []
     stale_files = []
@@ -330,7 +335,26 @@ def trace(
             if not body:
                 continue
             if len(body) > budget:
-                body = body[: max(200, budget - 20)] + "\n... (truncated)"
+                marker = (
+                    "\n... (truncated by character budget; "
+                    "read omitted code from disk before editing)"
+                )
+                # Keep complete numbered lines whenever possible. The range
+                # must describe the returned source, not the pre-budget span.
+                cut = body.rfind("\n", 0, budget - len(marker) + 1)
+                if cut > 0:
+                    body = body[:cut]
+                    actual_hi = actual_lo + body.count("\n")
+                else:
+                    # A single very long line may exhaust the entire budget.
+                    # Mark that line itself as incomplete, not just later lines.
+                    marker = (
+                        f"\n... (truncated within line {actual_lo} by character budget; "
+                        "read that line and omitted code from disk before editing)"
+                    )
+                    body = body[: budget - len(marker)]
+                    actual_hi = actual_lo
+                body += marker
                 truncated = True
             snippets.append(
                 {

@@ -7,6 +7,7 @@ import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { isWorkStateEnabled } from '../../shared/work-state-setting.js';
+import { isWorkerAutostartDisabled } from '../../shared/worker-autostart.js';
 import { mcpServerInstructions } from '../../shared/memory-instructions.js';
 import { repoIndexTraceEnabled } from '../../shared/repository-recall.js';
 import { homeRelativePath, rulesAndToolsFilePath } from '../../shared/claude-code-rules-import.js';
@@ -48,6 +49,7 @@ export function renderRulesAndToolsFile(fetchByIdSupported: boolean): string {
     workStateEnabled: isWorkStateEnabled(settings.CLAUDE_MEM_WORK_STATE_ENABLED),
     memoryInstructionsEnabled: settings.CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED !== 'false',
     repoIndexEnabled: fetchByIdSupported && repoIndexTraceEnabled(),
+    workerManagedExternally: isWorkerAutostartDisabled(settings),
   });
   return [
     strings.title,

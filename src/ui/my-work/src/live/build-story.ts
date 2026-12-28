@@ -32,7 +32,7 @@ export function storyChapters(story: Pick<BuildStory, 'paragraphs' | 'chapters'>
   }
   return chapters
 }
-const ENDS_A_SENTENCE = /[.!?…]["”’)\]]*$/
+const ENDS_A_SENTENCE = /[\p{Sentence_Terminal}…]["'\p{Final_Punctuation}\p{Close_Punctuation}]*$/u
 
 const MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)'
 /** "Nov 9", "Nov 9-10", "Oct 5-Nov 9", "Nov 9 10:07", then ": " and what happened. */

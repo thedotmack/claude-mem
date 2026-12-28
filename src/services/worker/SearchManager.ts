@@ -9,7 +9,7 @@ import { SessionStore } from '../sqlite/SessionStore.js';
 import { slowContextReadFields, type ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
 import type { ReplayEmbeddings } from '../vector/EmbeddingService.js';
-import { FormattingService, branchTag, tableCellText } from './FormattingService.js';
+import { FormattingService, branchTag, singleLineTitle, tableCellText } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
 import type { TimelineItem } from './TimelineService.js';
 import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult } from '../sqlite/types.js';
@@ -20,8 +20,9 @@ import { sanitizeToolErrorMetadataForExport } from '../../shared/tool-error-qual
 import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import { KEYWORD_FALLBACK_NOTICE, type MeaningSearchCoverage, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { epochMs } from '../../shared/epoch-ms.js';
+import { isCalendarDatePrefix } from '../../shared/date-bounds.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
-import { formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens, parseJsonArray } from '../../shared/timeline-formatting.js';
+import { createTimelineDateFormatters, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens, parseJsonArray } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
 import {
@@ -32,7 +33,7 @@ import type { SearchResults, StrategySearchResult, DateRange } from './search/in
 import { assertSearchHasQueryOrFilter } from './search/SearchOrchestrator.js';
 import { isCategoryRequested, type SearchCategory, type SearchFallbackReason } from './search/types.js';
 import { MeaningSearchUnavailableError } from './search/errors.js';
-import { projectReadKeysFor, requestedSearchProjects } from './search/project-where-filter.js';
+import { projectReadKeysFor } from './search/project-where-filter.js';
 import { hydrateViewerSearchRows } from './PaginationHelper.js';
 import { parseBranchHead, type BranchHead } from '../../utils/git-head.js';
 import { cutBranchScopeToStamped, resolveBranchScope, stampedCommitShas, type BranchScope } from '../git/branch-visibility.js';
@@ -46,6 +47,41 @@ import { paths } from '../../shared/paths.js';
  * (`progressive-search.ts`); the direct route keeps a wider but finite window.
  */
 const TIMELINE_MAX_DEPTH = 50;
+
+// A heading can recur in ranked results. Merging nonadjacent rows under its
+// first occurrence would move a lower-ranked match ahead of a better one.
+function groupAdjacent<T>(rows: T[], keyOf: (row: T) => string): [string, T[]][] {
+  const groups: [string, T[]][] = [];
+  for (const row of rows) {
+    const key = keyOf(row);
+    const last = groups.at(-1);
+    if (last && last[0] === key) last[1].push(row);
+    else groups.push([key, [row]]);
+  }
+  return groups;
+}
+
+function adjacentSearchDays<T extends { created_at: string }>(rows: T[]) {
+  const { formatDate } = createTimelineDateFormatters();
+  return groupAdjacent(rows, row => formatDate(row.created_at));
+}
+
+/** The saved fields in full: no other tool opens a summary, so text cut here could not be read. */
+function summaryAnchorDetails(summary: SessionSummarySearchResult): string[] {
+  const lines: string[] = [];
+  for (const [label, value] of [
+    ['Investigated', summary.investigated],
+    ['Learned', summary.learned],
+    ['Completed', summary.completed],
+    ['Next steps', summary.next_steps],
+    ['Notes', summary.notes],
+  ] as const) {
+    const text = value?.trim();
+    if (!text) continue;
+    lines.push(`> ${label}: ${singleLineTitle(text)}`);
+  }
+  return lines;
+}
 
 /**
  * Telemetry envelope for search_performed (see docs/public/telemetry.mdx).
@@ -201,6 +237,7 @@ export class SearchManager {
           const marker = isAnchor ? ' <- **ANCHOR**' : '';
 
           lines.push(`**🎯 #S${sess.id}** ${title}${branchTag(sess.branch)} (${formatDateTime(item.epoch)})${marker}`);
+          if (isAnchor) lines.push(...summaryAnchorDetails(sess));
           lines.push('');
         } else if (item.type === 'prompt') {
           if (tableOpen) {
@@ -408,7 +445,8 @@ export class SearchManager {
     vectorResults: SearchResults,
     observationOptions: any,
     options: any,
-    scope: { searchObservations: boolean; searchSessions: boolean; searchPrompts: boolean }
+    scope: { searchObservations: boolean; searchSessions: boolean; searchPrompts: boolean },
+    keywordMatchIds?: StrategySearchResult['keywordMatchIds'],
   ): Promise<SearchResults> {
     const limit = options.limit || SEARCH_CONSTANTS.DEFAULT_LIMIT;
     const readEpoch = epochMs;
@@ -416,7 +454,13 @@ export class SearchManager {
       dateOrder === 'date_desc'
         ? readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id
         : readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id;
-    const mergeByDate = <T extends { id: number; created_at_epoch: number }>(vectorRows: T[], keywordRows: T[]): T[] => {
+    const mergeByDate = <T extends { id: number; created_at_epoch: number }>(
+      category: SearchCategory, vectorRows: T[], keywordRows: T[],
+    ): T[] => {
+      // Deduplication keeps the vector row, so record its keyword match before the union.
+      if (keywordMatchIds) {
+        for (const row of keywordRows) keywordMatchIds[category].add(row.id);
+      }
       const rowsById = new Map<number, T>();
       for (const row of [...vectorRows, ...keywordRows]) {
         if (!rowsById.has(row.id)) rowsById.set(row.id, row);
@@ -426,17 +470,17 @@ export class SearchManager {
 
     return {
       observations: scope.searchObservations
-        ? mergeByDate(vectorResults.observations, this.contextReader
+        ? mergeByDate('observations', vectorResults.observations, this.contextReader
             ? await this.contextReader.searchObservations(query, { ...observationOptions, orderBy: dateOrder, limit })
             : this.sessionSearch.searchObservations(query, { ...observationOptions, orderBy: dateOrder, limit }))
         : vectorResults.observations,
       sessions: scope.searchSessions
-        ? mergeByDate(vectorResults.sessions, this.contextReader
+        ? mergeByDate('sessions', vectorResults.sessions, this.contextReader
             ? await this.contextReader.searchSessions(query, { ...options, orderBy: dateOrder, limit })
             : this.sessionSearch.searchSessions(query, { ...options, orderBy: dateOrder, limit }))
         : vectorResults.sessions,
       prompts: scope.searchPrompts
-        ? mergeByDate(vectorResults.prompts, this.contextReader
+        ? mergeByDate('prompts', vectorResults.prompts, this.contextReader
             ? await this.contextReader.searchUserPrompts(query, { ...options, orderBy: dateOrder, limit })
             : this.sessionSearch.searchUserPrompts(query, { ...options, orderBy: dateOrder, limit }))
         : vectorResults.prompts,
@@ -458,6 +502,9 @@ export class SearchManager {
   ): Promise<any> {
     if (args.deep !== undefined && ![true, false, 'true', 'false'].includes(args.deep)) {
       throw new AppError('deep must be true or false', 400, 'INVALID_SEARCH_REQUEST');
+    }
+    if (args.includeScores !== undefined && ![true, false, 'true', 'false'].includes(args.includeScores)) {
+      throw new AppError('includeScores must be true or false', 400, 'INVALID_SEARCH_REQUEST');
     }
     const state: ObservationSearchState = { status: 'not_requested' };
     const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer, vectorDeadlineMs);
@@ -511,10 +558,8 @@ export class SearchManager {
       : resolvedBranchScope !== undefined ? resolvedBranchScope
         : await this.branchScopeFor(branchHead);
     if (branchScope) options.branchScope = branchScope;
-    // Match the timeline's direct project scope in the viewer. Checkout
-    // searches read historical keys too, so they can reach pre-re-key rows.
-    const projects = viewer ? requestedSearchProjects(options.project, options.projects)
-      : projectReadKeysFor(this.sessionStore, options.project, options.projects);
+    // Like the timeline, include every project merged into the selection.
+    const projects = projectReadKeysFor(this.sessionStore, options.project, options.projects);
     if (projects.length > 0) {
       options.projects = projects;
     } else {
@@ -529,7 +574,11 @@ export class SearchManager {
     let strategy: SearchTelemetryEnvelope['search_strategy'] = query ? 'fts' : 'filter_only';
     let fallbackReason: SearchFallbackReason = 'none';
     let semanticMatches: SearchResults | undefined;
+    let semanticDistances: Record<SearchCategory, Map<number, number>> | undefined;
+    let keywordMatchIds: Record<SearchCategory, Set<number>> | undefined;
     let semanticIncomplete = false;
+    let windowNotice = '';
+    const includeScores = args.includeScores === true || args.includeScores === 'true';
 
     // `type` historically doubles as a document-category selector
     // ('observations' | 'sessions' | 'prompts'). But it is documented in the
@@ -569,13 +618,11 @@ export class SearchManager {
       options.offset = 0;
       options.limit = pageOffset + pageLimit;
     }
-    // Relevance uses a fixed voting window. Date-ordered vector searches
-    // expand their candidate pool on deeper pages and still page per kind.
-    // Choose before retrieval so keyword fallback uses the same page boundary.
     const dateOrdered = options.orderBy === 'date_desc' || options.orderBy === 'date_asc';
-    const pagesMergedIndex = (!textSearch || this.vectorSearch === null || !dateOrdered)
-      && format !== 'json' && format !== 'export' && !exactId && pageOffset > 0
+    const mixedTextIndex = format !== 'json' && format !== 'export' && !exactId
       && [searchObservations, searchSessions, searchPrompts].filter(Boolean).length > 1;
+    const fixedDateWindow = mixedTextIndex && dateOrdered && textSearch;
+    const pagesMergedIndex = mixedTextIndex && pageOffset > 0;
     const sqliteOptions = pagesMergedIndex ? { ...options, offset: 0, limit: pageOffset + pageLimit } : options;
 
     if (!textSearch) {
@@ -597,8 +644,10 @@ export class SearchManager {
       const offset = Number(options.offset || 0);
       const limit = options.limit ? Number(options.limit) : (dateOrdered ? SEARCH_CONSTANTS.DEFAULT_LIMIT : undefined);
       const end = limit === undefined ? undefined : offset + limit;
+      const pageEnd = end ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT;
+      const semanticLimit = SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES;
       const candidates = {
-        ...options, offset: 0, limit: end ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT,
+        ...options, offset: 0, limit: fixedDateWindow ? Math.min(pageEnd, semanticLimit) : pageEnd,
         query, searchType: category ?? 'all', obsType: effectiveObsType, concepts, files, hasToolError,
         orderBy: options.orderBy ?? 'relevance',
       };
@@ -610,7 +659,7 @@ export class SearchManager {
           // the already-resolved options.projects a second time.
           projects: normalized.projects,
           // Omitted-limit JSON searches historically expose the ranked window, or the page past it.
-          limit: end ?? Math.max(candidates.limit, SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES),
+          limit: fixedDateWindow ? semanticLimit : end ?? Math.max(candidates.limit, semanticLimit),
           // A typed relevance search ranks matches of any age, as its keyword
           // leg does; injection keeps the window (`recencyWindow`).
           ...(!dateOrdered && !recencyWindow && { ignoreDefaultRecencyWindow: true }),
@@ -626,6 +675,9 @@ export class SearchManager {
       if (vectorResult) {
         vectorUsed = true;
         const { results, semanticContinuation } = vectorResult;
+        if (fixedDateWindow && Object.values(results).some(rows => rows.length >= semanticLimit)) {
+          windowNotice = `Search by meaning reached its limit of ${semanticLimit} matches per kind. Keyword matches are still included. Try a narrower date range or sort by relevance.`;
+        }
         semanticMatches = semanticContinuation ? {
           observations: [...results.observations, ...semanticContinuation.observations],
           sessions: [...results.sessions, ...semanticContinuation.sessions],
@@ -642,6 +694,8 @@ export class SearchManager {
             keepSemanticWindow: limit === undefined,
           });
         ({ observations, sessions, prompts } = supplemented.results);
+        semanticDistances = supplemented.semanticDistances ?? vectorResult.semanticDistances;
+        keywordMatchIds = supplemented.keywordMatchIds;
         strategy = supplemented.strategy === 'sqlite' ? 'fts' : supplemented.strategy === 'hybrid' ? 'hybrid' : 'vector';
         // In relevance order 'hybrid' means both legs ranked rows; in date order
         // it means keywords refilled a category search by meaning left empty.
@@ -649,10 +703,12 @@ export class SearchManager {
 
         if (dateOrdered) {
           const pageOptions = { ...options, offset: 0, limit: end };
+          if (includeScores) keywordMatchIds ??= { observations: new Set(), sessions: new Set(), prompts: new Set() };
           ({ observations, sessions, prompts } = await this.mergeKeywordMatchesByDate(
             query, options.orderBy, { observations, sessions, prompts },
             { ...pageOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) },
             { ...pageOptions, files }, { searchObservations, searchSessions, searchPrompts },
+            includeScores ? keywordMatchIds : undefined,
           ));
         }
         // The mixed text index needs each ranked prefix until the kinds are combined.
@@ -717,7 +773,7 @@ export class SearchManager {
         }), observations);
       }
       if (searchSessions) {
-        sessions = pageWithExact(this.sessionSearch.searchSessions(undefined, exactOptions), sessions);
+        sessions = pageWithExact(this.sessionSearch.searchSessions(undefined, { ...exactOptions, files }), sessions);
       }
       if (searchPrompts) {
         prompts = pageWithExact(this.sessionSearch.searchUserPrompts(undefined, exactOptions), prompts);
@@ -761,8 +817,25 @@ export class SearchManager {
               };
             })
           : observations;
+        const attachScores = <T extends { id: number }>(category: SearchCategory, rows: T[]) => {
+          if (!includeScores) return rows;
+          const distMap = semanticDistances?.[category];
+          const kwSet = keywordMatchIds?.[category];
+          return rows.map(row => {
+            const rawDist = distMap?.get(row.id);
+            const hasSemantic = typeof rawDist === 'number' && Number.isFinite(rawDist);
+            const hasKeyword = !vectorUsed || (kwSet?.has(row.id) ?? false);
+            // Round to six decimal places so cosine distances serialize cleanly without float noise.
+            const semanticDistance = hasSemantic ? Math.round(rawDist * 1_000_000) / 1_000_000 : null;
+            const matchedBy = hasSemantic && hasKeyword ? 'both' : hasSemantic ? 'meaning' : 'keyword';
+            return { ...row, semanticDistance, matchedBy };
+          });
+        };
         return {
-          observations: exportedObservations, sessions, prompts, totalResults, query: query || '',
+          observations: attachScores('observations', exportedObservations),
+          sessions: attachScores('sessions', sessions),
+          prompts: attachScores('prompts', prompts),
+          totalResults, query: query || '',
           ...(keywordFailed && { keywordFailures }),
           ...(keywordFallback && { keywordFallback }),
         };
@@ -829,7 +902,7 @@ export class SearchManager {
       return {
         content: [{
           type: 'text' as const,
-          text: failureNotice || `No results found matching "${query || ''}"`
+          text: [failureNotice || `No results found matching "${query || ''}"`, windowNotice].filter(Boolean).join('\n')
         }],
         ...(keywordFailed && { isError: true }),
         ...(keywordFallback && { keywordFallback }),
@@ -837,13 +910,9 @@ export class SearchManager {
     }
 
     const cwd = process.cwd();
-    const resultsByDate = groupByDate(
-      limitedResults,
-      item => item.created_at,
-      // Date orders render their day groups in that order; relevance-ordered results keep the
-      // order in which each day's first (most relevant) result appears.
-      { order: options.orderBy === 'date_desc' ? 'desc' : options.orderBy === 'date_asc' ? 'asc' : 'first-seen' }
-    );
+    const resultsByDate = dateOrdered
+      ? groupByDate(limitedResults, item => item.created_at, { order: options.orderBy === 'date_desc' ? 'desc' : 'asc' })
+      : adjacentSearchDays(limitedResults);
 
     const lines: string[] = [];
     const observationCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'observation').length : observations.length;
@@ -851,32 +920,18 @@ export class SearchManager {
     const promptCount = resultCount - observationCount - sessionCount;
     if (keywordFailed) lines.push(failureNotice);
     lines.push(`Found ${resultCount} result(s) matching "${query || ''}" (${observationCount} obs, ${sessionCount} sessions, ${promptCount} prompts)`);
+    if (windowNotice) lines.push(windowNotice);
     lines.push('');
 
     for (const [day, dayResults] of resultsByDate) {
       lines.push(`### ${day}`);
       lines.push('');
 
-      const dateOrdered = options.orderBy === 'date_asc' || options.orderBy === 'date_desc';
-      const fileGroups: Array<{ file: string; rows: CombinedResult[] }> = [];
-      const groupsByFile = new Map<string, (typeof fileGroups)[number]>();
-      for (const result of dayResults) {
-        let file = 'General';
-        if (result.type === 'observation') {
-          file = extractFirstFile(result.data.files_modified, cwd, result.data.files_read);
-        }
-        // A date-ordered result can revisit a file. Only combine adjacent rows
-        // in that case, or the file heading would pull a later row out of order.
-        let group = dateOrdered ? fileGroups.at(-1) : groupsByFile.get(file);
-        if (group?.file !== file) {
-          group = { file, rows: [] };
-          fileGroups.push(group);
-          if (!dateOrdered) groupsByFile.set(file, group);
-        }
-        group.rows.push(result);
-      }
+      const fileGroups = groupAdjacent(dayResults, result => result.type === 'observation'
+        ? extractFirstFile(result.data.files_modified, cwd, result.data.files_read)
+        : 'General');
 
-      for (const { file, rows: fileResults } of fileGroups) {
+      for (const [file, fileResults] of fileGroups) {
         lines.push(`**${file}**`);
         lines.push(this.formatter.formatSearchTableHeader());
 
@@ -925,7 +980,7 @@ export class SearchManager {
     const { anchor, query, depth_before, depth_after, project, projects, platformSource, branchHead } = normalized;
     const branchScope = await this.branchScopeFor(branchHead);
     const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
-    const scope = { project, projects: readKeys, platformSource };
+    const scope = { project, projects: readKeys, platformSource, branchScope };
     // A record anchor supplies the default project for its surrounding context.
     // Explicit scopes win; timestamp-only anchors have no project to infer.
     const readKeysForAnchor = (anchorProject: string): string[] => readKeys.length > 0
@@ -1038,7 +1093,7 @@ export class SearchManager {
         timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project), branchScope);
       } else {
         const date = new Date(anchor);
-        if (isNaN(date.getTime())) {
+        if (isNaN(date.getTime()) || !isCalendarDatePrefix(anchor.trim())) {
           return {
             content: [{
               type: 'text' as const,
@@ -1143,10 +1198,7 @@ export class SearchManager {
       };
     }
 
-    // Relevance-ordered results: only add day headers, never
-    // reorder into chronological groups, or the most relevant match could
-    // print below a less relevant but more recent one.
-    const resultsByDate = groupByDate(results, obs => obs.created_at, { order: 'first-seen' });
+    const resultsByDate = adjacentSearchDays(results);
 
     const lines: string[] = [];
     if (keywordFallback) lines.push(KEYWORD_FALLBACK_NOTICE);

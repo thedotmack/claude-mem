@@ -531,6 +531,8 @@ export function reorderDecisionChains<T extends KeywordCandidateRow>(
     isExactMatch: boolean;
     qTopicToks?: readonly string[];
     wsCommon?: ReadonlySet<string>;
+    /** Report each independent order, even when the keyword hits already have that order. */
+    orderedChains?: number[][];
   },
 ): ScoredCandidateEntry<T>[] {
   if (entries.length <= 1) return [...entries];
@@ -638,6 +640,7 @@ export function reorderDecisionChains<T extends KeywordCandidateRow>(
   for (const { newerNonRegex, orderedChain } of plans) {
     if (newerNonRegex.some(({ index }) => protects.get(index)! > 1)) continue;
     const replacement = [...newerNonRegex, ...orderedChain];
+    options.orderedChains?.push(replacement.map(item => item.entry.row.id));
     const slots = replacement.map(item => item.index).sort((a, b) => a - b);
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i]!;

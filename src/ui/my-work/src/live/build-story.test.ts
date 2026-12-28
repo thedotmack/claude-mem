@@ -15,6 +15,15 @@ test('a story from 16.0.0 carries its chapters; an older one is read by where it
   ])
 })
 
+test('older stories keep sentences with localized punctuation under their heading', () => {
+  const paragraphs = ['准备就绪。', '测试结果', '全部通过！', '「次は何をしますか？」', '下一步', '开始发布。']
+  assert.deepEqual(storyChapters({ paragraphs }), [
+    { heading: null, paragraphs: ['准备就绪。'] },
+    { heading: '测试结果', paragraphs: ['全部通过！', '「次は何をしますか？」'] },
+    { heading: '下一步', paragraphs: ['开始发布。'] },
+  ])
+})
+
 test('a heading that starts with a date splits into the date and what happened', () => {
   assert.deepEqual(datedHeading('Nov 9-10: ponytail test-suite review'), { date: 'Nov 9-10', title: 'ponytail test-suite review' })
   assert.deepEqual(datedHeading('Oct 5-Nov 9: gateway, My Work, gallery'), { date: 'Oct 5-Nov 9', title: 'gateway, My Work, gallery' })

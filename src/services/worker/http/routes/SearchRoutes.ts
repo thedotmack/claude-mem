@@ -12,7 +12,7 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { DATE_ONLY_PATTERN } from '../../../../shared/local-date-bound.js';
-import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { resolveDateBound, wholePeriodDay } from '../../../../shared/date-bounds.js';
 import { epochMs } from '../../../../shared/epoch-ms.js';
 import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
@@ -58,6 +58,7 @@ import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
 interface ContextInjectRequest {
   projects: string[];
+  checkoutProjects?: string[];
   platformSource: string | undefined;
   forHuman: boolean;
   full: boolean;
@@ -119,7 +120,8 @@ import { captureEvent } from '../../../telemetry/telemetry.js';
 import { telemetryBuffer } from '../../../telemetry/buffer.js';
 import { proTrialLine } from '../../../../shared/pro-promo.js';
 import { CONTEXT_OUTPUT_LIMIT } from '../../../context/ContextBudget.js';
-import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
+import { fetchTeamBrief, formatTeamBrief, teamBrainConnection, teamBriefReserveChars } from '../../../../shared/teambrain.js';
+import { teamBriefOn } from '../../../../shared/folder-context.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
@@ -195,6 +197,7 @@ const SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS = 500;
 // Drex retrieval's budget when the caller names none. The prompt hook always
 // sends budgetMs; this keeps another caller inside the hook's default 10 s.
 const DREX_RETRIEVAL_DEFAULT_BUDGET_MS = 8_000;
+const CONTEXT_INJECT_TEAM_BRIEF_TIMEOUT_MS = 2_000;
 
 const archiveTurnSchema = z.object({
   project: z.string().trim().min(1).max(512),
@@ -239,6 +242,7 @@ const semanticContextSchema = z.object({
   // it on its own clock (a remote CLAUDE_MEM_WORKER_URL may have clock skew). The
   // hook never waits longer than its session-init ceiling, so a larger value is invalid.
   budgetMs: z.number().int().nonnegative().max(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX).optional(),
+  includeScores: z.boolean().optional(),
 }).passthrough();
 
 // A remote checkout root is a lexical anchor for files only. Never use it
@@ -408,10 +412,10 @@ export class SearchRoutes extends BaseRouteHandler {
     return false;
   }
 
-  private async readWorkStateEntries(projects: string[]): Promise<WorkStateEntry[]> {
+  private async readWorkStateEntries({ projects, checkoutProjects }: ContextInjectRequest): Promise<WorkStateEntry[]> {
     const store = this.searchManager.getSessionStore();
-    if (this.contextReader) return this.contextReader.workState(projects, store.getLocalSyncDeviceId());
-    return store.getWorkStateEntries(projects);
+    if (this.contextReader) return this.contextReader.workState(projects, store.getLocalSyncDeviceId(), checkoutProjects);
+    return store.getWorkStateEntries(projects, undefined, checkoutProjects);
   }
 
   getMeaningSearchStatus() {
@@ -642,9 +646,21 @@ export class SearchRoutes extends BaseRouteHandler {
 
   private handleDumbSearch = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     this.progressiveSearch ??= new ProgressiveMemorySearch(this.searchManager, this.searchManager.getSessionStore());
-    const { projects, ...input } = req.body ?? {};
+    const { projects, cwd, ...input } = req.body ?? {};
+    // A host that cannot run the project resolver itself (the wire gateway's
+    // hidden memory_search) sends its agent's folder instead: search the keys
+    // that checkout reads, as /api/context/inject does for a cwd. Resolving it
+    // runs `git` there, so another browser page must not choose it.
+    let scope = projects;
+    if (scope === undefined && input.project === undefined && typeof cwd === 'string' && cwd.trim()) {
+      if (isForeignBrowserRead(req)) {
+        res.status(403).json({ error: 'Searching by folder from another browser page is not allowed.' });
+        return;
+      }
+      scope = this.contextReader ? await this.contextReader.projectsForCwd(cwd) : getProjectContext(cwd).allProjects;
+    }
     try {
-      res.json(progressiveSearchToolResult(await this.progressiveSearch.run(input as ProgressiveSearchInput, projects)));
+      res.json(progressiveSearchToolResult(await this.progressiveSearch.run(input as ProgressiveSearchInput, scope)));
     } catch (error) {
       logger.warn('HTTP', 'Progressive memory search failed', { projectCount: Array.isArray(projects) ? projects.length : projects ? 1 : 0 }, error instanceof Error ? error : new Error(String(error)));
       res.json(progressiveSearchToolError(error));
@@ -671,6 +687,9 @@ export class SearchRoutes extends BaseRouteHandler {
       : (query.filePath === undefined && typeof rawFilePath === 'string' && rawFilePath.includes(','))
         ? rawFilePath.split(',')[0].trim()
         : rawFilePath;
+    if (typeof filePath !== 'string' || filePath.trim() === '') {
+      return this.badRequest(res, 'A non-empty filePath or files parameter is required.');
+    }
 
     const { observations, sessions, usedVector, keywordFallback } = await orchestrator.findByFile(filePath, query);
     const totalResults = observations.length + sessions.length;
@@ -748,6 +767,14 @@ export class SearchRoutes extends BaseRouteHandler {
   });
 
   private handleContextPreview = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    // The preview renders stored memory (observation text, summaries, timeline),
+    // so a co-resident localhost page must not read it. Same read-origin guard
+    // as /api/search/status and /api/context/inject: hooks, the CLI and the
+    // viewer's same-origin fetch send no foreign browser headers and keep working.
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Context preview is only available to the worker\'s own viewer' });
+      return;
+    }
     const projectName = req.query.project as string;
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
 
@@ -799,6 +826,20 @@ export class SearchRoutes extends BaseRouteHandler {
   }
 
   private handleContextInject = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const finish = this.contextReader?.beginInjection?.();
+    if (!finish) return this.injectContext(req, res);
+    req.once('aborted', finish);
+    res.once('close', finish);
+    try {
+      await this.injectContext(req, res);
+    } finally {
+      req.off('aborted', finish);
+      res.off('close', finish);
+      finish();
+    }
+  });
+
+  private async injectContext(req: Request, res: Response): Promise<void> {
     // `cwd` below is resolved through getProjectContext, which runs `git` in it
     // (findGitRepoRoot), so another browser page must not choose it, even with
     // a no-cors fetch that sends no Origin. Hooks, the CLI and the MCP tool
@@ -850,6 +891,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }
     const forHuman = req.query.colors === 'true';
     const full = req.query.full === 'true';
+    const includeTeamBrief = !forHuman && req.query.includeTeamBrief === 'true';
     // Per-session hook notices are not part of the reusable cached body.
     const rawReserve = Number(req.query.reserveChars ?? 0);
     const reserveChars = Number.isFinite(rawReserve)
@@ -888,20 +930,23 @@ export class SearchRoutes extends BaseRouteHandler {
     const invalidationGenerationAtStart = this.contextCache?.invalidationGenerationNow?.();
     // A queued re-render that starts after this one must win, even if it finishes first.
     const renderSequenceAtStart = this.contextCache?.beginRenderSequence?.();
+    const checkoutProjects = req.query.checkoutProject === undefined ? undefined : parseProjectList(req.query.checkoutProject);
     const standingRules = forHuman || req.query.omitSavedRules === 'true' ? null : this.offerStandingRules({
       cwd: hostCwd,
       // The timeline's projects can span every repository, so they only count
       // as this checkout's keys when they are: resolved from its cwd, or one.
-      checkoutKeys: req.query.checkoutProject !== undefined ? parseProjectList(req.query.checkoutProject)
-        : projectsComeFromCwd || projects.length === 1 ? projects : [],
+      checkoutKeys: checkoutProjects ?? (projectsComeFromCwd || projects.length === 1 ? projects : []),
       sessionId: SearchRoutes.firstString(req.query.sessionId)?.trim() || undefined,
       contextRestarted: req.query.contextRestarted === 'true',
     });
     // The project's own mode picks the renderer's types and keys the cached variant.
     const projectMode = requestProjectModeId(hostCwd || undefined, typeof req.query.projectMode === 'string' ? req.query.projectMode : undefined);
+    const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode, checkoutProjects);
     let rendered: ContextInjectRender;
     try {
-      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
+      const request: ContextInjectRequest = { projects, checkoutProjects: keys.checkoutProjects, platformSource, forHuman, full,
+        cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage,
+        reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
@@ -944,9 +989,8 @@ export class SearchRoutes extends BaseRouteHandler {
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
-        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode);
         if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
-          await this.contextCache.warmVariant(keys, rendered.readKeys);
+          await this.contextCache.warmVariant(keys, rendered.readKeys, renderSequenceAtStart);
         } else {
           await this.contextCache.recordLiveRender(
             keys,
@@ -967,6 +1011,29 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     }
 
+    let responseBody = fillContextPlaceholders(rendered.body, respondedAtEpochMs);
+    if (includeTeamBrief) {
+      const settings = this.getCachedSettings();
+      const teamSettings = {
+        CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
+        CLAUDE_MEM_TEAMBRAIN_TEAM_ID: process.env.CLAUDE_MEM_TEAMBRAIN_TEAM_ID ?? settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID,
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: process.env.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN,
+        CLAUDE_MEM_CLOUD_SYNC_USER_ID: process.env.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
+        CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: process.env.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE ?? settings.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE,
+      };
+      const teamBrain = teamBrainConnection(teamSettings);
+      const briefProject = projects[projects.length - 1];
+      if (teamBrain && briefProject && teamBriefOn(teamSettings, briefProject)) {
+        const briefResult = await fetchTeamBrief(teamBrain, briefProject, CONTEXT_INJECT_TEAM_BRIEF_TIMEOUT_MS, teamBrain.teamId || undefined);
+        const briefSection = briefResult.ok
+          ? formatTeamBrief(briefResult.value)
+          : `[claude-mem] TeamBrain brief unavailable: ${briefResult.reason}`;
+        if (briefSection) {
+          responseBody = responseBody ? `${responseBody}\n\n${briefSection}` : briefSection;
+        }
+      }
+    }
+
     if (standingRules?.sessionId) {
       const { sessionId, rules } = standingRules;
       const shownRules = (rendered.shownStandingRuleIndexes ?? []).map(index => rules[index]);
@@ -974,8 +1041,8 @@ export class SearchRoutes extends BaseRouteHandler {
       res.once('finish', () => this.sessionRules.recordSessionStart(sessionId, shownRules));
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.send(fillContextPlaceholders(rendered.body, respondedAtEpochMs));
-  });
+    res.send(responseBody);
+  }
 
   /**
    * Re-render one cached variant (ContextCacheService). Same body the live
@@ -985,6 +1052,7 @@ export class SearchRoutes extends BaseRouteHandler {
   async renderContextVariant(keys: ContextCacheKeys): Promise<ContextVariantRender> {
     const rendered = await this.renderContextInjectBody({
       projects: keys.projects,
+      checkoutProjects: keys.checkoutProjects,
       cwd: keys.cwd,
       projectMode: keys.mode,
       platformSource: keys.platformSource === ALL_PLATFORM_SOURCES_CACHE_KEY ? undefined : keys.platformSource,
@@ -1022,7 +1090,7 @@ export class SearchRoutes extends BaseRouteHandler {
     );
     const workStateSection = request.compactionNote ? request.compactionNote.text : forHuman || !workStateEnabled
       ? ''
-      : buildWorkStateContextSection(await this.readWorkStateEntries(projects), 'placeholders');
+      : buildWorkStateContextSection(await this.readWorkStateEntries(request), 'placeholders');
     const withWorkState = (text: string): string =>
       workStateSection && text ? `${workStateSection}\n\n${text}` : workStateSection || text;
 
@@ -1107,7 +1175,7 @@ export class SearchRoutes extends BaseRouteHandler {
       if (!history || history.prompts.length === 0) return ordinary;
       const settings = this.getCachedSettings();
       const workStateEntries = isWorkStateEnabled(process.env.CLAUDE_MEM_WORK_STATE_ENABLED ?? settings.CLAUDE_MEM_WORK_STATE_ENABLED)
-        ? await this.readWorkStateEntries(request.projects)
+        ? await this.readWorkStateEntries(request)
         : [];
       const now = Date.now();
       const maxBodyChars = fillContextPlaceholders(ordinary.body, now).length;
@@ -1147,19 +1215,28 @@ export class SearchRoutes extends BaseRouteHandler {
     let projects = SearchRoutes.parseProjectsParam(req.body?.projects ?? req.query.projects);
     const limit = Math.min(Math.max(parseInt(String(req.body?.limit || req.query.limit || '5'), 10) || 5, 1), SEMANTIC_CONTEXT_MAX_LIMIT);
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
+    const includeScores = req.body?.includeScores === true;
+    const emptyReply = includeScores ? { context: '', count: 0, hits: [] as unknown[] } : { context: '', count: 0 };
 
     if (!query || query.length < SEMANTIC_CONTEXT_MIN_QUERY_CHARS) {
-      res.json({ context: '', count: 0 });
+      res.json(emptyReply);
       return;
     }
 
     // Resolve the same checkout keys as /api/context/inject when none were named.
     const hostCwd = typeof req.body?.cwd === 'string' ? req.body.cwd.trim() : '';
     if (hostCwd) {
+      // Resolving the checkout runs `git` in that folder (findGitRepoRoot), so
+      // another browser page must not choose it, even with a no-cors fetch that
+      // sends no Origin. A page that names a project itself still gets its read.
+      if (!project && projects.length === 0 && isForeignBrowserRead(req)) {
+        res.status(403).json({ error: 'Resolving a project from a folder from another browser page is not allowed.' });
+        return;
+      }
       const excludedProjects = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS
         ?? this.getCachedSettings().CLAUDE_MEM_EXCLUDED_PROJECTS;
       if (isProjectExcluded(hostCwd, excludedProjects)) {
-        res.json({ context: '', count: 0 });
+        res.json(emptyReply);
         return;
       }
       if (!project && projects.length === 0) {
@@ -1212,6 +1289,7 @@ export class SearchRoutes extends BaseRouteHandler {
         ...observationFilters,
         limit: String(candidateLimit),
         format: 'json',
+        ...(includeScores ? { includeScores: true } : {}),
       }, undefined, {
         recencyWindow: true,
         ...(req.body.budgetMs === undefined ? {} : {
@@ -1297,7 +1375,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }
 
     if (!observations.length) {
-      res.json({ context: '', count: 0 });
+      res.json(emptyReply);
       return;
     }
 
@@ -1312,6 +1390,20 @@ export class SearchRoutes extends BaseRouteHandler {
     }
     const matches = observations.slice(0, limit);
     const count = useSessionCap ? matches.length : observations.length;
+    const scoreHits = includeScores
+      ? matches.map(obs => {
+        const scored = obs as ObservationSearchResult & {
+          semanticDistance?: number | null;
+          matchedBy?: 'meaning' | 'keyword' | 'both';
+        };
+        return {
+          id: obs.id,
+          type: obs.type,
+          semanticDistance: scored.semanticDistance ?? null,
+          matchedBy: scored.matchedBy ?? 'keyword',
+        };
+      })
+      : undefined;
     const format = SearchRoutes.firstString(req.body?.format) ?? SearchRoutes.firstString(req.query.format);
     if (format === 'index') {
       // Progressive disclosure: one line per match, expanded on demand. Costs a
@@ -1325,7 +1417,7 @@ export class SearchRoutes extends BaseRouteHandler {
         lines.push(`- #${obs.id} ${indexTitle || 'Observation'}${indexSubtitle ? ` — ${indexSubtitle}` : ''} (${date})`);
       }
       lines.push('', 'For relevant hits, inspect timeline around the matching IDs, then call get_observations only for selected details.');
-      res.json({ context: lines.join('\n'), count });
+      res.json({ context: lines.join('\n'), count, ...(scoreHits !== undefined ? { hits: scoreHits } : {}) });
       return;
     }
 
@@ -1335,7 +1427,7 @@ export class SearchRoutes extends BaseRouteHandler {
       date: obs.created_at?.slice(0, 10) || '',
     })));
 
-    res.json({ context, count });
+    res.json({ context, count, ...(scoreHits !== undefined ? { hits: scoreHits } : {}) });
   });
 
   /** Drex for per-prompt retrieval when CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL is `drex` and a key is set, else null: search. */
@@ -1520,7 +1612,7 @@ export class SearchRoutes extends BaseRouteHandler {
           throw new AppError(`${key} must be a single date string`, 400, 'INVALID_DATE');
         }
         // Only assume a shared calendar on direct loopback requests.
-        const localDay = DATE_ONLY_PATTERN.test(value.trim()) && req.socket && isLocalhost(req)
+        const localDay = DATE_ONLY_PATTERN.test(wholePeriodDay(value.trim(), boundary)) && req.socket && isLocalhost(req)
           && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req);
         const epoch = resolveDateBound(value, boundary, localDay ? 'local' : 'utc');
         // Pass the same explicit timestamps as the viewer to every search path.

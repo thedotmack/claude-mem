@@ -10,7 +10,7 @@ import { upsertToolUse } from '../../../src/services/sqlite/tool-uses.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../../src/shared/observer-work-policy.js';
-import { inspectSessionObserverCoverage, isToolUseCommitted, summarizeObserverGaps } from '../../../src/services/sqlite/observer-coverage.js';
+import { coverageSessionKey, inspectSessionObserverCoverage, isToolUseCommitted, summarizeObserverGaps } from '../../../src/services/sqlite/observer-coverage.js';
 
 /** Run `claude-mem observer gaps --json ...` against a database file and return its parsed report. */
 async function observerGapsJson(args: string[], dbPath: string, settingsPath: string): Promise<any> {
@@ -46,6 +46,20 @@ function insertToolUse(db: Database, row: Record<string, unknown>) {
 }
 
 describe('observer-coverage', () => {
+  it('matches legacy observation links by normalized platform even when tool IDs overlap', () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const row = { tool_use_id: 'call-1', content_session_id: 'shared', created_at_epoch: 1_700_000_000_000 };
+      insertToolUse(store.db, { ...row, platform_source: 'codex', observation_id: 11 });
+      expect(isToolUseCommitted(store.db, 'claude', 'shared', 'call-1')).toBe(false);
+      insertToolUse(store.db, { ...row, platform_source: 'claude-code', observation_id: 12 });
+      expect(isToolUseCommitted(store.db, 'claude', 'shared', 'call-1')).toBe(true);
+      expect(isToolUseCommitted(store.db, 'cursor', 'shared', 'call-1')).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
   it('preserves response-only classification for large, empty and NUL-containing bodies', () => {
     const store = new SessionStore(':memory:');
     try {
@@ -66,6 +80,58 @@ describe('observer-coverage', () => {
       store.db.exec('PRAGMA foreign_keys = OFF');
       store.db.exec('DROP TABLE sdk_sessions');
       expect(inspectSessionObserverCoverage(store.db, settings, query).counts).toEqual(expected);
+      expect(summarizeObserverGaps(store.db, settings, { nowMs }).sessions[0]).toMatchObject({
+        gapCount: 4, sourceIncompleteCount: 2,
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('counts every session after the display limit and keeps overlapping tool IDs scoped to their platform', () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const settings = SettingsDefaultsManager.getAllDefaults();
+      const nowMs = 1_700_000_600_000;
+      const expired = nowMs - LIVE_OBSERVER_MAX_AGE_MS - 1000;
+      const claude = store.createSDKSession('shared', 'proj-a', 'start', undefined, 'claude');
+      const codex = store.createSDKSession('shared', 'proj-b', 'start', undefined, 'codex');
+      store.saveUserPrompt('shared', 3, '  ', claude);
+      store.db.run('INSERT INTO private_prompt_turns (session_db_id, prompt_number, created_at_epoch) VALUES (?, 2, ?)', [claude, expired]);
+      store.markCommittedToolUses({ platformSource: 'claude', contentSessionId: 'shared', toolUseIds: ['saved'] });
+      const first = { content_session_id: 'shared', platform_source: 'claude', session_db_id: claude };
+      const second = { content_session_id: 'shared', platform_source: 'codex', session_db_id: codex, project: 'proj-b' };
+      insertToolUse(store.db, { ...first, tool_use_id: 'early', created_at_epoch: expired });
+      insertToolUse(store.db, { ...second, tool_use_id: 'saved', created_at_epoch: expired + 1 });
+      insertToolUse(store.db, { ...first, tool_use_id: 'saved', created_at_epoch: expired + 2 });
+      insertToolUse(store.db, { ...first, tool_use_id: 'private', session_db_id: 999, prompt_number: 2, created_at_epoch: expired + 3 });
+      insertToolUse(store.db, { ...second, tool_use_id: 'claimed', prompt_number: 2, created_at_epoch: expired + 4 });
+      insertToolUse(store.db, { ...first, tool_use_id: 'blank', prompt_number: 3, created_at_epoch: expired + 5 });
+      insertToolUse(store.db, { ...first, tool_use_id: 'late', created_at_epoch: expired + 6 });
+      insertToolUse(store.db, { ...first, tool_use_id: 'claimed', created_at_epoch: expired + 7 });
+
+      const query = { nowMs, inFlightToolUseIds: new Map([[coverageSessionKey('claude', 'shared'), new Set(['claimed'])]]) };
+      const newest = {
+        contentSessionId: 'shared', platformSource: 'claude', project: 'proj-a',
+        gapCount: 2, pendingCount: 1, policySkippedCount: 2, sourceIncompleteCount: 0,
+        earliestGapEpochMs: expired, latestGapEpochMs: expired + 6,
+      };
+      const older = {
+        contentSessionId: 'shared', platformSource: 'codex', project: 'proj-b',
+        gapCount: 2, pendingCount: 0, policySkippedCount: 0, sourceIncompleteCount: 0,
+        earliestGapEpochMs: expired + 1, latestGapEpochMs: expired + 4,
+      };
+      expect(summarizeObserverGaps(store.db, settings, { ...query, limit: 1 })).toEqual({
+        totalGapCount: 4, sessions: [newest], truncated: true,
+      });
+      expect(summarizeObserverGaps(store.db, settings, query)).toEqual({
+        totalGapCount: 4, sessions: [newest, older], truncated: false,
+      });
+      expect(summarizeObserverGaps(store.db, settings, {
+        ...query, platformSource: 'codex', sinceEpochMs: expired + 4,
+      })).toEqual({
+        totalGapCount: 1, sessions: [{ ...older, gapCount: 1, earliestGapEpochMs: expired + 4 }], truncated: false,
+      });
     } finally {
       store.close();
     }
@@ -109,7 +175,9 @@ describe('observer-coverage', () => {
     };
     const report = inspectSessionObserverCoverage(store.db, settings, {
       platformSource: 'claude-code', contentSessionId: 'sess-1', limit: 1, nowMs,
-      inFlightToolUseIds: new Set(['tu-inflight-6m']),
+      inFlightToolUseIds: new Map([
+        [coverageSessionKey('claude', 'sess-1'), new Set(['tu-inflight-6m', 'tu-committed', 'tu-legacy-obs'])],
+      ]),
     });
     expect(isToolUseCommitted(store.db, 'claude-code', 'sess-1', 'tu-legacy-obs')).toBe(true);
     expect(report.counts).toEqual({ committed: 2, pending: 2, policy_skipped: 9, source_incomplete: 2, unobserved_gap: 2 });

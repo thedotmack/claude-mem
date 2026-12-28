@@ -12,7 +12,7 @@ import {
   type CodexAppServerTurnResult,
 } from './CodexAppServerClient.js';
 import { CodexAppServerPool, boundedInteger } from './CodexAppServerPool.js';
-import { ClassifiedProviderError, CODEX_AUTH_FROM_EXIT_TEXT_CODE, CODEX_COOLDOWN_REFUSAL_CODE, CODEX_LOGIN_REQUIRED_CODE, isClassified } from './provider-errors.js';
+import { ClassifiedProviderError, CODEX_AUTH_FROM_EXIT_TEXT_CODE, CODEX_COOLDOWN_REFUSAL_CODE, CODEX_LOGIN_REQUIRED_CODE, isClassified, type PaidSendOutcome } from './provider-errors.js';
 import type { PaidSendBudget } from './paid-send-budget.js';
 import { resolveLlmTimeoutMs, withRetry } from './retry.js';
 import {
@@ -33,6 +33,8 @@ import {
 import { OBS_PROMPT_FIELD_MAX_CHARS, type ObservationPromptParts } from '../../sdk/prompts.js';
 import { observationMetadata, queuedObservationPrompt, boundObservationPrompt } from './codex-observation-prompt.js';
 import { extendObservationPrompt } from './observation-batch.js';
+import { LIVE_OBSERVER_MAX_SESSION_MESSAGES } from '../../shared/observer-work-policy.js';
+import { observationFieldMaxChars } from './context-window.js';
 import { logger } from '../../utils/logger.js';
 
 interface CodexConfig {
@@ -132,7 +134,7 @@ const CODEX_REQUEST_REMEDY =
   + "(leave them empty for Codex's defaults) and update the Codex CLI.";
 
 const CODEX_ISOLATION_REMEDY =
-  'Codex loaded instructions or MCP servers that the memory observer cannot switch off. Remove them from '
+  'Codex loaded instructions, hooks or MCP servers that the memory observer cannot switch off. Remove them from '
   + 'your Codex configuration, update the Codex CLI, or choose another observer provider.';
 
 /**
@@ -167,6 +169,7 @@ export function classifyCodexError(cause: unknown): ClassifiedProviderError {
   let kind: CodexErrorKind = 'transient';
   let action: string | undefined;
   let verdictCode: string | undefined;
+  let paidSendOutcome: PaidSendOutcome | undefined;
   const decidingText = codexDecidingText(message);
   if (code === CODEX_NO_AGENT_MESSAGE_CODE || code === CODEX_MALFORMED_OUTPUT_CODE) {
     // A completed, billed turn whose output was missing or malformed: an
@@ -182,6 +185,9 @@ export function classifyCodexError(cause: unknown): ClassifiedProviderError {
   } else if (code === CODEX_ISOLATION_UNATTESTED_CODE) {
     kind = 'setup_required';
     action = CODEX_ISOLATION_REMEDY;
+    // A setup error normally means nothing was sent, which refunds the paid
+    // send. A turn already under way must keep its charge.
+    if ((cause as { turnMayBeBilled?: unknown }).turnMayBeBilled === true) paidSendOutcome = 'ambiguous';
   } else if (structuredKind && structuredKind !== CODEX_REFUSED_REQUEST) {
     kind = structuredKind;
   } else if (isCodexSignaledExit(cause, message)) {
@@ -227,6 +233,7 @@ export function classifyCodexError(cause: unknown): ClassifiedProviderError {
   }
   return new ClassifiedProviderError(codexStoredMessage(message), {
     kind, cause, ...(action ? { action } : {}), ...(verdictCode ? { code: verdictCode } : {}),
+    ...(paidSendOutcome ? { paidSendOutcome } : {}),
   });
 }
 
@@ -312,11 +319,21 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     return undefined;
   }
 
+  // Behind a slow turn, optional per-field model calls can consume the
+  // five-minute live window before the next FIFO batch gets a chance. Use
+  // the ordinary bounded, image-stripped head/tail rendering under pressure.
+  // Keep manual recovery and its previewed paid-send budget unchanged.
+  protected override preferBoundedFields(session: ActiveSession, settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)): boolean {
+    if (session.transientMessageSource || session.fixedPaidSendBudget) return false;
+    const depth = boundedInteger(settings.CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG, 0, LIVE_OBSERVER_MAX_SESSION_MESSAGES);
+    return depth >= 2 && this.sessionManager.getPendingMessageCount(session.sessionDbId) >= depth;
+  }
+
   /**
    * A Codex backlog would pay one round trip, and one full history replay on
    * a fresh ephemeral thread, per observation. Claim the queued observations
-   * already at the FIFO head that share this one's prompt number, agent and
-   * cwd into the same turn, within a count and character budget, without
+   * that come next for this one's prompt number, agent and cwd into the same
+   * turn, passing over other agents' events, within a count and character budget, without
    * waiting for more. The claimed ids ride on the session, so the normal
    * confirm/reset acknowledges or preserves the whole batch.
    */
@@ -324,19 +341,26 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     const configuredChars = boundedInteger(settings.CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS, 32_000, 128_000);
     const maxChars = configuredChars >= 4_000 ? configuredChars : 32_000;
+    const bounded = this.preferBoundedFields(session, settings);
+    const fieldLimit = bounded ? observationFieldMaxChars(session.observerContextWindowTokens) : OBS_PROMPT_FIELD_MAX_CHARS;
     return extendObservationPrompt(first, {
       count: boundedInteger(settings.CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE, 8, 32),
       firstPrompt: boundObservationPrompt(prompt, maxChars, observationMetadata(first)),
-      claim: accepts => session.transientMessageSource
+      claim: (accepts, mayPassOver) => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
-        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
-      render: queuedObservationPrompt,
-      // Do not add an oversized field that would need its own compression pass.
-      needsOwnPass: candidate => [candidate.tool_input, candidate.tool_response].some(field =>
-        (JSON.stringify(field, null, 2) ?? '').length > OBS_PROMPT_FIELD_MAX_CHARS),
-      fits: (addition, combined, candidate) =>
-        Math.max(JSON.stringify([candidate.tool_input, candidate.tool_response]).length, addition.length)
-          + combined.length + 2 <= maxChars,
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts, mayPassOver),
+      render: candidate => queuedObservationPrompt(candidate, fieldLimit),
+      // Keep media isolated. A bounded addition must still fit the batch.
+      needsOwnPass: candidate => {
+        if (bounded) return !!candidate.mediaRefs?.length;
+        return [candidate.tool_input, candidate.tool_response].some(field =>
+          (JSON.stringify(field, null, 2) ?? '').length > OBS_PROMPT_FIELD_MAX_CHARS);
+      },
+      fits: (addition, combined, candidate) => {
+        const size = bounded ? addition.length
+          : Math.max(JSON.stringify([candidate.tool_input, candidate.tool_response]).length, addition.length);
+        return size + combined.length + 2 <= maxChars;
+      },
     });
   }
 
@@ -480,6 +504,14 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
           },
         });
       } catch (error) {
+        // Acknowledging turn/interrupt does not prove the child can run a new turn.
+        // Retire it while the slot is still exclusively held. Caller cancellation
+        // and pool shutdown are not evidence of a stalled process.
+        if (attemptSignal.aborted && !admittedSignal.aborted) {
+          await client.recycle().catch(() => {
+            logger.warn('SDK', 'Timed-out Codex observer client cleanup failed');
+          });
+        }
         if (attemptSignal.aborted || isClassified(error)) throw error;
         throw classifyCodexError(error);
       }

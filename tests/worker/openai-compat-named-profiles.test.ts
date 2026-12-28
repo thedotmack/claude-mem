@@ -18,6 +18,7 @@ import {
   resolveOpenAICompatFallbackConfig,
 } from '../../src/services/worker/openai-compat-failover.js';
 import { resetKeyPoolStateForTesting } from '../../src/shared/api-key-pool.js';
+import { parseOpenAICompatProfiles } from '../../src/shared/openai-compat-profiles.js';
 import { observerProviderCheck } from '../../src/npx-cli/commands/doctor.js';
 import { instantiateServerGenerationProvider } from '../../src/server/runtime/create-server-service.js';
 
@@ -591,5 +592,107 @@ describe('openai-compat named profiles (failover, doctor, server parity)', () =>
         else process.env[key] = val;
       }
     }
+  });
+
+  test('expands secondary profile fallbackModels on the secondary endpoint without sending them to primary', () => {
+    const settingsPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'sk-key-0',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: 'sk-key-1',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({
+        primary: { baseUrl: 'https://primary.example.com/v1', model: 'p-main', keyIndexes: [0] },
+        backup: {
+          baseUrl: 'https://backup.example.com/v1',
+          model: 'b-main',
+          keyIndexes: [1],
+          fallbackModels: ['b-second', 'b-third'],
+        },
+      }),
+      CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: 'primary',
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 'backup',
+    });
+    const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+    const primary = resolveOpenAICompatConfig(settingsPath);
+    const candidates = buildFailoverCandidates(primary, settings);
+    expect(candidates.map(c => ({ url: c.apiUrl, model: c.model, keys: c.apiKeys }))).toEqual([
+      { url: 'https://primary.example.com/v1/chat/completions', model: 'p-main', keys: ['sk-key-0'] },
+      { url: 'https://backup.example.com/v1/chat/completions', model: 'b-main', keys: ['sk-key-1'] },
+      { url: 'https://backup.example.com/v1/chat/completions', model: 'b-second', keys: ['sk-key-1'] },
+      { url: 'https://backup.example.com/v1/chat/completions', model: 'b-third', keys: ['sk-key-1'] },
+    ]);
+  });
+
+  test('treats explicit primary fallbackModels: [] as opt-out over global CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS', () => {
+    const settingsPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'sk-key-0',
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: 'legacy-m1,legacy-m2',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({
+        primary: { baseUrl: 'https://primary.example.com/v1', model: 'p-main', keyIndexes: [0], fallbackModels: [] },
+      }),
+      CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: 'primary',
+    });
+    const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+    const primary = resolveOpenAICompatConfig(settingsPath);
+    const candidates = buildFailoverCandidates(primary, settings);
+    expect(candidates.map(c => c.model)).toEqual(['p-main']);
+  });
+
+  test('keeps global CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS backward-compatible when primary omits fallbackModels', () => {
+    const settingsPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'sk-key-0',
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: 'legacy-m1,legacy-m2',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({
+        primary: { baseUrl: 'https://primary.example.com/v1', model: 'p-main', keyIndexes: [0] },
+      }),
+      CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: 'primary',
+    });
+    const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+    const primary = resolveOpenAICompatConfig(settingsPath);
+    const candidates = buildFailoverCandidates(primary, settings);
+    expect(candidates.map(c => c.model)).toEqual(['p-main', 'legacy-m1', 'legacy-m2']);
+  });
+
+  test('caps profile fallbackModels at MAX_FALLBACK_MODELS, deduplicates, drops invalid items, and never leaks secrets', () => {
+    const overCap = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9', 'm10'];
+    const parsed = parseOpenAICompatProfiles(JSON.stringify({
+      capped: {
+        baseUrl: 'https://capped.example.com/v1',
+        model: 'm1',
+        fallbackModels: ['m1', ...overCap, 'm2', 42, '', 'bad model'],
+        apiKey: 'sk-secret-must-never-appear-123456',
+      },
+    }));
+    const profile = parsed.profiles.get('capped');
+    expect(profile).toBeDefined();
+    // MAX_FALLBACK_MODELS = 8 caps same-endpoint fallback hops after excluding the primary model m1.
+    expect(profile?.fallbackModels).toEqual(['m2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'm9']);
+    expect(parsed.warning).toContain('capped');
+    expect(parsed.warning).not.toContain('sk-secret-must-never-appear-123456');
+    expect(parsed.warning).not.toContain('apiKey');
+  });
+
+  test('displays resolved profile fallbackModels in doctor observerProviderCheck without leaking secrets', () => {
+    const check = observerProviderCheck({
+      provider: 'openai-compatible',
+      claudeDetected: false,
+      codexDetected: false,
+      codexOnPath: false,
+      hasOpenRouterKey: false,
+      hasGeminiKey: false,
+      openaiCompat: {
+        hasEndpoint: true,
+        hasModel: true,
+        hasKey: true,
+        requiresKey: true,
+        endpointUrl: 'https://alpha.example.com/v1',
+        model: 'alpha-model',
+        profileName: 'alpha',
+        fallbackModels: ['alpha-fb1', 'alpha-fb2'],
+      },
+    });
+    expect(check.status).toBe('ok');
+    expect(check.detail).toContain('fallbacks: alpha-fb1, alpha-fb2');
   });
 });

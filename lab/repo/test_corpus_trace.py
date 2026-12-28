@@ -363,6 +363,46 @@ class CorpusTraceDecisionTests(unittest.TestCase):
                 [("b/__fixtures__/file.ts", "fixture")],
             )
 
+    def test_ranked_trace_skips_deleted_files_before_entry_cap(self):
+        repo = self.root / "work" / "ranked-deleted"
+        paths = [f"src/{letter}.py" for letter in "abcdefghijk"]
+        init_git(repo, {path: "def computeWidget(): return 1\n" for path in paths})
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+
+        # A checkout may change before a manual refresh. The first five ranked
+        # files no longer exist, but the next six are still available.
+        for path in paths[:5]:
+            (repo / path).unlink()
+        (repo / paths[5]).write_text("def computeWidget(): return 100\n")
+        with closing(indexer.db()) as c:
+            indexed = {p for (p,) in c.execute(
+                "select path from files where root=?", (str(repo),)
+            )}
+            self.assertEqual(indexed, set(paths))
+            for query in ("computeWidget", "compute widget"):
+                with self.subTest(query=query):
+                    traced = graph_trace.trace(c, str(repo), query)
+                    self.assertEqual([ep["path"] for ep in traced["entry_points"]], paths[5:10])
+                    self.assertTrue(traced["entry_points"][0]["stale"])
+                    self.assertEqual(traced["stale_files"], [paths[5]])
+                    self.assertEqual([s["path"] for s in traced["snippets"]], paths[6:8])
+
+        # Both public trace entry points must find a surviving declaration.
+        mcp = workspace.trace_mcp({"cwd": str(repo), "query": "computeWidget"})
+        with self.subTest(entry_point="MCP"):
+            self.assertEqual(mcp["status"], "ok")
+            self.assertIn("src/g.py:1", mcp["text"])
+            self.assertNotIn("src/a.py", mcp["text"])
+        prev = os.getcwd()
+        try:
+            os.chdir(repo)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                workspace.cli(["trace", "computeWidget", "--json"])
+        finally:
+            os.chdir(prev)
+        self.assertEqual([ep["path"] for ep in json.loads(out.getvalue())["entry_points"]], paths[5:10])
+
     def test_graph_trace_blast_radius_staleness_decisions_and_mcp_boundaries(self):
         repo = self.root / "work" / "payments"
         init_git(
@@ -612,6 +652,64 @@ class CorpusTraceDecisionTests(unittest.TestCase):
                 rows = Index(c, str(repo), query="buildWidget").rank("buildWidget")
             self.assertEqual(rows[0][0], "src/widget.ts")
 
+    def test_trace_uses_indexed_physical_line_boundaries(self):
+        cases = (
+            ("plain-lf", " ", "\n", True),
+            ("plain-crlf", " ", "\r\n", True),
+            ("plain-no-eof", " ", "\n", False),
+            ("unicode-lf", "\u2028", "\n", True),
+            ("unicode-crlf", "\u2028", "\r\n", False),
+            ("form-feed", "\f", "\n", True),
+        )
+        for name, separator, newline, final_newline in cases:
+            with self.subTest(name=name):
+                repo = self.root / "work" / name
+                path = "src/measure.py"
+                source_lines = [
+                    f"# pre{separator}amble",
+                    "",
+                    "def measure_gain():",
+                    f"    return 1  # cal{separator}ibration",
+                ]
+                source = newline.join(source_lines) + (newline if final_newline else "")
+                init_git(repo, {path: source})
+                with closing(indexer.db()) as c:
+                    indexer.scan(c, repo, fingerprints=True)
+                    result = graph_trace.trace(c, str(repo), "measure_gain")
+                    whole = graph_trace.trace(c, str(repo), path)
+                self.assertEqual(result["entry_points"][0]["line"], 3)
+                snippet = result["snippets"][0]
+                self.assertEqual((snippet["start_line"], snippet["end_line"]), (3, 4))
+                self.assertFalse(snippet["truncated"])
+                self.assertEqual(
+                    snippet["content"],
+                    "\n".join(f"{i:4d} | {line}" for i, line in enumerate(source_lines[2:], 3)),
+                )
+                all_lines = whole["snippets"][0]
+                self.assertEqual((all_lines["start_line"], all_lines["end_line"]), (1, 4))
+                self.assertFalse(all_lines["truncated"])
+                self.assertEqual(
+                    all_lines["content"],
+                    "\n".join(f"{i:4d} | {line}" for i, line in enumerate(source_lines, 1)),
+                )
+
+    def test_snippet_preserves_final_blank_line_without_phantom_eof_line(self):
+        target = self.root / "sample.py"
+        for source in (b"# line\n\n", b"# line\r\n\r\n"):
+            with self.subTest(source=source):
+                target.write_bytes(source)
+                body, truncated, lo, hi = graph_trace._read_numbered_snippet(
+                    self.root, target.name, 1, 35
+                )
+                self.assertEqual((lo, hi), (1, 2))
+                self.assertFalse(truncated)
+                self.assertEqual(body, "   1 | # line\n   2 | ")
+        target.write_bytes(b"")
+        self.assertEqual(
+            graph_trace._read_numbered_snippet(self.root, target.name, 1, 35),
+            (None, False, 1, 1),
+        )
+
     def test_long_declaration_snippet_is_explicitly_marked_truncated(self):
         repo = self.root / "work" / "long-fn"
         body_lines = ["export function veryLongWorkflow(x: number) {"]
@@ -629,6 +727,88 @@ class CorpusTraceDecisionTests(unittest.TestCase):
         self.assertIn("truncated at line 35 of 52", snippet["content"])
         md = graph_trace.format_trace_markdown(traced)
         self.assertIn("(partial)", md)
+
+    def test_character_budget_snippet_reports_only_returned_source_lines(self):
+        repo = self.root / "work" / "long-lines"
+        body_lines = [
+            "// preamble", "", "// declaration starts on line 4",
+            "export function wideWorkflow() {",
+        ]
+        body_lines.extend(f"  // {i:02}: " + "x" * 470 for i in range(50))
+        body_lines.append("}")
+        init_git(repo, {"src/wide.ts": "\n".join(body_lines) + "\n"})
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            traced = graph_trace.trace(c, str(repo), "wideWorkflow")
+
+        snippet = traced["snippets"][0]
+        self.assertTrue(snippet["truncated"])
+        self.assertEqual(snippet["start_line"], 4)
+        self.assertLess(snippet["end_line"], 38)  # 35-line cap alone is not enough.
+        numbered = snippet["content"].split("\n")[:-1]
+        self.assertEqual(
+            numbered,
+            [
+                f"{i:4d} | {body_lines[i - 1]}"
+                for i in range(snippet["start_line"], snippet["end_line"] + 1)
+            ],
+        )
+        self.assertLessEqual(len(snippet["content"]), 12000)
+        next_line = snippet["end_line"] + 1
+        self.assertGreater(
+            len(snippet["content"]) + 1 + len(f"{next_line:4d} | {body_lines[next_line - 1]}"),
+            12000,
+        )
+        self.assertIn("character budget", snippet["content"])
+        self.assertIn(
+            f"`src/wide.ts:4-{snippet['end_line']}` (partial)",
+            graph_trace.format_trace_markdown(traced),
+        )
+
+    def test_single_oversize_line_is_marked_partial_and_keeps_its_line_number(self):
+        repo = self.root / "work" / "one-wide-line"
+        body = "export const wideValue = '" + "x" * 13000 + "';"
+        init_git(repo, {"src/value.ts": body + "\nexport const end = 1;\n"})
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            traced = graph_trace.trace(c, str(repo), "src/value.ts")
+        snippet = traced["snippets"][0]
+        self.assertEqual((snippet["start_line"], snippet["end_line"]), (1, 1))
+        self.assertTrue(snippet["truncated"])
+        partial, marker = snippet["content"].split("\n")
+        self.assertTrue(("   1 | " + body).startswith(partial))
+        self.assertLess(len(partial), len(body))
+        self.assertIn("within line 1", marker)
+        self.assertEqual(len(snippet["content"]), 12000)
+
+    def test_character_budget_is_shared_and_exact_fit_is_not_truncated(self):
+        repo = self.root / "work" / "shared-budget"
+        a = ["// " + "a" * 350 for _ in range(12)]
+        b = ["// " + "b" * 350 for _ in range(30)]
+        init_git(
+            repo,
+            {"a/sample.ts": "\n".join(a) + "\n", "b/sample.ts": "\n".join(b) + "\n"},
+        )
+        a_numbered = "\n".join(f"{i:4d} | {line}" for i, line in enumerate(a, 1))
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            exact = graph_trace.trace(
+                c, str(repo), "a/sample.ts", max_chars=len(a_numbered)
+            )["snippets"][0]
+            shared = graph_trace.trace(c, str(repo), "sample.ts")["snippets"]
+        self.assertEqual(exact["content"], a_numbered)
+        self.assertFalse(exact["truncated"])
+        self.assertEqual(exact["end_line"], len(a))
+        self.assertEqual(len(shared), 2)
+        self.assertEqual(shared[0], exact)
+        second = shared[1]
+        self.assertTrue(second["truncated"])
+        self.assertLess(second["end_line"], len(b))
+        self.assertEqual(
+            second["content"].split("\n")[:-1],
+            [f"{i:4d} | {b[i - 1]}" for i in range(1, second["end_line"] + 1)],
+        )
+        self.assertLessEqual(sum(len(s["content"]) for s in shared), 12000)
 
     def test_local_only_decision_stays_local_in_mcp_trace_but_visible_in_cli(self):
         repo = self.root / "work" / "local-only-check"

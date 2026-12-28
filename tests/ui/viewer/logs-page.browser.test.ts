@@ -347,6 +347,26 @@ const shownMessages = `[...document.querySelectorAll('.mem-log-message')].map(me
         copy: row.querySelector('.copy-button')?.textContent };
     })()`)).toEqual({ expanded: 'true', full: true, copy: 'Copy line' });
 
+    // The selection fallback borrows focus only for the duration of the copy.
+    expect(await page.evaluate(`(() => {
+      const button = document.querySelector('.mem-log-row--open .copy-button');
+      const before = document.querySelectorAll('textarea').length;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+      let copied = false;
+      document.execCommand = command => {
+        copied = command === 'copy' && document.activeElement.value.includes('LINE-LAST');
+        return true;
+      };
+      try {
+        button.focus();
+        button.click();
+        return [copied, document.activeElement === button, document.querySelectorAll('textarea').length === before];
+      } finally {
+        delete navigator.clipboard;
+        delete document.execCommand;
+      }
+    })()`)).toEqual([true, true, true]);
+
     // "Filter" opens the component and alignment filters under the first row; narrowing them shows on the button.
     await page.evaluate(`document.querySelector('.mem-logs-filter').click()`);
     await page.settle();

@@ -114,6 +114,12 @@ const SERVER_SERVICE = {
   source: 'src/server/runtime/ServerService.ts'
 };
 
+// The wire gateway daemon (plan D2): its own Bun process, never the worker.
+const WIRE_GATEWAY_SERVICE = {
+  name: 'wire-gateway-service',
+  source: 'src/services/wire-gateway/WireGatewayService.ts'
+};
+
 const MCP_SERVER = {
   name: 'mcp-server',
   source: 'src/servers/mcp-server.ts'
@@ -205,7 +211,7 @@ const ENSURE_LAUNCHER = {
 
 // claude-mem's Claude Code hooks module, named by `modules` in
 // plugin/hooks/hooks.json. Claude Code allows a plugin one such module, so it
-// registers every claude-mem mod (src/mods/): auto-clear and the session-start card.
+// registers every claude-mem mod (src/mods/): auto-clear, the session-start card and Endless Mode.
 const HOOKS_MODULE = {
   source: 'src/mods/hooks-module.ts',
   outfile: 'plugin/hooks/hooks-module.js',
@@ -1056,6 +1062,44 @@ async function buildHooks() {
     const serverStats = fs.statSync(`${hooksDir}/${SERVER_SERVICE.name}.cjs`);
     console.log(`✓ server-service built (${(serverStats.size / 1024).toFixed(2)} KB)`);
 
+    console.log(`\n🔧 Building wire gateway service...`);
+    // Copies the worker block: one self-contained CJS bundle run under Bun.
+    await build({
+      entryPoints: [WIRE_GATEWAY_SERVICE.source],
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      format: 'cjs',
+      outfile: `${hooksDir}/${WIRE_GATEWAY_SERVICE.name}.cjs`,
+      alias: { 'zod/v4': 'zod' },
+      minify: true,
+      ...SOURCEMAP_OPTS,
+      logLevel: 'error',
+      external: [
+        'bun:sqlite',
+        'bun:ffi',
+        ...POSTHOG_OPTIONAL_IMPORTS,
+      ],
+      define: {
+        '__DEFAULT_PACKAGE_VERSION__': `"${version}"`,
+        ...DIRNAME_DEFINE,
+        'import.meta.url': '__IMPORT_META_URL__'
+      },
+      banner: {
+        js: [
+          '#!/usr/bin/env bun',
+          ...DIRNAME_BANNER,
+          'var __IMPORT_META_URL__ = require("node:url").pathToFileURL(__CM_FILENAME__).href;'
+        ].join('\n')
+      }
+    });
+
+    assertBundleIntegrity(`${hooksDir}/${WIRE_GATEWAY_SERVICE.name}.cjs`);
+
+    fs.chmodSync(`${hooksDir}/${WIRE_GATEWAY_SERVICE.name}.cjs`, 0o755);
+    const wireGatewayStats = fs.statSync(`${hooksDir}/${WIRE_GATEWAY_SERVICE.name}.cjs`);
+    console.log(`✓ wire-gateway-service built (${(wireGatewayStats.size / 1024).toFixed(2)} KB)`);
+
     console.log(`\n🔧 Building MCP server...`);
     await build({
       entryPoints: [MCP_SERVER.source],
@@ -1476,6 +1520,20 @@ async function buildHooks() {
       'plugin/skills/top-of-mind/SKILL.md',
       'plugin/skills/how-it-works/SKILL.md',
       'plugin/skills/how-it-works/onboarding-explainer.md',
+      'plugin/skills/me/SKILL.md',
+      'plugin/skills/me/investigate.md',
+      'plugin/skills/me/onboarding.md',
+      'plugin/skills/me/launch.json',
+      'plugin/skills/2026/scripts/campaigns.cjs',
+      'plugin/skills/2026/scripts/campaigns.json',
+      'plugin/skills/2026/scripts/hide-personal-ai.mjs',
+      'plugin/skills/2026/assets/picture-cards.json',
+      'plugin/modes/personal-ai.json',
+      'plugin/ui/personal-ai/index.html',
+      'plugin/ui/personal-ai/core.mjs',
+      'plugin/ui/personal-ai/menu.json',
+      'plugin/ui/personal-ai/film.json',
+      'plugin/ui/personal-ai/film.html',
       'plugin/hooks/hooks.json',
       HOOKS_MODULE.outfile,
       'plugin/hooks/codex-hooks.json',

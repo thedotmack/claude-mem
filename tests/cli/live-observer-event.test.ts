@@ -136,7 +136,22 @@ describe('live observation handoff', () => {
     const warn = spyOn(logger, 'warn').mockImplementation(() => {});
     spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });
     await settleHookSpoolNudges();
-    expect(warn).toHaveBeenCalledWith('HOOK', 'Live observer handoff unavailable; skipped event', { kind: 'observation' });
+    expect(warn).toHaveBeenCalledWith('HOOK', 'Live observer handoff unavailable; skipped event',
+      { kind: 'observation', failure: 'refused', elapsedMs: expect.any(Number) });
+  });
+
+  it('reports a safe reason without a response body, endpoint or second delivery', async () => {
+    const post = spyOn(worker, 'workerHttpRequest')
+      .mockResolvedValueOnce(new Response('private-body', {status: 413}))
+      .mockRejectedValueOnce(new Error('timeout: private-token'));
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    for (const id of ['a','b']) {
+      spoolHookEvent('observation', {contentSessionId:'s', platformSource:'codex', toolName:'Read', toolUseId:id});
+      await settleHookSpoolNudges();
+    }
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls.map(call => (call[2] as any)?.failure)).toEqual(['http_413','timeout']);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private-');
   });
 
   it('discards an expired handoff before dispatch and does not send it on later activity', async () => {

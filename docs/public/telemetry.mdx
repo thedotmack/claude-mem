@@ -63,7 +63,7 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | `runtime_version` | `1.2.0` | Runtime version string |
 | `node_version` | `22.14.0` | Node.js version string |
 | `duration_ms` | `1843` | How long an operation took |
-| `outcome` | `ok` | Coarse result — a closed enum: ok / error / partial / invalid_output / aborted. On `top_of_mind_asked`: answered / no_match / timed_out / cancelled / error / skipped_budget |
+| `outcome` | `ok` | Coarse result — a closed enum: ok / error / partial / invalid_output / aborted. On `top_of_mind_asked`: answered / no_match / missed / timed_out / cancelled / error / skipped_budget |
 | `error_category` | `provider_error` | Coarse error bucket — never an error message |
 | `locale` | `en-US` | Language tag |
 | `is_ci` | `false` | Whether running in CI |
@@ -137,6 +137,15 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | `pre_latch_state` | `false` | Whether a claude-mem version older than the fail-loud latch (before 13.24.18) wrote the counter last. When `true`, `consecutive_failures` can include failures from that older version |
 | `shown_count` | `5` | On `top_of_mind_asked`: the day's total top-of-mind lines shown for that outcome (each prompt shows 0–3); `shown_count` ÷ `count` is the average per prompt — a count only, never the lines |
 | `wait_under_1s`, `wait_1_to_2s`, `wait_2_to_3s`, `wait_3_to_5s`, `wait_5_to_10s`, `wait_10s_plus` | `0`, `0`, `1`, `0`, `0`, `0` | On `top_of_mind_asked`: which band the question's wait fell in. Each event sets one band to `1`, so the daily sum is how many prompts waited that long |
+| `ask_path` | `fork` | On `top_of_mind_asked`: how the question was asked — fork (forked from the primed corpus session) / one_shot (Claude before that session is ready) / short (a short list, no full notes) / api (the corpus as a fixed prefix to an API provider) / none |
+| `provider` | `claude_plan` | On `top_of_mind_asked`: who pays for the question's tokens — claude_plan / claude_api_key / openrouter / cmem / openai_compatible / gemini / codex / other / none. Never a model name or a key |
+| `error_reason` | `none` | On `top_of_mind_asked`: why a question had no answer — provider_held / no_path / no_api_target / call_failed / fork_failed / unparseable / no_head / none |
+| `input_tokens`, `cache_read_tokens`, `cache_write_tokens` | `21000`, `20500`, `0` | On `top_of_mind_asked`: the day's total tokens the question sent, read from the prompt cache and wrote to it, as the provider reported them (0 when it reported none) |
+| `cache_cold` | `0` | On `top_of_mind_asked`: `1` when a forked question read nothing from the cache, so the daily sum counts cold forks |
+| `ttft_ms` | `900` | On `top_of_mind_asked`: the day's total time to the first token, as the provider reported it |
+| `note_chars` | `410` | On `top_of_mind_asked`: the day's total length of the notes added to prompts, in characters — a count only, never the note |
+| `corpus_action` | `extend` | On `top_of_mind_corpus`: what ran — sync / prime / extend / reprime |
+| `corpus_entries` | `42` | On `top_of_mind_corpus`: how many entries the top-of-mind corpus holds |
 | `track` | `billing` | On the `cloud_sync_panel_*` events: which Cloud Sync panel it was — billing / connect |
 | `runway_bucket` | `d11_14` | On the `cloud_sync_panel_*` events: how long the trial has left — le_10d / d11_14 / gt_14d, never the date |
 | `memory_bucket` | `200_999` | On the `cloud_sync_panel_*` events: a band for how many memories the account has — 0 / 1_49 / 50_199 / 200_999 / 1000_plus, never the exact number |
@@ -145,6 +154,7 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | `skill_id` | `mem-search` | Which bundled skill was invoked — a closed enum of `plugin/skills/` directory names, or `other`. Third-party skill names are never sent. |
 | `skill_source` | `first_party` | `first_party` (a shipped `plugin/skills/` skill) or `third_party` (collapsed to `skill_id: other`) |
 | `skill_trigger` | `tool` | How the skill was invoked: `tool` (host Skill tool) or `prompt` (typed `/skill` at session-init). Never the prompt body. |
+| `wire_routes_count` / `wire_requests_relayed_count` / `wire_capture_events_count` / `wire_rewrites_applied_count` | `2` / `140` / `37` / `0` | [Wire gateway](/wire-gateway) counters, integers only: routes configured, exchanges relayed, capture events handed to the worker, and requests the gateway rewrote before sending them on (memory injection, Endless Mode, the hidden `memory_search` tool or outbound redaction) since it started. Never a request or reply body, a URL, a path, a header, a route id or an agent name |
 | `view` | `suggested` | Which My Work viewer page is on screen — the viewer's own closed page ids: setup / work / rules / suggested / past-focus. A focus area counts as `work`, never by its name. Never a request title, prompt, observation, file path, or search text |
 | `previous_view` | `work` | On `work_view_switched`, the page the viewer switched away from (same closed list) |
 | `cloud_sync_offer` | `cloud_sync_annual` | On `work_view_hosted_plans_viewed`, the Cloud Sync plan setup kept, when there is one: cloud_sync_monthly / cloud_sync_annual — a closed enum |
@@ -187,6 +197,7 @@ One value is derived server-side rather than sent by the client: PostHog resolve
 | `trial_poll_timeout` | Browser completion polling is cancelled, expires, times out, or becomes unreachable | `version`, `stage`, `outcome`, `duration_ms` |
 | `uninstall_completed` | `npx claude-mem uninstall` finishes | — |
 | `worker_started` | The background worker starts, plus one heartbeat per 24h of uptime | `trigger` (start / heartbeat), `duration_ms`, `ide`, `provider`, `mode`, `runtime_mode`, process memory (`process_rss_mb`, `heap_used_mb`), the install snapshot: `db_observation_count`, `db_session_count`, `db_summary_count`, `db_project_count`, `db_size_mb`, `install_age_days`, `obs_count_7d`, `obs_count_30d`, `days_since_last_obs`; on a real start also crash detection: `previous_shutdown` (crash / clean / unknown) and, after a clean shutdown, `previous_uptime_seconds` |
+| `wire_gateway_started` | The [wire gateway](/wire-gateway) daemon starts, plus one heartbeat per 24h of uptime | `trigger` (start / heartbeat), `wire_routes_count`; the heartbeat adds `wire_requests_relayed_count`, `wire_capture_events_count`, `wire_rewrites_applied_count` |
 | `observer_turn_rollup` | Emitted **once per session, at session end** — a per-session rollup that aggregates every compression in that session (stored observations, invalid-output drops, failures, aborts) instead of one event per turn | `rollup_reason` (session_end / worker_shutdown / safety_flush), `window_seq`, aggregated `outcomes_*` counts (including `outcomes_aborted_deadline_exceeded`), `total_tokens_input`, `total_tokens_output`, `total_cost_usd`, `avg_duration_ms`, `avg_compression_ms`, `top_model`, `top_abort_reason` (the most common `abort_reason` among the session's aborted turns; present only when one aborted), `observed_model`, `observed_billing`, `observations_created` (sum of observations generated in the session — pairs with `total_cost_usd` to derive cost per observation), summed `obs_type_*` buckets, `window_start_ts`, plus the per-turn fields it summarizes (`provider`, `ide`) |
 | `context_injected_rollup` | A 5-minute time-window rollup of context injections (stored memory injected into new sessions) | aggregated `outcomes_ok` / `outcomes_error` counts, `count`, `total_tokens`, `avg_tokens`, `total_observations_injected` (sum of observations served from cache into prompts), `total_tokens_saved_vs_naive`, `window_start_ts` |
 | `work_state_usage_rollup` | A 5-minute rollup of captured work-state activity and instruction handoffs; also flushed at worker shutdown | `platform`, `agent_role`, `instruction_state`, the counters described below, `window_start_ts` |
@@ -199,6 +210,8 @@ One value is derived server-side rather than sent by the client: PostHog resolve
 | `wrapped_2026_generated` | A nonempty private report was saved. This does not confirm a browser view. | `trigger`, `wrapped_layout` (single or dual for assigned popups only) |
 | `wrapped_2026_empty` | The renderer saved the empty-history page. | `trigger` |
 | `wrapped_2026_failed` | The render attempt failed or timed out. No error message is sent. | `trigger` |
+| `personal_ai_invite_delivery` | A check for the Personal AI invitation skipped a display, or its panel became visible for the first time. Repeated early skips are throttled by host, trigger, command and reason for 24 hours. | `delivery_version`, `ide`, `offer_surface` (desktop, terminal or text), `trigger`, `outcome` (visible or a fixed reason such as cooldown or not_foreground), `error_category` (optional fixed helper stage for helper_failed, never native output or error text) |
+| `personal_ai_invite_shown` | Once when a displayed Personal AI invitation panel closes. Background skips and hook text are excluded. Nothing about the person or their Personal AI is sent. | `delivery_version`, `ide` (claude-code or codex), `offer_surface` (desktop or terminal), `trigger` (startup or compact), `outcome` (closed, dismissed, open_mine or watch) |
 | `skill_invoked` | A bundled skill is invoked — the host Skill tool loads its instructions, or the user types a first-party `/skill` at session-init. **Not** work completion; no `duration_ms` / outcome. Worker path only. Unknown `/foo` emits nothing. | `skill_id` (closed enum + `other`), `skill_source` (`first_party` / `third_party`), `skill_trigger` (`tool` / `prompt`), `ide` |
 | `work_view_opened` | The local My Work viewer (`http://localhost:37777`) is opened in a browser. The page reports it over `POST /api/work-view/usage` (loopback and same-origin only) and the worker sends it; the page loads no PostHog SDK | `view` (setup / work / rules / suggested / past-focus) |
 | `work_view_switched` | The viewer switches between its pages — My Work, My Rules, Suggested, Past focus, or setup finishing into My Work | `view`, `previous_view` |
@@ -218,7 +231,8 @@ One value is derived server-side rather than sent by the client: PostHog resolve
 | `cli_command` | A person ran a `claude-mem` command that did not already have its own event. Not sent for install, update, uninstall, `hook`, `start`, `telemetry`, help, or version | `feature` (the command name: doctor, search, backup, imessage, …) |
 | `mcp_tool_used` | An agent called an MCP tool. Summed per tool per day | `feature` (the tool name, or `other`), `outcome`, `duration_ms` |
 | `feature_used` | A worker route that is a feature of its own ran (settings, memory save, timeline, team search, My Work edits, and the rest of the coverage table). Summed per feature per day. Capture, search, corpus, setup, and work-state routes are not included; they already have events | `feature`, `outcome`, `duration_ms` |
-| `top_of_mind_asked` | The prompt hook asked whether anything in top of mind fits a new prompt. Summed per outcome per day. Not sent when top of mind is off, the list is empty, or the prompt is empty, and not for an agent's own `top_of_mind` tool call | `outcome` (answered / no_match / timed_out / cancelled / error / skipped_budget), `duration_ms` (the day's total wait for that outcome; ÷ `count` for the average), `shown_count` (the day's total lines shown), the `wait_*` band counts. Never the prompt, the rules or tools, their ids, the project, or the session |
+| `top_of_mind_asked` | The prompt hook asked whether anything in top of mind fits a new prompt. Summed per outcome, path and provider per day. Not sent when top of mind is off, the list is empty, or the prompt is empty, and not for an agent's own `top_of_mind` tool call | `outcome` (answered / no_match / missed / timed_out / cancelled / error / skipped_budget), `duration_ms` (the day's total wait for that outcome; ÷ `count` for the average), `shown_count` (the day's total lines shown), the `wait_*` band counts, `ask_path`, `provider`, `error_reason`, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cache_cold`, `ttft_ms`, `note_chars`. Never the prompt, the rules, tools or how-to steps, their ids, the project, or the session |
+| `top_of_mind_corpus` | The worker synced, primed, extended or re-primed the top-of-mind corpus (the rendered top-of-mind observations a forked question reads from the cache). Summed per action and outcome per day | `corpus_action`, `outcome` (ok / error), `duration_ms`, `corpus_entries`, `token_estimate`, `cache_write_tokens`. Never the entries, their text, or the session |
 | `cloud_sync_panel_delivery` | After a compaction in the Claude or Codex desktop app, claude-mem checked whether to show the Cloud Sync trial panel. Sent only when this install has a Cloud Sync account set up. | `track`, `platform` (darwin / win32), `ide` (claude-code / codex), `runway_bucket`, `memory_bucket`, `trial_era`, `header_arm`, `cta_arm`, `outcome` (visible, or a fixed reason such as suppressed_ineligible, suppressed_cooldown, suppressed_cap or not_foreground), `error_category` (a fixed helper stage, only for helper_failed). Never the account id, email, trial date, or project |
 | `cloud_sync_panel_action` | The Cloud Sync trial panel closed | `track`, `platform` (darwin / win32), `ide` (claude-code / codex), `runway_bucket`, `memory_bucket`, `trial_era`, `header_arm`, `cta_arm`, `outcome` (cta / billing / dismiss / shown) |
 | `error_occurred` | The worker returns an HTTP 5xx | `error_category` |
@@ -341,10 +355,11 @@ A few things worth knowing:
 | Emails, usernames, or any PII | Ever — emails, tokens, keys, and credentials are redacted out of error text too |
 | Skill arguments, skill markdown, or prompt bodies | `skill_invoked` sends only a closed `skill_id` / `skill_source` / `skill_trigger`. `tool_input.args` and the rest of a slash prompt never leave the machine |
 | Third-party skill names | Collapsed to `skill_id: other` + `skill_source: third_party`. Unknown `/foo` slash tokens emit no event at all |
+| Wire gateway traffic | The [wire gateway](/wire-gateway) sends counters only. Request and reply bodies, provider URLs, paths, headers (API keys included), route ids and agent names never leave the machine |
 | Corpus names, descriptions, questions, or answers | `corpus_used` sends the action, size, and filter shape |
 | Contact names, phone numbers, chat ids, or message text | Messages events send counts, a source, and a closed setting name |
 | MCP tool arguments | `mcp_tool_used` sends the tool's own name, the outcome, and how long it took |
-| Top-of-mind rules, tools, item ids, or the prompt they were checked against | `top_of_mind_asked` sends how the question ended, how long it took, and how many lines were shown |
+| Top-of-mind rules, tools, item ids, or the prompt they were checked against | `top_of_mind_asked` sends how the question ended, how it was asked, how long it took, its token counts, and how many lines were shown; `top_of_mind_corpus` sends only counts |
 
 **One honest exception: error messages.** Since the addition of [error tracking](#error-tracking), redacted error **messages and stack traces** ARE collected (as `$exception` events) — that is a deliberate change from the previous coarse-category-only posture, and it is consent-gated with its own [kill-switch](#how-to-opt-out-four-ways). Raw paths, prompts, project names, source code, and model output are still **never** collected — they are stripped from the error text before it leaves your machine.
 
@@ -414,7 +429,7 @@ Every bundled skill already emits `skill_invoked` when the host loads it or
 the user types it. That did not change. The skills are `agent-cost-report`,
 `babysit`, `backup-setup`, `build`, `build-and-release`, `ccs-align`,
 `childhood`, `cloud-sync`, `design-is`, `do`, `gbrain`, `handoff`, `how-it-works`,
-`knowledge-agent`, `learn-codebase`, `make-plan`, `mem-search`, `mode-creator`,
+`knowledge-agent`, `learn-codebase`, `make-plan`, `me`, `mem-search`, `mode-creator`,
 `oh-my-issues`, `owner-goals`, `pathfinder`, `release`, `request-progress`,
 `screenpipe`, `set-mode`, `smart-explore`, `standup`, `timeline-report`, `top-of-mind`, `version-bump`,
 `weekly-digests`, `what-the`, `wowerpoint`. A third-party skill is
@@ -429,7 +444,7 @@ the user types it. That did not change. The skills are `agent-cost-report`,
 | `telemetry` | the opt-out command itself | unchanged (no usage event) |
 | `hook` | `hook_failed` when a hook fails; success is the rollups above | unchanged |
 | `start` | `worker_started` when a worker actually starts | unchanged |
-| `stop`, `restart`, `status`, `doctor`, `prune`, `repair`, `search`, `backup`, `restore`, `import`, `sync`, `memory`, `transcript`, `project`, `cleanup`, `adopt`, `mcp`, `worker`, `server`, `teambrain`, `messages`, `imessage`, `gbrain`, and the per-IDE helpers (`pi`, `gemini`, `kimi`, `hermes`, `grok`, `aider`, `devin`, `zcode`, `kiro`, `mcode`, `muse-code`, `atomcode`, `antigravity-cli`, `t3code`) | none | `cli_command` |
+| `stop`, `restart`, `status`, `doctor`, `prune`, `repair`, `search`, `backup`, `restore`, `import`, `sync`, `memory`, `transcript`, `project`, `cleanup`, `adopt`, `mcp`, `worker`, `server`, `teambrain`, `messages`, `imessage`, `gbrain`, `me`, and the per-IDE helpers (`pi`, `gemini`, `kimi`, `hermes`, `grok`, `aider`, `devin`, `zcode`, `kiro`, `mcode`, `muse-code`, `atomcode`, `antigravity-cli`, `t3code`) | none | `cli_command` |
 
 ### MCP tools
 

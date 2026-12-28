@@ -71,6 +71,8 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
   // The next project after the first 50 becomes the active option; focus stays in the search field.
   const showEveryMatch = () => { setShowAll(true); setActive(SHOWN_MATCHES + (query ? 0 : 1)); inputRef.current?.focus(); };
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    // Let the input method handle candidate navigation, confirmation and dismissal.
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'ArrowDown') { event.preventDefault(); setActive(index => Math.min(optionCount - 1, index + 1)); }
     else if (event.key === 'ArrowUp') { event.preventDefault(); setActive(index => Math.max(0, index - 1)); }
     else if (event.key === 'Home' && !query) { event.preventDefault(); setActive(0); }

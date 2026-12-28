@@ -90,3 +90,24 @@ it('preserves platform and subagent scopes while refreshing keys', () => {
     expect(new Set(keys.map(row => computeTitleNormKey('project', row.platform, 'कि', row.subagent))).size).toBe(3);
   } finally { store.close(); }
 });
+
+it('still merges into rows whose key was stored before titles shared foldCase', () => {
+  const saved = process.env.CLAUDE_MEM_DEDUP_ENABLED;
+  process.env.CLAUDE_MEM_DEDUP_ENABLED = 'true';
+  const store = new SessionStore(':memory:');
+  try {
+    const start = (memory: string) => store.updateMemorySessionId(store.createSDKSession(memory, 'project', 'prompt'), memory);
+    for (const [index, title] of ['Νέος κώδικας', 'İstemci düzeltildi'].entries()) {
+      start(`old-${index}`); start(`new-${index}`);
+      const { id } = store.storeObservation(`old-${index}`, 'project', observation(title), 1);
+      const normalized = title.normalize('NFC').toLowerCase();
+      const oldKey = createHash('sha256').update(`project\x00claude\x00main\x00${normalized}`).digest('hex').slice(0, 32);
+      expect(oldKey).not.toBe(computeTitleNormKey('project', 'claude', title)!);
+      store.db.run('UPDATE observations SET title_norm_key = ? WHERE id = ?', [oldKey, id]);
+      expect(store.storeObservation(`new-${index}`, 'project', { ...observation(title), narrative: 'seen again' }, 2).id).toBe(id);
+    }
+  } finally {
+    store.close();
+    if (saved === undefined) delete process.env.CLAUDE_MEM_DEDUP_ENABLED; else process.env.CLAUDE_MEM_DEDUP_ENABLED = saved;
+  }
+});

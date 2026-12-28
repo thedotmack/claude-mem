@@ -1,25 +1,38 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDir } from './review.mjs';
 import profile from './profile.cjs';
-import announcement from './announcement.cjs';
+import announcements from './announcement.cjs';
 import failure from './panel-failures.json' with { type: 'json' };
 
 // Detached from the hook. The panel can request just three fixed actions.
-// No argument becomes a command, path, or URL.
-export function showPanel(argv, onResult = () => false, onFailure) {
+// No argument becomes a command, path, or URL. `openMine` starts a Personal AI
+// and opens its page. It comes from the bundle that is already running, so it
+// needs no npx and no second script.
+export function showPanel(argv, onResult = () => false, onFailure, openMine, workerPort) {
+  const announcement = announcements.forCommand(argv[1]);
   // Older launchers have already reserved their slot and pass the display text.
-  if (argv[5] !== 'prepare') return present(argv, onResult, choice => {
-    if (announcement.endsReminders(choice)) announcement.stop(dataDir());
+  if (argv[5] !== 'prepare') return present(announcement, argv, onResult, choice => {
+    if (announcements.endsReminders(choice)) announcement.stop(dataDir());
     return true;
   });
   const compact = argv[4] === 'compact';
   const handoff = argv[6] ? { compact, token: argv[6], kind: argv[7] } : undefined;
   return announcement.deliver(dataDir(), compact, (heading, summary, confirm, renew, failed) =>
-    present([argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew, category => {
+    present(announcement, [argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew, category => {
       failed(category);
       onFailure?.(category);
-    }), undefined, handoff, onFailure);
+    }, openMine, workerPort), undefined, handoff, onFailure);
+}
+
+// The film behind Watch: one YouTube id, in the page's own folder.
+const ui = join(import.meta.dir, '..', '..', '..', 'ui', 'personal-ai');
+export function filmId(file = join(ui, 'film.json')) {
+  try {
+    const { youtube } = JSON.parse(readFileSync(file, 'utf8'));
+    return /^[\w-]{11}$/.test(youtube) ? youtube : '';
+  } catch { return ''; }
 }
 
 // These are the only nonzero replies with a known pre-show stage. An unsigned
@@ -29,7 +42,8 @@ const startupFailures = new Map([
   ['failed layout', failure.wpfLayout],
   ['failed window', failure.wpfWindow],
 ]);
-const actions = new Set(['open', 'dismiss', 'thread', 'shown']);
+// `watched` is `thread` for a film that already played in the panel, so no page opens after it.
+const actions = new Set(['open', 'dismiss', 'thread', 'watched', 'shown']);
 
 // Only startup has a watchdog. Once visible, the same native window can
 // hide and return for the owner's lifetime, including across long sleeps.
@@ -110,8 +124,9 @@ export function waitForPanel(start, alive, displayed, timeoutMs = 20000, require
     });
   });
 }
-async function present(argv, onResult, confirm, renew, onFailure) {
-  const post = announcement.campaign();
+async function present(announcement, argv, onResult, confirm, renew, onFailure, openMine, workerPort) {
+  const { spec } = announcement;
+  const post = announcement.inviting();
   const windows = process.platform === 'win32';
   if (!post || (process.platform !== 'darwin' && !windows)) return 'suppressed';
   const [host, command, headline, summary, compact] = argv;
@@ -121,20 +136,25 @@ async function present(argv, onResult, confirm, renew, onFailure) {
   if (!active()) return 'suppressed';
 
   // Old launchers keep their layout and remain outside the comparison.
-  const layout = renew ? announcement.layoutFor(root) : undefined;
+  const layout = renew && spec.comparesLayouts ? announcement.layoutFor(root) : undefined;
+  const look = spec.name === 'wrapped' ? [] : [spec.name];
+  const film = spec.name === 'personal-ai' ? filmId() : '';
+  const port = film && windows ? workerPort?.() : 0;
   // The helper never reads host keys. Windows uses its own system PowerShell
   // with normal script policy, without a project PATH or profile.
   const system = join(process.env.SystemRoot || 'C:\\Windows', 'System32');
   const executable = windows ? join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/usr/bin/osascript';
   const args = windows
     ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'windows-panel.ps1'), '-ConfirmStart',
-      '-ParentId', String(process.pid), '-Client', host, '-Headline', headline, '-Summary', summary, '-Layout', compact ? 'compact' : 'startup', ...(layout === 'single' ? ['-FocusRecap'] : [])]
+      '-ParentId', String(process.pid), '-Client', host, '-Headline', headline, '-Summary', summary, '-Layout', compact ? 'compact' : 'startup', ...(layout === 'single' ? ['-FocusRecap'] : []), ...look.flatMap(name => ['-Look', name]),
+      ...(film && Number.isInteger(port) ? ['-Film', film, '-WorkerPort', String(port)] : [])]
     : ['-l', 'JavaScript', join(import.meta.dir, 'desktop-panel.js'), host, command, headline, summary, compact, '',
-      join(import.meta.dir, '..', 'assets', 'winter-mark.json'), layout || 'dual', String(process.pid)];
-  const alive = () => announcement.campaign() === post && profile.preferences().panel &&
+      join(import.meta.dir, '..', 'assets', spec.mark), layout || 'dual', String(process.pid), ...look,
+      ...(film ? [film, join(ui, 'film.html')] : [])];
+  const alive = () => announcement.inviting() === post && profile.preferences().panel &&
     (renew ? renew() : active());
   let visible = false;
-  const { choice, category } = await waitForPanel(() => spawn(executable, args, {
+  const { choice: said, category } = await waitForPanel(() => spawn(executable, args, {
     // Never sit in the plugin folder: Windows cannot delete a working
     // directory in use, so an open panel would fail every update.
     cwd: root, windowsHide: true, stdio: [windows ? 'pipe' : 'ignore', 'pipe', 'ignore'],
@@ -148,6 +168,7 @@ async function present(argv, onResult, confirm, renew, onFailure) {
   // A competing recap, campaign expiry or a replaced reservation can
   // retire the window without native output. Finalize a visible panel
   // once, without reopening anything or overriding a newer profile stop.
+  const choice = said === 'watched' ? 'thread' : said;
   const retire = reason => {
     const prefs = profile.preferences();
     if (!visible || !prefs.panel || !prefs.announcements) return reason;
@@ -165,13 +186,18 @@ async function present(argv, onResult, confirm, renew, onFailure) {
   // A failed telemetry handoff cannot block any of the three actions.
   let attributed = false;
   try { attributed = onResult(choice, layout); } catch { /* local actions still work */ }
-  if (choice === 'thread' && process.env.CMEM_REVIEW_NO_OPEN !== '1') {
+  const openPost = () => {
+    if (process.env.CMEM_REVIEW_NO_OPEN === '1') return;
     // Match the CLI opener budget so a stuck browser handoff cannot hold the helper.
     spawnSync(windows ? join(system, 'rundll32.exe') : '/usr/bin/open',
       windows ? ['url.dll,FileProtocolHandler', post] : [post],
-      { cwd: import.meta.dir, stdio: 'ignore', windowsHide: true, timeout: 5500 });
-  }
-  if (choice === 'open') {
+      { cwd: root, stdio: 'ignore', windowsHide: true, timeout: 5500 });
+  };
+  if (said === 'thread') openPost();
+  if (choice === 'open' && spec.name === 'personal-ai') {
+    // When it can't start, the campaign page is better than a dead button.
+    if (!await openMine?.()) openPost();
+  } else if (choice === 'open') {
     // Cover the 30 s renderer and 5.5 s browser handoff plus process startup.
     spawnSync(process.execPath, ['--no-env-file', join(import.meta.dir, 'open.cjs'),
       ...(attributed ? ['--from-panel'] : []),

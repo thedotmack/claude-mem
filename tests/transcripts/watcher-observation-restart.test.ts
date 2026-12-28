@@ -221,8 +221,8 @@ it('does not retire saved retry metadata when stop cancels asynchronous start', 
 for (const restart of [false, true]) it(`matches a unique cross-file tool result${restart ? ' after restart' : ''}`, async () => {
   const root = mkdtempSync(join(tmpdir(), 'cm-cross-result-')); accepting = true;
   const a = join(root, 'z-source.jsonl'), b = join(root, 'a-result.jsonl'), state = join(root, 'checkpoint.json');
-  writeFileSync(a, line({ session: 's', type: 'use', id: 't', name: 'Read', input: { path: 'A' } })); writeFileSync(b, '');
-  const watch = { name: 'spool', path: join(root, '*.jsonl'), workspace: '/repo', schema };
+  writeFileSync(a, line({ session: 's', type: 'use', id: 't', name: 'Read', input: { path: 'A' }, cwd: '/repo/a' })); writeFileSync(b, '');
+  const watch = { name: 'spool', path: join(root, '*.jsonl'), schema: { ...schema, cwdPath: 'cwd' } };
   const first = new TranscriptWatcher({ version: 1, watches: [watch] }, state); let second: TranscriptWatcher | undefined;
   try {
     await first.start(); for (const tailer of (first as any).tailers.values()) await tailer.readTask;
@@ -231,10 +231,11 @@ for (const restart of [false, true]) it(`matches a unique cross-file tool result
       for (const tailer of (second as any).tailers.values()) await tailer.readTask;
     }
     const current = second ?? first;
-    appendFileSync(b, line({ session: 's', type: 'result', id: 't', output: 'B result' }));
+    appendFileSync(b, line({ session: 's', type: 'result', id: 't', output: 'B result', cwd: '/repo/b' }));
     await (current as any).tailers.get(b).readNewData();
     expect(delivered).toHaveLength(1);
-    expect(delivered[0]).toMatchObject({ toolName: 'Read', toolInput: { path: 'A' }, toolResponse: 'B result' });
+    expect(delivered[0]).toMatchObject({ toolName: 'Read', toolInput: { path: 'A' }, toolResponse: 'B result', cwd: '/repo/a' });
+    expect(JSON.parse(readFileSync(state, 'utf8')).cwds[b]).toBe('/repo/b');
     expect(JSON.parse(readFileSync(state, 'utf8')).pendingTools[a]['spool:s']?.t).toBeUndefined();
   } finally { first.stop(); second?.stop(); rmSync(root, { recursive: true, force: true }); }
 });

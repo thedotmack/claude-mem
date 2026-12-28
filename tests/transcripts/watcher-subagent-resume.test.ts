@@ -69,8 +69,8 @@ const meta = (source: unknown, cwd?: string) => line({ type: 'session_meta', pay
 const user = (text: string) => line({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ text }] } });
 const exec = (command: string) => line({ type: 'event_msg', payload: { type: 'exec_command_end', command, aggregated_output: 'ok' } });
 const turn = (cwd: string) => line({ type: 'turn_context', payload: { cwd } });
-const call = (id: string) => line({ type: 'response_item', payload: {
-  type: 'function_call', name: 'exec_command', arguments: '{"cmd":"pwd"}', call_id: id,
+const call = (id: string, cmd = 'pwd') => line({ type: 'response_item', payload: {
+  type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd }), call_id: id,
 } });
 const result = (id: string) => line({ type: 'response_item', payload: { type: 'function_call_output', call_id: id, output: 'ok' } });
 
@@ -132,6 +132,32 @@ describe('a resumed subagent-only tail learns the marker from the first line', (
   }
 
   for (const mode of ['continuous', 'restart', 'zstd restart']) {
+    it(`keeps a delayed result in the directory of its call after a turn changes directory (${mode})`, async () => {
+      const alpha = join(tmpRoot, 'alpha');
+      const beta = join(tmpRoot, 'beta');
+      const compressed = mode === 'zstd restart';
+      if (compressed) filePath += '.zstd';
+      const encode = (text: string) => compressed ? zstdCompressSync(Buffer.from(text)) : text;
+      await startWatcher();
+      const large = call('large', 'x'.repeat(70 * 1024));
+      writeFileSync(filePath, encode(meta(SUBAGENT, alpha) + call('old') + large + turn(beta) + call('current')));
+      const saved = await checkpoint();
+      expect(saved.cwds?.[filePath]).toBe(beta);
+      expect(saved.pendingTools?.[filePath]?.[`codex:${SESSION_ID}`]?.large?.toolInput).toBeUndefined();
+      if (mode !== 'continuous') {
+        watcher.stop();
+        await startWatcher();
+      }
+      appendFileSync(filePath, encode(result('current') + result('old') + result('large') + call('next') + result('next')));
+      expect((await checkpoint()).cwds?.[filePath]).toBe(beta);
+      expect(observations).toEqual([
+        { toolUseId: 'current', cwd: beta },
+        { toolUseId: 'old', cwd: alpha },
+        { toolUseId: 'large', cwd: alpha },
+        { toolUseId: 'next', cwd: beta },
+      ]);
+    });
+
     it(`keeps the latest turn directory for pending and new tool calls (${mode})`, async () => {
       const alpha = join(tmpRoot, 'alpha');
       const beta = join(tmpRoot, 'beta');

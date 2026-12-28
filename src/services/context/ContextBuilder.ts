@@ -514,7 +514,8 @@ export function fitContextForDelivery(
     observations,
     config,
     (items, cfg) => renderBlock(items, cfg, healthWarning),
-    limit
+    limit,
+    summaries.length > 1 && shouldShowSummary(config, summaries[0], observations[0])
   );
 
   if (budget.reductions > 0) {

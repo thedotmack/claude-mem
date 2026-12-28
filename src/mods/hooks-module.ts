@@ -6,8 +6,9 @@
  * A plugin has one hooks module (Claude Code refuses a second path under
  * `modules`), so every claude-mem mod registers its hooks through this file.
  * It also allows one hook per event without a matcher: auto-clear has
- * `session.start`, so another mod that needs it registers under a matcher,
- * as the session-start card does.
+ * `session.start` and `turn.complete`, and the session-start card has
+ * `classic.SessionStart`, so another mod that needs one of them registers
+ * under a matcher, as the card and Endless Mode do.
  *
  * Claude Code reads what a hooks module hooks and calls off its source, so
  * `register` is a function declaration, every hook is `on("<event>", hook)`,
@@ -16,10 +17,13 @@
  */
 import type { On as AutoClearOn } from './auto-clear/mod-api.js';
 import { registerAutoClear } from './auto-clear/register.js';
+import type { On as EndlessModeOn } from './endless-mode/mod-api.js';
+import { registerEndlessMode } from './endless-mode/register.js';
 import type { On as SessionStartCardOn } from './session-start-card/mod-api.js';
 import { registerSessionStartCard } from './session-start-card/register.js';
 
-export function register(on: AutoClearOn & SessionStartCardOn): void {
+export function register(on: AutoClearOn & SessionStartCardOn & EndlessModeOn): void {
   registerAutoClear(on);
   registerSessionStartCard(on);
+  registerEndlessMode(on);
 }

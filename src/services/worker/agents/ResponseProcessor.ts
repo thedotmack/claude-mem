@@ -34,7 +34,7 @@ import {
 } from '../../../shared/quota-cooldown.js';
 import { recycleObserverConversation } from '../session/recycle-conversation.js';
 import { OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON } from '../session/abort-reason.js';
-import { clearRejectedOutput, recordRejectedOutput } from '../session/OutputRecovery.js';
+import { clearRejectedOutput, recordProviderOutputFailure, recordRejectedOutput } from '../session/OutputRecovery.js';
 import { isClaimedBatchOutOfPaidSends } from '../paid-send-budget.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
@@ -538,13 +538,14 @@ function releaseQuotaBreaker(session: ActiveSession): void {
   }
 }
 
-/** End an answered turn without a memory row, keeping its source and receipts. */
+/** End a turn without a memory row, keeping its source and any existing receipts. */
 async function confirmWithoutStorage(
   session: ActiveSession,
   context: ResponseContext,
   dbManager: DatabaseManager,
   sessionManager: SessionManager,
   worker: WorkerRef | undefined,
+  { recordCompletion = true } = {},
 ): Promise<void> {
   session.lastSummaryStored = false;
   try {
@@ -563,7 +564,7 @@ async function confirmWithoutStorage(
   ));
   // A final answer with no memory still spent this batch's budget. Do not
   // let a later hook/transcript delivery buy another send of the same event.
-  if (toolUseIds.length > 0) {
+  if (recordCompletion && toolUseIds.length > 0) {
     try {
       dbManager.getSessionStore().markCommittedToolUses({
         platformSource: session.platformSource,
@@ -583,6 +584,45 @@ async function confirmWithoutStorage(
   await confirmClaimedFor(session, sessionManager);
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
+}
+
+/** The provider already ran. Settle the claim without a new generation or a false coverage receipt. */
+export async function settleProviderOutputFailure(
+  session: ActiveSession,
+  previousPromptNumber: number | undefined,
+  context: ResponseContext,
+  dbManager: DatabaseManager,
+  sessionManager: SessionManager,
+  worker: WorkerRef | undefined,
+): Promise<void> {
+  // Without an assistant turn the next request would merge this failed prompt
+  // into its own. Let it carry the user's request again if this turn introduced it.
+  session.conversationHistory.pop();
+  session.observerPromptNumber = previousPromptNumber;
+  session.lastGeneratorActivity = Date.now();
+  session.lastFinishReason = null;
+  const providerIsNotServing = recordProviderOutputFailure(session);
+  clearDebtForAnsweredWork(session);
+  await confirmWithoutStorage(session, context, dbManager, sessionManager, worker, { recordCompletion: false });
+  // One failure can be a glitch. A second in a row holds the provider briefly,
+  // so fresh work goes to the fallback instead of being billed and dropped here.
+  // The settled batches do not go along.
+  const fallback = providerIsNotServing && session.currentProvider && !session.isTransientRecovery
+    ? routeAroundUnservableProviderIfLoaded(
+      session.currentProvider,
+      'The provider answered two batches in a row with unusable output',
+      'unavailable',
+      session.observerProfile,
+    )
+    : null;
+  if (fallback !== null) {
+    session.providerSwitchPending = true;
+    logger.warn('SDK', `Two billed output failures in a row; new activity goes to the ${fallback} fallback`, {
+      sessionId: session.sessionDbId, provider: session.currentProvider,
+    });
+  } else if (session.currentProvider) {
+    recordObserverFailure(session.currentProvider, 'The provider answered but its output was unusable. The batch was dropped without a retry.');
+  }
 }
 
 /**
@@ -1224,6 +1264,7 @@ export async function processAgentResponse(
           ? { platformSource: session.platformSource, contentSessionId: session.contentSessionId, toolUseIds: claimedToolUseIds }
           : undefined,
         summaryGitHead: gitHeads.summary,
+        includeTurnFiles: !!summaryForStore && claimedMessages.some(message => message.type === 'summarize'),
       }
     );
     // Events a skipped turn of this prompt left waiting link to this turn's
@@ -1307,7 +1348,10 @@ export async function processAgentResponse(
   // memorySessionId. The batch's FIRST observation id owns the link (see
   // linkToolUsesToObservation), and docs/receipt-join.md documents that
   // observation_id is a pointer into the batch, not a 1:1 mapping; the reliable
-  // per-call join is (platform_source, content_session_id, tool_use_id).
+  // per-call join is (platform_source, content_session_id, tool_use_id). Every
+  // observation the batch stored is recorded beside it
+  // (tool_use_observation_batches), so Endless Mode's timeline gets a row for
+  // each, not only the first.
   //
   // Never fatal: a failed link costs a back-reference, not an observation.
   const linkObservationId = firstStoredObservationId(result);
@@ -1319,6 +1363,7 @@ export async function processAgentResponse(
         toolUseIds: claimedToolUseIds,
         observationId: linkObservationId,
         memorySessionId: registeredMemorySessionId,
+        batchObservationIds: freshlyStoredObservations(result.observationIds, result).observationIds,
       });
       logger.debug('DB', `TOOL_USES_LINKED | sessionDbId=${session.sessionDbId} | rows=${linked} | observationId=${linkObservationId}`, {
         sessionId: session.sessionDbId

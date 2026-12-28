@@ -95,3 +95,20 @@ describe('buildHardenedSdkOptions thinking policy', () => {
     expect(explicit.cwd).toBe('/tmp/explicit-cwd');
   });
 });
+
+describe('buildHardenedSdkOptions fork and cache lifetime (top-of-mind corpus)', () => {
+  const base = { source: 'TopOfMind' as const, model: 'haiku', env: {}, pathToClaudeCodeExecutable: '/usr/bin/claude' };
+
+  it('passes forkSession only together with resume', () => {
+    expect(buildHardenedSdkOptions({ ...base, resume: 'head-1', forkSession: true })).toMatchObject({ resume: 'head-1', forkSession: true });
+    expect('forkSession' in buildHardenedSdkOptions({ ...base, forkSession: true })).toBe(false);
+    expect('forkSession' in buildHardenedSdkOptions({ ...base, resume: 'head-1' })).toBe(false);
+  });
+
+  it("puts promptCacheTtl in the child's own --settings, and nothing when unset", () => {
+    const settings = (opts: ReturnType<typeof buildHardenedSdkOptions>) => JSON.parse(opts.settings as string) as Record<string, unknown>;
+    expect(settings(buildHardenedSdkOptions({ ...base, promptCacheTtl: '1h' })).promptCacheTtl).toBe('1h');
+    expect('promptCacheTtl' in settings(buildHardenedSdkOptions(base))).toBe(false);
+    expect(settings(buildHardenedSdkOptions({ ...base, promptCacheTtl: '1h' })).crossSessionInbound).toBe('refuse');
+  });
+});

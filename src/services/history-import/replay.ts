@@ -34,9 +34,12 @@ export class IncompleteObserverOutputError extends Error {
   override name = 'IncompleteObserverOutputError';
 }
 
+/** Token counts one answer reported, when the runner reports them. */
+export interface ChatObserverUsage { inputTokens?: number; outputTokens?: number }
+
 export interface ChatObserver {
   model: string;
-  observe(system: string, evidence: string, format?: object): Promise<string>;
+  observe(system: string, evidence: string, format?: object, onUsage?: (usage: ChatObserverUsage) => void): Promise<string>;
 }
 
 export function conversationKey(chat: Pick<HistoricalChat, 'source' | 'id'>): string {

@@ -76,6 +76,7 @@ function joined(teambrainUrl: string = teamBrain.origin): Record<string, string>
 beforeEach(() => {
   teamBrain.requests.length = 0;
   teamBrain.state.brief = {};
+  teamBrain.state.rejectedTeamId = undefined;
   workerPaths.length = 0;
   rmSync(discoveryMarker, { force: true });
 });
@@ -95,6 +96,14 @@ describe('SessionStart TeamBrain brief', () => {
     const result = await sessionStart();
     expect(result.hookSpecificOutput?.additionalContext).toBe('context from worker');
     expect(teamBrain.requests).toHaveLength(0);
+  });
+
+  it('recovers a stale default on SessionStart without opening the viewer first', async () => {
+    settings = { ...joined(), CLAUDE_MEM_TEAMBRAIN_TEAM_ID: 'departed' };
+    teamBrain.state.rejectedTeamId = 'departed';
+    const result = await sessionStart();
+    expect(result.hookSpecificOutput?.additionalContext).toContain('Brief for repo-project');
+    expect(teamBrain.requestsTo('/api/teambrain/brief').map(r => r.query.get('team_id'))).toEqual(['departed', MOCK_TEAM.id]);
   });
 
   it('adds the brief for this checkout ahead of the local context, outside the cached body', async () => {

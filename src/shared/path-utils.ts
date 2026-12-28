@@ -36,6 +36,13 @@ export function isDirectChild(filePath: string, folderPath: string): boolean {
     return fileName !== '';
   }
 
+  // Trailing-part matching below is only for an absolute folder against a
+  // project-relative stored path. A relative folder must match exactly:
+  // src/button.ts is not a child of packages/widget/src.
+  if (!absolutePath.test(normFolder)) {
+    return false;
+  }
+
   if (normFolder.endsWith('/' + fileDir) || normFolder === fileDir) {
     return !fileName.includes('/');
   }

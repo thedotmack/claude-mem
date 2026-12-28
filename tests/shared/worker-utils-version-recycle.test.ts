@@ -5,6 +5,14 @@ import { join } from 'path';
 import * as realInfrastructure from '../../src/services/infrastructure/index.js';
 import * as realSupervisor from '../../src/supervisor/index.js';
 import * as processTree from '../../src/shared/kill-process-tree.js';
+import * as oauthToken from '../../src/shared/oauth-token.js';
+import {
+  CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE,
+  CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
+  CLAUDE_LOGIN_UNREADABLE_CODE,
+  recordObserverFailure,
+  recordObserverSuccess,
+} from '../../src/shared/observer-health.js';
 import * as realProcessManager from '../../src/services/infrastructure/ProcessManager.js';
 import * as realHealthMonitor from '../../src/services/infrastructure/HealthMonitor.js';
 
@@ -358,5 +366,116 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
     // Unbudgeted, this path spends one full health timeout and then the
     // ~15 s cold-boot port wait before giving up.
     expect(elapsedMs).toBeLessThan(2_000);
+  });
+
+  describe('a worker that lost its connection to macOS (#5250)', () => {
+    const originalPlatform = process.platform;
+    const minutesFromNow = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+    const signedOut = (code: string) => recordObserverFailure('claude', { message: 'signed out', kind: 'auth_invalid', code });
+    let connectionSpy: ReturnType<typeof spyOn>;
+
+    async function runHook(workerStartedAt: string): Promise<boolean> {
+      const workerUtils = await importWorkerUtilsFresh();
+      ownedPidInfo = { pid: STALE_PID, port: workerUtils.getWorkerPort(), startedAt: workerStartedAt };
+      return workerUtils.ensureWorkerRunning();
+    }
+
+    beforeEach(() => {
+      recordObserverSuccess();
+      versionMatchResult = { matches: true, pluginVersion: PLUGIN_VERSION, workerVersion: PLUGIN_VERSION };
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+      connectionSpy = spyOn(oauthToken, 'hasLostMacOsConnection').mockResolvedValue(false);
+    });
+
+    afterEach(() => {
+      connectionSpy.mockRestore();
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    });
+
+    it('is replaced by the hook, not asked to restart itself', async () => {
+      signedOut(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+
+      expect(await runHook(minutesFromNow(-60))).toBe(true);
+      expect(killCalls).toEqual([{ pid: STALE_PID, signal: 'SIGKILL' }]);
+      expect(spawnCalls).toHaveLength(1);
+      expect(fetchLog.filter(call => call.method !== 'GET')).toEqual([]);
+    });
+
+    it.each([
+      ['started after the failure', 1],
+      ['has an earlier start time because the clock went back', -10],
+    ])('is replaced once per outage when the new worker fails too and %s', async (_when, startedIn) => {
+      signedOut(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+      await runHook(minutesFromNow(-60));
+      recordObserverFailure('claude', { message: 'usage limit reached', kind: 'quota_exhausted' });
+      signedOut(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+
+      expect(await runHook(minutesFromNow(startedIn))).toBe(true);
+      expect(killCalls).toHaveLength(1);
+      expect(spawnCalls).toHaveLength(1);
+    });
+
+    it('is replaced when it started during the outage but no hook replaced it yet', async () => {
+      recordObserverFailure('claude', { message: 'usage limit reached', kind: 'quota_exhausted' });
+      await Bun.sleep(5);
+      const startedAt = new Date().toISOString();
+      await Bun.sleep(5);
+      signedOut(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+
+      expect(await runHook(startedAt)).toBe(true);
+      expect(spawnCalls).toHaveLength(1);
+    });
+
+    it('is replaced again when a later outage follows a save', async () => {
+      signedOut(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+      await runHook(minutesFromNow(-60));
+      recordObserverSuccess();
+      expect(await runHook(minutesFromNow(-30))).toBe(true);
+      expect(spawnCalls).toHaveLength(1);
+
+      signedOut(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+      await runHook(minutesFromNow(-30));
+      expect(spawnCalls).toHaveLength(2);
+    });
+
+    it.each([CLAUDE_LOGIN_UNREADABLE_CODE, CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE])('is left alone when the failure is %s', async (code) => {
+      signedOut(code);
+
+      expect(await runHook(minutesFromNow(-60))).toBe(true);
+      expect(killCalls).toEqual([]);
+      expect(spawnCalls).toEqual([]);
+    });
+
+    it.each([
+      ['has no connection to give the new worker', true],
+      ['cannot tell whether it has one', null],
+    ])('is left alone by a process that %s', async (_why, lost) => {
+      connectionSpy.mockResolvedValue(lost);
+      signedOut(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+
+      expect(await runHook(minutesFromNow(-60))).toBe(true);
+      expect(killCalls).toEqual([]);
+      expect(spawnCalls).toEqual([]);
+    });
+
+    it('is left alone when another hook replaced it during the check', async () => {
+      connectionSpy.mockImplementation(async () => {
+        ownedPidInfo = { ...ownedPidInfo!, startedAt: minutesFromNow(1) };
+        return false;
+      });
+      signedOut(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+
+      expect(await runHook(minutesFromNow(-60))).toBe(true);
+      expect(killCalls).toEqual([]);
+    });
+
+    it('is not looked for on another platform', async () => {
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      signedOut(CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE);
+
+      expect(await runHook(minutesFromNow(-60))).toBe(true);
+      expect(connectionSpy).not.toHaveBeenCalled();
+      expect(killCalls).toEqual([]);
+    });
   });
 });

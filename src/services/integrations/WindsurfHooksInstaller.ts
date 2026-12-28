@@ -35,7 +35,7 @@ interface WindsurfProjectRegistry {
 const WINDSURF_HOOKS_DIR = path.join(homedir(), '.codeium', 'windsurf');
 const WINDSURF_HOOKS_JSON_PATH = path.join(WINDSURF_HOOKS_DIR, 'hooks.json');
 
-const WINDSURF_CONTEXT_CHAR_LIMIT = 6000;
+export const WINDSURF_CONTEXT_CHAR_LIMIT = 6000;
 
 /** Kept inside the cap, so a truncated file is still at most WINDSURF_CONTEXT_CHAR_LIMIT characters. */
 const WINDSURF_TRUNCATION_NOTE = '\n\n*[Truncated — use MCP search for full history]*\n';
@@ -356,24 +356,44 @@ Use claude-mem's MCP search tools for manual memory queries.
   console.log(`  Registered for auto-context updates`);
 }
 
-async function fetchWindsurfContextFromWorker(
+export interface WindsurfContextRefreshOptions {
+  quiet?: boolean;
+  timeoutMs?: number;
+  skipReadinessCheck?: boolean;
+}
+
+export async function fetchWindsurfContextFromWorker(
   projectName: string,
   workspaceRoot: string,
+  options: WindsurfContextRefreshOptions = {},
 ): Promise<boolean> {
   const workerUrl = getWorkerBaseUrl();
-  const healthResponse = await fetch(`${workerUrl}/api/readiness`, withWorkerAuth());
-  if (!healthResponse.ok) return false;
+  const signal = options.timeoutMs !== undefined ? AbortSignal.timeout(options.timeoutMs) : undefined;
+  const init = withWorkerAuth(signal ? { signal } : {}, { readOnly: true });
 
+  if (!options.skipReadinessCheck) {
+    const healthResponse = await fetch(`${workerUrl}/api/readiness`, init);
+    if (!healthResponse.ok) return false;
+  }
+
+  const query = new URLSearchParams({
+    project: projectName,
+    cwd: workspaceRoot,
+    platformSource: 'windsurf',
+    includeTeamBrief: 'true',
+  });
   const contextResponse = await fetch(
-    `${workerUrl}/api/context/inject?project=${encodeURIComponent(projectName)}`,
-    withWorkerAuth(),
+    `${workerUrl}/api/context/inject?${query.toString()}`,
+    init,
   );
   if (!contextResponse.ok) return false;
 
   const context = await contextResponse.text();
   if (context && context.trim()) {
     writeWindsurfContextFile(workspaceRoot, context);
-    console.log(`  Generated initial context from existing memory`);
+    if (!options.quiet) {
+      console.log(`  Generated initial context from existing memory`);
+    }
     return true;
   }
   return false;

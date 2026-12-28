@@ -1,6 +1,8 @@
 import { ProgressiveSearch, projectMemoryContent, memoryDetailScore, type ProgressiveSearchInput, type MemoryIndexRow, type MemoryDetail } from '../../shared/progressive-search.js';
 import type { SearchManager } from './SearchManager.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
+import { searchProjectScopeSql } from '../sqlite/search-project-scope.js';
+import { projectReadKeysFor } from './search/project-where-filter.js';
 import { SEARCH_CONSTANTS } from './search/types.js';
 import { logger } from '../../utils/logger.js';
 import { epochMs } from '../../shared/epoch-ms.js';
@@ -33,6 +35,8 @@ export class ProgressiveMemorySearch {
   constructor(private readonly searchManager: SearchManager, private readonly store: SessionStore) {}
 
   async run(input: ProgressiveSearchInput, projects?: string[] | string) {
+    let readKeys: string[] | undefined;
+    const scope = () => readKeys ??= projectReadKeysFor(this.store, input.project, projects);
     const result = await new ProgressiveSearch({
       search: async ({ query, project, limit }) => {
         // Hydrate the backend's whole first candidate window, not just `limit`
@@ -60,8 +64,8 @@ export class ProgressiveMemorySearch {
           || b.titleOverlap - a.titleOverlap || a.position - b.position)
           .slice(0, limit).map(candidate => candidate.row);
       },
-      timeline: async ({ anchor, depthBefore, depthAfter }) => this.timeline(anchor, depthBefore, depthAfter),
-      fetch: async refs => this.fetch(refs),
+      timeline: async ({ anchor, depthBefore, depthAfter }) => this.timeline(anchor, depthBefore, depthAfter, scope()),
+      fetch: async refs => this.fetch(refs, scope()),
     }).run(input);
     logger.debug('SEARCH', 'Dumb search completed', {
       step: result.step, indexCount: result.index.length, detailCount: result.observations.length,
@@ -69,10 +73,12 @@ export class ProgressiveMemorySearch {
     return result;
   }
 
-  private timeline(anchor: MemoryIndexRow, before: number, after: number): MemoryIndexRow[] {
-    // Use the matched row's stored project. Search can span parent/re-keyed projects;
-    // repeating the requested checkout key here would silently lose the anchor.
+  private timeline(anchor: MemoryIndexRow, before: number, after: number, projects?: string[]): MemoryIndexRow[] {
     if (anchor.createdAt === null) return [anchor];
+    // Stay in the anchor's stored project, but a partial merge only admits
+    // individually merged rows. Apply the search scope before each depth limit.
+    const memoryScope = searchProjectScopeSql('m', { projects }, { includeMerged: true });
+    const promptScope = searchProjectScopeSql('s', { projects }, { includeMerged: false });
     const epoch = epochMs(anchor.createdAt);
     const numericId = Number(anchor.id.replace(/^[SP]/, ''));
     // Each arm is a subquery so its boundary predicate, ORDER BY and LIMIT stay
@@ -83,15 +89,17 @@ export class ProgressiveMemorySearch {
     const queryUnit = (comparison: '<' | '>', order: 'ASC' | 'DESC', limit: number, scale: 1 | 1000) => this.store.db.prepare(`
       WITH memory_index AS (
         SELECT * FROM (
-          SELECT id, project, title, type, created_at_epoch, 'observation' AS kind FROM observations
+          SELECT id, project, title, type, created_at_epoch, 'observation' AS kind FROM observations m
           WHERE project COLLATE NOCASE = ? AND created_at_epoch ${scale === 1000 ? '<' : '>='} 1000000000000
+            ${memoryScope ? `AND ${memoryScope.sql}` : ''}
             AND (created_at_epoch, 'observation', id) ${comparison} (?, ?, ?)
           ORDER BY created_at_epoch ${order}, id ${order} LIMIT ?
         )
         UNION ALL
         SELECT * FROM (
-          SELECT id, project, request AS title, NULL AS type, created_at_epoch, 'summary' AS kind FROM session_summaries
+          SELECT id, project, request AS title, NULL AS type, created_at_epoch, 'summary' AS kind FROM session_summaries m
           WHERE project COLLATE NOCASE = ? AND created_at_epoch ${scale === 1000 ? '<' : '>='} 1000000000000
+            ${memoryScope ? `AND ${memoryScope.sql}` : ''}
             AND (created_at_epoch, 'summary', id) ${comparison} (?, ?, ?)
           ORDER BY created_at_epoch ${order}, id ${order} LIMIT ?
         )
@@ -100,6 +108,7 @@ export class ProgressiveMemorySearch {
           SELECT up.id, s.project, substr(up.prompt_text, 1, 160) AS title, NULL AS type, up.created_at_epoch, 'prompt' AS kind
           FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id
           WHERE s.project COLLATE NOCASE = ? AND up.created_at_epoch ${scale === 1000 ? '<' : '>='} 1000000000000
+            ${promptScope ? `AND ${promptScope.sql}` : ''}
             AND (up.created_at_epoch, 'prompt', up.id) ${comparison} (?, ?, ?)
           ORDER BY up.created_at_epoch ${order}, up.id ${order} LIMIT ?
         )
@@ -107,9 +116,9 @@ export class ProgressiveMemorySearch {
       SELECT * FROM memory_index
       ORDER BY created_at_epoch ${order}, kind ${order}, id ${order} LIMIT ?
     `).all(
-      anchor.project, epoch / scale, anchor.kind, numericId, limit,
-      anchor.project, epoch / scale, anchor.kind, numericId, limit,
-      anchor.project, epoch / scale, anchor.kind, numericId, limit,
+      anchor.project, ...(memoryScope?.params ?? []), epoch / scale, anchor.kind, numericId, limit,
+      anchor.project, ...(memoryScope?.params ?? []), epoch / scale, anchor.kind, numericId, limit,
+      anchor.project, ...(promptScope?.params ?? []), epoch / scale, anchor.kind, numericId, limit,
       limit,
     ) as TimelineRow[];
     const query = (comparison: '<' | '>', order: 'ASC' | 'DESC', limit: number): TimelineRow[] => {
@@ -130,11 +139,11 @@ export class ProgressiveMemorySearch {
     ];
   }
 
-  private fetch(refs: MemoryIndexRow[]): MemoryDetail[] {
+  private fetch(refs: MemoryIndexRow[], projects?: string[]): MemoryDetail[] {
     const observationIds = refs.filter(row => row.kind === 'observation').map(row => Number(row.id));
     const summaryIds = refs.filter(row => row.kind === 'summary').map(row => Number(row.id.slice(1)));
-    const observations = observationIds.length ? this.store.getObservationsByIds(observationIds, { orderBy: 'relevance', limit: 5 }) : [];
-    const summaries = summaryIds.length ? this.store.getSessionSummariesByIds(summaryIds, { orderBy: 'date_desc', limit: 5 }) : [];
+    const observations = observationIds.length ? this.store.getObservationsByIds(observationIds, { projects, orderBy: 'relevance', limit: 5 }) : [];
+    const summaries = summaryIds.length ? this.store.getSessionSummariesByIds(summaryIds, { projects, orderBy: 'date_desc', limit: 5 }) : [];
     const found = new Map<string, StoredRow>([
       ...observations.map(row => [String(row.id), row] as [string, StoredRow]),
       ...summaries.map(row => [`S${row.id}`, row] as [string, StoredRow]),

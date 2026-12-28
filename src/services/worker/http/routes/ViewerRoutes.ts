@@ -227,8 +227,8 @@ export class ViewerRoutes extends BaseRouteHandler {
 
   setupRoutes(app: express.Application): void {
     const packageRoot = getPackageRoot();
-    app.use('/work-view', (_req, res, next) => {
-      // The static entry point needs the same clickjacking protection as /.
+    app.use(['/work-view', '/personal-ai'], (_req, res, next) => {
+      // The static entry points need the same clickjacking protection as /.
       res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
       res.setHeader('X-Frame-Options', 'DENY');
       next();

@@ -26,10 +26,11 @@ import { MAX_MODEL_ID_LENGTH, redactUserinfo } from './openai-compat-session-end
 
 export const MAX_NAMED_PROFILES = 32; // Matches MAX_SESSION_ENDPOINTS; caps config parse cost and warning volume; excess entries are ignored with a warning.
 export const MAX_PROFILE_NAME_LENGTH = 64; // Short identifier cap for profile names used in logs and settings; longer names are rejected.
+export const MAX_FALLBACK_MODELS = 8; // Caps same-endpoint pre-work fallback models per profile (shared with CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS).
 const MAX_REPORTED_PROFILE_NAMES = 20; // Bounds the aggregated warning list so a large malformed value stays readable.
 const PROFILES_SETTING = 'CLAUDE_MEM_OPENAI_COMPAT_PROFILES';
 const KEY_WITH_SPACE_OR_CONTROL = /[\s\x00-\x1f\x7f]/;
-const ALLOWED_PROFILE_FIELDS = new Set(['preset', 'baseUrl', 'model', 'keyIndexes', 'extraBody']);
+const ALLOWED_PROFILE_FIELDS = new Set(['preset', 'baseUrl', 'model', 'keyIndexes', 'extraBody', 'fallbackModels']);
 const KNOWN_PRESET_IDS = new Set(OPENAI_COMPAT_PRESETS.map((preset) => preset.id));
 
 export interface OpenAICompatNamedProfile {
@@ -39,6 +40,7 @@ export interface OpenAICompatNamedProfile {
   model?: string;
   keyIndexes?: readonly number[];
   extraBody?: Readonly<Record<string, unknown>>;
+  fallbackModels?: readonly string[];
 }
 
 export interface ParsedOpenAICompatProfiles {
@@ -64,6 +66,8 @@ export interface ResolvedOpenAICompatEffectiveEndpoint {
   model: string;
   keyIndexes?: readonly number[];
   extraBody?: Record<string, unknown>;
+  /** Same-endpoint fallback models declared on the resolved named profile (empty array opts out of global fallback list). */
+  fallbackModels?: readonly string[];
   /** Active named profile id when CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE resolved cleanly. */
   profileName?: string;
   /** True when CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE resolved to a valid named profile. */
@@ -201,6 +205,7 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
       model?: string;
       keyIndexes?: number[];
       extraBody?: Record<string, unknown>;
+      fallbackModels?: string[];
     } = { name };
 
     let presetBaseUrl = '';
@@ -291,6 +296,40 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
         if (parsedExtra.extraBody) {
           profile.extraBody = parsedExtra.extraBody;
         }
+      }
+    }
+
+    if (Object.hasOwn(entry, 'fallbackModels')) {
+      const rawFallbacks = entry.fallbackModels;
+      if (!Array.isArray(rawFallbacks)) {
+        report(name, 'fields');
+      } else {
+        const seen = new Set<string>();
+        const out: string[] = [];
+        let hadInvalidOrExcess = false;
+        const primaryModel = profile.model ?? '';
+        for (const item of rawFallbacks) {
+          if (typeof item !== 'string') {
+            hadInvalidOrExcess = true;
+            continue;
+          }
+          const id = item.trim();
+          if (id === '' || KEY_WITH_SPACE_OR_CONTROL.test(id) || id.length > MAX_MODEL_ID_LENGTH) {
+            hadInvalidOrExcess = true;
+            continue;
+          }
+          if (id === primaryModel || seen.has(id)) continue;
+          if (out.length >= MAX_FALLBACK_MODELS) {
+            hadInvalidOrExcess = true;
+            continue;
+          }
+          seen.add(id);
+          out.push(id);
+        }
+        if (hadInvalidOrExcess) {
+          report(name, 'fields');
+        }
+        profile.fallbackModels = out;
       }
     }
 
@@ -388,6 +427,7 @@ export function resolveOpenAICompatEffectiveEndpoint(
     model: profile.model ?? '',
     ...(profile.keyIndexes ? { keyIndexes: profile.keyIndexes } : {}),
     ...(profile.extraBody ? { extraBody: { ...profile.extraBody } } : {}),
+    ...(profile.fallbackModels !== undefined ? { fallbackModels: [...profile.fallbackModels] } : {}),
     profileName: profile.name,
     fromProfile: true,
     ...(parsed.warning ? { warning: parsed.warning } : {}),

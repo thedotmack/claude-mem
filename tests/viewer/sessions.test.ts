@@ -300,6 +300,13 @@ describe('what a session is called (one rule for the list and the session page)'
     expect(shortSessionId('saved-0')).toBe('saved-0');
   });
 
+  it('keeps a session visible when a Greek search prefix ends at sigma', () => {
+    const row = entry({ summary_title: 'ΚΟΣΜΟΣ' });
+    expect(matchesSessionSearch(row, 'ΚΟ')).toBe(true);
+    expect(matchesSessionSearch(row, 'ΚΟΣ')).toBe(true);
+    expect(matchesSessionSearch(row, 'ΚΟΣΜ')).toBe(true);
+  });
+
   it('finds a session by every word of the query across title, first prompt, project, tool and id', () => {
     const row = entry({ summary_title: 'Ship the session titles', first_prompt: 'Calibrate the zebra telescope', project: 'acme/repo', content_session_id: '66055a58-9ed9' });
     expect(matchesSessionSearch(row, 'zebra telescope')).toBe(true);

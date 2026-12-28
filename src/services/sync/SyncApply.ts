@@ -184,7 +184,7 @@ import {
 } from './CanonicalContent.js';
 import { getRedactionConfig, redactJsonStrings, redactSensitive, type RedactionConfig } from '../../utils/redaction.js';
 import { redactSyncDiagnostic } from './diagnostic-redaction.js';
-import { TOP_OF_MIND_HELD_BACK } from './sync-capabilities.js';
+import { TOP_OF_MIND_HELD_BACK, TOP_OF_MIND_OBSERVATIONS_HELD_BACK } from './sync-capabilities.js';
 import { isSharedWorkList } from '../work-view/shared-records.mjs';
 import { redactSharedInboundRow, repairReplayedReviewCard, saveSharedRedactionReceipt } from '../work-view/shared-redaction.mjs';
 import {
@@ -199,12 +199,18 @@ import {
 const WORK_STATE_REPLAY_MARKER = 'work_state_set_aside_replayed';
 /** sync_state key: the one-time top-of-mind catch-up finished on this database. */
 export const TOP_OF_MIND_CATCH_UP_MARKER = 'top_of_mind_catch_up';
+/** sync_state key: the one-time top-of-mind observation catch-up finished on this database. */
+export const TOP_OF_MIND_OBSERVATIONS_CATCH_UP_MARKER = 'top_of_mind_observations_catch_up';
 
-/** A hub's stand-in for a held-back top-of-mind op, as an older build set it aside (raw change JSON). */
-function isTopOfMindHeldBackPlaceholder(raw: string): boolean {
+/**
+ * A hub's stand-in for a held-back op of one holdback, as an older build set
+ * it aside (raw change JSON). The two holdbacks carry different values, so
+ * each catch-up clears only its own stand-ins.
+ */
+function isHeldBackPlaceholder(raw: string, value: string): boolean {
   try {
     const change = JSON.parse(raw) as Record<string, unknown> | null;
-    return change !== null && typeof change === 'object' && change.held_back === TOP_OF_MIND_HELD_BACK;
+    return change !== null && typeof change === 'object' && change.held_back === value;
   } catch {
     return false;
   }
@@ -889,16 +895,44 @@ export class SyncApply {
    * those diagnostics go with the same commit.
    */
   markTopOfMindCatchUp(): void {
+    this.markCatchUp(TOP_OF_MIND_CATCH_UP_MARKER, TOP_OF_MIND_HELD_BACK);
+  }
+
+  /**
+   * True when a build without `top-of-mind-observations` set aside a hub's
+   * stand-in for a held-back top-of-mind observation on this database: those
+   * observations are missing below the cursor. Without one, nothing was held.
+   */
+  hasTopOfMindObservationStandIns(): boolean {
+    const rows = this.db.prepare(
+      "SELECT raw_body FROM sync_pull_quarantine WHERE kind IS NULL AND raw_body LIKE '%top-of-mind-observations%'"
+    ).all() as Array<{ raw_body: string }>;
+    return rows.some(row => isHeldBackPlaceholder(row.raw_body, TOP_OF_MIND_OBSERVATIONS_HELD_BACK));
+  }
+
+  hasTopOfMindObservationsCatchUp(): boolean {
+    return this.db.prepare('SELECT 1 FROM sync_state WHERE k = ?').get(TOP_OF_MIND_OBSERVATIONS_CATCH_UP_MARKER) !== null;
+  }
+
+  /**
+   * The same for the top-of-mind observations (docs/architecture/top-of-mind.md):
+   * the held observations have arrived, so their stand-ins, and only theirs, go.
+   */
+  markTopOfMindObservationsCatchUp(): void {
+    this.markCatchUp(TOP_OF_MIND_OBSERVATIONS_CATCH_UP_MARKER, TOP_OF_MIND_OBSERVATIONS_HELD_BACK);
+  }
+
+  private markCatchUp(marker: string, heldBackValue: string): void {
     this.db.transaction(() => {
       const rows = this.db.prepare(
         "SELECT id, raw_body FROM sync_pull_quarantine WHERE kind IS NULL AND raw_body LIKE '%held_back%'"
       ).all() as Array<{ id: number; raw_body: string }>;
       const remove = this.db.prepare('DELETE FROM sync_pull_quarantine WHERE id = ?');
       for (const row of rows) {
-        if (isTopOfMindHeldBackPlaceholder(row.raw_body)) remove.run(row.id);
+        if (isHeldBackPlaceholder(row.raw_body, heldBackValue)) remove.run(row.id);
       }
       this.db.prepare('INSERT INTO sync_state (k, v) VALUES (?, ?) ON CONFLICT(k) DO NOTHING')
-        .run(TOP_OF_MIND_CATCH_UP_MARKER, String(this.now()));
+        .run(marker, String(this.now()));
     }).immediate();
   }
 

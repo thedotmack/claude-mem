@@ -146,7 +146,10 @@ endpoint or model you pinned yourself.
 | `sidehop` | `https://api.sidehop.com/v1` | yes |
 | `atlara` | `https://api.atlara.ai/v1` | yes |
 | `flatkey` | `https://router.flatkey.ai/v1` | yes |
+| `voight` | `https://gateway.voight.xyz/v1` | yes |
+| `haryai` | `https://api.haryai.com/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
+| `gmicloud` | `https://api.gmi-serving.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `qwencloud` | `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
@@ -159,6 +162,7 @@ endpoint or model you pinned yourself.
 | `ollama` | `http://localhost:11434/v1` | no |
 | `lmstudio` | `http://localhost:1234/v1` | no |
 | `rapidmlx` | `http://localhost:8000/v1` | no |
+| `dory2-metal` | `http://localhost:8427/v1` | no |
 | `vllm` | `http://localhost:8000/v1` | no |
 | `custom` | — set it yourself | no |
 
@@ -191,6 +195,26 @@ Get the loaded model id from `http://localhost:8000/v1/models` and set it in
 
 No API key is required by default. The preset uses `http://localhost:8000/v1`,
 the same default port as vLLM. Restart the worker after changing settings.
+
+## dory2-metal
+
+[dory2-metal](https://github.com/maralski/dory2-metal) runs NVIDIA's
+Dory2.0-4B on the GPU of an Apple Silicon Mac. Start the server:
+
+```bash
+dory serve
+```
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "dory2-metal"
+}
+```
+
+It needs neither a key nor a model id: the preset uses `dory2-4b`, the only model
+the server has. To trade speed for quality, set `CLAUDE_MEM_OPENAI_COMPAT_MODEL`
+to `dory2-4b-k1` (fastest) up to `dory2-4b-k4` (best, and the default).
 
 ## OpenCode Go and Zen
 
@@ -239,7 +263,7 @@ hosted worker sends only the single key. The hosted worker never reads
 | `CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL` | empty | Overrides the whole implicit default chain (last-served model, then the preset default). Empty keeps the existing chain unchanged; `none` removes both; any other id replaces both and is passed verbatim. An explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` still wins. Settings file, environment or viewer |
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: only when exactly `'true'` does the observer use the model selected in the host session. Otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, as before. The gate is worker-side; the plugin still transports the session's model id either way. The id is sent as-is, without the host's provider, to the configured endpoint — or, when the session's provider has an entry in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, to that entry's endpoint, translated through its `modelMap`; the endpoint must serve the model the host session uses. When the endpoint answers a 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), the observer logs one warning, stops using that id and goes back to the configured model. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. Restart the worker once the endpoint serves the id again. |
 | `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` | empty | JSON string containing a provider→endpoint map, keyed by host provider id, that names the endpoint serving that provider's sessions: `{"<providerID>":{"baseUrl":"https://…/v1","modelMap":{"<host-id>":"<endpoint-id>"},"keyIndexes":[1]}}`. An object written directly in `settings.json` is ignored with a warning; the value must be this JSON text. Read only when `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION='true'` and the prompt carries both a model and a provider; an absent provider keeps the configured endpoint and sends the id as-is. `keyIndexes` lists the 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` first, then `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`) that the mapped endpoint may receive; no other key is sent there. An entry without `keyIndexes` is used only while the pool holds at most one key, and a malformed list ignores the entry. A mapped cmem gateway takes only one `cm_pro_` key (or none), and a `cm_pro_` key never goes to any other host. A credential, quota or rate-limit refusal from a mapped endpoint that rotating through its listed keys does not clear discards that batch without cooling the key or pausing sessions on the configured endpoint, and that provider's sessions use the configured endpoint until the worker restarts. `requiresApiKey` is re-evaluated from the mapped URL. Capped at 32 providers and 64 `modelMap` entries per provider; excess is ignored with one warning. A model refusal on the mapped endpoint (a 404 with or without a model marker, or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint; a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served) sets that id aside and falls back to the configured model on the same endpoint, translated through the same `modelMap` when the map names that fallback id; an id the map does not name is sent verbatim and must be served there. The configured default endpoint must remain configured and usable; the map is an endpoint override, not a provider availability source. Settings file or environment only. |
-| `CLAUDE_MEM_OPENAI_COMPAT_PROFILES` | empty | JSON string mapping operator-defined profile names to `{ "preset"?, "baseUrl"?, "model"?, "keyIndexes"?, "extraBody"? }`. Profiles carry no credentials: an `apiKey`, `api_key`, `token`, or any other unknown field is dropped with a warning that names only the profile. Names are at most 64 characters with no whitespace or control characters; the registry holds at most 32 profiles. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_PROFILES` | empty | JSON string mapping operator-defined profile names to `{ "preset"?, "baseUrl"?, "model"?, "keyIndexes"?, "extraBody"?, "fallbackModels"? }`. Profiles carry no credentials: an `apiKey`, `api_key`, `token`, or any other unknown field is dropped with a warning that names only the profile. Names are at most 64 characters with no whitespace or control characters; the registry holds at most 32 profiles. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE` | empty | Named profile that serves as the primary `openai-compatible` endpoint. Wins over the flat `CLAUDE_MEM_OPENAI_COMPAT_PRESET`, `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, and `CLAUDE_MEM_OPENAI_COMPAT_MODEL`; an unknown name warns once and falls back to them. A profile without `keyIndexes` receives the pool only while it holds at most one key. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE` | empty | Named profile used for pre-work failover after the primary profile refuses before doing work. It receives a key only when it names `keyIndexes`: a fallback profile never inherits the primary key, so one that needs a key and names none disables the fallback. Self-failover is refused when it resolves to the primary profile or the same normalized endpoint and key binding. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` reads the host OpenCode model for observation and summary requests. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` (and `CLAUDE_MEM_TIER_SUMMARY_MODEL` for the small tier) wins; host ids are translated, and an unmapped id falls back to the preset's default model with one warning. Only a model declared under `provider.<id>.models` in `opencode.json(c)` can be translated; a built-in provider's model is not declared there, so it falls back the same way. The translated id is the host provider's, so that provider must be the same service as the observer endpoint; when the session opt-in is on, the session carries a model, and its provider is mapped in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, that mapped endpoint is the one that must serve it, and a refusal's action names the map entry. A 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), on an id the host chose, means `host_model_not_served`, not a bad credential. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. The observer logs one warning, stops using that id and goes back to the configured model until the worker restarts. Settings file or environment only |
@@ -255,6 +279,12 @@ hosted worker sends only the single key. The hosted worker never reads
 | `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY` | empty | Optional JSON object merged into `/chat/completions` requests, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}` for Qwen on vLLM. Cannot set protected keys (`model`, `models`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`) and is never sent to `cmem.ai`. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` | `''` | API key. Also read from `OPENAI_COMPAT_API_KEY` in `~/.claude-mem/.env` |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` | `''` | Extra keys for rotation — see [multi-key rotation](/usage/multi-key-rotation) |
+
+An endpoint on loopback (for example `http://127.0.0.1:8080/v1`) shares the
+agent limit with the Claude SDK: `CLAUDE_MEM_MAX_CONCURRENT_AGENTS` (default
+`2`) bounds how many observer requests it gets at once across all sessions.
+That matters when each request starts a local process. Raise it if your local
+server handles more in parallel. Endpoints on other hosts are not limited.
 
 An unknown preset id degrades to `custom` rather than failing, because settings
 are read during status polling and a typo should not crash a poll.
@@ -381,6 +411,8 @@ provider availability or make an otherwise unconfigured provider available.
 
 Each profile must name a destination through `baseUrl` or a preset with a default URL. `model` is the profile's explicit model; when absent, the preset default applies. `keyIndexes` names 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` is position 0, then each key in `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`); the profile only ever receives those keys. `extraBody` merges into its requests under the same rules as `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`; it is forwarded verbatim, so do not put credentials in it.
 
+`fallbackModels` lists up to 8 models to try on the profile's own endpoint and keys when its model refuses before doing work, as in `"fallbackModels": ["kimi-k2"]`. On the primary profile it replaces `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS`, and an empty list turns that setting off for the profile. A fallback profile uses only its own list.
+
 No credential belongs in a profile. A profile containing `apiKey`, `api_key`, `token`, or another unknown field keeps its valid destination settings, drops the field, and logs one warning naming the profile but never the field value.
 
 When `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE` is set, its endpoint, model, extra body, and key selection replace the flat settings. When it is empty or names an unknown profile, the flat settings remain in effect; an unknown name logs one warning. A primary profile without `keyIndexes` is used only while the key pool holds at most one key; with more, it sends no key rather than rotating another vendor's key onto it. The doctor reports the active profile name.
@@ -408,8 +440,10 @@ Gemini stays one event per request, and OpenRouter has its own
 `CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE`.
 
 The observer takes up to that many events already waiting in the session's queue,
-without waiting to fill a batch. A different prompt number, agent ID/type, working
-directory, or a summary request ends the batch. Appended events must fit within
+without waiting to fill a batch. Another agent's events are passed over and
+wait for their own turn, so parallel subagents still batch. A summary request
+ends the batch, and so does the same agent's next event when its prompt number
+or working directory differs. Appended events must fit within
 twice the model's per-field character cap (32,000 characters at most, lower for
 small context windows). A large event that needs condensation waits for its own
 turn, and an event carrying images also waits for its own turn. The first event still uses the normal field-condensation path; the batching
@@ -1129,6 +1163,72 @@ preset sends `reasoning_effort: "none"`. Models that always think, such as
 `glm-5.4`, do not accept that value: set `CLAUDE_MEM_OPENAI_COMPAT_REASONING` to
 `on` for them.
 
+## Voight
+
+[Voight](https://voight.xyz) is an AI gateway: one OpenAI-compatible API key for
+open and commercial models from Qwen, Z.ai, Google, Mistral, Meta and others, at
+`https://gateway.voight.xyz/v1`. Model ids carry a maker prefix, such as
+`qwen/qwen4-35b-a3b` (the preset's default) or `z-ai/glm-5.3-flash`, and are
+passed verbatim. The list with prices is at
+[voight.xyz/models](https://voight.xyz/models), no account needed. Billing is
+per token from a prepaid balance. Keys come from
+[API keys](https://dashboard.voight.xyz/keys); setup notes are in
+[the Voight docs](https://docs.voight.xyz/gateway/quickstart).
+
+Voight is operated by Galaxyhub Labs Inc., a Delaware corporation, and its
+[terms](https://docs.voight.xyz/legal/terms) are governed by Delaware law.
+Observer inputs can include code and tool output. They go through the gateway to
+the [independent provider](https://docs.voight.xyz/gateway/models/trust) that
+runs the model, which handles them under its own policies. Voight says it records
+the numbers of each call (model, tokens, cost, timing) and its error message if
+it fails, not the content of prompts or answers. See
+[Activity and logs](https://docs.voight.xyz/gateway/account/activity).
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "voight",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Voight key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen/qwen4-35b-a3b"
+}
+```
+
+`qwen/qwen4-35b-a3b` thinks before it answers unless told not to, so the preset
+sends `reasoning_effort: "none"`. Models that always think, such as
+`z-ai/glm-5.3-flash`, do not accept that value: set
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING` to `on` for them.
+
+## HaryAI
+
+[HaryAI](https://haryai.com/en) is a third-party gateway for models from OpenAI,
+DeepSeek, Anthropic, MiniMax, Moonshot AI and others, at
+`https://api.haryai.com/v1`. Model ids are unprefixed, such as `gpt-6-luna` (the
+preset's default) or `deepseek-flash`, and are passed verbatim.
+`GET https://api.haryai.com/v1/models` lists them and needs the key; prices are
+on the [pricing page](https://haryai.com/en/pricing). Billing is per token from a
+prepaid balance. Keys come from the
+[dashboard](https://haryai.com/en/dashboard); setup notes are in
+[the HaryAI docs](https://haryai.com/en/docs/api).
+
+HaryAI is operated by JustOG Inc., a Delaware corporation, and its
+[terms](https://haryai.com/en/legal/terms) are governed by Delaware law.
+Observer inputs can include code and tool output. They go through HaryAI's
+gateway in Singapore to the provider that serves the model, which handles them
+under its own terms; HaryAI's policy does not name those providers. Its
+[privacy policy](https://haryai.com/en/legal/privacy) says it records usage
+numbers (tokens, model, timing, IP address), not prompts or responses.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "haryai",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your HaryAI key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "gpt-6-luna"
+}
+```
+
+The preset sends `reasoning_effort: "none"`, which `gpt-6-luna` accepts.
+
 ## Cheaper Inference
 
 This preset sends observer inputs, which may include code and tool results,
@@ -1154,6 +1254,40 @@ When switching from another preset, clear any previous explicit base URL
 and model override. To choose a different model, use the same key to query
 `GET https://api.cheaperinference.com/v1/models` and set
 `CLAUDE_MEM_OPENAI_COMPAT_MODEL` to an ID that supports `/v1/chat/completions`.
+
+## GMI Cloud
+
+The `gmicloud` preset sends observer requests to
+`https://api.gmi-serving.com/v1/chat/completions` and defaults to
+[`deepseek-ai/DeepSeek-V4.1-Flash`](https://docs.gmicloud.ai/model-quickstarts/text/deepseek-ai-deepseek-v4-1-flash).
+Create a key under **Settings → API Keys** in the
+[GMI Cloud console](https://console.gmicloud.ai) and add these settings to
+`~/.claude-mem/settings.json`.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "gmicloud",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your GMI Cloud API key>"
+}
+```
+
+When switching providers, clear any previous base URL and model overrides
+to use the preset defaults. Check that any extra keys in
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` also belong to GMI Cloud.
+To choose another DeepSeek chat model, call
+[`GET https://api.gmi-serving.com/v1/models`](https://docs.gmicloud.ai/inference-engine/api-reference/llm-api-reference)
+with your key as a Bearer token. Copy the exact model ID, including its prefix
+and capitalization, into `CLAUDE_MEM_OPENAI_COMPAT_MODEL`.
+
+This is a paid, hosted service. The
+[console terms](https://www.gmicloud.ai/en/legal/console-terms-of-service)
+name GMI Cloud US Inc. (or the affiliate on your invoice) and specify New York
+law. Observer inputs can include code and tool output. GMI Cloud says it
+discards inputs after categorization unless you opt into prompt logging.
+Upstream model providers may retain inputs or use them for training. Review
+the [privacy policy](https://www.gmicloud.ai/en/legal/privacy) and the selected
+model's terms before sending sensitive data.
 
 ## QwenCloud
 
@@ -1248,5 +1382,7 @@ npx claude-mem observer recover --session <content-session-id> [--platform <src>
 ```
 
 Without `--yes`, the command calls `POST /api/observer/recovery/preview` and prints a metadata-only manifest (counts, prompt range, estimated paid sends, and SHA-256 `previewToken`) without sending any inference request. With `--yes`, it posts the `previewToken` to `POST /api/observer/recovery/start` and polls `GET /api/observer/recovery/:id` until completion.
+
+Preview and recovery match each turn to the selected platform and session. A legacy request without a session link can supply text only when the selected session is the sole owner of that content session ID. A turn with no trusted request counts as `boundary_missing`. Private turns and blank requests count as `policy_skipped`, including a legacy blank that could belong to the selected turn.
 
 Recovery runs strictly in RAM on an isolated transient session (never sharing live `SessionManager` state, while preserving original `tool_uses.created_at_epoch` timestamps), with zero new SQLite tables, zero durable recovery jobs, and zero automatic triggers. Each run refuses unknown sessions (`404 unknown_session` without creating synthetic `sdk_sessions` rows), enforces a live-session collision guard (`409 session_busy` before start or immediate abort if the session becomes live mid-run), rejects stale manifests (`409 stale_preview` if candidate payloads or committed rows drift between preview and start), disables all automatic resume and fallback paths on mid-run failure (quota, auth, rate limit, unavailability, or stall end as `failed` and drop remaining candidates), applies bounded reconstruction context (`<= 4096` bytes of prior summary/observations plus per-field caps), deduplicates atomically (`committed_observation_tool_uses` and legacy `observation_id`), and counts real provider requests (init, observation batches, field condensation, and summaries) against a run-scoped `PaidSendBudget` capped by `maxPaidSends` (default `10`, hard cap `50`). Restarting the worker drops in-memory run state cleanly (`404`).

@@ -1,0 +1,250 @@
+# Top of mind, version 2: the how-to graph, asked from a primed corpus
+
+The shared shape claude-mem and cmem.ai build to. Version 1 (Dec 23, 2026) put
+every record in work_state rows; it still holds for everything this page does
+not change. If one side has to change this shape, change this page (and the
+shared contract it copies) first and tell the other side.
+
+## Storage
+
+- **New writes are observations.** Every mark, repeat, correction and miss is
+  one new observation:
+  - `type: "top_of_mind"`, `project: "__top_of_mind__"`, under the project's
+    manual session (`manual-__top_of_mind__-claude`).
+  - `metadata.cmem_tom_v1` holds the record (below). The title is
+    `Top of mind: <event> <kind> <node or first words>`. The narrative is the
+    one line, then a blank line and the longer words when there are any (a how
+    node's full steps). The node *is* that observation.
+  - Each write is stored through `SessionStore.storeObservations` with
+    `skipTitleDedup: true` and `sourceEventKey: <event_id>`, so its
+    `content_hash` is `event-…` and unique per write. Two identical repeats stay
+    two rows on every device (the hash travels with the row; a pulled row is
+    inserted `ON CONFLICT(memory_session_id, content_hash) DO NOTHING`).
+  - Nothing is ever edited. A change is a new observation; the later write wins.
+- **`shown` and `open` stay work_state events** (`top-of-mind:events`), as in
+  version 1. They are high volume, move no prose, and their counting works.
+- **Nothing already marked is lost or converted.** Readers fold version-1
+  work_state item rows and `top_of_mind` observations by `item_id`, ordered by
+  write time (work_state first on a tie). Old rows are never rewritten.
+
+### The record, `metadata.cmem_tom_v1`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | `1` | |
+| `event` | `mark`, `repeat`, `correction`, `miss`, `layer3` | `repeat` and `correction` also carry the whole item state, so one row per write. `layer3` is one layer 3 run's record; it adds no item |
+| `event_id` | string (uuid) | Also the write's `sourceEventKey` |
+| `at_epoch` | number | ms |
+| `item_id` | string | See item ids |
+| `kind` | `rule`, `tool`, `how` | `how` is new; older readers skip it |
+| `status` | `on`, `off` | |
+| `set_by` | `owner`, `agent`, `my-rules`, `layer3` | `layer3`: a how node learned from past work (see Layer 3). Callers of the mark route cannot set it. Older readers skip it |
+| `text` | string | One line, ≤ 280 chars |
+| `title` | string or null | A how node's name, e.g. "publish a blog post" |
+| `skill` | string or null | As in version 1 |
+| `rule_id` | string or null | As in version 1 |
+| `node` | string or null | A how node's key (`publish-a-blog-post/newsletter`), or the node a rule or tool sits under |
+| `parent` | string or null | A how node's parent key; null for a top node. Cycles are refused |
+| `links` | string[] | Node keys a step points to |
+| `target` | `observation:<43>` or null | The marked observation (version 1's `observation`) |
+| `sources` | `observation:<43>`[] | Related observations, rendered in the corpus when held |
+| `key` | string or null | The stable key an import wrote a rule or tool under |
+| `import` | `{graph, version, hash}` or null | Set by the import |
+| `job` | string | Miss only: the job in a few words, ≤ 200 chars |
+| `content_session_id`, `prompt_number`, `source_project`, `platform_source` | | Miss only |
+| `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`learned`, `nothing_found`, `failed`, `turned_off_cap`, `turned_off_sources`), `runner` (`ollama`, `configured`, `none`), `calls` (0 or 1), `miss_event_ids`, `learned_item_id`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `runner` |
+
+### Item ids
+
+- how node: `tom_` + sha256(`how\n<node>`)[:20]
+- rule or tool imported under a key: sha256(`<kind>\n<key>`)
+- rule or tool marked by hand: sha256(`<kind>\n<observation>`), as in version 1
+
+Re-pointing a node or a keyed rule keeps its id, history and score.
+
+### Kept out of other views
+
+`src/shared/hidden-projects.ts` lists `__observer_sessions__` and
+`__top_of_mind__`. Only these sites use it: viewer search scope, project lists
+and catalogs, viewer timeline pagination, the live broadcast and the Notion,
+Hindsight and GBrain exports (`shouldEmitProjectRow`), and the vector index.
+Unscoped non-viewer search leaves out `__top_of_mind__` only. Opening by id
+(`get_observations`) is never narrowed. The v12.4.3 cleanup keeps naming the
+observer project alone.
+
+## Sync: older clients never see these observations
+
+- Capability `top-of-mind-observations` in `X-Sync-Capabilities`, beside
+  `top-of-mind-lists`.
+- **Two pull decisions, one per kind of row**, each with its own stand-in:
+  - work_state rows under `__top_of_mind__` (and their tombstones): held from a
+    pull without `top-of-mind-lists`, stand-in `held_back: "top-of-mind"`;
+  - observations under `__top_of_mind__` (and tombstones of entities that were
+    one): held from a pull without `top-of-mind-observations`, stand-in
+    `held_back: "top-of-mind-observations"`.
+  A 17.20.x client has the first capability and not the second: it gets the
+  lists and stand-ins for the observations, never their content.
+- Catch-ups: `only=top-of-mind` stays work_state-only. `only=top-of-mind-observations`
+  returns only the held observations, in seq order; the client runs it once
+  (marker `top_of_mind_observations_catch_up`) and clears only its own stand-ins.
+- **Push gate.** A hub that holds them back says so in its `GET /v1/sync/status`
+  record: `capabilities: ["top-of-mind-observations"]`, beside `content_kinds`.
+  Until a hub says so, CloudSync keeps `__top_of_mind__` observations in the
+  local outbox (every observation reader built from the account exclusions, the
+  recovery and repair readers, and the pending counts), and top of mind works
+  locally. cmem.ai's `cmem-sync` adds the field in the claude-mem-pro follow-up.
+
+## The graph
+
+- A how node is an item of kind `how` with a `node` key. Every how node that is
+  `on` is always in top of mind ("the top nodes are always in top of mind"),
+  whatever its score. Rules and tools keep the score > 0 filter and the 20 cut.
+- Link: `top-of-mind:<node>` opens the node's current mark observation through
+  `get_observations` (local worker and MCP; hosted in the follow-up) and records
+  an `open`. `observation:<43>` ids open through the same route. A doc id is
+  found through `sync_entity_heads` (every pulled or pushed row, whatever its
+  age) or a dead letter (a row the hub refused); else this device's own rows
+  are hashed, at most 50,000: first those that never left it, then the newest.
+- Import: `npx claude-mem top-of-mind import <path> [--off]` posts a graph file
+  (`{graph, version, nodes, rules}`) to `POST /api/top-of-mind/import`. Running
+  it twice writes nothing the second time; `--off` turns off what that graph
+  added. Nothing runs it by itself.
+
+## The corpus (consecutive, append-only)
+
+- Entries in the order their records arrived on this device: version-1
+  work_state markers already present at the first prime come first, then every
+  record not yet held, at the end, whatever its store or date. A record synced
+  in late (an old device's work_state mark, an older `created_at`) still goes at
+  the end, so the cached start never changes.
+- An entry is a header line (entry number, item id, kind, node, parent, links,
+  link, one-line text), then the mark observation in full, then the target
+  observation and each source the device holds. Entry text is rendered once,
+  with absolute dates, and stored in the corpus file, so its bytes never drift.
+- "Last entry wins": an id that appears twice is current at its last entry.
+  An appended entry is the item's folded state (its latest write by date), so
+  a late write with an older date adds nothing.
+- Scores travel in the tail, after the cached part: the item ids in top of mind
+  now with scores (at most 20 rules and tools, plus every `on` how node), the
+  working project, and the prompt (≤ 4,000 chars). An id that isn't listed is out.
+- Re-prime when dead entries pass 30% of the estimated tokens, the corpus passes
+  25,000 estimated tokens while it holds dead entries, or the model, system
+  text, thinking or cache lifetime changes. A corpus of only live entries is
+  never re-primed for its size. A key whose prime or extend fails waits 1
+  minute before the next, doubling to 1 hour, until one succeeds. The corpus file (`<data dir>/top-of-mind/corpus.json`) is a
+  derived cache; the SQLite timeline is the record.
+
+## Asking
+
+| Provider path | Layout |
+|---|---|
+| `claude` | A primed session (`maxTurns: 1`, persisted) forked per prompt: `resume: <head>, forkSession: true, persistSession: false`, the tail as the prompt. Prime, extend and fork share config folder, `cwd`, system text, model, thinking and `promptCacheTtl: '1h'`. No head yet: the short layout as one one-shot, and a prime is scheduled |
+| `openrouter`, `openai-compatible` | Fixed prefix: system message = corpus system text + corpus, user message = tail. OpenRouter also gets body `session_id` = a hash of the corpus head |
+| `cmem` | The short layout (one-line rules, tools and how nodes; no bodies) until the claude-mem-pro follow-up confirms the gateway passes caching |
+| `gemini`, `codex` | Nothing per prompt |
+
+## The answer and the note
+
+- Answer: `{"matches":[{"id","fit","next"?}],"miss":"<job or empty>"}`.
+  `next` is one child of a matched how node to open one more step; a `next`
+  that isn't a child is ignored. `miss` counts only when no how node matched
+  (a fixed check in code).
+- Outcomes: matches → `answered`; none and no miss → `no_match` (nothing shown);
+  none and a miss → `missed` (nothing shown, one miss observation written).
+- Note lines, rendered from the graph, never from model text:
+  - `- How to <title> (<fit>% fit): <text> Open: top-of-mind:<node>`
+  - each child, indented: `  - <title>: <text> Open: top-of-mind:<child>`, or
+    `  - <title> → Open: top-of-mind:<target>` for a child that only points elsewhere
+  - only the `next` child expands one more level
+  - rules and tools as in version 1
+- Caps: 7 children per level, 3 matches, and **3,000 characters for the whole
+  note**. Over the cap, lines go deepest first, then the lowest-fit match's
+  children, then the lowest-fit match. A line is never cut.
+
+### Test vector (the made-up CI graph, `tests/fixtures/top-of-mind/example-how-to.json`)
+
+"publish a blog post about 17.20", answer
+`{"matches":[{"id":"<publish-a-blog-post item id>","fit":92}],"miss":""}`:
+
+```
+Top of mind for this prompt:
+- How to publish a blog post (92% fit): A choice comes first, because there are two blogs: Open: top-of-mind:publish-a-blog-post
+  - newsletter: a separate site with its own RSS feed. Open: top-of-mind:publish-a-blog-post/newsletter
+  - project blog: a markdown file in `docs/blog/`, with the newest post as the template. Open: top-of-mind:publish-a-blog-post/project-blog
+```
+
+Children are listed by key. "ok thanks", answer `{"matches":[],"miss":""}`:
+`''`, outcome `no_match`, no events.
+
+A how node layer 3 learned ends its line with `(learned from past work, not
+confirmed)`, and its corpus header with `learned, not confirmed`, until the
+owner or an agent marks it again.
+
+## Layer 3: re-observe a real miss and write what it finds
+
+When a prompt asked for a job no how node covers, the ask writes one `miss`
+(above). Layer 3 turns that miss into a how node the next question can match.
+
+- **When.** The summarize ingest calls `onTurnArchived` right after the turn's
+  reply is archived, never awaited (`shared.ts`). The run waits 30 seconds (and
+  again, up to three times, while the session still has observer work), then
+  looks up the turn's miss. Only a miss this device wrote with the turn's
+  session and prompt number counts. "Nothing applies", a timeout, a pulled
+  miss and a miss from an agent's own `top_of_mind` call (no turn; counted as
+  `skipped_no_turn`) start nothing.
+- **What it reads.** One page: the missed turn's archived events first
+  (including tool calls and results), then earlier archived turns that match
+  the job's words (each read from just before the event the search matched), at most 16 events and 12,000 characters, plus up to 8
+  titles of those turns' observations.
+- **One call.** "How was this job done, with exact quotes." The answer is the
+  archive's findings format, checked by the archive's own `verify`: every quote
+  must be in a cited event. Then layer 3's own bar: a step stays only if one
+  of its quotes is at least 24 characters from an assistant reply or a tool
+  event, not the user's prompt; with no step left the run is `nothing_found`.
+  Anything unverifiable, or a save that fails after the call, writes a
+  `failed` record (it still counts toward the cap) and nothing else. No
+  retries.
+- **What it writes.** A learned how node: `kind: how`, `set_by: layer3`, node
+  `learned-<words>-<6 hex>` from the job's words (the same on every device),
+  `text`/`title` the job, the narrative the verified steps (never the quotes;
+  memory and host control tags stripped as the mark route does, secrets
+  redacted), `sources` the cited observations. Plus one `layer3` run
+  record. Both are ordinary `__top_of_mind__` observations, so they sync like
+  every other top-of-mind row and the corpus appends the node.
+- **Spend.** Local Ollama first (loopback only, cloud models refused): free.
+  Else the user's own configured observer (TITANS' request path, summary tier),
+  only while today's paid runs on this computer (counted per device, from its own
+  run records, so the cap holds across restarts) are under
+  `CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY` (default 5, 0 to 50; 0 means
+  Ollama only) and observer health is fine. One request of about 3,750 tokens
+  in, a few hundred out.
+- **Not twice.** A job learned, or searched with nothing found on this device,
+  in the last 7 days is skipped; after that a new miss re-learns into the same
+  node. The words never decide that a job is covered: the model's miss does.
+  A node the owner turned off is never re-learned.
+- **Bounded.** At most 30 learned nodes are on; the 31st turns off the one
+  shown longest ago (never an owner node). A learned node whose archived
+  sources are all deleted on the device that learned it is turned off by a free
+  check (no model call) that runs before every run and, at most hourly, after
+  any turn's Stop, even with layer 3 off. An off keeps the row; it does not
+  erase it. Both offs sync. One run at a time, at most 8 turns
+  waiting; nothing is persisted for replay and nothing runs at startup.
+- **Confirming.** Any later mark of the node by the owner or an agent removes
+  the "not confirmed" label and keeps the steps. `status: off` takes it out.
+- **Telemetry.** `top_of_mind_layer3`: outcome, runner, calls, evidence size,
+  tokens when reported. Never the job, the prompt, the steps, an id, a project
+  or a model.
+
+## cmem.ai follow-up (claude-mem-pro): "Top of mind reads observation marks"
+
+1. `cmem-sync` holds back `__top_of_mind__` observations from clients without
+   the capability (the two decisions, the new `held_back` value), answers
+   `only=top-of-mind-observations`, and adds `capabilities` to its status reply.
+2. Hosted search doesn't embed or index them.
+3. `service.ts` folds `top_of_mind` observations with work_state, as the device does.
+4. The hosted ask uses the fixed-prefix corpus layout.
+5. Hosted `get_observations` opens `top-of-mind:<node>` links.
+
+Until it ships, Cowork and Duet keep the version-1 hosted path (which skips
+`how` and never sees the new observations), and the new notes stay on the
+devices that wrote them.

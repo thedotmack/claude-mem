@@ -86,6 +86,32 @@ describe('explicit native conflict recovery', () => {
     });
   }
 
+  describe('a top-of-mind record waiting on the hub holdback', () => {
+    const setGate = (open: boolean) => open
+      ? db.prepare("INSERT OR REPLACE INTO sync_state (k, v) VALUES ('hub_holds_back_top_of_mind_observations', '1')").run()
+      : db.prepare("DELETE FROM sync_state WHERE k = 'hub_holds_back_top_of_mind_observations'").run();
+    beforeEach(() => { db.prepare("UPDATE observations SET project = '__top_of_mind__' WHERE id = ?").run(id); });
+
+    it('is not tombstoned when the hub stops holding it back while the repair is in flight', async () => {
+      setGate(true);
+      const recovery = new SyncConflictRecovery(db, config()); const p = await preview(recovery);
+      onSend = () => setGate(false);
+      const result = await recovery.apply({ previewToken: p.previewToken });
+      expect(result.state).toBe('verified');
+      expect(db.prepare('SELECT COUNT(*) AS n FROM sync_content_outbox WHERE deleted = 1').get()).toEqual({ n: 0 });
+      expect((db.prepare('SELECT synced_at FROM observations WHERE id = ?').get(id) as { synced_at: number | null }).synced_at).toBeNumber();
+    });
+    it('is never sent by a repair to a hub that does not hold it back', async () => {
+      setGate(false);
+      await expect(preview(new SyncConflictRecovery(db, config()))).rejects.toMatchObject({ code: 'hub_holdback_required' });
+      setGate(true);
+      const recovery = new SyncConflictRecovery(db, config()); const p = await preview(recovery);
+      setGate(false);
+      await expect(recovery.apply({ previewToken: p.previewToken })).rejects.toMatchObject({ code: 'hub_holdback_required' });
+      expect(sends).toBe(0);
+    });
+  });
+
   it('preview performs zero writes/uploads and returns no body or diagnostic text', async () => {
     const recovery = new SyncConflictRecovery(db, config());
     const before = db.prepare('SELECT total_changes() AS n').get();

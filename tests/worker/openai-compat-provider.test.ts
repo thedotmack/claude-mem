@@ -20,6 +20,7 @@ import {
   armFailoverTargetCooldown,
   resetFailoverTargetCooldownsForTesting,
 } from '../../src/services/worker/openai-compat-failover.js';
+import { getReservedSlotCount, getParkedSlotWaiterCount, isSessionParkedForSlot } from '../../src/supervisor/process-registry.js';
 import { shouldRotateKey } from '../../src/shared/api-key-pool.js';
 import {
   ClassifiedProviderError,
@@ -92,6 +93,13 @@ describe('openai-compatible presets', () => {
     }
   });
 
+  it('gives dory2-metal its one model as the default, because the server runs no other', () => {
+    const preset = resolveOpenAICompatPreset('dory2-metal');
+    expect(preset.baseUrl).toBe('http://localhost:8427/v1');
+    expect(preset.defaultModel).toBe('dory2-4b');
+    expect(preset.requiresApiKey).toBe(false);
+  });
+
   it('gives every hosted preset a base URL', () => {
     for (const preset of OPENAI_COMPAT_PRESETS) {
       if (preset.id === 'custom') continue;
@@ -157,6 +165,9 @@ describe('resolveOpenAICompatConfig', () => {
     ['cheaper-inference', 'https://api.cheaperinference.com/v1', 'gpt-5.4-mini'],
     ['atlara', 'https://api.atlara.ai/v1', 'DeepSeek-V4.1-Flash'],
     ['flatkey', 'https://router.flatkey.ai/v1', 'deepseek-v4-1-flash-1214'],
+    ['gmicloud', 'https://api.gmi-serving.com/v1', 'deepseek-ai/DeepSeek-V4.1-Flash'],
+    ['voight', 'https://gateway.voight.xyz/v1', 'qwen/qwen4-35b-a3b'],
+    ['haryai', 'https://api.haryai.com/v1', 'gpt-6-luna'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
@@ -184,6 +195,27 @@ describe('resolveOpenAICompatConfig', () => {
   it('turns thinking off on Flatkey with the effort value its default model follows', () => {
     expect(openAICompatReasoningBody(resolveOpenAICompatPreset('flatkey').reasoningOff))
       .toEqual({ reasoning_effort: 'none' });
+  });
+
+  it('turns thinking off on Voight with the effort value its default model follows', () => {
+    expect(openAICompatReasoningBody(resolveOpenAICompatPreset('voight').reasoningOff))
+      .toEqual({ reasoning_effort: 'none' });
+  });
+
+  it('turns thinking off on HaryAI with the effort value its default model accepts', () => {
+    expect(openAICompatReasoningBody(resolveOpenAICompatPreset('haryai').reasoningOff))
+      .toEqual({ reasoning_effort: 'none' });
+  });
+
+  it('keeps the GMI Cloud endpoint and preserves the case of a model override', () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = 'gmicloud';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = '';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'deepseek-ai/DeepSeek-V4-Pro';
+
+    const config = resolveOpenAICompatConfig();
+    expect(config.apiUrl).toBe('https://api.gmi-serving.com/v1/chat/completions');
+    expect(config.model).toBe('deepseek-ai/DeepSeek-V4-Pro');
   });
 
   it('keeps the preset model when only the base URL is overridden', () => {
@@ -1825,8 +1857,8 @@ describe('isOpenAICompatAvailable', () => {
     expect(isOpenAICompatAvailable()).toBe(true);
   });
 
-  it('is unavailable with a NIM preset and no key at all', () => {
-    process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = 'nvidia-nim';
+  it.each(['nvidia-nim', 'gmicloud'])('is unavailable for hosted preset %s with no key', (id) => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     expect(isOpenAICompatAvailable()).toBe(false);
   });
 
@@ -1839,6 +1871,11 @@ describe('isOpenAICompatAvailable', () => {
   it.each(['ollama', 'lmstudio', 'rapidmlx', 'vllm'])('is unavailable for local preset %s with no model — a model is not guessable', (id) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     expect(isOpenAICompatAvailable()).toBe(false);
+  });
+
+  it('is available for dory2-metal with neither a key nor a model', () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = 'dory2-metal';
+    expect(isOpenAICompatAvailable()).toBe(true);
   });
 
   it('is unavailable for a bare custom preset', () => {
@@ -3230,8 +3267,14 @@ class FailoverHarnessProvider extends OpenAICompatProvider {
     this.calls.push({ url: config.apiUrl, model: config.model, key: apiKey });
     return this.handler(config.apiUrl, config.model, apiKey);
   }
-  runQuery(config: OpenAICompatConfig) {
-    return this.query([{ role: 'user', content: 'obs' }], config, undefined, undefined, undefined, { kind: 'observation', sessionId: 1 });
+  runQuery(config: OpenAICompatConfig, signal?: AbortSignal) {
+    return this.query([{ role: 'user', content: 'obs' }], config, signal, undefined, undefined, { kind: 'observation', sessionId: 1 });
+  }
+  /** The path live observer turns take: they pass no request signal. */
+  runObserverTurn(session: ActiveSession, config: OpenAICompatConfig): Promise<unknown> {
+    return (this as unknown as {
+      queryObserverTurn(s: ActiveSession, c: OpenAICompatConfig, budget: undefined, kind: 'observation'): Promise<unknown>;
+    }).queryObserverTurn(session, config, undefined, 'observation');
   }
   getSummaryModel(config: OpenAICompatConfig, settings: SettingsDefaults) { return this.resolveSummaryModel(config, settings); }
   getSessionConfig(session: ActiveSession, host?: { cwd?: string }) { return this.configForSession(session, host); }
@@ -3240,6 +3283,7 @@ class FailoverHarnessProvider extends OpenAICompatProvider {
 describe('openai-compatible pre-work failover pool (C2+C3)', () => {
   const FAILOVER_ENV = [
     ...ENV_KEYS,
+    'CLAUDE_MEM_MAX_CONCURRENT_AGENTS',
     'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS',
     'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET',
     'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL',
@@ -3270,6 +3314,91 @@ describe('openai-compatible pre-work failover pool (C2+C3)', () => {
       if (savedEnv[k] === undefined) delete process.env[k];
       else process.env[k] = savedEnv[k];
     }
+  });
+
+  it('bounds loopback dispatch across sessions and cancels parked calls before sending', async () => {
+    process.env.CLAUDE_MEM_MAX_CONCURRENT_AGENTS = '1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'http://127.0.0.1:8080/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'local';
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const first = new FailoverHarnessProvider(async () => {
+      await blocked;
+      return { content: 'first' };
+    });
+    const next = new FailoverHarnessProvider(async () => ({ content: 'next' }));
+    const config = first.getConfig();
+    const active = first.runQuery(config);
+    const abort = new AbortController();
+    try {
+      await Bun.sleep(0);
+      expect(first.calls).toHaveLength(1);
+      const waiting = next.runQuery(config, abort.signal);
+      await Bun.sleep(0);
+      abort.abort();
+      await expect(waiting).rejects.toThrow();
+      expect(next.calls).toHaveLength(0);
+      expect(getParkedSlotWaiterCount()).toBe(0);
+      expect(getReservedSlotCount()).toBe(1);
+      const resumed = next.runQuery(config);
+      await Bun.sleep(0);
+      expect(next.calls).toHaveLength(0);
+      release();
+      expect((await resumed).content).toBe('next');
+    } finally {
+      release();
+      await active;
+    }
+    expect(getReservedSlotCount()).toBe(0);
+    expect(next.calls).toHaveLength(1);
+  });
+
+  it('finds a parked observer turn by its session and cancels it when that session aborts', async () => {
+    process.env.CLAUDE_MEM_MAX_CONCURRENT_AGENTS = '1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'http://127.0.0.1:8080/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'local';
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const busy = new FailoverHarnessProvider(async () => { await blocked; return { content: 'busy' }; });
+    const parked = new FailoverHarnessProvider(async () => ({ content: 'sent after cancel' }));
+    const session = {
+      sessionDbId: 7, contentSessionId: 'parked-session', conversationHistory: [{ role: 'user', content: 'obs' }],
+      claimedMessageIds: [], abortController: new AbortController(),
+    } as unknown as ActiveSession;
+    const active = busy.runQuery(busy.getConfig());
+    try {
+      await Bun.sleep(0);
+      const outcome = parked.runObserverTurn(session, parked.getConfig()).then(() => 'sent', (error: Error) => error.name);
+      await Bun.sleep(0);
+      expect(isSessionParkedForSlot(7)).toBe(true);
+      session.abortController.abort();
+      expect(await Promise.race([outcome, Bun.sleep(500).then(() => 'still parked')])).toBe('AbortError');
+      expect(getParkedSlotWaiterCount()).toBe(0);
+    } finally {
+      release();
+      await active;
+    }
+    await Bun.sleep(0);
+    expect(parked.calls).toHaveLength(0);
+    expect(getReservedSlotCount()).toBe(0);
+  });
+
+  it('releases a failed local dispatch and leaves remote calls outside the agent pool', async () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'http://localhost:8080/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'local';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'test-key';
+    const provider = new FailoverHarnessProvider(async url => {
+      if (url.includes('localhost')) {
+        expect(getReservedSlotCount()).toBe(1);
+        throw new Error('bridge failed');
+      }
+      expect(getReservedSlotCount()).toBe(0);
+      return { content: 'remote' };
+    });
+    await expect(provider.runQuery(provider.getConfig())).rejects.toThrow('bridge failed');
+    expect(getReservedSlotCount()).toBe(0);
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://remote.example/v1';
+    expect((await provider.runQuery(provider.getConfig())).content).toBe('remote');
   });
 
   it('hops in-place on 429, records rememberServedModel/rememberModelRefused on actual candidate, and protects primary from secondary 401 (both fresh and pre-cooled primary)', async () => {

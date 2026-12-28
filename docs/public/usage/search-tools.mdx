@@ -110,7 +110,7 @@ Search your memory and get a compact index with IDs.
 - `obs_type` - Filter observations by type (bugfix, feature, decision, discovery, refactor, change); comma-separated for several
 - `project` - Filter by project name
 - `dateStart` - Include results from the start of this day (YYYY-MM-DD)
-- `dateEnd` - Include results through the end of this day (YYYY-MM-DD)
+- `dateEnd` - Include results through the end of this day (YYYY-MM-DD). A month (YYYY-MM) or a year (YYYY) works for both and is included whole
 - `orderBy` - Sort order (date_desc, date_asc, relevance)
 
 On a direct loopback connection, dates use the worker's local calendar, matching the viewer in the same time zone. Remote and forwarded requests use UTC days. For exact instants, pass ISO timestamps with an offset or `Z`, or epoch milliseconds.
@@ -127,12 +127,16 @@ search(query="database migration", type="bugfix", limit=5, orderBy="date_desc")
 Get a chronological view of observations around a specific point or query.
 
 **Parameters:**
-- `anchor` - Observation ID to center timeline around (optional if query provided)
+- `anchor` - Observation ID or worker session summary ID (optional if query provided)
 - `query` - Search query to find anchor automatically (optional if anchor provided)
 - `depth_before` - Number of observations before anchor (default: 3)
 - `depth_after` - Number of observations after anchor (default: 3)
 - `project` - Filter by project name
 - `projects` - Explicit project scope (array or comma-separated names, worker runtime)
+
+For a worker search hit like `#S42`, use `timeline(anchor="S42")` to read the
+saved summary. Only that row expands, and its fields are shown in full. Treat
+next steps as a record of what was pending at the time. Keep the S prefix, since `42` selects an observation.
 
 In the worker runtime, when no project scope is supplied, an observation or
 session-summary anchor limits the surrounding observations, summaries, and prompts
@@ -274,6 +278,7 @@ Keyword matching of observations and session summaries reads the query as plain 
 - **Every word must appear** somewhere in the record, in any order and in any field. `query="security deprecated"` finds records that mention both.
 - **`AND`, `OR`, `NOT`, quotes, parentheses and `field:` prefixes are ordinary words.** `query="security NOT deprecated"` requires "not" and "deprecated" too, and `query='"database migration"'` is not a phrase search: the two words can appear anywhere. To narrow results, use the `obs_type`, `project`, `dateStart` and `dateEnd` parameters.
 - **Case does not matter. Punctuation inside a word splits it into parts that must appear together, in order**, so `query="worker-service.ts"` finds that file name, but not a record that only mentions "worker", "service" and "ts" apart.
+- **A file name also matches the files an observation read or changed.** `query="worker-service.ts"` finds an observation that changed `src/services/worker-service.ts` without mentioning it, after those that do mention it. Use the whole name with its extension, or the end of the path: `query="services/worker-service.ts"`.
 - **Words can match inside longer words when nothing matches whole words.** If no record contains every whole word, each word must still appear, but may be part of a longer one, so `query="migrat"` finds "migration". Text in scripts written without spaces between words (Chinese, Japanese, Korean, Thai and others) is always matched this way.
 
 ```
@@ -358,7 +363,9 @@ search(query="API", project="my-app", limit=15)
 
 ### Pagination
 
-With the default relevance order, `offset` skips rows in the combined index of observations, session summaries, and prompts. For example, if the first page shows 10 results across those categories, use `offset=10` for the next page.
+In the combined text index, `offset` skips rows across observations, summaries, and prompts. This works in the default relevance order and in date order (`date_desc` or `date_asc`), even when only keyword matches are available. If the first page shows 10 rows in all, use `offset=10` for the next page.
+
+When you sort a query by date across multiple kinds of results, search by meaning uses up to 100 of the closest matches of each kind. That set stays the same as you page through the results. Keyword matches beyond those 100 still appear in date order. If any kind reaches 100 matches by meaning, the reply tells you, even on an empty page. Try a narrower date range or sort by relevance to explore more matches by meaning.
 
 ```
 # First page

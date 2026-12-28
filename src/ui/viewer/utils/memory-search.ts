@@ -94,12 +94,36 @@ export async function fetchMemorySearchPage(url: string, offset: number, limit: 
   };
 }
 
+function queryTerms(query: string): string[] {
+  // Match both Unicode spellings in the original text so excerpt offsets and highlighted slices stay intact.
+  const terms = query.trim().split(/\s+/u).filter(Boolean);
+  const spellings = terms.flatMap(term => [term, term.normalize('NFC'), term.normalize('NFD')]);
+  return [...new Set(spellings)].sort((a, b) => b.length - a.length);
+}
+
+function escapeRegExp(term: string): string {
+  return term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function matchPattern(query: string): RegExp | undefined {
   const id = viewerRecordIdText(query);
   if (id !== undefined) return new RegExp(`#${id}(?![0-9])`, 'gu');
-  const terms = [...new Set(query.trim().split(/\s+/u).filter(Boolean))].sort((a, b) => b.length - a.length);
-  const escaped = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const escaped = queryTerms(query).map(escapeRegExp);
   return escaped.length ? new RegExp(escaped.join('|'), 'giu') : undefined;
+}
+
+/** Use the Files section's forward-slash spelling when it matches more query terms than the stored Windows path. */
+function excerptFiles(raw: string | null, query: string): string[] {
+  const paths = parseStoredStringList(raw);
+  if (viewerRecordIdText(query) !== undefined || !paths.some(path => path.includes('\\'))) return paths;
+  const termPatterns = queryTerms(query).map(term => new RegExp(escapeRegExp(term), 'iu'));
+  if (!termPatterns.length) return paths;
+  const matchCount = (text: string) => termPatterns.filter(term => term.test(text)).length;
+  return paths.map(path => {
+    if (!path.includes('\\')) return path;
+    const forward = path.replaceAll('\\', '/');
+    return matchCount(forward) > matchCount(path) ? forward : path;
+  });
 }
 
 export function highlightMatches(text: string, query: string): { text: string; match: boolean }[] {
@@ -119,19 +143,32 @@ export function highlightMatches(text: string, query: string): { text: string; m
 export function searchExcerpt(item: FeedItem, query: string): string {
   const sources = item.itemType === 'observation'
     ? [item.subtitle, item.narrative, item.text, ...parseStoredStringList(item.facts), ...parseStoredStringList(item.concepts),
-      ...parseStoredStringList(item.files_read), ...parseStoredStringList(item.files_modified)]
+      ...excerptFiles(item.files_read, query), ...excerptFiles(item.files_modified, query)]
     : item.itemType === 'summary'
       ? [item.learned, item.completed, item.investigated, item.next_steps, item.notes]
       : [item.prompt_text];
   const texts = sources.flatMap(text => typeof text === 'string' && text.trim() ? [text.trim().replace(/\s+/gu, ' ')] : []);
   const pattern = matchPattern(query);
-  const matched = pattern ? texts.map(text => ({ text, start: text.search(pattern) })).find(candidate => candidate.start >= 0) : undefined;
-  const text = matched?.text ?? texts[0] ?? '';
+  let matched: RegExpExecArray | null = null;
+  if (pattern) {
+    for (const candidate of texts) {
+      matched = pattern.exec(candidate);
+      if (matched) break;
+    }
+  }
+  const text = matched?.input ?? texts[0] ?? '';
   const excerptLength = 190;
-  // Slice by code point so a clip never leaves half an emoji at either end.
-  const chars = Array.from(text);
-  const matchAt = matched ? Array.from(text.slice(0, matched.start)).length : 0;
-  const start = Math.min(Math.max(0, matchAt - 55), Math.max(0, chars.length - excerptLength));
+  // A code point takes at most two UTF-16 units. Keep one spare on each side
+  // for ellipses and the id check, even if the whole window is emoji.
+  const index = matched?.index ?? 0;
+  const reach = 2 * (excerptLength + 1);
+  const from = Math.max(0, index - reach);
+  const chars = Array.from(text.slice(from, index + reach));
+  const matchAt = Array.from(text.slice(from, index)).length;
+  // Give up leading context before clipping a long match such as a file path.
+  const matchLength = Array.from(matched?.[0].slice(0, reach) ?? '').length;
+  const context = Math.min(55, Math.max(0, excerptLength - matchLength));
+  const start = Math.min(Math.max(0, matchAt - context), Math.max(0, chars.length - excerptLength));
   const end = start + excerptLength;
   let excerpt = chars.slice(start, end).join('');
   // Highlight runs on the clipped text. Don't turn a longer id into the requested one at the cut.

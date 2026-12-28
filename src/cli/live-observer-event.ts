@@ -31,16 +31,32 @@ export function parseHandoffTimeoutMs(raw: string | undefined): number {
   return parsed;
 }
 
+// Only bounded categories reach logs. Transport messages may contain private
+// URLs, tokens or request text, so never attach the error or arbitrary fields.
+function handoffFailure(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown';
+  const status = /^Live observer handoff returned ([1-5]\d{2})$/.exec(error.message);
+  if (status) return 'http_' + status[1];
+  if (error.message === 'Hook deadline expired before live handoff') return 'before_dispatch';
+  if (/timeout|timed out|abort|deadline/i.test(error.name + ' ' + error.message)) return 'timeout';
+  if (/ECONNREFUSED|connection refused/i.test(error.message)) return 'refused';
+  if (/ECONNRESET|socket|connection (?:closed|reset)/i.test(error.message)) return 'connection';
+  return 'unknown';
+}
+
 export function sendLiveObserverEvent(entry: HookSpoolEntry, deadlineAt?: number): string {
   const receipt = remoteHookSpoolReceipt(entry);
   // Counting a skip must fit inside the time the hook already gave the
   // handoff: the host deadline when there is one, else the default window.
   const countBy = deadlineAt ?? Date.now() + LIVE_OBSERVER_HANDOFF_TIMEOUT_MS;
-  const handoff = deliver(entry, deadlineAt).catch(() => {
+  const startedAt = Date.now();
+  const handoff = deliver(entry, deadlineAt).catch((error: unknown) => {
     // An ambiguous handoff is never resent: the worker may already have it.
     // Count the skip where observer-loss.json records the worker-side losses
     // so an outage is visible without reading hook logs.
-    logger.warn('HOOK', 'Live observer handoff unavailable; skipped event', { kind: entry.kind });
+    logger.warn('HOOK', 'Live observer handoff unavailable; skipped event', {
+      kind: entry.kind, failure: handoffFailure(error), elapsedMs: Math.max(0, Date.now() - startedAt),
+    });
     recordSkippedHandoffLoss(Date.now(), undefined, Math.max(0, countBy - Date.now()));
   });
   handoffs.add(handoff);

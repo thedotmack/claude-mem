@@ -53,6 +53,29 @@ describe('ingestObservation committed tool-use marker', () => {
     ...overrides,
   });
 
+  it('dates a tool use captured live by the hook\'s own time, and an older event by when it is stored', async () => {
+    const storedAt = (toolUseId: string) => (store.db.prepare('SELECT created_at_epoch AS at FROM tool_uses WHERE tool_use_id = ?').get(toolUseId) as { at: number }).at;
+    const startedAt = Date.now();
+    await ingestObservation(payload({ toolUseId: 'toolu_live', eventOccurredAtEpochMs: startedAt - 2_000 }));
+    expect(storedAt('toolu_live')).toBe(startedAt - 2_000);
+    await ingestObservation(payload({ toolUseId: 'toolu_imported', eventOccurredAtEpochMs: startedAt - 86_400_000 }));
+    expect(storedAt('toolu_imported')).toBeGreaterThanOrEqual(startedAt);
+  });
+
+  it('sends the project resolved for a Codex checkout with the queued observation', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'capture-checkout-'));
+    try {
+      const toolUseId = 'codex-checkout';
+      const result = await ingestObservation(payload({ platformSource: 'codex', cwd, toolUseId }));
+      expect(result.ok).toBe(true);
+      const saved = store.db.query('SELECT project FROM tool_uses WHERE tool_use_id = ?').get(toolUseId) as { project: string };
+      expect(saved.project).toBeTruthy();
+      expect(queueObservation.mock.calls[0][1]).toMatchObject({ captureProject: saved.project });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('skips a tool use whose result already committed and does not queue it', async () => {
     store.markCommittedToolUses({
       platformSource: 'claude', contentSessionId: 'content-committed-1', toolUseIds: ['toolu_committed_01'],

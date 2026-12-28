@@ -5,11 +5,12 @@ import { GeminiProvider } from '../../src/services/worker/GeminiProvider.js';
 import { ingestSummarize } from '../../src/services/worker/http/shared.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
+import { getProjectContext } from '../../src/utils/project-name.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
 
 describe('queued summary origin', () => {
   for (const kind of ['next-prompt', 'older-observation', 'spooled-stop']) {
-    it(`stores the prompt that produced the Stop: ${kind}`, async () => {
+    it.each(['claude', 'codex'])(`stores the prompt and project that produced the Stop: ${kind} (%s)`, async platformSource => {
       const cleanup: Array<() => void> = [];
       try {
         const settings = spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => ({
@@ -28,7 +29,12 @@ describe('queued summary origin', () => {
           getCloudSync: () => null } as unknown as DatabaseManager;
         const manager = new SessionManager(db);
         const contentId = `owned-summary-${kind}`;
-        const sid = store.createSDKSession(contentId, 'owned-project', 'First request');
+        // A spooled Stop carries the old checkout. A live Stop can be queued
+        // without a cwd while the first project is still active.
+        const cwd = kind === 'spooled-stop' ? process.cwd() : undefined;
+        const firstProject = platformSource === 'codex' && cwd ? getProjectContext(cwd).primary : 'owned-project';
+        const nextProject = platformSource === 'codex' ? 'next-project' : firstProject;
+        const sid = store.createSDKSession(contentId, firstProject, 'First request', undefined, platformSource);
         store.saveUserPrompt(contentId, 1, 'First request', sid);
         const firstAt = (store.db.query('SELECT created_at_epoch FROM user_prompts WHERE session_db_id = ?').get(sid) as { created_at_epoch: number }).created_at_epoch;
         const session = manager.initializeSession(sid, 'First request', 1);
@@ -36,14 +42,14 @@ describe('queued summary origin', () => {
         const advance = () => {
           store.saveUserPrompt(contentId, 2, 'Second request', sid);
           store.db.query('UPDATE user_prompts SET created_at_epoch = ? WHERE session_db_id = ? AND prompt_number = 2').run(firstAt + 100, sid);
-          manager.initializeSession(sid, 'Second request', 2);
+          manager.initializeSession(sid, 'Second request', 2, nextProject);
         };
         if (kind === 'older-observation') {
           manager.queueObservation(sid, { tool_name: 'Read', tool_input: { file_path: 'owned.ts' }, tool_response: 'contents', prompt_number: 1 });
           advance();
         }
         if (kind === 'spooled-stop') advance();
-        const outcome = await ingestSummarize({ contentSessionId: contentId, platformSource: 'claude',
+        const outcome = await ingestSummarize({ contentSessionId: contentId, platformSource, cwd,
           lastAssistantMessage: 'Completed the owned task',
           ...(kind === 'spooled-stop' ? { enqueuedAtEpochMs: firstAt + 50 } : {}),
         }, { sessionManager: manager, dbManager: db,
@@ -70,8 +76,9 @@ describe('queued summary origin', () => {
         await provider.startSession(session, { broadcastProcessingStatus() {
           if (manager.getTotalQueueDepth() === 0) session.abortController.abort();
         } });
-        const rows = store.db.query('SELECT request, prompt_number FROM session_summaries').all();
-        expect(rows).toEqual([{ request: 'Owned summary', prompt_number: expected }]);
+        const rows = store.db.query('SELECT request, prompt_number, project FROM session_summaries').all();
+        expect(rows).toEqual([{ request: 'Owned summary', prompt_number: expected, project: expected === 1 ? firstProject : nextProject }]);
+        expect(session.project).toBe(nextProject);
         if (kind === 'next-prompt' || kind === 'spooled-stop') expect(session.lastPromptNumber).toBe(2);
         expect(manager.getTotalQueueDepth()).toBe(0);
         if (kind === 'older-observation') {

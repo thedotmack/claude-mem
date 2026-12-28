@@ -69,7 +69,7 @@ export function TerminalPreview({ content, isLoading = false, className = '', la
           {wordWrap && <CheckIcon size={18} />}
           {t('Wrap lines')}
         </button>
-        <CopyButton text={() => facts.plainText} label={t('Copy preview')} className="mem-btn" />
+        <CopyButton text={() => facts.plainText} label={t('Copy preview')} className="mem-btn" disabled={isLoading} />
       </div>
 
       <div className="context-preview-box">

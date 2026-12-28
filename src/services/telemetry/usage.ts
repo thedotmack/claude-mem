@@ -158,8 +158,25 @@ export function corpusUsageProperties(input: CorpusUsageInput): Record<string, s
  * - cancelled: the prompt hook stopped waiting before the budget ran out
  * - error: the provider failed, is held, has no one-shot path, or the answer was not the JSON asked for
  * - skipped_budget: the hook's budget left nothing after the reply margin, so no model was asked
+ * - missed: nothing fit and the prompt asked for a job no how-to node covers (recorded for layer 3)
  */
-export const TOP_OF_MIND_ASK_OUTCOMES = ['answered', 'no_match', 'timed_out', 'cancelled', 'error', 'skipped_budget'] as const;
+export const TOP_OF_MIND_ASK_OUTCOMES = ['answered', 'no_match', 'timed_out', 'cancelled', 'error', 'skipped_budget', 'missed'] as const;
+
+/** How the question was asked: forked from the primed corpus, a one-shot, the short layout, the API corpus prefix, or not at all. */
+export const TOP_OF_MIND_ASK_PATHS = ['fork', 'one_shot', 'short', 'api', 'none'] as const;
+/** Who pays for the tokens, as a closed set: never a model name or a key. */
+export const TOP_OF_MIND_PROVIDERS = ['claude_plan', 'claude_api_key', 'openrouter', 'cmem', 'openai_compatible', 'gemini', 'codex', 'other', 'none'] as const;
+/** Why a question had no answer, as a closed set. */
+export const TOP_OF_MIND_ERROR_REASONS = ['provider_held', 'no_path', 'no_api_target', 'call_failed', 'fork_failed', 'unparseable', 'no_head', 'none'] as const;
+
+/** What the route knows of one question beyond its outcome: the path, the provider, the reason and the tokens. */
+export interface TopOfMindAskTelemetry {
+  path?: string;
+  provider?: string | null;
+  reason?: string;
+  usage?: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; ttftMs?: number };
+  noteChars?: number;
+}
 export type TopOfMindAskOutcome = (typeof TOP_OF_MIND_ASK_OUTCOMES)[number];
 
 /**
@@ -187,12 +204,86 @@ export function topOfMindAskProperties(
   outcome: TopOfMindAskOutcome,
   durationMs: number,
   shownCount = 0,
+  trace: TopOfMindAskTelemetry = {},
 ): Record<string, string | number> {
   const duration = Math.max(0, Math.round(finite(durationMs) ? durationMs : 0));
   const shown = finite(shownCount) ? Math.min(3, Math.max(0, Math.round(shownCount))) : 0;
   const props: Record<string, string | number> = { outcome, duration_ms: duration, shown_count: shown };
   const band = TOP_OF_MIND_WAIT_BANDS.find(([below]) => duration < below)![1];
   for (const key of TOP_OF_MIND_WAIT_BAND_KEYS) props[key] = key === band ? 1 : 0;
+  const oneOf = <T extends string>(values: readonly T[], value: unknown, fallback: T): T =>
+    typeof value === 'string' && (values as readonly string[]).includes(value) ? value as T : fallback;
+  const count = (value: number | undefined) => finite(value) ? Math.max(0, Math.round(value)) : 0;
+  props.ask_path = oneOf(TOP_OF_MIND_ASK_PATHS, trace.path, 'none');
+  props.provider = oneOf(TOP_OF_MIND_PROVIDERS, trace.provider, trace.provider ? 'other' : 'none');
+  props.error_reason = oneOf(TOP_OF_MIND_ERROR_REASONS, trace.reason, 'none');
+  props.input_tokens = count(trace.usage?.inputTokens);
+  props.cache_read_tokens = count(trace.usage?.cacheReadTokens);
+  props.cache_write_tokens = count(trace.usage?.cacheWriteTokens);
+  // A fork that read nothing from the cache paid for the whole corpus again.
+  props.cache_cold = props.ask_path === 'fork' && trace.usage !== undefined && props.cache_read_tokens === 0 ? 1 : 0;
+  props.ttft_ms = count(trace.usage?.ttftMs);
+  props.note_chars = count(trace.noteChars);
+  return props;
+}
+
+/**
+ * How one top-of-mind layer 3 decision ended (top-of-mind/layer3.ts). A closed list:
+ * - learned: one call found how the job was done, and a learned how node was written
+ * - nothing_found: one call found nothing in the archived turns
+ * - failed: the one call failed, or its answer had a quote not in the events
+ * - skipped_disabled: layer 3 is off
+ * - skipped_no_turn: a miss from an agent's own top_of_mind call, with no turn to re-read
+ * - skipped_no_evidence: the missed turn has no archived events
+ * - skipped_no_runner: no local Ollama, and no configured observer or a paid cap of 0
+ * - skipped_capped: the day's paid runs are used up
+ * - skipped_unhealthy: the configured observer is unhealthy or in a quota cooldown
+ * - skipped_recent: the job was learned, or searched with nothing found, in the last 7 days
+ * - skipped_owner_off: the owner turned this job's node off
+ * - skipped_busy: 64 turns were already waiting, or 8 misses already queued
+ * - turned_off_cap: a learned node was turned off to keep 30 on
+ * - turned_off_sources: a learned node's archived sources are all deleted
+ */
+export const TOP_OF_MIND_LAYER3_DECISIONS = [
+  'learned', 'nothing_found', 'failed', 'skipped_disabled', 'skipped_no_turn', 'skipped_no_evidence', 'skipped_no_runner',
+  'skipped_capped', 'skipped_unhealthy', 'skipped_recent', 'skipped_owner_off', 'skipped_busy', 'turned_off_cap', 'turned_off_sources',
+] as const;
+export type TopOfMindLayer3Decision = (typeof TOP_OF_MIND_LAYER3_DECISIONS)[number];
+/** Who answered: local Ollama, the user's configured observer, or nobody. */
+export const TOP_OF_MIND_LAYER3_TELEMETRY_RUNNERS = ['ollama', 'configured', 'none'] as const;
+
+export interface TopOfMindLayer3Telemetry {
+  outcome: TopOfMindLayer3Decision;
+  runner?: string;
+  durationMs?: number;
+  calls?: number;
+  evidenceEvents?: number;
+  evidenceChars?: number;
+  usage?: { inputTokens?: number; outputTokens?: number };
+  /** Provider-reported spend only, never an estimate. */
+  costUsd?: number;
+}
+
+/**
+ * Properties for one `top_of_mind_layer3` event: closed values and counts. The
+ * job, the prompt, the steps, an id, a project and a model are not parameters
+ * here, so they cannot be sent.
+ */
+export function topOfMindLayer3Properties(input: TopOfMindLayer3Telemetry): Record<string, string | number> {
+  const oneOf = <T extends string>(values: readonly T[], value: unknown, fallback: T): T =>
+    typeof value === 'string' && (values as readonly string[]).includes(value) ? value as T : fallback;
+  const count = (value: number | undefined) => finite(value) ? Math.max(0, Math.round(value)) : 0;
+  const props: Record<string, string | number> = {
+    outcome: oneOf(TOP_OF_MIND_LAYER3_DECISIONS, input.outcome, 'failed'),
+    layer3_runner: oneOf(TOP_OF_MIND_LAYER3_TELEMETRY_RUNNERS, input.runner, 'none'),
+    duration_ms: count(input.durationMs),
+    layer3_calls: Math.min(1, count(input.calls)),
+    evidence_events: count(input.evidenceEvents),
+    evidence_chars: count(input.evidenceChars),
+  };
+  if (finite(input.usage?.inputTokens)) props.tokens_input = count(input.usage!.inputTokens);
+  if (finite(input.usage?.outputTokens)) props.tokens_output = count(input.usage!.outputTokens);
+  if (finite(input.costUsd) && input.costUsd! >= 0) props.cost_usd = input.costUsd!;
   return props;
 }
 
@@ -231,7 +322,7 @@ const CLI_SKIP = new Set([
 
 const CLI_COMMANDS = new Set([
   'repair', 'stop', 'restart', 'status', 'doctor', 'prune', 'teambrain', 'server',
-  'antigravity-cli', 't3code', 'pi', 'gemini', 'kimi', 'hermes', 'imessage', 'gbrain', 'aider',
+  'antigravity-cli', 't3code', 'pi', 'gemini', 'kimi', 'hermes', 'imessage', 'gbrain', 'me', 'aider',
   'devin', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'grok', 'worker', 'search', 'mcp', 'adopt',
   'project', 'cleanup', 'backup', 'restore', 'transcript', 'memory', 'messages', 'sync', 'import',
 ]);

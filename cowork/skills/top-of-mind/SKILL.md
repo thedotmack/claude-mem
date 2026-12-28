@@ -9,6 +9,8 @@ metadata:
 
 Top of mind is a short list of the user's rules and tools, kept in their Claude-Mem memory on cmem.ai. Each one is a mark on the observation where they said it, so the evidence stays in memory and the mark only points at it. Before each prompt, this plugin asks cmem.ai which items fit that prompt and hands the agent those lines, and nothing when none fit.
 
+A how-to graph, the steps of the jobs they keep asking for, is imported on their computer with `npx claude-mem top-of-mind import <path>`; its steps reach this list once cmem.ai reads them.
+
 Items move on their own. When they say a rule again, or an agent opens the marked observation with `get_observations`, the item moves up. When they correct a reach for it, it moves down, and one correction can take it off the list until they repeat it or an agent opens it. Time moves everything down, so something that never comes back fades out of the list. It stays searchable in memory.
 
 ## When to mark
@@ -40,3 +42,5 @@ Both come from the cmem.ai memory connector (the plugin's Connectors tab).
 - Without a prompt, it lists everything in top of mind, highest first, with each item's score and ids.
 
 Marks made here reach their computers through Cloud Sync, and marks made there show up here.
+
+On their computer, a prompt that asked for a job the graph does not cover can teach Claude-Mem the steps from past work: it saves a how node labelled "learned from past work, not confirmed". Confirming it (marking it again) or turning it off (`status: "off"`) is done on their computer, where `top_of_mind_mark` takes how nodes.

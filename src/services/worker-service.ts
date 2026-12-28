@@ -63,7 +63,7 @@ import { runHistoricalBackfill } from './telemetry/backfill.js';
 import { runWorkerDependencyPreflight } from './worker/dependency-preflight.js';
 import { provisionTreeSitterCliForPluginRoot } from './worker/tree-sitter-cli-provisioning.js';
 import { IdleExitMonitor, idleExitWindowMs, parseIdleExitMs } from './worker/idle-exit-monitor.js';
-import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
+import { hasDiscardProxyEnvironment, isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
 import { runThenExitWorkerProcess } from './server/exitWorkerProcess.js';
 import {
   AUTO_UPDATE_FIRST_TICK_DELAY_MS,
@@ -143,7 +143,7 @@ import { runProjectMergeCommand } from './infrastructure/ProjectMerge.js';
 
 import { Server } from './server/Server.js';
 import { INIT_PHASE_STATUS_DETAIL, INIT_PHASE_STATUS_HEADLINE, InitPhaseTracker, readInitPhaseFromHealth } from './server/init-phase.js';
-import { buildWorkerOriginPolicy, uiStaticPaths } from './worker/http/middleware.js';
+import { buildWorkerOriginPolicy, uiStaticPaths, type WorkerOriginPolicy } from './worker/http/middleware.js';
 import { BetterAuthRoutes } from '../server/auth/BetterAuthRoutes.js';
 import {
   createServerApiKey,
@@ -215,6 +215,7 @@ import { startDeliverableReviewMaintenance } from './work-view/automatic-deliver
 import { setIngestContext, attachIngestGeneratorStarter } from './worker/http/shared.js';
 import { DEFAULT_CONFIG_PATH, DEFAULT_STATE_PATH, expandHomePath, scopeNativeHookBackedCodexWatches, loadTranscriptWatchConfig } from './transcripts/config.js';
 import { TranscriptWatcher } from './transcripts/watcher.js';
+import { ensureWireGatewayRunning } from './wire-gateway/gateway-lifecycle.js';
 import { runMemoryCommand } from './memory/cli.js';
 import { SyncApply } from './sync/SyncApply.js';
 import { ContextCacheService } from './worker/ContextCacheService.js';
@@ -240,6 +241,10 @@ import { MediaRoutes } from './worker/http/routes/MediaRoutes.js';
 import { AdvisorRoutes } from './worker/http/routes/AdvisorRoutes.js';
 import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
 import { TopOfMindRoutes } from './worker/http/routes/TopOfMindRoutes.js';
+import { TopOfMindLayer3Service } from './top-of-mind/layer3.js';
+import { localChatObserver } from './history-import/local-observer.js';
+import { readObserverHealth } from '../shared/observer-health.js';
+import { PersonalAiRoutes } from './worker/http/routes/PersonalAiRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
 import { HarnessCaptureRoutes } from './worker/http/routes/HarnessCaptureRoutes.js';
 import { ObserverUsageRoutes } from './worker/http/routes/ObserverUsageRoutes.js';
@@ -247,6 +252,8 @@ import { SettingsRoutes } from './worker/http/routes/SettingsRoutes.js';
 import { LogsRoutes } from './worker/http/routes/LogsRoutes.js';
 import { MessagesTelemetryRoutes } from './worker/http/routes/MessagesTelemetryRoutes.js';
 import { MemoryRoutes } from './worker/http/routes/MemoryRoutes.js';
+import { WireRoutes } from './worker/http/routes/WireRoutes.js';
+import { WireViewerRoutes } from './worker/http/routes/WireViewerRoutes.js';
 import { MemoryFileWatcher } from './memory/file-watcher.js';
 import { parseMemoryWatchRoots } from './memory/config.js';
 import { saveMemory } from './memory/save-memory.js';
@@ -382,6 +389,8 @@ export class WorkerService implements WorkerRef {
   private previousUptimeSeconds: number | null = null;
   // Whether the local API token guard is mounted, resolved once in the constructor.
   private localApiTokenEnabled: boolean = false;
+  /** Which browser pages are the viewer's own (CLAUDE_MEM_ALLOWED_ORIGINS, CLAUDE_MEM_PUBLIC_URL); read once at boot. */
+  private readonly originPolicy: WorkerOriginPolicy;
   private mcpClient: Client;
   /** How long the loopback self-check waits for the MCP child to answer. */
   private mcpLoopbackTimeoutMs: number = 60000;
@@ -426,7 +435,12 @@ export class WorkerService implements WorkerRef {
   private corpusRoutes: CorpusRoutes | null = null;
   private workViewRoutes: WorkViewRoutes | null = null;
   private logsRoutes: LogsRoutes | null = null;
+  private personalAiRoutes: PersonalAiRoutes | null = null;
   private titansBackfill?: TitansBackfill;
+  /** Kept so layer 3 can reach the top-of-mind corpus after it writes. */
+  private topOfMindRoutes: TopOfMindRoutes | null = null;
+  /** Top of mind's layer 3: re-observes a turn whose prompt asked for a job no how node covers. */
+  private topOfMindLayer3: TopOfMindLayer3Service | null = null;
   private observerRecoveryRunner: ObserverRecoveryRunner | null = null;
   private sessionRoutes: SessionRoutes | null = null;
   /**
@@ -491,6 +505,19 @@ export class WorkerService implements WorkerRef {
     );
     this.sessionManager.setCompletionHandler(this.completionHandler);
     this.corpusStore = new CorpusStore();
+    this.topOfMindLayer3 = new TopOfMindLayer3Service({
+      store: () => this.dbManager.getSessionStore(),
+      settings: () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH),
+      localObserver: () => localChatObserver(),
+      configured: () => this.sessionManager.getConversationObserver(),
+      readHealth: () => readObserverHealth(),
+      hasActiveOrPendingWork: id => this.sessionManager.hasActiveOrPendingWork(id),
+      isShuttingDown: () => this.isShuttingDown,
+      afterWrite: () => {
+        this.topOfMindRoutes?.corpus()?.noteWrite();
+        this.dbManager.getCloudSync()?.notify();
+      },
+    });
 
     setIngestContext({
       sessionManager: this.sessionManager,
@@ -499,6 +526,7 @@ export class WorkerService implements WorkerRef {
       completionHandler: this.completionHandler,
       hasPendingGeneratorStart: (sessionDbId) => this.sessionRoutes?.hasPendingGeneratorStart(sessionDbId) ?? false,
       notifyReviewStackChanged: () => this.notifyReviewStackChanged(),
+      onTurnArchived: turn => this.topOfMindLayer3?.onTurnArchived(turn),
     });
 
     this.sessionManager.setOnPendingMutate(() => this.broadcastProcessingStatus());
@@ -519,6 +547,7 @@ export class WorkerService implements WorkerRef {
     // Read once at boot; restart to change.
     const localApiToken = readLocalApiToken();
     this.localApiTokenEnabled = localApiToken !== '';
+    this.originPolicy = buildWorkerOriginPolicy(workerSettings);
 
     this.server = new Server({
       getInitializationComplete: () => this.initializationCompleteFlag,
@@ -550,7 +579,7 @@ export class WorkerService implements WorkerRef {
       ...(localApiToken ? { localApiToken: { getToken: () => localApiToken, openStaticPaths: uiStaticPaths() } } : {}),
       // Browser access: same-host and CLAUDE_MEM_ALLOWED_ORIGINS for CORS, plus
       // the DNS-rebinding Host check. Read once at boot; restart to change it.
-      originPolicy: buildWorkerOriginPolicy(workerSettings),
+      originPolicy: this.originPolicy,
     });
 
     this.publicViewerUrl = workerSettings.CLAUDE_MEM_PUBLIC_URL;
@@ -622,7 +651,8 @@ export class WorkerService implements WorkerRef {
     this.idleExitMonitor = new IdleExitMonitor({
       idleExitMs,
       hasSessionActivitySince: (cutoffMs) => this.sessionManager.hasSessionActivitySince(cutoffMs),
-      getQueueDepth: () => this.sessionManager.getTotalQueueDepth(),
+      // A layer 3 run waiting for its turn counts as queued work, so the idle exit never drops it.
+      getQueueDepth: () => this.sessionManager.getTotalQueueDepth() + (this.topOfMindLayer3?.pendingCount() ?? 0),
       getLastRequestAt: () => this.server.getLastRequestAt(),
       getInFlightRequestCount: () => this.server.getInFlightRequestCount(),
       getViewerClientCount: () => this.viewerEventStreamClientCount(),
@@ -639,13 +669,13 @@ export class WorkerService implements WorkerRef {
   }
 
   /**
-   * Viewer, My Work and log tabs connected to their event streams. Viewer sync,
+   * Viewer, My Work, log and Personal AI tabs connected to their event streams. Viewer sync,
    * the idle-exit monitor and the auto-update quiet check all read this one
    * count. My Work's routes are null before they mount and after shutdown.
    */
   private viewerEventStreamClientCount(): number {
     return this.sseBroadcaster.getClientCount() + (this.workViewRoutes?.getClientCount() ?? 0)
-      + (this.logsRoutes?.getClientCount() ?? 0);
+      + (this.logsRoutes?.getClientCount() ?? 0) + (this.personalAiRoutes?.getClientCount() ?? 0);
   }
 
   /**
@@ -917,7 +947,8 @@ export class WorkerService implements WorkerRef {
         hasSessionActivitySince: (cutoffMs) => this.sessionManager.hasSessionActivitySince(cutoffMs),
         // getSessionStore throws 'Database not initialized' until initializeBackground opens it.
         getNewestCapturedActivityAt: () => this.dbManager.getSessionStore().getNewestCapturedActivityEpoch(),
-        getQueueDepth: () => this.sessionManager.getTotalQueueDepth(),
+        // Only layer 3 turns with a real miss (queued or running); a turn still waiting out its delay does not hold an update.
+        getQueueDepth: () => this.sessionManager.getTotalQueueDepth() + (this.topOfMindLayer3?.activeCount() ?? 0),
         getInFlightRequestCount: () => this.server.getInFlightRequestCount(),
         // My Work's routes are null until mounted: no My Work stream is open
         // then, and counting none leaves the most requests counted as busy.
@@ -980,6 +1011,7 @@ export class WorkerService implements WorkerRef {
     if (this.workViewRoutes.cardWordingRequestsRunning() > 0) running.push('my-work-card-wording');
     if (this.corpusRoutes.corpusBuildsRunning() > 0) running.push('corpus-build');
     if (this.sessionManager.getSessionWrapupsInFlight() > 0) running.push('telegram-session-wrapup');
+    if ((this.topOfMindLayer3?.activeCount() ?? 0) > 0) running.push('top-of-mind-layer3');
     return running;
   }
 
@@ -1162,7 +1194,14 @@ export class WorkerService implements WorkerRef {
     ));
     this.server.registerRoutes(new AdvisorRoutes(this.dbManager));
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
-    this.server.registerRoutes(new TopOfMindRoutes(this.dbManager));
+    const topOfMindRoutes = new TopOfMindRoutes(this.dbManager);
+    this.topOfMindRoutes = topOfMindRoutes;
+    this.server.registerRoutes(topOfMindRoutes);
+    this.personalAiRoutes = new PersonalAiRoutes({
+      store: () => this.dbManager.getSessionStore(),
+      written: () => topOfMindRoutes.written(),
+    });
+    this.server.registerRoutes(this.personalAiRoutes);
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
     this.server.registerRoutes(new HarnessCaptureRoutes(this.dbManager, this.sessionManager, this.publicViewerUrl));
@@ -1170,6 +1209,8 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(this.logsRoutes);
     this.server.registerRoutes(new MessagesTelemetryRoutes());
     this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));
+    this.server.registerRoutes(new WireRoutes(this.dbManager, { contextReader: getContextReadWorker() }));
+    this.server.registerRoutes(new WireViewerRoutes({ originPolicy: this.originPolicy }));
     this.server.registerRoutes(new MemoryIngestRoutes(this.dbManager));
     this.server.registerRoutes(new DedupRoutes(this.dbManager));
     this.server.registerRoutes(new ServerV1Routes({
@@ -1749,6 +1790,12 @@ export class WorkerService implements WorkerRef {
       });
 
       await this.startTranscriptWatcher(settings);
+      // Wired agents' model traffic needs the wire gateway, which runs as its
+      // own daemon (plan D2/D14). Fire-and-forget like ensureWorkerStarted's
+      // spawn: a slow or failed gateway start never holds up the worker.
+      ensureWireGatewayRunning(path.join(__dirname, 'wire-gateway-service.cjs')).catch(error => {
+        logger.error('WIRE', 'Wire gateway autostart failed (non-blocking)', {}, error instanceof Error ? error : new Error(String(error)));
+      });
       try {
         const roots = parseMemoryWatchRoots(settings.CLAUDE_MEM_MEMORY_WATCH_ROOTS);
         if (roots.length) {
@@ -1968,6 +2015,7 @@ export class WorkerService implements WorkerRef {
       isShuttingDown: () => this.isShuttingDown,
       markShuttingDown: () => { this.isShuttingDown = true; },
       beforeGracefulShutdown: async () => {
+        this.topOfMindLayer3?.stop();
         this.memoryFeedInvalidation.close();
         stopGrokBotIndexChanges();
         void this.deepSearchClient.close();
@@ -1975,6 +2023,8 @@ export class WorkerService implements WorkerRef {
         this.workViewRoutes = null;
         this.logsRoutes?.close();
         this.logsRoutes = null;
+        void this.personalAiRoutes?.close();
+        this.personalAiRoutes = null;
         this.observerRecoveryRunner?.abortAll();
         this.observerRecoveryRunner = null;
         this.stopDeliverableReviewMaintenance?.();
@@ -2500,6 +2550,10 @@ export async function main() {
     }
 
     case 'restart': {
+      if (hasDiscardProxyEnvironment()) {
+        console.error('Restricted launcher cannot replace a shared worker.');
+        process.exit(1);
+      }
       // A local worker here would share this client's data directory and drain
       // the outbox that belongs to the worker at the URL, so never start one.
       const remoteWorkerUrl = explicitWorkerUrlOrExit();
@@ -2971,6 +3025,10 @@ export async function main() {
     // never a foreground worker (#5490).
     case undefined:
     case '--daemon': {
+      if (hasDiscardProxyEnvironment()) {
+        logger.warn('SYSTEM', 'Restricted launcher cannot own the shared worker');
+        process.exit(WORKER_BOOT_FAILED_EXIT_CODE);
+      }
       // Worker startup also migrates stale Antigravity hooks.json entries
       // left by an in-place upgrade (#5665); see the `hook` case.
       healStaleAntigravityHooksConfig();

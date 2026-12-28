@@ -232,8 +232,14 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
         {settingKey === 'CLAUDE_MEM_OPENAI_COMPAT_PRESET' && preset.note && <p>{t(preset.note)}</p>}
         {hostedKey && <p>{t('Managed by the claude-mem observer. Run npx claude-mem install to use your own endpoint.')}</p>}
       </div>
-      {(stale || canReset) && <button type="button" className="mem-textbtn settings-field-reset"
-        onClick={onReset}>{t(stale ? 'Discard edit' : field.secret ? 'Undo credential edit' : 'Reset to default')}</button>}
+      {(stale || canReset) && <button type="button" className="mem-textbtn settings-field-reset" onClick={event => {
+        // Reset removes this button. Return keyboard focus to the control or its field if locked.
+        if (event.currentTarget.matches(':focus-visible')) {
+          const target = locked ? event.currentTarget.closest<HTMLElement>('.form-field') : document.getElementById(settingKey);
+          target?.focus();
+        }
+        onReset();
+      }}>{t(stale ? 'Discard edit' : field.secret ? 'Undo credential edit' : 'Reset to default')}</button>}
     </div>
   );
 }

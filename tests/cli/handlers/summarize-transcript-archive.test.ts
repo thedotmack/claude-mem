@@ -33,6 +33,41 @@ afterEach(() => {
 
 const row = (type: string, content: unknown) => JSON.stringify({ type, sessionId: 'one', message: { role: type, content } });
 
+describe('Stop without a final reply from the host', () => {
+  for (const platform of ['claude-code', 'cursor']) {
+    it(`does not send the previous answer for a tool-only ${platform} turn`, async () => {
+      const entry = (role: string, content: unknown) => platform === 'cursor'
+        ? JSON.stringify({ role, message: { content } })
+        : row(role, content);
+      writeFileSync(transcriptPath, [
+        entry('user', 'Test login'),
+        entry('assistant', [{ type: 'text', text: 'Login tests passed.' }]),
+        entry('user', [{ type: 'text', text: 'Now test checkout' }]),
+        entry('assistant', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'bun test checkout' } }]),
+        entry('user', [{ type: 'tool_result', tool_use_id: 't1', content: '1 failed' }]),
+      ].join('\n'));
+      await summarizeHandler.execute({
+        sessionId: 'one', cwd: temp.dataDir, platform, transcriptPath,
+        lastAssistantMessage: platform === 'cursor' ? undefined : '',
+      });
+      const entries = await spooledEntries('summarize');
+      expect(entries).toHaveLength(1);
+      expect(entries[0].payload).toHaveProperty('lastAssistantMessage',
+        '[Session ended mid-task. Last tools used: Bash(bun test checkout)]');
+    });
+  }
+
+  it('skips the handoff when only the previous request has an answer', async () => {
+    writeFileSync(transcriptPath, [
+      row('user', 'Test login'), row('assistant', 'Login tests passed.'), row('user', 'Now test checkout'),
+    ].join('\n'));
+    await summarizeHandler.execute({
+      sessionId: 'one', cwd: temp.dataDir, platform: 'claude-code', transcriptPath, lastAssistantMessage: ' ',
+    });
+    expect(await spooledEntries('summarize')).toHaveLength(0);
+  });
+});
+
 async function stop(reply = 'Done.', middle = row('assistant', 'Working.')) {
   writeFileSync(transcriptPath, [row('user', 'Run tests'), middle, row('assistant', reply)].join('\n'));
   const result = await summarizeHandler.execute({

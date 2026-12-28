@@ -15,6 +15,8 @@ import { viewerBaseUrl } from "./viewer-url.js";
 import { formatHostForUrl, InvalidWorkerUrlError, normalizeWorkerBaseUrl } from "./worker-url.js";
 import { localApiTokenHeadersFor, normalizeLocalApiToken } from "./local-api-token.js";
 import { WorkerRequestTimeoutError } from "./worker-request-timeout-error.js";
+import { hasLostMacOsConnection } from "./oauth-token.js";
+import { CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE, readObserverHealth, recordWorkerReplaced } from "./observer-health.js";
 import { readOwnedWorkerPidInfo } from "../supervisor/index.js";
 import { emitDiagnostic } from "./hook-io.js";
 import { captureCliEvent } from "../services/telemetry/cli-telemetry.js";
@@ -1425,6 +1427,19 @@ async function killWorkerForRecycle(
   return true;
 }
 
+async function canReplaceDisconnectedWorker(deadlineAt: number | null): Promise<boolean> {
+  if (process.platform !== 'darwin') return false;
+  const needsReplacing = (): boolean => {
+    const health = readObserverHealth();
+    if (health?.lastErrorCode !== CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE || health.consecutiveFailures === 0 || health.workerReplacedAt) return false;
+    const worker = readOwnedWorkerPidInfo();
+    return worker !== null && Date.parse(worker.startedAt) < (health.lastErrorAt ?? 0);
+  };
+  return needsReplacing()
+    && await hasLostMacOsConnection(undefined, boundedByBudget(5000, deadlineAt)) === false
+    && needsReplacing();
+}
+
 export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> {
   workerFailureReason = null;
   orphanedPortDiagnosis = null;
@@ -1467,6 +1482,7 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
   let expectedPluginVersion: string | null = null;
   let recycleBuildKey: string | null = null;
   let recycledStaleWorker = false;
+  let recyclingDisconnectedWorker = false;
   // Set only when a same-version worker is recycled for never becoming ready,
   // so the storm guard records the recycle once the kill succeeds.
   let neverReadyReadiness: WorkerReadyResult | null = null;
@@ -1488,7 +1504,12 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
     if (pluginVersion !== 'unknown') {
       expectedPluginVersion = pluginVersion;
     }
-    if (matches) {
+    if (matches && resolvedScript !== null && !autostartDisabled && await canReplaceDisconnectedWorker(deadlineAt)) {
+      recyclingDisconnectedWorker = true;
+      logger.warn('SYSTEM', 'Worker lost its connection to macOS and cannot read the keychain — replacing it', {
+        version: workerVersion,
+      });
+    } else if (matches) {
       if (outOfBudget('readiness wait')) return false;
       const readiness = await waitForWorkerReadiness(boundedByBudget(HOOK_READINESS_TIMEOUT_MS, deadlineAt));
       if (readiness.outcome === 'ready') {
@@ -1573,6 +1594,7 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
       });
     }
     if (!(await killWorkerForRecycle(deadlineAt, outOfBudget))) return false;
+    if (recyclingDisconnectedWorker) recordWorkerReplaced();
     if (neverReadyReadiness !== null && neverReadyRecycleBuildKey !== null) {
       recordNeverReadyRecycle(neverReadyReadiness, neverReadyRecycleBuildKey);
     }

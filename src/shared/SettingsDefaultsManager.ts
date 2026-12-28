@@ -315,6 +315,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_CODEX_PATH: string;
   CLAUDE_MEM_CODEX_REASONING_EFFORT: string;
   CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS: string;
+  CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: string;
   CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: string;
   CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE: string;
   CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: string;
@@ -397,6 +398,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_ENRICH_ALL_TOOLS: string;  // 'true' = extend error enrichment to third-party OpenCode tools
   CLAUDE_MEM_AUTO_CLEAR_ENABLED: string;
   CLAUDE_MEM_AUTO_CLEAR_PERCENT: string;
+  CLAUDE_MEM_ENDLESS_MODE_ENABLED: string;
   CLAUDE_MEM_FILE_READ_GATE_ENABLED: string;
   CLAUDE_MEM_LINE_ANCHORS_ENABLED: string;
   CLAUDE_MEM_PI_TOOL_HINT_ENABLED: string;
@@ -434,6 +436,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_RULES_INJECT_MODE: string;
   CLAUDE_MEM_RULES_STATIC_MAX_CHARS: string;
   CLAUDE_MEM_TOP_OF_MIND: string;
+  CLAUDE_MEM_TOP_OF_MIND_LAYER3: string;
+  CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY: string;
   CLAUDE_MEM_TIER_ROUTING_ENABLED: string;
   CLAUDE_MEM_TIER_SIMPLE_MODEL: string;
   CLAUDE_MEM_TIER_SUMMARY_MODEL: string;
@@ -576,6 +580,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_GBRAIN_ENABLED: string;
   CLAUDE_MEM_GBRAIN_BIN: string;
   CLAUDE_MEM_GBRAIN_SLUG_PREFIX: string;
+  CLAUDE_MEM_PERSONAL_AI_DIR: string;
   CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: string;
   CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS: string;
   CLAUDE_MEM_GROK_BOT_INJECT_TIER: string;
@@ -629,6 +634,29 @@ export interface SettingsDefaults {
   CLAUDE_MEM_AUTO_UPDATE: string;
   CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL: string;
   CLAUDE_MEM_PROJECT_NAME_SOURCE: string;
+  // Wire gateway (src/services/wire-gateway/): a separate loopback daemon that
+  // relays agent model traffic. Never the worker's port or process.
+  CLAUDE_MEM_WIRE_GATEWAY_PORT: string;
+  CLAUDE_MEM_WIRE_GATEWAY_HOST: string;
+  CLAUDE_MEM_WIRE_GATEWAY_AUTOSTART: string;
+  CLAUDE_MEM_WIRE_GATEWAY_DRAIN_TIMEOUT_MS: string;
+  CLAUDE_MEM_WIRE_GATEWAY_MAX_REQUEST_BYTES: string;
+  CLAUDE_MEM_WIRE_GATEWAY_RETENTION_DAYS: string;
+  CLAUDE_MEM_WIRE_GATEWAY_RECORDING: string;
+  CLAUDE_MEM_WIRE_GATEWAY_OUTBOUND_REDACTION: string;
+  CLAUDE_MEM_WIRE_GATEWAY_FORWARD_SUBSCRIPTION_SIGNINS: string;
+  CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE: string;
+  CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_ROW_FORMAT: string;
+  CLAUDE_MEM_WIRE_GATEWAY_MEMORY_INJECTION: string;
+  CLAUDE_MEM_WIRE_GATEWAY_DURABLE_HEADER: string;
+  CLAUDE_MEM_WIRE_GATEWAY_CONTEXT_TIMEOUT_MS: string;
+  CLAUDE_MEM_WIRE_GATEWAY_MEMORY_SEARCH_TOOL: string;
+  CLAUDE_MEM_WIRE_GATEWAY_OTLP: string;
+  CLAUDE_MEM_WIRE_GATEWAY_MAGPIE_RECORDINGS_DIR: string;
+  CLAUDE_MEM_WIRE_GATEWAY_SHARED: string;
+  CLAUDE_MEM_WIRE_GATEWAY_SHARED_HOST: string;
+  CLAUDE_MEM_WIRE_GATEWAY_SHARED_PORT: string;
+  CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS: string;
 }
 
 export class SettingsDefaultsManager {
@@ -702,6 +730,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_CODEX_PATH: 'codex',
     CLAUDE_MEM_CODEX_REASONING_EFFORT: 'low',
     CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS: '2',
+    CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: '0',  // 0 keeps field compression unchanged at every queue depth.
     CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: '8',
     CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: '32000',
     CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per Claude observer prompt (1-32). 1 = one event per prompt.
@@ -731,7 +760,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_OPENROUTER_EXTRA_BODY: '',
     CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: '',  // none | minimal | low | medium | high. Empty disables reasoning on openrouter.ai and the cmem gateway. A set effort is openrouter.ai only.
     CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per OpenRouter observer prompt (1-32); opt-in.
-    CLAUDE_MEM_OPENAI_COMPAT_PRESET: '',  // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx). Empty = 'custom', configure the base URL by hand.
+    CLAUDE_MEM_OPENAI_COMPAT_PRESET: '',  // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx, dory2-metal). Empty = 'custom', configure the base URL by hand.
     CLAUDE_MEM_OPENAI_COMPAT_API_KEY: '',  // Key for the openai-compatible provider. Never shares the OpenRouter key or its attribution headers.
     CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: '',  // Optional extra keys (newline/comma separated) for the openai-compatible provider.
     CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: '',  // OpenAI-compatible base URL, e.g. https://integrate.api.nvidia.com/v1. Overrides the preset's base URL when set.
@@ -789,6 +818,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_ENRICH_ALL_TOOLS: 'false',  // opt-in: only 'true' extends error enrichment to third-party OpenCode tools
     CLAUDE_MEM_AUTO_CLEAR_ENABLED: 'false', // Claude Code mod (src/mods/auto-clear, in plugin/hooks/hooks-module.js): at CLAUDE_MEM_AUTO_CLEAR_PERCENT of the context window, Claude saves its work state, then /clear runs and a continuation prompt built from that save is sent ("continue" when the save left its blanks out). Off unless set to 'true'. Needs work state on
     CLAUDE_MEM_AUTO_CLEAR_PERCENT: '40',    // Context window use (1-95) that starts the auto-clear. 40: the maintainer's choice (raised from 33 on 2026-11-17); src/mods/auto-clear/settings.ts keeps the same value
+    CLAUDE_MEM_ENDLESS_MODE_ENABLED: 'false', // Claude Code mod (src/mods/endless-mode, in plugin/hooks/hooks-module.js): after a turn, tool calls that have an observation leave the conversation and the observations' timeline rows stand in their place. Off unless set to 'true'. The Wire Gateway's Endless Mode is CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE
     CLAUDE_MEM_FILE_READ_GATE_ENABLED: 'true',  // 'false' = never block a full-file Read; the file's observation timeline is still added as context
     CLAUDE_MEM_LINE_ANCHORS_ENABLED: 'false',  // #4943, opt-in: the worker records line anchors in observation metadata and the file-context timeline shows where that code is now (@L123) or "(code changed since)". Only 'true' turns it on
     CLAUDE_MEM_PI_TOOL_HINT_ENABLED: 'false',  // opt-in: inject a bounded allowlisted one-shot <claude-mem-tool-hint> block into Pi's next turn after a rejected tool validation error
@@ -832,6 +862,8 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: '',
     CLAUDE_MEM_RULES_INJECT_MODE: 'file',            // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
     CLAUDE_MEM_TOP_OF_MIND: 'true',                  // Each prompt: one model call checks the marked rules and tools (top of mind) against it; 'false' = no hook step, no call. Nothing marked = no call either way
+    CLAUDE_MEM_TOP_OF_MIND_LAYER3: 'true',           // After a turn whose prompt asked for a job no how-to node covers: re-read the turn and earlier archived turns with one model call and save what was found as a learned how-to node. 'false' = never
+    CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY: '5', // Layer 3 runs a day, per computer, on your own observer provider when local Ollama is not installed (0-50; 0 = Ollama only). Provisional default
     CLAUDE_MEM_RULES_STATIC_MAX_CHARS: '',           // 'smart' only: the person's own cap on the session-start rules. Empty = only the 10,000-character block limit
     CLAUDE_MEM_TIER_ROUTING_ENABLED: 'true',         // Route observations to models by complexity
     CLAUDE_MEM_TIER_SIMPLE_MODEL: 'haiku', // Portable tier alias — works across Direct API, Bedrock, Vertex, Azure (see #1463)
@@ -976,6 +1008,10 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_GBRAIN_ENABLED: 'false',
     CLAUDE_MEM_GBRAIN_BIN: 'gbrain',
     CLAUDE_MEM_GBRAIN_SLUG_PREFIX: 'claude-mem',
+    // The owner's personal AI folder (src/services/personal-ai/folder.ts).
+    // Empty means ~/personal-ai. File/env only: it decides where files about
+    // the owner's life are written and read.
+    CLAUDE_MEM_PERSONAL_AI_DIR: '',
     // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
     // observations land. Default on; no-op when no Grok Bot seats exist.
     CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'true',
@@ -1031,6 +1067,29 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_AUTO_UPDATE: 'true',                         // only 'true' (any case) is on; 'false' or any other value = never check for or install an update
     CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL: '',        // Empty = the built-in release switch (DEFAULT_PROMOTED_RELEASE_URL in src/services/auto-update/auto-update-check.ts), so a saved settings.json never pins it; tests and the sandbox run point it at a local server or a file:// path in settings.json, since the updater never reads its environment variable
     CLAUDE_MEM_PROJECT_NAME_SOURCE: 'path',                 // 'path' (default) = folder/git-root basename; 'git-remote' = stable org/repo slug from the git `origin` URL (survives directory renames). Opt-in; default preserves existing behavior.
+    // Mirrors the worker formula above, 100 ports lower: 37600–37699 sits below
+    // the worker (37700–37799) and the server runtime (37877+). 37677 on Windows.
+    CLAUDE_MEM_WIRE_GATEWAY_PORT: String(37600 + ((process.getuid?.() ?? 77) % 100)),
+    CLAUDE_MEM_WIRE_GATEWAY_HOST: '127.0.0.1',
+    CLAUDE_MEM_WIRE_GATEWAY_AUTOSTART: 'true',             // worker starts the wire gateway at boot while routes.json has a route
+    CLAUDE_MEM_WIRE_GATEWAY_DRAIN_TIMEOUT_MS: '600000',    // stop/restart waits this long for in-flight streams before force-closing
+    CLAUDE_MEM_WIRE_GATEWAY_MAX_REQUEST_BYTES: '67108864', // 64 MiB: largest request body the relay reads; larger ones get a protocol-native 413
+    CLAUDE_MEM_WIRE_GATEWAY_RETENTION_DAYS: '7',           // days of raw wire recordings (turns.jsonl) kept, when recording is consented to
+    CLAUDE_MEM_WIRE_GATEWAY_RECORDING: '',                 // 'false' forces raw recording off; nothing here turns it on (consent.json decides)
+    CLAUDE_MEM_WIRE_GATEWAY_OUTBOUND_REDACTION: 'false',   // routes without their own setting swap secrets for placeholders before the provider sees them
+    CLAUDE_MEM_WIRE_GATEWAY_FORWARD_SUBSCRIPTION_SIGNINS: 'false', // 'true' lifts D4 locally: subscription sign-ins are forwarded instead of refused
+    CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE: 'false',         // routes without their own features.endlessMode fold finished work into one growing timeline (read at gateway start)
+    CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_ROW_FORMAT: 'timeline', // how the timeline shows each observation: timeline | observation | observation-with-narrative (read at gateway start)
+    CLAUDE_MEM_WIRE_GATEWAY_MEMORY_INJECTION: 'true',      // captureSource:'wire' routes without their own features.memoryInjection get claude-mem context once per conversation (read at gateway start)
+    CLAUDE_MEM_WIRE_GATEWAY_DURABLE_HEADER: 'true',        // captureSource:'wire' routes without their own features.durableHeader get the owner's rules as a cached system block, changed only at a turn start (read at gateway start)
+    CLAUDE_MEM_WIRE_GATEWAY_CONTEXT_TIMEOUT_MS: '1500',    // how long a conversation's first request waits for that context (read at gateway start)
+    CLAUDE_MEM_WIRE_GATEWAY_MEMORY_SEARCH_TOOL: 'false',   // routes without their own features.memorySearchTool get the hidden memory_search tool (extra billed rounds; read at gateway start)
+    CLAUDE_MEM_WIRE_GATEWAY_OTLP: 'true',                  // POST /v1/traces takes OTLP/HTTP JSON spans (magpie, GenAI emitters) into memory capture; 'false' answers 404 (read at gateway start)
+    CLAUDE_MEM_WIRE_GATEWAY_MAGPIE_RECORDINGS_DIR: '',     // magpie's gateway-conversations folder to follow into memory capture; '' = off (`claude-mem wire magpie enable` sets it; read at gateway start)
+    CLAUDE_MEM_WIRE_GATEWAY_SHARED: 'false',               // 'true' = shared team gateway: a second, team listener (SHARED_HOST:SHARED_PORT) where every request needs a client key in the base URL (/k/<key>/r/<route>); capture goes to each key's claude-mem server runtime; CLAUDE_MEM_WIRE_GATEWAY_HOST stays loopback (read at gateway start)
+    CLAUDE_MEM_WIRE_GATEWAY_SHARED_HOST: '0.0.0.0',        // shared mode: the team listener's address (every interface by default; a client key is always required there, loopback peers included)
+    CLAUDE_MEM_WIRE_GATEWAY_SHARED_PORT: '',               // shared mode: the team listener's port, required when SHARED=true (the port a TLS proxy forwards to; never the loopback listener's)
+    CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS: '',                 // shared mode: IPs/CIDR ranges (comma or space separated) other computers may connect from, judged on the socket address only; '' = every address; a malformed entry lets nothing in (read at gateway start)
   };
 
   static getAllDefaults(): SettingsDefaults {
@@ -1052,7 +1111,7 @@ export class SettingsDefaultsManager {
   static get(key: keyof SettingsDefaults): string {
     const value = process.env[key] ?? this.DEFAULTS[key];
     if (key === 'CLAUDE_MEM_WORKER_HOST') {
-      return this.normalizeWorkerHost(value);
+      return this.normalizeLoopbackHost(value);
     }
     // Callers join the data dir into file paths, and fs reads a leading `~` as
     // a directory name, so expand it the way paths.ts resolves the data dir
@@ -1067,8 +1126,9 @@ export class SettingsDefaultsManager {
   // 'localhost' resolves IPv6-first on modern Windows resolvers while
   // server.listen(port, 'localhost') binds ::1 only, so the hook client and
   // the worker can land on different loopback families (#2992). Pin the
-  // documented IPv4 loopback so every consumer of the setting agrees.
-  private static normalizeWorkerHost(host: string): string {
+  // documented IPv4 loopback so every consumer of the setting agrees (the
+  // worker's host here, the wire gateway's in its config.ts).
+  static normalizeLoopbackHost(host: string): string {
     return host === 'localhost' ? '127.0.0.1' : host;
   }
 
@@ -1078,7 +1138,7 @@ export class SettingsDefaultsManager {
     warn: (...args: unknown[]) => void = console.warn,
   ): SettingsDefaults {
     const result = applyEnvOverrides ? this.applyEnvOverrides(settings, warn) : settings;
-    result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
+    result.CLAUDE_MEM_WORKER_HOST = this.normalizeLoopbackHost(result.CLAUDE_MEM_WORKER_HOST);
     // The default points at <home>/.claude-mem, and fresh settings files persist
     // it, so a custom CLAUDE_MEM_DATA_DIR would still share the home install's
     // transcript watches. Only an explicitly configured path is kept as is.

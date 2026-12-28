@@ -3,12 +3,13 @@ import { join, dirname } from 'node:path';
 import { createHumanCopyInput, humanCopyFingerprint, validateHumanCopy, HUMAN_COPY_INSTRUCTIONS } from './human-copy.mjs';
 import { endpointRejectsReasoningField, endpointRejectsTemperature, isDirectMiniMaxM4, isTemperatureRejection, isUnknownReasoningParameter, openAICompatReasoningBody, rememberEndpointRejectsReasoningField, rememberEndpointRejectsTemperature } from '../worker/reasoning-budget.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 function fitText(value, limit) {
   if (typeof value !== 'string') return value;
   const text = value.replace(/\s+/g, ' ').trim();
   if (text.length <= limit) return text;
-  const head = text.slice(0, limit - 1);
+  const head = retainTextHeadTail(text, limit - 1, 0).head;
   const sentence = Math.max(head.lastIndexOf('. '), head.lastIndexOf('! '), head.lastIndexOf('? '));
   if (sentence > limit / 2) return head.slice(0, sentence + 1);
   const word = head.lastIndexOf(' ');

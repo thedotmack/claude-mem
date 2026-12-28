@@ -4,6 +4,7 @@ import { interpolate } from '../../i18n';
 import { API_ENDPOINTS } from '../constants/api';
 import { hasEveryWord } from './search';
 import { DELETE_REQUEST_TIMEOUT_MS, describeDeleteStopped, sendDelete } from './feed-deletion';
+import { parseViewRoute as parseMemoryRoute, type ViewRoute } from './memory-route';
 
 export function bySessionStartDesc(a: SessionCatalogEntry, b: SessionCatalogEntry): number {
   return epochMs(b.started_at_epoch) - epochMs(a.started_at_epoch);
@@ -134,6 +135,28 @@ export function sessionRefOf(row: SessionScopedRow): SessionRef | null {
   if (!contentSessionId) return null;
   return { platformSource: row.platform_source || 'claude', contentSessionId };
 }
+
+const WIRE_HASH = '#/wire';
+
+/**
+ * The viewer's pages: Memory's (utils/memory-route.ts, the one definition of their addresses) and the Wire page, the
+ * wire gateway's agents, consent, live calls and savings at `#/wire`. Only `#/wire` itself opens it; anything else
+ * reads as Memory's route.
+ */
+export type AppRoute = ViewRoute | { view: 'wire' };
+
+/** The Wire page's address. */
+export function wireHash(): string {
+  return WIRE_HASH;
+}
+
+export function parseAppRoute(hash: string): AppRoute {
+  if (hash === WIRE_HASH) return { view: 'wire' };
+  return parseMemoryRoute(hash);
+}
+
+/** The name the Wire page's route tests import; it reads every address parseAppRoute does. */
+export const parseViewRoute = parseAppRoute;
 
 /** User-facing reason for a refused session delete, by the worker's status code. */
 export function describeSessionDeleteFailure(status: number): string {

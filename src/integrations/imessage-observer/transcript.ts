@@ -4,7 +4,7 @@
  * a phone number nobody named is shortened to its last four digits so a full
  * number never lands in memory by accident.
  */
-import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { stripMemoryTags, TAG_NAMES } from '../../utils/tag-stripping.js';
 import type { ChatInfo } from './types.js';
 import type { WindowEntry } from './batcher.js';
 
@@ -48,7 +48,7 @@ function rawPersonLabel(address: string | undefined, book: PeopleBook): string {
 }
 
 /** The tag names Claude-Mem treats as memory controls (see src/utils/tag-stripping.ts). */
-const MEMORY_TAG = /<(\/?)(private|claude-mem-context|system[_-]instruction|persisted-output|system-reminder)\b/gi;
+const MEMORY_TAG = new RegExp(`<(\\/?)(${TAG_NAMES.join('|')})\\b`, 'gi');
 
 /**
  * One person's text, made safe to join with everyone else's. A <private>

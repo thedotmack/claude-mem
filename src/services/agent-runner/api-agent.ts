@@ -163,6 +163,14 @@ export interface ApiAskOptions {
    * that asks several steps about one piece of work passes the same id.
    */
   sessionId?: string;
+  /**
+   * OpenRouter only: the body `session_id` that keeps a conversation on one
+   * provider, so a repeated prefix finds its cache (top of mind sends a hash of
+   * its corpus head). Other providers never receive it.
+   */
+  routingSessionId?: string;
+  /** Told the answer's token counts when the provider reports them; cached tokens are 0 when absent. */
+  onUsage?: (usage: { inputTokens: number; cacheReadTokens: number }) => void;
 }
 
 /**
@@ -238,6 +246,7 @@ export async function askApiTarget(target: ApiTarget, prompt: string, options: A
       // Reasoning off by default: a reasoning model would spend the output budget thinking.
       ...(includeReasoning ? reasoning : {}),
       ...(format === 'none' ? {} : answerFormatBodies(format, options.answerSchema)),
+      ...(options.routingSessionId && target.provider === 'openrouter' ? { session_id: options.routingSessionId.slice(0, 256) } : {}),
       messages: [
         { role: 'system', content: options.systemPrompt?.trim() || SYSTEM_PROMPT },
         { role: 'user', content: prompt },
@@ -250,7 +259,20 @@ export async function askApiTarget(target: ApiTarget, prompt: string, options: A
   const MAX_SENDS = 5;
   for (let attempt = 0; attempt < MAX_SENDS; attempt++) {
     const response = await send();
-    if (response.ok) return readAnswer(response, target, maxOutputTokens);
+    if (response.ok) {
+      const copy = options.onUsage ? response.clone() : null;
+      const answer = await readAnswer(response, target, maxOutputTokens);
+      if (copy && options.onUsage) {
+        try {
+          const usage = (await copy.json() as { usage?: { prompt_tokens?: unknown; prompt_tokens_details?: { cached_tokens?: unknown } } })?.usage;
+          const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+          options.onUsage({ inputTokens: count(usage?.prompt_tokens), cacheReadTokens: count(usage?.prompt_tokens_details?.cached_tokens) });
+        } catch {
+          // [ANTI-PATTERN IGNORED]: token counts are telemetry; an answer without them is still the answer.
+        }
+      }
+      return answer;
+    }
     if (response.status !== 400 && response.status !== 422) throw await refusal(response, target);
     const text = await response.clone().text().catch(() => '');
     if (includeTemperature && isTemperatureRejection(text)) {

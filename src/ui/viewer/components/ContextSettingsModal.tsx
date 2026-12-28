@@ -95,6 +95,8 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
         'CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT',
         'CLAUDE_MEM_WELCOME_HINT_ENABLED',
         'CLAUDE_MEM_TOP_OF_MIND',
+        'CLAUDE_MEM_TOP_OF_MIND_LAYER3',
+        'CLAUDE_MEM_TOP_OF_MIND_LAYER3_MAX_PAID_PER_DAY',
       ],
     },
   ],
@@ -211,6 +213,53 @@ function Subsection({ label, children }: { label: string; children: React.ReactN
     <div className="display-subsection">
       <span className="subsection-label">{label}</span>
       {children}
+    </div>
+  );
+}
+
+/** A save message's look: '✗' marks a failure, '✓' a success. The Wire page's consent card reads its own messages by it. */
+export function saveStatusClass(saveStatus: string): string {
+  return saveStatus.includes('✗') ? 'error' : saveStatus.includes('✓') ? 'success' : '';
+}
+
+/**
+ * A labelled on/off switch for a page outside the settings form (the Wire page's consent card). Settings fields draw
+ * their own switch (SettingsField); this one uses the same track, knob and On/Off word.
+ */
+export function ToggleSwitch({
+  id,
+  label,
+  description,
+  checked,
+  onChange,
+  disabled
+}: {
+  id: string;
+  label: string;
+  description?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="toggle-row">
+      <div className="toggle-info">
+        <label htmlFor={id} className="toggle-label">{t(label)}</label>
+        {description && <span className="toggle-description">{t(description)}</span>}
+      </div>
+      <button
+        type="button"
+        id={id}
+        role="switch"
+        aria-checked={checked}
+        className={`toggle-switch${checked ? ' on' : ''}`}
+        onClick={() => !disabled && onChange(!checked)}
+        disabled={disabled}
+      >
+        <span className="toggle-track" aria-hidden="true"><span className="toggle-knob" /></span>
+        <span className="toggle-word" aria-hidden="true">{t(checked ? 'On' : 'Off')}</span>
+      </button>
     </div>
   );
 }

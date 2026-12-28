@@ -528,6 +528,8 @@ test('a subagent is known by its typed status, keeps its own role, its launch ti
   const main = toAgent(base)
   assert.equal(isSubagent(main), false)
   assert.equal(main.role, 'claude-mem')
+  assert.equal(toAgent({ ...base, project: 'C:\\Users\\Alice\\repo\\' }).role, 'repo')
+  assert.equal(toAgent({ ...base, project: 'C:\\work/repo\\src' }).role, 'src')
   const task = toAgent({ ...base, isSubagent: true, canMarkFinished: false, presence: { status: 'finished', finishedAt: '2026-10-23T18:12:50Z' },
     launch: { description: 'Phase 4 verify', prompt: 'You are verifying Phase 4. Read the plan first, then…' } } as Parameters<typeof toAgent>[0])
   assert.equal(isSubagent(task), true)
@@ -699,6 +701,13 @@ test('the owner\'s words in a request\'s prompts keep their line breaks, code an
   const [cut] = toWorkModel(snapshotWith([{ ...syntheticRequest(), original: { text: long, atEpoch: Date.UTC(2026, 9, 18) } }]), Date.parse('2026-10-22T12:00:00Z')).requests
   assert.equal(cut.prompts[0].quote.length, REQUEST_ASK_CHARS)
   assert.ok(long.startsWith(cut.prompts[0].quote.slice(0, -1)))
+})
+
+test('an older prompt cannot leave half an emoji before the ellipsis', () => {
+  const prefix = 'a'.repeat(REQUEST_ASK_CHARS - 2)
+  const original = { text: prefix + '🎯more', atEpoch: Date.UTC(2026, 9, 18) }
+  const [request] = toWorkModel(snapshotWith([{ ...syntheticRequest(), original }]), Date.UTC(2026, 9, 22)).requests
+  assert.equal(request.prompts[0].quote, prefix + '…')
 })
 
 for (const status of ['shipped', 'blocked']) {

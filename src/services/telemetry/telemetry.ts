@@ -1,3 +1,4 @@
+import { mirrorToken, WorkerMirror } from '../../shared/telemetry-mirror.js';
 import { PostHog, type EventMessage } from 'posthog-node';
 import {
   resolveTelemetryConsent,
@@ -6,7 +7,7 @@ import {
   getOrCreateAnonymousDistinctId,
   isErrorTelemetryEnabled,
   installIdLinkAllowed,
-  recordLinkedCloudSyncUserId,
+  claimCloudSyncAlias,
 } from './consent.js';
 import { observeTelemetryVolume, telemetryVolumeIsImmediate, __resetTelemetryVolumeForTests, type PendingTelemetryEvent } from './daily-volume.js';
 import { scrubProperties } from './scrub.js';
@@ -25,6 +26,7 @@ import { parseSetupEvent, type SetupEvent } from '../../shared/setup-funnel.js';
 import { logger } from '../../utils/logger.js';
 
 let client: PostHog | null = null;
+let mirror: WorkerMirror | undefined;
 let isShutdown = false;
 
 function hasConsent(): boolean {
@@ -41,7 +43,7 @@ const CLOUD_SYNC_USER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
  * Supabase user UUID so local install/worker milestones join server-side trial
  * and billing funnels in PostHog.
  *
- * - Runs at most once per (install, Cloud Sync account) via `telemetry.json`.
+ * - Runs at most once per install, even when a shared machine switches accounts.
  * - Never aliases `anonymousId` (high-volume profile-less worker/plugin events
  *   remain unbilled as identified).
  * - Strictly gated by telemetry consent; accepts UUIDs only; never throws.
@@ -53,9 +55,9 @@ export function linkCloudSyncIdentity(cloudSyncUserId: string): boolean {
     if (isShutdown) return false;
     const current = loadTelemetryConfig();
     if (!installIdLinkAllowed(process.env, current)) return false;
-    if (current?.linkedCloudSyncUserId === normalized) return false;
+    if (!current?.installId || current.linkedCloudSyncUserId) return false;
 
-    const installId = getOrCreateInstallId();
+    const installId = current.installId;
     if (installId === normalized) return false;
 
     if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG === '1') {
@@ -63,8 +65,10 @@ export function linkCloudSyncIdentity(cloudSyncUserId: string): boolean {
       return false;
     }
 
-    getClient().alias({ distinctId: normalized, alias: installId });
-    return recordLinkedCloudSyncUserId(normalized);
+    const client = getClient();
+    if (!claimCloudSyncAlias(installId, normalized)) return false;
+    client.alias({ distinctId: normalized, alias: installId });
+    return true;
   } catch {
     return false;
   }
@@ -117,6 +121,12 @@ function getClient(): PostHog {
       isErrorTelemetryEnabled(process.env) &&
       hasConsent();
 
+    const token = mirrorToken(process.env);
+    const pilot = token ? new WorkerMirror(
+      token,
+      error => mirrorToken(process.env) === token && hasConsent() && (!error || isErrorTelemetryEnabled(process.env)),
+      count => logger.warn('SYSTEM', 'Telemetry mirror delivery unconfirmed', { count }),
+    ) : undefined;
     client = new PostHog(getTelemetryApiKey(), {
       host: getTelemetryHost(),
       flushAt: 20,
@@ -134,15 +144,14 @@ function getClient(): PostHog {
       // uncaughtException/unhandledRejection hooks that emit $exception.
       // (node_modules/posthog-node/dist/types.d.ts:121).
       enableExceptionAutocapture: enableAutocapture,
-      // before_send runs for EVERY event just before ingest. Returning null
-      // drops the event (types.d.ts:150-155). We use it ONLY to rate-limit
-      // $exception events — both the ones our captureException() queues and any
-      // the SDK's autocapture produces out-of-band — so the rate-limiter is
-      // unconditionally in front of autocapture. Non-exception events pass
-      // through untouched. (BeforeSendFn = (event|null) => event|null,
-      // types.d.ts:116).
-      before_send: errorBeforeSend,
+      // After the existing exception scrubber and rate limiter. Both sinks
+      // get the same capture time and UUID, including SDK autocaptures.
+      before_send: pilot ? event => {
+        const safe = errorBeforeSend(event);
+        return safe ? pilot.capture(safe) : null;
+      } : errorBeforeSend,
     });
+    mirror = pilot;
   }
   return client;
 }
@@ -702,6 +711,8 @@ function emitStoredException(props: Record<string, unknown>): void {
  */
 export function __resetTelemetryForTests(): void {
   client = null;
+  mirror?.close();
+  mirror = undefined;
   isShutdown = false;
   autocaptureEnabled = false;
   errorRateMap.clear();
@@ -723,16 +734,21 @@ export function __errorBeforeSendForTests(event: EventMessage | null): EventMess
  * always cleared, even when the SDK shutdown wins the race.
  */
 async function flushClientWithTimeout(current: PostHog): Promise<void> {
+  const pilot = mirror;
+  mirror = undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      current.shutdown(),
+      // Start draining immediately and join late SDK callbacks too, within
+      // the same overall stop budget. A failed SDK stop cannot skip the mirror.
+      pilot ? Promise.allSettled([pilot.flush(), current.shutdown()]).then(() => pilot.flush()) : current.shutdown(),
       new Promise<void>(resolve => {
         timer = setTimeout(resolve, TELEMETRY_SHUTDOWN_FLUSH_TIMEOUT_MS);
       }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
+    pilot?.close();
   }
 }
 

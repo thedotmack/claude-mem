@@ -3,7 +3,11 @@ import { rmSync } from 'fs';
 import { join } from 'path';
 import type { Request, Response } from 'express';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { MAIN_THREAD_AGENT_ID } from '../../src/services/sqlite/prompt-storage.js';
+import { SearchManager } from '../../src/services/worker/SearchManager.js';
+import { FormattingService } from '../../src/services/worker/FormattingService.js';
+import { TimelineService } from '../../src/services/worker/TimelineService.js';
 import { SearchRoutes } from '../../src/services/worker/http/routes/SearchRoutes.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
@@ -121,6 +125,17 @@ describe('the compaction note in the context block', () => {
     expect(block).not.toContain('Work state, still open:');
   });
 
+  it('keeps an open task in the compaction note when another project closed its own copy', async () => {
+    remember(40);
+    trackWork(1);
+    store.appendWorkStateEntry({ project: 'other', listName: 'catalog', fields: { task: 'check page size 0', status: 'done' } });
+    const block = await injectRoute(store).get({
+      ...compacted('thread-1'), projects: 'other,' + PROJECT, checkoutProject: PROJECT,
+    });
+    expect(block).toContain(NOTE_OPENING);
+    expect(block).toContain(`catalog [${PROJECT}]\n  - [todo] check page size 0`);
+  });
+
   it('keeps the correction when quoting many short lines costs more than the note can hold', async () => {
     ask(`Check these rows:\n${'12\n'.repeat(1_250)}${LATEST_CORRECTION}`);
     remember(40);
@@ -223,6 +238,31 @@ describe('the compaction note in the context block', () => {
     expect(block).not.toContain('Child briefing');
     expect(block).not.toContain('Stored by an older version');
     expect(block).toContain('1 other stored request of this session not shown');
+  });
+
+  it('quotes the same requests after an export is restored into an empty database', async () => {
+    ask('Child briefing written by the parent agent', { agentId: 'child-1' });
+    store.saveUserPrompt('thread-1', 3, 'Stored by an older version', sessionDbId, undefined, undefined, Date.now() + (clock += 60_000));
+    ask(LATEST_CORRECTION);
+    remember(40);
+    const manager = new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), new TimelineService());
+    const exported = await manager.search({ query: '', project: PROJECT, format: 'export', limit: 100 });
+
+    const restored = new SessionStore(':memory:');
+    try {
+      restored.importSdkSession(store.getSdkSessionsBySessionIds(['compaction-note-memory'])[0]);
+      for (const row of exported.observations) restored.importObservation(row);
+      for (const row of exported.prompts) restored.importUserPrompt(row);
+
+      const block = await injectRoute(restored).get(compacted('thread-1'));
+      expect(block).toContain(`First request (prompt #1):\n> ${ORIGINAL_REQUEST}`);
+      expect(block).toContain(`Latest recorded request (prompt #4):\n> ${LATEST_CORRECTION}`);
+      expect(block).not.toContain('Child briefing');
+      expect(block).not.toContain('Stored by an older version');
+      expect(block).toContain('1 other stored request of this session not shown');
+    } finally {
+      restored.close();
+    }
   });
 
   it('is never written to the shared cache, and an ordinary block still is', async () => {

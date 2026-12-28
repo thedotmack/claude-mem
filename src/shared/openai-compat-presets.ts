@@ -352,12 +352,44 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     reasoningOff: 'effort-none',
   },
   {
+    id: 'voight',
+    label: 'Voight (voight.xyz)',
+    baseUrl: 'https://gateway.voight.xyz/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids carry a maker prefix and are passed verbatim.
+    defaultModel: 'qwen/qwen4-35b-a3b',
+    requiresApiKey: true,
+    hint: 'Key from dashboard.voight.xyz/keys; default model qwen/qwen4-35b-a3b (131K context), live catalog with prices at GET gateway.voight.xyz/v1/models, no key needed.',
+    // `reasoning_effort: "none"` turns thinking off on the default model.
+    reasoningOff: 'effort-none',
+  },
+  {
+    id: 'haryai',
+    label: 'HaryAI (haryai.com)',
+    baseUrl: 'https://api.haryai.com/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'gpt-6-luna',
+    requiresApiKey: true,
+    hint: 'Key from haryai.com/en/dashboard; model ids such as gpt-6-luna or deepseek-flash, listed by GET api.haryai.com/v1/models with the key.',
+    // OpenAI's own effort value for no reasoning, which the default model takes.
+    reasoningOff: 'effort-none',
+  },
+  {
     id: 'cheaper-inference',
     label: 'Cheaper Inference',
     baseUrl: 'https://api.cheaperinference.com/v1',
     defaultModel: 'gpt-5.4-mini',
     requiresApiKey: true,
     hint: 'Use a Cheaper Inference key with Run inference access. GET /v1/models lists the model IDs available to that key. Observer inputs are sent to a hosted service.',
+  },
+  {
+    id: 'gmicloud',
+    label: 'GMI Cloud (gmicloud.ai)',
+    baseUrl: 'https://api.gmi-serving.com/v1',
+    defaultModel: 'deepseek-ai/DeepSeek-V4.1-Flash',
+    requiresApiKey: true,
+    hint: 'Create a key under Settings > API Keys at console.gmicloud.ai. Use the exact model ID, including the vendor prefix and capitalization.',
   },
   {
     id: 'deepseek',
@@ -466,6 +498,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     defaultModel: '',
     requiresApiKey: false,
     hint: 'Local Apple Silicon server. Set the model id from /v1/models.',
+  },
+  {
+    id: 'dory2-metal',
+    label: 'dory2-metal (local, Apple Silicon)',
+    baseUrl: 'http://localhost:8427/v1',
+    defaultModel: 'dory2-4b',
+    requiresApiKey: false,
+    hint: 'Local Dory2.0-4B on Apple Silicon. dory2-4b-k1 to dory2-4b-k4 trade speed for quality.',
   },
   {
     id: 'vllm',

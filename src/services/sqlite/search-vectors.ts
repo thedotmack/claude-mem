@@ -12,6 +12,7 @@ import {
   type SearchDocumentFields,
 } from '../vector/search-documents.js';
 import { streamRows } from './stream-rows.js';
+import { TOP_OF_MIND_PROJECT } from '../work-view/top-of-mind-lists.mjs';
 
 const SEARCH_DOCUMENTS = {
   observation: { table: 'observations', render: observationSearchText },
@@ -207,6 +208,17 @@ function hasSearchText(kind: DocKind): string {
   ).join(' OR ');
 }
 
+/**
+ * Rows the vector index embeds: those with search text, less top of mind's
+ * own records (shared/hidden-projects.ts), which are read in full by the
+ * top-of-mind corpus and never searched by meaning.
+ */
+function isIndexable(kind: DocKind): string {
+  return kind === 'observation'
+    ? `(${hasSearchText(kind)}) AND d.project IS NOT '${TOP_OF_MIND_PROJECT}'`
+    : `(${hasSearchText(kind)})`;
+}
+
 const HAS_VECTOR = `EXISTS (SELECT 1 FROM search_vectors v WHERE v.doc_kind = ? AND v.doc_id = d.id AND v.model = ?)`;
 const HAS_FAILURE = `EXISTS (SELECT 1 FROM search_vector_failures f WHERE f.doc_kind = ? AND f.doc_id = d.id AND f.model = ?)`;
 
@@ -231,7 +243,7 @@ export function listDocumentsMissingVectors(
     const { table, render } = SEARCH_DOCUMENTS[kind];
     const rows = db.query<DocumentRow, [DocKind, string, DocKind, string, ...number[]]>(`
       SELECT id, ${SEARCH_DOCUMENT_FIELDS[kind].join(', ')} FROM ${table} d
-      WHERE NOT ${HAS_VECTOR} AND NOT ${HAS_FAILURE} AND (${hasSearchText(kind)}) ${page ? 'AND id >= ? AND id < ?' : ''}
+      WHERE NOT ${HAS_VECTOR} AND NOT ${HAS_FAILURE} AND ${isIndexable(kind)} ${page ? 'AND id >= ? AND id < ?' : ''}
       ORDER BY id DESC LIMIT ?
     `).all(kind, model, kind, model, ...bounds, limit - missing.length);
     for (const row of rows) {
@@ -261,7 +273,7 @@ export function countIndexed(
       [DocKind, string, DocKind, string, ...number[]]
     >(`
       SELECT COALESCE(SUM(${HAS_VECTOR}), 0) AS indexed, COALESCE(SUM(${HAS_FAILURE}), 0) AS quarantined, COUNT(*) AS total
-      FROM ${table} d WHERE (${hasSearchText(kind)}) ${page ? 'AND id >= ? AND id < ?' : ''}
+      FROM ${table} d WHERE ${isIndexable(kind)} ${page ? 'AND id >= ? AND id < ?' : ''}
     `).get(kind, model, kind, model, ...bounds)!;
     counts.indexed += results.indexed;
     counts.quarantined += results.quarantined;

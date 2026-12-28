@@ -8,6 +8,7 @@ import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { executeWithWorkerFallback, isWorkerFallback } from '../../shared/worker-utils.js';
 import { getProjectContext } from '../../utils/project-name.js';
+import { branchHeadQuery, parseBranchHead, readGitHead } from '../../utils/git-head.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { projectsQueryValues } from '../../shared/project-list.js';
 import { expandMemoryPath, isWithinMemoryRoot, parseMemoryWatchRoots } from '../../services/memory/config.js';
@@ -19,6 +20,13 @@ import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { claudeMemToolName } from '../../shared/memory-retrieval-tools.js';
 
 const MAX_CONTEXT_CHARS = 10_000;
+
+/** Neither PreToolUse lookup caches a startup block, so only read HEAD, not the full refs digest. */
+export function preToolBranchQuery(cwd: string | undefined): string {
+  if (loadFromFileOnce().CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false') return '';
+  const head = readGitHead(cwd);
+  return branchHeadQuery(head && parseBranchHead(head.repoRoot, head.branch, head.commitSha));
+}
 
 export function boundMemoryQuery(value: string): string {
   let query = stripMemoryTags(value).slice(0, 500);
@@ -133,7 +141,7 @@ export const memorySearchHandler: EventHandler = {
       if (input.platform && settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES !== 'true') {
         params.set('platformSource', normalizePlatformSource(input.platform));
       }
-      const result = await executeWithWorkerFallback<unknown>(`/api/search?${params}`, 'GET', undefined, { timeoutMs: 3_000, workerStartupTimeoutMs: 1_000 });
+      const result = await executeWithWorkerFallback<unknown>(`/api/search?${params}${preToolBranchQuery(input.cwd)}`, 'GET', undefined, { timeoutMs: 3_000, workerStartupTimeoutMs: 1_000 });
       if (isWorkerFallback(result) || !result) return {};
       const r = result as { isError?: boolean; observations?: unknown[] };
       if (r.isError || !Array.isArray(r.observations)) return {};

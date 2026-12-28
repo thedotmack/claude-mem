@@ -62,7 +62,7 @@ async function execute(request: ContextReadRequest): Promise<unknown> {
     case 'workState':
       return readDatabase(db => scopeWorkStateEntries(
         getWorkStateEntries(db, projectReadKeys(db, request.input.projects), undefined, request.input.localDeviceId),
-        request.input.projects,
+        request.input.checkoutProjects ?? request.input.projects,
       ));
     case 'hasObservations':
       // The protocol name also identifies the read in timeout telemetry.

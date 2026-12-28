@@ -20,11 +20,14 @@ import type { WorkerService } from '../../../worker-service.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
-import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { parseBranchHead } from '../../../../utils/git-head.js';
+import { resolveBranchScope, type BranchScope } from '../../../git/branch-visibility.js';
 import { mergeProjectInto } from '../../../infrastructure/ProjectMerge.js';
 import { REJECTED_PARENT_REASON, promptHasRejectedParent, rejectedParentSessions } from '../../../../shared/import-session-rejections.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { getObservationsByFilePath } from '../../../sqlite/observations/get.js';
+import { withLinkedToolUses } from '../../../sqlite/tool-uses.js';
 import { getFirstObservationCreatedAt } from '../../../sqlite/observations/recent.js';
 import { getParkedSlotWaiterCount } from '../../../../supervisor/process-registry.js';
 import { getUptimeSeconds } from '../../../../shared/uptime.js';
@@ -41,6 +44,7 @@ import { parseStringListField } from '../../../sync/string-list-field.js';
 import type { DocKind } from '../../../vector/doc-kind.js';
 import { projectReadKeysFor } from '../../search/project-where-filter.js';
 import { recordTopOfMindOpens } from '../../../top-of-mind/top-of-mind.js';
+import { isTopOfMindReference, resolveTopOfMindReferences } from '../../../top-of-mind/observation-bodies.js';
 import { readTranscriptSegment } from '../../transcript-segment.js';
 import { eraseDeliverableReviews } from '../../../work-view/automatic-deliverable-reviews.js';
 import { withObservationMedia } from '../../../media/feed.js';
@@ -86,8 +90,33 @@ const stringArrayLike = z.preprocess((value) => {
 // `/v1/observations/batch` schema.
 const OBSERVATIONS_BATCH_MAX_IDS = 100;
 
+/**
+ * Integer ids, plus the two cross-device references top of mind hands out:
+ * `observation:<43>` doc ids and `top-of-mind:<node>` links
+ * (docs/architecture/top-of-mind.md). Digit strings stay integer ids.
+ */
+const observationReferenceArrayLike = z.preprocess((value) => {
+  const split = (input: unknown): unknown => {
+    if (typeof input !== 'string') return input;
+    const trimmed = input.trim();
+    return /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed;
+  };
+  if (Array.isArray(value)) return value.map(split);
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) return parsed.map(split);
+    } catch {
+      // not JSON, fall through to comma split
+    }
+    return value.split(',').map(split);
+  }
+  return value;
+}, z.array(z.union([z.number().int(), z.string().refine(isTopOfMindReference, 'an observation:<43> id or a top-of-mind:<node> link')])));
+
 const observationsBatchSchema = z.object({
-  ids: integerArrayLike.pipe(z.array(z.number().int()).max(OBSERVATIONS_BATCH_MAX_IDS)),
+  ids: observationReferenceArrayLike.pipe(z.array(z.union([z.number().int(), z.string()])).max(OBSERVATIONS_BATCH_MAX_IDS)),
+  includeToolUseRefs: z.boolean().optional(),
   orderBy: z.enum(['date_desc', 'date_asc']).optional(),
   limit: z.number().int().positive().optional(),
   project: z.string().optional(),
@@ -342,7 +371,7 @@ export class DataRoutes extends BaseRouteHandler {
     res.json(withObservationMedia(observation, true));
   });
 
-  private handleGetObservationsByFile = this.wrapHandler((req: Request, res: Response): void => {
+  private handleGetObservationsByFile = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     // #2691 — `path` may be repeated (?path=abs&path=rel) to carry multiple
     // candidate forms (absolute, project-root-relative, cwd-relative) so the
     // query matches however PostToolUse stored the path. Paths can contain
@@ -362,25 +391,48 @@ export class DataRoutes extends BaseRouteHandler {
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
 
     const db = this.dbManager.getSessionStore().db;
-    const observations = getObservationsByFilePath(db, candidatePaths, { projects, limit, platformSource });
+    const lookup = (branchScope: BranchScope | null) =>
+      getObservationsByFilePath(db, candidatePaths, { projects, limit, platformSource, branchScope });
+    let observations = lookup(null);
+    // As in search, another browser page must never choose a directory for git.
+    const head = isForeignBrowserRead(req) ? null : parseBranchHead(req.query.headRepo, req.query.headBranch, req.query.headSha);
+    // The Read hook asks this for every file it opens. The filter only drops
+    // stamped rows, so without one there is nothing to ask git about.
+    if (head && observations.some(observation => observation.commit_sha)) {
+      const branchScope = await resolveBranchScope(null, {
+        head, setting: SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_BRANCH_SCOPED_MEMORY,
+      });
+      if (branchScope) observations = lookup(branchScope);
+    }
 
     res.json({ observations, count: observations.length });
   });
 
   private handleGetObservationsByIds = this.wrapHandler((req: Request, res: Response): void => {
-    const { ids, orderBy, limit, project, projects, countAccess, contentSessionId, agentId } = req.body as z.infer<typeof observationsBatchSchema>;
+    const { ids: requested, orderBy, limit, project, projects, countAccess, contentSessionId, agentId } = req.body as z.infer<typeof observationsBatchSchema>;
 
-    if (ids.length === 0) {
+    if (requested.length === 0) {
       res.json([]);
       return;
     }
 
     const store = this.dbManager.getSessionStore();
+    // Top-of-mind references open the local row they name; one this device doesn't hold is reported, not an error.
+    const references = requested.filter((id): id is string => typeof id === 'string');
+    const resolved = references.length > 0
+      ? resolveTopOfMindReferences(store.db, references, store.getLocalSyncDeviceId())
+      : { ids: new Map<string, number>(), missing: [] as string[] };
+    const ids = [...new Set(requested.map(id => typeof id === 'number' ? id : resolved.ids.get(id)).filter((id): id is number => typeof id === 'number'))];
+    if (ids.length === 0) {
+      res.status(404).json({ error: `Not on this device: ${resolved.missing.join(', ')}` });
+      return;
+    }
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     const readKeys = projectReadKeysFor(store, project, projects);
     const observations = store.getObservationsByIds(ids, { orderBy, limit, project, projects: readKeys, platformSource });
 
-    res.json(observations.map(observation => withObservationMedia(observation, true)));
+    const selected = req.body.includeToolUseRefs ? withLinkedToolUses(store.db, observations, readKeys) : observations;
+    res.json(selected.map(observation => withObservationMedia(observation, true)));
 
     // Agents open full observations here (MCP get_observations and the agent
     // plugins); the viewer doesn't call this route, and the Markdown note
@@ -523,6 +575,14 @@ export class DataRoutes extends BaseRouteHandler {
    * observations it may read.
    */
   private handleGetTranscriptSegment = this.wrapHandler((req: Request, res: Response): void => {
+    // Worker CORS lets any localhost page read replies, so another browser page
+    // must not read the turn's words. Unlike the archive routes, this one also
+    // answers an MCP server on another computer (remote worker capture), so it
+    // checks for a foreign page rather than for a loopback caller.
+    if (isForeignBrowserRead(req)) {
+      res.status(403).json({ error: 'Reading a transcript from another browser page is not allowed.' });
+      return;
+    }
     const { observation_id, query, project, projects } = req.body as z.infer<typeof transcriptSegmentSchema>;
     const store = this.dbManager.getSessionStore();
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);

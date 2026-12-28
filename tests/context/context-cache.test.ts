@@ -560,6 +560,66 @@ describe('ContextCacheService invalidation', () => {
   });
 });
 
+describe('ContextCacheService worktree refreshes (#8154)', () => {
+  const worktree = (n: number) => contextCacheKeys(['repo', `repo/wt-${n}`], 'claude', false);
+  let service: ContextCacheService;
+  let renders: string[];
+
+  beforeEach(() => {
+    renders = [];
+    service = new ContextCacheService({
+      debounceMs: 60_000, maxVariants: 8,
+      expandProjectReadKeys: projects => projects,
+      renderVariant: async keys => {
+        renders.push(keys.projects.at(-1)!);
+        return { body: 'refreshed', cacheable: true };
+      },
+    });
+  });
+
+  afterEach(() => {
+    service.stop();
+    rmSync(contextCacheDir(), { recursive: true, force: true });
+  });
+
+  it('drops a cold sibling and its queued refresh before evicting an unrelated project', async () => {
+    service.start();
+    const learn = (keys: ReturnType<typeof contextCacheKeys>, ticket = service.beginRenderSequence()) =>
+      service.recordLiveRender(keys, { body: 'live', cacheable: true }, Date.now(), undefined, ticket);
+    const other = contextCacheKeys(['other', 'other/wt-1'], 'claude', false);
+    await learn(other);
+    await learn(contextCacheKeys(['repo'], 'claude', false));
+    await learn(contextCacheKeys(['repo/slug'], 'claude', false));
+    await learn(contextCacheKeys(['repo', 'independent'], 'claude', false));
+    const delayed = service.beginRenderSequence();
+    for (let i = 1; i <= 4; i++) await learn(worktree(i));
+    await service.warmVariant(worktree(1), undefined, service.beginRenderSequence());
+    emitContextInvalidation({ projects: ['repo'] }, 'observation');
+    await learn(worktree(5));
+    await learn(worktree(2), delayed);
+    await service.flushPendingRenders();
+
+    expect(renders.sort()).toEqual(['independent', 'repo', 'repo/wt-1', 'repo/wt-3', 'repo/wt-4']);
+    expect(readContextCache(worktree(2))).toBeNull();
+    expect(readContextCache(worktree(5))?.body).toBe('live');
+    expect(readContextCache(other)?.body).toBe('live');
+    expect(service.knownVariantCount()).toBe(8);
+  });
+
+  it('trims an older index before the first refresh and forgets the evicted files', async () => {
+    const variants = Array.from({ length: 40 }, (_, i) => ({ keys: worktree(i), learnedAtEpochMs: i }));
+    writeContextCache(worktree(0), 'old', Date.now());
+    const index = join(contextCacheDir(), 'variants.json');
+    writeFileSync(index, JSON.stringify({ variants: variants.reverse() }));
+    service.start();
+    await service.flushPendingRenders();
+
+    expect(renders.sort()).toEqual(['repo/wt-36', 'repo/wt-37', 'repo/wt-38', 'repo/wt-39']);
+    expect(readContextCache(worktree(0))).toBeNull();
+    expect((await Bun.file(index).json()).variants).toHaveLength(4);
+  });
+});
+
 describe('ContextCacheService with cloud sync (servable only while Realtime is live)', () => {
   const keys = contextCacheKeys(['servable-proj'], 'claude', false);
   let renders: number;

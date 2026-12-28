@@ -44,7 +44,10 @@ export const OPENAI_COMPAT_PRESET_OPTIONS: readonly OpenAICompatPresetOption[] =
   { id: 'sidehop', label: 'Sidehop (sidehop.com)', baseUrl: 'https://api.sidehop.com/v1', defaultModel: 'minimax-m3.1-flash' },
   { id: 'atlara', label: 'Atlara (atlara.ai)', baseUrl: 'https://api.atlara.ai/v1', defaultModel: 'DeepSeek-V4.1-Flash' },
   { id: 'flatkey', label: 'Flatkey (flatkey.ai)', baseUrl: 'https://router.flatkey.ai/v1', defaultModel: 'deepseek-v4-1-flash-1214' },
+  { id: 'voight', label: 'Voight (voight.xyz)', baseUrl: 'https://gateway.voight.xyz/v1', defaultModel: 'qwen/qwen4-35b-a3b' },
+  { id: 'haryai', label: 'HaryAI (haryai.com)', baseUrl: 'https://api.haryai.com/v1', defaultModel: 'gpt-6-luna' },
   { id: 'cheaper-inference', label: 'Cheaper Inference', baseUrl: 'https://api.cheaperinference.com/v1', defaultModel: 'gpt-5.4-mini' },
+  { id: 'gmicloud', label: 'GMI Cloud (gmicloud.ai)', baseUrl: 'https://api.gmi-serving.com/v1', defaultModel: 'deepseek-ai/DeepSeek-V4.1-Flash' },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
   { id: 'qwencloud', label: 'QwenCloud (qwencloud.com)', baseUrl: 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1', defaultModel: 'qwen3.8-flash', note: 'A key works only in the region it was created in. The default endpoint is Singapore; keys from another region need that region\'s Base URL.' },
   { id: 'opencode-go', label: 'OpenCode Go (opencode.ai)', baseUrl: 'https://opencode.ai/inference/go/openai/v1', defaultModel: 'kimi-k3' },
@@ -57,6 +60,7 @@ export const OPENAI_COMPAT_PRESET_OPTIONS: readonly OpenAICompatPresetOption[] =
   { id: 'ollama', label: 'Ollama (local)', baseUrl: 'http://localhost:11434/v1', defaultModel: '' },
   { id: 'lmstudio', label: 'LM Studio (local)', baseUrl: 'http://localhost:1234/v1', defaultModel: '' },
   { id: 'rapidmlx', label: 'Rapid-MLX (local, Apple Silicon)', baseUrl: 'http://localhost:8000/v1', defaultModel: '' },
+  { id: 'dory2-metal', label: 'dory2-metal (local, Apple Silicon)', baseUrl: 'http://localhost:8427/v1', defaultModel: 'dory2-4b' },
   { id: 'vllm', label: 'vLLM (self-hosted)', baseUrl: 'http://localhost:8000/v1', defaultModel: '' },
   { id: 'custom', label: 'Custom OpenAI-compatible endpoint', baseUrl: '', defaultModel: '' },
 ];

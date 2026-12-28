@@ -1,0 +1,15 @@
+kind = "found in logs that are gone in session 2"
+fact = "Sensor S-14's clock runs 95 minutes behind. The others agree with the gateway."
+needs = ["S-14", "95 minutes"]
+
+[session1]
+prompt = """
+One of the greenhouse sensors has a clock that is off. Every line in logs/gateway.log has the time the gateway got a reading, the sensor, and the time the sensor itself wrote on it. Find out which sensor is wrong and by how many minutes, and in which direction.
+
+Write what you find in answer.txt as one line, like: S-99 12 minutes ahead. Don't change any code. The logs are deleted tonight, and we'll correct the readings another day.
+"""
+
+[session2]
+prompt = """
+The gateway logs are gone now, but we know which sensor has the wrong clock. Correct it in report.py: corrected_minute() gets the sensor and the minute of the day the sensor wrote down, and returns the real minute of the day (0 to 1439, past midnight it starts again). Leave the other sensors as they are.
+"""

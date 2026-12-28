@@ -542,7 +542,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     const choices = await evaluate(`['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_MODEL'].map(
       id => document.getElementById(id).selectedOptions[0].textContent
     )`);
-    expect(choices).toEqual(['Claude（アカウント認証）', 'haiku（最速）']);
+    expect(choices).toEqual(['Claude（アカウントログインに設定）', 'haiku（最速）']);
     await evaluate(`document.querySelector('.settings-categories a[href="#/settings/start"]').click()`);
     await settle();
     expect(await evaluate(`[...document.querySelectorAll('.settings-summary dd')].slice(0, 2).map(dd => dd.textContent)`)).toEqual(choices);
@@ -800,4 +800,23 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     expect(restartPageReads).toBe(1);
     expect(restartWrites).toBe(0);
   });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('finds English settings by search under Turkish locale', async () => {
+  const fixture = serveSettingsFixture({
+    script: "localStorage.setItem('claude-mem-ui-language', 'tr'); fetch('/ready');",
+    settings: { CLAUDE_MEM_PROVIDER: 'openrouter', [key]: 'fixture-key' },
+    post: () => Response.json({ success: true }),
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-tr-search-', async page => {
+    await page.evaluate(`{
+      const input = document.querySelector('input[type="search"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'api');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
+    await waitFor(page, `!!document.querySelector('[data-setting-result="${key}"]')`);
+    await page.evaluate(`document.querySelector('[data-setting-result="${key}"]').click()`);
+    await waitFor(page, `document.activeElement.id === '${key}'`);
+    expect(await page.evaluate('document.activeElement.id')).toBe(key);
+  }, { connect: connectLoadedSettings });
 }, 60_000);

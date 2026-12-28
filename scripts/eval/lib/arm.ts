@@ -8,6 +8,9 @@ export interface EvalDocument {
   subtitle?: string | null;
   narrative: string | null;
   facts?: string[];
+  type?: string;
+  filesRead?: string[];
+  filesModified?: string[];
   createdAt: number;
 }
 
@@ -59,9 +62,9 @@ export function openEvalContext(
       }
       if (idByKey.has(doc.key)) throw new Error(`Duplicate document key: ${doc.key}`);
       const { id } = store.storeObservation(session, doc.project, {
-        type: 'discovery', title: doc.title, subtitle: doc.subtitle ?? null,
+        type: doc.type ?? 'discovery', title: doc.title, subtitle: doc.subtitle ?? null,
         facts: doc.facts ?? [], narrative: doc.narrative,
-        concepts: [], files_read: [], files_modified: [],
+        concepts: [], files_read: doc.filesRead ?? [], files_modified: doc.filesModified ?? [],
       }, index + 1, 0, doc.createdAt, undefined, { skipTitleDedup: true });
       idByKey.set(doc.key, id);
       docById.set(id, doc);

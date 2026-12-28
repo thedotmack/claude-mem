@@ -1378,4 +1378,10 @@ export const myworkFr: Record<string, string> = {
   "Personal app · off by default": "App personnelle · désactivée par défaut",
   "Developer tools": "Outils de développement",
   "Personal apps (excluded by default)": "Apps personnelles (exclues par défaut)",
+  "{count} collision": "{count} conflit",
+  "{count} collisions": "{count} conflits",
+  "No open tasks": "Aucune tâche ouverte",
+  "{count} team alert": "{count} alerte d’équipe",
+  "{count} team alerts": "{count} alertes d’équipe",
+  "Page {page} of {total}": "Page {page} sur {total}",
 };

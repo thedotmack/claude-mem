@@ -6,12 +6,14 @@ import { getRedactionConfig, redactForLog, redactSensitive } from './redaction.j
 export const TAG_NAMES = [
   'private',
   'claude-mem-context',
+  'claude-mem-rules',
+  'claude-mem-timeline',
   'system_instruction',
   'system-instruction',
   'persisted-output',
   'system-reminder',
 ] as const;
-type TagName = (typeof TAG_NAMES)[number];
+export type TagName = (typeof TAG_NAMES)[number];
 
 const MEMORY_TAG_NAMES = new Set<string>(TAG_NAMES);
 
@@ -40,7 +42,7 @@ const CLOSE_TAG_RE = /<\/([A-Za-z_][A-Za-z0-9_-]*)\s*>/y;
  * untouched. Mis-nested close tags close the earliest matching open and drop
  * what was opened inside, so tag ordering cannot preserve private content.
  */
-function stripBalancedMemoryTags(input: string): {
+function stripBalancedMemoryTags(input: string, tagNames: ReadonlySet<string> = MEMORY_TAG_NAMES): {
   text: string;
   counts: Record<TagName, number>;
   total: number;
@@ -95,7 +97,7 @@ function stripBalancedMemoryTags(input: string): {
 
     OPEN_TAG_NAME_RE.lastIndex = i;
     const open = OPEN_TAG_NAME_RE.exec(input);
-    if (open && MEMORY_TAG_NAMES.has(open[1])) {
+    if (open && tagNames.has(open[1])) {
       const name = open[1] as TagName;
       const nameEnd = i + open[0].length;
       if (nameEnd > nextGt) {
@@ -199,6 +201,29 @@ export function stripMemoryTags(content: string): string {
 }
 
 /**
+ * `text` with the balanced blocks of `tagNames` alone removed, by the same
+ * scanner as stripTags, and nothing else changed: no trimming, no redaction.
+ * For readers that must look past claude-mem's own blocks without the
+ * capture-side stripping of every memory tag (the wire gateway's turn
+ * detection ignores <claude-mem-timeline> and <claude-mem-rules>).
+ */
+export function removeTagBlocks(text: string, tagNames: readonly TagName[]): string {
+  return stripBalancedMemoryTags(text, new Set(tagNames)).text;
+}
+
+/**
+ * `text` with what its <private> blocks hold taken out and one empty block
+ * left in their place, for text that waits on disk before the worker strips
+ * it: nothing private is written, and a prompt that was entirely private is
+ * still seen as one.
+ */
+export function withPrivateBlocksEmptied(text: string): string {
+  if (!text.includes('<private')) return text;
+  const kept = removeTagBlocks(text, ['private']);
+  return kept === text ? text : `${kept}<private></private>`;
+}
+
+/**
  * A tool name and its input as one log line: redacted first, then stripped of
  * memory tags, so a `<private>` block never reaches the log, the viewer or a
  * bug-report bundle, and a tag inside a secret cannot join its two halves
@@ -236,7 +261,7 @@ export function stripMemoryTagsFromJsonStrings<T>(value: T): T {
   return walk(value) as T;
 }
 
-const PROTOCOL_ONLY_TAGS = ['task-notification'] as const;
+const PROTOCOL_ONLY_TAGS = ['task-notification', 'agent-message', 'cross-session-message'] as const;
 
 const PROTOCOL_ONLY_REGEX = new RegExp(
   `^\\s*<(${PROTOCOL_ONLY_TAGS.join('|')})\\b[^>]*>(?:(?!<\\1\\b|</\\1\\b)[\\s\\S])*</\\1>\\s*$`,
@@ -253,7 +278,10 @@ const MAX_PROTOCOL_PAYLOAD_CODE_UNITS = 256 * 1024;
 export function isInternalProtocolPayload(text: string): boolean {
   if (!text) return false;
   if (text.length > MAX_PROTOCOL_PAYLOAD_CODE_UNITS) return false;
-  return PROTOCOL_ONLY_REGEX.test(text);
+  // Claude can attach reminders to a notification. The hook and worker must
+  // agree on whether the rest is a single frame or includes a person's words.
+  const payload = text.includes('<system-reminder') ? removeTagBlocks(text, ['system-reminder']) : text;
+  return PROTOCOL_ONLY_REGEX.test(payload);
 }
 
 /**

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   LOG_COMPONENT_KEYS, LOG_LEVEL_KEYS, LOG_SEVERITIES, LOGS_VIEW_STATES, LOGS_VIEW_STATE_WORDS, SEVERITY_LEVELS, componentChip,
-  countLevels, lineMatches, logFileName, logsViewState, parseLogText, severityCount, timeOfDay, type LogFilters,
+  countLevels, logLineFilter, logFileName, logsViewState, parseLogText, severityCount, timeOfDay, type LogFilters,
 } from '../../src/ui/viewer/utils/logs-display';
 import { hasEveryWord } from '../../src/ui/viewer/utils/search';
 import { formatShortTime } from '../../src/ui/viewer/utils/formatters';
@@ -23,6 +23,25 @@ const TEXT = [
 const allOn = (): LogFilters => ({ levels: new Set(LOG_LEVEL_KEYS), components: new Set(LOG_COMPONENT_KEYS), alignmentOnly: false, query: '' });
 
 describe('logs page: reading the log text', () => {
+  it('keeps errors with Unicode separators in their message separate from the preceding record', () => {
+    for (const message of ['failed\u2028retry', 'failed\u2029retry']) {
+      const lines = parseLogText([
+        record('18:12:41.118', 'INFO', 'HOOK', 'started'),
+        record('18:12:42.001', 'ERROR', 'DB', message),
+      ].join('\n'));
+      expect(lines[1]).toMatchObject({ level: 'ERROR', component: 'DB', message });
+    }
+  });
+
+  it('reads CRLF and mixed line endings with the same record boundaries as LF', () => {
+    const expected = parseLogText(TEXT);
+    for (const text of [TEXT.replaceAll('\n', '\r\n'), TEXT.replace('locked\n', 'locked\r\n')]) {
+      const lines = parseLogText(text);
+      expect(countLevels(lines)).toEqual({ DEBUG: 1, INFO: 1, WARN: 1, ERROR: 1 });
+      expect(lines).toEqual(expected);
+    }
+  });
+
   it('gives a stack or payload line its record\'s level and component, and leaves a line before any record without them', () => {
     const lines = parseLogText(TEXT);
     expect(lines).toHaveLength(7);
@@ -69,7 +88,12 @@ describe('logs page: reading the log text', () => {
 
 describe('logs page: filters and search', () => {
   const lines = parseLogText(TEXT);
-  const shown = (filters: Partial<LogFilters>) => lines.filter(line => lineMatches(line, { ...allOn(), ...filters })).map(line => line.raw);
+  const shown = (filters: Partial<LogFilters>) => lines.filter(logLineFilter({ ...allOn(), ...filters })).map(line => line.raw);
+
+  it('reuses a multi-word query across lines without carrying matches between them', () => {
+    const rows = parseLogText(['café done', 'café', 'done', 'DONE café'].join('\n'));
+    expect(rows.filter(logLineFilter({ ...allOn(), query: 'CAFE\u0301 done' }))).toEqual([rows[0], rows[3]]);
+  });
 
   it('shows every line, the orphan too, while every level and component is on', () => {
     expect(shown({})).toHaveLength(7);
@@ -94,7 +118,7 @@ describe('logs page: filters and search', () => {
       record('18:00:00.002', 'ERROR', 'SESSION', '[ALIGNMENT] aligned error'),
     ].join('\n');
     const parsed = parseLogText(text);
-    const kept = (filters: Partial<LogFilters>) => parsed.filter(line => lineMatches(line, { ...allOn(), alignmentOnly: true, ...filters })).map(line => line.raw);
+    const kept = (filters: Partial<LogFilters>) => parsed.filter(logLineFilter({ ...allOn(), alignmentOnly: true, ...filters })).map(line => line.raw);
     expect(kept({})).toEqual([parsed[0].raw, parsed[2].raw]);
     // "Errors" chosen: only the alignment error, never the info line the severity hides.
     expect(kept({ levels: new Set(SEVERITY_LEVELS.error) })).toEqual([parsed[2].raw]);
