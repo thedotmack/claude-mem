@@ -141,7 +141,9 @@ describe('the /me questions name what the menu holds', () => {
 describe('the /me skill', () => {
   it('runs only its own command, and carries no scripts', () => {
     const skill = read('skills', 'me', 'SKILL.md');
-    expect(skill).toMatch(/^---\nname: me\ndescription: .+\nallowed-tools: Bash\(npx claude-mem me:\*\)\n---\n/);
+    expect(skill).toMatch(/^---\nname: me\ndescription: .+\nallowed-tools: (.+)\n---\n/);
+    // It reads other people's mail, so what changes the owner's choices or spends money keeps its permission prompt.
+    expect(skill.match(/^allowed-tools: (.+)$/m)![1].split(', ')).toEqual(['', ' start', ' where', ' paint'].map(command => `Bash(npx claude-mem me${command})`));
     for (const file of ['SKILL.md', 'investigate.md', 'onboarding.md']) {
       const text = read('skills', 'me', file);
       expect(text).not.toContain('.mjs');
