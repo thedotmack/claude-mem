@@ -1,0 +1,101 @@
+[
+  {
+    "id": "green-bike",
+    "title": "The bike nobody would buy",
+    "when": "2009 to this spring",
+    "deep": "#10343a",
+    "pop": "#ffb84d",
+    "people": [
+      "my-neighbor-ruth"
+    ],
+    "cover": "green bicycle",
+    "cards": [
+      {
+        "look": "green bicycle",
+        "when": "April 2009",
+        "text": "You list your old green bike for sixty dollars. One person writes back.",
+        "quote": "does it come with the bell?"
+      },
+      {
+        "look": "rainy street",
+        "when": "That summer",
+        "text": "You drop the price four times. By August it’s free, and it’s still yours."
+      },
+      {
+        "look": "bicycle repair",
+        "when": "2013",
+        "text": "You give up on selling it and fix the brakes instead. It takes a whole weekend."
+      },
+      {
+        "words": "i think the bike won.",
+        "when": "You, to a friend, May 2013"
+      },
+      {
+        "look": "morning bakery",
+        "when": "Most Saturdays since",
+        "text": "You ride it to the bakery for you and Ruth next door. She rides on opinions only."
+      },
+      {
+        "look": "bicycle bell",
+        "when": "This spring",
+        "text": "Seventeen years late, you finally buy it a bell."
+      }
+    ]
+  },
+  {
+    "id": "one-show",
+    "title": "The band that played once",
+    "when": "2005 to 2012",
+    "deep": "#3b0f35",
+    "pop": "#ff8a5c",
+    "people": [
+      "theo"
+    ],
+    "cover": "stage lights",
+    "cards": [
+      {
+        "look": "drum kit",
+        "when": "Spring 2005",
+        "text": "You and Theo have two songs and a name you argue about for a month."
+      },
+      {
+        "look": "old van",
+        "when": "July 2006",
+        "text": "The van won’t start. You carry the drums eleven blocks."
+      },
+      {
+        "look": "stage lights",
+        "when": "That night",
+        "text": "Fourteen people come. Nine of them are cousins.",
+        "quote": "best night of my life, no contest"
+      }
+    ]
+  },
+  {
+    "id": "the-chili",
+    "title": "Grandma June’s chili",
+    "when": "November 2010",
+    "deep": "#4a1410",
+    "pop": "#ffd15c",
+    "people": [
+      "grandma-june"
+    ],
+    "cover": "pot on stove",
+    "cards": [
+      {
+        "look": "handwritten recipe",
+        "when": "November 2010",
+        "text": "She emails the recipe in capital letters. The amounts are all “enough”."
+      },
+      {
+        "look": "pot on stove",
+        "when": "Same night",
+        "text": "You make it for six people. It feeds two, and scares four."
+      },
+      {
+        "words": "MORE BEANS NEXT TIME LOVE JUNE",
+        "when": "Her answer"
+      }
+    ]
+  }
+]

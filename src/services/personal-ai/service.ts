@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * What the page and the command can do, without HTTP: PersonalAiRoutes turns
+ * requests into these calls. One of these lives in the worker, with one photo
+ * search, one painter and one watcher on the folder.
+ */
+import { PEOPLE, parts, readChoices, readMe, slug, type Menu } from '../../../plugin/ui/personal-ai/core.mjs';
+import menuJson from '../../../plugin/ui/personal-ai/menu.json';
+import { logger } from '../../utils/logger.js';
+import {
+  editJson, isStarted, patchPage, readState, readText, savePhoto, savePicture, startFolder, watchFolder, writeText,
+  type PersonalAiState, type PersonalAiText, type TextFile,
+} from './folder.js';
+import { createPainter, isPainting, toPaint, type Painting, type Scene } from './painting.js';
+import { createPhotoSearch } from './photo-search.js';
+import { cleanLook, PAINTING_SOURCES, savedLook, type FoundPhoto, type PaintingSource, type PictureStore } from './pictures.js';
+import type { SyncResult, TopOfMindLink } from './top-of-mind-link.js';
+
+/** The page waits this long for the answer about ChatGPT, then hears it from the watcher. */
+const CAN_WAIT_MS = 800;
+/** A few picks in a row become one update of top of mind. */
+const REFRESH_WAIT_MS = 1_500;
+
+type Can = Awaited<ReturnType<ReturnType<typeof createPainter>['can']>>;
+export type PageState = { exists: false } | (Extract<PersonalAiState, { exists: true }> & {
+  can: Can;
+  painting: Painting | null;
+  /** How many pictures a painting run would make now. */
+  missing: number;
+});
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const text = (value: unknown): string => typeof value === 'string' ? value : '';
+
+export interface PersonalAiServiceDependencies {
+  /** Read each time, so a change in the settings file counts at once. */
+  dir: () => string;
+  topOfMind: TopOfMindLink;
+  /** Turns on password hiding, once, when the folder is made. False when the settings couldn't be saved. */
+  hidePasswords: () => boolean;
+  photoSearch?: (store: PictureStore) => ReturnType<typeof createPhotoSearch>;
+  painter?: (store: PictureStore, onChange: () => void) => ReturnType<typeof createPainter>;
+  refreshWaitMs?: number;
+}
+
+export const PERSONAL_AI_MENU = menuJson as Menu;
+
+/** The names in me.md that must never leave: everyone in a section about people. */
+export function peopleNames(meText: string): string[] {
+  return readMe(meText).sections
+    .filter(section => section.title === PEOPLE || /\b(?:people|family|friends?|partners?|kids|children)\b/i.test(section.title))
+    .flatMap(section => section.entries.map(entry => entry.name));
+}
+
+/**
+ * Every picture the page can show, with its story's colors. An entry with no
+ * picture words of its own is asked for by name, unless it's a person or it
+ * touches a private part of the menu.
+ */
+export function scenesOf(state: Extract<PersonalAiState, { exists: true }>, menu: Menu = PERSONAL_AI_MENU): { painted: Scene[]; photos: Set<string> } {
+  const painted: Scene[] = [];
+  const add = (look: unknown, deep: unknown = '', pop: unknown = '') => { if (text(look)) painted.push({ look: text(look), deep: text(deep), pop: text(pop) }); };
+  for (const story of state.stories) {
+    if (!isRecord(story)) continue;
+    add(story.cover, story.deep, story.pop);
+    if (Array.isArray(story.cards)) for (const card of story.cards) if (isRecord(card)) add(card.look, story.deep, story.pop);
+  }
+  const looks = new Set(painted.map(scene => scene.look));
+  const closed = parts(menu).filter(part => menu.groups.some(group => group.id === part.group && !group.bulk))
+    .flatMap(part => [part.name, ...part.words].map(words => ` ${slug(words).replace(/-/g, ' ')} `));
+  const isPrivate = (words: string): boolean => { const said = ` ${slug(words).replace(/-/g, ' ')} `; return closed.some(word => said.includes(word)); };
+  for (const section of readMe(state.me.text).sections) for (const entry of section.entries) {
+    const own = Object.hasOwn(state.looks.words, entry.id) ? text(state.looks.words[entry.id]) : '';
+    if (own) {
+      looks.add(own);
+      if (!state.page.photos[entry.id]) add(own);
+    } else if (section.title !== PEOPLE && !isPrivate(section.title) && !isPrivate(entry.name)) {
+      looks.add(entry.name);
+    }
+  }
+  return { painted, photos: looks };
+}
+
+export function createPersonalAiService(dependencies: PersonalAiServiceDependencies) {
+  const { dir, topOfMind, hidePasswords, refreshWaitMs = REFRESH_WAIT_MS } = dependencies;
+  const listeners = new Set<() => void>();
+  const tell = () => { for (const listener of listeners) listener(); };
+
+  const store: PictureStore = {
+    readLooks: () => {
+      const state = readState(dir());
+      return state.exists ? state.looks : { found: {}, painted: {} };
+    },
+    saveLook: (kind: 'found' | 'painted', look: string, value: unknown) => {
+      const saved = editJson(dir(), 'looks.json', looks => { looks[kind][look] = value; });
+      if (!saved.ok) throw new Error(`looks.json: ${saved.why}`);
+    },
+    savePicture: (name, bytes) => {
+      if (!isStarted(dir())) throw new Error('The folder is gone.');
+      savePicture(dir(), name, bytes);
+    },
+  };
+  const photoSearch = (dependencies.photoSearch ?? (pictures => createPhotoSearch({ store: pictures })))(store);
+  const painter = (dependencies.painter ?? ((pictures, onChange) => createPainter({ store: pictures, onChange })))(store, tell);
+
+  /* ---------- what this computer can do ---------- */
+
+  let lastCan: Can = { photos: true, chatgpt: false, key: null };
+  async function canNow(): Promise<Can> {
+    let late = false;
+    const asked = painter.can().then(can => {
+      const moved = can.chatgpt !== lastCan.chatgpt || can.key !== lastCan.key;
+      lastCan = can;
+      if (late && moved) tell();
+    }).catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([asked, new Promise<void>(resolve => { timer = setTimeout(() => { late = true; resolve(); }, CAN_WAIT_MS); })]);
+    clearTimeout(timer);
+    return lastCan;
+  }
+
+  /* ---------- the watcher ---------- */
+
+  let watched: { dir: string; stop: () => void } | null = null;
+  const stopWatching = () => { watched?.stop(); watched = null; };
+
+  /* ---------- top of mind follows the files ---------- */
+
+  let refreshSoon: ReturnType<typeof setTimeout> | undefined;
+  const refreshTopOfMind = () => {
+    clearTimeout(refreshSoon);
+    refreshSoon = setTimeout(() => quietly('refresh', () => topOfMind.refresh(dir())), refreshWaitMs);
+    refreshSoon.unref?.();
+  };
+  /** Top of mind is a copy. When it can't keep up, the files are still right. */
+  const quietly = (what: string, act: () => void): void => {
+    try { act(); }
+    // The kind of error only: its words could hold a line of me.md.
+    catch (error) { logger.warn('WORKER', 'Personal AI could not reach top of mind', { what, error: error instanceof Error ? error.name : 'unknown' }); }
+  };
+
+  const picturesChoice = (): string | null => readChoices(readText(dir(), 'choices').text, PERSONAL_AI_MENU).pictures;
+
+  return {
+    dir,
+
+    async state(): Promise<PageState> {
+      const state = readState(dir());
+      if (!state.exists) return state;
+      const missing = toPaint(scenesOf(state).painted, state.looks.painted, peopleNames(state.me.text)).length;
+      return { ...state, can: await canNow(), painting: painter.state(), missing };
+    },
+
+    start(): { ok: true; dir: string; made: string[]; hidesPasswords?: boolean } | { ok: false; error: string } {
+      const started = startFolder(dir());
+      if (!started.ok) return started;
+      // Only for a new folder: an owner who turned it off again keeps it off.
+      return { ...started, dir: dir(), ...(started.made.includes('me.md') ? { hidesPasswords: hidePasswords() } : {}) };
+    },
+
+    readFile: (name: TextFile): PersonalAiText | null => isStarted(dir()) ? readText(dir(), name) : null,
+
+    writeFile(name: TextFile, next: { text: string; rev?: string }): ReturnType<typeof writeText> {
+      const done = writeText(dir(), name, next);
+      if (done.ok) refreshTopOfMind();
+      return done;
+    },
+
+    patchPage: (patch: unknown): ReturnType<typeof patchPage> => patchPage(dir(), patch),
+    savePhoto: (id: string, bytes: Uint8Array): ReturnType<typeof savePhoto> => savePhoto(dir(), id, bytes),
+
+    /** A photo for picture words the page really shows, when the owner chose photos. */
+    async look(words: unknown): Promise<FoundPhoto | null> {
+      const state = readState(dir());
+      if (!state.exists || state.broken.includes('looks.json')) return null;
+      const asked = text(words), names = peopleNames(state.me.text), known = savedLook(state.looks.found, asked);
+      if (known) return known as FoundPhoto;
+      if (picturesChoice() !== 'photos' || !cleanLook(asked, names) || !scenesOf(state).photos.has(asked)) return null;
+      return photoSearch.find(asked, names);
+    },
+
+    /** Paints what's missing, on the plan or key the owner chose. Null when they chose neither. */
+    async paint(): Promise<Painting | null> {
+      const state = readState(dir()), source = picturesChoice();
+      if (!state.exists || state.broken.includes('looks.json') || !PAINTING_SOURCES.some(known => known === source)) return null;
+      return painter.start(scenesOf(state).painted, source as PaintingSource, peopleNames(state.me.text));
+    },
+    painting: (): Painting | null => painter.state(),
+
+    /** The owner used an entry: they opened it, or said something about it. */
+    used(entry: string, kind: string): void {
+      if (kind === 'opened') quietly('opened', () => topOfMind.opened(entry));
+      else if (kind === 'said') quietly('said', () => topOfMind.said(entry));
+    },
+
+    sync(): SyncResult | null {
+      return isStarted(dir()) ? topOfMind.sync(dir()) : null;
+    },
+    syncOff: (): number => topOfMind.off(),
+
+    /** Calls back after anything changes. Null when there's no folder to watch. */
+    watch(listener: () => void): (() => void) | null {
+      const now = dir();
+      if (watched && watched.dir !== now) stopWatching();
+      if (!watched) {
+        const stop = isStarted(now) ? watchFolder(now, tell) : null;
+        if (!stop) return null;
+        watched = { dir: now, stop };
+      }
+      listeners.add(listener);
+      return () => { listeners.delete(listener); if (!listeners.size) stopWatching(); };
+    },
+
+    async close(): Promise<void> {
+      clearTimeout(refreshSoon);
+      listeners.clear();
+      stopWatching();
+      if (isPainting(painter.state())) await painter.cancel();
+    },
+  };
+}
+export type PersonalAiService = ReturnType<typeof createPersonalAiService>;

@@ -262,7 +262,7 @@ const CLI_SKIP = new Set([
 
 const CLI_COMMANDS = new Set([
   'repair', 'stop', 'restart', 'status', 'doctor', 'prune', 'teambrain', 'server',
-  'antigravity-cli', 't3code', 'pi', 'gemini', 'kimi', 'hermes', 'imessage', 'gbrain', 'aider',
+  'antigravity-cli', 't3code', 'pi', 'gemini', 'kimi', 'hermes', 'imessage', 'gbrain', 'me', 'aider',
   'devin', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'grok', 'worker', 'search', 'mcp', 'adopt',
   'project', 'cleanup', 'backup', 'restore', 'transcript', 'memory', 'messages', 'sync', 'import',
 ]);
