@@ -1,0 +1,284 @@
+name: Auto-Merge
+
+# Enables GitHub Auto-Merge on eligible same-repo maintainer PRs targeting main.
+# GitHub branch rulesets remain the sole enforcement layer: this workflow never
+# merges directly, never approves PRs, and never bypasses required status checks
+# or CODEOWNERS reviews. Community fork PRs are never touched.
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize, labeled]
+
+permissions: {}
+
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  enable-auto-merge:
+    name: Enable GitHub Auto-Merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only run on open, non-draft, same-repo PRs targeting main in the upstream repo.
+    # For `labeled` events, only wake up when the `automerge` label was added.
+    if: >-
+      github.repository == 'thedotmack/claude-mem' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.state == 'open' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'automerge')
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Evaluate eligibility and enable GitHub Auto-Merge
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const fullRepo = `${owner}/${repo}`;
+
+            // Defense in depth: never touch fork PRs, drafts, closed PRs, or non-main targets.
+            if (!pr || pr.state !== 'open' || pr.draft || pr.base?.ref !== 'main') {
+              core.info('PR is not an open non-draft PR targeting main; skipping.');
+              return;
+            }
+            if (pr.head?.repo?.full_name !== fullRepo) {
+              core.info(`Ignoring cross-repository fork PR #${pr.number}.`);
+              return;
+            }
+            if (
+              context.payload.action === 'labeled' &&
+              String(context.payload.label?.name || '').toLowerCase() !== 'automerge'
+            ) {
+              core.info('Ignoring unrelated label event.');
+              return;
+            }
+
+            const labels = new Set((pr.labels || []).map((l) => String(l.name || '').toLowerCase()));
+            if (labels.has('do-not-merge') || labels.has('no-automerge')) {
+              core.info(`PR #${pr.number} carries an opt-out label; skipping.`);
+              return;
+            }
+
+            // Verify both the PR author and the triggering actor have write/maintain/admin access
+            // (so a triage-only user cannot arm auto-merge by adding the `automerge` label).
+            const allowedPermissions = new Set(['admin', 'maintain', 'write']);
+            const hasMaintainerAccess = async (username) => {
+              if (!username) return false;
+              try {
+                const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner,
+                  repo,
+                  username,
+                });
+                return allowedPermissions.has(perm.permission || 'none');
+              } catch (err) {
+                if (err && err.status === 404) return false;
+                throw err;
+              }
+            };
+
+            const authorLogin = pr.user?.login;
+            if (!(await hasMaintainerAccess(authorLogin))) {
+              core.info(`Author @${authorLogin || 'unknown'} does not have maintainer permission; skipping.`);
+              return;
+            }
+            if (context.actor && context.actor !== authorLogin && !(await hasMaintainerAccess(context.actor))) {
+              core.info(`Actor @${context.actor} does not have maintainer permission; skipping.`);
+              return;
+            }
+
+            // Check repo auto-merge setting and live PR state before enabling.
+            const state = await github.graphql(
+              `query($owner: String!, $repo: String!, $number: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  autoMergeAllowed
+                  pullRequest(number: $number) {
+                    id
+                    isDraft
+                    state
+                    headRefOid
+                    autoMergeRequest {
+                      enabledAt
+                    }
+                  }
+                }
+              }`,
+              { owner, repo, number: pr.number }
+            );
+
+            if (!state.repository?.autoMergeAllowed) {
+              core.info('Repository auto-merge is not enabled in GitHub settings; skipping.');
+              return;
+            }
+
+            const gqlPr = state.repository.pullRequest;
+            if (!gqlPr || gqlPr.isDraft || gqlPr.state !== 'OPEN') {
+              core.info(`PR #${pr.number} is no longer open and ready for review; skipping.`);
+              return;
+            }
+            if (gqlPr.autoMergeRequest) {
+              core.info(`Auto-merge is already enabled on PR #${pr.number}.`);
+              return;
+            }
+
+            const hasAutomergeLabel = labels.has('automerge');
+
+            // Parse GitHub CODEOWNERS rules from the trusted base commit (main).
+            const escapeRegex = (s) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+            const compilePattern = (rawPattern) => {
+              const dirOnly = rawPattern.endsWith('/');
+              let pattern = dirOnly ? rawPattern.slice(0, -1) : rawPattern;
+              const anchored = pattern.startsWith('/') || pattern.includes('/');
+              if (pattern.startsWith('/')) pattern = pattern.slice(1);
+
+              let body = '';
+              for (let i = 0; i < pattern.length; i++) {
+                if (pattern[i] === '*' && pattern[i + 1] === '*') {
+                  if (pattern[i + 2] === '/') {
+                    body += '(?:.*/)?';
+                    i += 2;
+                  } else {
+                    body += '.*';
+                    i += 1;
+                  }
+                } else if (pattern[i] === '*') {
+                  body += '[^/]*';
+                } else if (pattern[i] === '?') {
+                  body += '[^/]';
+                } else {
+                  body += escapeRegex(pattern[i]);
+                }
+              }
+
+              const prefix = anchored ? '^' : '(?:^|/)';
+              const suffix = dirOnly ? '/.*$' : '(?:/.*)?$';
+              return new RegExp(`${prefix}${body}${suffix}`);
+            };
+
+            const parseCodeowners = (text) => {
+              const rules = [];
+              for (const rawLine of text.split(/\r?\n/)) {
+                const line = rawLine.trim();
+                if (!line || line.startsWith('#')) continue;
+                const withoutComment = line.replace(/(?<!\\)#.*$/, '').trim();
+                if (!withoutComment) continue;
+                const tokens = withoutComment.split(/\s+/);
+                const pattern = tokens[0].replace(/\\ /g, ' ');
+                const owners = tokens.slice(1);
+                rules.push({ pattern, owners, regex: compilePattern(pattern) });
+              }
+              return rules;
+            };
+
+            const isCodeOwned = (filePath, rules) => {
+              const normalized = filePath.replace(/^\/+/, '');
+              let owned = false;
+              for (const rule of rules) {
+                if (rule.regex.test(normalized)) {
+                  owned = rule.owners.length > 0;
+                }
+              }
+              return owned;
+            };
+
+            let reason = '';
+            if (hasAutomergeLabel) {
+              reason = 'labeled `automerge` (GitHub Rulesets still enforces required checks & CODEOWNERS)';
+            } else {
+              // Read CODEOWNERS from the trusted base commit, never the PR head.
+              let codeownersText;
+              try {
+                const { data: file } = await github.rest.repos.getContent({
+                  owner,
+                  repo,
+                  path: '.github/CODEOWNERS',
+                  ref: pr.base.sha,
+                });
+                if (!file || Array.isArray(file) || !file.content) {
+                  core.info('Could not read .github/CODEOWNERS from base commit; failing closed.');
+                  return;
+                }
+                codeownersText = Buffer.from(file.content, 'base64').toString('utf8');
+              } catch (err) {
+                if (err && err.status === 404) {
+                  core.info('.github/CODEOWNERS does not exist on base commit yet; failing closed.');
+                  return;
+                }
+                throw err;
+              }
+
+              const rules = parseCodeowners(codeownersText);
+              if (rules.length === 0) {
+                core.info('.github/CODEOWNERS contains no active rules; failing closed.');
+                return;
+              }
+
+              const changedFiles = await github.paginate(github.rest.pulls.listFiles, {
+                owner,
+                repo,
+                pull_number: pr.number,
+                per_page: 100,
+              });
+
+              // Fail closed if PR has zero files or GitHub truncated the file list (>3000 files).
+              if (
+                changedFiles.length === 0 ||
+                (typeof pr.changed_files === 'number' && changedFiles.length < pr.changed_files)
+              ) {
+                core.info(
+                  `Refusing to auto-enable without explicit automerge label: changed files incomplete (${changedFiles.length}/${pr.changed_files}).`
+                );
+                return;
+              }
+
+              const protectedHits = [];
+              for (const entry of changedFiles) {
+                if (isCodeOwned(entry.filename, rules)) protectedHits.push(entry.filename);
+                if (entry.previous_filename && isCodeOwned(entry.previous_filename, rules)) {
+                  protectedHits.push(entry.previous_filename);
+                }
+              }
+
+              if (protectedHits.length > 0) {
+                const uniqueHits = [...new Set(protectedHits)];
+                core.info(
+                  `PR #${pr.number} touches ${uniqueHits.length} CODEOWNERS-protected path(s) (${uniqueHits.slice(0, 5).join(', ')}) and lacks the \`automerge\` label; skipping.`
+                );
+                return;
+              }
+              reason = `touches 0 CODEOWNERS paths across ${changedFiles.length} file(s)`;
+            }
+
+            // Guard against a commit pushed between event trigger and GraphQL query.
+            if (gqlPr.headRefOid !== pr.head.sha) {
+              core.info(`PR #${pr.number} head moved (${pr.head.sha} -> ${gqlPr.headRefOid}); skipping stale run.`);
+              return;
+            }
+
+            await github.graphql(
+              `mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID!) {
+                enablePullRequestAutoMerge(input: {
+                  pullRequestId: $pullRequestId
+                  mergeMethod: SQUASH
+                  expectedHeadOid: $expectedHeadOid
+                }) {
+                  pullRequest {
+                    autoMergeRequest {
+                      enabledAt
+                      mergeMethod
+                    }
+                  }
+                }
+              }`,
+              {
+                pullRequestId: gqlPr.id,
+                expectedHeadOid: gqlPr.headRefOid,
+              }
+            );
+
+            core.info(`Enabled GitHub Auto-Merge (SQUASH) on PR #${pr.number}: ${reason}.`);
