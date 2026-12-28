@@ -8,6 +8,7 @@ import { previewCodexSessionStartNoticeReserve, resolveSessionStartProjects } fr
 import { hasDeprecatedCodexHooksFlag } from '../../services/integrations/CodexCliInstaller.js';
 import { resolveRuntimeContext } from '../../services/hooks/runtime-selector.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { MAX_LISTING_OFFSET } from '../../shared/listing-offset-cap.js';
 import { projectsQueryString } from '../../shared/project-list.js';
 import type { readHarnessCaptureReceipt } from '../../services/sqlite/harness-capture-receipt.js';
@@ -69,6 +70,10 @@ async function readCodexPage(route: string, key: 'items' | 'toolUses', scope: UR
   if (!response.ok) throw new Error('The running worker does not support scoped Codex capture checks. Update the worker.');
   const body = await response.json() as Partial<Record<typeof key, ListingRow[]>> & { hasMore?: boolean };
   if (!Array.isArray(body[key])) throw new Error('The running worker returned an unexpected capture listing.');
+  // Listings keep the stored unit, but both --since and capture receipts use milliseconds.
+  for (const row of body[key]) {
+    if (Number.isSafeInteger(row.created_at_epoch)) row.created_at_epoch = epochMs(row.created_at_epoch);
+  }
   return { rows: body[key], hasMore: body.hasMore === true };
 }
 

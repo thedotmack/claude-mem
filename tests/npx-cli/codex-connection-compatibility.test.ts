@@ -10,7 +10,9 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
   const subdirectory = join(checkout, 'sub');
   mkdirSync(subdirectory, { recursive: true });
   execFileSync('git', ['init', '-q', checkout]);
-  const record = { id: 7, project: 'fixture', platform_source: 'codex', content_session_id: 'test-turn', created_at_epoch: 500 };
+  // Worker listings retain raw seconds or milliseconds, including at page boundaries.
+  const since = 1_700_000_000_000;
+  const record = { id: 7, project: 'fixture', platform_source: 'codex', content_session_id: 'test-turn', created_at_epoch: since / 1000 };
   const requests: URL[] = [];
   const staleMarker = join(dir, 'oauth-stale.marker');
   writeFileSync(staleMarker, 'test notice');
@@ -29,8 +31,8 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
         case '/api/tool-uses':
           return Response.json({ toolUses: [
             { ...record, id: 8, platform_source: 'cursor' },
-            { ...record, id: 9, created_at_epoch: 99 },
-            { ...record, id: 10 },
+            { ...record, id: 9, created_at_epoch: since - 1 },
+            { ...record, id: 10, created_at_epoch: since + 500 },
           ] });
         case '/api/observations':
           if (!showCapture) return Response.json({ items: [] });
@@ -54,7 +56,7 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
   });
   const entry = new URL('../../src/npx-cli/commands/connection.ts', import.meta.url).href;
   const runChecker = async (...options: string[]) => {
-    const args = ['codex', '--project', 'fixture', '--since', '100', '--session', 'test-turn',
+    const args = ['codex', '--project', 'fixture', '--since', String(since), '--session', 'test-turn',
       '--file', './fixture.md', '--fact', 'MARZIPAN-6419', '--startup', ...options];
     const child = Bun.spawn([
       process.execPath, '-e', `const {runConnectionCommand} = await import(${JSON.stringify(entry)});
@@ -79,9 +81,9 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
     if (status !== 0) throw new Error(stderr || stdout);
     expect(JSON.parse(stdout.trim().split('\n').at(-1)!)).toEqual({
       session: { id: null, contentSessionId: 'test-turn', startedAtEpoch: null },
-      prompt: { id: 7, createdAtEpoch: 500 },
-      tool: { id: 10, createdAtEpoch: 500 },
-      observation: { id: 12, createdAtEpoch: 500 },
+      prompt: { id: 7, createdAtEpoch: since },
+      tool: { id: 10, createdAtEpoch: since + 500 },
+      observation: { id: 12, createdAtEpoch: since },
       pendingMessages: null,
       fileObservation: { id: 14, title: 'Set the test label', narrative: null, facts: ['MARZIPAN-6419'] },
       startupPreview: 'detail-missing',
