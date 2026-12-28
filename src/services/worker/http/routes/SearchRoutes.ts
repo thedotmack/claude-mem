@@ -660,7 +660,9 @@ export class SearchRoutes extends BaseRouteHandler {
   // The CLI's `observer dream --apply`, with its --save. The CLI previews in its own process.
   private handleDream = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!req.is('application/json') || Object.keys(req.query).length || isForeignLoopbackBrowserWrite(req)) {
+    // The archive routes' loopback boundary: the real socket, no forwarded headers, a loopback Host.
+    if (!req.is('application/json') || Object.keys(req.query).length || isForeignLoopbackBrowserWrite(req) ||
+        !req.socket || !isTrustedMediaRead(req)) {
       return this.badRequest(res, 'Send the dream arguments from the Claude-Mem CLI.');
     }
     const { args, checkoutPath } = req.body as z.infer<typeof dreamSchema>;

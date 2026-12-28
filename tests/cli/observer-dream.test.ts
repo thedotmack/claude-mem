@@ -920,7 +920,16 @@ it('refuses to apply without the configured observer, and the CLI sends an appli
   const write = process.stdout.write;
   process.stdout.write = (() => true) as typeof process.stdout.write;
   try {
-    expect(await runObserverDream([...args, '--apply'], { dbPath, settingsPath, checkoutPath: dir, request: request as any })).toBe(0);
+    const local = { dbPath, settingsPath, checkoutPath: dir, request: request as any, resolveWorkerBaseUrl: () => 'http://127.0.0.1:37777' };
+    expect(await runObserverDream([...args, '--apply'], local)).toBe(0);
+    // A remote worker never receives the question or the checkout path.
+    const stderr = process.stderr.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      expect(await runObserverDream([...args, '--apply'], { ...local, resolveWorkerBaseUrl: () => 'https://worker.example.com' })).toBe(1);
+    } finally {
+      process.stderr.write = stderr;
+    }
   } finally {
     process.stdout.write = write;
   }
@@ -961,5 +970,6 @@ it('reads the JSON out of a hosted observer reply', () => {
   expect(replayJson('[]')).toBe('[]');
   expect(replayJson('```json\n{"findings":[]}\n```')).toBe('{"findings":[]}');
   expect(replayJson('Sure. {"answer":"x","matched":[0]} Done.')).toBe('{"answer":"x","matched":[0]}');
+  expect(replayJson('{"findings":[]}\nThat is all I found.')).toBe('{"findings":[]}');
   expect(replayJson('no json here')).toBe('no json here');
 });

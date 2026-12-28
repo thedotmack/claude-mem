@@ -59,7 +59,7 @@ export function replayJson(reply: string): string {
   const trimmed = reply.trim();
   const fenced = /```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```/i.exec(trimmed);
   if (fenced) return fenced[1].trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return trimmed;
+  // From the first opener to the last closer, so a sentence before or after the JSON is dropped.
   const starts = [trimmed.indexOf('{'), trimmed.indexOf('[')].filter(index => index >= 0);
   if (!starts.length) return trimmed;
   const start = Math.min(...starts);

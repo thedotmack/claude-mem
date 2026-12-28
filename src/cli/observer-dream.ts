@@ -12,7 +12,8 @@ import { stripMemoryTags } from '../utils/tag-stripping.js';
 import { isToolSkipped } from '../shared/is-tool-skipped.js';
 import { isTranscriptArchiveEnabled } from '../shared/archived-turn.js';
 import { assertSchemaWriterCompatible, LATEST_SCHEMA_VERSION, openReaderDatabase } from '../services/sqlite/connection.js';
-import { workerHttpRequest } from '../shared/worker-utils.js';
+import { getWorkerBaseUrl, workerHttpRequest } from '../shared/worker-utils.js';
+import { isLoopbackHostname } from '../shared/worker-url.js';
 import type { ChatObserver } from '../services/history-import/replay.js';
 import type { ReplayAnchor } from '../services/history-import/observer-replay.js';
 import { DreamError, runDynamicObservation, verify, type DynamicEmbeddings } from '../services/history-import/dynamic-observation.js';
@@ -304,10 +305,20 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
 /** The worker applies a replay with the configured observer; the CLI only previews in its own process. */
 export interface DreamCommandDeps extends DreamDependencies {
   request?: typeof workerHttpRequest;
+  resolveWorkerBaseUrl?: () => string;
 }
 
-async function applyInWorker(args: string[], checkoutPath: string, request: typeof workerHttpRequest) {
+async function applyInWorker(args: string[], checkoutPath: string, deps: DreamCommandDeps) {
+  const { request = workerHttpRequest, resolveWorkerBaseUrl = getWorkerBaseUrl, settingsPath = paths.settings() } = deps;
   parse(args); // The same checks as a preview, before anything is sent.
+  // The same local-only rule as a preview: the question and checkout path never leave this machine.
+  if (loadDocument(settingsPath).error) throw new DreamError('Unreadable local settings.');
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+  let host = '';
+  try { host = new URL(resolveWorkerBaseUrl()).hostname; } catch { /* refused below */ }
+  if (settings.CLAUDE_MEM_RUNTIME !== 'worker' || settings.CLAUDE_MEM_WORKER_URL.trim() || !isLoopbackHostname(host)) {
+    throw new DreamError('Dreaming requires a local worker. No request was sent.');
+  }
   const response = await request('/api/transcript/dream', {
     method: 'POST', redirect: 'error', timeoutMs: 10 * 60_000,
     headers: { 'Content-Type': 'application/json' },
@@ -322,12 +333,11 @@ async function applyInWorker(args: string[], checkoutPath: string, request: type
 
 export async function runObserverDream(args: string[], deps: DreamCommandDeps = {}): Promise<number> {
   if (args.includes('--help') || args.includes('-h')) { process.stdout.write(HELP + '\n'); return 0; }
-  const { request = workerHttpRequest, ...dream } = deps;
-  const checkoutPath = dream.checkoutPath ?? process.cwd();
+  const checkoutPath = deps.checkoutPath ?? process.cwd();
   try {
-    const result = args.includes('--apply') && !dream.observer
-      ? await applyInWorker(args, checkoutPath, request)
-      : await dreamFromArchive(args, { ...dream, checkoutPath });
+    const result = args.includes('--apply') && !deps.observer
+      ? await applyInWorker(args, checkoutPath, deps)
+      : await dreamFromArchive(args, { ...deps, checkoutPath });
     process.stdout.write(JSON.stringify(result) + '\n');
     return 0;
   } catch (err) {
