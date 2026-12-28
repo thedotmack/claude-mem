@@ -19,10 +19,15 @@ a{color:#ffbd7a}
 // the id after the #. Nothing here can be anything but a YouTube video.
 const id = [('FILM_ID'), location.hash.slice(1)].find(one => /^[\w-]{11}$/.test(one));
 const host = 'https://www.youtube-nocookie.com';
-let loaded = false;
+const page = 'https://cmem.ai/me';
+let loaded = false, state = null, over = false;
+// The panel reads the title and opens the page itself. A window of its own goes there.
 function failed() {
+  if (over) return;
+  over = true;
   document.title = 'The film didn’t load';
-  document.body.innerHTML = '<p><span>The film didn’t load.<br><a href="https://cmem.ai/me">Watch it on cmem.ai</a></span></p>';
+  if (navigator.onLine && location.hash.slice(1) === id) return location.replace(page);
+  document.body.innerHTML = '<p><span>The film didn’t load.<br><a href="' + page + '">Watch it on cmem.ai</a></span></p>';
 }
 if (!id || !navigator.onLine) failed();
 else {
@@ -35,10 +40,16 @@ else {
   player.onload = () => { loaded = true; player.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', host); };
   addEventListener('message', ({ origin, data }) => {
     if (origin !== host) return;
-    try { if (JSON.parse(data).event === 'onError') failed(); } catch { /* not for us */ }
+    try {
+      const { event, info } = JSON.parse(data);
+      if (event === 'onError') failed();
+      if (Number.isInteger(info?.playerState)) state = Math.max(state ?? -1, info.playerState);
+    } catch { /* not for us */ }
   });
   document.body.append(player);
-  setTimeout(() => { if (!loaded) failed(); }, 15000);
+  // YouTube asks some networks to sign in first. Then the player answers but
+  // never gets past "not started", so the same film plays from cmem.ai.
+  setTimeout(() => { if (!loaded || state === -1) failed(); }, 12000);
 }
 </script>
 </body>

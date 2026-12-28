@@ -192,7 +192,8 @@ function Start-WrappedFilm {
         if (!$edge) { return $false }
         $page = "http://localhost:$WorkerPort/personal-ai/film.html"
         $check = [Net.WebRequest]::Create($page)
-        $check.Timeout = 2000; $check.Proxy = $null
+        # The worker can still be busy with the session that just started.
+        $check.Timeout = 8000; $check.Proxy = $null
         $check.GetResponse().Close()
         $area = [Windows.Forms.Screen]::FromHandle($ownerWindow).WorkingArea
         $wide = [int][Math]::Min(720, $area.Width*$scale-40)

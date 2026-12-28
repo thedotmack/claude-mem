@@ -369,9 +369,10 @@ async function film(s) {
   const { youtube } = await fetch('/personal-ai/film.json').then(r => r.json()).catch(() => ({}));
   if (!V.open || si !== story) return;
   const ok = /^[\w-]{11}$/.test(youtube || '') && navigator.onLine;
+  const page = { href: 'https://cmem.ai/me', target: '_blank', rel: 'noopener' };
   V.replaceChildren(h('div.stage.screen', null, ok
-    ? h('iframe', { src: `https://www.youtube-nocookie.com/embed/${youtube}?autoplay=1&rel=0&playsinline=1`, title: 'Tomorrow, I Promise, the film', allow: 'autoplay; encrypted-media; fullscreen; picture-in-picture', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' })
-    : h('div.lost', null, h('p', null, 'The film didn’t load. It needs a connection.'), h('a.btn', { href: 'https://cmem.ai/me', target: '_blank', rel: 'noopener' }, 'Watch it on cmem.ai')),
+    ? h('div', null, h('iframe', { src: `https://www.youtube-nocookie.com/embed/${youtube}?autoplay=1&rel=0&playsinline=1`, title: 'Tomorrow, I Promise, the film', allow: 'autoplay; encrypted-media; fullscreen; picture-in-picture', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' }), h('p', null, h('a', page, 'Watch it on cmem.ai instead')))
+    : h('div.lost', null, h('p', null, 'The film didn’t load. It needs a connection.'), h('a.btn', page, 'Watch it on cmem.ai')),
   h('button.ib', { 'data-v': 'x', 'aria-label': 'Back to the story', onclick: back }, icon('x'))));
   $('[data-v=x]', V).focus({ preventScroll: true });
 }
