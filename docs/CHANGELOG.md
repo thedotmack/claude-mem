@@ -34,6 +34,7 @@ Claude-Mem has always remembered your work. Now it can know you: your stories, t
 
 - Chinese, Japanese and Korean words are found in archived conversations, and so are file names with accents saved in another form. (#8310, #8316 by @Elifanny)
 - Exact paths and file names come before partial matches, Greek prefixes match, and searches by date keep their keyword scores. (#8287, #8309, #8272 by @liugedragon)
+- A date limit given as a month or a year covers all of it. (#8319 by @Elifanny)
 - Substring search and neighbor lookups read less. (#8313 by @vieGPT, #8304 by @liugedragon)
 - Replies from memory tools stay within their size and keep the answer. (#8275, #8288 by @hyofeng, #8262, #8282 by @JennyMa11, #8280 by @liuyinchu)
 - Changing a filter refreshes the memory a new session starts with, and a retry keeps the main agent's findings. (#8263, #8265 by @JennyMa11)
