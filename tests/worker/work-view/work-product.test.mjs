@@ -259,3 +259,52 @@ test('a pull request takes its own title, not the one of an issue created before
     assert.equal(product.title, 'Stop the login loop', create);
   }
 });
+
+test('gh pr create reads only its own --title/-t arguments and skips option values, redirections, and later commands', () => {
+  const titleOf = (command) => productsFromToolUse(call({
+    tool_name: 'Bash',
+    tool_input: JSON.stringify({ command }),
+    tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/pull/42\n' }),
+  }))[0].title;
+  for (const [command, expected] of [
+    ['gh pr create --body "Fix --title parsing" --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(cat <<\'EOF\'\nHandle "quoted" and don\'t break ) on --title "Fake"\nEOF\n)" --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(cat <<\\EOF\n  EOF\nPlain body\nEOF\n)" --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(cat <<-\'EOF\'\r\n  EOF\r\n\tEOF\r\n)" --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(\n# don\'t fail )\ncat <<\'EOF\'\nbody\nEOF\n)" --title "Real title"', 'Real title'],
+    ['gh pr create --body $(cat <<\'EOF\'\n--title "Fake"\nEOF\n) --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(echo \'a)\' "b) --title fake" $(echo c))" --title "Real title"', 'Real title'],
+    ['gh pr create --title "Real title" --body `echo --title Fake`', 'Real title'],
+    ['gh pr create --body "`echo "--title Fake"`" --title "Real title"', 'Real title'],
+    ['gh pr create --body-file <(cat pr.md) --title "Real title"', 'Real title'],
+    ['gh pr create --title "Real title" > >(tee pr.log)', 'Real title'],
+    ['gh pr create --body-file - <<\'EOF\' --title "Real title"\n--title "Fake"\nEOF', 'Real title'],
+    ['gh pr create \\\n  --body "Fix --title" \\\n  --title "Continued title"', 'Continued title'],
+    ['gh pr create --body "x"\\\r\n  --title "CRLF continued"', 'CRLF continued'],
+    ['gh pr create --title "Real title" --body foo\\\n--title Fake', 'Real title'],
+    ['gh pr create --title foo\\\nbar --body x', 'foo bar'],
+    ['gh pr create -b "Fix -t parsing" -t "Real title"', 'Real title'],
+    ['gh pr create -b"Fix -t parsing" -t"Attached title"', 'Attached title'],
+    ["gh pr create -t'Single attached'", 'Single attached'],
+    ['gh pr create -tAttached', 'Attached'],
+    ['gh pr create -t="Equals attached"', 'Equals attached'],
+    ['gh pr create --title=-foo --body x', '-foo'],
+    ['gh pr create -t=-foo --body x', '-foo'],
+    ['gh pr create -t-foo --body x', '-foo'],
+    ['gh pr create -dt "Draft title"', 'Draft title'],
+    ['gh pr create -db "Mentions -t fake" -t "Real title"', 'Real title'],
+    ['gh pr create -xt "Not title"', 'PR #42'],
+    ['gh pr create --title "First" --title "Second"', 'Second'],
+    ['gh pr create --fill && gh issue create --title "Follow-up"', 'PR #42'],
+    ['gh pr create --fill | cat\ngh issue create --title "Follow-up"', 'PR #42'],
+    ['{ gh pr create --fill }; gh issue create --title "Follow-up"', 'PR #42'],
+    ['gh pr create --fill # --title "Commented"', 'PR #42'],
+    ['gh pr create -- --title "Not a title"', 'PR #42'],
+    ['gh pr create --title --draft', 'PR #42'],
+    ['gh pr create --title "--help flag crashes" --body x', '--help flag crashes'],
+    ['gh pr create --body "说明 --title" --title "修复标题解析 🚀"', '修复标题解析 🚀'],
+    ['gh pr create 2>&1 > /tmp/pr.log --title "After redirect"', 'After redirect'],
+  ]) {
+    assert.equal(titleOf(command), expected, command);
+  }
+});

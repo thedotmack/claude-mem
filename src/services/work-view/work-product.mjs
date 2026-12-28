@@ -491,15 +491,126 @@ function createdBranchesFrom(command, out) {
 // PowerShell escapes a quote by doubling it ('Don''t', "say ""hi""") and
 // escapes any character inside double quotes with a backtick.
 const POWERSHELL_DOUBLE_QUOTE_ESCAPE = /`([\s\S])|""/g;
+const unquotePowerShellWord = (word) => word.replace(/"((?:[^"`]|`[\s\S]|"")*)"|'((?:[^']|'')*)'|`([\s\S])/g,
+  (_, double, single, escaped) => double?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (__, character) => character ?? '"')
+    ?? single?.replaceAll("''", "'") ?? escaped);
+
+// `gh pr create` flags that consume the next argument, plus short booleans
+// that may cluster before a short value flag (e.g. `-dt "Title"`, `-db "…"`).
+const GH_PR_LONG_VALUE_FLAGS = new Set(['--assignee', '--attach', '--base', '--body', '--body-file', '--head', '--label', '--milestone', '--project', '--recover', '--repo', '--reviewer', '--template']);
+const GH_PR_SHORT_VALUE_FLAGS = new Set('aBbFHlmpRrT'), GH_PR_SHORT_BOOL_FLAGS = new Set('defw');
+const BASH_REDIRECTION = /&>>?|\d*(?:>[&|]|>>|>(?!\()|<<<|<<-?|<&|<(?!\())/y;
+const POWERSHELL_REDIRECTION = /(?:\*|\d*)(?:>&|>>?)|</y;
+const HEREDOC_OP = /<<(-?)[ \t]*((?:\\[\s\S]|'[^']*'|"[^"]*"|[^\s'"\\();&|<>])+)/y;
+const BASH_BACKTICK = /`(?:\\[\s\S]|[^`\\])*`?/y;
+const POWERSHELL_HERE_STRING = /@'\r?\n(?:[\s\S]*?\r?\n)?'@|@"\r?\n(?:[\s\S]*?\r?\n)?"@/y;
+const POWERSHELL_SINGLE_QUOTED = /'(?:[^']|'')*'?/y;
+
+function shellArgs(text, ps) {
+  const esc = ps ? '`' : '\\', stop = ps ? /[\s;|&><)}]/ : /[\s;|&><()]/;
+  const space = ps ? /(?:[ \t]|`\r?\n)+/y : /(?:[ \t]|\\\r?\n)+/y, redir = ps ? POWERSHELL_REDIRECTION : BASH_REDIRECTION;
+  const advance = (pattern, at) => { pattern.lastIndex = at; return pattern.exec(text) ? pattern.lastIndex : at; };
+  const skipSingle = (at) => ps ? advance(POWERSHELL_SINGLE_QUOTED, at) : (text.indexOf("'", at + 1) + 1 || text.length);
+  const isHereString = (at) => ps && text[at] === '@' && /^['"]\r?\n/.test(text.slice(at + 1, at + 4));
+  const skipHereString = (at) => { const end = advance(POWERSHELL_HERE_STRING, at); return end > at ? end : text.length; };
+  const skipQuoted = (from) => {
+    for (let i = from; i < text.length; i++) {
+      if (text[i] === esc) i += ps && text[i + 1] === '\r' && text[i + 2] === '\n' ? 2 : 1;
+      else if (ps && text[i] === '"' && text[i + 1] === '"') i++;
+      else if (text[i] === '$' && text[i + 1] === '(') i = skipGroup(i + 2);
+      else if (!ps && text[i] === '`') i = advance(BASH_BACKTICK, i) - 1;
+      else if (text[i] === '"') return i;
+    }
+    return text.length;
+  };
+  const skipGroup = (from) => {
+    let depth = 1;
+    const heredocs = [];
+    for (let i = from; i < text.length; i++) {
+      const ch = text[i];
+      if (!ps && ch === '\n' && heredocs.length) {
+        for (const { delim, stripTabs } of heredocs.splice(0)) while (i < text.length) {
+          const nl = text.indexOf('\n', i + 1), end = nl === -1 ? text.length : nl;
+          const raw = text.slice(i + 1, end).replace(/\r$/, '');
+          i = end;
+          if ((stripTabs ? raw.replace(/^\t+/, '') : raw) === delim) break;
+        }
+        continue;
+      }
+      if (ch === esc) i += ps && text[i + 1] === '\r' && text[i + 2] === '\n' ? 2 : 1;
+      else if (isHereString(i)) i = skipHereString(i) - 1;
+      else if (ch === "'") i = skipSingle(i) - 1;
+      else if (ch === '"') i = skipQuoted(i + 1);
+      else if (!ps && ch === '`') i = advance(BASH_BACKTICK, i) - 1;
+      else if (ch === '#' && (i === from || /[\s;|&(]/.test(text[i - 1]))) { const nl = text.indexOf('\n', i + 1); i = (nl === -1 ? text.length : nl) - 1; }
+      else if (!ps && ch === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
+        HEREDOC_OP.lastIndex = i;
+        const match = HEREDOC_OP.exec(text);
+        if (match) { heredocs.push({ delim: unquoteShellWord(match[2]), stripTabs: match[1] === '-' }); i = HEREDOC_OP.lastIndex - 1; }
+      } else if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) return i;
+    }
+    return text.length;
+  };
+  const readWord = (start) => {
+    let i = start;
+    while (i < text.length) {
+      const ch = text[i];
+      if (ch === esc) {
+        const cont = text[i + 1] === '\n' ? 2 : text[i + 1] === '\r' && text[i + 2] === '\n' ? 3 : 0;
+        if (cont && (ps || i + cont >= text.length || /[\s;|&><()]/.test(text[i + cont]))) break;
+        i += cont || 2;
+      } else if (!ps && (ch === '<' || ch === '>') && text[i + 1] === '(') i = skipGroup(i + 2) + 1;
+      else if (ps && ch === '(') i = skipGroup(i + 1) + 1;
+      else if (ch === '$' && text[i + 1] === '(') i = skipGroup(i + 2) + 1;
+      else if (stop.test(ch)) break;
+      else if (isHereString(i)) i = skipHereString(i);
+      else if (ch === "'") i = skipSingle(i);
+      else if (ch === '"') i = skipQuoted(i + 1) + 1;
+      else if (!ps && ch === '`') i = advance(BASH_BACKTICK, i);
+      else i++;
+    }
+    return Math.min(i, text.length);
+  };
+  const tokens = [];
+  for (let i = 0; (i = advance(space, i)) < text.length;) {
+    const afterRedir = advance(redir, i);
+    if (afterRedir > i) { i = readWord(advance(space, afterRedir)); continue; }
+    const ch = text[i];
+    if (/[\n\r;|&)#]/.test(ch) || (ch === '}' && (ps || i + 1 === text.length || /[\s;|&)]/.test(text[i + 1])))) break;
+    const end = readWord(i);
+    if (end === i) break;
+    tokens.push(text.slice(i, end));
+    i = end;
+  }
+  return tokens;
+}
 
 function pullRequestTitle(command, shell) {
-  if (shell === 'PowerShell') {
-    const title = command.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"`]|`[\s\S]|"")+)"|'((?:[^']|'')+)'|([^\s"'-][^\s;}]*))/);
-    return title?.[1]?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (escape, character) => character ?? '"')
-      ?? title?.[2]?.replaceAll("''", "'") ?? title?.[3];
+  const ps = shell === 'PowerShell', unquote = ps ? unquotePowerShellWord : unquoteShellWord;
+  const tokens = shellArgs(command, ps);
+  let title;
+  const accept = (raw, attached = false) => { if (raw && (attached || !raw.startsWith('-'))) { title = unquote(raw); return true; } return false; };
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === '--') break;
+    if (token === '--title') { if (accept(tokens[i + 1])) i++; }
+    else if (token.startsWith('--title=')) accept(token.slice('--title='.length), true);
+    else if (GH_PR_LONG_VALUE_FLAGS.has(token)) i++;
+    else if (token.startsWith('-') && !token.startsWith('--')) {
+      for (let j = 1; j < token.length; j++) {
+        const flag = token[j];
+        if (flag === 't') {
+          const rest = token.slice(j + 1);
+          if (accept(rest ? (rest.startsWith('=') ? rest.slice(1) : rest) : tokens[i + 1], Boolean(rest)) && !rest) i++;
+          break;
+        }
+        if (GH_PR_SHORT_VALUE_FLAGS.has(flag)) { if (j === token.length - 1) i++; break; }
+        if (!GH_PR_SHORT_BOOL_FLAGS.has(flag)) break;
+      }
+    }
   }
-  const title = command.match(new RegExp(String.raw`(?:--title(?:=|\s+)|\s-t\s+)(?!-)(${SHELL_WORD})`));
-  return title ? unquoteShellWord(title[1]) : undefined;
+  return title;
 }
 
 // `gh` takes -R/--repo before or after `pr`, and `new` is an alias of `create`.
