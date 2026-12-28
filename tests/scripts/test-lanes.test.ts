@@ -95,17 +95,19 @@ describe('test-lanes sharding', () => {
     expect(() => extractShardArgs(['--shard=1/2', '--shard=2/2'])).toThrow(/duplicate/);
   });
 
-  it('partitions every real fast and integration lane file across 4 shards with zero overlap or drops', () => {
+  it('partitions every real fast and integration lane file across 2, 3, and 4 shards with zero overlap or drops', () => {
     for (const lane of ['fast', 'integration'] as const) {
       const allFiles = filesForLane(lane);
-      const shards = [1, 2, 3, 4].map(index => selectShardFiles(allFiles, { index, total: 4 }));
-      const combined = shards.flat();
+      for (const total of [2, 3, 4]) {
+        const shards = Array.from({ length: total }, (_, idx) => selectShardFiles(allFiles, { index: idx + 1, total }));
+        const combined = shards.flat();
 
-      expect(combined.length).toBe(allFiles.length);
-      expect(new Set(combined).size).toBe(allFiles.length);
-      expect([...combined].sort()).toEqual(allFiles);
-      for (const shard of shards) {
-        expect(shard.length).toBeGreaterThan(0);
+        expect(combined.length).toBe(allFiles.length);
+        expect(new Set(combined).size).toBe(allFiles.length);
+        expect([...combined].sort()).toEqual(allFiles);
+        for (const shard of shards) {
+          expect(shard.length).toBeGreaterThan(0);
+        }
       }
     }
   });
