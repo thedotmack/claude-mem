@@ -7,6 +7,7 @@ import { workerFailureText } from '../../../src/servers/mcp-text-format.js';
 import type { WorkStateEntry, WorkStateFields } from '../../../src/services/sqlite/work-state.js';
 import {
   resolveWorkStateClose,
+  workStateWriteKeys,
   WORK_STATE_CLOSE_TASK_ID_FIELD,
 } from '../../../src/services/worker/http/work-state-close.js';
 
@@ -133,5 +134,30 @@ describe('resolveWorkStateClose', () => {
     const reworded = resolveWorkStateClose([...adopted, entry(project, { task: 'publish' }, 32)], project, LIST, { task: 'login', status: 'done' });
     expect(reworded.kind).toBe('refusal');
     if (reworded.kind === 'refusal') expect(reworded.reason).not.toContain('Fix login bug');
+  });
+});
+
+describe('workStateWriteKeys', () => {
+  const done = { task: 'ship', status: 'done' };
+  const rows = [
+    entry('Acme', { task: 'ship', status: 'todo' }),
+    entry('acme/fix', { task: 'ship', status: 'doing' }),
+    entry('acme/fix', { task: 'docs', status: 'todo' }),
+    entry('shared', { task: 'plan', status: 'todo' }),
+  ];
+
+  it('saves a worktree close under each of its own and its parent key that holds the item', () => {
+    const worktree = { primary: 'acme/fix', parent: 'acme', isWorktree: true };
+    expect(workStateWriteKeys(rows, worktree, done)).toEqual(['acme', 'acme/fix']);
+    expect(workStateWriteKeys(rows.slice(0, 1), worktree, done)).toEqual(['acme']);
+    expect(workStateWriteKeys(rows, worktree, { task: 'docs', status: 'done' })).toEqual(['acme/fix']);
+    expect(workStateWriteKeys(rows, worktree, { task: 'ship', status: 'blocked' })).toEqual(['acme/fix']);
+    expect(workStateWriteKeys(rows, worktree, { task: 'new', status: 'done' })).toEqual(['acme/fix']);
+  });
+
+  it('keeps every other close on the checkout\'s own key', () => {
+    // A list a configured environment inherits, and a submodule under its superproject.
+    expect(workStateWriteKeys(rows, { primary: 'business-b', parent: null, isWorktree: false }, { task: 'plan', status: 'done' })).toEqual(['business-b']);
+    expect(workStateWriteKeys(rows, { primary: 'acme/fix', parent: 'acme', isWorktree: false }, done)).toEqual(['acme/fix']);
   });
 });
