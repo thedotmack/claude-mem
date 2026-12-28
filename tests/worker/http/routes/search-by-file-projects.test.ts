@@ -103,6 +103,29 @@ function titlesIn(body: any): string[] {
 
 const READ_BY_THE_CHECKOUT = ['FOLDER_KEY_RECORD', 'MERGED_PROJECT_RECORD', 'SLUG_KEY_RECORD', 'TWO_HOP_RECORD'];
 
+describe('GET /api/search/by-file path validation', () => {
+  it.each([
+    {}, { filePath: '' }, { filePath: '  ' }, { files: '' }, { files: ' ,src/app.ts' },
+    { filePath: ['', 'src/app.ts'] }, { filePath: { name: 'src/app.ts' } },
+  ])('rejects a missing or blank effective path: %j', async query => {
+    const vectors = fakeVectors();
+    for (const backend of [null, vectors]) {
+      const { status, body } = await requestByFile(byFileHandler(backend), query);
+      expect(status).toBe(400);
+      expect(body.error).toContain('filePath');
+    }
+    expect(vectors.searchByMeaning).not.toHaveBeenCalled();
+  });
+
+  it('accepts the root folder and preserves whitespace in a literal path', async () => {
+    const handler = byFileHandler(null);
+    expect((await requestByFile(handler, { filePath: '.', isFolder: 'true' })).status).toBe(200);
+    const { status, body } = await requestByFile(handler, { filePath: ' src/app.ts ' });
+    expect(status).toBe(200);
+    expect(body.content[0].text).toContain('for file " src/app.ts "');
+  });
+});
+
 describe('GET /api/search/by-file scoped by a projects list', () => {
   it('reads every listed project and the projects merged into them, with Chroma off', async () => {
     const handler = byFileHandler(null);

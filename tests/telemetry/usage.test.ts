@@ -11,6 +11,7 @@ import {
   messagesWindowProperties,
   TOP_OF_MIND_WAIT_BAND_KEYS,
   topOfMindAskProperties,
+  topOfMindLayer3Properties,
   workerFeature,
 } from '../../src/services/telemetry/usage.js';
 import { postHogCaptureCalls } from '../preload';
@@ -106,6 +107,28 @@ describe('usage-shape properties', () => {
     // Anything outside the closed sets never leaves as itself.
     expect(topOfMindAskProperties('error', 10, 0, { path: 'secret-path', provider: 'my-model-name', reason: 'the prompt text' }))
       .toMatchObject({ ask_path: 'none', provider: 'other', error_reason: 'none' });
+  });
+
+  it('says how a layer 3 decision ended and what it cost, in closed values and counts only', () => {
+    const learned = scrubProperties(topOfMindLayer3Properties({
+      outcome: 'learned', runner: 'ollama', durationMs: 4200.4, calls: 1, evidenceEvents: 9, evidenceChars: 8_100,
+      usage: { inputTokens: 3_100, outputTokens: 180 },
+    }));
+    expect(learned).toEqual({
+      outcome: 'learned', layer3_runner: 'ollama', duration_ms: 4200, layer3_calls: 1, evidence_events: 9, evidence_chars: 8_100,
+      tokens_input: 3_100, tokens_output: 180,
+    });
+    // No tokens or cost unless reported; never an estimate.
+    expect(topOfMindLayer3Properties({ outcome: 'skipped_no_turn' })).toEqual({
+      outcome: 'skipped_no_turn', layer3_runner: 'none', duration_ms: 0, layer3_calls: 0, evidence_events: 0, evidence_chars: 0,
+    });
+    expect(topOfMindLayer3Properties({ outcome: 'nothing_found', runner: 'configured', calls: 1, costUsd: 0.0012 })).toMatchObject({ cost_usd: 0.0012 });
+    // A job, a model name or a value outside the closed sets never leaves as itself.
+    const odd = topOfMindLayer3Properties({ outcome: 'rotate the signing key' as never, runner: 'llama3.2:latest' } as never);
+    expect(odd).toMatchObject({ outcome: 'failed', layer3_runner: 'none' });
+    expect(JSON.stringify(odd)).not.toContain('signing');
+    expect(Object.keys(scrubProperties(topOfMindLayer3Properties({ outcome: 'learned', runner: 'configured', calls: 1, usage: { inputTokens: 1, outputTokens: 1 }, costUsd: 0.1 }))).sort())
+      .toEqual(['cost_usd', 'duration_ms', 'evidence_chars', 'evidence_events', 'layer3_calls', 'layer3_runner', 'outcome', 'tokens_input', 'tokens_output']);
   });
 
   it('classifies corpus failures without keeping the error text', () => {

@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'path';
 import { pathToFileURL } from 'url';
 import { parseArgs } from 'node:util';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
+import { epochMs } from '../src/shared/epoch-ms.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from '../src/shared/worker-http-limits.js';
 import { resolveDataDir } from '../src/shared/paths.js';
 import { writeJsonFileAtomic } from '../src/shared/atomic-json.js';
@@ -108,7 +109,7 @@ async function fetchSdkSessions(baseUrl: string, memorySessionIds: string[], pro
     }
     if (rows.length) await flush();
   }
-  return [...sessions.values()].sort((a, b) => b.started_at_epoch - a.started_at_epoch);
+  return [...sessions.values()].sort((a, b) => epochMs(b.started_at_epoch) - epochMs(a.started_at_epoch) || b.id - a.id);
 }
 
 export async function exportMemories(query: string, outputFile: string, project?: string) {

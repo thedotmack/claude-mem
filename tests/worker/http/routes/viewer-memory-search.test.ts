@@ -426,6 +426,36 @@ it('returns the same local day as the viewer for each pair of search date aliase
   }
 });
 
+it('returns everything in a month or year given as the search date', async () => {
+  const previousTZ = process.env.TZ;
+  process.env.TZ = 'Asia/Bangkok';
+  try {
+    seed('calendar', [
+      ['discovery', 'August', Date.parse('2025-08-31T16:59:59.999Z')],
+      ['discovery', 'First', Date.parse('2025-08-31T17:00:00.000Z')],
+      ['discovery', 'Middle', Date.parse('2025-09-15T12:00:00.000Z')],
+      ['discovery', 'Last', Date.parse('2025-09-30T16:59:59.999Z')],
+      ['discovery', 'October', Date.parse('2025-09-30T17:00:00.000Z')],
+      ['discovery', 'Next year', Date.parse('2025-12-31T17:00:00.000Z')],
+    ]);
+    const rows = async (params: Record<string, string>, headers?: Record<string, string>) => {
+      const query = new URLSearchParams({ project: 'calendar', type: 'observations', format: 'json', orderBy: 'date_asc', ...params });
+      const response = await fetch(`${url}?${query}`, { headers });
+      expect(response.status).toBe(200);
+      return (await response.json()).observations.map(({ title }: { title: string }) => title);
+    };
+    expect(await rows({ dateStart: '2025-09', dateEnd: '2025-09' })).toEqual(['First', 'Middle', 'Last']);
+    expect(await rows({ dateStart: '2025', dateEnd: '2025' }))
+      .toEqual(['August', 'First', 'Middle', 'Last', 'October']);
+    // A forwarded request uses UTC days.
+    expect(await rows({ dateStart: '2025-09', dateEnd: '2025-09' }, { 'X-Forwarded-For': '192.0.2.1' }))
+      .toEqual(['Middle', 'Last', 'October']);
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
+});
+
 it('keeps full ISO timestamps as inclusive instants', async () => {
   const instant = new Date(oldest + 1000).toISOString();
   const response = await fetch(`${url}?project=alpha&type=observations&format=json&dateStart=${instant}&dateEnd=${instant}`);
@@ -534,6 +564,29 @@ it('prioritizes copied ids within the project and pages text mentions without du
   expect(mention.sessions).toEqual([]);
   expect(mention.prompts).toEqual([]);
   expect(result.meaningSearch).toBeUndefined();
+});
+
+it('applies the files filter to exact-id session summary lookups', async () => {
+  const id = store.db.query<{ id: number }, []>("SELECT id FROM session_summaries WHERE project = 'alpha'").get()!.id;
+  store.db.run('UPDATE session_summaries SET files_read = ?, files_edited = ? WHERE id = ?', [
+    JSON.stringify(['src/auth.ts']), JSON.stringify(['src/checkout.ts']), id,
+  ]);
+  const base = `${url}?query=%23${id}&viewer=true&format=json&project=alpha`;
+
+  const unmatchedDefault = await (await fetch(`${base}&files=src/billing.ts`)).json();
+  expect(unmatchedDefault.observations).toEqual([]);
+  expect(unmatchedDefault.sessions).toEqual([]);
+  expect(unmatchedDefault.prompts).toEqual([]);
+
+  const unmatchedSessions = await (await fetch(`${base}&type=sessions&files=src/billing.ts`)).json();
+  expect(unmatchedSessions.sessions).toEqual([]);
+
+  const matchedRead = await (await fetch(`${base}&files=src/auth.ts`)).json();
+  expect(matchedRead.sessions).toMatchObject([{ id, project: 'alpha', matchedBy: 'keyword' }]);
+  expect(matchedRead.observations).toEqual([]);
+
+  const matchedEdited = await (await fetch(`${base}&type=sessions&files=src/checkout.ts`)).json();
+  expect(matchedEdited.sessions).toMatchObject([{ id, project: 'alpha', matchedBy: 'keyword' }]);
 });
 
 it('looks for literal references to a missing id without searching by meaning', async () => {
@@ -865,4 +918,18 @@ it('reports meaning search unavailable when the worker serves the keyword fallba
   expect(continued.meaningSearch).toBe(result.meaningSearch);
   expect(semanticCalls).toBe(1);
   expect((await search.search(args)).meaningSearch).toBeUndefined();
+});
+
+it('matches Windows observation file paths queried with forward slashes over viewer HTTP search', async () => {
+  store.db.query("UPDATE observations SET files_read = ?, files_modified = ?, narrative = ? WHERE title = 'Known'")
+    .run(JSON.stringify([String.raw`C:\repo\src\api\report.ts`]), JSON.stringify([String.raw`C:\repo\docs\guide.md`]), 'left\\right');
+  for (const indexed of [false, true]) {
+    if (indexed) await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+    for (const query of ['src/api/report.ts', 'docs/guide.md', 'C:/repo report.ts']) {
+      const hit = await (await fetch(`${url}?viewer=true&format=json&query=${encodeURIComponent(query)}`)).json();
+      expect(hit.observations).toMatchObject([{ title: 'Known', matchedBy: 'keyword' }]);
+    }
+    const proseMiss = await (await fetch(`${url}?viewer=true&format=json&query=${encodeURIComponent('ft/ri')}`)).json();
+    expect(proseMiss.observations).toEqual([]);
+  }
 });

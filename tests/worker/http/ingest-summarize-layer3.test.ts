@@ -6,6 +6,8 @@ import { Database } from 'bun:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../../src/shared/SettingsDefaultsManager.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { loadContextConfig } from '../../../src/services/context/ContextConfigLoader.js';
+import { queryObservationsMulti } from '../../../src/services/context/ObservationCompiler.js';
 import { readArchivedTurn, searchArchivedEvents } from '../../../src/services/sqlite/transcript-archive.js';
 import { keepTurnTranscript } from '../../../src/services/worker/transcript-capture.js';
 import { getTranscriptText, saveTranscriptText } from '../../../src/services/sqlite/transcript-segments.js';
@@ -69,6 +71,30 @@ describe('summary ingest feeds Layer 3 and TITANS', () => {
     expect(outcome.status).toBe('accepted');
     expect(getTranscriptText(store.db, sessionDbId, 1, 'assistant')).toBe('Released and tagged.');
     expect(observer).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a correction off main while the Stop commit is unmerged', async () => {
+    const prompt = 'No, orders use v2 on this branch.';
+    store.saveUserPrompt(CONTENT, 1, prompt, sessionDbId);
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: prompt });
+    observer.mockResolvedValue({ text: `<observation>
+      <type>correction</type><title>Orders use v2</title>
+      <concepts><concept>gotcha</concept></concepts>
+    </observation>` });
+
+    const commitSha = 'a'.repeat(40);
+    await summarize({ branch: 'feature/orders', commitSha, lastAssistantMessage: 'I will use v2 here.' });
+    await setImmediate();
+
+    const config = loadContextConfig();
+    expect(queryObservationsMulti(store, ['layer3-project'], config, 'claude')).toMatchObject([
+      { type: 'correction', title: 'Orders use v2' },
+    ]);
+    expect(queryObservationsMulti(store, ['layer3-project'], config, 'claude', {
+      repoRoot: '/repo', branch: 'main', headSha: 'b'.repeat(40), hiddenCommitShas: [commitSha],
+    })).toEqual([]);
+    expect(store.db.query('SELECT branch, commit_sha FROM observations').get())
+      .toEqual({ branch: 'feature/orders', commit_sha: commitSha });
   });
 
   it("asks the conversation observer with the session's own mode", async () => {

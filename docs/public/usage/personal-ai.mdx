@@ -1,0 +1,158 @@
+---
+title: "Personal AI"
+description: "A private memory of what you like, the people in your life and the stories you've lived, on your own computer."
+---
+
+# Personal AI
+
+Claude-Mem remembers your code. This part remembers you: what you like, how you like things done, who keeps showing up, and the stories in between.
+
+You choose what may be looked at. Claude reads your old email and files, finds what matters, and tells it back to you on a private page.
+
+<Frame caption="Tomorrow, I Promise">
+  <iframe
+    className="w-full aspect-video"
+    src="https://www.youtube-nocookie.com/embed/S2PkmU1lf4M?rel=0"
+    title="Tomorrow, I Promise, the film"
+    allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+    referrerPolicy="strict-origin-when-cross-origin"
+    allowFullScreen
+  />
+</Frame>
+
+## Start
+
+```bash
+npx claude-mem me
+```
+
+Or type `/me` in Claude Code. Either one:
+
+- **Makes a folder,** `~/personal-ai`. To keep it somewhere else, set `CLAUDE_MEM_PERSONAL_AI_DIR` in `~/.claude-mem/settings.json`.
+- **Turns on password hiding** (`CLAUDE_MEM_REDACT_GENERIC_ENABLED`) for all your projects. Old mail is full of lines like `password: ...`, and this blanks them out before anything is saved. See [Auto-redaction](/usage/auto-redaction#generic-patterns).
+- **Opens your page** at `http://localhost:<port>/me`. It answers only on your own computer. The film in the example comes from YouTube, and only when you press play.
+
+## Choose what it can look at
+
+Nothing is read until you've answered. One line covers all of it:
+
+```bash
+npx claude-mem me answer "everyday, no family, never money"
+```
+
+The same line can say where to look and how the stories should look: `"everyday. Where: email, old chats. Pictures: matching photos"`.
+
+- **Everyday life,** like food, music, friends, trips and work, opens together.
+- **Your patterns,** like your daily rhythm or who you've drifted from, open together too.
+- **The private side,** like health, love, money and faith, stays closed. A private part opens only when you name it.
+
+Every part has one of three answers:
+
+| Answer | On the page | What it means |
+| --- | --- | --- |
+| Yes | Open eye | Claude may look, and keeps notes |
+| Not now | Closed eye | Claude doesn't look |
+| Never | Lock | Claude doesn't look, and doesn't bring it up |
+
+Change any of them on the Privacy tab, or just say so.
+
+## Find a story
+
+Reading old mail needs its own session, started in your folder. That's how the notes stay out of your coding memory.
+
+```bash
+cd ~/personal-ai && claude
+```
+
+Then type `/me`. Claude reads through whatever you've connected, such as a Gmail connector, or files you point it to. If nothing is connected, start by telling it things.
+
+You can type `/me` in any other project too, to ask what you like or add something you just remembered. It answers from your files and doesn't open your mail there.
+
+## The page
+
+- **Stories** play card by card. If one gets something wrong, press Fix something at the end.
+- **People** shows who's been around the longest. Star the ones who matter, and say who they are.
+- **Likes** shows each preference and how it changed.
+- **Privacy** has the eyes and the locks.
+
+The page and Claude change the same files, so neither one falls behind.
+
+## A preference has a history
+
+It's never just "likes coffee". It's a line of dated sightings:
+
+| When | What | How we know |
+| --- | --- | --- |
+| 2009 | Black coffee only | You said it |
+| 2014 | Ordered it black, once | A guess, from a receipt |
+| 2021 | Oat milk now | You said it |
+
+The newest one wins, and the old ones stay. If the last sighting is from long ago, Claude asks instead of assuming.
+
+## Pictures
+
+Your own photos always come first, and they're the only ones in a polaroid frame. For the rest, you choose:
+
+| Choice | What it does | What leaves your computer |
+| --- | --- | --- |
+| Matching photos | Finds a free Unsplash photo on Wikimedia Commons and saves it in your folder. No key, no account | A few plain words, like "bowling shoes" |
+| Simple drawings | Draws the scene on your computer | Nothing |
+| My ChatGPT | Paints it through the Codex CLI, on your ChatGPT plan | A short description of the scene |
+| My own image key | Paints it with the OpenRouter or Gemini key already in your Claude-Mem settings. You pay for each picture | A short description of the scene |
+
+Your story, names, dates and quotes are never part of it. If Claude-Mem is connected to your cmem.ai account, opening the page asks cmem.ai whether it paints story pictures for your account. That sends your account's key and nothing about you or your page.
+
+On your own plan or key, painting starts only when you ask, with the button on the Privacy tab or `npx claude-mem me paint --yes`.
+
+## Have it with you everywhere
+
+You can put `me.md` in [top of mind](/configuration), the short list Claude-Mem checks before each prompt. Then asking for dinner in any project brings up what you like to eat.
+
+```bash
+npx claude-mem me sync   # put it in, or bring it up to date
+npx claude-mem me off    # take it out
+```
+
+It's off until you turn it on, because of what it costs:
+
+- Everything in `me.md` goes with every prompt in every project, to the model that writes your memories. That includes private parts you've opened. Entries that touch a part you locked are left out, going by their words, so check `me.md` for anything you'd rather take out yourself. Most of it is cached. The first prompt after a break pays for all of it.
+- With [Cloud Sync](/cloud-sync) on, they also go to your cmem.ai account.
+
+Turning it off stops the lines being used and keeps their history.
+
+## The folder
+
+| File | What it holds |
+| --- | --- |
+| `me.md` | You, on one page. Read it, fix it, or hand it to any AI |
+| `choices.md` | What may be looked at, in your answers |
+| `stories.json` | Your stories |
+| `looks.json` | Which picture goes with what |
+| `page.json` | What you've watched, and your notes on what to fix |
+| `pictures/` | Your photos, and the ones found or painted for you |
+| `.claude-mem.json` | Switches this folder to the [Personal AI mode](/modes#personal-ai-mode) |
+| `CLAUDE.md` | Tells Claude what the folder is |
+| `.gitignore` | Keeps everything about you out of git |
+
+They're plain files. If you edit one by hand, your edit wins.
+
+## What stays private
+
+- **The folder stays on your computer.** Claude-Mem doesn't upload it.
+- **What Claude reads goes to the models you already use:** the one you talk to, and the one that writes your memories.
+- **With Cloud Sync on, the notes sync.** This project's notes, and what you type in its sessions, go to your cmem.ai account like any other project's. There's no setting that keeps the notes and leaves one project out of the sync. You can turn Cloud Sync off, or add the folder to `CLAUDE_MEM_EXCLUDED_PROJECTS`, which stops notes from it completely. The page and the files keep working.
+- **Never written down:** passwords, codes, card and account numbers, phone numbers, and other people's private lives.
+- **A closed part leaves at most a marker:** that something was left shut, its year and a link. A locked part leaves nothing.
+- **What you say in a coding session is noted in that project,** as always. Save the personal things for your own folder.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `npx claude-mem me` | Makes the folder if it's missing, and opens the page |
+| `npx claude-mem me answer "<reply>"` | Saves what may be looked at, and shows what's open |
+| `npx claude-mem me where` | Prints the folder |
+| `npx claude-mem me sync` | Puts `me.md` in top of mind, and sorts it by what's important and what you use most |
+| `npx claude-mem me off` | Takes it out of top of mind |
+| `npx claude-mem me paint` | Says how many pictures are missing. With `--yes`, paints them |
+| `npx claude-mem me hide` | Stops the invitation in Claude Code and Codex for good. Nothing else changes |

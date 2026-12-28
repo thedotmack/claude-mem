@@ -647,6 +647,26 @@ describe('WorkStateRoutes', () => {
     expect(closed).toContain('[done] ship (id=2, owner=adopted)');
   });
 
+  it('keeps other projects from completing a checkout task or changing its next step at SessionStart', async () => {
+    await write({ cwd: checkout, list: 'release', fields: { task: 'Run tests', status: 'doing', command: 'npm test' } });
+    await write({ cwd: checkout, list: 'release', fields: { next: 'check browser' } });
+    await write({ cwd: checkout, list: 'release', fields: { task: 'Build', status: 'todo' } });
+    process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = JSON.stringify([{ name: 'configured-project', patterns: [checkout] }]);
+    const keys = getProjectContext(checkout).allProjects;
+    await write({ cwd: checkout, list: 'release', fields: { task: 'Build', status: 'done' } });
+    store.appendWorkStateEntry({ project: 'api', listName: 'release', fields: { task: 'Run tests', status: 'done' } });
+    store.appendWorkStateEntry({ project: 'api', listName: 'release', fields: { next: 'check API response' } });
+
+    const params = new URLSearchParams({ projects: ['api', ...keys].join(','), checkoutProject: keys.join(',') });
+    const response = await fetch(`http://127.0.0.1:${port}/api/context/inject?${params}`);
+    expect(response.status).toBe(200);
+    const block = await response.text();
+    expect(block).toContain('[doing] Run tests (command=npm test)');
+    expect(block).toContain('release [configured-project]: next=check browser');
+    expect(block).toContain('release [api]: next=check API response');
+    expect(block).not.toContain('[todo] Build');
+  });
+
   it('closes the same checkout task after its configured project key changes', async () => {
     await write({ cwd: checkout, list: 'release', fields: { task: 'publish', status: 'todo' } });
     process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = JSON.stringify([{ name: 'configured-project', patterns: [checkout] }]);

@@ -14,13 +14,16 @@ const fixture = String.raw`
   const store = new SessionStore(':memory:');
   const sid = store.createSDKSession('host', 'timeline-input', 'ask');
   store.ensureMemorySessionIdRegistered(sid, 'memory');
-  const epoch = Date.UTC(2024, 0, 1);
+  const epoch = Date.UTC(2024, 2, 1);
   const obs = store.storeObservation('memory', 'timeline-input', {
     type: 'discovery', title: 'Native timeline anchor', subtitle: null, narrative: 'timeline', facts: [], concepts: [], files_read: [], files_modified: []
   }, 1, 0, epoch);
   const summary = store.storeSummary('memory', 'timeline-input', { request: 'Native summary anchor', investigated: '', learned: '', completed: '', next_steps: '', notes: null }, 1, 0, epoch);
   const manager = new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), new TimelineService());
-  const invalidAnchors = ['S1junk', '#S1.5', 'S1e0', 'S1/2', 'S9007199254740993', 1.5, Infinity, '9007199254740993'];
+  const invalidAnchors = [
+    'S1junk', '#S1.5', 'S1e0', 'S1/2', 'S9007199254740993', 1.5, Infinity, '9007199254740993',
+    '2024-02-30T00:00:00Z', '2026-02-29', ' 2026-02-30 ',
+  ];
   const invalidDepths = [-1, 1.5, 'wat', 'Infinity', NaN, Infinity, true, ''];
   const errors = [];
   try {
@@ -35,7 +38,11 @@ const fixture = String.raw`
       }
     }
     const valid = [];
-    for (const anchor of [obs.id, String(obs.id), '  ' + obs.id + '  ', 'S00' + summary.id, '#S0' + summary.id, new Date(epoch).toISOString()]) {
+    // A real leap day with an offset can legitimately land on March 1 in UTC.
+    for (const anchor of [
+      obs.id, String(obs.id), '  ' + obs.id + '  ', 'S00' + summary.id, '#S0' + summary.id,
+      new Date(epoch).toISOString(), '2024-02-29T19:00:00-05:00',
+    ]) {
       valid.push(await manager.timeline({ anchor, depth_before: '0', depth_after: 0 }));
     }
     // A safe integer is still unbounded: depth is the one dimension with no

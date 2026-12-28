@@ -114,6 +114,11 @@ export function feedEnding({ rowCount, loadedCount = rowCount, isLoading, hasMor
   return filtered && loadedCount > 0 ? 'no-match' : 'empty';
 }
 
+/** The Files section shows forward slashes. Copy text keeps the stored paths. */
+function searchableFiles(raw: string | null): string[] {
+  return parseStoredStringList(raw).flatMap(path => path.includes('\\') ? [path, path.replaceAll('\\', '/')] : path);
+}
+
 /**
  * Every searchable word of a feed row: what its row shows, opened or not, so a word read on a record is found. An
  * observation's facts, concepts and files count, as a summary's sections do, and so does every row's "#id" (shown
@@ -122,7 +127,7 @@ export function feedEnding({ rowCount, loadedCount = rowCount, isLoading, hasMor
 function searchableText(item: FeedItem): string {
   const parts = item.itemType === 'observation'
     ? [item.title, item.subtitle, item.narrative, item.text, ...parseStoredStringList(item.facts), ...parseStoredStringList(item.concepts),
-      ...parseStoredStringList(item.files_read), ...parseStoredStringList(item.files_modified), item.project, item.type]
+      ...searchableFiles(item.files_read), ...searchableFiles(item.files_modified), item.project, item.type]
     : item.itemType === 'summary'
       ? [item.request, item.investigated, item.learned, item.completed, item.next_steps, item.notes, item.project]
       : [item.prompt_text, item.project];

@@ -678,12 +678,37 @@ describe('SearchManager platform-scoped vector search hydration', () => {
   });
 });
 
-describe('SearchManager searchObservations date grouping', () => {
+describe('SearchManager search result grouping', () => {
   const makeObservation = (id: number, title: string, createdAt: string) => (observationRow(id, {
     title,
     created_at: createdAt,
     created_at_epoch: new Date(createdAt).getTime(),
   }));
+
+  it.each(['day', 'file'])('keeps the ranked text prefix when a %s recurs at a higher limit', async repeated => {
+    const { FormattingService } = await import('../../src/services/worker/FormattingService.js');
+    const { ModeManager } = await import('../../src/services/domain/ModeManager.js');
+    ModeManager.getInstance().loadMode('code');
+    const day = '2026-03-02T12:00:00Z';
+    const secondDay = repeated === 'day' ? '2026-03-01T12:00:00Z' : day;
+    const secondFile = repeated === 'file' ? 'src/b.ts' : 'src/a.ts';
+    const ranked = [
+      { ...makeObservation(1, 'First', day), files_read: '["src/a.ts"]' },
+      { ...makeObservation(2, 'Second', secondDay), files_read: JSON.stringify([secondFile]) },
+      { ...makeObservation(3, 'Third', day), files_read: '["src/a.ts"]' },
+    ];
+    const manager = makeSearchManager({
+      search: { searchObservations: () => ranked },
+      formatter: new FormattingService(),
+    });
+    const args = { query: 'match', type: 'observations', orderBy: 'relevance' };
+    const text = async (limit: number) => (await manager.search({ ...args, format: 'text', limit })).content[0].text;
+    expect((await text(2)).match(/^\| #\d+/gm)).toEqual(['| #1', '| #2']);
+    const full = await text(3);
+    expect(full.match(/^\| #\d+/gm)).toEqual(['| #1', '| #2', '| #3']);
+    expect(full.match(/^### /gm)).toHaveLength(repeated === 'day' ? 3 : 1);
+    expect(full.match(/^\*\*src\/.+\*\*$/gm)).toEqual(['**src/a.ts**', `**${secondFile}**`, '**src/a.ts**']);
+  });
 
   it('renders results under day headers so older results are not undated', async () => {
     const { FormattingService } = await import('../../src/services/worker/FormattingService.js');
@@ -716,9 +741,10 @@ describe('SearchManager searchObservations date grouping', () => {
     // undo that ranking by sorting the August group after the April group.
     const august = makeObservation(1, 'August observation', '2026-08-22T12:00:00Z');
     const april = makeObservation(2, 'April observation', '2026-04-10T12:00:00Z');
+    const anotherAugust = makeObservation(3, 'Another observation', august.created_at);
 
     const manager = makeSearchManager({
-      search: { searchObservations: mock(() => [august, april]) },
+      search: { searchObservations: mock(() => [august, april, anotherAugust]) },
       formatter: new FormattingService(),
     });
 
@@ -729,6 +755,8 @@ describe('SearchManager searchObservations date grouping', () => {
     const aprilHeaderIndex = text.indexOf('### Apr 10, 2026');
     expect(augustHeaderIndex).toBeGreaterThanOrEqual(0);
     expect(aprilHeaderIndex).toBeGreaterThan(augustHeaderIndex);
+    expect(text.match(/^\| #\d+/gm)).toEqual(['| #1', '| #2', '| #3']);
+    expect(text.lastIndexOf('### Aug 22, 2026')).toBeGreaterThan(aprilHeaderIndex);
   });
 });
 

@@ -20,7 +20,7 @@ const findingsSchema = z.array(z.object({
 
 // Small local models can terminate a top-level array immediately. Constrain
 // dynamic generation to an object while accepting legacy bare-array replies.
-const extractionFormat = z.strictObject({ findings: findingsSchema });
+export const extractionFormat = z.strictObject({ findings: findingsSchema });
 
 export function verify(raw: string, events: ArchiveEvent[], observations: ObservationTitle[], dynamic = false) {
   try {

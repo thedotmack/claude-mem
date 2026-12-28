@@ -5,6 +5,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Database } from 'bun:sqlite';
+import campaigns from '../../plugin/skills/2026/scripts/campaigns.json';
 import panelFailures from '../../plugin/skills/cloud-sync/scripts/panel-failures.json';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import {
@@ -482,8 +483,12 @@ export function formatTrialEndIsoDateUtc(endsAt: string): string {
   return new Date(Date.parse(endsAt)).toISOString().slice(0, 10);
 }
 
+/** Is one of the shared panel's invitations on screen, or was one shown in the last day? */
 export function hasWrappedCollision(dataDir: string, now: number = Date.now()): boolean {
-  const file = join(dataDir, 'year-in-review', 'announcements-2026.sqlite');
+  return Object.values(campaigns).some(({ ledger }) => hasInvitation(join(dataDir, 'year-in-review', ledger), now));
+}
+
+function hasInvitation(file: string, now: number): boolean {
   let st;
   try {
     st = lstatSync(file);
@@ -975,7 +980,7 @@ async function emitTelemetry(
   await captureEvent(eventName, props, { bypassVolume: true });
 }
 
-function openCleanUrl(url: string, osPlatform: NodeJS.Platform, dataDir: string, env: NodeJS.ProcessEnv): void {
+export function openCleanUrl(url: string, osPlatform: NodeJS.Platform, dataDir: string, env: NodeJS.ProcessEnv): void {
   mkdirSync(dataDir, { recursive: true });
   const system = join(env.SystemRoot || 'C:\\Windows', 'System32');
   const executable = osPlatform === 'win32' ? join(system, 'rundll32.exe') : '/usr/bin/open';

@@ -52,6 +52,22 @@ describe('Copy text on an observation (G4, PR #6229 review)', () => {
     expect(matchesSearch(item, 'violet')).toBe(true);
   });
 
+  it('finds Windows files by the paths shown on the row and the originals in Copy text', () => {
+    const read = 'work\\atlas\\src\\api\\report.ts';
+    const modified = 'work\\atlas\\docs\\guide.md';
+    const item = { ...observation, itemType: 'observation' as const, narrative: 'left\\right',
+      files_read: JSON.stringify([read]), files_modified: JSON.stringify([modified]) };
+    const html = renderToStaticMarkup(<RecordRow item={item} open onToggle={() => {}} />);
+    const copied = observationText(item, english => english);
+    for (const [path, label] of [[read, 'src/api/report.ts'], [modified, 'docs/guide.md']]) {
+      expect(html).toContain(label);
+      expect(copied).toContain(path);
+      expect(matchesSearch(item, path)).toBe(true);
+      expect(matchesSearch(item, label)).toBe(true);
+    }
+    expect(matchesSearch(item, 'left/right')).toBe(false);
+  });
+
   it('keeps distinct observation text without repeating the narrative', () => {
     const copy = (text: string | null) => observationText({ ...observation, text }, english => english);
     expect(copy('Other words')).toContain('Narrative words\n\nOther words');

@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -85,6 +86,22 @@ describe('project repository discovery across reads', () => {
     init(repo);
     expect(projectFromToolPaths([input(repo)])).toBe('product');
     expect(projectFromToolPaths([JSON.stringify({ cwd: repo })])).toBe('product');
+  });
+
+  it('probes a repeated tool path once but counts every visit when choosing the project', () => {
+    const first = directory('first');
+    const second = directory('second');
+    init(first);
+    init(second);
+    const file = join(second, 'README.md');
+    writeFileSync(file, 'example');
+    const reads = Array.from({ length: 399 }, (_, offset) => JSON.stringify({ file_path: file, offset }));
+    const exists = spyOn(fs, 'existsSync');
+    try {
+      expect(projectFromToolPaths([input(first), ...reads])).toBe('second');
+      expect(exists.mock.calls.filter(([path]) => path === file).length).toBe(1);
+    } finally { exists.mockRestore(); }
+    expect(projectFromToolPaths([input(first), input(second), input(second), input(first)])).toBe('first');
   });
 
   it('derives a newly initialized repository from the same captured paths on a later read', () => {

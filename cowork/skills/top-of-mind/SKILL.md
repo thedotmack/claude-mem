@@ -42,3 +42,5 @@ Both come from the cmem.ai memory connector (the plugin's Connectors tab).
 - Without a prompt, it lists everything in top of mind, highest first, with each item's score and ids.
 
 Marks made here reach their computers through Cloud Sync, and marks made there show up here.
+
+On their computer, a prompt that asked for a job the graph does not cover can teach Claude-Mem the steps from past work: it saves a how node labelled "learned from past work, not confirmed". Confirming it (marking it again) or turning it off (`status: "off"`) is done on their computer, where `top_of_mind_mark` takes how nodes.

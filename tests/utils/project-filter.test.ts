@@ -45,6 +45,69 @@ describe('Project Filter', () => {
       });
     });
 
+    describe('with trailing slashes on paths', () => {
+      it('matches non-existent, relative, and Unicode paths with trailing slashes', () => {
+        expect(isProjectExcluded('/old/secret/', '/old/secret')).toBe(true);
+        expect(isProjectExcluded('/old/secret/', '/old/secret/')).toBe(true);
+        expect(isProjectExcluded('/old/secret///', '/old/secret')).toBe(true);
+        expect(isProjectExcluded('/old/secret/', '/old/*')).toBe(true);
+        expect(isProjectExcluded('foo/bar/', 'foo/bar')).toBe(true);
+        expect(isProjectExcluded('/workspace/中文目录/', '/workspace/中文目录')).toBe(true);
+        expect(isProjectExcluded('/workspace/client-🧪/', '/workspace/client-?')).toBe(true);
+        expect(matchesAnyGlob('/old/secret/', ['/old/secret'])).toBe(true);
+        expect(matchesAnyGlob('/old/secret/', ['/old/*'])).toBe(true);
+
+        expect(isProjectExcluded('/old/secret-copy/', '/old/secret')).toBe(false);
+        expect(isProjectExcluded('/old/a/b/', '/old/*')).toBe(false);
+        expect(isProjectExcluded('/old/', '/old/*')).toBe(false);
+      });
+
+      it('excludes an existing symlinked project directory passed with a trailing slash', () => {
+        const tempRoot = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-symlink-slash-')));
+        try {
+          const workDir = join(tempRoot, 'work');
+          const externalTarget = join(tempRoot, 'external', 'client');
+          const linkedProject = join(workDir, 'client');
+          mkdirSync(workDir, { recursive: true });
+          mkdirSync(externalTarget, { recursive: true });
+          symlinkSync(externalTarget, linkedProject, 'junction');
+
+          expect(isProjectExcluded(`${linkedProject}/`, `${workDir}/*`)).toBe(true);
+          expect(matchesAnyGlob(`${linkedProject}/`, [`${workDir}/*`])).toBe(true);
+          expect(isProjectExcluded(`${linkedProject}/nested/`, `${workDir}/*`)).toBe(false);
+        } finally {
+          rmSync(tempRoot, { recursive: true, force: true });
+        }
+      });
+
+      it('preserves POSIX roots, Windows drive roots, and UNC share paths', () => {
+        expect(isProjectExcluded('/', '/')).toBe(true);
+        expect(isProjectExcluded('///', '/')).toBe(true);
+        expect(isProjectExcluded('/', '///')).toBe(true);
+        expect(isProjectExcluded('', '/')).toBe(false);
+        expect(isProjectExcluded('/', '/*')).toBe(true);
+        expect(isProjectExcluded('/', '/**')).toBe(true);
+        expect(isProjectExcluded('/tmp/', '/')).toBe(false);
+
+        expect(isProjectExcluded('C:\\', 'C:\\')).toBe(true);
+        expect(isProjectExcluded('C:\\', 'C:/')).toBe(true);
+        expect(isProjectExcluded('C://', 'C:\\')).toBe(true);
+        expect(isProjectExcluded('C:', 'C:\\')).toBe(false);
+        expect(isProjectExcluded('/work/C:', 'C:\\')).toBe(false);
+        expect(isProjectExcluded('C:\\', 'C:/*')).toBe(true);
+        expect(isProjectExcluded('C:\\', 'C:\\**')).toBe(true);
+        expect(isProjectExcluded('C:\\work\\secret\\', 'C:\\work\\secret')).toBe(true);
+        expect(isProjectExcluded('c:\\work\\secret\\', 'C:\\work\\*')).toBe(true);
+        expect(isProjectExcluded('C:\\work', 'C:\\')).toBe(false);
+
+        expect(isProjectExcluded('\\\\server\\share\\secret\\', '\\\\server\\share\\secret')).toBe(true);
+        expect(isProjectExcluded('\\\\server\\share\\secret\\', '\\\\server\\share\\*')).toBe(true);
+        expect(isProjectExcluded('\\\\server\\share\\', '\\\\server\\share')).toBe(true);
+        expect(isProjectExcluded('\\\\server\\share\\', '\\\\server\\share\\**')).toBe(true);
+        expect(isProjectExcluded('\\\\server\\share\\secret', '\\\\server\\share\\')).toBe(false);
+      });
+    });
+
     describe('with * wildcard (single directory level)', () => {
       it('matches any directory name', () => {
         expect(isProjectExcluded('/tmp/secret', '/tmp/*')).toBe(true);

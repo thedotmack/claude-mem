@@ -1,7 +1,7 @@
 {
   "name": "claude-mem",
   "mcpName": "ai.cmem/claude-mem",
-  "version": "17.21.0",
+  "version": "18.0.1",
   "description": "Persistent memory for AI coding agents: the next session starts where the last one left off. Works with Claude Code, Codex, Cursor, OpenCode and more.",
   "keywords": [
     "claude",
@@ -242,6 +242,7 @@
     "tree-sitter-typescript": "^0.23.2",
     "typescript": "^7.0.2",
     "typescript-compiler-api": "npm:typescript@^6.0.3",
+    "undici": "7.30.5",
     "unified": "^11.0.5",
     "unist-util-visit": "^5.1.0",
     "typebox": "1.1.24"

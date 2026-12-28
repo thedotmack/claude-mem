@@ -61,7 +61,7 @@ import {
 } from './work-state.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import {
-  computeTitleNormKey, findTier0Canonical, bumpTokenDf, isFuzzyReady, recordTier1Candidates,
+  computePreFoldCaseTitleNormKey, computeTitleNormKey, findTier0Canonical, bumpTokenDf, isFuzzyReady, recordTier1Candidates,
   runDedupScan as runDedupScanAll,
   type DedupRuntimeConfig, type DedupCandidateStatus, type DedupCandidateVerdict,
 } from './dedup-store.js';
@@ -3956,10 +3956,10 @@ export class SessionStore {
     return this.localSyncDeviceId;
   }
 
-  getWorkStateEntries(projects: string[], listName?: string): WorkStateEntry[] {
+  getWorkStateEntries(projects: string[], listName?: string, checkoutProjects = projects): WorkStateEntry[] {
     return scopeWorkStateEntries(
       getWorkStateEntriesRows(this.db, this.getProjectReadKeys(projects), listName, this.localSyncDeviceId),
-      projects,
+      checkoutProjects,
     );
   }
 
@@ -4711,6 +4711,14 @@ export class SessionStore {
     return id;
   }
 
+  /** The worker may have committed a Codex submit even if its reply timed out.
+   * Check the exact row chosen for the event, never an older public prompt. */
+  hasNativePrompt(sessionDbId: number, promptNumber: number, nativePromptId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM user_prompts
+      WHERE session_db_id = ? AND prompt_number = ? AND native_prompt_id = ?`)
+      .get(sessionDbId, promptNumber, nativePromptId);
+  }
+
   /** The native key claims one prompt atomically, including across worker restarts.
    * Equal text with a different key is a new real turn. No time window applies.
    * It is scoped by the DB session (platform_source + content_session_id).
@@ -5290,7 +5298,8 @@ export class SessionStore {
 
           // Authored note revisions may keep a title while changing their facts.
           // They still dedupe exact content, but must not collapse by title alone.
-          const canonical = options.skipTitleDedup ? null : findTier0Canonical(this.db, project, titleNormKey, observation.title);
+          const canonical = options.skipTitleDedup ? null : findTier0Canonical(this.db, project, titleNormKey, observation.title,
+            computePreFoldCaseTitleNormKey(project, sessionPlatform, observation.title, subagent));
           if (canonical) {
             this.cachedStatement('UPDATE observations SET occurrence_count = occurrence_count + 1 WHERE id = ?').run(canonical.id);
             widenReusedStamp(canonical.id, observation.commit_sha);

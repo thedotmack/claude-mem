@@ -743,9 +743,10 @@ export const contextHandler: EventHandler = {
     // another branch's unmerged commits. The head is read here, from files
     // only, and sent along, so a worker elsewhere keys the cache the same way.
     const branchHead = serverRuntime || settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false' ? null : readBranchHead(cwd);
+    const checkoutProjects = settings.CLAUDE_MEM_CONTEXT_PROJECTS === 'all' ? context.allProjects : undefined;
     const readCachedVariant = (projects: string[], colors: boolean): string | null => {
       if (serverRuntime || projects.length === 0) return null;
-      const cached = readContextCache(contextCacheKeys(projects, cacheSource, colors, cwd, branchHead, projectModeId), cacheNowEpochMs);
+      const cached = readContextCache(contextCacheKeys(projects, cacheSource, colors, cwd, branchHead, projectModeId, checkoutProjects), cacheNowEpochMs);
       if (!cached) return null;
       const filled = fillContextPlaceholders(cached.body, cacheNowEpochMs, cached.placeholderNonce);
       // A cached body was rendered for the full budget, without this session's
@@ -791,16 +792,19 @@ export const contextHandler: EventHandler = {
     const contextRestarted = contextWasCompacted || input.sessionSource === 'clear';
     // This checkout's own keys: `projects` can name every repository, and a
     // worker on another computer cannot resolve `cwd`.
+    const checkoutKeys = asksForRules ? context.allProjects : checkoutProjects?.filter(key => scopeProjects.includes(key));
+    const checkoutParam = checkoutKeys
+      ? projectsQueryValues(checkoutKeys).map(value => `&checkoutProject=${encodeURIComponent(value)}`).join('')
+      : '';
     const rulesParam = asksForRules
-      ? projectsQueryValues(context.allProjects).map(value => `&checkoutProject=${encodeURIComponent(value)}`).join('')
-        + (contextRestarted ? '&contextRestarted=true' : '')
+      ? (contextRestarted ? '&contextRestarted=true' : '')
       : rulesAreSent ? '&omitSavedRules=true' : '';
     const noticeBudgetParam = noticeReserveChars ? `&reserveChars=${noticeReserveChars}` : '';
     // Always say which mode this checkout picked; an empty value means none,
     // so a worker on another computer never reads a different checkout at
     // the same `cwd`. Only older hooks leave it out (the worker reads `cwd`).
     const projectModeParam = `&projectMode=${encodeURIComponent(projectModeId ?? '')}`;
-    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${branchHeadQuery(branchHead)}${projectModeParam}${sessionParam}${rulesParam}${noticeBudgetParam}`;
+    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${branchHeadQuery(branchHead)}${projectModeParam}${sessionParam}${checkoutParam}${rulesParam}${noticeBudgetParam}`;
     // The terminal preview is for the person, so only the model's read asks for the note.
     const modelApiPath = wantsCompactionNote
       ? `${apiPath}&compactedSessionId=${encodeURIComponent(input.sessionId)}&compactedSessionPlatformSource=${encodeURIComponent(normalizedPlatformSource!)}`

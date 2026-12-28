@@ -40,6 +40,24 @@ it('keeps the same 190 code points around matches in long rows', () => {
   expect(run(long)).toBe('📁'.repeat(190) + '…');
 });
 
+it('finds composed and decomposed matches without changing the stored text', () => {
+  for (const [query, stored] of [['café', 'cafe\u0301'], ['cafe\u0301', 'café']]) {
+    const item: FeedItem = {
+      itemType: 'summary', id: 4, project: 'notes', session_id: 'a', platform_source: 'claude',
+      created_at_epoch: 0, learned: 'Unrelated context', completed: `Reviewed ${stored} plans.`,
+    };
+    const excerpt = searchExcerpt(item, query);
+    expect(excerpt).toBe(item.completed);
+    expect(highlightMatches(excerpt, query)).toEqual([
+      { text: 'Reviewed ', match: false },
+      { text: stored, match: true },
+      { text: ' plans.', match: false },
+    ]);
+  }
+  expect(highlightMatches('cafe\u0301', 'cafe café')).toEqual([{ text: 'cafe\u0301', match: true }]);
+  expect(highlightMatches('cafe', 'café')).toEqual([{ text: 'cafe', match: false }]);
+});
+
 it('centers a bounded excerpt on a match from a summary section', () => {
   const item: FeedItem = {
     itemType: 'summary', id: 7, project: 'alpha', session_id: 'a', platform_source: 'claude', created_at_epoch: 0,
@@ -68,4 +86,44 @@ it('every search message and meaning-search notice has a translation', () => {
     }
   }
   expect((viewerJa as Record<string, string>)['Search memory']).toBe('記憶を検索');
+});
+
+it('excerpts and highlights Windows file paths for both forward-slash and backslash queries', () => {
+  const read = 'C:\\repo\\src\\api\\report.ts';
+  const modified = 'C:\\repo\\docs\\guide.md';
+  const item: FeedItem = {
+    itemType: 'observation', id: 9, memory_session_id: 'm', content_session_id: 's', project: 'alpha',
+    platform_source: 'claude', type: 'discovery', title: 'Windows paths', subtitle: 'Unrelated subtitle',
+    narrative: 'left\\right', text: null, facts: '["fact\\\\entry"]', concepts: '["concept\\\\tag"]',
+    files_read: JSON.stringify([read]), files_modified: JSON.stringify([modified]),
+    prompt_number: 1, created_at: '', created_at_epoch: 0,
+  };
+
+  for (const [query, expected, highlighted] of [
+    ['C:/repo/src/api/report.ts', 'C:/repo/src/api/report.ts', ['C:/repo/src/api/report.ts']],
+    ['repo/src/api/report.ts', 'C:/repo/src/api/report.ts', ['repo/src/api/report.ts']],
+    ['src/api/report.ts', 'C:/repo/src/api/report.ts', ['src/api/report.ts']],
+    ['docs/guide.md', 'C:/repo/docs/guide.md', ['docs/guide.md']],
+    ['C:/repo report.ts', 'C:/repo/src/api/report.ts', ['C:/repo', 'report.ts']],
+    ['report.ts C:/repo', 'C:/repo/src/api/report.ts', ['C:/repo', 'report.ts']],
+    [read, read, [read]],
+    [modified, modified, [modified]],
+    ['C:\\repo\\src\\api report.ts', read, ['C:\\repo\\src\\api', 'report.ts']],
+    ['report.ts', read, ['report.ts']],
+    ['foo/bar report.ts', read, ['report.ts']],
+  ] as const) {
+    const excerpt = searchExcerpt(item, query);
+    expect(excerpt).toBe(expected);
+    expect(highlightMatches(excerpt, query).filter(part => part.match).map(part => part.text)).toEqual([...highlighted]);
+  }
+
+  for (const proseQuery of ['left/right', 'fact/entry', 'concept/tag']) {
+    const excerpt = searchExcerpt(item, proseQuery);
+    expect(excerpt).toBe('Unrelated subtitle');
+    expect(highlightMatches(excerpt, proseQuery).some(part => part.match)).toBe(false);
+  }
+
+  const fileOnly: FeedItem = { ...item, subtitle: null, narrative: null, facts: null, concepts: null, files_modified: null };
+  expect(searchExcerpt(fileOnly, 'unmatched')).toBe(read);
+  expect(searchExcerpt(fileOnly, '')).toBe(read);
 });

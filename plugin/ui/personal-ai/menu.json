@@ -1,0 +1,80 @@
+{
+  "about": "The one list of what Claude may look at. The page and the skill both read this file, so they always ask about the same things. An answer is yes, not now or never.",
+  "groups": [
+    {
+      "id": "everyday",
+      "title": "Everyday life",
+      "bulk": true,
+      "parts": [
+        { "name": "Food and drink", "what": "Favorites, orders, what you cook and what you send back.", "words": ["food", "drink", "drinks", "eating", "restaurants", "recipes", "cooking"] },
+        { "name": "Music, books, shows, games, art", "short": "Music, books, games", "what": "What you loved, made, finished and gave up on.", "words": ["music", "books", "shows", "games", "art", "movies", "tv", "reading"] },
+        { "name": "How you like things done", "what": "Work habits, tools, pet peeves.", "words": ["how i like things done", "how i like things", "how i work", "work habits", "habits", "tools", "pet peeves", "preferences"] },
+        { "name": "Style and things", "what": "Colors, clothes, gadgets, what you buy again.", "words": ["style", "clothes", "gadgets", "shopping"] },
+        { "name": "Places and trips", "what": "Cities you lived in, where you went, what you thought.", "words": ["places", "trips", "travel", "cities"] },
+        { "name": "Work and projects", "what": "Jobs, side projects, ideas that never got built.", "words": ["work", "projects", "jobs", "job", "career"] },
+        { "name": "Friends", "what": "Who shows up across the years, and what you do together.", "words": ["friends", "friend"] },
+        { "name": "Family", "what": "Who’s who, traditions, birthdays.", "words": ["family", "parents", "siblings"] },
+        { "name": "Pets", "what": "Every one of them.", "words": ["pets", "pet", "cats", "dogs"] },
+        { "name": "Gifts", "what": "Given, received, wished for.", "words": ["gifts", "gift", "presents"] },
+        { "name": "Jokes and sayings", "what": "The lines that sound exactly like you.", "words": ["jokes", "joke", "sayings"] },
+        { "name": "Learning", "what": "Classes, skills, lessons.", "words": ["learning", "classes", "school", "lessons"] },
+        { "name": "Old names and accounts", "short": "Old accounts", "what": "Screen names, old sites, things you posted.", "words": ["old names", "old accounts", "screen names", "usernames", "accounts"] },
+        { "name": "Photos, songs and files", "short": "Photos and songs", "what": "What’s attached, and what could still be rescued.", "words": ["photos", "songs", "files", "pictures", "attachments"] }
+      ],
+      "words": ["everyday life", "everyday stuff", "everyday", "every day"]
+    },
+    {
+      "id": "patterns",
+      "title": "Your patterns",
+      "note": "These say more than people expect.",
+      "bulk": true,
+      "parts": [
+        { "name": "Daily rhythm", "what": "When you’re awake, when you answer, how that moved.", "words": ["daily rhythm", "rhythm", "sleep", "schedule"] },
+        { "name": "Who you answer first", "what": "And who waits.", "words": ["who i answer first", "answer first", "who waits"] },
+        { "name": "Who you’ve drifted from", "what": "With the last time you wrote.", "words": ["who i've drifted from", "drifted from", "drifted", "drift", "lost touch"] },
+        { "name": "How your voice changed", "what": "Longer, shorter, warmer, more careful.", "words": ["how my voice changed", "my voice", "voice"] },
+        { "name": "Promises", "what": "What you said you’d do, and what people still owe you.", "words": ["promises", "promise"] },
+        { "name": "What other people say about you", "short": "What others say", "what": "In their own words.", "words": ["what other people say about me", "what others say about me", "what others say", "what people say"] },
+        { "name": "Subscriptions and forgotten accounts", "short": "Subscriptions", "what": "What you’re still signed up for.", "words": ["subscriptions", "subscription", "forgotten accounts"] }
+      ],
+      "words": ["my patterns", "patterns", "pattern"]
+    },
+    {
+      "id": "private",
+      "title": "The private side",
+      "note": "Closed until you open that one yourself.",
+      "bulk": false,
+      "parts": [
+        { "name": "Health", "words": ["health", "medical", "doctor", "doctors"] },
+        { "name": "Mind and mood", "words": ["mind and mood", "mind", "mood", "therapy", "mental health"] },
+        { "name": "Addiction and recovery", "words": ["addiction", "recovery", "drugs", "drinking"] },
+        { "name": "Love", "words": ["love", "dating", "relationships", "exes", "romance"] },
+        { "name": "Sex and intimacy", "words": ["sex", "intimacy"] },
+        { "name": "Identity", "words": ["identity", "gender", "orientation", "ethnicity"] },
+        { "name": "Faith", "words": ["faith", "religion"] },
+        { "name": "Politics", "words": ["politics", "political"] },
+        { "name": "Money", "words": ["money", "finances", "finance", "pay", "debts", "salary", "taxes"] },
+        { "name": "Legal matters", "words": ["legal matters", "legal", "law", "lawsuits"] },
+        { "name": "Conflict", "words": ["conflict", "fights", "arguments"] },
+        { "name": "Loss", "words": ["loss", "grief", "death", "deaths"] },
+        { "name": "Children", "words": ["children", "kids", "my kids"] },
+        { "name": "Exact places", "words": ["exact places", "addresses", "home address", "my address", "location", "locations"] }
+      ],
+      "words": ["private side", "private stuff", "private parts", "private", "personal stuff"]
+    }
+  ],
+  "places": [
+    { "name": "Email", "what": "What you sent first, then what you got." },
+    { "name": "Old chats", "what": "Saved conversations from old messengers." },
+    { "name": "Old web pages and GitHub", "what": "Public things you once put online." },
+    { "name": "Notes, documents and calendars", "what": "The ones you connect or point to." },
+    { "name": "Photos and old drives", "what": "Only the folders you choose." }
+  ],
+  "pictures": [
+    { "id": "photos", "name": "Matching photos", "what": "Free photos that Unsplash photographers gave away, from Wikimedia Commons. It gets a plain word like “bowling shoes”, never your story." },
+    { "id": "cmem", "name": "Painted by Claude-Mem", "what": "Comes with your paid cmem.ai plan. Our image model gets a few plain words and two colors for each scene, never your story, and we don’t keep the words. When a month’s pictures are used up, matching photos fill in." },
+    { "id": "shapes", "name": "Simple drawings", "what": "Made on this computer. Nothing leaves it." },
+    { "id": "chatgpt", "name": "My ChatGPT", "what": "Paints each scene through Codex, on your plan. OpenAI gets a short description of the scene." },
+    { "id": "key", "name": "My own image key", "what": "Paints each scene on your own account, and you pay for it." }
+  ]
+}

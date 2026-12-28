@@ -403,6 +403,11 @@ export const setupPtBr: Record<string, string> = {
   'Couldn’t end the wait.': 'Não foi possível encerrar a espera.',
   // Restored onboarding copy (pre-November 29).
   "No card needed for your first 30 days. Continue for $12/month if you choose.": "Os primeiros 30 dias não exigem cartão. Se quiser continuar, o valor é de US$ 12 por mês.",
+  "Your first 30 days are free, then $12/month. Cancel anytime.": "Os primeiros 30 dias são grátis, depois US$ 12 por mês. Cancele quando quiser.",
+  "Monthly · 30 days free, then $12/month": "Mensal · 30 dias grátis, depois US$ 12 por mês",
+  "30 days free, then {amount}/month": "30 dias grátis, depois {amount} por mês",
+  "After 30 days": "Após 30 dias",
+  "Your first charge is due when the trial ends. Cancel before then to pay nothing.": "A primeira cobrança é feita ao fim do teste. Cancele antes disso para não pagar nada.",
   "Monthly · 30 days free, then $12/month if you continue": "Mensal · 30 dias grátis, depois US$ 12 por mês se você continuar",
   "30 days free · {amount}/month if you continue": "30 dias grátis · {amount} por mês se você continuar",
   "If you continue after 30 days": "Se você continuar após 30 dias",

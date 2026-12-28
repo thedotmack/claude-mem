@@ -59,6 +59,15 @@ describe('a search that names a file', () => {
     expect(find('bin/total')).toEqual(['Files']);
   });
 
+  it('finds a file at a GitHub line anchor without discarding other words or arbitrary fragments', () => {
+    save('Totals', { changed: ['src/cart.ts'] });
+    save('Discounts', { read: ['src/cart.ts'] });
+    expect(find('src/cart.ts#L42')).toEqual(['Discounts', 'Totals']);
+    expect(find('Totals (cart.ts#L42-L48)')).toEqual(['Totals']);
+    expect(find('cart.ts#L42C3-L45C8')).toEqual(['Discounts', 'Totals']);
+    expect(find('cart.ts#License')).toEqual([]);
+  });
+
   it('needs the other words of the query in the text', () => {
     save('Rounding', { text: 'Half-even rounding for every total', changed: ['src/cart-total.ts'] });
     save('Discounts', { text: 'Coupons apply before tax', changed: ['src/cart-total.ts'] });
@@ -130,6 +139,7 @@ describe('a search that names a file', () => {
       if (indexed) await search.initializeMemorySubstringIndexes();
       expect(find('cart-total.ts roundi')).toEqual(['Rounding']);
       expect(find('cart-total.ts 四舍五入')).toEqual(['四舍五入']);
+      expect(find('cart-total.ts#L12-L15 四舍五入')).toEqual(['四舍五入']);
       expect(find('auth.ts 登录')).toEqual(['登录']);
       expect(find('session.ts 登录')).toEqual(['登录']);
       expect(find('session.ts 退款')).toEqual([]);

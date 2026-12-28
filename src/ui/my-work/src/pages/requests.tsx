@@ -39,6 +39,7 @@ import { matchesWords } from '@/live/find-work'
 import { NOT_SORTED_AREA, requestsAreaChoices, requestsAreaOf, type RequestsArea } from '@/live/requests-areas'
 import { focusAreaPlaceWords } from '@/live/to-focus-model'
 import { THIS_COMPUTER, UNRECORDED_AGENT } from '@/live/to-work-model'
+import type { TeamBoardMemberColumn } from '@/live/work-data-source'
 import { type WorkSort, deviceById, useStore, useWorkModel, useWorkspace } from '@/store'
 import { TEAMBRAIN_START_URL } from '../../../viewer/constants/promo'
 
@@ -326,6 +327,66 @@ export function ByAgentView({ requests, words = '', empty, onOpen }: { requests:
  * (c-work-team-board), so the others are dashed places for teammates.
  */
 const TEAM_COLUMNS = 3
+const TEAM_COLUMNS_PAGE_SIZE = 12
+
+function TeamMemberColumn({ column }: { column: TeamBoardMemberColumn }) {
+  const openTaskCount = column.lists.reduce((sum, list) => sum + (list.closed ? 0 : list.tasks.length), 0)
+  const collisionCount = column.lists.reduce((sum, list) => sum + list.tasks.filter((task) => Boolean(task.collisionTitle)).length, 0)
+  return (
+    <section aria-label={column.displayName} data-team-column={column.displayName} className="min-w-0 space-y-2 rounded-xl border bg-card/60 p-2 shadow-panel">
+      <div className="flex flex-wrap items-center gap-2 px-2 pt-1">
+        <h3 className="section-label">{column.displayName}</h3>
+        <span className="text-xs text-muted-foreground mono-number">{openTaskCount}</span>
+        {collisionCount > 0 && (
+          <Badge variant="outline" className="border-attention-border bg-attention text-attention-foreground">
+            {interpolate(collisionCount === 1 ? t('{count} collision') : t('{count} collisions'), { count: collisionCount })}
+          </Badge>
+        )}
+      </div>
+      {column.lists.length === 0 ? (
+        <p className="px-2 pb-2 text-sm text-muted-foreground">{t('Nothing here')}</p>
+      ) : (
+        <div className="space-y-2 px-1 pb-1">
+          {column.lists.map((list, listIndex) => (
+            <div key={`${list.project}:${list.name}:${listIndex}`} data-team-list={list.closed ? 'closed' : 'open'} className="space-y-1.5 rounded-lg border border-border/70 bg-background/50 p-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="outline" data-team-project="" className="font-normal">{list.project}</Badge>
+                <Badge variant={list.closed ? 'secondary' : 'outline'} data-team-list-status="" className="font-normal">
+                  {list.closed ? t('Closed') : t('Open')}
+                </Badge>
+              </div>
+              <p className="text-sm font-medium leading-snug [overflow-wrap:anywhere]">{list.name}</p>
+              {list.tasks.length > 0 ? (
+                <ul className="divide-y divide-border/60">
+                  {list.tasks.map((task, taskIndex) => (
+                    <li key={`${task.name}:${taskIndex}`} data-team-task="" className="space-y-1 py-1.5 first:pt-0.5 last:pb-0">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{task.name}</span>
+                        {task.status && (
+                          <Badge variant="secondary" data-team-task-status="" className="shrink-0 font-normal">
+                            {task.status}
+                          </Badge>
+                        )}
+                      </div>
+                      {task.collisionTitle && (
+                        <p data-team-task-collision="" className="flex items-center gap-1 text-xs text-attention-foreground">
+                          <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                          <span>{task.collisionTitle}</span>
+                        </p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-muted-foreground">{t('No open tasks')}</p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
 
 /**
  * TeamBrain on the same GUI: one column per person, with collisions called out (§9). Each column follows G4: what needs
@@ -336,18 +397,43 @@ const TEAM_COLUMNS = 3
  * docs/public/usage/teambrain.mdx), and the board's other columns are dashed places for teammates (c-work-team-board).
  */
 export function TeamBoard({ requests, grouped, onOpen }: { requests: Request[]; grouped: boolean; onOpen: (request: Request) => void }) {
-  const { sourceKind, people } = useWorkModel()
+  const { sourceKind, people, teamBoard } = useWorkModel()
+  const [columnPage, setColumnPage] = useState(0)
+  const hasTeamBoard = Boolean(teamBoard && teamBoard.columns.length > 0)
+  const totalColumns = teamBoard?.columns.length ?? 0
+  const totalPages = hasTeamBoard ? Math.max(1, Math.ceil(totalColumns / TEAM_COLUMNS_PAGE_SIZE)) : 1
+  const safePage = Math.min(columnPage, totalPages - 1)
+  const visibleTeammates = hasTeamBoard
+    ? teamBoard!.columns.slice(safePage * TEAM_COLUMNS_PAGE_SIZE, (safePage + 1) * TEAM_COLUMNS_PAGE_SIZE)
+    : []
+
   return (
     <Req ids={['R9.2', 'R9.1', 'R9.3']}>
       <div className="space-y-4">
-        {sourceKind === 'sample' && (
+        {sourceKind === 'sample' && !hasTeamBoard && (
           <Alert className="border-attention-border bg-attention text-attention-foreground">
             <TriangleAlertIcon />
             <AlertTitle>{t("Possible collision (sample)")}</AlertTitle>
             <AlertDescription className="text-attention-foreground">{t("Alex and Priya both have agents changing the price forecast page.")}</AlertDescription>
           </Alert>
         )}
-        {people.length === 1 && (
+        {hasTeamBoard && teamBoard!.findings.length > 0 && (
+          <Alert data-team-findings="" className="border-attention-border bg-attention text-attention-foreground">
+            <TriangleAlertIcon />
+            <AlertTitle>{interpolate(teamBoard!.findings.length === 1 ? t('{count} team alert') : t('{count} team alerts'), { count: teamBoard!.findings.length })}</AlertTitle>
+            <AlertDescription className="text-attention-foreground">
+              <ul className="space-y-1">
+                {teamBoard!.findings.map((finding) => (
+                  <li key={finding.id} data-team-finding={finding.id}>
+                    <span className="font-medium">{finding.title}</span>
+                    {finding.subtitle ? <span>{` — ${finding.subtitle}`}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        )}
+        {!hasTeamBoard && people.length === 1 && (
           <div data-team-note="" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-control-edge/55 bg-card/60 px-4 py-2.5 text-sm">
             <UsersIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
             <p className="min-w-0 flex-1">{t('You are the only person here. Each person gets a column, and team owners can invite people from the cloud workspace.')}</p>
@@ -370,12 +456,28 @@ export function TeamBoard({ requests, grouped, onOpen }: { requests: Request[]; 
               </section>
             )
           })}
-          {Array.from({ length: Math.max(0, TEAM_COLUMNS - people.length) }, (_, place) => (
+          {visibleTeammates.map((col) => (
+            <TeamMemberColumn key={`team:${col.userId}`} column={col} />
+          ))}
+          {!hasTeamBoard && Array.from({ length: Math.max(0, TEAM_COLUMNS - people.length) }, (_, place) => (
             <div key={place} data-team-place="" className="hidden min-h-40 items-start gap-2 rounded-xl border border-dashed border-control-edge p-4 text-sm text-muted-foreground md:flex">
               <PlusIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{t('When a teammate joins, their requests show here.')}
             </div>
           ))}
         </div>
+        {hasTeamBoard && totalPages > 1 && (
+          <div data-team-pagination="" className="flex items-center justify-between gap-2 pt-1 text-sm text-muted-foreground">
+            <span>{interpolate(t('Page {page} of {total}'), { page: safePage + 1, total: totalPages })}</span>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" disabled={safePage === 0} onClick={() => setColumnPage((page) => Math.max(0, page - 1))}>
+                {t('Previous')}
+              </Button>
+              <Button variant="outline" size="sm" disabled={safePage >= totalPages - 1} onClick={() => setColumnPage((page) => Math.min(totalPages - 1, page + 1))}>
+                {t('Next')}
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
     </Req>
   )
@@ -474,7 +576,7 @@ function RequestsEmpty({ words = null }: { words?: string | null }) {
  */
 function RequestsList() {
   const { t } = useI18n()
-  const { requests, requestReadErrors, focusAreas } = useWorkModel()
+  const { requests, requestReadErrors, focusAreas, teamBoard } = useWorkModel()
   const status = useStore((state) => state.view.requestsStatus)
   const area = useStore((state) => state.view.requestsArea)
   const closed = useStore((state) => state.view.requestsClosed)
@@ -519,7 +621,7 @@ function RequestsList() {
         {/* Every paged list starts on its first page again when the tab, the words, a choice or the sort changes. */}
         <PagingResetContext.Provider value={JSON.stringify([status, words, area, closed, sort])}>
           <div data-board-view={team ? 'team' : 'list'}>
-            {shown.length === 0 ? <RequestsEmpty words={searching ? words.trim() : null} />
+            {shown.length === 0 && !(team && teamBoard && teamBoard.columns.length > 0) ? <RequestsEmpty words={searching ? words.trim() : null} />
               : team ? <TeamBoard requests={shown} grouped={status === null && sort === 'attention' && !searching} onOpen={openRequestPage} />
                 : <RequestListRows requests={shown} onOpen={openRequestPage} />}
           </div>

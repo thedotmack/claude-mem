@@ -1,0 +1,145 @@
+{
+  "words": {
+    "mojo-chicken": "roast chicken",
+    "italian-and-pizza": "pizza",
+    "hot-food": "hot pizza box",
+    "bagels": "toasted bagel",
+    "kebabs": "kebabs",
+    "live-shows": "stage lights",
+    "playing-guitar": "electric guitar",
+    "lost": "desert island",
+    "blue": "blue paint",
+    "small-details": "magnifying glass",
+    "phone-calls": "red telephone",
+    "music-tool": "speakers and a controller",
+    "look-twice": "cookie on a plate",
+    "goatslacker": "old computer",
+    "margin-and-padding": "nested frames",
+    "my-podcast-friend": "bedroom studio",
+    "my-cat": "tipped trash can",
+    "katie": "pixel dinosaur"
+  },
+  "found": {},
+  "painted": {
+    "flying envelopes": {
+      "src": "/api/me/pictures/flying-envelopes.webp"
+    },
+    "two computers": {
+      "src": "/api/me/pictures/two-computers.webp"
+    },
+    "chocolate pudding": {
+      "src": "/api/me/pictures/chocolate-pudding.webp"
+    },
+    "boxes in boxes": {
+      "src": "/api/me/pictures/boxes-in-boxes.webp"
+    },
+    "empty pudding cup": {
+      "src": "/api/me/pictures/empty-pudding-cup.webp"
+    },
+    "lamps in windows": {
+      "src": "/api/me/pictures/lamps-in-windows.webp"
+    },
+    "nested frames": {
+      "src": "/api/me/pictures/nested-frames.webp"
+    },
+    "bedroom studio": {
+      "src": "/api/me/pictures/bedroom-studio.webp"
+    },
+    "radio tower": {
+      "src": "/api/me/pictures/radio-tower.webp"
+    },
+    "squirrel at a microphone": {
+      "src": "/api/me/pictures/squirrel-at-a-microphone.webp"
+    },
+    "tipped trash can": {
+      "src": "/api/me/pictures/tipped-trash-can.webp"
+    },
+    "cat on a bag": {
+      "src": "/api/me/pictures/cat-on-a-bag.webp"
+    },
+    "milk and a basket": {
+      "src": "/api/me/pictures/milk-and-a-basket.webp"
+    },
+    "folded cookie": {
+      "src": "/api/me/pictures/folded-cookie.webp"
+    },
+    "roast chicken": {
+      "src": "/api/me/pictures/roast-chicken.webp"
+    },
+    "pizza": {
+      "src": "/api/me/pictures/pizza.webp"
+    },
+    "hot pizza box": {
+      "src": "/api/me/pictures/hot-pizza-box.webp"
+    },
+    "toasted bagel": {
+      "src": "/api/me/pictures/toasted-bagel.webp"
+    },
+    "kebabs": {
+      "src": "/api/me/pictures/kebabs.webp"
+    },
+    "stage lights": {
+      "src": "/api/me/pictures/stage-lights.webp"
+    },
+    "electric guitar": {
+      "src": "/api/me/pictures/electric-guitar.webp"
+    },
+    "desert island": {
+      "src": "/api/me/pictures/desert-island.webp"
+    },
+    "blue paint": {
+      "src": "/api/me/pictures/blue-paint.webp"
+    },
+    "magnifying glass": {
+      "src": "/api/me/pictures/magnifying-glass.webp"
+    },
+    "red telephone": {
+      "src": "/api/me/pictures/red-telephone.webp"
+    },
+    "speakers and a controller": {
+      "src": "/api/me/pictures/speakers-and-a-controller.webp"
+    },
+    "cookie on a plate": {
+      "src": "/api/me/pictures/cookie-on-a-plate.webp"
+    },
+    "old computer": {
+      "src": "/api/me/pictures/old-computer.webp"
+    },
+    "summer 1998": {
+      "src": "/api/me/pictures/dino-summer-1998.webp"
+    },
+    "a big roar": {
+      "src": "/api/me/pictures/dino-a-big-roar.webp"
+    },
+    "a promise": {
+      "src": "/api/me/pictures/dino-a-promise.webp"
+    },
+    "unfinished game": {
+      "src": "/api/me/pictures/dino-unfinished-game.webp"
+    },
+    "old computer lamp": {
+      "src": "/api/me/pictures/dino-old-computer-lamp.webp"
+    },
+    "a laughing friend": {
+      "src": "/api/me/pictures/dino-a-laughing-friend.webp"
+    },
+    "moving boxes": {
+      "src": "/api/me/pictures/dino-moving-boxes.webp"
+    },
+    "train window": {
+      "src": "/api/me/pictures/dino-train-window.webp"
+    },
+    "desk at night": {
+      "src": "/api/me/pictures/dino-desk-at-night.webp"
+    },
+    "dinosaur game": {
+      "src": "/api/me/pictures/dino-dinosaur-game.webp"
+    },
+    "two at a desk": {
+      "src": "/api/me/pictures/dino-two-at-a-desk.webp"
+    },
+    "pixel dinosaur": {
+      "src": "/api/me/pictures/dino-pixel-dinosaur.webp"
+    }
+  }
+}

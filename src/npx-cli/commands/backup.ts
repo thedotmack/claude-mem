@@ -149,6 +149,10 @@ async function runBackupList(): Promise<void> {
 }
 
 export async function runBackupCommand(argv: string[] = []): Promise<void> {
+  if (argv.length > 1) {
+    printBackupUsage();
+    process.exit(1);
+  }
   const subCommand = argv[0]?.toLowerCase() ?? 'status';
 
   switch (subCommand) {

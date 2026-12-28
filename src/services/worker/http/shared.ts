@@ -2,6 +2,7 @@
 import { logger } from '../../../utils/logger.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { DatabaseManager } from '../DatabaseManager.js';
+import type { SessionStore } from '../../sqlite/SessionStore.js';
 import type { SessionEventBroadcaster } from '../events/SessionEventBroadcaster.js';
 import type { SessionCompletionHandler } from '../session/SessionCompletionHandler.js';
 import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload, stripMemoryTags } from '../../../utils/tag-stripping.js';
@@ -52,6 +53,12 @@ export interface IngestContext {
   hasPendingGeneratorStart?: (sessionDbId: number) => boolean;
   notifyReviewStackChanged?: () => void;
   ensureGeneratorRunning?: (sessionDbId: number, source: string) => void | Promise<void>;
+  /**
+   * A turn's archive is complete (its reply was archived at Stop). Top of mind's
+   * layer 3 schedules one background check of the turn (top-of-mind/layer3.ts).
+   * Called synchronously and never awaited; it never throws.
+   */
+  onTurnArchived?: (turn: { sessionDbId: number; contentSessionId: string; promptNumber: number; platformSource: string }) => void;
 }
 
 let ctx: IngestContext | null = null;
@@ -620,7 +627,15 @@ export function liveEventTime(eventOccurredAtEpochMs: number | null | undefined,
   return delayMs >= 0 && delayMs <= LIVE_CAPTURE_DELAY_MAX_MS ? eventOccurredAtEpochMs : undefined;
 }
 
+function missingCodexPrompt(
+  store: SessionStore, sessionDbId: number | null, promptNumber: number, platform: string, id: unknown,
+): boolean {
+  return platform === 'codex' && typeof id === 'string' && /^codex-turn:[\w-]{1,128}:[a-f0-9]{64}$/.test(id)
+    && (sessionDbId === null || !store.hasNativePrompt(sessionDbId, promptNumber, id));
+}
+
 export interface ObservationPayload {
+  unconfirmedCodexPromptId?: string;
   contentSessionId: string;
   toolName: string;
   /** Host spelling before semantic normalization, used only for exclusion matching. */
@@ -705,6 +720,9 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
       const telemetryStore = dbManager.getSessionStore();
       const knownSession = telemetryStore.findSessionDbIdByContentSessionId(payload.contentSessionId, platformSource);
       const promptNumber = telemetryStore.getPromptNumberFromUserPrompts(payload.contentSessionId, knownSession ?? undefined, payload.enqueuedAtEpochMs);
+      if (missingCodexPrompt(telemetryStore, knownSession, promptNumber, platformSource, payload.unconfirmedCodexPromptId)) {
+        return { ok: true, status: 'skipped', reason: 'codex_prompt_unavailable' };
+      }
       // Missing prompt capture is not evidence that this turn is public.
       const publicPrompt = knownSession === null ? null
         : telemetryStore.getUserPrompt(payload.contentSessionId, promptNumber, knownSession);
@@ -800,6 +818,10 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   );
   if (!privacy.allow) {
     return { ok: true, status: 'skipped', reason: 'private' };
+  }
+
+  if (missingCodexPrompt(store, sessionDbId, promptNumber, platformSource, payload.unconfirmedCodexPromptId)) {
+    return { ok: true, status: 'skipped', reason: 'codex_prompt_unavailable' };
   }
 
   if (!trackedTool && privacy.prompt.trim() && isPublicWorkStateTurn(store.db, telemetryAttribution)) {
@@ -1010,6 +1032,7 @@ export type SessionIngestOutcome =
   | { status: 'unknown_session' };
 
 export interface SummarizePayload {
+  unconfirmedCodexPromptId?: string;
   transcriptTurn?: TranscriptTurn;
   contentSessionId: string;
   /** Already normalized (normalizePlatformSource). */
@@ -1103,6 +1126,10 @@ export async function ingestSummarize(
     return { status: 'skipped', reason: 'private' };
   }
 
+  if (missingCodexPrompt(store, sessionDbId, promptNumber, platformSource, payload.unconfirmedCodexPromptId)) {
+    return { status: 'skipped', reason: 'codex_prompt_unavailable' };
+  }
+
   const cleanedLastAssistantMessage = payload.lastAssistantMessage
     ? stripMemoryTags(String(payload.lastAssistantMessage))
     : payload.lastAssistantMessage;
@@ -1113,6 +1140,12 @@ export async function ingestSummarize(
   });
   if (privacy.prompt.trim() && cleanedLastAssistantMessage) {
     archiveReply(store.db, settings, { sessionDbId, promptNumber }, cleanedLastAssistantMessage, payload.transcriptTurn);
+    // Layer 3: the turn can be re-read now. Only a turn whose ask wrote a real miss is ever re-observed.
+    try { deps.onTurnArchived?.({ sessionDbId, contentSessionId, promptNumber, platformSource }); }
+    catch (error) {
+      logger.debug('SESSION', 'Top of mind layer 3 could not schedule this turn', { sessionId: sessionDbId },
+        error instanceof Error ? error : new Error(String(error)));
+    }
   }
   if (payload.enqueuedAtEpochMs !== undefined && isExpiredObserverEvent(payload.enqueuedAtEpochMs)) {
     return { status: 'skipped', reason: 'expired_live_capture' };
@@ -1123,8 +1156,9 @@ export async function ingestSummarize(
       sessionManager.setObserverClaudeConfigDir(sessionDbId, observerClaudeConfigDir);
     }
   }
+  const gitHead = sanitizeGitHeadFields(payload.branch, payload.commitSha);
   const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd,
-    sanitizeGitHeadFields(payload.branch, payload.commitSha), privacy.prompt);
+    gitHead, privacy.prompt);
   if (queuedMessageId === 0) return { status: 'skipped', reason: 'live_buffer_limit' };
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();
@@ -1144,7 +1178,7 @@ export async function ingestSummarize(
         // The session's own mode (project or GStack), so its concepts match what startup reads back.
         mode: () => resolveSessionMode(sessionManager.getSession?.(sessionDbId)),
       },
-      { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage },
+      { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage, gitHead },
     ).catch(error => {
       logger.warn('SESSION', 'Conversation observation skipped after an error', { sessionId: sessionDbId },
         error instanceof Error ? error : new Error(String(error)));
