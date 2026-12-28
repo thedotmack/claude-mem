@@ -27,12 +27,10 @@ env:
 
 jobs:
   build:
-    name: typecheck · build · test · bundle-size
+    name: typecheck · build · lint · smoke · bundle-size
     runs-on: ubuntu-latest
-    # The slowest steps measured on 2026-12-22 add up to about 22 minutes without the integration lane, which has
-    # its own job below: npm install 4.2, apt 3.4, fast lane 13.2, the rest 1. With both lanes in this job, main's
-    # run on 7d7df56a7 hit this deadline. The deadline only stops a hung run.
-    timeout-minutes: 35
+    # Fast lane runs in parallel via the sharded `test-fast` matrix job below.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -48,11 +46,19 @@ jobs:
           bun-version: 1.4.4
 
       # The repo intentionally gitignores package-lock.json (.gitignore), so
-      # `cache: 'npm'` and `npm ci` (both require a committed lockfile) cannot
-      # be used here — matches windows.yml / npm-publish.yml, which install the
-      # same way.
+      # `actions/setup-node`'s `cache: 'npm'` and `npm ci` cannot be used.
+      # Caching ~/.npm by package.json hash avoids re-downloading tarballs on
+      # every job while preserving full `npm install` resolution and scripts.
+      - name: Cache npm download cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: npm-cache-${{ runner.os }}-node20-${{ hashFiles('package.json') }}
+          restore-keys: |
+            npm-cache-${{ runner.os }}-node20-
+
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --prefer-offline --no-audit --no-fund
 
       # zsh: the Endless-mode harness scripts are zsh, and
       # tests/scripts/endless-mode-validation.test.ts runs them.
@@ -117,9 +123,6 @@ jobs:
           npm run lint:hook-io
           npm run lint:spawn-env
 
-      - name: Test (fast lane)
-        run: bun scripts/test-lanes.ts fast
-
       # openclaw's suite lives outside tests/ (openclaw/src/index.test.ts), so
       # the scoped step above no longer reaches it — run it explicitly.
       - name: Test (openclaw)
@@ -143,12 +146,14 @@ jobs:
       - name: Test (Goose plugin, Python)
         run: python3 -B -m unittest discover -s integrations/goose-plugin/tests -v
 
-  integration:
-    name: integration lane (real Chrome · grammar builds · installs)
+  test-fast:
+    name: fast lane (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    # The slowest steps measured on 2026-12-22 add up to about 23 minutes (npm install 4.2, apt 3.4, build 0.5,
-    # the lane 14.6), plus a quarter for a slower runner. The deadline only stops a hung run.
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -163,12 +168,64 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # The repo intentionally gitignores package-lock.json (.gitignore), so
-      # `cache: 'npm'` and `npm ci` (both require a committed lockfile) cannot
-      # be used here — matches windows.yml / npm-publish.yml, which install the
-      # same way.
+      - name: Cache npm download cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: npm-cache-${{ runner.os }}-node20-${{ hashFiles('package.json') }}
+          restore-keys: |
+            npm-cache-${{ runner.os }}-node20-
+
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --prefer-offline --no-audit --no-fund
+
+      - name: Install Fish, zsh and ripgrep for hook, harness and regression tests
+        run: |
+          sudo apt-get update && sudo apt-get install -y fish zsh ripgrep
+          fish --version
+          zsh --version
+          rg --version
+
+      - name: Build
+        run: npm run build
+
+      - name: Test (fast lane shard ${{ matrix.shard }}/4)
+        run: bun scripts/test-lanes.ts fast --shard=${{ matrix.shard }}/4
+
+  integration:
+    name: integration lane (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    # 4 interleaved shards split the ~14.2m integration lane (~267 files, 74 browser tests)
+    # across parallel runners to cut critical-path wall time.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
+      - name: Install Bun (worker runtime + test runner)
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Cache npm download cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: npm-cache-${{ runner.os }}-node20-${{ hashFiles('package.json') }}
+          restore-keys: |
+            npm-cache-${{ runner.os }}-node20-
+
+      - name: Install dependencies
+        run: npm install --prefer-offline --no-audit --no-fund
 
       - name: Install Fish and ripgrep for regression tests
         run: |
@@ -203,12 +260,12 @@ jobs:
       - name: Warm Chrome
         run: time google-chrome --headless --no-sandbox --disable-gpu --dump-dom about:blank
 
-      - name: Test (integration lane)
+      - name: Test (integration lane shard ${{ matrix.shard }}/4)
         env:
           CLAUDE_MEM_TEST_PGVECTOR: '1'
           CLAUDE_MEM_TEST_HOOKS_MODULE_ENGINE: '1'
           CLAUDE_MEM_TEST_HOOKS_MODULE_OLDER_CLAUDE: ${{ runner.temp }}/claude-code-2.1.287/node_modules/.bin/claude
-        run: bun scripts/test-lanes.ts integration
+        run: bun scripts/test-lanes.ts integration --shard=${{ matrix.shard }}/4
 
   sync-hub:
     name: sync-hub worker (DO anti-pattern grep · vitest · WS suite)
@@ -293,8 +350,16 @@ jobs:
         with:
           bun-version: 1.4.4
 
+      - name: Cache npm download cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: npm-cache-${{ runner.os }}-node20-${{ hashFiles('package.json') }}
+          restore-keys: |
+            npm-cache-${{ runner.os }}-node20-
+
       - name: Install repository dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --prefer-offline --no-audit --no-fund
 
       - name: Install sync-api dependencies
         working-directory: services/sync-api
@@ -373,8 +438,16 @@ jobs:
         with:
           bun-version: 1.4.4
 
+      - name: Cache npm download cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: npm-cache-${{ runner.os }}-node20-${{ hashFiles('package.json') }}
+          restore-keys: |
+            npm-cache-${{ runner.os }}-node20-
+
       - name: Install repository dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --prefer-offline --no-audit --no-fund
 
       - name: bm25 and hybrid search, vector writes and backfill
         env:
@@ -407,9 +480,17 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # See note in the build job: no committed root lockfile, so npm install.
+      # See note in the build job: no committed root lockfile, so cache ~/.npm + npm install.
+      - name: Cache npm download cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: npm-cache-${{ runner.os }}-node20-${{ hashFiles('package.json') }}
+          restore-keys: |
+            npm-cache-${{ runner.os }}-node20-
+
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --prefer-offline --no-audit --no-fund
 
       # Run the frozen-lockfile drift check against the COMMITTED tree BEFORE
       # `npm run build` regenerates plugin/package.json + plugin/bun.lock (via
@@ -467,9 +548,17 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # See note in the build job: no committed lockfile, so npm install.
+      # See note in the build job: no committed lockfile, so cache ~/.npm + npm install.
+      - name: Cache npm download cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: npm-cache-${{ runner.os }}-node20-${{ hashFiles('package.json') }}
+          restore-keys: |
+            npm-cache-${{ runner.os }}-node20-
+
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --prefer-offline --no-audit --no-fund
 
       - name: Verify Docker is available
         run: docker compose version

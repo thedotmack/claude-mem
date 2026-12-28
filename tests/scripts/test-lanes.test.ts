@@ -2,8 +2,11 @@ import { describe, expect, it } from 'bun:test';
 import {
   WINDOWS_COMMAND_LINE_CHARACTER_LIMIT,
   commandLineLength,
+  extractShardArgs,
   filesForLane,
+  parseShardSpec,
   runTestFilesInBatches,
+  selectShardFiles,
   splitTestFilesIntoCommandLineBatches,
 } from '../../scripts/test-lanes';
 
@@ -63,5 +66,47 @@ describe('test-lanes command-line batching', () => {
 
   it('passes when every batch passes', async () => {
     expect(await runTestFilesInBatches([['./a'], ['./b']], async () => 0)).toBe(0);
+  });
+});
+
+describe('test-lanes sharding', () => {
+  it('parses valid --shard=i/n and --shard i/n forms and forwards other bun args', () => {
+    expect(parseShardSpec('2/4')).toEqual({ index: 2, total: 4 });
+    expect(extractShardArgs(['--shard=1/4', '--timeout', '20000'])).toEqual({
+      shard: { index: 1, total: 4 },
+      bunArgs: ['--timeout', '20000'],
+    });
+    expect(extractShardArgs(['--coverage', '--shard', '3/4'])).toEqual({
+      shard: { index: 3, total: 4 },
+      bunArgs: ['--coverage'],
+    });
+    expect(extractShardArgs(['--timeout', '20000'])).toEqual({
+      shard: null,
+      bunArgs: ['--timeout', '20000'],
+    });
+  });
+
+  it('rejects out-of-range, malformed, or duplicate --shard values', () => {
+    expect(() => parseShardSpec('0/4')).toThrow(/invalid --shard/);
+    expect(() => parseShardSpec('5/4')).toThrow(/exceeds total/);
+    expect(() => parseShardSpec('1/0')).toThrow(/invalid --shard/);
+    expect(() => parseShardSpec('abc')).toThrow(/invalid --shard/);
+    expect(() => extractShardArgs(['--shard'])).toThrow(/requires a value/);
+    expect(() => extractShardArgs(['--shard=1/2', '--shard=2/2'])).toThrow(/duplicate/);
+  });
+
+  it('partitions every real fast and integration lane file across 4 shards with zero overlap or drops', () => {
+    for (const lane of ['fast', 'integration'] as const) {
+      const allFiles = filesForLane(lane);
+      const shards = [1, 2, 3, 4].map(index => selectShardFiles(allFiles, { index, total: 4 }));
+      const combined = shards.flat();
+
+      expect(combined.length).toBe(allFiles.length);
+      expect(new Set(combined).size).toBe(allFiles.length);
+      expect([...combined].sort()).toEqual(allFiles);
+      for (const shard of shards) {
+        expect(shard.length).toBeGreaterThan(0);
+      }
+    }
   });
 });
