@@ -165,7 +165,10 @@ export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncB
   if (account?.memories != null) parts.push(plural(account.memories, 'memory', 'memories'));
   if (account?.devices != null && account.devices > 0) parts.push(plural(account.devices, 'computer'));
   const lastSync = local?.lastSyncAt ?? (account?.lastSyncAt ? Date.parse(account.lastSyncAt) : null);
-  if (lastSync !== null && !stateWord && stuck === 0) parts.push(`synced ${syncedAgo(lastSync, now)}`);
+  // Prompt or workspace traffic can update the sync clock before the first saved memory.
+  if (account?.plan === 'trial' && account.memories === 0 && !stateWord && stuck === 0) {
+    parts.push('Waiting for a saved memory');
+  } else if (lastSync !== null && !stateWord && stuck === 0) parts.push(`synced ${syncedAgo(lastSync, now)}`);
   if (account?.plan === 'trial' && account.trial) {
     if (!account.trial.cardSaved && account.trial.addCardUrl) parts.push(`Add a card, $0 today: ${account.trial.addCardUrl}`);
     else if (account.trial.cardSaved) parts.push('card saved');
