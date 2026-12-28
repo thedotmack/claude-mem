@@ -259,6 +259,9 @@ export function readSharing(dir: string): Sharing | null {
 }
 export function writeSharing(dir: string, next: Sharing): void {
   if (!isStarted(dir)) throw new Error('The folder is gone.');
+  // A folder from before sharing has our .gitignore without this file, and the file holds a key.
+  const ignore = join(dir, '.gitignore'), lines = readIfThere(ignore);
+  if (/^page\.json\r?$/m.test(lines) && !/^sharing\.json\r?$/m.test(lines)) writeTextFileAtomic(ignore, `${lines.replace(/\n*$/, '\n')}sharing.json\n`, { mode: FILE_MODE });
   writeJsonFileAtomic(join(dir, 'sharing.json'), next, { mode: FILE_MODE });
 }
 
