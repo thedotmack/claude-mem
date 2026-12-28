@@ -1,0 +1,41 @@
+ 47 pass
+ 1 skip
+ 0 fail
+ 186 expect() calls
+Ran 48 tests across 3 files. [2.39s]
+[SETTINGS] Created settings file with defaults: D:\a\_temp\look\data\settings.json
+Good. “The missing sock” runs 13 seconds in 3 scenes. It’s on your page, at the end of the story.
+check said 0
+me.md
+page.json
+*.film
+ready after 4s
+chrome 1280 version 159.0.8154.59
+chrome 1280 playing {"at":0,"audio":"running","box":[337,599],"clock":3.5207256235827664,"length":12.93,"playing":true,"says":"","spill":-15,"view":[1028,637]}
+chrome 1280 later {"at":3.64,"audio":"running","box":[337,599],"clock":6.6321995464852606,"length":12.93,"playing":true,"says":"","spill":-15,"view":[1028,637]}
+chrome 1280 seen [[2587,0],[3250,0],[4000,0],[4751,0],[5501,0],[6292,3.64],[7002,3.64],[7751,3.64]] widths, ours and the system font: [639,937,855,928]
+chrome 1280 saved 19596379 bytes in 134 s
+chrome 1280 back on the card: true
+chrome 1280 spill at the end: -15 Watch again | Watch it as a film | Share | Fix something
+edge 1280 version 159.0.4402.55
+edge 1280 playing {"at":0,"audio":"running","box":[343,610],"clock":3.5207256235827664,"length":12.93,"playing":true,"says":"","spill":-15,"view":[1020,649]}
+edge 1280 later {"at":3.65,"audio":"running","box":[343,610],"clock":6.640907029478458,"length":12.93,"playing":true,"says":"","spill":-15,"view":[1020,649]}
+edge 1280 seen [[1217,0],[1750,0],[2501,0],[3251,0],[4001,0],[4936,3.65],[5501,3.65],[6251,3.65]] widths, ours and the system font: [639,937,855,928]
+edge 1280 saved 19586450 bytes in 130 s
+edge 1280 back on the card: true
+edge 1280 spill at the end: -15 Watch again | Watch it as a film | Share | Fix something
+firefox 1280 version 162.0
+firefox 1280 playing {"at":0,"audio":"suspended","box":[406,721],"clock":0,"length":12.93,"playing":false,"says":"This browser has no WebGL 2, so the films can’t be painted here.","spill":0,"view":[1264,767]}
+firefox 1280 later {"at":0,"audio":"suspended","box":[406,721],"clock":0,"length":12.93,"playing":false,"says":"This browser has no WebGL 2, so the films can’t be painted here.","spill":0,"view":[1264,767]}
+firefox 1280 DID NOT PLAY
+firefox 1280 seen [] widths, ours and the system font: [639,937,855,928]
+firefox 1280 did not save: This browser has no WebGL 2, so the films can’t be painted here.
+firefox 1280 back on the card: true
+firefox 1280 spill at the end: 0 Watch again | Watch it as a film | Share | Fix something
+chrome 500 version 159.0.8154.59
+chrome 500 playing {"at":0,"audio":"running","box":[358,637],"clock":3.5207256235827664,"length":12.93,"playing":true,"says":"","spill":-15,"view":[500,637]}
+chrome 500 later {"at":3.64,"audio":"running","box":[358,637],"clock":6.6321995464852606,"length":12.93,"playing":true,"says":"","spill":-15,"view":[500,637]}
+chrome 500 seen [[1037,0],[1751,0],[2502,0],[3251,0],[4001,0],[4751,3.64],[5501,3.64],[6251,3.64]] widths, ours and the system font: [639,937,855,928]
+chrome 500 saved 19633083 bytes in 131 s
+chrome 500 back on the card: true
+chrome 500 spill at the end: -15 Watch again | Watch it as a film | Share | Fix something
