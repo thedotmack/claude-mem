@@ -35,7 +35,7 @@ Before writing, review the full arc of this conversation. The handoff must be us
 
 6. **Next Steps** — Concrete, ordered actions for the fresh agent to take. Be specific: file paths, function names, commands to run. The fresh agent should be able to start on step 1 immediately.
 
-7. **Key Constraints and Context** — Any non-obvious constraints: environment specifics, user preferences expressed during this session, things the user explicitly said NOT to do, external dependencies, performance requirements, etc.
+7. **Key Constraints and Context** — Any non-obvious constraints: environment specifics, user preferences expressed during this session, things the user ruled out, external dependencies, performance requirements, etc. Say whose each one is. Quote the user's words for theirs, leaving out any password or key, and name the task they said it about. Mark your own choices as yours, so the fresh agent knows they can change.
 
 8. **Memory Pointers** — If claude-mem's search tools are available, use Smart search: run `search` for this task's key terms, inspect `timeline` around relevant results, then fetch only selected records with `get_observations`. List the few observation IDs that matter most (a decision, the root cause, a failed approach), so the fresh agent can retrieve those records. Also list one or two `search` queries worth re-running. Skip this section if the tools are not available.
 
@@ -99,8 +99,9 @@ Use this structure:
 
 ## Key Constraints
 
-- [Non-obvious constraint or preference the user expressed]
-- [Things explicitly ruled out]
+- [The user said: "their words" (about which task)]
+- [The agent chose: what and why, open to change]
+- [A fact of the environment, and how you know]
 
 ## Memory Pointers
 

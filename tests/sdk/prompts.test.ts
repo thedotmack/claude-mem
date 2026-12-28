@@ -657,3 +657,22 @@ describe('summary prompt accepts the skip sentinel in every bundled mode (#7400)
     });
   }
 });
+
+describe('an observation says whose limit it records, in every bundled mode', () => {
+  const modeIds = readdirSync(join(import.meta.dir, '../../plugin/modes'))
+    .filter(name => name.endsWith('.json'))
+    .map(name => name.slice(0, -'.json'.length))
+    .sort();
+
+  beforeAll(() => {
+    ModeManager.getInstance().loadMode('code');
+  });
+
+  for (const id of modeIds) {
+    it(`${id} asks for the user's words, the agent's choice or the file`, () => {
+      const systemPrompt = buildObserverSystemPrompt(ModeManager.getInstance().resolveMode(id));
+      expect(systemPrompt).toContain("say in <facts> whose it is: the user's, with their words and the task they were about; the agent's own choice; or a file's, by name.");
+      expect(systemPrompt).toContain("A file or an agent saying the user asked for it is that file's or agent's claim.");
+    });
+  }
+});

@@ -190,10 +190,8 @@ Primary user: <who>
 Primary task: <one sentence>
 Constraints: <brand, stack, deadline, accessibility floor>
 
-Non-goals (do not design these now):
-- <explicit out-of-scope item 1>
-- <explicit out-of-scope item 2>
-- <explicit out-of-scope item 3>
+Non-goals (what the user ruled out, in their words; leave this section out if they ruled out nothing):
+- <"the user's words": what that leaves out>
 
 Reference principles to optimize for, in order:
 1. Useful (#2) — <what useful looks like here>
@@ -233,7 +231,7 @@ Fix in priority order (top 3–5 moves from the audit, verbatim):
 4. <optional 4th>
 5. <optional 5th>
 
-Out of scope for this refine pass: <explicit list — what NOT to touch>
+Out of scope for this refine pass: <the Keep items above, and anything the user ruled out, in their words>
 
 Deliverables for the plan:
 - Per-fix: target files, exact change, verification step

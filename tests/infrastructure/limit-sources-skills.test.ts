@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+// An agent once copied a limit nobody asked for into a plan. A reviewer saw it
+// had no words of the user's behind it and kept it, and the code review passed
+// because it checked the code against that plan. These skills close both gaps.
+const skill = (name: string) =>
+  readFileSync(join(import.meta.dir, '../../plugin/skills', name, 'SKILL.md'), 'utf8');
+
+describe('every limit in planned work has a source', () => {
+  it('make-plan carries the user\'s words and takes out a limit with no source', () => {
+    const text = skill('make-plan');
+    expect(text).toContain('Copy what the user asked for, word for word');
+    expect(text).toContain('A limit with no source comes out of the plan.');
+    expect(text).toContain('it doesn\'t become a question for the user');
+  });
+
+  it('do checks the code against the user\'s words, without the plan', () => {
+    const check = skill('do').split('\n').find(line => line.includes('**Limits check**')) ?? '';
+    expect(check).toContain('the user\'s words and the diff');
+    expect(check).toContain('Leave the plan out');
+    expect(check).toContain('A limit with no source comes out of the code');
+    // Verification runs on the code that is committed, so it follows the limits check.
+    expect(skill('do').indexOf('**Limits check**')).toBeLessThan(skill('do').indexOf('**Run verification checklist**'));
+  });
+
+  it('handoff keeps the user\'s limits apart from the agent\'s', () => {
+    const text = skill('handoff');
+    expect(text).toContain('- [The user said: "their words" (about which task)]');
+    expect(text).toContain('- [The agent chose: what and why, open to change]');
+  });
+});
