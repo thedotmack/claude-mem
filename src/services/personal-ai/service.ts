@@ -8,19 +8,22 @@ import { PEOPLE, parts, readChoices, readMe, type Menu } from '../../../plugin/u
 import menuJson from '../../../plugin/ui/personal-ai/menu.json';
 import { logger } from '../../utils/logger.js';
 import {
-  editJson, isStarted, patchPage, readState, readText, savePhoto, savePicture, startFolder, watchFolder, writeText,
+  editJson, isStarted, patchPage, readSharing, readState, readText, savePhoto, savePicture, startFolder, watchFolder, writeSharing, writeText,
   type PersonalAiState, type PersonalAiText, type TextFile,
 } from './folder.js';
 import { createPainter, isPainting, paintColor, toPaint, type Painting } from './painting.js';
 import { createPhotoSearch } from './photo-search.js';
 import { cleanLook, PAINTING_SOURCES, savedLook, type FoundPhoto, type PaintedPicture, type PaintingSource, type PictureStore, type Scene } from './pictures.js';
 import { createPlanPictures } from './plan-pictures.js';
+import { createSharing } from './sharing.js';
 import type { SyncResult, TopOfMindLink } from './top-of-mind-link.js';
 
 /** The page waits this long for the answers about ChatGPT and the cmem.ai plan, then hears them from the watcher. */
 const CAN_WAIT_MS = 800;
 /** A few picks in a row become one update of top of mind. */
 const REFRESH_WAIT_MS = 1_500;
+/** How long until what is public is checked again against the locks: soon when my-space.ai couldn't be reached. */
+const SHARING_WAIT_MS = { behind: 3 * 60_000, inStep: 15 * 60_000 };
 
 type Can = Awaited<ReturnType<ReturnType<typeof createPainter>['can']>> & {
   /** Pictures left this month on a paid cmem.ai plan. Null without one. */
@@ -48,6 +51,8 @@ export interface PersonalAiServiceDependencies {
   painter?: (store: PictureStore, onChange: () => void) => ReturnType<typeof createPainter>;
   planPictures?: (store: PictureStore) => ReturnType<typeof createPlanPictures>;
   refreshWaitMs?: number;
+  /** What the owner put on my-space.ai. */
+  sharing?: typeof createSharing;
 }
 
 export const PERSONAL_AI_MENU = menuJson as Menu;
@@ -158,6 +163,35 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
     catch (error) { logger.warn('WORKER', 'Personal AI could not reach top of mind', { what, error: error instanceof Error ? error.name : 'unknown' }); }
   };
 
+  /* ---------- what is public follows the locks ---------- */
+
+  const sharing = (dependencies.sharing ?? createSharing)({
+    file: { read: () => readSharing(dir()), write: next => writeSharing(dir(), next) },
+    state: () => readState(dir()), menu: PERSONAL_AI_MENU,
+  });
+  let checkSoon: ReturnType<typeof setTimeout> | null = null, checking: Promise<void> | null = null, checkAgain = false, closed = false;
+  /** One check at a time. While anything is up it keeps checking, because the owner can also change a lock in their own editor. */
+  const checkSharing = (): Promise<void> => {
+    if (checkSoon) clearTimeout(checkSoon);
+    checkSoon = null;
+    if (checking) { checkAgain = true; return checking; }
+    return checking = (async () => {
+      let inStep = true;
+      do {
+        checkAgain = false;
+        // The kind of error only, as above.
+        try { inStep = await sharing.keepInStep(); }
+        catch (error) { inStep = false; logger.warn('WORKER', 'Personal AI could not check what is public', { error: error instanceof Error ? error.name : 'unknown' }); }
+      } while (checkAgain && !closed);
+      checking = null;
+      if (!closed && isStarted(dir()) && sharing.any()) {
+        checkSoon = setTimeout(checkSharing, inStep ? SHARING_WAIT_MS.inStep : SHARING_WAIT_MS.behind);
+        checkSoon.unref?.();
+      }
+    })();
+  };
+  if (isStarted(dir()) && sharing.any()) void checkSharing();
+
   const picturesChoice = (): string | null => readChoices(readText(dir(), 'choices').text, PERSONAL_AI_MENU).pictures;
 
   return {
@@ -182,7 +216,7 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
 
     writeFile(name: TextFile, next: { text: string; rev?: string }): ReturnType<typeof writeText> {
       const done = writeText(dir(), name, next);
-      if (done.ok) refreshTopOfMind();
+      if (done.ok) { refreshTopOfMind(); void checkSharing(); }
       return done;
     },
 
@@ -231,6 +265,26 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
     },
     syncOff: (): number => topOfMind.off(),
 
+    /** Sharing on my-space.ai. Null means sharing.json can't be read, or the story is locked. */
+    sharing: {
+      /** The page asks this right after a post too, so a lock made just before it still counts. */
+      look: async () => {
+        if (isStarted(dir()) && sharing.any()) await checkSharing();
+        return sharing.look();
+      },
+      ready: (what: Parameters<typeof sharing.ready>[0]) => {
+        const ready = sharing.ready(what);
+        if (ready) void checkSharing(); // from now on
+        return ready;
+      },
+      like: async (id: string, on: boolean) => {
+        const done = await sharing.like(id, on);
+        if (!done) void checkSharing(); // it comes off as soon as my-space.ai answers
+        return done;
+      },
+      takeDown: (story: string) => sharing.takeDown(story),
+    },
+
     /** Calls back after anything changes. Null when there's no folder to watch. */
     watch(listener: () => void): (() => void) | null {
       const now = dir();
@@ -239,6 +293,7 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
         const stop = isStarted(now) ? watchFolder(now, () => {
           // A folder that was taken away is watched anew once it's back.
           if (!isStarted(now)) stopWatching();
+          else if (sharing.any()) void checkSharing();
           tell();
         }) : null;
         if (!stop) return null;
@@ -250,6 +305,8 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
 
     async close(): Promise<void> {
       if (refreshSoon) refreshNow(); // a lock made a moment ago still counts
+      closed = true;
+      if (checkSoon) clearTimeout(checkSoon);
       listeners.clear();
       stopWatching();
       if (isPainting(painter.state())) await painter.cancel();

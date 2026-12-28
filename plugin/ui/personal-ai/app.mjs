@@ -1,6 +1,7 @@
 import * as d from './data.mjs';
 import { MARK, UNMARK, PEOPLE, parts, plain } from './core.mjs';
 import { drawing, key } from './looks.mjs';
+import { page as publicPage, share } from './share.mjs';
 const { db } = d;
 const $ = (s, r = document) => r.querySelector(s);
 /* h('div.a', {props}, kids): builds elements, so saved text is never read as markup */
@@ -97,11 +98,13 @@ function route() {
 addEventListener('hashchange', route);
 
 function stories() {
-  if (!db.stories.length) return [h('h1', null, 'Your stories'), h('div.empty.blank', null, h('p', null, 'No stories yet. Type ', h('b', null, '/me'), ' in Claude and ask it to find one. It only looks where you’ve opened an eye.'), h('a.btn', { href: '#privacy' }, icon('eye'), 'See what’s open'))];
+  const mine = !db.example && h('div.row', { style: 'margin-top:24px' }, h('button.btn.quiet', { 'data-f': 'public', onclick: publicPage }, 'Your public page'));
+  if (!db.stories.length) return [h('h1', null, 'Your stories'), h('div.empty.blank', null, h('p', null, 'No stories yet. Type ', h('b', null, '/me'), ' in Claude and ask it to find one. It only looks where you’ve opened an eye.'), h('a.btn', { href: '#privacy' }, icon('eye'), 'See what’s open')), mine];
   return [h('h1', null, 'Your stories'), h('p.lead', null, 'Polaroids are your real photos. Everything else is a picture that fits.'),
     h('div.covers', null, db.stories.map((s, i) => h('button.cover' + (i ? '' : '.first') + (db.page.seen[s.id] ? '.seen' : ''),
       { style: `--deep:${s.deep};--pop:${s.pop}`, 'data-f': 's-' + s.id, onclick: () => play(i), 'aria-label': `${s.title}, ${s.when}, ${s.cards.length} cards` },
-      picture(s.cover, s.deep, s.pop), h('span.t', null, h('span.bars', null, s.cards.map(() => h('i'))), h('b', null, s.title), h('small', null, s.when))))), credits(db.stories.map(s => s.cover))];
+      picture(s.cover, s.deep, s.pop), h('span.t', null, h('span.bars', null, s.cards.map(() => h('i'))), h('b', null, s.title), h('small', null, s.when))))), credits(db.stories.map(s => s.cover)),
+    mine];
 }
 
 /* ---------- people ---------- */
@@ -385,7 +388,7 @@ function finale(s) {
   const area = h('textarea', { value: old, maxLength: 1000, 'aria-label': 'What to fix' });
   const form = h('div', { hidden: !old }, h('label', null, 'What should change?', area), h('button.btn', { style: 'margin-top:10px', onclick: () => saved(d.note(s.id, area.value.trim()), 'Noted for the next version') }, 'Save the note'));
   return h('div.fin', null, h('h2', null, s.title), s.thanks && h('p.thanks', null, s.thanks.before, web(s.thanks.link) ? h('a', { href: s.thanks.link, target: '_blank', rel: 'noopener' }, s.thanks.name) : s.thanks.name, s.thanks.after), cast.length ? h('div.cast', null, cast.map(e => h('button', { onclick: () => { V.close(); location.hash = 'people'; route(); sheet(e.id); } }, own(e) ? h('img', { src: d.pictureUrl(own(e)), alt: '' }) : picture(lookOf(e), ...colorsOf(e.id), { square: true }), e.name))) : null,
-    h('div.row', null, h('button.btn', { onclick: () => { ci = 0; card(); } }, 'Watch again'), h('button.btn', { style: 'background:#ffffff24;color:#fff', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) area.focus(); } }, 'Fix something')), form,
+    h('div.row', null, h('button.btn', { onclick: () => { ci = 0; card(); } }, 'Watch again'), !db.example && h('button.btn', { onclick: () => share(s) }, 'Share'), h('button.btn', { style: 'background:#ffffff24;color:#fff', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) area.focus(); } }, 'Fix something')), form,
     db.stories.length > 1 && h('button.next', { style: `--nd:${nx.deep};--np:${nx.pop}`, onclick: () => play((si + 1) % db.stories.length) }, picture(nx.cover, nx.deep, nx.pop), h('span', null, h('small', null, 'Next story'), h('b', null, nx.title))));
 }
 V.addEventListener('keydown', e => {
