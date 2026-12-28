@@ -3207,6 +3207,10 @@ async function completeUpdateProviderSetup(options: InstallOptions, version: str
   return null;
 }
 
+function hasExternalWorkerUrl(persisted: Record<string, unknown>): boolean {
+  return typeof persisted.CLAUDE_MEM_WORKER_URL === 'string' && persisted.CLAUDE_MEM_WORKER_URL.trim().length > 0;
+}
+
 /** Exported for the non-interactive contract tests; not part of the CLI surface. */
 export function validateNonInteractiveProvider(
   options: InstallOptions,
@@ -3247,6 +3251,12 @@ export function validateNonInteractiveProvider(
       options.provider = persistedProvider;
       options.providerSource = 'persisted';
       log.info(`Non-interactive run: keeping the configured provider (${persistedProvider}).`);
+      return;
+    }
+    if (options.update && hasExternalWorkerUrl(persisted)) {
+      options.provider = 'claude';
+      options.providerSource = 'persisted';
+      log.info('Keeping client-only settings: worker is managed externally.');
       return;
     }
     options.provider = 'claude';
@@ -3509,7 +3519,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     const provider = persisted.CLAUDE_MEM_PROVIDER;
     const legacyDefault = provider === undefined && !savedSetup.install
       && existsSync(join(marketplaceDirectory(), 'plugin', '.claude-plugin', 'plugin.json'));
-    if ((isInteractive && isPersistedProvider(provider)) || legacyDefault) {
+    const externalWorkerClient = provider === undefined && hasExternalWorkerUrl(persisted);
+    if ((isInteractive && isPersistedProvider(provider)) || legacyDefault || externalWorkerClient) {
       options.provider = isPersistedProvider(provider) ? provider : 'claude';
       options.providerSource = 'persisted';
     }

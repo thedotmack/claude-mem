@@ -36,8 +36,8 @@ const ENV_KEYS = [
 ];
 
 /** The provider step of `npx claude-mem update`. */
-async function runUpdateProviderStep(): Promise<{ provider: string; options: InstallOptions }> {
-  const options: InstallOptions = {};
+async function runUpdateProviderStep(overrides: Partial<InstallOptions> = {}): Promise<{ provider: string; options: InstallOptions }> {
+  const options: InstallOptions = { update: true, ...overrides };
   validateNonInteractiveProvider(options, createInstallSummary());
   const provider = await promptProvider(options, null, '0.0.0-test');
   return { provider, options };
@@ -171,5 +171,69 @@ describe('npx claude-mem update keeps the configured provider', () => {
     process.env.CLAUDE_MEM_OPENROUTER_API_KEY = 'sk-or-v1-exported';
 
     expect((await runUpdateProviderStep()).provider).toBe('openrouter');
+  });
+
+  it('skips provider and cloud-sync writes on update for a client-only external worker without CLAUDE_MEM_PROVIDER', async () => {
+    const before = writeSettings({
+      CLAUDE_MEM_RUNTIME: 'worker',
+      CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:37700',
+      CLAUDE_MEM_WORKER_AUTOSTART: 'false',
+      CLAUDE_MEM_AUTO_UPDATE: 'false',
+      CLAUDE_MEM_CONTEXT_PROJECTS: 'all',
+    });
+
+    const { options } = await runUpdateProviderStep({ update: true });
+
+    expect(options.providerSource).toBe('persisted');
+    expect(readFileSync(USER_SETTINGS_PATH, 'utf-8')).toBe(before);
+    expect(existsSync(process.env.CLAUDE_MEM_ENV_FILE!)).toBe(false);
+  });
+
+  it('applies explicit --provider claude on update even when CLAUDE_MEM_WORKER_URL is configured', async () => {
+    writeSettings({
+      CLAUDE_MEM_RUNTIME: 'worker',
+      CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:37700',
+      CLAUDE_MEM_WORKER_AUTOSTART: 'false',
+    });
+
+    const { provider, options } = await runUpdateProviderStep({
+      update: true,
+      provider: 'claude',
+      providerSource: 'flag',
+    });
+
+    expect(provider).toBe('claude');
+    expect(options.providerSource).toBe('flag');
+    const saved = JSON.parse(readFileSync(USER_SETTINGS_PATH, 'utf-8'));
+    expect(saved.CLAUDE_MEM_PROVIDER).toBe('claude');
+  });
+
+  it('keeps default provider behavior on update when WORKER_AUTOSTART is false without CLAUDE_MEM_WORKER_URL', async () => {
+    writeSettings({
+      CLAUDE_MEM_RUNTIME: 'worker',
+      CLAUDE_MEM_WORKER_AUTOSTART: 'false',
+    });
+
+    const { provider, options } = await runUpdateProviderStep({ update: true });
+
+    expect(provider).toBe('claude');
+    expect(options.providerSource).toBe('default');
+    const saved = JSON.parse(readFileSync(USER_SETTINGS_PATH, 'utf-8'));
+    expect(saved.CLAUDE_MEM_PROVIDER).toBe('claude');
+  });
+
+  it('keeps default provider behavior on fresh install even when CLAUDE_MEM_WORKER_URL is present', async () => {
+    writeSettings({
+      CLAUDE_MEM_RUNTIME: 'worker',
+      CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:37700',
+      CLAUDE_MEM_WORKER_AUTOSTART: 'false',
+    });
+
+    const { provider, options } = await runUpdateProviderStep({ update: false });
+
+    expect(provider).toBe('claude');
+    expect(options.providerSource).toBe('default');
+    const saved = JSON.parse(readFileSync(USER_SETTINGS_PATH, 'utf-8'));
+    expect(saved.CLAUDE_MEM_PROVIDER).toBe('claude');
   });
 });
