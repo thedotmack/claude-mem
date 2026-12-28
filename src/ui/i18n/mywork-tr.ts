@@ -1356,4 +1356,10 @@ export const myworkTr: Record<string, string> = {
   "Personal app · off by default": "Kişisel uygulama · varsayılan olarak kapalı",
   "Developer tools": "Geliştirici araçları",
   "Personal apps (excluded by default)": "Kişisel uygulamalar (varsayılan olarak hariç)",
+  "{count} collision": "{count} çakışma",
+  "{count} collisions": "{count} çakışma",
+  "No open tasks": "Açık görev yok",
+  "{count} team alert": "{count} ekip uyarısı",
+  "{count} team alerts": "{count} ekip uyarısı",
+  "Page {page} of {total}": "Sayfa {page} / {total}",
 };

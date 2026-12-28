@@ -1375,4 +1375,10 @@ export const myworkRu: Record<string, string> = {
   'Personal app · off by default': 'Личное приложение · выкл. по умолчанию',
   'Developer tools': 'Инструменты разработки',
   'Personal apps (excluded by default)': 'Личные приложения (исключены по умолчанию)',
+  '{count} collision': '{count} столкновение',
+  '{count} collisions': 'Столкновений: {count}',
+  'No open tasks': 'Нет открытых задач',
+  '{count} team alert': 'Оповещение команды: {count}',
+  '{count} team alerts': 'Оповещений команды: {count}',
+  'Page {page} of {total}': 'Страница {page} из {total}',
 };
