@@ -684,6 +684,9 @@ export class SearchRoutes extends BaseRouteHandler {
       : (query.filePath === undefined && typeof rawFilePath === 'string' && rawFilePath.includes(','))
         ? rawFilePath.split(',')[0].trim()
         : rawFilePath;
+    if (typeof filePath !== 'string' || filePath.trim() === '') {
+      return this.badRequest(res, 'A non-empty filePath or files parameter is required.');
+    }
 
     const { observations, sessions, usedVector, keywordFallback } = await orchestrator.findByFile(filePath, query);
     const totalResults = observations.length + sessions.length;
