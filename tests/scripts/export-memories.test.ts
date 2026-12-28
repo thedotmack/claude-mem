@@ -109,6 +109,7 @@ describe('export-memories script', () => {
     const output = join(dir, 'history.json');
     const ids = Array.from({ length: 6000 }, (_, i) => `${i}-${'文'.repeat(300)}`);
     const prompts = [{ id: 11 }, { id: 12 }];
+    const atMs = Date.UTC(2026, 6, 1, 12);
     const received: string[] = [], promptIds: number[] = [];
     let requests = 0;
     globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -121,10 +122,11 @@ describe('export-memories script', () => {
       received.push(...batch.memorySessionIds);
       promptIds.push(...(batch.promptIds ?? []));
       requests++;
-      const common = { id: 1, started_at_epoch: 20 };
+      // The later prompt batch adds a higher ID at the same instant as the legacy seconds row.
+      const common = { id: 1, started_at_epoch: atMs / 1000 };
       return Response.json(batch.promptIds
-        ? [{ id: 3, started_at_epoch: 30 }, common]
-        : [common, { id: 2, started_at_epoch: 10 }]);
+        ? [{ id: 3, started_at_epoch: atMs }, common]
+        : [common, { id: 2, started_at_epoch: atMs - 1 }]);
     }) as typeof fetch;
     const { exportMemories } = await import('../../scripts/export-memories.ts');
     await exportMemories('', output);
@@ -133,7 +135,11 @@ describe('export-memories script', () => {
     expect(promptIds).toEqual([11, 12]);
     const archive = JSON.parse(readFileSync(output, 'utf8'));
     expect(archive.totalSessions).toBe(3);
-    expect(archive.sessions.map((row: { id: number }) => row.id)).toEqual([3, 1, 2]);
+    expect(archive.sessions).toEqual([
+      { id: 3, started_at_epoch: atMs },
+      { id: 1, started_at_epoch: atMs / 1000 },
+      { id: 2, started_at_epoch: atMs - 1 },
+    ]);
   });
 
   it('keeps the previous archive if a later parent lookup fails', async () => {
