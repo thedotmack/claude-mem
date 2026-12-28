@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDir } from './review.mjs';
 import profile from './profile.cjs';
@@ -9,7 +10,7 @@ import failure from './panel-failures.json' with { type: 'json' };
 // No argument becomes a command, path, or URL. `openMine` starts a Personal AI
 // and opens its page. It comes from the bundle that is already running, so it
 // needs no npx and no second script.
-export function showPanel(argv, onResult = () => false, onFailure, openMine) {
+export function showPanel(argv, onResult = () => false, onFailure, openMine, workerPort) {
   const announcement = announcements.forCommand(argv[1]);
   // Older launchers have already reserved their slot and pass the display text.
   if (argv[5] !== 'prepare') return present(announcement, argv, onResult, choice => {
@@ -22,7 +23,16 @@ export function showPanel(argv, onResult = () => false, onFailure, openMine) {
     present(announcement, [argv[0], argv[1], heading, summary, argv[4]], onResult, confirm, renew, category => {
       failed(category);
       onFailure?.(category);
-    }, openMine), undefined, handoff, onFailure);
+    }, openMine, workerPort), undefined, handoff, onFailure);
+}
+
+// The film behind Watch: one YouTube id, in the page's own folder.
+const ui = join(import.meta.dir, '..', '..', '..', 'ui', 'personal-ai');
+export function filmId(file = join(ui, 'film.json')) {
+  try {
+    const { youtube } = JSON.parse(readFileSync(file, 'utf8'));
+    return /^[\w-]{11}$/.test(youtube) ? youtube : '';
+  } catch { return ''; }
 }
 
 // These are the only nonzero replies with a known pre-show stage. An unsigned
@@ -32,7 +42,8 @@ const startupFailures = new Map([
   ['failed layout', failure.wpfLayout],
   ['failed window', failure.wpfWindow],
 ]);
-const actions = new Set(['open', 'dismiss', 'thread', 'shown']);
+// `watched` is `thread` for a film that already played in the panel, so no page opens after it.
+const actions = new Set(['open', 'dismiss', 'thread', 'watched', 'shown']);
 
 // Only startup has a watchdog. Once visible, the same native window can
 // hide and return for the owner's lifetime, including across long sleeps.
@@ -113,7 +124,7 @@ export function waitForPanel(start, alive, displayed, timeoutMs = 20000, require
     });
   });
 }
-async function present(announcement, argv, onResult, confirm, renew, onFailure, openMine) {
+async function present(announcement, argv, onResult, confirm, renew, onFailure, openMine, workerPort) {
   const { spec } = announcement;
   const post = announcement.inviting();
   const windows = process.platform === 'win32';
@@ -127,19 +138,23 @@ async function present(announcement, argv, onResult, confirm, renew, onFailure, 
   // Old launchers keep their layout and remain outside the comparison.
   const layout = renew && spec.comparesLayouts ? announcement.layoutFor(root) : undefined;
   const look = spec.name === 'wrapped' ? [] : [spec.name];
+  const film = spec.name === 'personal-ai' ? filmId() : '';
+  const port = film && windows ? workerPort?.() : 0;
   // The helper never reads host keys. Windows uses its own system PowerShell
   // with normal script policy, without a project PATH or profile.
   const system = join(process.env.SystemRoot || 'C:\\Windows', 'System32');
   const executable = windows ? join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/usr/bin/osascript';
   const args = windows
     ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-File', join(import.meta.dir, 'windows-panel.ps1'), '-ConfirmStart',
-      '-ParentId', String(process.pid), '-Client', host, '-Headline', headline, '-Summary', summary, '-Layout', compact ? 'compact' : 'startup', ...(layout === 'single' ? ['-FocusRecap'] : []), ...look.flatMap(name => ['-Look', name])]
+      '-ParentId', String(process.pid), '-Client', host, '-Headline', headline, '-Summary', summary, '-Layout', compact ? 'compact' : 'startup', ...(layout === 'single' ? ['-FocusRecap'] : []), ...look.flatMap(name => ['-Look', name]),
+      ...(film && Number.isInteger(port) ? ['-Film', film, '-WorkerPort', String(port)] : [])]
     : ['-l', 'JavaScript', join(import.meta.dir, 'desktop-panel.js'), host, command, headline, summary, compact, '',
-      join(import.meta.dir, '..', 'assets', spec.mark), layout || 'dual', String(process.pid), ...look];
+      join(import.meta.dir, '..', 'assets', spec.mark), layout || 'dual', String(process.pid), ...look,
+      ...(film ? [film, join(ui, 'film.html')] : [])];
   const alive = () => announcement.inviting() === post && profile.preferences().panel &&
     (renew ? renew() : active());
   let visible = false;
-  const { choice, category } = await waitForPanel(() => spawn(executable, args, {
+  const { choice: said, category } = await waitForPanel(() => spawn(executable, args, {
     // Never sit in the plugin folder: Windows cannot delete a working
     // directory in use, so an open panel would fail every update.
     cwd: root, windowsHide: true, stdio: [windows ? 'pipe' : 'ignore', 'pipe', 'ignore'],
@@ -153,6 +168,7 @@ async function present(announcement, argv, onResult, confirm, renew, onFailure, 
   // A competing recap, campaign expiry or a replaced reservation can
   // retire the window without native output. Finalize a visible panel
   // once, without reopening anything or overriding a newer profile stop.
+  const choice = said === 'watched' ? 'thread' : said;
   const retire = reason => {
     const prefs = profile.preferences();
     if (!visible || !prefs.panel || !prefs.announcements) return reason;
@@ -177,7 +193,7 @@ async function present(announcement, argv, onResult, confirm, renew, onFailure, 
       windows ? ['url.dll,FileProtocolHandler', post] : [post],
       { cwd: root, stdio: 'ignore', windowsHide: true, timeout: 5500 });
   };
-  if (choice === 'thread') openPost();
+  if (said === 'thread') openPost();
   if (choice === 'open' && spec.name === 'personal-ai') {
     // When it can't start, the campaign page is better than a dead button.
     if (!await openMine?.()) openPost();

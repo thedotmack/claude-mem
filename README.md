@@ -78,9 +78,9 @@
 <br>
 
 <p align="center">
-  <a href="https://cmem.ai/me"><img src="docs/public/tomorrow-i-promise.webp" alt="Watch the film: a brother and sister laugh at an old computer, making a dinosaur game" width="720"></a>
+  <a href="https://www.youtube.com/watch?v=S2PkmU1lf4M"><img src="docs/public/tomorrow-i-promise.webp" alt="Watch the film: a brother and sister laugh at an old computer, making a dinosaur game" width="720"></a>
   <br>
-  <a href="https://cmem.ai/me"><b>Watch "Tomorrow, I Promise"</b></a>, then type <code>/me</code>.
+  <a href="https://www.youtube.com/watch?v=S2PkmU1lf4M"><b>Watch "Tomorrow, I Promise"</b></a>, then type <code>/me</code>.
 </p>
 
 <table align="center">

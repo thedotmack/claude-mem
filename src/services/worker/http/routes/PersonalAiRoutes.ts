@@ -25,7 +25,7 @@ import { lazyUiHtml, sendUiMissingPage } from './ViewerRoutes.js';
 import { workViewLoopbackOnly } from './WorkViewRoutes.js';
 
 /** The page loads its own files and nothing else. blob: is the photo the owner just picked. */
-const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src https://www.youtube-nocookie.com; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 const fileBody = z.object({ text: z.string().max(2_000_000), rev: z.string().max(64).optional() });
 const pageBody = z.object({ seen: z.unknown(), notes: z.unknown(), photos: z.unknown(), hidden: z.unknown() }).partial();

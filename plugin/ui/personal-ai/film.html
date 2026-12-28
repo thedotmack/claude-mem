@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tomorrow, I Promise</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font:16px/1.5 system-ui,sans-serif}
+iframe{display:block;width:100%;height:100%;border:0}
+p{margin:0;height:100%;display:grid;place-items:center;text-align:center}
+a{color:#ffbd7a}
+</style>
+</head>
+<body>
+<script>
+// The film on its own, for the small player the invitation opens. The Mac panel
+// loads this file and writes the id in; the worker serves it to Windows with
+// the id after the #. Nothing here can be anything but a YouTube video.
+const id = [('FILM_ID'), location.hash.slice(1)].find(one => /^[\w-]{11}$/.test(one));
+const host = 'https://www.youtube-nocookie.com';
+let loaded = false;
+function failed() {
+  document.title = 'The film didn’t load';
+  document.body.innerHTML = '<p><span>The film didn’t load.<br><a href="https://cmem.ai/me">Watch it on cmem.ai</a></span></p>';
+}
+if (!id || !navigator.onLine) failed();
+else {
+  const player = document.createElement('iframe');
+  player.title = 'Tomorrow, I Promise, the film';
+  player.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+  player.allowFullscreen = true;
+  player.referrerPolicy = 'strict-origin-when-cross-origin';
+  player.src = `${host}/embed/${id}?autoplay=1&rel=0&playsinline=1&enablejsapi=1`;
+  player.onload = () => { loaded = true; player.contentWindow.postMessage('{"event":"listening","id":1,"channel":"widget"}', host); };
+  addEventListener('message', ({ origin, data }) => {
+    if (origin !== host) return;
+    try { if (JSON.parse(data).event === 'onError') failed(); } catch { /* not for us */ }
+  });
+  document.body.append(player);
+  setTimeout(() => { if (!loaded) failed(); }, 15000);
+}
+</script>
+</body>
+</html>

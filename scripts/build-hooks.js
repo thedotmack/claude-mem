@@ -1532,6 +1532,8 @@ async function buildHooks() {
       'plugin/ui/personal-ai/index.html',
       'plugin/ui/personal-ai/core.mjs',
       'plugin/ui/personal-ai/menu.json',
+      'plugin/ui/personal-ai/film.json',
+      'plugin/ui/personal-ai/film.html',
       'plugin/hooks/hooks.json',
       HOOKS_MODULE.outfile,
       'plugin/hooks/codex-hooks.json',

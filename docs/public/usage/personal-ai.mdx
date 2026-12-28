@@ -10,7 +10,14 @@ Claude-Mem remembers your code. This part remembers you: what you like, how you 
 You choose what may be looked at. Claude reads your old email and files, finds what matters, and tells it back to you on a private page.
 
 <Frame caption="Tomorrow, I Promise">
-  <a href="https://cmem.ai/me"><img src="/tomorrow-i-promise.webp" alt="Watch the film: a brother and sister laugh at an old computer, making a dinosaur game" /></a>
+  <iframe
+    className="w-full aspect-video"
+    src="https://www.youtube-nocookie.com/embed/S2PkmU1lf4M?rel=0"
+    title="Tomorrow, I Promise, the film"
+    allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+    referrerPolicy="strict-origin-when-cross-origin"
+    allowFullScreen
+  />
 </Frame>
 
 ## Start
@@ -23,7 +30,7 @@ Or type `/me` in Claude Code. Either one:
 
 - **Makes a folder,** `~/personal-ai`. To keep it somewhere else, set `CLAUDE_MEM_PERSONAL_AI_DIR` in `~/.claude-mem/settings.json`.
 - **Turns on password hiding** (`CLAUDE_MEM_REDACT_GENERIC_ENABLED`) for all your projects. Old mail is full of lines like `password: ...`, and this blanks them out before anything is saved. See [Auto-redaction](/usage/auto-redaction#generic-patterns).
-- **Opens your page** at `http://localhost:<port>/me`. It answers only on your own computer.
+- **Opens your page** at `http://localhost:<port>/me`. It answers only on your own computer. The film in the example comes from YouTube, and only when you press play.
 
 ## Choose what it can look at
 

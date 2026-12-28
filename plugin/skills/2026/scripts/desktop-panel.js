@@ -196,6 +196,9 @@ function run(args) {
   const [host, command, headline, summary, compact, dry, markPath] = args;
   const single = args[7] === 'single';
   const look = looks[args[9]] || looks.wrapped;
+  // A YouTube id and the packaged page that plays it. Never an address.
+  const filmId = /^[\w-]{11}$/.test(args[10] || '') ? args[10] : '';
+  const filmPage = args[11] || '';
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   const front = () => ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier);
@@ -380,6 +383,51 @@ function run(args) {
     close.attributedTitle = styled(active ? 'Esc' : '×',font(active ? 11 : 18,false),white);
     thread.attributedTitle = styled(active ? look.threadKeys : look.thread,font(13,true),orange);
   }
+  // Watch turns the invitation into a small player, in the same place. When the
+  // film can't play here, the helper opens its page instead. Nothing is loaded
+  // before the press.
+  let film = null;
+  function startFilm() {
+    try {
+      const html = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(filmPage,$.NSUTF8StringEncoding,null));
+      if (!html || !html.includes('FILM_ID')) return null;
+      ObjC.import('WebKit');
+      const area = (panel.screen.isNil() ? $.NSScreen.mainScreen : panel.screen).visibleFrame;
+      const bar = 52, edge = 4;
+      const w = Math.floor(Math.min(720, area.size.width-40, (area.size.height-bar-60)*16/9));
+      if (w < 320) return null;
+      const h = Math.round((w-edge*2)*9/16) + bar + edge;
+      const was = panel.frame;
+      const clamp = (value, low, high) => Math.round(Math.max(low, Math.min(high, value)));
+      const x = clamp(was.origin.x+was.size.width/2-w/2, area.origin.x+8, area.origin.x+area.size.width-w-8);
+      const y = clamp(was.origin.y, area.origin.y+8, area.origin.y+area.size.height-h-8);
+      const setup = $.WKWebViewConfiguration.alloc.init;
+      setup.mediaTypesRequiringUserActionForPlayback = 0; // They already pressed Watch.
+      setup.websiteDataStore = $.WKWebsiteDataStore.nonPersistentDataStore;
+      const web = $.WKWebView.alloc.initWithFrameConfiguration(box(edge,bar,w-edge*2,h-bar-edge), setup);
+      while (Number(body.subviews.count)) body.subviews.objectAtIndex(0).removeFromSuperview;
+      panel.setFrameDisplay($.NSMakeRect(x,y,w,h), true);
+      const go = box(w-164,9,118,34);
+      paint(w, h, () => {
+        const rounded = (r, radius) => $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius(r,radius,radius);
+        foil.drawInBezierPathAngle(rounded(box(1,1,w-2,h-2),13),-22);
+        navy.drawInBezierPathAngle(rounded(box(edge,edge,w-edge*2,h-edge*2),10),-30);
+        foil.drawInBezierPathAngle(rounded(go,8),-32);
+      });
+      body.addSubview(web);
+      if (w >= 480) label('Personal AI, now in Claude-Mem', 18, 17, 14, white, true);
+      button(look.open,go,mono,ink,1,look.openHelp);
+      button('\u00d7',box(w-38,12,28,28),font(18,false),white,2,'Close the film (Esc)');
+      frame.track = false;
+      mark = null;
+      // YouTube wants to know which site plays it.
+      web.loadHTMLStringBaseURL($(html.replace('FILM_ID',filmId)), $.NSURL.URLWithString('https://cmem.ai/'));
+      return {
+        failed: () => /load$/.test(ObjC.unwrap(web.title) || ''),
+        end() { web.stopLoading; web.loadHTMLStringBaseURL($(''), $()); },
+      };
+    } catch (_) { return null; }
+  }
   let focused = false;
   function shortcut(code, value) {
     if (code === 53) return 'dismiss';
@@ -412,6 +460,12 @@ function run(args) {
     panel.becomesKeyOnlyIfNeeded, panel.isKeyWindow, field.acceptsFirstResponder]);
   if (dry === 'keys') return JSON.stringify([shortcut(36, ''), shortcut(36, '/2026'),
     shortcut(53, ''), shortcut(36, '/202'), shortcut(76, command)]);
+  if (dry === 'film') {
+    const made = startFilm();
+    const size = panel.frame.size;
+    if (made) made.end();
+    return made ? `film ${size.width}x${size.height}` : 'none';
+  }
   if (dry) return result || 'ready';
   if (front() !== host || ownerState(pid, owner, true) !== 'front') return 'not_foreground';
   panel.orderFrontRegardless;
@@ -420,7 +474,13 @@ function run(args) {
   const opened = Date.now();
   let checkLayout = opened + 500;
   let checkOwner = 0, hidden = false, wasActive = true;
-  while (!result) {
+  while (true) {
+    if (result === 'thread' && filmId && !film) {
+      film = startFilm();
+      if (film) result = '';
+    }
+    if (result) break;
+    if (film && film.failed()) { result = 'thread'; break; }
     const now = Date.now();
     // Reading the front app is cheap, so switching apps is noticed at once.
     // Listing every window takes about 20 ms, and this can run for days.
@@ -470,6 +530,10 @@ function run(args) {
     // At most 25 idle animation frames per second. Input wakes the loop immediately.
     const e = nextEvent(mark && !reduced && now-opened < 15000 ? 0.04 : 0.125);
     if (!e || e.isNil()) continue;
+    if (film && Number(e.type) === Number($.NSEventTypeKeyDown) && Number(e.keyCode) === 53 && panel.isKeyWindow) {
+      result = 'dismiss';
+      continue;
+    }
     if (Number(e.type) === Number($.NSEventTypeKeyDown) && panel.isKeyWindow &&
         Number(e.windowNumber) === Number(panel.windowNumber) && !field.currentEditor.isNil() &&
         !(Number(e.modifierFlags) & 0x1e0000)) {
@@ -487,6 +551,9 @@ function run(args) {
       showKeys(focused);
     }
   }
+  if (film) film.end();
   panel.orderOut(null);
+  // Closing the film isn't hiding the invitation: they already watched.
+  if (film && (!result || result === 'dismiss')) return 'watched';
   return result || (shown ? 'shown' : 'skip');
 }

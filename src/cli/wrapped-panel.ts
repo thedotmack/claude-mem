@@ -5,6 +5,7 @@ import panelFailures from '../../plugin/skills/2026/scripts/panel-failures.json'
 import statsFailures from '../../plugin/skills/2026/scripts/stats-failures.json';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import { openPersonalAi } from './personal-ai-open.js';
+import { getWorkerPort } from '../shared/worker-utils.js';
 import { getOrCreateAnonymousDistinctId, getTelemetryConfigPath, loadTelemetryConfig, resolveTelemetryConsent } from '../services/telemetry/consent.js';
 
 // The detached panel returns one native result, when acted on or the owner closes.
@@ -39,6 +40,7 @@ type NativePanel = (
   onResult: (result: string, layout?: string) => boolean,
   onFailure: (category: string) => void,
   openMine: () => Promise<boolean>,
+  workerPort: () => number,
 ) => void | string | Promise<string>;
 
 // Keep reason values closed. No native output, command lines, profile
@@ -118,7 +120,7 @@ export async function runWrappedPanel(
         ...(layout === 'single' || layout === 'dual' ? { wrapped_layout: layout } : {}),
       }, { bypassVolume: true });
       return true;
-    }, failure => { category = failure; }, openPersonalAi);
+    }, failure => { category = failure; }, openPersonalAi, getWorkerPort);
   } catch { reason = 'unavailable'; }
   if (impression) await impression;
   if (delivery) await delivery;

@@ -5,6 +5,8 @@ param(
     [ValidateSet('startup','compact')][string]$Layout,
     [ValidateSet('wrapped','personal-ai')][string]$Look = 'wrapped',
     [int]$ParentId,
+    [ValidatePattern('^([\w-]{11})?$')][string]$Film = '',
+    [ValidateRange(0,65535)][int]$WorkerPort = 0,
     [switch]$FocusRecap,
     [switch]$ConfirmStart,
     [switch]$CheckLayout
@@ -175,7 +177,39 @@ $recapSize = if ($FocusRecap) { 13 } else { 14 }
 $ui.Recap.Content = $recapTitle
 $ui.Recap.FontSize = $recapSize
 if ($FocusRecap) { $ui.Thread.Visibility = 'Collapsed' }
-$ui.Thread.Add_Click({ $window.Tag = 'thread'; $window.Close() })
+# Watch opens a small player where the invitation was. WPF's own web view is
+# Internet Explorer, which YouTube refuses, so Edge shows the film in a plain
+# window of its own, from a page this computer's worker serves. When that can't
+# work, the helper opens the film's page instead. Nothing is loaded before the
+# press.
+function Start-WrappedFilm {
+    try {
+        if (!$Film -or !$WorkerPort) { return $false }
+        $edge = foreach ($hive in 'HKLM:','HKCU:') {
+            (Get-ItemProperty "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe" -ErrorAction SilentlyContinue).'(default)'
+        }
+        $edge = @($edge | Where-Object { $_ -and [IO.File]::Exists($_) })[0]
+        if (!$edge) { return $false }
+        $page = "http://localhost:$WorkerPort/personal-ai/film.html"
+        $check = [Net.WebRequest]::Create($page)
+        $check.Timeout = 2000; $check.Proxy = $null
+        $check.GetResponse().Close()
+        $area = [Windows.Forms.Screen]::FromHandle($ownerWindow).WorkingArea
+        $wide = [int][Math]::Min(720, $area.Width*$scale-40)
+        $high = [int][Math]::Min($wide*9/16+40, $area.Height*$scale-40)
+        $left = [int]($window.Left+$window.Width/2-$wide/2)
+        $top = [int][Math]::Max($area.Top*$scale+8, $window.Top+$window.Height-$high)
+        # A profile of its own, so the size and place hold while Edge is open
+        # and no sign-in, history or extension comes along.
+        $profile = Join-Path ([IO.Path]::GetTempPath()) 'claude-mem-film'
+        [void](Start-Process -FilePath $edge -PassThru -ArgumentList "--app=$page#$Film", "--user-data-dir=`"$profile`"",
+            "--window-size=$wide,$high", "--window-position=$left,$top", '--no-first-run', '--no-default-browser-check',
+            '--disable-extensions', '--disable-sync', '--autoplay-policy=no-user-gesture-required')
+        return $true
+    } catch { return $false }
+}
+function Get-WatchChoice { if (Start-WrappedFilm) { 'watched' } else { 'thread' } }
+$ui.Thread.Add_Click({ $window.Tag = Get-WatchChoice; $window.Close() })
 $ui.Recap.Add_Click({ $window.Tag = 'open'; $window.Close() })
 $ui.Dismiss.Add_Click({ $window.Tag = 'dismiss'; $window.Close() })
 $ui.Keys.Add_GotKeyboardFocus({
@@ -202,7 +236,7 @@ $window.Add_PreviewKeyDown({
     elseif ($keyArgs.Key -eq [Windows.Input.Key]::Return) {
         $keyArgs.Handled = $true
         $typed = $ui.Keys.Text
-        if (!$typed) { $window.Tag = 'thread' }
+        if (!$typed) { $window.Tag = Get-WatchChoice }
         elseif ($typed -ceq $words.Command -or ($Client -ne 'Claude' -and $typed -ceq $words.Codex)) { $window.Tag = 'open' }
     }
     if ($window.Tag) { $keyArgs.Handled = $true; $window.Close() }

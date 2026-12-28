@@ -44,7 +44,7 @@ describe('the page', () => {
     expect(page.status).toBe(200);
     expect(new TextDecoder().decode(page.bytes)).toContain('/personal-ai/app.mjs');
     const policy = page.headers.get('content-security-policy')!;
-    for (const part of ["default-src 'none'", "script-src 'self'", "connect-src 'self'", "frame-ancestors 'none'"]) expect(policy).toContain(part);
+    for (const part of ["default-src 'none'", "script-src 'self'", "connect-src 'self'", 'frame-src https://www.youtube-nocookie.com;', "frame-ancestors 'none'"]) expect(policy).toContain(part);
     expect(page.headers.get('referrer-policy')).toBe('no-referrer');
   });
 });

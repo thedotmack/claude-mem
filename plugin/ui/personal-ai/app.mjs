@@ -352,7 +352,7 @@ function card() {
   else {
     if (c.look) stage.append(h('div.art.in', null, picture(c.look, s.deep, s.pop, { credit })), h('div.shade'), credit);
     if (c.photos) stage.append(h('div.shots.in' + (c.photos.length > 1 ? '.two' : ''), null, c.photos.map(p => pola(p.src, p.cap, p.alt, p.wide))));
-    stage.append(h('div.words.in', { 'aria-live': 'polite' }, c.words ? [h('p.w', null, c.when), quote(c.words)] : [h('p.w', null, c.when), c.text && h('p.s', null, c.text), c.quote && quote(c.quote)], link(c)));
+    stage.append(h('div.words.in', { 'aria-live': 'polite' }, c.words ? [h('p.w', null, c.when), quote(c.words)] : [h('p.w', null, c.when), c.text && h('p.s', null, c.text), c.quote && quote(c.quote)], link(c), !ci && filmButton(s)));
     const hold = b => { let t0 = 0, was = false; b.addEventListener('pointerdown', () => { t0 = Date.now(); was = paused; setPaused(true); }); b.addEventListener('pointercancel', () => setPaused(was)); b.addEventListener('click', e => { const long = e.detail && Date.now() - t0 > 350; if (e.detail) { paused = !was; paused = was; V.classList.toggle('paused', was); } if (long) { if (!was) { paused = true; setPaused(false); } } else go(b.classList.contains('n') ? 1 : -1); }); return b; };
     stage.append(hold(h('button.tap', { 'data-v': 'b', 'aria-label': 'Previous card' })), hold(h('button.tap.n', { 'data-v': 'n', 'aria-label': 'Next card' })));
     if (s.cards[ci + 1]?.look) d.find(s.cards[ci + 1].look).then(p => { if (p) new Image().src = d.pictureUrl(p.src); });
@@ -360,6 +360,20 @@ function card() {
   V.replaceChildren(stage, h('button.side.p', { 'data-v': 'sp', 'aria-label': 'Previous card', hidden: !si && !ci, onclick: () => go(-1) }, icon('left')), h('button.side.n', { 'data-v': 'sn', 'aria-label': 'Next card', onclick: () => go(1) }, icon('right')));
   (keep && V.querySelector(`[data-v="${keep}"]`) || $('.pp', V) || $('[data-v=x]', V))?.focus({ preventScroll: true });
   if (end) clearTimeout(timer); else run(ms);
+}
+/* The film behind a story, in YouTube's own player. This page calls nobody by itself, so it loads only when somebody presses play. */
+const filmButton = s => s.film === true && h('button.btn.film', { 'data-v': 'film', onclick: () => film(s) }, icon('play'), 'Watch the film');
+async function film(s) {
+  const was = paused, story = si, back = () => { paused = was; card(); };
+  clearTimeout(timer); paused = true;
+  const { youtube } = await fetch('/personal-ai/film.json').then(r => r.json()).catch(() => ({}));
+  if (!V.open || si !== story) return;
+  const ok = /^[\w-]{11}$/.test(youtube || '') && navigator.onLine;
+  V.replaceChildren(h('div.stage.screen', null, ok
+    ? h('iframe', { src: `https://www.youtube-nocookie.com/embed/${youtube}?autoplay=1&rel=0&playsinline=1`, title: 'Tomorrow, I Promise, the film', allow: 'autoplay; encrypted-media; fullscreen; picture-in-picture', allowFullscreen: true, referrerPolicy: 'strict-origin-when-cross-origin' })
+    : h('div.lost', null, h('p', null, 'The film didn’t load. It needs a connection.'), h('a.btn', { href: 'https://cmem.ai/me', target: '_blank', rel: 'noopener' }, 'Watch it on cmem.ai')),
+  h('button.ib', { 'data-v': 'x', 'aria-label': 'Back to the story', onclick: back }, icon('x'))));
+  $('[data-v=x]', V).focus({ preventScroll: true });
 }
 function finale(s) {
   const nx = db.stories[(si + 1) % db.stories.length], cast = d.entries().filter(e => s.people?.includes(e.id)), old = db.page.notes[s.id] || '';
@@ -370,11 +384,11 @@ function finale(s) {
     db.stories.length > 1 && h('button.next', { style: `--nd:${nx.deep};--np:${nx.pop}`, onclick: () => play((si + 1) % db.stories.length) }, picture(nx.cover, nx.deep, nx.pop), h('span', null, h('small', null, 'Next story'), h('b', null, nx.title))));
 }
 V.addEventListener('keydown', e => {
-  if (e.target.closest('textarea')) return;
+  if (e.target.closest('textarea') || $('.screen', V)) return;
   if (e.key === 'ArrowRight') { e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
   else if (e.key === ' ' && !e.target.closest('.tap,.fin,.side,a,[data-v=x],.pp')) { e.preventDefault(); setPaused(!paused); }
 });
-document.addEventListener('visibilitychange', () => document.hidden && V.open && setPaused(true));
+document.addEventListener('visibilitychange', () => document.hidden && V.open && !$('.screen', V) && setPaused(true));
 
 
 let queued = 0;

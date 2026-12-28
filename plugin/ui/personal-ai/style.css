@@ -209,6 +209,11 @@ dialog{border:0;padding:0;color:inherit;max-width:none;max-height:none}
 .words .q{font:800 clamp(1.5rem,8.4cqw,2.375rem)/1.08 var(--head);letter-spacing:-.015em;margin-top:10px;text-wrap:balance;overflow-wrap:anywhere}
 .words .q.long{font-size:clamp(1.25rem,6.6cqw,1.75rem);line-height:1.15}
 .words a{pointer-events:auto;display:inline-flex;align-items:center;gap:6px;min-height:44px;margin-top:8px;color:#fff;font-weight:600;font-size:.9375rem;text-underline-offset:3px}
+.words .btn.film{pointer-events:auto;margin-top:14px;background:#fff;color:#120a1c;text-shadow:none}
+.stage.screen{background:#000;display:grid;place-items:center;user-select:auto;-webkit-user-select:auto}
+.screen iframe{width:100%;height:100%;border:0}
+.screen .ib{position:absolute;z-index:4;top:calc(18px + env(safe-area-inset-top));right:6px}
+.screen .lost{padding:24px;text-align:center;color:#fff}.screen .lost .btn{margin-top:16px}
 .words a svg{width:18px;height:18px}
 .shots{position:absolute;z-index:1;inset:86px 0 33%;display:grid;place-items:center;padding:0 9%}
 .shots .pola{width:min(100%,calc((100cqh - 60px)*.88));max-width:400px;transform:rotate(-2.5deg)}

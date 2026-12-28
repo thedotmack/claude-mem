@@ -16,8 +16,12 @@ const scripts = join(skills, '2026/scripts');
  * Runs the real helper with stand-ins for PowerShell and rundll32 that write
  * down what they were asked. On a real Windows or Mac this would open windows.
  */
-function windows(choice: string, over: { pageUrl?: string; opens?: boolean; compact?: boolean } = {}) {
+function windows(choice: string, over: { pageUrl?: string; opens?: boolean; compact?: boolean; film?: string } = {}) {
   const app = profile({ panel: '', ...(over.pageUrl === undefined ? {} : { pageUrl: over.pageUrl }) });
+  if (over.film !== undefined) {
+    mkdirSync(join(app.home, 'ui/personal-ai'), { recursive: true });
+    writeFileSync(join(app.home, 'ui/personal-ai/film.json'), JSON.stringify({ youtube: over.film }));
+  }
   const system = join(app.home, 'System32');
   mkdirSync(join(system, 'WindowsPowerShell/v1.0'), { recursive: true });
   const stand = (path: string, body: string) => { writeFileSync(path, `#!/bin/sh\n${body}`); chmodSync(path, 0o755); };
@@ -32,7 +36,7 @@ function windows(choice: string, over: { pageUrl?: string; opens?: boolean; comp
     let opened = 0;
     const result = await showPanel(['Claude','/me','','',${JSON.stringify(over.compact ? 'compact' : '')},'prepare'],
       (what, layout) => { seen.push([what, layout ?? null]); return true; }, undefined,
-      async () => { opened++; return ${over.opens !== false}; });
+      async () => { opened++; return ${over.opens !== false}; }, () => 4100);
     console.log(JSON.stringify({ result, seen, opened }));
   `], { env: { ...process.env, SystemRoot: app.home, PATH: process.env.PATH } as any, stderr: 'pipe' });
   expect(child.stderr.toString()).toBe('');
@@ -60,6 +64,34 @@ test.skipIf(process.platform === 'win32')('Windows gets the words, the size and 
   expect(windows('shown', { compact: true }).args.slice(-6)).toEqual(['-Summary', 'A private memory of you, on your computer.', '-Layout', 'compact', '-Look', 'personal-ai']);
   expect(windows('shown', { pageUrl: '' })).toMatchObject({ result: 'suppressed', args: null, kinds: [] });
 }, 30000);
+
+test.skipIf(process.platform === 'win32')('a film that played in place opens no page after it, and counts as watched', () => {
+  const watched = windows('watched', { film: 'abcdefghi-_' });
+  expect(watched).toMatchObject({ result: 'visible', opened: 0, browser: null, kinds: ['stop', 'welcome'] });
+  expect(watched.seen).toEqual([['visible', null], ['thread', null]]);
+  expect(watched.args.slice(-4)).toEqual(['-Film', 'abcdefghi-_', '-WorkerPort', '4100']);
+  for (const film of ['', 'https://x.io', 'abcdefghi-_ ', '../../x'])
+    expect(windows('thread', { film })).toMatchObject({ browser: ['url.dll,FileProtocolHandler', page], args: expect.not.arrayContaining(['-Film']) });
+}, 30000);
+
+test('one YouTube id everywhere, and the player takes nothing else', () => {
+  const root = join(skills, '..', '..'), read = (path: string) => readFileSync(join(root, path), 'utf8');
+  const { youtube } = JSON.parse(read('plugin/ui/personal-ai/film.json'));
+  expect(youtube).toMatch(/^[\w-]{11}$/);
+  for (const path of ['README.md', 'docs/public/usage/personal-ai.mdx'])
+    expect(new Set([...read(path).matchAll(/youtube(?:-nocookie)?\.com\/(?:watch\?v=|embed\/)([\w-]+)/g)].map(match => match[1]))).toEqual(new Set([youtube]));
+  const player = read('plugin/ui/personal-ai/film.html');
+  expect(player.split('FILM_ID')).toHaveLength(2);
+  const script = player.match(/<script>([\s\S]*)<\/script>/)![1];
+  const open = (hash: string, onLine = true) => {
+    const made: any[] = [], document = { title: '', createElement: () => ({}), body: { append: (one: any) => made.push(one), innerHTML: '' } };
+    runInNewContext(script, { location: { hash }, navigator: { onLine }, document, addEventListener() {}, setTimeout() {} });
+    return made[0]?.src ?? document.title;
+  };
+  expect(open('#' + youtube)).toStartWith(`https://www.youtube-nocookie.com/embed/${youtube}?`);
+  for (const bad of ['', '#', '#https://x.io', `#${youtube}?x`, '#../../../ab']) expect(open(bad)).toEndWith('load');
+  expect(open('#' + youtube, false)).toEndWith('load');
+});
 
 /** Runs the real macOS script against an AppKit that only remembers the words it was given. */
 function mac(look: string | undefined, dry: string, compact = '', width = 738) {
