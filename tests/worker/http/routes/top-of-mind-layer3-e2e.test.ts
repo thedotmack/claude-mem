@@ -199,22 +199,21 @@ describe('layer 3, end to end', () => {
     expect(state.entries.at(-1)!.text).not.toContain('learned, not confirmed');
   });
 
-  it('files a late Stop\'s hand-over under the missed turn, never under the prompt that began after it', async () => {
+  it('files a hand-over under the missed turn by number: a later prompt, even one dated earlier, never takes it', async () => {
     const now = Date.now();
     store.saveUserPrompt(CONTENT, 1, 'Rotate the signing key for prod', sessionDbId);
     store.saveUserPrompt(CONTENT, 2, 'now something else', sessionDbId);
-    store.db.prepare('UPDATE user_prompts SET created_at_epoch = ? WHERE content_session_id = ? AND prompt_number = ?').run(now - 60_000, CONTENT, 1);
-    store.db.prepare('UPDATE user_prompts SET created_at_epoch = ? WHERE content_session_id = ? AND prompt_number = ?').run(now - 10_000, CONTENT, 2);
+    // Prompt 2 began before prompt 1's Stop arrived, and carries an earlier producer time than prompt 1.
+    store.db.prepare('UPDATE user_prompts SET created_at_epoch = ? WHERE content_session_id = ? AND prompt_number = ?').run(now - 10_000, CONTENT, 1);
+    store.db.prepare('UPDATE user_prompts SET created_at_epoch = ? WHERE content_session_id = ? AND prompt_number = ?').run(now - 60_000, CONTENT, 2);
     const handOver = (promptNumber: number, toolUseId: string) => reobserveThroughObserver({
       contentSessionId: CONTENT, platformSource: 'claude', promptNumber, cwd: null, toolName: TOP_OF_MIND_REOBSERVE_TOOL, toolUseId,
       toolInput: { job: JOB, note: 'n' }, toolResponse: { events: [{ eventId: 1, promptNumber, role: 'assistant', text: 'Ran scripts/rotate-key.sh' }] },
-      // The Stop of prompt 1 arrived after prompt 2 began.
-      atEpoch: now,
     });
     expect(await handOver(1, 'top-of-mind-layer3:k:late')).toEqual({ queued: true });
     expect(queued.map(entry => entry.data.prompt_number)).toEqual([1]);
-    // A turn the time can no longer reach is not handed over under another turn's name.
-    expect(await handOver(5, 'top-of-mind-layer3:k:gone')).toEqual({ queued: false, reason: 'turn_not_current' });
+    // A turn with no stored prompt (fully private, or never seen) is not handed over.
+    expect(await handOver(5, 'top-of-mind-layer3:k:gone')).toEqual({ queued: false, reason: 'private' });
     expect(queued).toHaveLength(1);
   });
 
