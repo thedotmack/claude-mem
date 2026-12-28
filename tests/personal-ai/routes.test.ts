@@ -20,6 +20,7 @@ const call = async (path: string, method = 'GET', body?: unknown, headers: Recor
 };
 
 beforeAll(async () => {
+  dir = join(tmpdir(), 'pai-routes-not-started'); // the service looks at the folder as soon as it is made
   const service = createPersonalAiService({
     dir: () => dir, hidePasswords: () => {}, hidesPasswords: () => true,
     topOfMind: { isOn: () => false, sync: () => ({ entries: 2, leftOut: ['x'], changed: 1 }), refresh: () => {}, off: () => 3, opened: () => {}, said: () => {} },

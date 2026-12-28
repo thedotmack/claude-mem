@@ -98,12 +98,13 @@ function route() {
 addEventListener('hashchange', route);
 
 function stories() {
-  if (!db.stories.length) return [h('h1', null, 'Your stories'), h('div.empty.blank', null, h('p', null, 'No stories yet. Type ', h('b', null, '/me'), ' in Claude and ask it to find one. It only looks where you’ve opened an eye.'), h('a.btn', { href: '#privacy' }, icon('eye'), 'See what’s open'))];
+  const mine = !db.example && h('div.row', { style: 'margin-top:24px' }, h('button.btn.quiet', { 'data-f': 'public', onclick: publicPage }, 'Your public page'));
+  if (!db.stories.length) return [h('h1', null, 'Your stories'), h('div.empty.blank', null, h('p', null, 'No stories yet. Type ', h('b', null, '/me'), ' in Claude and ask it to find one. It only looks where you’ve opened an eye.'), h('a.btn', { href: '#privacy' }, icon('eye'), 'See what’s open')), mine];
   return [h('h1', null, 'Your stories'), h('p.lead', null, 'Polaroids are your real photos. Everything else is a picture that fits.'),
     h('div.covers', null, db.stories.map((s, i) => h('button.cover' + (i ? '' : '.first') + (db.page.seen[s.id] ? '.seen' : ''),
       { style: `--deep:${s.deep};--pop:${s.pop}`, 'data-f': 's-' + s.id, onclick: () => play(i), 'aria-label': `${s.title}, ${s.when}, ${s.cards.length} cards` },
       picture(s.cover, s.deep, s.pop), h('span.t', null, h('span.bars', null, s.cards.map(() => h('i'))), h('b', null, s.title), h('small', null, s.when))))), credits(db.stories.map(s => s.cover)),
-    !db.example && h('div.row', { style: 'margin-top:24px' }, h('button.btn.quiet', { 'data-f': 'public', onclick: publicPage }, 'Your public page'))];
+    mine];
 }
 
 /* ---------- people ---------- */

@@ -267,7 +267,11 @@ export function createPersonalAiService(dependencies: PersonalAiServiceDependenc
 
     /** Sharing on my-space.ai. Null means sharing.json can't be read, or the story is locked. */
     sharing: {
-      look: () => sharing.look(),
+      /** The page asks this right after a post too, so a lock made just before it still counts. */
+      look: async () => {
+        if (isStarted(dir()) && sharing.any()) await checkSharing();
+        return sharing.look();
+      },
       ready: (what: Parameters<typeof sharing.ready>[0]) => {
         const ready = sharing.ready(what);
         if (ready) void checkSharing(); // from now on

@@ -99,12 +99,48 @@ describe('a story that is up', () => {
     expect(make().ready({ story: 'no-such-story' })).toBeNull();
     expect(existsSync(join(dir, 'sharing.json'))).toBe(false);
   });
+  it('comes down for a lock even when page.json or looks.json has a typo', async () => {
+    const sharing = make(); sharing.ready({ story: 'one-show' }); post('one-show'); choose({ Friends: 'never' });
+    writeFileSync(join(dir, 'page.json'), '{ oops'); writeFileSync(join(dir, 'looks.json'), '{ oops');
+    await sharing.keepInStep(); expect(up.stories).toHaveLength(0);
+  });
+  it('still follows the parts it went up with after it is opened again and not posted', async () => {
+    const sharing = make(); sharing.ready({ story: 'one-show' }); post('one-show');
+    writeFileSync(join(dir, 'stories.json'), JSON.stringify([{ ...STORY, people: [], parts: ['Food and drink'] }]));
+    sharing.ready({ story: 'one-show' });
+    choose({ Friends: 'yes', 'Work and projects': 'not now', 'Food and drink': 'yes' });
+    await sharing.keepInStep(); expect(up.stories).toHaveLength(0);
+    // Shared again on purpose with that part closed, it stays up.
+    sharing.ready({ story: 'one-show' }); post('one-show');
+    await sharing.keepInStep(); expect(up.stories).toHaveLength(1);
+  });
+  it('comes down with any part that closes when it does not say what it touches', async () => {
+    const { parts: _, ...old } = STORY; writeFileSync(join(dir, 'stories.json'), JSON.stringify([old]));
+    const sharing = make(); sharing.ready({ story: 'one-show' }); post('one-show');
+    choose({ Friends: 'yes', 'Work and projects': 'yes', 'Food and drink': 'never' });
+    await sharing.keepInStep(); expect(up.stories).toHaveLength(0);
+  });
+  it('is still followed when it is shared again while it is coming down', async () => {
+    let during = () => {};
+    const slow = (async (url: string, init: RequestInit) => { const answer = await fetcher(url, init); during(); return answer; }) as unknown as typeof fetch;
+    const sharing = createSharing({ file: { read: () => readSharing(dir), write: next => writeSharing(dir, next) }, state: () => readState(dir), menu: PERSONAL_AI_MENU, fetcher: slow });
+    sharing.ready({ story: 'one-show' }); post('one-show');
+    during = () => { during = () => {}; sharing.ready({ story: 'one-show' }); post('one-show'); };
+    expect(await sharing.takeDown('one-show')).toBe(true);
+    choose({ Friends: 'never' });
+    await sharing.keepInStep(); expect(up.stories).toHaveLength(0);
+    // Taken down with nothing in between, it's off the list.
+    choose({ Friends: 'yes' }); sharing.ready({ story: 'one-show' }); await sharing.takeDown('one-show');
+    expect(readSharing(dir)!.shared).toEqual({});
+  });
   it('never puts a new key over a file it cannot read', async () => {
     writeFileSync(join(dir, 'sharing.json'), '{ "key": "space_old",');
     const sharing = make();
     expect(sharing.ready({ story: 'one-show' })).toBeNull();
     expect(await sharing.like('plum-jam', true)).toBe(false);
     expect(await sharing.look()).toBeNull();
+    // It may say what is up, so it isn't taken for nothing.
+    expect(sharing.any()).toBe(true); expect(await sharing.keepInStep()).toBe(false); expect(asked).toEqual([]);
     expect(readFileSync(join(dir, 'sharing.json'), 'utf8')).toBe('{ "key": "space_old",');
   });
 });
@@ -119,18 +155,32 @@ describe('a like on the page', () => {
     await sharing.like('plum-jam', true); shelf(); choose({ 'Food and drink': 'never' });
     await sharing.keepInStep(); expect(up.shelves[0].items).toHaveLength(0);
   });
+  it('still comes off after the page is opened again without it and not posted', async () => {
+    const sharing = make(); await sharing.like('plum-jam', true);
+    sharing.ready({ page: [{ title: 'Food', name: 'Plum jam', id: 'plum-jam' }] }); up.shelves = [{ title: 'Food', items: [{ name: 'Plum jam', now: 'still true.' }] }];
+    sharing.ready({ page: [] });
+    choose({ 'Food and drink': 'never' });
+    await sharing.keepInStep(); expect(up.shelves[0].items).toHaveLength(0);
+  });
 });
 
+const worker = () => createPersonalAiService({
+  dir: () => dir, hidePasswords: () => {}, hidesPasswords: () => true, refreshWaitMs: 5,
+  topOfMind: { isOn: () => false, sync: () => ({ entries: 0, leftOut: [], changed: 0 }), refresh: () => {}, off: () => 0, opened: () => {}, said: () => {} },
+  painter: () => ({ state: () => null, cancel: async () => {}, can: async () => ({ photos: true, chatgpt: false, key: null }) }) as never,
+  planPictures: () => ({ left: async () => null, draw: async () => null }) as never,
+  sharing: options => createSharing({ ...options, fetcher }),
+});
 describe('the worker', () => {
+  it('checks the locks when the page looks, so one made just before Post counts', async () => {
+    const service = worker(); service.sharing.ready({ story: 'one-show' });
+    choose({ Friends: 'never' }); post('one-show');
+    expect((await service.sharing.look())!.live).toMatchObject({ stories: [] });
+    await service.close();
+  });
   it('takes a story down after a lock saved in the app', async () => {
     writeSharing(dir, { key: null, likes: {}, shared: {}, page: [] });
-    const service = createPersonalAiService({
-      dir: () => dir, hidePasswords: () => {}, hidesPasswords: () => true, refreshWaitMs: 5,
-      topOfMind: { isOn: () => false, sync: () => ({ entries: 0, leftOut: [], changed: 0 }), refresh: () => {}, off: () => 0, opened: () => {}, said: () => {} },
-      painter: () => ({ state: () => null, cancel: async () => {}, can: async () => ({ photos: true, chatgpt: false, key: null }) }) as never,
-      planPictures: () => ({ left: async () => null, draw: async () => null }) as never,
-      sharing: options => createSharing({ ...options, fetcher }),
-    });
+    const service = worker();
     expect(service.sharing.ready({ story: 'one-show' })).toMatchObject({ key: expect.stringMatching(/^space_/) });
     post('one-show');
     const before = service.readFile('choices')!;

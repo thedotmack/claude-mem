@@ -54,4 +54,21 @@ describe('a story as it is', () => {
     expect(JSON.stringify(out)).not.toContain('hunter2');
     expect(out).not.toHaveProperty('thanks');
   });
+  it('takes out a password made of letters, and keeps a sentence that only mentions one', () => {
+    const told = (text: string) => JSON.stringify(shared('as-is', undefined, { ...STORY, cards: [{ look: 'drum kit', when: '2005', text }] }).out.cards);
+    expect(told('Two songs. The password is swordfish.')).not.toContain('swordfish');
+    expect(told('Two songs. Password: swordfish')).not.toContain('swordfish');
+    expect(told('The password was changed twice.')).toContain('changed twice');
+    expect(told('Someone drops the pin.')).toContain('drops the pin');
+  });
+});
+
+describe('a quote nobody is named for', () => {
+  const story = { ...STORY, cards: [{ look: 'drum kit', when: '2005', text: 'Your boss writes to you.', quote: 'best hire I ever made' }] };
+  it('stays out of a cleaned story until the owner says it is theirs', () => {
+    const { d, out } = shared('cleaned', undefined, story);
+    expect(out.cards[0]).not.toHaveProperty('quote');
+    expect(d.cards[0]).toMatchObject({ theirs: true, sure: false }); // the page asks
+    expect(shared('as-is', undefined, story).out.cards[0].quote).toBe('best hire I ever made');
+  });
 });

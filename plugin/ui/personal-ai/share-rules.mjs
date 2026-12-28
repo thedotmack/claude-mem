@@ -17,8 +17,9 @@ export function rules(meText, choicesText, menu) {
   return {
     me, answer,
     /** The part that keeps this story private, or null. `was` holds the parts that were open when it was posted, so closing one takes it down. */
-    storyBlock: (story, was = []) => storyParts(story, me).find(p => answer(p) === 'never' || (was.includes(p) && answer(p) !== 'yes')) ?? null,
-    openParts: story => storyParts(story, me).filter(p => answer(p) === 'yes'),
+    storyBlock: (story, was = []) => storyParts(story, me).concat(was).find(p => answer(p) === 'never' || (was.includes(p) && answer(p) !== 'yes')) ?? null,
+    /** The open parts a story touches. A story from before `parts` doesn't say, so it counts as touching every open one. */
+    openParts: story => (Array.isArray(story.parts) ? storyParts(story, me) : [...known]).filter(p => answer(p) === 'yes'),
     /** The likes that could be public: their part is open. */
     likes: () => me.sections.flatMap(s => { const p = partOf(s.title); return p && known.has(p) && answer(p) === 'yes' && s.title !== PEOPLE ? [{ title: s.title, entries: s.entries }] : []; }),
     closed: () => me.sections.flatMap(s => { const p = partOf(s.title); return p && s.entries.length && answer(p) !== 'yes' ? [{ title: s.title, part: p, locked: answer(p) === 'never' }] : []; }),

@@ -27,6 +27,8 @@ const luhn = s => { const d = s.replace(/\D/g, ''); if (d.length < 13 || d.lengt
 const SECRETS = [
   /https?:\/\/(?:mail\.google\.com|outlook\.(?:live|office|office365)\.com|mail\.yahoo\.com|mail\.proton\.me|app\.fastmail\.com|www\.icloud\.com\/mail)\S*/gi,
   /\b(?:password|passcode|passphrase|pass word|pin|door code|gate code|alarm code|security code|cvv)\b(?:\s+(?:is|was|to \w+ is))?\s*[:=]?\s*[“"']?(?=\S*[\d!@#$%^&*])[^\s“”"',.;]+[”"']?/gi,
+  // One made of letters only, when the words say this is it. "The password was changed" gives nothing away.
+  /\b(?:password|passcode|passphrase|pass word)\b\s*(?:(?:is|was)\s+(?!(?:a|an|the|not|never|always|still|wrong|right|changed|reset|lost|forgotten|expired|required|needed|too|on|in|written|saved|shared|your|my|his|her|their|our)\b)|[:=]\s*)[“"']?[^\s“”"',.;]+[”"']?/gi,
   /\b(?:account|acct|routing|iban|member|policy|passport|licen[cs]e)\b\s*(?:number|no\.?|#)?\s*[:=]?\s*(?=[A-Z0-9-]*\d{4})[A-Z0-9][A-Z0-9-]{4,}/gi,
   /\b\d{3}-\d{2}-\d{4}\b/g, /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?\b/g,
   /\b(?:sk|pk|rk|ghp|gho|xox[abp]|AKIA|AIza|cm_pro)[-_]?[A-Za-z0-9_-]{16,}\b/g,
@@ -121,7 +123,7 @@ const fix = s => s.replace(/\s+/g, ' ').replace(/\b([Aa]) (?=[aeiou])/g, '$1n ')
 export const read = ps => fix(ps.map(p => typeof p === 'string' ? p : p.on ? p.now : p.was).join(''));
 
 /* ---------- the draft ---------- */
-// `by` is who said it, taken from the source ("me:" in an old chat is the owner). Only without it does this guess, and then `sure` is false and the page asks.
+// `by` is who said it, taken from the source ("me:" in an old chat is the owner). Only without it does this guess. Then `sure` is false, and a cleaned story leaves the words out until the owner says they're theirs.
 const mine = c => c.by ? /^(?:you|me|claude)$/i.test(c.by) : c.words ? /^(you\b|claude\b)/i.test(c.when || '') : /\byou\b/i.test((c.text || '').split(/(?<=[.?!])\s+/).at(-1));
 /** `mode` is 'cleaned' or 'as-is'. If the skill wrote a cleaned telling (`story.clean`), it starts from that. */
 export function draft(story, people, mode) {
@@ -132,10 +134,10 @@ export function draft(story, people, mode) {
     return ps; };
   const title = line(from.title), when = heading(from.when);
   const cards = (from.cards || []).map(c => {
-    const text = c.text ? line(c.text) : null, named = text?.some(p => p.kind === 'person'), said = c.words ?? c.quote, theirs = said && !(mine(c) && !(named && !c.by && !/\byou\b/i.test(c.text.split(/(?<=[.?!])\s+/).at(-1))));
+    const text = c.text ? line(c.text) : null, named = text?.some(p => p.kind === 'person'), said = c.words ?? c.quote, sure = !!c.by || !!c.words && /^(?:you|claude)\b/i.test(c.when || ''), theirs = said && !(!(clean && !sure) && mine(c) && !(named && !c.by && !/\byou\b/i.test(c.text.split(/(?<=[.?!])\s+/).at(-1))));
     if (clean && text && theirs && typeof text.at(-1) === 'string') text[text.length - 1] = text.at(-1).replace(/(?:^|(?<=[.?!])) ?[^.?!]*:$/, ''); // "The subject line:" with nothing after it
-    return { on: !(clean && c.words && theirs), when: heading(c.when), text, words: c.words ? line(c.words) : null, quote: c.quote ? { on: !(clean && theirs), theirs: !!theirs, sure: !!c.by, line: line(c.quote) } : null,
-      photos: (c.photos || []).map(p => ({ src: p.src, wide: !!p.wide, cap: p.cap ? line(p.cap) : null, on: !clean })), look: c.look || c.scene || story.cover || 'open road', theirs: !!theirs, sure: !!c.by || !!c.words && /^(?:you|claude)\b/i.test(c.when || '') };
+    return { on: !(clean && c.words && theirs), when: heading(c.when), text, words: c.words ? line(c.words) : null, quote: c.quote ? { on: !(clean && theirs), theirs: !!theirs, sure, line: line(c.quote) } : null,
+      photos: (c.photos || []).map(p => ({ src: p.src, wide: !!p.wide, cap: p.cap ? line(p.cap) : null, on: !clean })), look: c.look || c.scene || story.cover || 'open road', theirs: !!theirs, sure };
   });
   return Object.defineProperty({ mode: clean ? 'cleaned' : 'as-is', deep: story.deep, pop: story.pop, title, when, cards, ...(story.thanks?.name && !hasSecret(Object.values(story.thanks).join(' ')) ? { thanks: { ...story.thanks, on: !clean } } : {}) }, 'ctx', { value: ctx });
 }

@@ -17,14 +17,16 @@ export interface Sharing {
   key: string | null;
   /** Entry id to true: may be on the page. Off to start. */
   likes: Record<string, boolean>;
-  /** Story id to the parts that were open when it was shared. */
+  /** Story id to every part that was open when it was handed over, this time or before. */
   shared: Record<string, string[]>;
-  /** The likes last sent to the page: where each one is on it, and which entry it came from. */
+  /** Every like ever handed to the page: where it is on it, and which entry it came from. */
   page: { title: string; name: string; id: string }[];
 }
 /** `read` is null for a file that is there and can't be read. It may hold the only key, so nothing writes over it. */
 export interface SharingFile { read(): Sharing | null; write(next: Sharing): void }
 export const EMPTY: Sharing = { key: null, likes: {}, shared: {}, page: [] };
+/** What the locks are read from. A typo in page.json or looks.json says nothing about them. */
+const LOCK_FILES = ['me.md', 'choices.md', 'stories.json'];
 const started = (state: PersonalAiState): state is Extract<PersonalAiState, { exists: true }> => state.exists;
 /** A story's name on my-space.ai. It says nothing about the story, and only this folder can work it out. */
 export const refOf = (key: string, storyId: string): string => createHash('sha256').update(`${key}:${storyId}`).digest('base64url').slice(0, 24);
@@ -41,8 +43,9 @@ export function createSharing({ file, state, menu, fetcher = fetch }: { file: Sh
   /** Takes down whatever is locked, closed, switched off or gone. `false` means it couldn't reach my-space.ai, so call again later. */
   async function keepInStep(): Promise<boolean> {
     const s = state(), now = file.read();
+    if (!now) return false; // it may say what is up, so look again soon
     // A file that can't be read looks empty. Don't take everything down over a typo.
-    if (!started(s) || !now?.key || s.broken.length || (!Object.keys(now.shared).length && !now.page.length)) return true;
+    if (!started(s) || !now.key || s.broken.some(f => LOCK_FILES.includes(f)) || (!Object.keys(now.shared).length && !now.page.length)) return true;
     const live = await call(now.key);
     if (live === null) return false;
     if (live === 'nothing') return true;
@@ -54,10 +57,13 @@ export function createSharing({ file, state, menu, fetcher = fetch }: { file: Sh
     return await call(now.key, { stories, likes }) !== null;
   }
 
+  /** How often each story was handed over since the worker started. */
+  const handed = new Map<string, number>();
+
   return {
     keepInStep,
-    /** Is anything of theirs up, as far as this folder knows? */
-    any: (): boolean => { const now = file.read(); return !!now?.key && (Object.keys(now.shared).length > 0 || now.page.length > 0); },
+    /** Could anything of theirs be up? A file that can't be read counts, so it's looked at again once it's mended. */
+    any: (): boolean => { const now = file.read(); if (!now) return true; return !!now.key && (Object.keys(now.shared).length > 0 || now.page.length > 0); },
     /** For the page: the switches, each story's name on my-space.ai, and what is up right now (null when that can't be seen). */
     async look() {
       const s = state(), now = file.read();
@@ -72,7 +78,12 @@ export function createSharing({ file, state, menu, fetcher = fetch }: { file: Sh
       const key = now.key ?? `space_${randomBytes(32).toString('base64url')}`;
       const r = rules(s.me.text, s.choices.text, menu), story = what.story ? ids(s).find(x => x.id === what.story) : undefined;
       if (what.story && (!story || r.storyBlock(story))) return null;
-      file.write({ ...now, key, shared: story ? { ...now.shared, [story.id]: r.openParts(story) } : now.shared, page: what.page ?? now.page });
+      // Nothing here says whether Post was pressed. What was handed over before may still be what's up, so it stays on the list.
+      // A part closed since then already took it down (the page checks before it shares), so it doesn't count against this one.
+      const shared = story ? { ...now.shared, [story.id]: [...new Set([...(now.shared[story.id] ?? []).filter(p => r.answer(p) === 'yes'), ...r.openParts(story)])] } : now.shared;
+      const page = [...new Map([...now.page, ...(what.page ?? [])].map(x => [JSON.stringify([x.title, x.name, x.id]), x])).values()];
+      if (story) handed.set(story.id, (handed.get(story.id) ?? 0) + 1);
+      file.write({ ...now, key, shared, page });
       return { key, ref: story ? refOf(key, story.id) : null };
     },
     /** A public switch. Turning one off also takes it off the page. */
@@ -84,7 +95,9 @@ export function createSharing({ file, state, menu, fetcher = fetch }: { file: Sh
     /** Take one down from the app. */
     async takeDown(storyId: string) {
       const key = file.read()?.key; if (key === undefined) return false; if (!key) return true;
+      const before = handed.get(storyId);
       const done = await call(key, { stories: [refOf(key, storyId)] }), now = file.read(); if (done === null || !now) return false; // read again: the wait was long enough for another change
+      if (handed.get(storyId) !== before) return true; // shared again meanwhile, so a lock still has to find it
       const { [storyId]: _, ...shared } = now.shared; file.write({ ...now, shared }); return true;
     },
   };
