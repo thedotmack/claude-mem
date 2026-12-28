@@ -258,6 +258,7 @@ function settle(tokens, groups) {
     else if (/^(?:out|alone|quiet)$/.test(t.text) && (kept || left || says(last, 'is'))) no(t);
     else if (/^(?:private|personal)$/.test(t.text) && (says(last, 'is') || (kept && (before.some(covers) || /^(?:it|them|that|this)$/.test(before.at(-1).text))))) no(t); // not "keep private closed"
     else if (side && last?.part !== undefined) no(t); // "money private"
+    else if (t.text === 'excluded' && before.some(covers)) no(t); // "family excluded" closes what came before it
     else if (t.group !== undefined && after.some(covers) && (says(next, 'colon') || (side && after.find(x => !says(x, 'fill')).part !== undefined))) t.kind = 'title'; // "private: love" names one part, not the whole side
   });
   return tokens;
