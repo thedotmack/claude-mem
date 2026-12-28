@@ -80,9 +80,11 @@ describe('starting', () => {
     const stop = service.watch(() => { told++; })!;
     const state = await service.state();
     expect(state).toMatchObject({ exists: true, can: { chatgpt: false } });
+    // On a Mac the watch has by now also reported the files start() made just before it began.
+    const before = told;
     answer({ photos: true, chatgpt: true, key: null });
     await Bun.sleep(5);
-    expect(told).toBe(1);
+    expect(told).toBe(before + 1);
     stop();
     await service.close();
   });

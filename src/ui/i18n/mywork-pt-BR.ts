@@ -1345,4 +1345,10 @@ export const myworkPtBr: Record<string, string> = {
   "Personal app · off by default": "App pessoal · desativado por padrão",
   "Developer tools": "Ferramentas de desenvolvimento",
   "Personal apps (excluded by default)": "Apps pessoais (excluídos por padrão)",
+  "{count} collision": "{count} conflito",
+  "{count} collisions": "{count} conflitos",
+  "No open tasks": "Nenhuma tarefa aberta",
+  "{count} team alert": "{count} alerta da equipe",
+  "{count} team alerts": "{count} alertas da equipe",
+  "Page {page} of {total}": "Página {page} de {total}",
 };

@@ -1,14 +1,18 @@
 
 import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { homedir } from 'os';
 import { existsSync, readFileSync, rmSync, unlinkSync, mkdirSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
-import { getWorkerBaseUrl, withWorkerAuth, workerHttpRequest } from '../../shared/worker-utils.js';
+import { workerHttpRequest } from '../../shared/worker-utils.js';
 import { parseJsonWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { toBmpSafe } from '../../utils/bmp-safe.js';
-import { DATA_DIR } from '../../shared/paths.js';
+import { DATA_DIR, USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { TEAM_BRIEF_HEADING, TEAM_BRIEF_RESERVE_CHARS, teamBrainConnection } from '../../shared/teambrain.js';
 import { getBunAbsolutePath as findBunPath, getWorkerServiceAbsolutePath as findWorkerServicePath } from './install-paths.js';
 import { publishContextRefresh } from './context-refresh.js';
 
@@ -35,7 +39,7 @@ interface WindsurfProjectRegistry {
 const WINDSURF_HOOKS_DIR = path.join(homedir(), '.codeium', 'windsurf');
 const WINDSURF_HOOKS_JSON_PATH = path.join(WINDSURF_HOOKS_DIR, 'hooks.json');
 
-const WINDSURF_CONTEXT_CHAR_LIMIT = 6000;
+export const WINDSURF_CONTEXT_CHAR_LIMIT = 6000;
 
 /** Kept inside the cap, so a truncated file is still at most WINDSURF_CONTEXT_CHAR_LIMIT characters. */
 const WINDSURF_TRUNCATION_NOTE = '\n\n*[Truncated — use MCP search for full history]*\n';
@@ -93,6 +97,78 @@ function windsurfRulesFile(workspacePath: string): string {
   return path.join(workspacePath, '.windsurf', 'rules', 'claude-mem-context.md');
 }
 
+const WINDSURF_RULES_GIT_PATH = '.windsurf/rules/claude-mem-context.md';
+// Matches at any depth, so it also works for a workspace below the repo root.
+const WINDSURF_GIT_EXCLUDE_LINE = `**/${WINDSURF_RULES_GIT_PATH}`;
+/** Same bound as the Aider and Grok git calls: a stalled checkout must not hold up a refresh. */
+const GIT_TIMEOUT_MS = 5_000;
+
+const runGitCommand = promisify(execFile);
+
+/**
+ * Whether git will leave the rules file alone, adding it to info/exclude if
+ * needed. False when the file is already tracked (an exclude line does nothing
+ * then), when a .gitignore rule re-includes it, and outside a git repo.
+ */
+async function keepRulesFileOutOfGit(workspacePath: string, timeoutMs: number): Promise<boolean> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const git = async (...args: string[]): Promise<string> =>
+    (await runGitCommand('git', args, { cwd: workspacePath, encoding: 'utf-8', windowsHide: true, signal })).stdout.trim();
+  const isIgnored = (): Promise<boolean> =>
+    git('check-ignore', '-q', '--', WINDSURF_RULES_GIT_PATH).then(() => true, () => false);
+  try {
+    if (await git('ls-files', '--', WINDSURF_RULES_GIT_PATH)) return false;
+    if (await isIgnored()) return true;
+    const excludeFile = path.resolve(workspacePath, await git('rev-parse', '--git-path', 'info/exclude'));
+    const current = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf-8') : '';
+    mkdirSync(path.dirname(excludeFile), { recursive: true });
+    writeTextFileAtomic(excludeFile, `${current}${current === '' || current.endsWith('\n') ? '' : '\n'}${WINDSURF_GIT_EXCLUDE_LINE}\n`);
+    return await isIgnored();
+  } catch (error) {
+    logger.debug('WINDSURF', 'Could not keep the rules file out of git; leaving the team brief out', { workspacePath }, error instanceof Error ? error : new Error(String(error)));
+    return false;
+  }
+}
+
+/**
+ * The context every writer of the rules file uses: install, each prompt and
+ * each saved memory. With only the cwd, the worker returns nothing for an
+ * excluded project. The team brief holds teammates' notes, so it is asked for
+ * only once git is sure to ignore the file. '' when there is nothing to write.
+ */
+async function requestWindsurfContext(workspacePath: string, timeoutMs?: number): Promise<string> {
+  const startedAt = Date.now();
+  const query = new URLSearchParams({ cwd: workspacePath });
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
+  if (teamBrainConnection(settings) && await keepRulesFileOutOfGit(workspacePath, timeoutMs ?? GIT_TIMEOUT_MS)) {
+    query.set('includeTeamBrief', 'true');
+  }
+  let requestOptions = {};
+  if (timeoutMs !== undefined) {
+    const remainingMs = timeoutMs - (Date.now() - startedAt);
+    if (remainingMs <= 0) return '';
+    requestOptions = { timeoutMs: remainingMs };
+  }
+  const response = await workerHttpRequest(`/api/context/inject?${query}`, requestOptions);
+  return response.ok ? await response.text() : '';
+}
+
+/**
+ * Refresh one workspace's rules file. Only an installed workspace that still
+ * has the file is written, so an uninstalled or deleted one is not brought back.
+ */
+export async function refreshWindsurfWorkspaceContext(workspacePath: string, timeoutMs?: number): Promise<boolean> {
+  const rulesFile = windsurfRulesFile(workspacePath);
+  const isInstalled = (): boolean => Boolean(readWindsurfRegistry()[workspacePath]) && existsSync(rulesFile);
+  if (!isInstalled()) return false;
+  return publishContextRefresh(rulesFile, () => requestWindsurfContext(workspacePath, timeoutMs), (context) => {
+    // Uninstalled while the request was running: don't bring the file back.
+    if (!isInstalled()) return false;
+    writeWindsurfContextFile(workspacePath, context);
+    return true;
+  });
+}
+
 /**
  * Worker hook: refresh the rules file of every registered workspace of a
  * project. A workspace without the file is skipped, so a deleted checkout is
@@ -100,8 +176,7 @@ function windsurfRulesFile(workspacePath: string): string {
  */
 export async function updateWindsurfContextForProject(projectName: string): Promise<void> {
   for (const [workspacePath, entry] of Object.entries(readWindsurfRegistry())) {
-    const rulesFile = windsurfRulesFile(workspacePath);
-    if (!existsSync(rulesFile)) continue;
+    if (!existsSync(windsurfRulesFile(workspacePath))) continue;
     try {
       let registeredProject = entry.projectName;
       if (!registeredProject) {
@@ -110,20 +185,7 @@ export async function updateWindsurfContextForProject(projectName: string): Prom
         registeredProject = readWindsurfRegistry()[workspacePath]?.projectName;
       }
       if (registeredProject !== projectName) continue;
-      await publishContextRefresh(
-        rulesFile,
-        async () => {
-          // With only the cwd, the worker returns nothing for an excluded project.
-          const response = await workerHttpRequest(`/api/context/inject?cwd=${encodeURIComponent(workspacePath)}`);
-          return response.ok ? await response.text() : '';
-        },
-        (context) => {
-          // Uninstalled while the request was running: don't bring the file back.
-          if (!readWindsurfRegistry()[workspacePath] || !existsSync(rulesFile)) return false;
-          writeWindsurfContextFile(workspacePath, context);
-          return true;
-        },
-      );
+      await refreshWindsurfWorkspaceContext(workspacePath);
     } catch (error) {
       // One workspace failing must not stop the others.
       logger.warn('WINDSURF', 'Context refresh failed', { workspacePath }, error instanceof Error ? error : new Error(String(error)));
@@ -139,25 +201,33 @@ export function writeWindsurfContextFile(workspacePath: string, context: string)
 
   // Windsurf auto-loads this file into every prompt, so it gets the same
   // BMP-only text as every other auto-loaded writer (#2787).
-  let content = `# Memory Context from Past Sessions
+  const text = toBmpSafe(context);
+  // The worker puts the team brief last, where a plain cut would drop it first.
+  // Split it off and cut the local memory instead.
+  const briefStart = text.lastIndexOf(`\n\n${TEAM_BRIEF_HEADING} (`);
+  const localContext = briefStart === -1 ? text : text.slice(0, briefStart);
+  const teamBrief = briefStart === -1 ? '' : retainTextHeadTail(text.slice(briefStart), TEAM_BRIEF_RESERVE_CHARS, 0).head;
+
+  let head = `# Memory Context from Past Sessions
 
 The following context is from claude-mem, a persistent memory system that tracks your coding sessions.
 
-${toBmpSafe(context)}
+${localContext}`;
+  let tail = `${teamBrief}
 
 ---
 *Auto-updated by claude-mem after each session. Use MCP search tools for detailed queries.*
 `;
 
-  if (content.length > WINDSURF_CONTEXT_CHAR_LIMIT) {
+  if (head.length + tail.length > WINDSURF_CONTEXT_CHAR_LIMIT) {
+    tail = teamBrief ? `${WINDSURF_TRUNCATION_NOTE.trimEnd()}${tail}` : WINDSURF_TRUNCATION_NOTE;
     // Cut on a code point boundary, the same cut the work-product title makes
     // (#6613). The context is BMP-only already; this keeps the cut whole if the
     // fixed header ever gains a character outside the BMP.
-    const room = WINDSURF_CONTEXT_CHAR_LIMIT - WINDSURF_TRUNCATION_NOTE.length;
-    content = retainTextHeadTail(content, room, 0).head + WINDSURF_TRUNCATION_NOTE;
+    head = retainTextHeadTail(head, WINDSURF_CONTEXT_CHAR_LIMIT - tail.length, 0).head;
   }
 
-  writeTextFileAtomic(rulesFile, content);
+  writeTextFileAtomic(rulesFile, head + tail);
 }
 
 function buildHookCommand(bunPath: string, workerServicePath: string, eventName: string): string {
@@ -322,13 +392,12 @@ Next steps:
 }
 
 async function setupWindsurfProjectContext(workspaceRoot: string): Promise<void> {
-  const projectName = getProjectContext(workspaceRoot).primary;
   let contextGenerated = false;
 
   console.log(`  Generating initial context...`);
 
   try {
-    contextGenerated = await fetchWindsurfContextFromWorker(projectName, workspaceRoot);
+    contextGenerated = await generateInitialWindsurfContext(workspaceRoot);
   } catch (error) {
     if (error instanceof Error) {
       logger.debug('WORKER', 'Worker not running during install', {}, error);
@@ -356,27 +425,15 @@ Use claude-mem's MCP search tools for manual memory queries.
   console.log(`  Registered for auto-context updates`);
 }
 
-async function fetchWindsurfContextFromWorker(
-  projectName: string,
-  workspaceRoot: string,
-): Promise<boolean> {
-  const workerUrl = getWorkerBaseUrl();
-  const healthResponse = await fetch(`${workerUrl}/api/readiness`, withWorkerAuth());
-  if (!healthResponse.ok) return false;
+async function generateInitialWindsurfContext(workspaceRoot: string): Promise<boolean> {
+  const readiness = await workerHttpRequest('/api/readiness');
+  if (!readiness.ok) return false;
 
-  const contextResponse = await fetch(
-    `${workerUrl}/api/context/inject?project=${encodeURIComponent(projectName)}`,
-    withWorkerAuth(),
-  );
-  if (!contextResponse.ok) return false;
-
-  const context = await contextResponse.text();
-  if (context && context.trim()) {
-    writeWindsurfContextFile(workspaceRoot, context);
-    console.log(`  Generated initial context from existing memory`);
-    return true;
-  }
-  return false;
+  const context = await requestWindsurfContext(workspaceRoot);
+  if (!context.trim()) return false;
+  writeWindsurfContextFile(workspaceRoot, context);
+  console.log(`  Generated initial context from existing memory`);
+  return true;
 }
 
 export function uninstallWindsurfHooks(): number {

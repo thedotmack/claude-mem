@@ -53,6 +53,12 @@ export interface IngestContext {
   hasPendingGeneratorStart?: (sessionDbId: number) => boolean;
   notifyReviewStackChanged?: () => void;
   ensureGeneratorRunning?: (sessionDbId: number, source: string) => void | Promise<void>;
+  /**
+   * A turn's archive is complete (its reply was archived at Stop). Top of mind's
+   * layer 3 schedules one background check of the turn (top-of-mind/layer3.ts).
+   * Called synchronously and never awaited; it never throws.
+   */
+  onTurnArchived?: (turn: { sessionDbId: number; contentSessionId: string; promptNumber: number; platformSource: string }) => void;
 }
 
 let ctx: IngestContext | null = null;
@@ -1134,6 +1140,12 @@ export async function ingestSummarize(
   });
   if (privacy.prompt.trim() && cleanedLastAssistantMessage) {
     archiveReply(store.db, settings, { sessionDbId, promptNumber }, cleanedLastAssistantMessage, payload.transcriptTurn);
+    // Layer 3: the turn can be re-read now. Only a turn whose ask wrote a real miss is ever re-observed.
+    try { deps.onTurnArchived?.({ sessionDbId, contentSessionId, promptNumber, platformSource }); }
+    catch (error) {
+      logger.debug('SESSION', 'Top of mind layer 3 could not schedule this turn', { sessionId: sessionDbId },
+        error instanceof Error ? error : new Error(String(error)));
+    }
   }
   if (payload.enqueuedAtEpochMs !== undefined && isExpiredObserverEvent(payload.enqueuedAtEpochMs)) {
     return { status: 'skipped', reason: 'expired_live_capture' };

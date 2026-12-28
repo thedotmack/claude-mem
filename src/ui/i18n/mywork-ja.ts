@@ -1343,4 +1343,10 @@ export const myworkJa: Record<string, string> = {
   'Personal app · off by default': '個人用アプリ · 既定でオフ',
   'Developer tools': '開発者ツール',
   'Personal apps (excluded by default)': '個人用アプリ（既定で除外）',
+  '{count} collision': '{count} 件の重複',
+  '{count} collisions': '{count} 件の重複',
+  'No open tasks': '未完了のタスクはありません',
+  '{count} team alert': 'チームアラート {count} 件',
+  '{count} team alerts': 'チームアラート {count} 件',
+  'Page {page} of {total}': '{page} / {total} ページ',
 };

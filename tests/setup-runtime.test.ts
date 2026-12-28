@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync, copyFileSync, symlinkSync, statSync } from 'fs';
+import * as fs from 'node:fs';
 import { spawnSync } from 'child_process';
 import * as childProcess from 'node:child_process';
 import { createHash } from 'crypto';
@@ -19,6 +20,7 @@ import {
   runtimeReleaseAsset,
   parseRuntimeChecksum,
   installRuntimeRelease,
+  runtimeFailureStage,
   type RuntimeReleaseAssetDownload,
 } from '../src/npx-cli/install/setup-runtime';
 import { tarOf, zipOf } from './helpers/fake-conda-package';
@@ -454,6 +456,59 @@ describe('verified runtime release installation', () => {
     const asset = runtimeReleaseAsset('uv', 'linux', 'x64', 'glibc');
     await installRuntimeRelease('uv', join(root, 'uv'), serving(asset, archiveFor(asset, false)).download, 'linux', 'x64', 'glibc', runs);
     expect(readdirSync(root)).toEqual(['uv']);
+  });
+
+  it('retries a brief Windows lock on a verified binary without fetching it twice', async () => {
+    const destination = join(root, 'bun.exe');
+    const { download, downloads } = serving('bun-windows-x64.zip');
+    const rename = spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('in use'), { code: 'EBUSY' });
+    });
+    try {
+      await installRuntimeRelease('bun', destination, download, 'win32', 'x64', 'glibc', runs);
+      expect(rename).toHaveBeenCalledTimes(2);
+      expect(readFileSync(destination)).toEqual(executable);
+      expect(readdirSync(root)).toEqual(['bun.exe']);
+      expect(downloads).toHaveLength(2);
+    } finally { rename.mockRestore(); }
+  });
+
+  it('preserves an older binary and reports the filesystem stage when the Windows lock persists', async () => {
+    const destination = join(root, 'bun.exe');
+    writeFileSync(destination, 'existing binary');
+    const { download } = serving('bun-windows-x64.zip');
+    const rename = spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('locked'), { code: 'EPERM' });
+    });
+    try {
+      const failure = await installRuntimeRelease('bun', destination, download, 'win32', 'x64', 'glibc', runs)
+        .catch(error => error);
+      expect(runtimeFailureStage(failure)).toBe('runtime_filesystem');
+      expect(readFileSync(destination, 'utf8')).toBe('existing binary');
+      expect(readdirSync(root)).toEqual(['bun.exe']);
+    } finally { rename.mockRestore(); }
+  });
+
+  it('a locked Windows staging folder cannot turn a working install into an abort or hide a failed probe', async () => {
+    const destination = join(root, 'bun.exe');
+    const { download } = serving('bun-windows-x64.zip');
+    const cleanup = spyOn(fs, 'rmSync').mockImplementation(() => {
+      throw Object.assign(new Error('directory in use'), { code: 'EBUSY' });
+    });
+    const warning = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await installRuntimeRelease('bun', destination, download, 'win32', 'x64', 'glibc', runs);
+      expect(readFileSync(destination)).toEqual(executable);
+      expect(cleanup.mock.calls[0][1]?.maxRetries).toBeGreaterThan(0);
+      expect(warning).toHaveBeenCalledTimes(1);
+      await expect(installRuntimeRelease('bun', destination, download, 'win32', 'x64', 'glibc', {
+        probeExecutable: () => { throw new Error('probe failed'); },
+      })).rejects.toThrow('probe failed');
+      expect(readFileSync(destination)).toEqual(executable);
+    } finally {
+      cleanup.mockRestore();
+      warning.mockRestore();
+    }
   });
 
   it('cleans staging files if moving a binary into place fails', async () => {

@@ -9,7 +9,11 @@ function buildRunner(root: string): string {
   const runner = join(root, 'runner.mjs');
   buildSync({
     stdin: {
-      contents: 'import { installPluginDependencies } from "./src/npx-cli/install/setup-runtime.ts"; await installPluginDependencies(process.argv[2], process.argv[3]);',
+      contents: `
+        import { installPluginDependencies, verifyCriticalModules } from "./src/npx-cli/install/setup-runtime.ts";
+        if (process.argv[3]) await installPluginDependencies(process.argv[2], process.argv[3]);
+        else verifyCriticalModules(process.argv[2], { staged: true });
+      `,
       resolveDir: process.cwd(),
       loader: 'ts',
     },
@@ -22,6 +26,36 @@ function buildRunner(root: string): string {
   });
   return runner;
 }
+
+it('loads staged sharp outside the installer and rejects an unusable native decoder', () => {
+  const root = mkdtempSync(join(tmpdir(), 'node staged decoder '));
+  try {
+    const sharp = join(root, 'node_modules', 'sharp');
+    mkdirSync(sharp, { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { sharp: '1.0.0' } }));
+    writeFileSync(join(sharp, 'package.json'), '{"name":"sharp","main":"index.cjs"}');
+    const module = join(sharp, 'index.cjs');
+    writeFileSync(module, 'require("node:fs").writeFileSync(__dirname + "/caller.pid", String(process.pid));');
+    const runner = buildRunner(root);
+    const check = () => spawnSync('node', [runner, root], { encoding: 'utf8', timeout: 15_000 });
+    const result = check();
+    expect({ status: result.status, stderr: result.stderr }).toMatchObject({ status: 0 });
+    expect(Number(readFileSync(join(sharp, 'caller.pid'), 'utf8'))).not.toBe(result.pid);
+    rmSync(join(sharp, 'caller.pid'));
+    const incomplete = join(root, 'incomplete');
+    mkdirSync(incomplete);
+    writeFileSync(join(incomplete, 'package.json'), JSON.stringify({ dependencies: { sharp: '1.0.0' } }));
+    const ancestorOnly = spawnSync('node', [runner, incomplete], { encoding: 'utf8', timeout: 15_000 });
+    expect(ancestorOnly.stderr).toContain('missing dependencies: sharp');
+    expect(existsSync(join(sharp, 'caller.pid'))).toBe(false);
+    writeFileSync(module, 'throw new Error("missing native decoder");');
+    const failed = check();
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr).toContain('sharp (native decoder)');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 40_000);
 
 // The npm CLI runs on Node, not Bun. Exercise the real Node child-process
 // implementation against a local package, with a shim on Windows and no

@@ -40,6 +40,24 @@ it('keeps the same 190 code points around matches in long rows', () => {
   expect(run(long)).toBe('📁'.repeat(190) + '…');
 });
 
+it('finds composed and decomposed matches without changing the stored text', () => {
+  for (const [query, stored] of [['café', 'cafe\u0301'], ['cafe\u0301', 'café']]) {
+    const item: FeedItem = {
+      itemType: 'summary', id: 4, project: 'notes', session_id: 'a', platform_source: 'claude',
+      created_at_epoch: 0, learned: 'Unrelated context', completed: `Reviewed ${stored} plans.`,
+    };
+    const excerpt = searchExcerpt(item, query);
+    expect(excerpt).toBe(item.completed);
+    expect(highlightMatches(excerpt, query)).toEqual([
+      { text: 'Reviewed ', match: false },
+      { text: stored, match: true },
+      { text: ' plans.', match: false },
+    ]);
+  }
+  expect(highlightMatches('cafe\u0301', 'cafe café')).toEqual([{ text: 'cafe\u0301', match: true }]);
+  expect(highlightMatches('cafe', 'café')).toEqual([{ text: 'cafe', match: false }]);
+});
+
 it('centers a bounded excerpt on a match from a summary section', () => {
   const item: FeedItem = {
     itemType: 'summary', id: 7, project: 'alpha', session_id: 'a', platform_source: 'claude', created_at_epoch: 0,

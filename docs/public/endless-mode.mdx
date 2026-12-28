@@ -13,12 +13,39 @@ agent can open it by its id.
 
 Endless Mode is off until you turn it on.
 
-| Your agent | How it runs | How to turn it on |
-|---|---|---|
-| Claude Code | inside Claude Code, as part of the claude-mem plugin; nothing sits between Claude Code and its provider | `CLAUDE_MEM_ENDLESS_MODE_ENABLED` (this page) |
-| Codex, and other agents | in the Wire Gateway, a local relay the agent sends its requests through | [Wire Gateway: Endless Mode](/wire-gateway#endless-mode) |
+## Turn it on with the Wire Gateway
 
-## Turn it on in Claude Code
+The [Wire Gateway](/wire-gateway) is a small relay on your computer. It works
+with Claude Code, Codex and other agents, and is the way to run Endless Mode
+today:
+
+```bash
+claude-mem wire preview claude-code            # what connecting would change; nothing is written
+claude-mem wire connect claude-code            # or codex, or another agent
+claude-mem wire routes                         # shows the route's name
+claude-mem wire routes endless <route> on      # Endless Mode on for that route
+claude-mem wire status --endless               # what it saved
+```
+
+`claude-mem wire disconnect <agent>` puts everything back. An agent signed in
+with a subscription is refused unless you allow it: see
+[Wire Gateway](/wire-gateway) first, and
+[how the gateway folds a conversation](/wire-gateway#endless-mode).
+
+## Built into Claude Code
+
+<Warning>
+**This version is being fixed. Leave `CLAUDE_MEM_ENDLESS_MODE_ENABLED` at
+`false` for now.** On claude-mem 17.21.0 to 18.0.1 nothing folds: the
+first time it tries after Claude Code starts, Claude Code replaces the whole
+conversation with a summary of its own. Your full conversation is still in Claude Code's transcript file. Follow
+[issue #8349](https://github.com/thedotmack/claude-mem/issues/8349), or use the
+Wire Gateway above.
+</Warning>
+
+It runs inside Claude Code as part of the claude-mem plugin, with nothing
+between Claude Code and its provider. The rest of this page describes it as it
+will work once the fix is out.
 
 In `~/.claude-mem/settings.json`:
 

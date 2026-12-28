@@ -180,7 +180,7 @@ describe('wire gateway state-file ownership on stop', () => {
       setTimeout(() => { throw new Error('thrown from a timer'); }, 10);
       setTimeout(() => { Promise.reject(new Error('rejected promise')); }, 20);
       setTimeout(() => { process.stdout.write('alive\\n'); process.exit(0); }, 200);
-    `], { stdout: 'pipe', stderr: 'pipe' });
+    `], { env: process.env, stdout: 'pipe', stderr: 'pipe' });
     expect(await child.exited).toBe(0);
     expect(await new Response(child.stdout).text()).toBe('alive\n');
   });

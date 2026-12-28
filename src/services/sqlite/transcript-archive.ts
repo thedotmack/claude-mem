@@ -31,7 +31,11 @@ export interface ArchiveHit extends Omit<ArchiveEvent, 'text'> {
 }
 interface Turn { sessionDbId: number; promptNumber: number; requireLivePrompt?: boolean }
 interface Scope { projects: string[]; platformSource?: string; limit?: number }
-interface Search extends Scope { query: string; dateStart?: number; dateEnd?: number }
+interface Search extends Scope {
+  query: string; dateStart?: number; dateEnd?: number;
+  /** Leave out one turn's events (top of mind's layer 3 searches for turns other than the one that missed). */
+  excludeTurn?: { sessionDbId: number; promptNumber: number };
+}
 interface Page {
   events: ArchiveEvent[];
   nextCursor: number | null;
@@ -252,7 +256,8 @@ export function readArchiveSeries(db: Database, input: { projects: string[]; cur
   })();
 }
 
-const FILLER = new Set('the what when where which who why how did does can could have has had was were are would should about with that this from and for our you they'.split(' '));
+/** Words a search drops: question words and glue. Top of mind's job key drops the same ones (top-of-mind/layer3-store.ts). */
+export const FILLER: ReadonlySet<string> = new Set('the what when where which who why how did does can could have has had was were are would should about with that this from and for our you they'.split(' '));
 
 function firstMatchOffset(db: Database, text: string, match: string): number {
   // highlight() can truncate at a NUL in tool output. Substitute an equally wide
@@ -284,6 +289,10 @@ export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[
   const args: Array<string|number> = [...where.params];
   for (const [op, time] of [['>=', options.dateStart], ['<=', options.dateEnd]] as const) {
     if (time !== undefined) { where.sql += ' AND e.created_at_epoch'+op+'?'; args.push(time); }
+  }
+  if (options.excludeTurn) {
+    where.sql += ' AND NOT (e.session_db_id=? AND e.prompt_number=?)';
+    args.push(options.excludeTurn.sessionDbId, options.excludeTurn.promptNumber);
   }
   return db.transaction(() => {
     const rows = db.prepare(`SELECT ${COLUMNS} FROM transcript_event_fts
