@@ -11,7 +11,7 @@ import { installerError, type InstallSummary } from './error-reporter.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { bunCommonPaths, findBunExecutablePath, getToolPath, spawnVersionProbe } from './tool-path.js';
 import { IS_WINDOWS } from '../utils/paths.js';
-import { readJsonFileWithBom } from '../../shared/atomic-json.js';
+import { readJsonFileWithBom, renameWithWindowsRetry, WINDOWS_RENAME_RETRY_CODES } from '../../shared/atomic-json.js';
 import { findMissingPluginDependencies } from '../../shared/plugin-dependency-closure.js';
 import { settingsTarget } from '../../shared/settings-document.js';
 import { getUvxBinDirs } from '../../shared/uvx-bin-dirs.js';
@@ -488,12 +488,22 @@ export async function installRuntimeRelease(
       // Install the primary executable last, after its optional companion.
       for (const binary of [...binaries].reverse()) {
         if (extracted.has(binary)) {
-          runtimeStage('runtime_filesystem', () => renameSync(join(stagingDir, binary), binary === binaries[0] ? executablePath : join(binDir, binary)));
+          const target = binary === binaries[0] ? executablePath : join(binDir, binary);
+          runtimeStage('runtime_filesystem', () =>
+            renameWithWindowsRetry(join(stagingDir, binary), target, renameSync, platform === 'win32'));
         }
       }
       return;
     } finally {
-      rmSync(stagingDir, { recursive: true, force: true });
+      // A Windows handle can outlive the probe. A locked temporary directory
+      // must neither undo a successful install nor mask the original failure.
+      try {
+        rmSync(stagingDir, { recursive: true, force: true, maxRetries: platform === 'win32' ? 3 : 0 });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        if (platform !== 'win32' || !(WINDOWS_RENAME_RETRY_CODES.has(code) || code === 'ENOTEMPTY')) throw error;
+        console.warn(`claude-mem: temporary ${tool} directory still busy after cleanup retries (${code})`);
+      }
     }
   }
   throw new RuntimeProvisionError('runtime_unrunnable', new Error(
