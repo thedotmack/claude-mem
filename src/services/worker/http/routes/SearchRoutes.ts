@@ -58,6 +58,7 @@ import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
 interface ContextInjectRequest {
   projects: string[];
+  checkoutProjects?: string[];
   platformSource: string | undefined;
   forHuman: boolean;
   full: boolean;
@@ -409,10 +410,10 @@ export class SearchRoutes extends BaseRouteHandler {
     return false;
   }
 
-  private async readWorkStateEntries(projects: string[]): Promise<WorkStateEntry[]> {
+  private async readWorkStateEntries({ projects, checkoutProjects }: ContextInjectRequest): Promise<WorkStateEntry[]> {
     const store = this.searchManager.getSessionStore();
-    if (this.contextReader) return this.contextReader.workState(projects, store.getLocalSyncDeviceId());
-    return store.getWorkStateEntries(projects);
+    if (this.contextReader) return this.contextReader.workState(projects, store.getLocalSyncDeviceId(), checkoutProjects);
+    return store.getWorkStateEntries(projects, undefined, checkoutProjects);
   }
 
   getMeaningSearchStatus() {
@@ -926,20 +927,23 @@ export class SearchRoutes extends BaseRouteHandler {
     const invalidationGenerationAtStart = this.contextCache?.invalidationGenerationNow?.();
     // A queued re-render that starts after this one must win, even if it finishes first.
     const renderSequenceAtStart = this.contextCache?.beginRenderSequence?.();
+    const checkoutProjects = req.query.checkoutProject === undefined ? undefined : parseProjectList(req.query.checkoutProject);
     const standingRules = forHuman || req.query.omitSavedRules === 'true' ? null : this.offerStandingRules({
       cwd: hostCwd,
       // The timeline's projects can span every repository, so they only count
       // as this checkout's keys when they are: resolved from its cwd, or one.
-      checkoutKeys: req.query.checkoutProject !== undefined ? parseProjectList(req.query.checkoutProject)
-        : projectsComeFromCwd || projects.length === 1 ? projects : [],
+      checkoutKeys: checkoutProjects ?? (projectsComeFromCwd || projects.length === 1 ? projects : []),
       sessionId: SearchRoutes.firstString(req.query.sessionId)?.trim() || undefined,
       contextRestarted: req.query.contextRestarted === 'true',
     });
     // The project's own mode picks the renderer's types and keys the cached variant.
     const projectMode = requestProjectModeId(hostCwd || undefined, typeof req.query.projectMode === 'string' ? req.query.projectMode : undefined);
+    const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode, checkoutProjects);
     let rendered: ContextInjectRender;
     try {
-      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
+      const request: ContextInjectRequest = { projects, checkoutProjects: keys.checkoutProjects, platformSource, forHuman, full,
+        cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage,
+        reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
@@ -982,7 +986,6 @@ export class SearchRoutes extends BaseRouteHandler {
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
-        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode);
         if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys, renderSequenceAtStart);
         } else {
@@ -1023,6 +1026,7 @@ export class SearchRoutes extends BaseRouteHandler {
   async renderContextVariant(keys: ContextCacheKeys): Promise<ContextVariantRender> {
     const rendered = await this.renderContextInjectBody({
       projects: keys.projects,
+      checkoutProjects: keys.checkoutProjects,
       cwd: keys.cwd,
       projectMode: keys.mode,
       platformSource: keys.platformSource === ALL_PLATFORM_SOURCES_CACHE_KEY ? undefined : keys.platformSource,
@@ -1060,7 +1064,7 @@ export class SearchRoutes extends BaseRouteHandler {
     );
     const workStateSection = request.compactionNote ? request.compactionNote.text : forHuman || !workStateEnabled
       ? ''
-      : buildWorkStateContextSection(await this.readWorkStateEntries(projects), 'placeholders');
+      : buildWorkStateContextSection(await this.readWorkStateEntries(request), 'placeholders');
     const withWorkState = (text: string): string =>
       workStateSection && text ? `${workStateSection}\n\n${text}` : workStateSection || text;
 
@@ -1145,7 +1149,7 @@ export class SearchRoutes extends BaseRouteHandler {
       if (!history || history.prompts.length === 0) return ordinary;
       const settings = this.getCachedSettings();
       const workStateEntries = isWorkStateEnabled(process.env.CLAUDE_MEM_WORK_STATE_ENABLED ?? settings.CLAUDE_MEM_WORK_STATE_ENABLED)
-        ? await this.readWorkStateEntries(request.projects)
+        ? await this.readWorkStateEntries(request)
         : [];
       const now = Date.now();
       const maxBodyChars = fillContextPlaceholders(ordinary.body, now).length;

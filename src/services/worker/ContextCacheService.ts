@@ -596,6 +596,8 @@ export class ContextCacheService {
       return {
         variants: variants.filter(entry =>
           entry && Array.isArray(entry.keys?.projects) && typeof entry.keys.platformSource === 'string'
+          && (entry.keys.checkoutProjects === undefined || (Array.isArray(entry.keys.checkoutProjects)
+            && entry.keys.checkoutProjects.every(project => typeof project === 'string')))
           && typeof entry.keys.colors === 'boolean' && typeof entry.learnedAtEpochMs === 'number'
           && (entry.keys.cwd === undefined || typeof entry.keys.cwd === 'string')
           && isValidCachedBranchHead(entry.keys.branchHead)

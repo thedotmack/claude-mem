@@ -48,6 +48,7 @@ const readScript = `
   try {
     const keys = await reader.readKeys(projects);
     const state = await reader.workState(projects);
+    const acrossProjects = await reader.workState(['legacy', ...projects], '', projects);
     const present = await reader.hasObservations(projects);
     const absent = await reader.hasObservations(['never-seen']);
     const renamed = await reader.hasObservations(['renamed-app'], 'claude');
@@ -62,6 +63,7 @@ const readScript = `
     const dispatched = await generateContextWithStats(input, false, { execution: 'worker', reader, config });
     console.log(JSON.stringify({
       keys: keys.sort(), scopes: state.map(entry => entry.scope_project ?? entry.project),
+      acrossScopes: acrossProjects.map(entry => entry.scope_project ?? entry.project),
       present, absent, renamed,
       sameStats: JSON.stringify(inline.stats) === JSON.stringify(isolated.stats), text: isolated.text, inlineText: inline.text, dispatchedText: dispatched.text,
     }));
@@ -88,6 +90,7 @@ describe('isolated context read results', () => {
         const result = JSON.parse(new TextDecoder().decode(child.stdout).trim().split('\n').at(-1)!);
         expect(result.keys).toEqual(['acme/app', 'folder', 'legacy']);
         expect(result.scopes).toEqual(['acme/app', 'acme/app', 'legacy']);
+        expect(result.acrossScopes).toEqual(result.scopes);
         expect(result.present).toBe(true);
         expect(result.absent).toBe(false);
         expect(result.renamed).toBe(true);
