@@ -3477,7 +3477,7 @@ function commitSubjects(command2) {
     };
     const substituted = matchArgument(/\s(?:-[a-zA-Z]*m\s+|--message(?:=|\s+))"\$\(\s*cat\s+<<-?\s*['"]?\w+['"]?[^\n]*\n([^\n]*)/);
     if (substituted) return short(substituted[1]);
-    const inline = matchArgument(/\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+)/);
+    const inline = matchArgument(new RegExp(String.raw`\s(?:-[aeinopqsvz]*m\s*|--message(?:=|\s+))(?!-)(${SHELL_WORD})`));
     const heredoc = matchArgument(/\s-F\s+-\s*<<-?\s*['"]?\w+['"]?\n([^\n]*)/);
     const text6 = inline ? unquoteShellWord(inline[1]) : heredoc?.[1];
     return short(text6?.split("\n")[0]);
@@ -3726,8 +3726,8 @@ function pullRequestTitle(command2, shell) {
     const title2 = command2.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"`]|`[\s\S]|"")+)"|'((?:[^']|'')+)'|([^\s"'-][^\s;}]*))/);
     return title2?.[1]?.replace(POWERSHELL_DOUBLE_QUOTE_ESCAPE, (escape, character) => character ?? '"') ?? title2?.[2]?.replaceAll("''", "'") ?? title2?.[3];
   }
-  const title = command2.match(/(?:--title(?:=|\s+)|\s-t\s+)(?:"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"'-][^\s]*))/);
-  return title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? title?.[2] ?? title?.[3];
+  const title = command2.match(new RegExp(String.raw`(?:--title(?:=|\s+)|\s-t\s+)(?!-)(${SHELL_WORD})`));
+  return title ? unquoteShellWord(title[1]) : void 0;
 }
 function pullRequestFrom(command2, response, out, { atEpoch, sourceRef: sourceRef2, shell }) {
   const creation = GH_PR_CREATE.exec(command2);
@@ -3979,7 +3979,7 @@ function readProductRecords(read, sinceEpoch, limit = 2e3, { database } = {}) {
     FROM deliverables WHERE created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   return { productCalls, productObservations, productDeliverables };
 }
-var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
+var FILE_KINDS, PUBLISHING_TOOLS, SHELL_COMMAND_FIELDS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, COMMAND_ENV, COMMAND_START, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, SHELL_WORD, unquoteShellWord, SHELL_BLOCK_WORD, RUNS_TEXT, WRITES_TEXT, BRANCH_OPTIONS, POWERSHELL_DOUBLE_QUOTE_ESCAPE, GH_REPO, GH_PR_CREATE, productKey, FILE_EXTENSION_PATTERN, SHELL_TOOL_PREDICATE, GH_PR_CREATE_PREDICATE, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
 var init_work_product = __esm({
   "src/services/work-view/work-product.mjs"() {
     "use strict";
@@ -4031,6 +4031,7 @@ var init_work_product = __esm({
     unquote = (token) => token.replace(/^(["'])(.*)\1$/, "$2");
     matchingCommitSha = (left, right) => left.startsWith(right) || right.startsWith(left);
     BASH_DOUBLE_QUOTE_ESCAPE = /\\([$`"\\])/g;
+    SHELL_WORD = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\;&|()<>])+`;
     unquoteShellWord = (word) => word.replace(
       /"((?:[^"\\]|\\[\s\S])*)"|'([^']*)'|\\([\s\S])/g,
       (_, double, single, escaped) => double?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? single ?? escaped
@@ -4915,11 +4916,13 @@ function humanRequestTitle(original) {
   const text6 = requestText(typeof original === "string" ? original : original?.text);
   if (!text6) return "";
   const goal = text6.match(/(?:^|\n)\s*GOAL\s*:\s*([^\n]+)/i);
-  const lines = text6.split(/\n+/).map((line2) => line2.trim()).filter(Boolean);
+  const wordLines = (value) => value.split(/\n+/).map((line2) => line2.trim()).filter((line2) => line2 && !/^`{3,}[^`]*$/.test(line2));
+  const outsideCode = wordLines(text6.replace(/^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, ""));
+  const lines = outsideCode.length ? outsideCode : wordLines(text6);
   const first = goal?.[1] ?? lines[0] ?? "";
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? "") ? ` ${lines[1]}` : "";
-  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/\s+/g, " ").trim();
-  const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
+  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim();
+  const clause = line.split(/(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/)[0];
   if (clause.length <= 100) return clause;
   const cut = retainTextHeadTail(clause, 99, 0).head, boundary2 = cut.lastIndexOf(" ");
   return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}\u2026`;
