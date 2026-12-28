@@ -95,7 +95,10 @@ export async function fetchMemorySearchPage(url: string, offset: number, limit: 
 }
 
 function queryTerms(query: string): string[] {
-  return [...new Set(query.trim().split(/\s+/u).filter(Boolean))].sort((a, b) => b.length - a.length);
+  // Match both Unicode spellings in the original text so excerpt offsets and highlighted slices stay intact.
+  const terms = query.trim().split(/\s+/u).filter(Boolean);
+  const spellings = terms.flatMap(term => [term, term.normalize('NFC'), term.normalize('NFD')]);
+  return [...new Set(spellings)].sort((a, b) => b.length - a.length);
 }
 
 function escapeRegExp(term: string): string {
