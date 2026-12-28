@@ -5,6 +5,7 @@
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import { antigravityStopTurn } from '../adapters/antigravity-cli.js';
 import { spoolHookEvent } from '../spool-hook-event.js';
+import { unconfirmedCodexSubmit } from './codex-unconfirmed-submit.js';
 import { logger } from '../../utils/logger.js';
 import { extractCodexAssistantTurn, extractLastAssistantTurn, extractLastAssistantModel } from '../../shared/transcript-parser.js';
 import { detectObservedBilling } from '../../shared/observed-billing.js';
@@ -315,6 +316,7 @@ export const summarizeHandler: EventHandler = {
     }
 
     const summary: SpooledSummarizePayload = {
+      ...unconfirmedCodexSubmit(input),
       contentSessionId: sessionId,
       platformSource,
       lastAssistantMessage,
