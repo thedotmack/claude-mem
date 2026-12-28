@@ -691,8 +691,10 @@ describe('outbox: each event is bound to the key record that queued it', () => {
     const errors = spyOn(logger, 'error').mockImplementation(() => {});
     const warns = spyOn(logger, 'warn').mockImplementation(() => {});
     try {
+      // The enqueue's own drain is still running when drainNow() is called, so one more pass follows it. The default
+      // backoff makes that pass wait. With a 1 ms one, a slow machine was past it by then and sent the event twice.
       const outbox = new WireServerOutbox({
-        directory, lookupKey: () => lookup, retentionMs: DAY_MS, retryBaseDelayMs: 1, retryMaxDelayMs: 1,
+        directory, lookupKey: () => lookup, retentionMs: DAY_MS,
         send: async (request): Promise<DirectHttpOutcome> => { sent.push(request); return { response: { statusCode: 503, bodyText: 'down' } }; },
       });
       outbox.enqueue(oldAlice, 'observation', { contentSessionId: 's1', platformSource: 'claude-code', toolName: 'Read', toolInput: { secret: 'old alice private' }, toolResponse: 'x', toolUseId: 'tu1' });
