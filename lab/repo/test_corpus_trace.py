@@ -652,6 +652,64 @@ class CorpusTraceDecisionTests(unittest.TestCase):
                 rows = Index(c, str(repo), query="buildWidget").rank("buildWidget")
             self.assertEqual(rows[0][0], "src/widget.ts")
 
+    def test_trace_uses_indexed_physical_line_boundaries(self):
+        cases = (
+            ("plain-lf", " ", "\n", True),
+            ("plain-crlf", " ", "\r\n", True),
+            ("plain-no-eof", " ", "\n", False),
+            ("unicode-lf", "\u2028", "\n", True),
+            ("unicode-crlf", "\u2028", "\r\n", False),
+            ("form-feed", "\f", "\n", True),
+        )
+        for name, separator, newline, final_newline in cases:
+            with self.subTest(name=name):
+                repo = self.root / "work" / name
+                path = "src/measure.py"
+                source_lines = [
+                    f"# pre{separator}amble",
+                    "",
+                    "def measure_gain():",
+                    f"    return 1  # cal{separator}ibration",
+                ]
+                source = newline.join(source_lines) + (newline if final_newline else "")
+                init_git(repo, {path: source})
+                with closing(indexer.db()) as c:
+                    indexer.scan(c, repo, fingerprints=True)
+                    result = graph_trace.trace(c, str(repo), "measure_gain")
+                    whole = graph_trace.trace(c, str(repo), path)
+                self.assertEqual(result["entry_points"][0]["line"], 3)
+                snippet = result["snippets"][0]
+                self.assertEqual((snippet["start_line"], snippet["end_line"]), (3, 4))
+                self.assertFalse(snippet["truncated"])
+                self.assertEqual(
+                    snippet["content"],
+                    "\n".join(f"{i:4d} | {line}" for i, line in enumerate(source_lines[2:], 3)),
+                )
+                all_lines = whole["snippets"][0]
+                self.assertEqual((all_lines["start_line"], all_lines["end_line"]), (1, 4))
+                self.assertFalse(all_lines["truncated"])
+                self.assertEqual(
+                    all_lines["content"],
+                    "\n".join(f"{i:4d} | {line}" for i, line in enumerate(source_lines, 1)),
+                )
+
+    def test_snippet_preserves_final_blank_line_without_phantom_eof_line(self):
+        target = self.root / "sample.py"
+        for source in (b"# line\n\n", b"# line\r\n\r\n"):
+            with self.subTest(source=source):
+                target.write_bytes(source)
+                body, truncated, lo, hi = graph_trace._read_numbered_snippet(
+                    self.root, target.name, 1, 35
+                )
+                self.assertEqual((lo, hi), (1, 2))
+                self.assertFalse(truncated)
+                self.assertEqual(body, "   1 | # line\n   2 | ")
+        target.write_bytes(b"")
+        self.assertEqual(
+            graph_trace._read_numbered_snippet(self.root, target.name, 1, 35),
+            (None, False, 1, 1),
+        )
+
     def test_long_declaration_snippet_is_explicitly_marked_truncated(self):
         repo = self.root / "work" / "long-fn"
         body_lines = ["export function veryLongWorkflow(x: number) {"]

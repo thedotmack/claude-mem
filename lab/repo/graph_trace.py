@@ -157,7 +157,12 @@ def _read_numbered_snippet(root, path, start_line, end_line, *, full_end_line=No
         st = target.stat()
         if st.st_size > MAX_FILE_BYTES:
             return None, False, start_line, start_line
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        # Tree-sitter source rows count LF, not Unicode separators or bare CR.
+        # Normalize CRLF only and avoid adding a phantom line at EOF.
+        with target.open(encoding="utf-8", errors="replace", newline="") as source:
+            lines = source.read().replace("\r\n", "\n").split("\n")
+        if lines[-1] == "":
+            lines.pop()
     except OSError:
         return None, False, start_line, start_line
     if not lines:
