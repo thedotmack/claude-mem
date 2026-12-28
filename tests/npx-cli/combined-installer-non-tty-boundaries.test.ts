@@ -291,7 +291,13 @@ it('takes a legacy alias out of the fixture home\'s shell file, not the real one
   allowInstall = true;
   const zshrc = join(hostHome, '.zshrc');
   writeFileSync(zshrc, 'export KEEP=1\nalias claude-mem=\'bun worker-service.cjs\'\n');
-  await runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true });
+  // The fixture skips shell edits everywhere else.
+  delete process.env.CLAUDE_MEM_SKIP_SHELL_RC;
+  try {
+    await runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true });
+  } finally {
+    process.env.CLAUDE_MEM_SKIP_SHELL_RC = '1';
+  }
   expect(readFileSync(zshrc, 'utf8')).toBe('export KEEP=1\n');
 });
 
