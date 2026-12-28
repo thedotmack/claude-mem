@@ -22,8 +22,11 @@ const ASK_LIMIT_MS = 5_000;
 const PICTURE_LIMIT_MS = 5 * 60_000;
 /** How long an answer about the plan holds. */
 const PLAN_MS = 10 * 60_000;
-/** How long to stay away after a no or a failure that names no time of its own. */
+/** How long a failed question about the plan holds. */
+const RETRY_MS = 60_000;
+/** How long to stay away from cmem.ai after a failure, and from a look that made no picture. */
 const PAUSE_MS = 10 * 60_000;
+const MISS_MS = 24 * 60 * 60_000;
 const NO_PLAN_MS = 60 * 60_000;
 const MAX_ANSWER_BYTES = Math.ceil(MAX_PICTURE_BYTES * 4 / 3) + 64 * 1024;
 
@@ -51,8 +54,11 @@ const count = (value: unknown): number | null => Number.isInteger(value) && Numb
 /** One of these for the whole worker, so every page shares one count. */
 export function createPlanPictures({ store, fetch: request = fetch, readKey = readAccountKey, shrink = shrinkPicture, now = Date.now }: PlanPicturesDependencies) {
   /** What the plan has left this month, for one key. Null when it has none of these pictures. */
-  let plan: { key: string; until: number; left: Promise<number | null> } | null = null;
-  let quietUntil = 0;
+  let plan: { key: string; until: number; left: Promise<number | null>; quietUntil: number } | null = null;
+  /** Looks that made no picture, and when to ask again. One that always fails mustn't hold up the rest, or use up the month. */
+  const missed = new Map<string, number>();
+  /** Failures in a row. Two different looks failing means the service is, not the look. */
+  let failures = 0;
   const going = new Map<string, Promise<PaintedPicture | null>>();
 
   async function send(key: string, limitMs: number, body?: unknown): Promise<{ status: number; answer: Answer }> {
@@ -77,37 +83,65 @@ export function createPlanPictures({ store, fetch: request = fetch, readKey = re
     if (!key || !isCmemMemoryKey(key)) return null;
     if (plan?.key === key && now() < plan.until) return plan.left;
     const before = plan?.key === key ? plan.left : Promise.resolve(null);
-    const mine = plan = { key, until: now() + PLAN_MS, left: send(key, ASK_LIMIT_MS).then(async ({ status, answer }) => {
-      if (status === 200) return count(answer.remaining);
+    const mine: NonNullable<typeof plan> = plan = { key, until: now() + PLAN_MS, quietUntil: plan?.key === key ? plan.quietUntil : 0, left: send(key, ASK_LIMIT_MS).then(async ({ status, answer }) => {
+      if (status === 200) {
+        const remaining = count(answer.remaining);
+        if (remaining) mine.quietUntil = Math.min(mine.quietUntil, now() + PAUSE_MS); // the month's number may have been raised
+        return remaining;
+      }
       if (status === 401 || status === 402) return null;
-      mine.until = now() + ASK_LIMIT_MS; // it may only be busy
+      mine.until = now() + RETRY_MS; // it may only be busy
       return before;
-    }).catch(error => { note('cmem.ai did not say what the plan has', error); mine.until = now() + ASK_LIMIT_MS; return before; }) };
+    }).catch(error => { note('cmem.ai did not say what the plan has', error); mine.until = now() + RETRY_MS; return before; }) };
     return mine.left;
   }
 
-  async function paint(scene: Scene): Promise<PaintedPicture | null> {
+  async function paint(scene: Scene, wanted: () => boolean): Promise<PaintedPicture | null> {
     const known = savedLook((await store.readLooks()).painted, scene.look);
     if (known) return known as PaintedPicture;
-    if (now() < quietUntil || !await left()) return null;
+    if (now() < (missed.get(scene.look) ?? 0) || !await left()) return null;
     const mine = plan!;
-    const { status, answer } = await send(mine.key, PICTURE_LIMIT_MS, { scene: scene.look, colors: [scene.deep, scene.pop], consumer: 'personal-ai' });
-    if (status !== 200) {
-      if (answer.error === 'monthly_limit') {
-        const again = Date.parse(String(answer.resets_at));
-        quietUntil = Number.isFinite(again) ? again : now() + NO_PLAN_MS;
-        mine.left = Promise.resolve(0);
-      } else if (status === 401 || status === 402) {
-        mine.left = Promise.resolve(null);
-        mine.until = now() + NO_PLAN_MS;
-      } else if (status !== 400) quietUntil = now() + PAUSE_MS;
-      note('cmem.ai painted nothing', status);
+    // The owner may have chosen something else while the plan was asked about.
+    if (now() < mine.quietUntil || !wanted()) return null;
+    const miss = () => {
+      missed.set(scene.look, now() + MISS_MS);
+      if (++failures > 1) mine.quietUntil = now() + PAUSE_MS;
+      return null;
+    };
+    let reply: Awaited<ReturnType<typeof send>>;
+    try {
+      reply = await send(mine.key, PICTURE_LIMIT_MS, { scene: scene.look, colors: [scene.deep, scene.pop], consumer: 'personal-ai' });
+    } catch (error) {
+      note('cmem.ai could not be reached for a painting', error);
+      mine.quietUntil = now() + PAUSE_MS;
+      // After a timeout the picture may have been made and counted. Offline, nothing was.
+      return error instanceof Error && error.name === 'TimeoutError' ? miss() : null;
+    }
+    const { status, answer } = reply;
+    if (status === 200) {
+      mine.left = Promise.resolve(count(answer.remaining));
+      const data = typeof answer.image === 'string' ? /^data:image\/[a-z]+;base64,([a-z0-9+/]+={0,2})$/i.exec(answer.image) : null;
+      if (!data) return miss();
+      const saved = await savePainting(store, shrink, scene.look, Buffer.from(data[1], 'base64'));
+      failures = 0;
+      return saved;
+    }
+    note('cmem.ai painted nothing', status);
+    if (answer.error === 'monthly_limit') {
+      const again = Date.parse(String(answer.resets_at));
+      mine.quietUntil = Number.isFinite(again) ? again : now() + NO_PLAN_MS;
+      mine.left = Promise.resolve(0);
       return null;
     }
-    mine.left = Promise.resolve(count(answer.remaining));
-    const data = typeof answer.image === 'string' ? /^data:image\/[a-z]+;base64,([a-z0-9+/]+={0,2})$/i.exec(answer.image) : null;
-    if (!data) { quietUntil = now() + PAUSE_MS; return null; }
-    return savePainting(store, shrink, scene.look, Buffer.from(data[1], 'base64'));
+    if (status === 401 || status === 402) {
+      mine.left = Promise.resolve(null);
+      mine.until = now() + NO_PLAN_MS;
+      return null;
+    }
+    if (status === 429) { mine.quietUntil = now() + PAUSE_MS; return null; }
+    // Only this look, unless the whole service is away.
+    if (status === 503 || status < 400) mine.quietUntil = now() + PAUSE_MS;
+    return miss();
   }
 
   /**
@@ -120,9 +154,9 @@ export function createPlanPictures({ store, fetch: request = fetch, readKey = re
     if (!look || !/^#[0-9a-f]{6}$/i.test(scene.deep) || !/^#[0-9a-f]{6}$/i.test(scene.pop) || !wanted()) return Promise.resolve(null);
     const already = going.get(look);
     if (already) return already;
-    const mine = paint({ ...scene, look }).catch((error: unknown) => {
+    const mine = paint({ ...scene, look }, wanted).catch((error: unknown) => {
       note('No painting from cmem.ai', error);
-      quietUntil = Math.max(quietUntil, now() + PAUSE_MS);
+      missed.set(look, now() + MISS_MS);
       return null;
     }).finally(() => going.delete(look));
     going.set(look, mine);

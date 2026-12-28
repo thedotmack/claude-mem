@@ -80,8 +80,9 @@ function candidates(answer: unknown): Candidate[] {
   }).sort((a, b) => a.index - b.index);
 }
 const wordsIn = (text: string): string[] => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-/** The same word in one or many: "bike" and "bikes", "berry" and "berries". */
-const stem = (word: string): string => word.replace(/ies$/, 'y').replace(/(?<=[sxz]|[cs]h)es$/, '').replace(/(?<=[^s])s$/, '');
+/** What a word could be the plural of, itself included: "berries" is berries, berrie, berri or berry. */
+const singulars = (word: string): string[] => [word, ...(/[^s]s$/.test(word) ? [word.slice(0, -1)] : []), ...(word.endsWith('es') ? [word.slice(0, -2)] : []), ...(word.endsWith('ies') ? [`${word.slice(0, -3)}y`] : [])]
+  .filter(one => one.length > 1);
 const COLORS = new Set(['black', 'white', 'red', 'green', 'blue', 'yellow', 'orange', 'purple', 'pink', 'brown', 'gray', 'grey', 'golden', 'silver']);
 /**
  * How well a photo's title fits: how many of the words it has, or -1 for one
@@ -89,11 +90,12 @@ const COLORS = new Set(['black', 'white', 'red', 'green', 'blue', 'yellow', 'ora
  * Commons also finds words deep in a description, where they mean little.
  */
 function fits(title: string, look: string): number {
-  const asked = wordsIn(look).map(stem), said = new Set(wordsIn(title).map(stem));
-  if (!said.has(asked.at(-1)!)) return -1;
+  const asked = wordsIn(look), said = wordsIn(title), all = new Set(said.flatMap(singulars));
+  const names = (word: string | undefined) => !!word && singulars(word).some(one => all.has(one));
+  if (!names(asked.at(-1))) return -1;
   const color = asked.find(word => COLORS.has(word));
-  if (color && !said.has(color) && [...said].some(word => COLORS.has(word))) return -1;
-  return asked.filter(word => said.has(word)).length;
+  if (color && !names(color) && said.some(word => COLORS.has(word))) return -1;
+  return asked.filter(names).length;
 }
 const showsPeople = (title: string): boolean => title.toLowerCase().split(/[^a-z]+/).some(word => PEOPLE.has(word));
 

@@ -15,7 +15,7 @@ export const pictureUrl = src => src.startsWith('blob:') ? src : withToken(src.s
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 const subs = new Set(), files = { me: { text: '', rev: '' }, choices: { text: '', rev: '' } };
-export const db = { menu: null, stories: [], page: { seen: {}, notes: {}, photos: {}, hidden: {} }, looks: { words: {}, found: {}, painted: {} }, example: false, canStart: false, state: 'loading', can: {}, painting: null, missing: 0, broken: [], exposed: false };
+export const db = { menu: null, stories: [], page: { seen: {}, notes: {}, photos: {}, hidden: {} }, looks: { words: {}, found: {}, painted: {} }, example: false, canStart: false, state: 'loading', can: {}, painting: null, missing: 0, broken: [], exposed: false, locked: false };
 export const onChange = f => subs.add(f);
 const tell = () => subs.forEach(f => f());
 const ask = async (path, method = 'GET', body, type = 'application/json') => {
@@ -37,7 +37,7 @@ const take = s => {
 
 export async function open() {
   db.menu = await (await fetch(BASE.app + 'menu.json', { headers: signed() })).json();
-  let s = null; try { s = await api('state'); } catch {}
+  let s = null; try { s = await api('state'); } catch (e) { db.locked = e.message === '401'; }
   if (s && s.exists !== false) { take(s); db.example = false; db.state = 'saved'; watch(); return; }
   // no folder yet: show the example life, and keep changes only until the page is closed
   const get = f => fetch(BASE.app + 'example/' + f, { headers: signed() }).then(r => r.ok ? r.text() : '').catch(() => '');

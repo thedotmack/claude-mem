@@ -47,7 +47,12 @@ function picture(look, deep, pop, { square, credit } = {}) {
   const box = h('span.look', null, drawing(look, deep, pop, square)), show = (src, done) => { const im = h('img', { src, alt: '', draggable: false, decoding: 'async', onload: () => { box.append(im); done?.(); } }); };
   const file = !d.drawn() && db.looks.painted[look];
   if (file) { box.dataset.kind = 'painted'; show(d.pictureUrl(file.src || file)); }
-  else d.find(look).then(p => p && show(d.pictureUrl(p.src), () => { box.dataset.kind = p.link === undefined ? 'painted' : 'photo'; if (p.link !== undefined) credit?.replaceChildren('Photo by ', by(p)); }));
+  else {
+    // A photo they already have shows at once, also while a painting is on its way.
+    const had = !d.drawn() && db.looks.found[look], put = p => show(d.pictureUrl(p.src), () => { const photo = p.link !== undefined; box.dataset.kind = photo ? 'photo' : 'painted'; credit?.replaceChildren(...(photo ? ['Photo by ', by(p)] : [])); });
+    if (had) put(had);
+    d.find(look).then(p => p && p !== had && put(p));
+  }
   return box;
 }
 const by = p => h('a', { href: /^https:\/\//.test(p.link) ? p.link : null, target: '_blank', rel: 'noopener' }, p.by || 'Wikimedia Commons');
@@ -73,6 +78,7 @@ function render() {
   if (f) main.querySelector(`[data-f="${CSS.escape(f)}"]`)?.focus({ preventScroll: true });
 }
 const note = () => {
+  if (db.locked) return h('div.note', { role: 'status' }, 'Claude-Mem is locked with a token here, so this is an example life. To open yours, add ?token= and your token to the address.');
   if (db.state === 'example') return h('div.note.start', null, h('p', null, h('b', null, 'This is an example life.'), ' Nobody here is real, and changes aren’t saved.', db.canStart && ' Yours goes in a folder on this computer. Starting it also hides passwords in everything Claude-Mem saves.'),
     db.canStart && h('button.btn', { 'data-f': 'start', onclick: async e => { e.target.disabled = true; try { await d.begin(); begin(); } catch { e.target.disabled = false; toast('That didn’t work. Try again in a moment.'); } } }, 'Start mine'));
   if (db.exposed) return h('p.note', { role: 'status' }, 'Password hiding is off in Claude-Mem’s settings. Turn it on before any old mail is read.');

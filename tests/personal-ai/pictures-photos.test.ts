@@ -107,6 +107,9 @@ describe('finding a photo', () => {
     expect(await pick('pot on stove', ['Street food', tall], ['Stove'])).toBe('Stove_(Unsplash).jpg');
     expect(await pick('stage lights', ['Lost in the lights'])).toBe('Lost_in_the_lights_(Unsplash).jpg');
     expect(await pick('glass', ['Glasses'], ['Glass'])).toBe('Glasses_(Unsplash).jpg');
+    for (const [look, title] of [['chocolate chip cookies', 'Cookie'], ['red roses', 'Red rose'], ['old houses', 'Old house'], ['wild horses', 'Wild horse'], ['potatoes', 'Potato'], ['movies', 'Movie'], ['berry', 'Berries'], ['old bus', 'Buses'], ['box', 'Boxes']]) {
+      expect(await pick(look, [title])).toContain(title.replace(/ /g, '_'));
+    }
   });
   it('tries the last word once when nothing comes back, then gives up and remembers nothing', async () => {
     const t = setup((_words, call) => call === 1 ? answer()() : answer(page('Bakery', 1))());

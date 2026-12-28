@@ -80,17 +80,50 @@ describe('pictures that come with a paid plan', () => {
     expect(await t.left()).toBe(59);
   });
 
-  it('stays quiet for a while after a failure, never repeats a picture by itself, and works again', async () => {
-    for (const picture of [() => { throw new TypeError('offline'); }, () => new Response('<html>'), () => new Response('', { status: 502 }), () => new Response('', { status: 302, headers: { location: 'https://example.com' } }), () => Response.json({ image: 'data:text/html;base64,AAAA' }), () => Response.json({ image: 'data:image/png;base64,AAAA', remaining: 5 })]) {
-      const t = setup({ picture });
+  it('leaves one look that makes no picture alone for a day, and paints the others', async () => {
+    for (const bad of [() => new Response('', { status: 502 }), () => new Response('<html>'), () => Response.json({ error: 'invalid_request' }, { status: 400 }), () => Response.json({ image: 'data:text/html;base64,AAAA', remaining: 5 }), () => Response.json({ image: 'data:image/png;base64,AAAA', remaining: 5 }), () => { throw new DOMException('slow', 'TimeoutError'); }]) {
+      const t = setup({ picture: bad });
       expect(await t.draw()).toBeNull();
-      expect(await t.draw({ ...SCENE, look: 'old van' })).toBeNull();
-      expect(t.sent().filter(method => method === 'POST')).toHaveLength(1);
-      expect(t.files.size).toBe(0);
-      t.use.picture = painted();
       t.clock.now += 11 * 60_000;
+      t.use.picture = painted();
+      expect(await t.draw({ ...SCENE, look: 'old van' })).not.toBeNull();
+      const before = t.calls.length;
+      expect(await t.draw()).toBeNull();
+      expect(t.calls).toHaveLength(before);
+      t.clock.now += 25 * 60 * 60_000;
       expect(await t.draw()).not.toBeNull();
     }
+  });
+
+  it('stays away when cmem.ai is down, so a full page can’t use up the month', async () => {
+    const posts = (t: ReturnType<typeof setup>) => t.sent().filter(method => method === 'POST').length;
+    const page = ['one', 'two', 'three', 'four', 'five'].map(word => ({ ...SCENE, look: `${word} van` }));
+    const failing = setup({ picture: () => new Response('', { status: 502 }) });
+    for (const scene of page) await failing.draw(scene);
+    expect(posts(failing)).toBe(2);
+    for (const down of [() => { throw new TypeError('offline'); }, () => new Response('', { status: 503 }), () => new Response('', { status: 429 }), () => new Response('', { status: 302, headers: { location: 'https://example.com' } })]) {
+      const t = setup({ picture: down });
+      for (const scene of page) expect(await t.draw(scene)).toBeNull();
+      expect(posts(t)).toBe(1);
+      t.use.picture = painted();
+      t.clock.now += 11 * 60_000;
+      expect(await t.draw(page[4])).not.toBeNull();
+    }
+  });
+
+  it('sends nothing once the owner chose something else, also while the plan is being asked about', async () => {
+    let wanted = true;
+    const t = setup({ plan: () => { wanted = false; return has(10)(); } });
+    expect(await t.draw(SCENE, () => wanted)).toBeNull();
+    expect(t.sent()).toEqual(['GET']);
+  });
+
+  it('forgets another account’s used-up month', async () => {
+    const t = setup({ picture: () => Response.json({ error: 'monthly_limit', remaining: 0, resets_at: '2027-01-01T00:00:00.000Z' }, { status: 429 }) });
+    await t.draw();
+    t.use.key = KEY.replace('0', 'f');
+    t.use.picture = painted();
+    expect(await t.draw()).not.toBeNull();
   });
 
   it('keeps what it knew about the plan while cmem.ai is away', async () => {
