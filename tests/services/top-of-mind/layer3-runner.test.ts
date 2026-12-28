@@ -72,7 +72,7 @@ function deps(overrides: Partial<Layer3Deps> = {}): Layer3Deps {
   return { store, reobserve: reobserve(), now: () => NOW, ...overrides };
 }
 
-const turn = (promptNumber = 3): Layer3Turn => ({ sessionDbId, contentSessionId: CONTENT, promptNumber, platformSource: 'claude', stoppedAtEpoch: NOW - 30_000 });
+const turn = (promptNumber = 3): Layer3Turn => ({ sessionDbId, contentSessionId: CONTENT, promptNumber, platformSource: 'claude' });
 
 function miss(job: string, promptNumber = 3): TopOfMindMiss {
   appendTopOfMindMiss(store, { job, contentSessionId: CONTENT, promptNumber, sourceProject: 'proj', platformSource: 'claude' }, NOW - 60_000);
@@ -109,7 +109,7 @@ describe('runLayer3: the hand-over to the observer', () => {
     expect(handed).toHaveLength(1);
     const [input] = handed;
     expect(input).toMatchObject({
-      toolName: TOP_OF_MIND_REOBSERVE_TOOL, contentSessionId: CONTENT, platformSource: 'claude', atEpoch: NOW - 30_000,
+      toolName: TOP_OF_MIND_REOBSERVE_TOOL, contentSessionId: CONTENT, platformSource: 'claude', promptNumber: 3,
       toolUseId: reobservationToolUseId(topOfMindJobKey('rotate the signing key'), found.eventId),
       toolInput: { job: 'rotate the signing key' },
     });
