@@ -15,6 +15,8 @@ import { FormattingService } from '../../../../src/services/worker/FormattingSer
 import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
 import { formatWorkerMcpResponse } from '../../../../src/servers/mcp-text-format.js';
 import { resetBranchScopeCacheForTests } from '../../../../src/services/git/branch-visibility.js';
+import { OBSERVER_HEALTH_FILENAME } from '../../../../src/shared/observer-health.js';
+import { paths } from '../../../../src/shared/paths.js';
 import type { ConversationObserverInput } from '../../../../src/services/worker/conversation-observation.js';
 
 const settings = ['CLAUDE_MEM_OBSERVER_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED'];
@@ -34,6 +36,8 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
   beforeEach(async () => {
     env = settings.map(key => process.env[key]);
     for (const key of settings) delete process.env[key];
+    // Test files share one data folder, and a failure another one recorded there stops a replay.
+    rmSync(join(paths.dataDir(), OBSERVER_HEALTH_FILENAME), { force: true });
     // Re-observation opens its own read-only connection.
     directory = mkdtempSync(join(tmpdir(), 'cm-archive-search-'));
     store = new SessionStore(join(directory, 'memory.db'));
