@@ -1,0 +1,38 @@
+# High-blast-radius paths for thedotmack/claude-mem (1.2M+ installs).
+# PRs touching any path below require at least 1 human Code Owner approval
+# before merging to main. Routine PRs outside these paths can auto-merge
+# once all required CI checks pass.
+
+# Governance & CI/CD workflows (includes CODEOWNERS itself so protections cannot be weakened unreviewed)
+/.github/CODEOWNERS                      @thedotmack @ajsai47
+/.github/workflows/                      @thedotmack @ajsai47
+
+# Package manifests & plugin lockfiles
+/package.json                            @thedotmack @ajsai47
+/plugin/package.json                     @thedotmack @ajsai47
+/plugin/bun.lock                         @thedotmack @ajsai47
+
+# Release, build & postinstall supply-chain allowlist scripts
+/scripts/github-tagged-release.mjs       @thedotmack @ajsai47
+/scripts/build-hooks.js                  @thedotmack @ajsai47
+/scripts/build-cloud-work-view.mjs       @thedotmack @ajsai47
+/scripts/build-native-worker.js          @thedotmack @ajsai47
+/scripts/build-worker-binary.js          @thedotmack @ajsai47
+/scripts/gen-plugin-lockfile.cjs         @thedotmack @ajsai47
+/scripts/sync-plugin-manifests.js        @thedotmack @ajsai47
+/scripts/postinstall-allowlist.js        @thedotmack @ajsai47
+/scripts/check-postinstall-allowlist.js  @thedotmack @ajsai47
+
+# Installer, launcher, auto-update, hook entrypoint & IDE integrations
+/src/npx-cli/                            @thedotmack @ajsai47
+/src/launcher/                           @thedotmack @ajsai47
+/src/services/auto-update/               @thedotmack @ajsai47
+/src/cli/hook-command.ts                 @thedotmack @ajsai47
+/src/services/integrations/              @thedotmack @ajsai47
+
+# Auth & database schema / migration chains
+/src/server/auth/                        @thedotmack @ajsai47
+/src/services/sqlite/connection.ts       @thedotmack @ajsai47
+/src/services/sqlite/SessionStore.ts     @thedotmack @ajsai47
+/src/storage/sqlite/schema.ts            @thedotmack @ajsai47
+/src/storage/postgres/schema.ts          @thedotmack @ajsai47
