@@ -20,6 +20,9 @@ import type { ApiMessage, SessionMessage } from './mod-api.js';
 export const TIMELINE_OPEN_TAG = '<claude-mem-timeline>';
 export const TIMELINE_CLOSE_TAG = '</claude-mem-timeline>';
 
+/** What the mod's own `/compact` says after its name: how it is told from the person's, and what they read in the transcript. */
+export const FOLD_COMMAND_ARGS = 'claude-mem Endless Mode: fold finished tool work';
+
 /** An observation of a tool call: its id and its timeline row, as the worker renders it. */
 export interface ObservationRow {
   observationId: number;
@@ -41,6 +44,12 @@ export interface Fold {
 
 export function toolUseIdsOf(messages: readonly SessionMessage[]): string[] {
   return messages.flatMap(message => message.toolUses.map(call => call.tool_use_id));
+}
+
+/** The calls Claude Code still sends to the model: `$.session.messages()` lists the folded ones too. */
+export function toolUseIdsSent(messages: readonly ApiMessage[]): string[] {
+  return messages.flatMap(message => (typeof message.content === 'string' ? [] : message.content))
+    .flatMap(block => (block.type === 'tool_use' && typeof block.id === 'string' ? [block.id] : []));
 }
 
 const isBlank = (text: string): boolean => text.trim() === '';
@@ -124,35 +133,66 @@ export function foldConversation(
 
 type ApiBlock = Exclude<ApiMessage['content'], string>[number];
 
-const blocksOf = (message: ApiMessage): readonly ApiBlock[] =>
-  (typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content);
+const blocksOf = (content: unknown): readonly ApiBlock[] =>
+  (typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []);
 
-/** The texts in user messages that are no tool result: the person's words, and what Claude Code and hooks put beside them. */
-function userTextsOf(messages: readonly ApiMessage[]): string[] {
-  return messages.filter(message => message.role === 'user').flatMap(blocksOf)
-    .flatMap(block => (block.type === 'text' && typeof block.text === 'string' && !isBlank(block.text) ? [block.text] : []));
+const textsOf = (blocks: readonly ApiBlock[]): string[] =>
+  blocks.flatMap(block => (block.type === 'text' && typeof block.text === 'string' && !isBlank(block.text) ? [block.text] : []));
+
+const isMedia = (block: ApiBlock): boolean => block.type === 'image' || block.type === 'document';
+
+/** What each tool call printed, by call id. */
+function resultTextsOf(messages: readonly SessionMessage[]): Map<string, string> {
+  return new Map(messages.flatMap(message => message.toolResults ?? [])
+    .flatMap(result => (typeof result.text === 'string' ? [[result.tool_use_id, result.text] as const] : [])));
+}
+
+/** Reminders at the end of a tool result. */
+const TRAILING_REMINDERS = /(?:\s*<system-reminder>(?:(?!<system-reminder>)[\s\S])*<\/system-reminder>)+\s*$/;
+
+/**
+ * What Claude Code wrote into a tool result behind what the tool printed: words
+ * typed while Claude worked, and context from hooks. It would leave with the result.
+ */
+function textsAddedToResult(block: ApiBlock, resultTexts: ReadonlyMap<string, string>): string[] {
+  const printed = resultTexts.get(String(block.tool_use_id)) ?? '';
+  return textsOf(blocksOf(block.content)).flatMap(text => {
+    if (!isBlank(printed) && printed.includes(text)) return [];
+    const added = !isBlank(printed) && text.startsWith(printed) ? text.slice(printed.length) : TRAILING_REMINDERS.exec(text)?.[0] ?? '';
+    return isBlank(added) ? [] : [added.trim()];
+  });
+}
+
+/** The texts in user messages that no tool printed: the person's words, and what Claude Code and hooks put beside them. */
+function userTextsOf(messages: readonly ApiMessage[], resultTexts: ReadonlyMap<string, string>): string[] {
+  return messages.filter(message => message.role === 'user').flatMap(message => blocksOf(message.content))
+    .flatMap(block => (block.type === 'tool_result' ? textsAddedToResult(block, resultTexts) : textsOf([block])));
 }
 
 /**
  * The user-side texts that were in the conversation `before` a fold and are
  * nowhere in it `after`. The mod sees the conversation as Claude Code lists it
- * for a compaction, and Claude Code may leave out what it keeps beside that
- * list: context from hooks, or words typed while Claude worked.
+ * for a compaction (`listed`), and Claude Code may leave out what it keeps
+ * beside that list: context from hooks, or words typed while Claude worked.
  */
-export function textsLost(before: readonly ApiMessage[], after: readonly ApiMessage[]): string[] {
-  const left = userTextsOf(after).join('\n');
-  return [...new Set(userTextsOf(before))].filter(text => !left.includes(text));
+export function textsLost(before: readonly ApiMessage[], after: readonly ApiMessage[], listed: readonly SessionMessage[]): string[] {
+  const resultTexts = resultTextsOf(listed);
+  const left = userTextsOf(after, resultTexts).join('\n');
+  return [...new Set(userTextsOf(before, resultTexts))].filter(text => !left.includes(text));
 }
 
 /**
- * Whether a picture or file stands beside a tool result: one the person sent
- * while Claude worked. A mod can put back text and nothing else, so a
- * conversation that holds one is not folded.
+ * Whether a picture or file stands beside what a tool printed: one the person
+ * sent while Claude worked. A mod can put back text and nothing else, so a
+ * conversation that holds one is not folded. In a result with an addition of
+ * Claude Code's, a picture may be either's, and counts as the person's.
  */
-export function holdsMediaBesideToolResults(messages: readonly ApiMessage[]): boolean {
+export function holdsMediaBesideToolResults(messages: readonly ApiMessage[], listed: readonly SessionMessage[]): boolean {
+  const resultTexts = resultTextsOf(listed);
   return messages.some(message => {
-    const blocks = blocksOf(message);
-    return message.role === 'user' && blocks.some(block => block.type === 'tool_result')
-      && blocks.some(block => block.type === 'image' || block.type === 'document');
+    const blocks = blocksOf(message.content);
+    const results = blocks.filter(block => block.type === 'tool_result');
+    return message.role === 'user' && results.length > 0
+      && (blocks.some(isMedia) || results.some(result => blocksOf(result.content).some(isMedia) && textsAddedToResult(result, resultTexts).length > 0));
   });
 }
