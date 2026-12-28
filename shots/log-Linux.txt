@@ -1,0 +1,34 @@
+2 tests failed:
+(fail) (unnamed) [0.54ms]
+(fail) (unnamed) [0.11ms]
+
+ 35 pass
+ 2 fail
+ 138 expect() calls
+Ran 37 tests across 3 files. [730.00ms]
+[SETTINGS] Created settings file with defaults: /home/runner/work/_temp/look/data/settings.json
+Good. “The missing sock” runs 13 seconds in 3 scenes. It’s on your page, at the end of the story.
+check said 0
+me.md
+page.json
+*.film
+ready after 2s
+chrome 1280 version 158.0.8127.88
+chrome 1280 playing {"at":3.43,"audio":"running","box":[379,674],"clock":4.580136054421769,"length":12.93,"playing":true,"says":"","spill":-15,"view":[1280,717]}
+chrome 1280 later {"at":9.63,"audio":"running","box":[379,674],"clock":10.852426303854875,"length":12.93,"playing":true,"says":"","spill":-15,"view":[1280,717]}
+chrome 1280 saved 19582621 bytes in 227 s
+chrome 1280 back on the card: true
+chrome 1280 spill at the end: -15 Watch again | Watch it as a film | Share | Fix something
+firefox 1280 version 161.0
+firefox 1280 playing {"at":0,"audio":"suspended","box":[409,728],"clock":0,"length":12.93,"playing":false,"says":"This browser has no WebGL 2, so the films can’t be painted here.","spill":0,"view":[1280,774]}
+firefox 1280 later {"at":0,"audio":"suspended","box":[409,728],"clock":0,"length":12.93,"playing":false,"says":"This browser has no WebGL 2, so the films can’t be painted here.","spill":0,"view":[1280,774]}
+firefox 1280 DID NOT PLAY
+firefox 1280 did not save: This browser has no WebGL 2, so the films can’t be painted here.
+firefox 1280 back on the card: true
+firefox 1280 spill at the end: 0 Watch again | Watch it as a film | Share | Fix something
+chrome 500 version 158.0.8127.88
+chrome 500 playing {"at":3.43,"audio":"running","box":[394,701],"clock":4.501768707482993,"length":12.93,"playing":true,"says":"","spill":-15,"view":[500,701]}
+chrome 500 later {"at":9.4,"audio":"running","box":[394,701],"clock":10.47219954648526,"length":12.93,"playing":true,"says":"","spill":-15,"view":[500,701]}
+chrome 500 saved 19613028 bytes in 223 s
+chrome 500 back on the card: true
+chrome 500 spill at the end: -15 Watch again | Watch it as a film | Share | Fix something
