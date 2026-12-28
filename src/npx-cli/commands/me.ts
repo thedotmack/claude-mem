@@ -4,6 +4,8 @@
  * terminal. The page, the /me skill and this command change one folder, all
  * through the worker, so none of them can fall behind.
  */
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
 import { bulk, parts, readChoices, receipt, writeChoices, type Answer, type Menu } from '../../../plugin/ui/personal-ai/core.mjs';
 import menuJson from '../../../plugin/ui/personal-ai/menu.json';
 import { personalAiDir } from '../../services/personal-ai/folder.js';
@@ -11,6 +13,9 @@ import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { ensureWorkerRunning, getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { findBunExecutablePath } from '../install/tool-path.js';
+import { npmPackagePluginDirectory } from '../utils/paths.js';
 
 const menu = menuJson as Menu;
 const HELP = `Your personal AI: a private page about you, on this computer.
@@ -21,6 +26,7 @@ const HELP = `Your personal AI: a private page about you, on this computer.
   npx claude-mem me sync                Put me.md in top of mind, and put me.md in that order
   npx claude-mem me off                 Take me.md out of top of mind
   npx claude-mem me paint [--yes]       Say how many pictures are missing. With --yes, paint them
+  npx claude-mem me hide                Never show the invitation to this again
 
   me start --no-open makes the folder without opening the page.`;
 
@@ -37,6 +43,7 @@ export interface MeCommandIo {
   log?: (line: string) => void;
   error?: (line: string) => void;
   dir?: () => string;
+  hide?: () => boolean;
   token?: () => string;
   port?: () => number;
   wait?: (ms: number) => Promise<void>;
@@ -54,6 +61,15 @@ async function askWorker(path: string, method: string, body?: unknown): Promise<
 async function openPage(url: string): Promise<void> {
   const hasScreen = process.platform !== 'linux' || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
   if (hasScreen && !process.env.CI && !process.env.SSH_CONNECTION && !process.env.SSH_TTY) (await import('./install.js')).openBrowser(url);
+}
+
+/** Stops the invitation in Claude Code and Codex, and nothing else. It works without the worker. */
+function hideInvitation(): boolean {
+  const bun = findBunExecutablePath();
+  const script = join(npmPackagePluginDirectory(), 'skills', '2026', 'scripts', 'hide-personal-ai.mjs');
+  return bun !== null && spawnSync(bun, ['--no-env-file', script], {
+    env: sanitizeEnv(process.env), stdio: 'ignore', windowsHide: true, timeout: 10_000,
+  }).status === 0;
 }
 
 /** A no, in words for the owner. */
@@ -163,6 +179,11 @@ export async function runMeCommand(args: string[], io: MeCommandIo = {}): Promis
 
   if (verb === 'help' || args.includes('--help') || args.includes('-h')) { log(HELP); return 0; }
   if (verb === 'where') { log(dir()); return 0; }
+  if (verb === 'hide') {
+    if (!(io.hide ?? hideInvitation)()) { error('That couldn’t be saved. Run npx claude-mem me hide again.'); return 1; }
+    log('The invitation won’t show again. Type /me whenever you want to open yours.');
+    return 0;
+  }
   if (!['start', 'answer', 'sync', 'off', 'paint'].includes(verb)) { error(HELP); return 1; }
   try {
     if (!await (io.ready ?? ensureWorkerRunning)()) throw new Refused('Claude-Mem isn’t running and wouldn’t start. Run npx claude-mem doctor to see why.');

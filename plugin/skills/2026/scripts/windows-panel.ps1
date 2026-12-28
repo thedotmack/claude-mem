@@ -3,6 +3,7 @@ param(
     [ValidateSet('Claude','Codex','WindowsTerminal','wezterm-gui')][string]$Client,
     [string]$Headline, [string]$Summary,
     [ValidateSet('startup','compact')][string]$Layout,
+    [ValidateSet('wrapped','personal-ai')][string]$Look = 'wrapped',
     [int]$ParentId,
     [switch]$FocusRecap,
     [switch]$ConfirmStart,
@@ -81,18 +82,50 @@ foreach ($name in 'Card','Heading','Art','Stats','Count','Keys','Thread','Recap'
     $ui[$name] = $window.FindName($name)
     if (!$ui[$name]) { throw "Missing element $name" }
 }
+# What each invitation looks like and says on its controls. This file stays
+# ASCII: Windows PowerShell reads a script without a BOM in the local code page.
+$enter = [string][char]0x21b5
+$leave = [string][char]0x2197
+$words = if ($Look -eq 'personal-ai') { @{
+    Command = '/me'; Codex = '$claude-mem:me'; Strip = 'Personal AI'; Accent = 'Warm'; Quiet = '#eadbd0'; Mark = 'picture-cards.json'
+    Dots = '#ff8a4c', '#fff6ea', '#6fae8f'
+    Open = 'Open mine'; OpenKeys = "Open /me $enter"; Thread = "Watch  $leave"; ThreadKeys = "Watch  $enter"
+} } else { @{
+    Command = '/2026'; Codex = '$claude-mem:2026'; Strip = ([string][char]0x2744) + '  Wrapped'; Accent = 'Foil'; Quiet = '#cfd4e6'; Mark = 'winter-mark.json'
+    Dots = '#ff9430', '#ffffff', '#7affb3'
+    Open = 'View recap'; OpenKeys = "Recap /2026 $enter"; Thread = "Our year on X  $leave"; ThreadKeys = "Open X  $enter"
+} }
+$accent = $window.Resources[$words.Accent]
+if ($Look -eq 'personal-ai') {
+    # The markup holds Wrapped's look. Change only colors and words.
+    $window.Title = 'Claude-Mem Personal AI'
+    $ui.Card.BorderBrush = $accent
+    $ui.Card.Background = $window.Resources['Ember']
+    $ui.Count.Foreground = $accent
+    $ui.Count.TextTrimming = 'CharacterEllipsis'
+    $ui.Recap.Background = $accent
+    $ui.Recap.Foreground = '#2a1410'
+    $ui.Thread.Foreground = '#ffbd7a'
+    $ui.Thread.Content = $words.Thread
+    $ui.Thread.ToolTip = 'Watch what a Personal AI is (Enter)'
+    $ui.Recap.ToolTip = 'Make your private folder and open your page (/me then Enter)'
+    $ui.Dismiss.ToolTip = 'Hide this invitation for good on this profile (Esc)'
+    $ui.Keys.ToolTip = 'Click for shortcuts. Enter opens the video, /me then Enter opens yours, Esc hides this for good.'
+    [Windows.Automation.AutomationProperties]::SetName($ui.Dismiss, 'Hide this invitation permanently')
+    [Windows.Automation.AutomationProperties]::SetName($ui.Keys, 'Personal AI shortcuts. Enter opens the video, /me then Enter opens yours, Escape hides this permanently.')
+}
 $ui.Heading.Text = $Headline
 $ui.Count.Text = $Summary
 $compact = $Layout -eq 'compact'
 if ($compact) {
     $ui.Card.Height = 52
-    $ui.Heading.Text = ([string][char]0x2744) + '  Wrapped'
-    $ui.Heading.Foreground = $window.Resources['Foil']
+    $ui.Heading.Text = $words.Strip
+    $ui.Heading.Foreground = $accent
     $ui.Heading.FontSize = 14
     $ui.Heading.Width = 102
     [Windows.Controls.Canvas]::SetLeft($ui.Heading, 15)
     [Windows.Controls.Canvas]::SetTop($ui.Heading, 13)
-    $ui.Count.Foreground = '#cfd4e6'
+    $ui.Count.Foreground = $words.Quiet
     [Windows.Controls.Canvas]::SetLeft($ui.Stats, 119)
     [Windows.Controls.Canvas]::SetTop($ui.Stats, 10)
     [Windows.Controls.Canvas]::SetTop($ui.Dismiss, 9)
@@ -101,8 +134,8 @@ if ($compact) {
         [Windows.Controls.Canvas]::SetTop($button, 7)
     }
 } else {
-    $dots = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\assets\winter-mark.json')) | ConvertFrom-Json
-    $colors = @($window.Resources['Foil'], '#ff9430', '#ffffff', '#7affb3')
+    $dots = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "..\assets\$($words.Mark)")) | ConvertFrom-Json
+    $colors = @($accent) + $words.Dots
     $layers = foreach ($color in $colors) {
         $layer = [Windows.Shapes.Path]::new()
         $layer.Fill = $color
@@ -123,7 +156,7 @@ if ($compact) {
         $bob.AutoReverse = $true; $bob.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
         $bob.EasingFunction = [Windows.Media.Animation.SineEase]::new()
         $ui.Art.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty,$bob)
-        for ($i = 0; $i -lt 9; $i++) {
+        for ($i = 0; $Look -eq 'wrapped' -and $i -lt 9; $i++) {
             $flake = [Windows.Controls.TextBlock]::new()
             $flake.Text = if ($i % 3) { '.' } else { [char]0x2744 }
             $flake.Foreground = '#acf0ff'; $flake.FontSize = 9
@@ -137,7 +170,7 @@ if ($compact) {
         }
     }
 }
-$recapTitle = if ($FocusRecap) { 'Reveal my 2026' } else { 'View recap' }
+$recapTitle = if ($FocusRecap) { 'Reveal my 2026' } else { $words.Open }
 $recapSize = if ($FocusRecap) { 13 } else { 14 }
 $ui.Recap.Content = $recapTitle
 $ui.Recap.FontSize = $recapSize
@@ -148,14 +181,14 @@ $ui.Dismiss.Add_Click({ $window.Tag = 'dismiss'; $window.Close() })
 $ui.Keys.Add_GotKeyboardFocus({
     $ui.Thread.Visibility = 'Visible'
     $ui.Count.Visibility = 'Hidden'
-    $ui.Thread.Content = 'Open X  ' + [char]0x21b5
-    $ui.Recap.Content = 'Recap /2026 ' + [char]0x21b5
+    $ui.Thread.Content = $words.ThreadKeys
+    $ui.Recap.Content = $words.OpenKeys
     $ui.Recap.FontSize = 12
     $ui.Dismiss.Content = 'Esc'; $ui.Dismiss.FontSize = 11
 })
 $ui.Keys.Add_LostKeyboardFocus({
     $ui.Keys.Clear(); $ui.Count.Visibility = 'Visible'
-    $ui.Thread.Content = 'Our year on X  ' + [char]0x2197
+    $ui.Thread.Content = $words.Thread
     $ui.Recap.Content = $recapTitle; $ui.Recap.FontSize = $recapSize
     $ui.Dismiss.Content = [char]0xd7; $ui.Dismiss.FontSize = 18
 })
@@ -170,7 +203,7 @@ $window.Add_PreviewKeyDown({
         $keyArgs.Handled = $true
         $typed = $ui.Keys.Text
         if (!$typed) { $window.Tag = 'thread' }
-        elseif ($typed -ceq '/2026' -or ($Client -ne 'Claude' -and $typed -ceq '$claude-mem:2026')) { $window.Tag = 'open' }
+        elseif ($typed -ceq $words.Command -or ($Client -ne 'Claude' -and $typed -ceq $words.Codex)) { $window.Tag = 'open' }
     }
     if ($window.Tag) { $keyArgs.Handled = $true; $window.Close() }
 })

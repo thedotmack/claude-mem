@@ -57,6 +57,14 @@ describe('npx claude-mem me', () => {
     expect(asked).toEqual([]);
   });
 
+  it('hides the invitation without the worker', async () => {
+    expect(await run(['hide'], { ready: async () => false, hide: () => true })).toBe(0);
+    expect(lines).toEqual(['The invitation won’t show again. Type /me whenever you want to open yours.']);
+    expect(await run(['hide'], { hide: () => false })).toBe(1);
+    expect(errors).toEqual(['That couldn’t be saved. Run npx claude-mem me hide again.']);
+    expect(asked).toEqual([]);
+  });
+
   it('explains a worker that is missing, older, or says no', async () => {
     expect(await run([], { ready: async () => false })).toBe(1);
     expect(errors.at(-1)).toContain('doctor');
