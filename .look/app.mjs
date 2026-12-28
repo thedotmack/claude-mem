@@ -28,8 +28,8 @@ for (const [name, w, h, mobile] of [['phone', 390, 844, true], ['small', 320, 64
   if (name === 'small') continue;
   await app.js(`document.querySelector('[data-f="go"]').click()`); await nap(12000);
   console.log(name, 'note:', await app.js(`document.querySelector('.note')?.textContent`)); await app.shot(`${name}-5-handed`);
-  const other = (await tabs()).find(t => t.url.startsWith('https://cmem.ai/'));
-  if (!other) console.log('NO TAB'); else { const last = await attach(other); await last.size(w, h, mobile); await nap(1200); await last.shot(`${name}-6-last-look`); console.log(name, 'last look:', (await last.js(`document.body.innerText`)).replace(/\n+/g, ' | ').slice(0, 700)); await fetch(`http://127.0.0.1:9333/json/close/${other.id}`); }
+  await nap(500); const other = (await tabs()).findLast(t => t.url.startsWith('https://cmem.ai/'));
+  if (!other) console.log('NO TAB'); else { const last = await attach(other); await last.size(w, h, mobile); await nap(1200); await last.shot(`${name}-6-last-look`); console.log(name, 'last look:', (await last.js(`document.body.innerText`)).replace(/\n+/g, ' | ').slice(0, 700)); await fetch(`http://127.0.0.1:9333/json/close/${other.id}`); await nap(1500); }
   await app.send('Page.navigate', { url: 'http://localhost:39777/me' }); await nap(2500);
   await app.js(`document.querySelector('[data-f="public"]').click()`); await nap(2500); await app.shot(`${name}-7-page`); console.log(name, 'page spills:', await app.js(wide));
 }

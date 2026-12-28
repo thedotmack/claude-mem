@@ -31,7 +31,7 @@ jobs:
           (bun plugin/scripts/worker-service.cjs --daemon > /tmp/look/worker.log 2>&1 &)
           for i in $(seq 1 40); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "ready after ${i}s"
           google-chrome --headless=new --no-sandbox --remote-debugging-port=9333 --user-data-dir=/tmp/look/chrome --window-size=390,844 about:blank >/dev/null 2>&1 &
-          sleep 4; timeout 300 bun .look/app.mjs shots 2>&1 | tee shots/log.txt; tail -5 /tmp/look/worker.log
+          sleep 4; timeout 420 bun .look/app.mjs shots 2>&1 | tee shots/log.txt; tail -5 /tmp/look/worker.log
       - if: always()
         shell: bash
         run: |
