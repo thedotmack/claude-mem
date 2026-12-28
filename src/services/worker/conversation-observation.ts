@@ -34,9 +34,10 @@ export interface ConversationObserverInput {
   /**
    * Who asks, when it is not TITANS: top of mind's layer 3 sends one request
    * per real miss through the same path (top-of-mind/layer3.ts). It names the
-   * request for the provider's usage records.
+   * request for the provider's usage records. An applied history replay
+   * (history-import/observer-replay.ts) sends each of its requests this way too.
    */
-  purpose?: 'top_of_mind_layer3';
+  purpose?: 'top_of_mind_layer3' | 'history_replay';
 }
 
 export interface ConversationObserverReply {

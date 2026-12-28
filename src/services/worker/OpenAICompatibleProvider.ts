@@ -90,7 +90,7 @@ type ObserverTurnResult = ProviderQueryResult & { outputFailure?: true };
  * stays local.
  */
 export interface ObserverRequestLabel {
-  kind: 'init' | 'observation' | 'summary' | 'field_compression' | 'telegram_wrapup' | 'conversation_observation' | 'top_of_mind_layer3';
+  kind: 'init' | 'observation' | 'summary' | 'field_compression' | 'telegram_wrapup' | 'conversation_observation' | 'top_of_mind_layer3' | 'history_replay';
   /** anonymousSessionId() of the observed session. */
   sessionId: string;
   /**

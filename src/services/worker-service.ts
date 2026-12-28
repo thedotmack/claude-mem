@@ -1632,6 +1632,8 @@ export class WorkerService implements WorkerRef {
         // the background, and every applied op invalidates the files (SyncApply).
       });
       this.searchRoutes = new SearchRoutes(searchManager, this.contextCacheService, this.syncClient, contextReader, this.publicViewerUrl);
+      // An applied history replay runs on the person's own configured observer, the same request path as TITANS.
+      this.searchRoutes.setConfiguredObserver(() => this.sessionManager.getConversationObserver());
       this.server.registerRoutes(this.searchRoutes);
       this.contextCacheService.start();
       logger.info('WORKER', 'SearchManager initialized and search routes registered');

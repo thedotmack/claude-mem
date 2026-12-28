@@ -112,6 +112,9 @@ import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsMana
 import { RUNTIME_SKILLS } from '../../../../shared/runtime-skills.js';
 import { getViewerBaseUrl } from '../../../../shared/worker-utils.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
+import { readObserverHealth } from '../../../../shared/observer-health.js';
+import { replayObserver } from '../../../history-import/observer-replay.js';
+import type { ConversationObserverCall } from '../../conversation-observation.js';
 import { currentUserSettingsSaveCount } from '../../../../shared/context-invalidation.js';
 import { getProjectContext, getProjectContextWithRoot } from '../../../../utils/project-name.js';
 import { isProjectExcluded } from '../../../../utils/project-filter.js';
@@ -218,6 +221,13 @@ const reobserveSchema = archiveTurnSchema.omit({ promptNumber: true, platformSou
   from: archiveTurnSchema.shape.promptNumber.optional(),
   to: archiveTurnSchema.shape.promptNumber.optional(),
   apply: z.boolean().optional(),
+}).strict();
+
+// `claude-mem observer dream --apply`: the CLI's own arguments, checked again by
+// dreamFromArchive's parser, so the worker applies them with the configured observer.
+const dreamSchema = z.object({
+  args: z.array(z.string().max(1_024)).min(1).max(24),
+  checkoutPath: z.string().min(1).max(4_096).optional(),
 }).strict();
 
 // Fail closed for observation-only filters and new filters until the archive
@@ -336,6 +346,8 @@ export function contextModeOptions(projectModeId: string | undefined, platformSo
 
 export class SearchRoutes extends BaseRouteHandler {
   private progressiveSearch?: ProgressiveMemorySearch;
+  /** The worker's configured observer (SessionManager.getConversationObserver). An applied replay uses it and nothing else. */
+  private configuredObserver: () => ConversationObserverCall | null | undefined = () => null;
   private cachedSettings: ReturnType<typeof SettingsDefaultsManager.loadFromFile> | null = null;
   private cachedSettingsAt = 0;
   private cachedSettingsSaveCount = -1;
@@ -469,6 +481,7 @@ export class SearchRoutes extends BaseRouteHandler {
 
     app.get('/api/search', this.handleUnifiedSearch.bind(this));
     app.post('/api/transcript/reobserve', requireLocalhost, validateBody(reobserveSchema), this.handleReobserve.bind(this));
+    app.post('/api/transcript/dream', requireLocalhost, validateBody(dreamSchema), this.handleDream.bind(this));
     app.post('/api/transcript/turn', requireLocalhost, validateBody(archiveTurnSchema), this.handleArchivedTurn.bind(this));
     app.post('/api/dumb-search', this.handleDumbSearch.bind(this));
     app.get('/api/timeline', this.handleUnifiedTimeline.bind(this));
@@ -585,7 +598,47 @@ export class SearchRoutes extends BaseRouteHandler {
     }
   }
 
-  // An explicitly requested pass uses the local model. Never queue or save.
+  /** Set by the worker once its session routes exist: applying a replay sends through this observer. */
+  setConfiguredObserver(configured: () => ConversationObserverCall | null | undefined): void {
+    this.configuredObserver = configured;
+  }
+
+  private replayObserverFor() {
+    return replayObserver({
+      db: () => this.searchManager.getSessionStore().db,
+      configured: () => this.configuredObserver(),
+      settings: () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH),
+      readHealth: () => readObserverHealth(),
+    });
+  }
+
+  /** One applied replay at a time; a preview never calls a model. */
+  private async runReplay(res: Response, args: string[], apply: boolean, extra: { embeddings?: boolean; checkoutPath?: string } = {}) {
+    const { dreamFromArchive, DreamError } = await import('../../../../cli/observer-dream.js');
+    if (apply && this.reobserving) {
+      res.status(409).json({ error: 'A replay is already running on your observer.' });
+      return;
+    }
+    if (apply) this.reobserving = true;
+    try {
+      const result = await dreamFromArchive(args, {
+        dbPath: this.searchManager.getSessionStore().db.filename,
+        settingsPath: USER_SETTINGS_PATH,
+        checkoutPath: extra.checkoutPath,
+        embeddings: apply && extra.embeddings ? this.searchManager.getReplayEmbeddings() : undefined,
+        observer: this.replayObserverFor(),
+        isCancelled: () => res.destroyed,
+      });
+      res.json(result);
+    } catch (error) {
+      if (error instanceof DreamError) return this.badRequest(res, error.message);
+      res.status(503).json({ error: 'Re-observation unavailable. Check the archive and your Claude-Mem observer.' });
+    } finally {
+      if (apply) this.reobserving = false;
+    }
+  }
+
+  // An explicitly requested pass runs on the person's configured observer. Never queue or save.
   private reobserving = false;
   private handleReobserve = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     res.setHeader('Cache-Control', 'no-store');
@@ -601,26 +654,18 @@ export class SearchRoutes extends BaseRouteHandler {
     if (to != null) args.push('--to=' + to);
     if (cursor != null) args.push('--cursor=' + cursor);
     if (apply) args.push('--apply');
-    const { dreamFromArchive, DreamError } = await import('../../../../cli/observer-dream.js');
-    if (apply && this.reobserving) {
-      res.status(409).json({ error: 'A local observation is already running.' });
-      return;
+    await this.runReplay(res, args, apply === true, { embeddings: true });
+  });
+
+  // The CLI's `observer dream --apply`, with its --save. The CLI previews in its own process.
+  private handleDream = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!req.is('application/json') || Object.keys(req.query).length || isForeignLoopbackBrowserWrite(req)) {
+      return this.badRequest(res, 'Send the dream arguments from the Claude-Mem CLI.');
     }
-    if (apply) this.reobserving = true;
-    try {
-      const result = await dreamFromArchive(args, {
-        dbPath: this.searchManager.getSessionStore().db.filename,
-        settingsPath: USER_SETTINGS_PATH,
-        embeddings: apply ? this.searchManager.getReplayEmbeddings() : undefined,
-        isCancelled: () => res.destroyed,
-      });
-      res.json(result);
-    } catch (error) {
-      if (error instanceof DreamError) return this.badRequest(res, error.message);
-      res.status(503).json({ error: 'Local re-observation unavailable. Check the archive and installed Ollama model.' });
-    } finally {
-      if (apply) this.reobserving = false;
-    }
+    const { args, checkoutPath } = req.body as z.infer<typeof dreamSchema>;
+    if (!args.includes('--apply')) return this.badRequest(res, 'Preview a replay with the CLI; the worker only applies one.');
+    await this.runReplay(res, args, true, { checkoutPath });
   });
 
   private handleArchivedTurn = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

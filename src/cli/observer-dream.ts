@@ -12,8 +12,9 @@ import { stripMemoryTags } from '../utils/tag-stripping.js';
 import { isToolSkipped } from '../shared/is-tool-skipped.js';
 import { isTranscriptArchiveEnabled } from '../shared/archived-turn.js';
 import { assertSchemaWriterCompatible, LATEST_SCHEMA_VERSION, openReaderDatabase } from '../services/sqlite/connection.js';
-import { localChatObserver } from '../services/history-import/local-observer.js';
+import { workerHttpRequest } from '../shared/worker-utils.js';
 import type { ChatObserver } from '../services/history-import/replay.js';
+import type { ReplayAnchor } from '../services/history-import/observer-replay.js';
 import { DreamError, runDynamicObservation, verify, type DynamicEmbeddings } from '../services/history-import/dynamic-observation.js';
 import { projectReadKeys, projectScopeSql } from '../services/sqlite/project-read-keys.js';
 import { metaForTurn, type MetaObservation } from '../services/sqlite/transcript-meta.js';
@@ -27,14 +28,15 @@ const MAX_MATCHES = 4;
 const DYNAMIC_WINDOW_EVENTS = 4;
 const PRIOR_NOTE_CHARS = 8_000;
 const HINT_CHARS = 500; // At most eight hints share 4,000 characters in the planner.
-const HELP = `Usage: claude-mem observer dream --project NAME --question TEXT [--dynamic [--cursor EVENT_ID]] [--model NAME] [--apply [--save]]
+const HELP = `Usage: claude-mem observer dream --project NAME --question TEXT [--dynamic [--cursor EVENT_ID]] [--apply [--save]]
   claude-mem observer dream --project NAME --session-db-id N --from TURN [--to TURN]
-  [--cursor SEQUENCE] [--question TEXT [--dynamic]] [--model NAME] [--apply [--save]]
+  [--cursor SEQUENCE] [--question TEXT [--dynamic]] [--apply [--save]]
 Without a session, search the project's archive for up to ${MAX_MATCHES} matches and read nearby events in each turn.
 --dynamic checks saved notes first and revisits missing evidence without requiring a keyword match.
 Use next.cursor to continue a project scan. Synthesis is skipped on partial or resumed pages.
 Preview one page of at most ${PAGE_EVENTS} events in up to ${MAX_TURNS} turns. JSON only.
---apply re-observes locally using an installed Ollama model. Only --save writes linked meta observations.
+--apply re-observes through your Claude-Mem observer (the provider and model in your settings) in the
+running local worker. Each model call is one observer request. Only --save writes linked meta observations.
 In a session range, continue with next.from and next.cursor and the same --to. No automatic continuation.`;
 
 const numberFlag = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().positive());
@@ -42,7 +44,7 @@ const options = z.object({
   project: z.string().trim().min(1).max(512),
   'session-db-id': numberFlag.optional(), from: numberFlag.optional(), to: numberFlag.optional(),
   cursor: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative()).optional(),
-  question: z.string().trim().min(1).max(512).optional(), model: z.string().trim().min(1).max(200).optional(),
+  question: z.string().trim().min(1).max(512).optional(),
   dynamic: z.boolean().default(false), apply: z.boolean().default(false), save: z.boolean().default(false),
 });
 interface ObservationRow { id: number; promptNumber: number; title: string | null; facts: string | null }
@@ -72,7 +74,7 @@ function parse(args: string[]) {
   try {
     const { values, tokens } = parseArgs({ args, tokens: true, options: {
       project: { type: 'string' }, 'session-db-id': { type: 'string' }, from: { type: 'string' },
-      to: { type: 'string' }, cursor: { type: 'string' }, model: { type: 'string' },
+      to: { type: 'string' }, cursor: { type: 'string' },
       question: { type: 'string' }, dynamic: { type: 'boolean' }, apply: { type: 'boolean' }, save: { type: 'boolean' }, json: { type: 'boolean' },
     } });
     const names = tokens.filter(token => token.kind === 'option').map(token => token.name);
@@ -196,13 +198,18 @@ Return only a JSON array of up to four findings. Use [] if unsupported. Each fin
 {"text":"your interpretation","evidence":[{"eventId":1,"quote":"exact text copied from that event"}],"sourceObservationIds":[]}
 Cite only provided event IDs. Include only prior observation IDs that informed this finding and have the same promptNumber as a cited event. Quotes must be nonempty and at most 320 characters.`;
 
-interface DreamDependencies {
+export interface DreamDependencies {
   dbPath?: string;
   settingsPath?: string;
   /** The caller's checkout, when known. Its exclusion applies too. The worker has none of its own. */
   checkoutPath?: string;
   embeddings?: DynamicEmbeddings;
-  observer?: (model?: string) => Promise<ChatObserver>;
+  /**
+   * The observer that applies a replay: the worker passes the person's own
+   * configured observer (history-import/observer-replay.ts). Without one, an
+   * applied replay is refused before any model call.
+   */
+  observer?: (anchor: ReplayAnchor) => Promise<ChatObserver>;
   isCancelled?: () => boolean;
 }
 
@@ -244,7 +251,8 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
       if (deps.isCancelled?.()) throw new DreamError('Re-observation cancelled. No findings were saved.');
     };
     checkCancellation();
-    const observer = await (deps.observer ?? localChatObserver)(input.model);
+    if (!deps.observer) throw new DreamError('Applying a replay runs through your Claude-Mem observer in the running local worker.');
+    const observer = await deps.observer({ sessionDbId: page.events[0].sessionDbId, promptNumber: page.events[0].promptNumber });
     const assertCurrent = db.transaction(() => {
       checkCancellation();
       if (JSON.stringify(readPage(db, input, path, deps.checkoutPath)) !== JSON.stringify(page)) {
@@ -293,14 +301,37 @@ export async function dreamFromArchive(args: string[], deps: DreamDependencies =
   }
 }
 
-export async function runObserverDream(args: string[], deps: DreamDependencies = {}): Promise<number> {
+/** The worker applies a replay with the configured observer; the CLI only previews in its own process. */
+export interface DreamCommandDeps extends DreamDependencies {
+  request?: typeof workerHttpRequest;
+}
+
+async function applyInWorker(args: string[], checkoutPath: string, request: typeof workerHttpRequest) {
+  parse(args); // The same checks as a preview, before anything is sent.
+  const response = await request('/api/transcript/dream', {
+    method: 'POST', redirect: 'error', timeoutMs: 10 * 60_000,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ args, checkoutPath }),
+  });
+  const body = await response.json().catch(() => null) as { error?: unknown } | null;
+  if (!response.ok) {
+    throw new DreamError(typeof body?.error === 'string' ? body.error : 'The local worker could not apply the replay.');
+  }
+  return body;
+}
+
+export async function runObserverDream(args: string[], deps: DreamCommandDeps = {}): Promise<number> {
   if (args.includes('--help') || args.includes('-h')) { process.stdout.write(HELP + '\n'); return 0; }
+  const { request = workerHttpRequest, ...dream } = deps;
+  const checkoutPath = dream.checkoutPath ?? process.cwd();
   try {
-    const result = await dreamFromArchive(args, { checkoutPath: process.cwd(), ...deps });
+    const result = args.includes('--apply') && !dream.observer
+      ? await applyInWorker(args, checkoutPath, request)
+      : await dreamFromArchive(args, { ...dream, checkoutPath });
     process.stdout.write(JSON.stringify(result) + '\n');
     return 0;
   } catch (err) {
-    process.stderr.write((err instanceof DreamError ? err.message : 'Could not re-observe the archive. Check the local database and installed Ollama model.') + '\n');
+    process.stderr.write((err instanceof DreamError ? err.message : 'Could not re-observe the archive. Check the local database and that the Claude-Mem worker is running.') + '\n');
     return 1;
   }
 }
