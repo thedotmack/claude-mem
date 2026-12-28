@@ -1,0 +1,39 @@
+name: Look at sharing in the /me app
+on:
+  push:
+    branches: ['tmp/personal-ai-look']
+permissions:
+  contents: write
+jobs:
+  look:
+    if: github.event.head_commit.author.name == 'Claude'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CLAUDE_MEM_TELEMETRY: '0'
+      DO_NOT_TRACK: '1'
+      CLAUDE_MEM_WORKER_PORT: '39777'
+      CLAUDE_MEM_DATA_DIR: /tmp/look/data
+      CLAUDE_MEM_PERSONAL_AI_DIR: /tmp/look/me
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: npm install --ignore-scripts --no-audit --no-fund && npm run build
+      - shell: bash
+        run: |
+          mkdir -p shots /tmp/look/data
+          bun .look/folder.mjs
+          (bun plugin/scripts/worker-service.cjs --daemon > /tmp/look/worker.log 2>&1 &)
+          for i in $(seq 1 40); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "ready after ${i}s"
+          google-chrome --headless=new --no-sandbox --remote-debugging-port=9333 --user-data-dir=/tmp/look/chrome --window-size=390,844 about:blank >/dev/null 2>&1 &
+          sleep 4; timeout 300 bun .look/app.mjs shots 2>&1 | tee shots/log.txt; tail -5 /tmp/look/worker.log
+      - if: always()
+        shell: bash
+        run: |
+          git config user.name look && git config user.email look@users.noreply.github.com
+          git add -f shots && git commit -qm "pictures" -- shots && git push -q -f origin HEAD:refs/heads/tmp/personal-ai-look-shots
