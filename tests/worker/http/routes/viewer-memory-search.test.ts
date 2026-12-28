@@ -896,3 +896,17 @@ it('reports meaning search unavailable when the worker serves the keyword fallba
   expect(semanticCalls).toBe(1);
   expect((await search.search(args)).meaningSearch).toBeUndefined();
 });
+
+it('matches Windows observation file paths queried with forward slashes over viewer HTTP search', async () => {
+  store.db.query("UPDATE observations SET files_read = ?, files_modified = ?, narrative = ? WHERE title = 'Known'")
+    .run(JSON.stringify([String.raw`C:\repo\src\api\report.ts`]), JSON.stringify([String.raw`C:\repo\docs\guide.md`]), 'left\\right');
+  for (const indexed of [false, true]) {
+    if (indexed) await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+    for (const query of ['src/api/report.ts', 'docs/guide.md', 'C:/repo report.ts']) {
+      const hit = await (await fetch(`${url}?viewer=true&format=json&query=${encodeURIComponent(query)}`)).json();
+      expect(hit.observations).toMatchObject([{ title: 'Known', matchedBy: 'keyword' }]);
+    }
+    const proseMiss = await (await fetch(`${url}?viewer=true&format=json&query=${encodeURIComponent('ft/ri')}`)).json();
+    expect(proseMiss.observations).toEqual([]);
+  }
+});

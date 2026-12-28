@@ -127,6 +127,44 @@ for (const indexed of [false, true]) {
     }
   });
 
+  it(`matches Windows file paths with forward slashes while keeping prose backslashes literal with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('win-files-content', 'test-project', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'win-files-memory');
+      const { id } = store.storeObservation('win-files-memory', 'test-project', {
+        type: 'discovery', title: 'Windows files', subtitle: null, narrative: 'left\\right',
+        facts: ['fact\\entry'], concepts: ['concept\\tag'],
+        files_read: [String.raw`C:\repo\src\api\report.ts`],
+        files_modified: [String.raw`C:\repo\docs\guide.md`, String.raw`C:\repo\docs\notes.md`],
+      }, 1);
+      const search = new SessionSearch(store.db);
+      if (indexed) await search.initializeMemorySubstringIndexes();
+
+      const lookup = (query: string) => search.searchObservations(query, { viewerSearch: true, limit: 1 }).map(row => row.id);
+      for (const query of [
+        'src/api/report.ts',
+        'C:/repo/src/api/report.ts',
+        'docs/guide.md',
+        'docs/notes.md',
+        String.raw`C:\repo\src\api\report.ts`,
+        'C:/repo report.ts',
+      ]) {
+        expect(lookup(query)).toEqual([id]);
+      }
+      for (const proseQuery of ['ft/ri', 'ct/en', 'pt/ta']) {
+        expect(lookup(proseQuery)).toEqual([]);
+      }
+      for (const proseQuery of ['left/right', 'fact/entry', 'concept/tag']) {
+        const { clause, params } = indexedMemorySubstringClause(store.db, 'observations', 'o', proseQuery, true);
+        expect(store.db.query(`SELECT o.id FROM observations o WHERE ${clause}`).all(...params)).toEqual([]);
+      }
+      expect(lookup(String.raw`ft\ri`)).toEqual([id]);
+    } finally {
+      store.close();
+    }
+  });
+
   it(`matches decoded facts and concepts with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
     const store = new SessionStore(':memory:');
     try {

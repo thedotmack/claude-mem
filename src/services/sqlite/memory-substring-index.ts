@@ -26,7 +26,7 @@ function indexWrite<T>(db: Database, write: () => T): T {
   }
 }
 
-function decodedStringList(field: string): string {
+function decodeStringList(field: string, entry: (value: string) => string): string {
   // Mirror parseStoredStringList. json_each unwraps a string scalar as a single
   // entry, and CASE keeps malformed legacy text out of the JSON functions.
   // SQLite can accept a JSON prefix followed by a literal NUL and more text.
@@ -35,9 +35,19 @@ function decodedStringList(field: string): string {
   // decoding these lists 1.2-1.5x slower on the unindexed path.
   return `CASE WHEN json_valid(${field}) AND instr(${field}, char(0)) = 0 THEN
     CASE WHEN json_type(${field}) IN ('array', 'text') THEN coalesce((
-      SELECT group_concat(value, ' ') FROM json_each(${field}) WHERE type = 'text'
+      SELECT group_concat(${entry('value')}, ' ') FROM json_each(${field}) WHERE type = 'text'
     ), '') ELSE '' END
-    ELSE ${field} END`;
+    ELSE ${entry(field)} END`;
+}
+
+function decodedStringList(field: string): string {
+  return decodeStringList(field, value => value);
+}
+
+/** The viewer Files section shows forward slashes; keep both spellings searchable. */
+function decodedFileList(field: string): string {
+  return decodeStringList(field, value =>
+    `CASE WHEN instr(${value}, '\\') > 0 THEN ${value} || ' ' || replace(${value}, '\\', '/') ELSE ${value} END`);
 }
 
 /**
@@ -63,7 +73,7 @@ function observationSubstringColumns(alias: string, viewerSearch: boolean): stri
   if (!viewerSearch) return [...text, ...details];
   // All viewer matching paths use decoded strings and retain legacy raw values.
   return [...text, ...details.map(decodedStringList), ...METADATA_COLUMNS.map(column => `${alias}.${column}`),
-    ...FILE_COLUMNS.map(column => decodedStringList(`${alias}.${column}`))];
+    ...FILE_COLUMNS.map(column => decodedFileList(`${alias}.${column}`))];
 }
 
 function summarySubstringColumns(alias: string, viewerSearch: boolean): string[] {
