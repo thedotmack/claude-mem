@@ -332,3 +332,5 @@ dialog{border:0;padding:0;color:inherit;max-width:none;max-height:none}
 .credits{margin-top:28px;font-size:.8125rem;color:var(--soft)}.credits a{color:inherit}
 .note.start{display:flex;flex-wrap:wrap;gap:12px 16px;align-items:center;font-weight:400}.note.start p{flex:1 1 220px}
 .look[data-kind=photo] img{object-position:50% 50%}
+
+.fin .thanks{font-size:1.125rem;line-height:1.45}.fin .thanks a{color:var(--pop);font-weight:700;display:inline-block;padding:10px 0;margin:-10px 0}

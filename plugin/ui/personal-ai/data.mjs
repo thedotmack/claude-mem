@@ -11,7 +11,8 @@ if (here.searchParams.has('token')) { sessionStorage.setItem(KEY, here.searchPar
 const token = sessionStorage.getItem(KEY), signed = (h = {}) => token ? { ...h, 'X-Claude-Mem-Token': token } : h;
 const withToken = src => token ? src + (src.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token) : src;
 /** The address of one of the owner's pictures. */
-export const pictureUrl = src => src.startsWith('blob:') ? src : withToken(src.startsWith(BASE.api) ? src : BASE.api + 'pictures/' + encodeURIComponent(src));
+// The example's pictures ship beside it. Everyone else's are in their own folder.
+export const pictureUrl = src => src.startsWith('blob:') ? src : db.example ? `${BASE.app}example/pictures/${encodeURIComponent(src.split('?')[0].split('/').pop())}` : withToken(src.startsWith(BASE.api) ? src : BASE.api + 'pictures/' + encodeURIComponent(src));
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 const subs = new Set(), files = { me: { text: '', rev: '' }, choices: { text: '', rev: '' } };
@@ -43,6 +44,7 @@ export async function open() {
   const get = f => fetch(BASE.app + 'example/' + f, { headers: signed() }).then(r => r.ok ? r.text() : '').catch(() => '');
   files.me.text = await get('me.md'); db.stories = JSON.parse(await get('stories.json') || '[]'); Object.assign(db.looks, JSON.parse(await get('looks.json') || '{}'));
   db.example = true; db.state = 'example'; db.canStart = !!s;
+  db.about = files.me.text.split('\n').find(line => /^[A-Za-z]/.test(line)) || ''; // whose life it is, in the file's own words
 }
 /** Makes the owner's folder, then opens it. */
 export async function begin() {

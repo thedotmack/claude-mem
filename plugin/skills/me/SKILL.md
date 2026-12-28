@@ -185,6 +185,7 @@ A story is a handful of cards on the page, told like something they'd send a fri
 - `people` holds the ids of people in `me.md`.
 - Each card has `when`, and one of these: a `look`, which is a picture that fits, with `text` and maybe a `quote`; their real `photos`; or `words`, which is a quote on its own, big.
 - A real photo is `"photos": [{ "src": "first-van.jpg", "cap": "The van", "alt": "A white van with its hood up" }]`, for a picture saved as `pictures/first-van.jpg` in the folder. Name the file in lowercase letters, numbers and dashes. Use one whenever it exists. Only real photos go here, because the page frames them as real.
+- A story can end with `"thanks": { "before": "With ", "name": "Theo", "after": ", who kept the tape." }`, shown under its title at the end. Add a `link` only to a page that person made public.
 - `"link"` with the address of the original gives the card an "Open the email" button.
 - One or two short sentences a card. Three to eight cards. Speak to them as "you".
 - Quotes are word for word, or they aren't quotes. If a detail is your guess, leave it out or say so on the card.

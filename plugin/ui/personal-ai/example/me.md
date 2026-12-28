@@ -1,6 +1,6 @@
 # Me
 
-An example life. Nobody here is real.
+Nobody here is real.
 
 <!-- top of mind: start -->
 ## Top of mind

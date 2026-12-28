@@ -78,8 +78,8 @@ function render() {
   if (f) main.querySelector(`[data-f="${CSS.escape(f)}"]`)?.focus({ preventScroll: true });
 }
 const note = () => {
-  if (db.locked) return h('div.note', { role: 'status' }, 'Claude-Mem is locked with a token here, so this is an example life. To open yours, add ?token= and your token to the address.');
-  if (db.state === 'example') return h('div.note.start', null, h('p', null, h('b', null, 'This is an example life.'), ' Nobody here is real, and changes aren’t saved.', db.canStart && ' Yours goes in a folder on this computer. Starting it also hides passwords in everything Claude-Mem saves.'),
+  if (db.locked) return h('div.note', { role: 'status' }, 'Claude-Mem is locked with a token here, so this is an example. To open yours, add ?token= and your token to the address.');
+  if (db.state === 'example') return h('div.note.start', null, h('p', null, h('b', null, 'This is an example.'), ` ${db.about} Changes aren’t saved.`, db.canStart && ' Yours goes in a folder on this computer. Starting it also hides passwords in everything Claude-Mem saves.'),
     db.canStart && h('button.btn', { 'data-f': 'start', onclick: async e => { e.target.disabled = true; try { await d.begin(); begin(); } catch { e.target.disabled = false; toast('That didn’t work. Try again in a moment.'); } } }, 'Start mine'));
   if (db.exposed) return h('p.note', { role: 'status' }, 'Password hiding is off in Claude-Mem’s settings. Turn it on before any old mail is read.');
   if (db.broken.length) return h('p.note', { role: 'status' }, `${db.broken.join(' and ')} can’t be read, so nothing is saved over ${db.broken.length > 1 ? 'them' : 'it'}. Ask Claude to fix it.`);
@@ -365,7 +365,7 @@ function finale(s) {
   const nx = db.stories[(si + 1) % db.stories.length], cast = d.entries().filter(e => s.people?.includes(e.id)), old = db.page.notes[s.id] || '';
   const area = h('textarea', { value: old, maxLength: 1000, 'aria-label': 'What to fix' });
   const form = h('div', { hidden: !old }, h('label', null, 'What should change?', area), h('button.btn', { style: 'margin-top:10px', onclick: () => saved(d.note(s.id, area.value.trim()), 'Noted for the next version') }, 'Save the note'));
-  return h('div.fin', null, h('h2', null, s.title), cast.length ? h('div.cast', null, cast.map(e => h('button', { onclick: () => { V.close(); location.hash = 'people'; route(); sheet(e.id); } }, own(e) ? h('img', { src: d.pictureUrl(own(e)), alt: '' }) : picture(lookOf(e), ...colorsOf(e.id), { square: true }), e.name))) : null,
+  return h('div.fin', null, h('h2', null, s.title), s.thanks && h('p.thanks', null, s.thanks.before, web(s.thanks.link) ? h('a', { href: s.thanks.link, target: '_blank', rel: 'noopener' }, s.thanks.name) : s.thanks.name, s.thanks.after), cast.length ? h('div.cast', null, cast.map(e => h('button', { onclick: () => { V.close(); location.hash = 'people'; route(); sheet(e.id); } }, own(e) ? h('img', { src: d.pictureUrl(own(e)), alt: '' }) : picture(lookOf(e), ...colorsOf(e.id), { square: true }), e.name))) : null,
     h('div.row', null, h('button.btn', { onclick: () => { ci = 0; card(); } }, 'Watch again'), h('button.btn', { style: 'background:#ffffff24;color:#fff', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) area.focus(); } }, 'Fix something')), form,
     db.stories.length > 1 && h('button.next', { style: `--nd:${nx.deep};--np:${nx.pop}`, onclick: () => play((si + 1) % db.stories.length) }, picture(nx.cover, nx.deep, nx.pop), h('span', null, h('small', null, 'Next story'), h('b', null, nx.title))));
 }

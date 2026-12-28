@@ -56,6 +56,7 @@ Claude-Mem has always remembered your work. Now it can know you: your stories, t
 
 ### Everything else
 
+- Exports keep sessions in order. (#8321 by @liugedragon)
 - Command line: top-of-mind files with a byte order mark, project filters in exports, extra backup arguments and Codex listing times are handled. (#8255, #8260, #8312, #8315 by @liugedragon)
 - Edits to `CLAUDE.md` on Windows land in the right folder across letter case. (#8302 by @liugedragon)
 - Setup and the installer follow cmem.ai's wording about cards. (#8311, #8317)
