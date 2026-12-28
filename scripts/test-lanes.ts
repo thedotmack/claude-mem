@@ -6,11 +6,10 @@
  *   integration  real Chrome, tree-sitter grammar builds, end-to-end installs
  *                and other files that need real wall-clock time
  *
- * Usage: bun scripts/test-lanes.ts <fast|integration|all|check> [--shard=<i>/<n>] [bun test args]
+ * Usage: bun scripts/test-lanes.ts <fast|integration|all|check> [bun test args]
  *
  * `all` runs both lanes (each in its own `bun test` process, as CI does).
  * `check` proves the lanes are disjoint and together cover every test file.
- * `--shard=<i>/<n>` selects deterministic interleaved shard `i` (1-based) of `n`.
  */
 import { Glob } from 'bun';
 
@@ -101,55 +100,6 @@ export function splitTestFilesIntoCommandLineBatches(commandPrefix: string[], fi
   return batches;
 }
 
-export interface ShardSpec {
-  index: number;
-  total: number;
-}
-
-/** Parses a 1-based `<index>/<total>` shard specifier (for example `2/4`). */
-export function parseShardSpec(raw: string): ShardSpec {
-  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(raw.trim());
-  if (!match) {
-    throw new Error(`[test-lanes] invalid --shard value "${raw}" (expected <index>/<total>, e.g. 1/4)`);
-  }
-  const index = Number(match[1]);
-  const total = Number(match[2]);
-  if (index > total) {
-    throw new Error(`[test-lanes] invalid --shard value "${raw}": shard index ${index} exceeds total ${total}`);
-  }
-  return { index, total };
-}
-
-/** Strips `--shard=<i>/<n>` or `--shard <i>/<n>` from CLI args and leaves remaining args for `bun test`. */
-export function extractShardArgs(args: string[]): { shard: ShardSpec | null; bunArgs: string[] } {
-  let shard: ShardSpec | null = null;
-  const bunArgs: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg.startsWith('--shard=')) {
-      if (shard) throw new Error('[test-lanes] duplicate --shard argument');
-      shard = parseShardSpec(arg.slice('--shard='.length));
-    } else if (arg === '--shard') {
-      if (shard) throw new Error('[test-lanes] duplicate --shard argument');
-      const next = args[++i];
-      if (!next) throw new Error('[test-lanes] --shard requires a value (e.g. --shard 1/4)');
-      shard = parseShardSpec(next);
-    } else {
-      bunArgs.push(arg);
-    }
-  }
-  return { shard, bunArgs };
-}
-
-/**
- * Deterministic round-robin sharding over a sorted file list.
- * Interleaving spreads each directory (and browser/integration heavy files) evenly
- * across shards instead of clustering one slow directory on a single runner.
- */
-export function selectShardFiles(files: string[], shard: ShardSpec): string[] {
-  return files.filter((_, i) => i % shard.total === shard.index - 1);
-}
-
 /** Runs every batch (one failure doesn't hide the rest) and returns the first non-zero exit code. */
 export async function runTestFilesInBatches(batches: string[][], runBatch: (batch: string[]) => Promise<number>): Promise<number> {
   let firstFailingExitCode = 0;
@@ -161,23 +111,16 @@ export async function runTestFilesInBatches(batches: string[][], runBatch: (batc
 }
 
 async function runLane(lane: 'fast' | 'integration', extraArgs: string[]): Promise<number> {
-  const { shard, bunArgs } = extractShardArgs(extraArgs);
   // `./` makes bun treat each entry as an exact path, not a substring filter.
-  const laneFiles = filesForLane(lane).map(path => `./${path}`);
-  const files = shard ? selectShardFiles(laneFiles, shard) : laneFiles;
-  const shardLabel = shard ? ` [shard ${shard.index}/${shard.total}]` : '';
-  if (shard && files.length === 0) {
-    console.log(`[test-lanes] ${lane}${shardLabel}: 0 files (skipping)`);
-    return 0;
-  }
-  const commandPrefix = [process.execPath, 'test', ...bunArgs];
+  const files = filesForLane(lane).map(path => `./${path}`);
+  const commandPrefix = [process.execPath, 'test', ...extraArgs];
   const batches = splitTestFilesIntoCommandLineBatches(commandPrefix, files);
-  console.log(`[test-lanes] ${lane}${shardLabel}: ${files.length} files in ${batches.length} bun test run(s)`);
+  console.log(`[test-lanes] ${lane}: ${files.length} files in ${batches.length} bun test run(s)`);
   const exitCode = await runTestFilesInBatches(batches, async batch => {
     const child = Bun.spawn([...commandPrefix, ...batch], { stdio: ['inherit', 'inherit', 'inherit'] });
     return await child.exited;
   });
-  if (exitCode !== 0) console.error(`[test-lanes] ${lane}${shardLabel}: a bun test run failed (exit ${exitCode})`);
+  if (exitCode !== 0) console.error(`[test-lanes] ${lane}: a bun test run failed (exit ${exitCode})`);
   return exitCode;
 }
 
