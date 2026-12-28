@@ -176,3 +176,36 @@ test('file filters copied across platforms select the same relative paths', asyn
     expect(result.matchingFiles.map(file => file.filePath)).toEqual([join('src', 'library', 'needle.ts')]);
   }
 });
+
+// macOS can store é as e plus an accent and 회 as separate letters.
+describe('file names stored in decomposed form', () => {
+  const pathsFor = async (names: string[], query: string, options = {}) => {
+    const files = Object.fromEntries(names.map(name => [name.normalize('NFD'), '# Notes']));
+    const result = await searchFiles(files, query, { skipSymbolExtraction: true, ...options });
+    return result.matchingFiles.map(file => file.filePath.normalize('NFC'));
+  };
+
+  test.each([
+    ['회의록.md', '회의록'],
+    ['データベース.md', 'データベース'],
+    ['Отчёт за май.md', 'отчёт май'],
+    ['Résumé.md', 'résumé'],
+    ['Đà Nẵng.md', 'nẵng'],
+  ])('finds %s', async (name, query) => {
+    expect(await pathsFor([name], query)).toEqual([name]);
+    expect(await pathsFor([name], query.normalize('NFD'))).toEqual([name]);
+  });
+
+  test('applies a file pattern to a folder name', async () => {
+    expect(await pathsFor(['프로젝트/plan.md', 'other/plan.md'], 'plan', { filePattern: '프로젝트' }))
+      .toEqual([join('프로젝트', 'plan.md')]);
+  });
+
+  test('ranks the exact name first', async () => {
+    expect(await pathsFor(['aa-отчёт-old.md', 'отчёт.md'], 'отчёт', { maxResults: 1 })).toEqual(['отчёт.md']);
+  });
+
+  test('keeps finding a name typed without its accents, ranked by name', async () => {
+    expect(await pathsFor(['cafe-list/a.md', 'menu/café.md'], 'cafe')).toEqual([join('menu', 'café.md'), join('cafe-list', 'a.md')]);
+  });
+});
