@@ -480,7 +480,7 @@ function run(args) {
       if (film) result = '';
     }
     if (result) break;
-    if (film && film.failed()) { result = 'thread'; break; }
+    if (film && !hidden && film.failed()) { result = 'thread'; break; }
     const now = Date.now();
     // Reading the front app is cheap, so switching apps is noticed at once.
     // Listing every window takes about 20 ms, and this can run for days.
