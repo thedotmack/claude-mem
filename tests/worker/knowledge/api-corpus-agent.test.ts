@@ -101,12 +101,13 @@ function createStore(seed: CorpusFile | null = null) {
 /**
  * A settings file in a temp dir, with every CLAUDE_MEM_* env var out of the
  * way (an env var would override the file and change what is under test).
+ * The test data directory stays: without it the body writes in the real ~/.claude-mem.
  */
 async function withSettings<T>(file: Record<string, string>, body: (path: string) => Promise<T> | T): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'api-corpus-'));
   const saved = { ...process.env };
   try {
-    for (const key of Object.keys(process.env)) if (key.startsWith('CLAUDE_MEM_')) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (key.startsWith('CLAUDE_MEM_') && key !== 'CLAUDE_MEM_DATA_DIR') delete process.env[key];
     const path = join(dir, 'settings.json');
     writeFileSync(path, JSON.stringify(file));
     return await body(path);

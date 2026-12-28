@@ -51,7 +51,7 @@ function spawnConcurrentRoutesAdder(routesFilePath: string, startedMarker: strin
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
     }
     writeFileSync(${JSON.stringify(doneMarker)}, '');
-  `], { stdout: 'ignore', stderr: 'pipe' });
+  `], { env: process.env, stdout: 'ignore', stderr: 'pipe' });
 }
 
 /** A large config keeps each connect or disconnect busy long enough to overlap the other process. */

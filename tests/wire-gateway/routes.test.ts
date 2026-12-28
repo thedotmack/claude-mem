@@ -24,7 +24,7 @@ describe('routes.json edits across processes', () => {
       for (let routeIndex = 0; routeIndex < ${routesPerProcess}; routeIndex++) {
         addWireGatewayRoute({ routeId: 'p${processIndex}-' + routeIndex, agentId: 'a', upstreamBaseUrl: 'https://x.example' }, ${JSON.stringify(routesFile)});
       }
-    `], { stdout: 'ignore', stderr: 'pipe' }));
+    `], { env: process.env, stdout: 'ignore', stderr: 'pipe' }));
     const exitCodes = await Promise.all(children.map(child => child.exited));
     for (const child of children) {
       expect(await new Response(child.stderr).text()).toBe('');

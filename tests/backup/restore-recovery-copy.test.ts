@@ -147,7 +147,7 @@ describe('damaged live database recovery copy', () => {
         const otherWorker = Bun.spawnSync([process.execPath, '-e', `
           import { BackupManager } from ${JSON.stringify(managerModule)};
           await new BackupManager({}, { dbPath: process.argv[1], backupsDir: process.argv[2] }).createSnapshot();
-        `, snapshot, backups]);
+        `, snapshot, backups], { env: process.env });
         expect(otherWorker.exitCode).toBe(0);
         backupRan = true;
       });

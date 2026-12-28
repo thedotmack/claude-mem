@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const script = resolve(import.meta.dir, '../../scripts/benchmark-work-view.ts');
-const run = (...args: string[]) => Bun.spawnSync([process.execPath, script, '--cold-runs', '1', '--warm-runs', '1', ...args]);
+const run = (...args: string[]) => Bun.spawnSync([process.execPath, script, '--cold-runs', '1', '--warm-runs', '1', ...args], { env: process.env });
 
 test('benchmark defaults to synthetic data and reports aggregate query equivalence', () => {
   const result = run('--rows', '10', '--payload-bytes', '1');
