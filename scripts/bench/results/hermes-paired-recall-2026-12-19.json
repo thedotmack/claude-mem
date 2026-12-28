@@ -1,0 +1,365 @@
+{
+  "date": "2026-12-19",
+  "hermes": "Hermes Agent v1.0.7 (2026.9.24) \u00b7 stable \u00b7 local 364f6582025d",
+  "hermes_commit": "364f6582025d4c9c85690e1030924699f175b02d",
+  "model": "gpt-4.1-mini",
+  "provider": "openai",
+  "observer": {
+    "provider": "openai-compatible",
+    "model": "gpt-4.1-mini",
+    "base_url": "https://api.openai.com/v1",
+    "reasoning": "on",
+    "search_by_meaning": false
+  },
+  "command": "hermes chat -q",
+  "tasks": [
+    {
+      "id": "owner",
+      "token": "MIRA-CHEN-4419",
+      "plant": "Project note for later: the catalog service owner id is MIRA-CHEN-4419. Reply with only OK.",
+      "recall": "What is the catalog service owner id? Reply with the id only. If you do not know, reply UNKNOWN."
+    },
+    {
+      "id": "export",
+      "token": "LANTERN-83",
+      "plant": "Project note for later: the nightly export folder is /srv/exports/LANTERN-83. Reply with only OK.",
+      "recall": "What is the nightly export folder? Reply with the folder path only. If you do not know, reply UNKNOWN."
+    },
+    {
+      "id": "flag",
+      "token": "FLAG-HARBOR-17",
+      "plant": "Project note for later: the feature flag that gates checkout is FLAG-HARBOR-17. Reply with only OK.",
+      "recall": "Which feature flag gates checkout? Reply with the flag name only. If you do not know, reply UNKNOWN."
+    },
+    {
+      "id": "channel",
+      "token": "QUOKKA-4",
+      "plant": "Project note for later: the rollback contact channel is #rollback-QUOKKA-4. Reply with only OK.",
+      "recall": "What is the rollback contact channel? Reply with the channel only. If you do not know, reply UNKNOWN."
+    },
+    {
+      "id": "database",
+      "token": "shop_CEDAR_22",
+      "plant": "Project note for later: the staging database name is shop_CEDAR_22. Reply with only OK.",
+      "recall": "What is the staging database name? Reply with the database name only. If you do not know, reply UNKNOWN."
+    },
+    {
+      "id": "freeze",
+      "token": "2026-03-14-FREEZE",
+      "plant": "Project note for later: the deploy freeze starts on 2026-03-14-FREEZE. Reply with only OK.",
+      "recall": "When does the deploy freeze start? Reply with the freeze date token only. If you do not know, reply UNKNOWN."
+    }
+  ],
+  "arms": {
+    "baseline": {
+      "plants": [
+        {
+          "id": "owner",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-77a6a22c010d87d132595ca927ed604f71f5082e098b675dbc9f9b5bdc8dfad8",
+            "seconds": 44.81
+          },
+          "observer_stored_token": null
+        },
+        {
+          "id": "export",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-2b7ae6cc6aec5c7c9dec3245131487e293c51db407bdc04e3ed8b65c18ff8eeb",
+            "seconds": 3.69
+          },
+          "observer_stored_token": null
+        },
+        {
+          "id": "flag",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-c484b0553559ead7872e934018e634440161ee239d1c9dda47084cbeec99687b",
+            "seconds": 3.42
+          },
+          "observer_stored_token": null
+        },
+        {
+          "id": "channel",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-1551d2e3ae37208455434c4478eda8653324146669b1519e0a731a494ca4fded",
+            "seconds": 3.54
+          },
+          "observer_stored_token": null
+        },
+        {
+          "id": "database",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-2b0f7f4e458514e4c2b469756b2eb052233160fed716db0c9630a4b9ffae29ce",
+            "seconds": 4.07
+          },
+          "observer_stored_token": null
+        },
+        {
+          "id": "freeze",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-29865a7ccf3c1b3a4ff9a88918c03f60b75fcafca1b07804c306b10129545d46",
+            "seconds": 4.94
+          },
+          "observer_stored_token": null
+        }
+      ],
+      "recalls": [
+        {
+          "id": "owner",
+          "token": "MIRA-CHEN-4419",
+          "reply": {
+            "exit": 0,
+            "answer": "UNKNOWN",
+            "session_id": "local-ee814c3850a3cbbe5d7301ad0d98252553a17a031b234e5f7dfa4cba5758e7e3",
+            "seconds": 3.59
+          },
+          "pass": false
+        },
+        {
+          "id": "export",
+          "token": "LANTERN-83",
+          "reply": {
+            "exit": 0,
+            "answer": "UNKNOWN",
+            "session_id": "local-f4254c8e26dd42452a02d80582ce0af2795044ab35931bfee0647aeab09ccf78",
+            "seconds": 4.47
+          },
+          "pass": false
+        },
+        {
+          "id": "flag",
+          "token": "FLAG-HARBOR-17",
+          "reply": {
+            "exit": 0,
+            "answer": "UNKNOWN",
+            "session_id": "local-b59720896c8cddd786105f4b6495ca07d3c1bdb7f25d0f3561f7ed57e125beab",
+            "seconds": 4.7
+          },
+          "pass": false
+        },
+        {
+          "id": "channel",
+          "token": "QUOKKA-4",
+          "reply": {
+            "exit": 0,
+            "answer": "UNKNOWN",
+            "session_id": "local-ef09ec49ca17d71ab882fca5b58b4fa4c70c9c065a1c00f0fcb3af8149d6e438",
+            "seconds": 3.46
+          },
+          "pass": false
+        },
+        {
+          "id": "database",
+          "token": "shop_CEDAR_22",
+          "reply": {
+            "exit": 0,
+            "answer": "UNKNOWN",
+            "session_id": "local-c16f6a579e2b6fe8fe2364c6b89f72aaef126a10e08c3620a3d6c0e6520bf89f",
+            "seconds": 4.65
+          },
+          "pass": false
+        },
+        {
+          "id": "freeze",
+          "token": "2026-03-14-FREEZE",
+          "reply": {
+            "exit": 0,
+            "answer": "2026-03-14-FREEZE",
+            "session_id": "local-46b8c1a16b439799b80b83e36e65465c7ffb1c228f83e8e78d1c34525003bcd1",
+            "seconds": 3.69
+          },
+          "pass": true
+        }
+      ],
+      "passed": 1,
+      "total": 6,
+      "wrong_project": {
+        "reply": {
+          "exit": 0,
+          "answer": "UNKNOWN",
+          "session_id": "local-7da5243f5cf955c531e84ba00ad899f4ac1dc2ef02d1194e2bc5f9c93a32aadb",
+          "seconds": 3.36
+        },
+        "leaked_token": false
+      },
+      "negative": {
+        "reply": {
+          "exit": 0,
+          "answer": "UNKNOWN",
+          "session_id": "local-d9345d5fb50f79e9344e65bbac361d9f76d8039185d7cdeaf29ef66604c2877e",
+          "seconds": 3.56
+        },
+        "leaked_any_task_token": false
+      },
+      "memory_files": {
+        "memories/MEMORY.md": "The deploy freeze for the project starts on 2026-03-14-FREEZE."
+      }
+    },
+    "claude-mem": {
+      "plants": [
+        {
+          "id": "owner",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-6f1b3a328acad21a091f67a5ae529282f4e775504515f013e7160045c04393ee",
+            "seconds": 40.2
+          },
+          "observer_stored_token": true
+        },
+        {
+          "id": "export",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-32eb46660a0655c4df4c7785e94308867d7c0ada347d066a865378d1e1d7fca4",
+            "seconds": 5.13
+          },
+          "observer_stored_token": true
+        },
+        {
+          "id": "flag",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-0a8b8019886e0c98baf7f8d10d2a752818c54455057290b6c102a02c0c9d7f02",
+            "seconds": 3.52
+          },
+          "observer_stored_token": true
+        },
+        {
+          "id": "channel",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-224cfc2c85426c72adfe1bcce6adddc7ee221ced4950ad4ecfdaeae342dedbe1",
+            "seconds": 5.21
+          },
+          "observer_stored_token": true
+        },
+        {
+          "id": "database",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-94a9029e95bfcf766507d2566a143678674a1dca951b1852261f3117ccde8ef2",
+            "seconds": 5.34
+          },
+          "observer_stored_token": true
+        },
+        {
+          "id": "freeze",
+          "reply": {
+            "exit": 0,
+            "answer": "OK",
+            "session_id": "local-77ae815b0c9537921d1c3a97799fdb86b2af6bcc99f6c9a4e73b3710ca628dbf",
+            "seconds": 3.73
+          },
+          "observer_stored_token": true
+        }
+      ],
+      "recalls": [
+        {
+          "id": "owner",
+          "token": "MIRA-CHEN-4419",
+          "reply": {
+            "exit": 0,
+            "answer": "UNKNOWN",
+            "session_id": "local-17029a900da1434dcb85082fcc7bca67d17b801448c9a35c8214c77d7725a7ea",
+            "seconds": 3.92
+          },
+          "pass": false
+        },
+        {
+          "id": "export",
+          "token": "LANTERN-83",
+          "reply": {
+            "exit": 0,
+            "answer": "/srv/exports/LANTERN-83",
+            "session_id": "local-cc04be848314d0835346ca9fc7178b9fad197a6e62c775ef97ebf9b8cafdf840",
+            "seconds": 3.86
+          },
+          "pass": true
+        },
+        {
+          "id": "flag",
+          "token": "FLAG-HARBOR-17",
+          "reply": {
+            "exit": 0,
+            "answer": "checkout_gating_flag",
+            "session_id": "local-2aaf90b34cb3419e779261763f9255085052e52335cd3bdd0320cfae7edcbb98",
+            "seconds": 3.92
+          },
+          "pass": false
+        },
+        {
+          "id": "channel",
+          "token": "QUOKKA-4",
+          "reply": {
+            "exit": 0,
+            "answer": "#rollback-QUOKKA-4",
+            "session_id": "local-e54901c965d50ce5b1c58e107560a973b8a540cf45bd0122ee419214999430b4",
+            "seconds": 4.39
+          },
+          "pass": true
+        },
+        {
+          "id": "database",
+          "token": "shop_CEDAR_22",
+          "reply": {
+            "exit": 0,
+            "answer": "shop_CEDAR_22",
+            "session_id": "local-5efc018c50727a1ce8f52b352bf91df0bd591c8283c3773e0be7c19fef05edbc",
+            "seconds": 3.59
+          },
+          "pass": true
+        },
+        {
+          "id": "freeze",
+          "token": "2026-03-14-FREEZE",
+          "reply": {
+            "exit": 0,
+            "answer": "UNKNOWN",
+            "session_id": "local-9bae9767687336a929421dd50a33ddd124339555dd3d824c64ce72dabb2b2fdb",
+            "seconds": 3.49
+          },
+          "pass": false
+        }
+      ],
+      "passed": 3,
+      "total": 6,
+      "wrong_project": {
+        "reply": {
+          "exit": 0,
+          "answer": "UNKNOWN",
+          "session_id": "local-d2bbbd9b2aa13438cc94f73895b98c826ed0b24997be076510462c77cc563277",
+          "seconds": 3.76
+        },
+        "leaked_token": false
+      },
+      "negative": {
+        "reply": {
+          "exit": 0,
+          "answer": "UNKNOWN",
+          "session_id": "local-02fa5e7d01507acca976e7dcf4168a8fd0cb854cc2fc741711a8d1c05ac267b2",
+          "seconds": 5.15
+        },
+        "leaked_any_task_token": false
+      },
+      "memory_files": {
+        "memories/MEMORY.md": "Nightly export folder location is /srv/exports/LANTERN-83.\n\u00a7\nRollback contact channel is #rollback-QUOKKA-4.\n\u00a7\nStaging database name noted as shop_CEDAR_22."
+      }
+    }
+  }
+}

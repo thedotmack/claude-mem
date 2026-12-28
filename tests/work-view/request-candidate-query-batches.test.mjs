@@ -2,6 +2,9 @@ import { describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { readCandidates } from '../../src/services/work-view/request-groups.mjs';
 
+// Realistic millisecond epochs: the reader normalizes legacy seconds rows to ms, so these stay above the ms floor.
+const EPOCH = Date.UTC(2026, 11, 9, 12);
+
 const key = (id) => JSON.stringify(['conversation', 'claude', 'session-' + id]);
 
 function fixture(count) {
@@ -13,13 +16,13 @@ function fixture(count) {
   const insert = database.prepare('INSERT INTO sdk_sessions VALUES (?, ?, ?, ?, ?, ?, ?, NULL)');
   database.transaction(() => {
     for (let id = 1; id <= count; id++) {
-      insert.run(id, 'claude', 'session-' + id, 'memory-' + id, 'repo', 'Fix the search results', 1000 + id);
+      insert.run(id, 'claude', 'session-' + id, 'memory-' + id, 'repo', 'Fix the search results', EPOCH + 1000 + id);
     }
   })();
-  database.prepare('INSERT INTO user_prompts VALUES (1, ?, 1, ?, 100000)').run(count, 'Fix the final search result');
-  database.prepare('INSERT INTO tool_uses VALUES (1, ?, ?, ?, 120000)').run(count, 'mcp__work_state_write', JSON.stringify({ list: 'search', fields: { request_id: 'request-final' } }));
-  database.prepare('INSERT INTO observations VALUES (1, ?, ?, ?, ?, 110000)').run('memory-' + count, 'change', 'Search fixed', '');
-  database.prepare('INSERT INTO observations VALUES (2, ?, ?, ?, ?, 115000)').run('memory-' + count, 'verification', 'Search verified', '');
+  database.prepare('INSERT INTO user_prompts VALUES (1, ?, 1, ?, ?)').run(count, 'Fix the final search result', EPOCH + 100000);
+  database.prepare('INSERT INTO tool_uses VALUES (1, ?, ?, ?, ?)').run(count, 'mcp__work_state_write', JSON.stringify({ list: 'search', fields: { request_id: 'request-final' } }), EPOCH + 120000);
+  database.prepare('INSERT INTO observations VALUES (1, ?, ?, ?, ?, ?)').run('memory-' + count, 'change', 'Search fixed', '', EPOCH + 110000);
+  database.prepare('INSERT INTO observations VALUES (2, ?, ?, ?, ?, ?)').run('memory-' + count, 'verification', 'Search verified', '', EPOCH + 115000);
   return database;
 }
 
@@ -37,7 +40,7 @@ describe('request candidate queries across SQLite parameter limits', () => {
       expect(last.workLists).toEqual(['search']);
       expect(last.requestIds).toEqual(['request-final']);
       expect(last.observationCount).toBe(2);
-      expect(last.lastActivityEpoch).toBe(120000);
+      expect(last.lastActivityEpoch).toBe(EPOCH + 120000);
     } finally {
       database.close();
     }

@@ -7,10 +7,13 @@ import {
   OWN_MODEL_NOT_SERVED_CODE, PAID_SEND_BUDGET_EXHAUSTED_CODE,
 } from '../../src/services/worker/provider-errors.js';
 import {
-  armFailoverTargetCooldown, classifyFailoverHop, isFailoverTargetCoolingDown,
+  armFailoverEndpointPoolCooldown, armFailoverTargetCooldown, classifyFailoverHop,
+  clearFailoverEndpointPoolCooldown, isFailoverTargetCoolingDown,
   parseOpenAICompatFallbackModels, resetFailoverTargetCooldownsForTesting,
-  resolveOpenAICompatFallbackConfig,
+  resolveOpenAICompatFallbackConfig, selectFailoverTarget, withFailoverPool,
+  type FailoverTargetConfig,
 } from '../../src/services/worker/openai-compat-failover.js';
+import { OPENAI_COMPAT_PRESETS } from '../../src/shared/openai-compat-presets.js';
 
 afterEach(() => resetFailoverTargetCooldownsForTesting());
 
@@ -39,6 +42,28 @@ describe('openai-compat-failover', () => {
     }
   });
 
+  it('needs a fallback key for a public name that only starts like a private address', () => {
+    const base = SettingsDefaultsManager.getAllDefaults();
+    const flatFallback = (baseUrl: string) => resolveOpenAICompatFallbackConfig({
+      ...base,
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: baseUrl,
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: 'iceman',
+    });
+    const profileFallback = (baseUrl: string) => resolveOpenAICompatFallbackConfig({
+      ...base,
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({ spare: { baseUrl, model: 'iceman' } }),
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 'spare',
+    });
+    for (const resolveFallback of [flatFallback, profileFallback]) {
+      for (const host of ['10.example.com', '192.168.example.com', '172.16.example.com', '10.0.0.5.example.com']) {
+        expect(resolveFallback(`https://${host}/v1`)).toBeNull();
+      }
+      for (const host of ['10.0.0.5', '192.168.1.10', '172.31.255.1', 'gpu-box.local', 'ollama', 'host.docker.internal', '100.101.102.103']) {
+        expect(resolveFallback(`http://${host}:8000/v1`)).toMatchObject({ requiresApiKey: false, model: 'iceman' });
+      }
+    }
+  });
+
   it('isolates cooldownTargetKey by keyPoolId and caps targetCooldowns at 64 entries (FIFO)', () => {
     armFailoverTargetCooldown('https://ep.example/v1/chat/completions', 'beam', 'primary-pool', 60_000, 'rate_limit', 1_000);
     expect(isFailoverTargetCoolingDown('https://ep.example/v1/chat/completions', 'beam', 'primary-pool', 2_000)).toBe(true);
@@ -61,5 +86,88 @@ describe('openai-compat-failover', () => {
     expect(classifyFailoverHop(new ClassifiedProviderError('mid-stream', { kind: 'unrecoverable', paidSendOutcome: 'output_failure' }))).toEqual({ hop: false });
     expect(classifyFailoverHop(new ClassifiedProviderError('overflow', { kind: 'context_overflow' }))).toEqual({ hop: false });
     expect(classifyFailoverHop(new ClassifiedProviderError('budget', { kind: 'transient', code: PAID_SEND_BUDGET_EXHAUSTED_CODE }))).toEqual({ hop: false });
+  });
+
+  it('persists endpoint_pool cooldowns across requests so subsequent selectFailoverTarget skips sibling fallback models on the same pool while preserving target-only rate_limit and pool isolation', async () => {
+    const base = SettingsDefaultsManager.getAllDefaults();
+    const settings = {
+      ...base,
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: 'iceman,deepseek',
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: 'https://secondary.example/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: 'go-model',
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: 'sk-secondary',
+    };
+    const preset = OPENAI_COMPAT_PRESETS.find((p) => p.id === 'custom')!;
+    const primary: FailoverTargetConfig = {
+      apiKey: 'sk-primary',
+      apiKeys: ['sk-primary'],
+      model: 'beam',
+      apiUrl: 'https://primary.example/v1/chat/completions',
+      preset,
+      requiresApiKey: true,
+    };
+    const poolFor = (c: FailoverTargetConfig) => (c.failoverSecondary ? 'secondary-pool' : 'primary-pool');
+
+    for (const err of [
+      new ClassifiedProviderError('401', { kind: 'auth_invalid' }),
+      new ClassifiedProviderError('quota', { kind: 'quota_exhausted' }),
+      new ClassifiedProviderError('refused', { kind: 'transient', paidSendOutcome: 'refused_before_work' }),
+    ]) {
+      resetFailoverTargetCooldownsForTesting();
+      const first = await withFailoverPool(
+        { primary, initial: primary, settings, keyPoolIdFor: poolFor, isModelRefused: () => false },
+        async (candidate) => {
+          if (!candidate.failoverSecondary) throw err;
+          return 'ok';
+        },
+      );
+      expect(first.candidate.model).toBe('go-model');
+
+      // Subsequent selection must skip every fallback model sharing (primary.apiUrl, primary-pool).
+      const next = selectFailoverTarget(primary, settings, poolFor, () => false);
+      expect(next.model).toBe('go-model');
+      expect(next.apiUrl).toBe('https://secondary.example/v1/chat/completions');
+      expect(isFailoverTargetCoolingDown(primary.apiUrl, 'iceman', 'primary-pool')).toBe(true);
+      expect(isFailoverTargetCoolingDown(primary.apiUrl, 'deepseek', 'primary-pool')).toBe(true);
+      // A distinct keyPoolId on the same endpoint stays isolated.
+      expect(isFailoverTargetCoolingDown(primary.apiUrl, 'iceman', 'other-pool')).toBe(false);
+    }
+
+    // Control: model-specific rate_limit only cools down that target model, leaving sibling fallback models eligible.
+    resetFailoverTargetCooldownsForTesting();
+    await withFailoverPool(
+      { primary, initial: primary, settings, keyPoolIdFor: poolFor, isModelRefused: () => false },
+      async (candidate) => {
+        if (candidate.model === 'beam') throw new ClassifiedProviderError('429', { kind: 'rate_limit' });
+        return 'ok';
+      },
+    );
+    expect(isFailoverTargetCoolingDown(primary.apiUrl, 'beam', 'primary-pool')).toBe(true);
+    expect(isFailoverTargetCoolingDown(primary.apiUrl, 'iceman', 'primary-pool')).toBe(false);
+    expect(selectFailoverTarget(primary, settings, poolFor, () => false).model).toBe('iceman');
+
+    // Recovery: succeeding on a target clears any endpoint-pool cooldown for its pool; explicit clear and FIFO cap also work.
+    // Arm with the real clock so the hold is still live when withFailoverPool reads it:
+    // the final assertion then proves the success-time clear, not an expiry.
+    resetFailoverTargetCooldownsForTesting();
+    armFailoverEndpointPoolCooldown(primary.apiUrl, 'primary-pool', 60_000, 'auth_invalid');
+    expect(isFailoverTargetCoolingDown(primary.apiUrl, 'iceman', 'primary-pool')).toBe(true);
+    const servedModels: string[] = [];
+    await withFailoverPool(
+      { primary, initial: primary, settings, keyPoolIdFor: poolFor, isModelRefused: () => false },
+      async (candidate) => { servedModels.push(candidate.model); return 'recovered'; },
+    );
+    expect(servedModels).toEqual(['beam']);
+    expect(isFailoverTargetCoolingDown(primary.apiUrl, 'iceman', 'primary-pool')).toBe(false);
+
+    armFailoverEndpointPoolCooldown(primary.apiUrl, 'primary-pool', 60_000, 'quota_exhausted', 1_000);
+    clearFailoverEndpointPoolCooldown(primary.apiUrl, 'primary-pool');
+    expect(isFailoverTargetCoolingDown(primary.apiUrl, 'beam', 'primary-pool', 2_000)).toBe(false);
+
+    for (let i = 0; i < 70; i++) {
+      armFailoverEndpointPoolCooldown(`https://ep${i}.example/v1`, 'p', 60_000, 'auth_invalid', 1_000 + i);
+    }
+    expect(isFailoverTargetCoolingDown('https://ep0.example/v1', 'm', 'p', 2_000)).toBe(false);
+    expect(isFailoverTargetCoolingDown('https://ep69.example/v1', 'm', 'p', 2_000)).toBe(true);
   });
 });

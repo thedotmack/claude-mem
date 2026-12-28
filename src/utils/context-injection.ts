@@ -1,11 +1,22 @@
 
 import path from 'path';
-import { existsSync, readFileSync, mkdirSync } from 'fs';
+import { existsSync, readFileSync, mkdirSync, unlinkSync } from 'fs';
 import { toBmpSafe } from './bmp-safe.js';
 import { writeTextFileAtomic } from '../shared/atomic-json.js';
 
 export const CONTEXT_TAG_OPEN = '<claude-mem-context>';
 export const CONTEXT_TAG_CLOSE = '</claude-mem-context>';
+
+/**
+ * `content` as a managed block. A context tag inside the content would end the
+ * block early, or start a second one, and the next refresh would leave the rest
+ * behind as permanent instructions. Its `<` is escaped rather than the tag
+ * removed, because removing text can join its neighbours into a new tag.
+ */
+export function wrapInContextBlock(content: string): string {
+  const inertContent = content.replace(/<(?=\/?claude-mem-context>)/g, '&lt;');
+  return `${CONTEXT_TAG_OPEN}\n${inertContent}\n${CONTEXT_TAG_CLOSE}`;
+}
 
 /**
  * Where the managed context block sits in `content`, from its opening tag
@@ -105,7 +116,7 @@ export function injectContextIntoMarkdownFile(
 
   // #2787: strip astral (surrogate-pair) code points so a Claude Code context
   // truncation can't split a pair into a lone surrogate and brick the session.
-  const wrappedContent = `${CONTEXT_TAG_OPEN}\n${toBmpSafe(contextContent)}\n${CONTEXT_TAG_CLOSE}`;
+  const wrappedContent = wrapInContextBlock(toBmpSafe(contextContent));
 
   if (existsSync(filePath)) {
     let existingContent = readFileSync(filePath, 'utf-8');
@@ -129,4 +140,24 @@ export function injectContextIntoMarkdownFile(
       writeTextFileAtomic(filePath, wrappedContent + '\n');
     }
   }
+}
+
+/**
+ * Take every managed block back out of `filePath` and keep the rest. A file that
+ * holds nothing else is deleted. Returns false when there is no block.
+ */
+export function removeContextFromMarkdownFile(filePath: string): boolean {
+  if (!existsSync(filePath)) return false;
+  const content = readFileSync(filePath, 'utf-8');
+  let remaining = content;
+  for (let block = findContextBlockRange(remaining); block; block = findContextBlockRange(remaining)) {
+    const before = remaining.slice(0, block.start).trimEnd();
+    const after = remaining.slice(block.end).replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+    remaining = [before, after].filter(Boolean).join('\n\n');
+  }
+  if (remaining === content) return false;
+
+  if (remaining) writeTextFileAtomic(filePath, remaining + '\n');
+  else unlinkSync(filePath);
+  return true;
 }

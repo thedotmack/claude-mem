@@ -76,7 +76,7 @@ describe('sessionInitHandler semantic injection reads every key of the checkout 
       stderr: 'pipe',
     });
 
-    expect(new TextDecoder().decode(result.stderr)).toBe('');
-    expect(result.exitCode).toBe(0);
+    // A first run in a fresh data directory also logs that it created settings.json.
+    expect(result.exitCode, new TextDecoder().decode(result.stderr)).toBe(0);
   });
 });

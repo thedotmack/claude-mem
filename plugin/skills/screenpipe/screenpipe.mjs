@@ -61,7 +61,9 @@ function defaultWorkerPort(env, { platform, uid }) {
 
 export function defaultWorkerUrl(env = process.env, { platform = process.platform, uid = process.getuid?.() ?? null } = {}) {
   const settings = readSettings(env);
-  const host = env.CLAUDE_MEM_WORKER_HOST || settings.CLAUDE_MEM_WORKER_HOST || '127.0.0.1';
+  const configured = env.CLAUDE_MEM_WORKER_HOST || settings.CLAUDE_MEM_WORKER_HOST || '127.0.0.1';
+  // A worker listening on every address is reached on loopback.
+  const host = { '0.0.0.0': '127.0.0.1', '::': '::1' }[configured] ?? configured;
   const port = env.CLAUDE_MEM_WORKER_PORT || settings.CLAUDE_MEM_WORKER_PORT
     || String(defaultWorkerPort(env, { platform, uid }));
   const bracketed = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;

@@ -63,6 +63,7 @@ import {
   rememberEndpointRejectsReasoningField,
   rememberEndpointRejectsTemperature,
   OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT,
+  capReasoningEffortForSummaryTurn,
   requestDisablesReasoning,
   startReasoningRetryDeadline,
 } from './reasoning-budget.js';
@@ -626,8 +627,9 @@ function openRouterRequestLabels(label: ObserverRequestLabel): Record<string, un
  * counts against it): the typed effort's entry in
  * OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT for an effort other than `none`
  * sent to openrouter.ai, else 0 (every other request sends reasoning off, or
- * no reasoning field at all). Shared by the body, the #4003 resend and the
- * cut-off warning so all three carry the same cap.
+ * no reasoning field at all). A summary turn caps the effort at low (#7321).
+ * Shared by the body, the #4003 resend and the cut-off warning so all three
+ * carry the same cap.
  */
 export function openRouterReasoningBudgetTokens(input: {
   apiUrl: string;
@@ -640,10 +642,11 @@ export function openRouterReasoningBudgetTokens(input: {
 }): number {
   if (input.omitReasoning === true) return 0;
   const answerOnly = (input.plainText || input.label?.kind === 'field_compression') && input.forceReasoningOff !== true;
+  const effort = capReasoningEffortForSummaryTurn(input.reasoningEffort, input.label?.kind === 'summary');
   const typedReasoning = isOpenRouterApiUrl(input.apiUrl) && !answerOnly && input.forceReasoningOff !== true
-    && input.reasoningEffort !== undefined;
-  return typedReasoning && input.reasoningEffort && input.reasoningEffort !== 'none'
-    ? OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT[input.reasoningEffort]
+    && effort !== undefined;
+  return typedReasoning && effort && effort !== 'none'
+    ? OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT[effort]
     : 0;
 }
 
@@ -705,7 +708,11 @@ export function buildOpenRouterRequestBody(input: {
   // otherwise spends the whole output cap thinking and the pass is discarded
   // as cut off (#2995). A forced retry is an observation turn, not a wrap-up.
   const answerOnly = (input.plainText || input.label?.kind === 'field_compression') && !force;
-  const typedReasoning = isOpenRouter && !answerOnly && !force && !omitReasoning && input.reasoningEffort !== undefined;
+  // A summary turn caps the effort at low (#7321): at medium and above the
+  // model keeps the conversation's observation pattern instead of switching to
+  // the forced <summary> marker, and the session stores no summary.
+  const effort = capReasoningEffortForSummaryTurn(input.reasoningEffort, input.label?.kind === 'summary');
+  const typedReasoning = isOpenRouter && !answerOnly && !force && !omitReasoning && effort !== undefined;
   // Default for anything that reaches OpenRouter: reasoning off, so a
   // reasoning-by-default model cannot spend max_tokens thinking and return
   // empty content (#5029). A typed effort still opts back in, on openrouter.ai
@@ -749,8 +756,8 @@ export function buildOpenRouterRequestBody(input: {
     // strict schema rejects the field, and the cmem gateway gets the default
     // (reasoning off) rather than the user's effort. A wrap-up keeps its own
     // control above.
-    ...(typedReasoning && input.reasoningEffort
-      ? { reasoning: reasoningControl(input.reasoningEffort) }
+    ...(typedReasoning && effort
+      ? { reasoning: reasoningControl(effort) }
       : {}),
     // Ask openrouter.ai for usage accounting (token counts + cost).
     // Only sent to openrouter.ai — strict custom gateways may reject

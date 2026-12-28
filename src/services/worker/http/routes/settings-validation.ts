@@ -5,7 +5,6 @@ import { CLAUDE_AUTH_METHODS, SELECTABLE_PROVIDERS, isCodexReasoningEffort, pars
 import { CORPUS_AGENT_CHOICES } from '../../knowledge/CorpusAgent.js';
 import { parseOpenAICompatReasoning } from '../../reasoning-budget.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs, SEARCH_CONSTANTS } from '../../search/types.js';
-import { WORK_VIEW_AGENT_CHOICES } from '../../../work-view/refresh-task.js';
 import { parseLogLevel } from '../../../../utils/logger.js';
 
 const WORK_VIEW_MODEL_KEYS = [
@@ -15,8 +14,8 @@ const WORK_VIEW_MODEL_KEYS = [
 
 const legacyKeys = [
   ...WORK_VIEW_MODEL_KEYS,
-  'CLAUDE_MEM_WORK_VIEW_AGENT', 'CLAUDE_MEM_CORPUS_AGENT',
-  'CLAUDE_MEM_PYTHON_VERSION', 'CLAUDE_MEM_CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
+  'CLAUDE_MEM_CORPUS_AGENT',
+  'CLAUDE_MEM_CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
   'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES', 'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS', 'CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED',
   'CLAUDE_MEM_GEMINI_API_KEYS', 'CLAUDE_MEM_OPENROUTER_API_KEYS',
 ] as const satisfies readonly (keyof SettingsDefaults)[];
@@ -38,21 +37,11 @@ function textLength(key: keyof SettingsDefaults, value: unknown, max: number): R
 function validateLegacySetting(key: typeof legacyKeys[number], value: unknown): Rejection | undefined {
   if (WORK_VIEW_MODEL_KEYS.some(modelKey => key === modelKey)) return textLength(key, value, 200);
   switch (key) {
-    case 'CLAUDE_MEM_PYTHON_VERSION':
-      if (value && (typeof value !== 'string' || !/^3\.\d{1,2}$/.test(value))) {
-        return refuse(key, 'format', `${key} must be in format "3.X" or "3.XX" (e.g., "3.13")`);
-      }
-      break;
     case 'CLAUDE_MEM_CLAUDE_CONFIG_DIR':
     case 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR':
       if (value !== '' && (typeof value !== 'string' || !value.trim())) {
         const reason = key === 'CLAUDE_MEM_CLAUDE_CONFIG_DIR' ? 'use the default' : 'keep transcripts beside the credential profile';
         return refuse(key, 'format', `${key} must be a non-empty path string, or "" to ${reason}`);
-      }
-      break;
-    case 'CLAUDE_MEM_WORK_VIEW_AGENT':
-      if (!WORK_VIEW_AGENT_CHOICES.some(choice => choice === value)) {
-        return refuse(key, 'option', `${key} must be empty (follow CLAUDE_MEM_PROVIDER), "claude-code", "codex", "gemini", "opencode", "api", "off", or "all"`);
       }
       break;
     case 'CLAUDE_MEM_CORPUS_AGENT':
@@ -71,7 +60,6 @@ const legacyOptionErrors: Partial<Record<SettingKey, string>> = {
   CLAUDE_MEM_CONTEXT_FULL_FIELD: 'must be "narrative" or "facts"',
   CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: 'must be "subscription", "api-key", or empty (off, the default)',
   CLAUDE_MEM_OPENAI_COMPAT_REASONING: 'must be "off" (default) or "on"',
-  CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: 'must be empty (follow the primary provider), "openrouter", "openai-compatible", or "off"',
 };
 
 function selectValueAllowed(key: SettingKey, value: unknown, options: readonly { value: string }[]): boolean {
@@ -104,8 +92,9 @@ function validateField(key: SettingKey, value: unknown): Rejection | undefined {
       if (field.allowCustom ? typeof value === 'string' : selectValueAllowed(key, value, field.options)) return;
       const options = field.options.filter(option => option.value).map(option => option.value).join(', ');
       const prefix = key === 'CLAUDE_MEM_CODEX_REASONING_EFFORT' ? "must be empty (Codex's default) or one of:"
-        : key === 'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER' ? 'must be empty (default) or one of:'
-        : key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT' ? 'must be empty or one of:'
+        : key === 'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER' || key === 'CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER' ? 'must be empty (default) or one of:'
+        : key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT'
+          || key === 'CLAUDE_MEM_OBSERVER_EFFORT' || key === 'CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT' ? 'must be empty or one of:'
         : 'must be one of:';
       return refuse(key, 'option', `${key} ${legacyOptionErrors[key] ?? `${prefix} ${options}`}`, { options });
     }

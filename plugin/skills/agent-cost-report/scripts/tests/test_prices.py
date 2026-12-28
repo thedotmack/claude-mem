@@ -80,6 +80,21 @@ class Files(unittest.TestCase):
             prices.ensure(self.tmp, url="http://127.0.0.1:9/models")  # nothing listens here
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "prices.json")))
 
+    def test_bad_saved_rates_fail_before_writing_a_price_copy(self):
+        path = os.path.join(self.tmp, "input.json")
+        for row in [None, {"input": "1"}, {"output": True}, {"cache_read": float("nan")},
+                    {"cache_write": float("inf")}, {"cache_write_1h": []}]:
+            with self.subTest(row=row):
+                with open(path, "w") as fh: json.dump({"models": {"vendor/model": row}}, fh)
+                with self.assertRaisesRegex(prices.PriceError, "vendor/model"):
+                    prices.ensure(self.tmp, prices_file=path)
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "prices.json")))
+
+    def test_nullable_and_variable_rates_remain_loadable(self):
+        row = dict(input=-1, output=None, cache_read=0)
+        path = prices.write({"models": {"vendor/model": row}}, self.tmp)
+        self.assertEqual(prices.load(path)["models"]["vendor/model"], row)
+
     def test_bad_prices_file(self):
         bad = os.path.join(self.tmp, "bad.json")
         with open(bad, "w") as fh:

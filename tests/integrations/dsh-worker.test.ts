@@ -96,6 +96,16 @@ describe('WorkerClient.getObservations', () => {
     expect(result.items.map(i => i.id)).toEqual([627, 671, 715])
   })
 
+  it('dedupes requested ids in the batch body, keeping first occurrence order', async () => {
+    const fetchMock = mock(async (_url: unknown, init?: { method?: string; body?: unknown }) =>
+      ({ ok: true, status: 200, json: async () => ([{ id: 627, title: 'a', narrative: 'x' }, { id: 671, title: 'b', narrative: 'y' }, { id: 715, title: 'c', narrative: 'z' }]), text: async () => '[]' }) as Response)
+    stubFetchGlobal(fetchMock)
+    const client = new WorkerClient(limits)
+    await client.getObservations({ ids: [627, 671, 627, 715, 671] })
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1].body))
+    expect(body.ids).toEqual([627, 671, 715])
+  })
+
   it('rejects an empty id list', async () => {
     const client = new WorkerClient(limits)
     await expect(client.getObservations({ ids: [] })).rejects.toMatchObject({ code: 'MEM_INVALID_REQUEST' })
@@ -153,5 +163,21 @@ describe('WorkerClient.context', () => {
     const query = new URL(String(fetchMock.mock.calls[0]![0])).searchParams
     expect(query.get('projects')).toBe('override')
     expect(query.get('cwd')).toBe('/work/excluded')
+  })
+})
+
+describe('WorkerClient connection reuse', () => {
+  it('opts POSTs out of it, so a lost reply cannot resend them, and leaves reads alone', async () => {
+    const requests: RequestInit[] = []
+    stubFetchGlobal(mock(async (_url: unknown, init: RequestInit = {}) => {
+      requests.push(init)
+      return Response.json({})
+    }))
+    const client = new WorkerClient(limits)
+    await client.sessionSummarize({ contentSessionId: 'session' })
+    await client.search({ query: 'q' })
+    expect(requests[0]).toMatchObject({ method: 'POST', keepalive: false })
+    expect(requests[1]!.method).toBe('GET')
+    expect(requests[1]!.keepalive).toBeUndefined()
   })
 })

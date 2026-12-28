@@ -11,7 +11,7 @@ import {
 import { groupIdFor, groupingInput, openSuggestions, readLedger, runCli } from '../../src/services/work-view/request-groups.mjs';
 import { buildRefreshTask } from '../../src/services/work-view/refresh-task.js';
 
-const DAY = 86400000, NOW = 100 * DAY;
+const DAY = 86400000, NOW = Date.UTC(2026, 11, 9, 12);
 const key = (session: string, platform = 'claude') => JSON.stringify(['conversation', platform, session]);
 const ledgerDir = () => mkdtempSync(join(tmpdir(), 'request-judge-test-'));
 const PLUGIN_ROOT = join(import.meta.dir, '..', '..', 'plugin');

@@ -71,7 +71,7 @@ Restart Claude Code. Context from previous sessions will automatically appear in
 1. **5 Lifecycle Hooks** - SessionStart, UserPromptSubmit, PostToolUse, Summary (Stop), SessionEnd
 2. **Worker Service** - Express HTTP API managed by Bun on a per-user port (default `37700 + (uid % 100)`)
 3. **SQLite Database** - Stores sessions, observations, summaries with FTS5 search
-4. **Chroma Vector Index** - Optional embedding-based semantic search
+4. **Local Vector Index** - Optional embedding-based semantic search
 5. **MCP / Skill Search Tools** - Query historical context with natural language
 6. **Web Viewer UI** - Real-time visualization with SSE and infinite scroll
 
@@ -81,7 +81,6 @@ See [Architecture Overview](architecture/overview) for details.
 
 - **Node.js**: 20.19 or later in the 20.x line, or 22.12 or later
 - **Bun** ≥ 1.2.16 (the hook launcher is compiled with Bun and that step needs it; `npx claude-mem install` installs Bun if it is missing). On macOS 27 the signed launcher needs 1.4.1 or newer.
-- **uv** (auto-installed if missing — provides Python for Chroma)
 - **Claude Code** (or another supported IDE: Cursor, Windsurf, OpenCode, Codex CLI, Antigravity CLI, OpenClaw)
 - **SQLite 3** — bundled via `bun:sqlite`
 

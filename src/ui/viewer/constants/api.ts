@@ -5,8 +5,27 @@ export const API_ENDPOINTS = {
   SETTINGS: '/api/settings',
   OBSERVER_USAGE: '/api/observer/usage',
   SETTINGS_METADATA: '/api/settings/metadata',
-  CHROMA_STATUS: '/api/chroma/status',
   SESSIONS: '/api/sessions',
   BACKUP_STATUS: '/api/backup/status',
+  REPO_INDEX_STATE: '/api/repo-index/state',
+  REPO_INDEX_RECENT_REPOS: '/api/repo-index/recent-repos',
+  REPO_INDEX_ENROLL: '/api/repo-index/enroll',
+  REPO_INDEX_UNENROLL: '/api/repo-index/unenroll',
+  REPO_INDEX_CANDIDATES: '/api/repo-index/candidates',
+  REPO_INDEX_DECISIONS: '/api/repo-index/decisions',
+  REPO_INDEX_PIN_OBSERVATION: '/api/repo-index/pin-observation',
+  REPO_INDEX_PREVIEW: '/api/repo-index/preview',
+  SEARCH_STATUS: '/api/search/status',
   STREAM: '/stream',
+  // The Wire page (plan Phase 15). The worker forwards status, routes, trace
+  // and call to the wire gateway over loopback; the page never calls the
+  // gateway's port.
+  WIRE_IN_USE: '/api/wire/in-use',
+  WIRE_STATUS: '/api/wire/status',
+  WIRE_ROUTES: '/api/wire/routes',
+  WIRE_TRACE: '/api/wire/trace',
+  WIRE_CALL: '/api/wire/call',
+  WIRE_CONSENT: '/api/wire/consent',
+  WIRE_CONSENT_CLEAR: '/api/wire/consent/clear',
+  WIRE_USAGE: '/api/wire/usage',
 } as const;

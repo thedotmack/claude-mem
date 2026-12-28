@@ -1,0 +1,53 @@
+---
+title: CC Switch
+description: Add Claude-Mem memory search in CC Switch after the local worker is installed
+icon: plug
+---
+
+CC Switch can add the Claude-Mem MCP server to an app. That gives the app memory search. It does not record the app's sessions.
+
+Run this first, on the same computer:
+
+```bash
+npx claude-mem install
+```
+
+Search fails until that install has started the local worker. Claude Code, Codex, OpenCode, Qoder, and the other agents with their own Claude-Mem setup already receive this server from that setup. Importing it again adds a second copy. Gemini CLI's Claude-Mem setup records sessions and leaves memory search as a separate step, so the Gemini link below adds that search server. WorkBuddy and CodeBuddy have no Claude-Mem setup of their own.
+
+The command is not pinned to one Claude-Mem version. If CC Switch already has a server named `claude-mem`, a later import keeps the existing command. Remove the old server before importing again if you need to change it.
+
+## macOS and Linux
+
+Open this link after CC Switch is installed:
+
+[Add Claude-Mem memory search in CC Switch](ccswitch://v1/import?resource=mcp&apps=gemini,workbuddy,codebuddy&config=eyJtY3BTZXJ2ZXJzIjp7ImNsYXVkZS1tZW0iOnsidHlwZSI6InN0ZGlvIiwiY29tbWFuZCI6Im5weCIsImFyZ3MiOlsiLXkiLCJjbGF1ZGUtbWVtIiwibWNwIl19fX0%3D)
+
+If the link is not clickable, copy it:
+
+```text
+ccswitch://v1/import?resource=mcp&apps=gemini,workbuddy,codebuddy&config=eyJtY3BTZXJ2ZXJzIjp7ImNsYXVkZS1tZW0iOnsidHlwZSI6InN0ZGlvIiwiY29tbWFuZCI6Im5weCIsImFyZ3MiOlsiLXkiLCJjbGF1ZGUtbWVtIiwibWNwIl19fX0%3D
+```
+
+The server command is `npx -y claude-mem mcp`.
+
+## Windows
+
+[Add Claude-Mem memory search in CC Switch on Windows](ccswitch://v1/import?resource=mcp&apps=gemini,workbuddy,codebuddy&config=eyJtY3BTZXJ2ZXJzIjp7ImNsYXVkZS1tZW0iOnsidHlwZSI6InN0ZGlvIiwiY29tbWFuZCI6ImNtZCIsImFyZ3MiOlsiL2MiLCJucHgiLCIteSIsImNsYXVkZS1tZW0iLCJtY3AiXX19fQ%3D%3D)
+
+```text
+ccswitch://v1/import?resource=mcp&apps=gemini,workbuddy,codebuddy&config=eyJtY3BTZXJ2ZXJzIjp7ImNsYXVkZS1tZW0iOnsidHlwZSI6InN0ZGlvIiwiY29tbWFuZCI6ImNtZCIsImFyZ3MiOlsiL2MiLCJucHgiLCIteSIsImNsYXVkZS1tZW0iLCJtY3AiXX19fQ%3D%3D
+```
+
+The server command is `cmd /c npx -y claude-mem mcp`.
+
+## Check the import
+
+1. Confirm CC Switch lists a `claude-mem` server for the app you selected.
+2. In that app, ask it to search Claude-Mem for a memory you already saved.
+3. Open the saved observation the search returns.
+
+We have not tested these links in every CC Switch version yet. If an import fails, add a server named `claude-mem` in CC Switch by hand with the command shown above.
+
+## Remove the server
+
+In CC Switch, delete the `claude-mem` MCP server from the apps where you added it. Removing the server does not delete saved memories. Uninstall Claude-Mem separately if you want to remove the worker.

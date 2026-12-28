@@ -178,14 +178,15 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from standardcompute.com/dashboard/api-keys; vendor-prefixed model ids such as deepseek/deepseek-v4-flash or z-ai/glm-5.3. US endpoint: https://us.stdcmpt.com/v1.',
   },
   {
+    // The id is the service's former name, kept so saved settings still resolve.
     id: 'uberllm',
-    label: 'UberLLM (uberllm.dev)',
-    baseUrl: 'https://api.uberllm.dev/v1',
+    label: 'MartLLM (martllm.com)',
+    baseUrl: 'https://api.martllm.com/v1',
     // A cheap, fast model for the same reason as NVIDIA's default: extraction
     // is high volume. Ids are vendor-prefixed and passed verbatim.
     defaultModel: 'deepseek/deepseek-v4.1-flash',
     requiresApiKey: true,
-    hint: 'Key from uberllm.dev/dashboard/keys; vendor-prefixed model ids such as deepseek/deepseek-v4.1-flash or z-ai/glm-5.2, listed at api.uberllm.dev/v1/models.',
+    hint: 'Key from martllm.com/dashboard/keys; vendor-prefixed model ids such as deepseek/deepseek-v4.1-flash or z-ai/glm-5.2, listed at api.martllm.com/v1/models.',
   },
   {
     id: 'hopbase',
@@ -300,12 +301,118 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from Console > API Keys at ruapi.ai; model ids such as deepseek-flash or claude-haiku-5-5, listed at ruapi.ai/pricing and by GET www.ruapi.ai/v1/models for your key.',
   },
   {
+    id: 'inference',
+    label: 'Inference.net (inference.net)',
+    baseUrl: 'https://api.inference.net/v1',
+    // A fast, low-cost model suited for high-volume memory extraction.
+    // Model ids are passed verbatim as returned by GET /v1/models.
+    defaultModel: 'deepseek-v4.1-flash-1017',
+    requiresApiKey: true,
+    hint: 'Key from inference.net/dashboard/api-keys; default model deepseek-v4.1-flash-1017 (1.04M context, prompt caching), live catalog with prices at GET api.inference.net/v1/models, no key needed.',
+  },
+  {
+    id: 'kitool',
+    label: 'Kitool (kitool.ai)',
+    baseUrl: 'https://kitool.ai/v1',
+    defaultModel: 'deepseek-v4.1-flash-1214',
+    requiresApiKey: true,
+    hint: 'Create a key at kitool.ai/keys. Use GET /v1/models with that key to choose an available chat model.',
+  },
+  {
+    id: 'sidehop',
+    label: 'Sidehop (sidehop.com)',
+    baseUrl: 'https://api.sidehop.com/v1',
+    // A fast, low-cost model suited for high-volume memory extraction.
+    // Model ids are passed verbatim as returned by GET /v1/models.
+    defaultModel: 'minimax-m3.1-flash',
+    requiresApiKey: true,
+    hint: 'Key from sidehop.com/dashboard/keys; default model minimax-m3.1-flash (1M context), live catalog with prices at GET api.sidehop.com/v1/models, no key needed.',
+  },
+  {
+    id: 'atlara',
+    label: 'Atlara (atlara.ai)',
+    baseUrl: 'https://api.atlara.ai/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are passed verbatim.
+    defaultModel: 'DeepSeek-V4.1-Flash',
+    requiresApiKey: true,
+    hint: 'Key from API Keys at cloud.atlara.ai; model ids such as DeepSeek-V4.1-Flash or GLM-5.3, listed with prices by GET api.atlara.ai/v1/model-catalogue, no key needed.',
+  },
+  {
+    id: 'flatkey',
+    label: 'Flatkey (flatkey.ai)',
+    baseUrl: 'https://router.flatkey.ai/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'deepseek-v4-1-flash-1214',
+    requiresApiKey: true,
+    hint: 'Key (sk-fk-...) from console.flatkey.ai/keys; model ids such as deepseek-v4-1-flash-1214 or glm-5.4, listed with prices at flatkey.ai/models.',
+    // The default model keeps thinking on `reasoning: { enabled: false }`;
+    // `reasoning_effort: "none"` turns it off there.
+    reasoningOff: 'effort-none',
+  },
+  {
+    id: 'voight',
+    label: 'Voight (voight.xyz)',
+    baseUrl: 'https://gateway.voight.xyz/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids carry a maker prefix and are passed verbatim.
+    defaultModel: 'qwen/qwen4-35b-a3b',
+    requiresApiKey: true,
+    hint: 'Key from dashboard.voight.xyz/keys; default model qwen/qwen4-35b-a3b (131K context), live catalog with prices at GET gateway.voight.xyz/v1/models, no key needed.',
+    // `reasoning_effort: "none"` turns thinking off on the default model.
+    reasoningOff: 'effort-none',
+  },
+  {
+    id: 'haryai',
+    label: 'HaryAI (haryai.com)',
+    baseUrl: 'https://api.haryai.com/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'gpt-6-luna',
+    requiresApiKey: true,
+    hint: 'Key from haryai.com/en/dashboard; model ids such as gpt-6-luna or deepseek-flash, listed by GET api.haryai.com/v1/models with the key.',
+    // OpenAI's own effort value for no reasoning, which the default model takes.
+    reasoningOff: 'effort-none',
+  },
+  {
+    id: 'cheaper-inference',
+    label: 'Cheaper Inference',
+    baseUrl: 'https://api.cheaperinference.com/v1',
+    defaultModel: 'gpt-5.4-mini',
+    requiresApiKey: true,
+    hint: 'Use a Cheaper Inference key with Run inference access. GET /v1/models lists the model IDs available to that key. Observer inputs are sent to a hosted service.',
+  },
+  {
+    id: 'gmicloud',
+    label: 'GMI Cloud (gmicloud.ai)',
+    baseUrl: 'https://api.gmi-serving.com/v1',
+    defaultModel: 'deepseek-ai/DeepSeek-V4.1-Flash',
+    requiresApiKey: true,
+    hint: 'Create a key under Settings > API Keys at console.gmicloud.ai. Use the exact model ID, including the vendor prefix and capitalization.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
     defaultModel: 'deepseek-chat',
     requiresApiKey: true,
     hint: 'Answers the case #2622 raised, without borrowing the OpenRouter settings keys.',
+  },
+  {
+    id: 'qwencloud',
+    label: 'QwenCloud (qwencloud.com)',
+    // Singapore, the region QwenCloud's own examples use. A key works only in
+    // the region it was created in; the docs list the other base URLs.
+    baseUrl: 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are passed verbatim.
+    defaultModel: 'qwen3.8-flash',
+    requiresApiKey: true,
+    hint: 'Key from home.qwencloud.com/api-keys, created in the Singapore region (set the base URL for another region); model ids such as qwen3.8-flash or qwen3.7-plus.',
+    // Thinking is on by default for qwen3.8-flash, and `reasoning_effort:
+    // "none"` is the documented value that turns it off.
+    reasoningOff: 'effort-none',
   },
   {
     id: 'opencode-go',
@@ -391,6 +498,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     defaultModel: '',
     requiresApiKey: false,
     hint: 'Local Apple Silicon server. Set the model id from /v1/models.',
+  },
+  {
+    id: 'dory2-metal',
+    label: 'dory2-metal (local, Apple Silicon)',
+    baseUrl: 'http://localhost:8427/v1',
+    defaultModel: 'dory2-4b',
+    requiresApiKey: false,
+    hint: 'Local Dory2.0-4B on Apple Silicon. dory2-4b-k1 to dory2-4b-k4 trade speed for quality.',
   },
   {
     id: 'vllm',

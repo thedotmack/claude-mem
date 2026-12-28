@@ -11,8 +11,11 @@ import { viewerZh } from '../../src/ui/i18n/viewer-zh';
 import { FeedItem } from '../../src/ui/viewer/types';
 
 const modesDir = new URL('../../plugin/modes/', import.meta.url);
+// code--gstack adds GStack's strategic types (#1468). The viewer has no chips
+// for them yet, so they show under "other"; every other code mode's types must
+// stay filterable.
 const codeTypes = [...new Set(readdirSync(modesDir)
-  .filter(file => /^code(?:--.*)?\.json$/.test(file))
+  .filter(file => /^code(?:--.*)?\.json$/.test(file) && file !== 'code--gstack.json')
   .flatMap(file => JSON.parse(readFileSync(new URL(file, modesDir), 'utf8'))
     .observation_types?.map((type: { id: string }) => type.id) ?? []))] as string[];
 

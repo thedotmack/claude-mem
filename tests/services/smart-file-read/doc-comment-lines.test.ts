@@ -35,5 +35,6 @@ describe('smart outline doc comments take only comment lines', () => {
   test('an `@` line is code in languages without decorators', () => {
     expect(symbol('class Counter\n  @@count = 0\n  def self.increment\n    @@count += 1\n  end\nend', 'counter.rb', ['Counter', 'self.increment']).jsdoc).toBeUndefined();
     expect(symbol('@use "sass:math";\n\n.button {\n  color: red;\n}', 'style.scss', ['.button']).jsdoc).toBeUndefined();
+    expect(symbol('class Cache {\n  @Synchronized fun hits(): Int = 1\n\n  fun size(): Long = 2\n}', 'Cache.kt', ['Cache', 'size']).jsdoc).toBeUndefined();
   }, 120000);
 });

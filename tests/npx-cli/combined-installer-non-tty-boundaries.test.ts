@@ -98,6 +98,7 @@ const spawnGate = { ...await import('../../src/shared/worker-spawn-gate.js') };
 const runtime = { ...await import('../../src/npx-cli/install/setup-runtime.js') };
 const npmInstall = { ...await import('../../src/npx-cli/install/npm-install-helper.js') };
 const launcher = { ...await import('../../src/launcher/install-launcher.js') };
+const cache = { ...await import('../../src/npx-cli/utils/prune-cache.js') };
 mock.module('../../src/npx-cli/install/npm-install-helper.js', () => ({
   ...npmInstall, runNpmStrict: async () => ({ code: 0, stdout: '', stderr: '' }),
 }));
@@ -105,6 +106,7 @@ mock.module('../../src/launcher/install-launcher.js', () => ({
   ...launcher, ensureLauncherOnPath: () => ({ status: 'bun-not-found' }),
 }));
 mock.module('../../src/npx-cli/utils/prune-cache.js', () => ({
+  ...cache,
   prunePluginCacheSafely: async () => ({ removed: [], failed: [], retainedForLiveWorker: false, keptByProcessNameOverride: [] }),
   describePrunedVersion: (version: string) => version,
   describeProcessNameOverride: () => '',
@@ -132,9 +134,7 @@ mock.module('../../src/npx-cli/install/setup-runtime.js', () => ({
     throw new Error('Unexpected runtime setup');
   },
   ensureUv: async () => {
-    runtimeTaskCalls++;
-    if (allowInstall) return { uvPath: join(bin, 'uv'), version: '0.9.0' };
-    throw new Error('Unexpected runtime setup');
+    throw new Error('Core runtime must not depend on uv');
   },
   isInstallCurrent: () => true,
   provisionTreeSitterCli: async () => {},
@@ -243,7 +243,7 @@ it('keeps a persisted OpenRouter account without making an OAuth request', async
   allowInstall = true;
   await runInstallCommand({ ide: 'pi', runtime: 'worker', noAutoStart: true });
   expect(process.stdin.isTTY).toBe(false);
-  expect(runtimeTaskCalls).toBe(2);
+  expect(runtimeTaskCalls).toBe(1);
   expect(integrationCalls).toBe(1);
   expect(lines.join('\n')).toContain('Kept existing account (no login this run)');
   expect(lines.join('\n')).toContain('claude-mem installed successfully!');

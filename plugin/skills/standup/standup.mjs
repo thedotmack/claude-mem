@@ -45,6 +45,11 @@ import { dirname, join } from "node:path";
 import { execSync } from "node:child_process";
 
 // ----------------------------------------------------------------------- args
+const FLAGS = new Set([
+  "file", "agent", "since", "json", "goal", "prompt", "force", "message",
+  "agree", "deliverable", "timeout", "interval", "tail", "text",
+].map((name) => `--${name}`));
+
 function parseArgs(argv) {
   const cmd = argv[0];
   const opts = {};
@@ -53,7 +58,8 @@ function parseArgs(argv) {
     if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("--")) opts[key] = true;
+      // Only one of our own flags ends a value; a message may itself start with "--".
+      if (next === undefined || FLAGS.has(next)) opts[key] = true;
       else {
         opts[key] = next;
         i++;
@@ -179,10 +185,11 @@ function yamlList(yaml, key) {
     .filter(Boolean);
 }
 
-// Parse chat turns: each starts with "### <agent> — <iso>".
+// Parse chat turns: each starts with "### <agent> — <iso>". A heading inside a
+// message ("### Plan — done") has no timestamp, so it stays part of that turn.
 function parseTurns(body) {
   const turns = [];
-  const re = /^###\s+(.+?)\s+—\s+(\S+)\s*$/gm;
+  const re = /^###\s+(.+?)\s+—\s+(\d{4}-\d{2}-\d{2}T\S+)\s*$/gm;
   let m;
   const heads = [];
   while ((m = re.exec(body))) {
@@ -286,17 +293,19 @@ function worktreeActivityMs(path) {
     if (sec) last = Math.max(last, Number(sec) * 1000);
   } catch {}
   try {
-    const out = execSync("git status --porcelain", {
+    // -z leaves names unquoted; -uall lists each file of an untracked folder,
+    // whose own mtime does not move when a file inside it is edited.
+    const out = execSync("git status --porcelain -z -uall", {
       cwd: path,
       stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: Infinity, // -uall can pass the 1 MB default, which would throw
     }).toString();
-    for (const line of out.split("\n")) {
-      if (!line.trim()) continue;
-      // porcelain rows are "XY <path>" or, for renames, "XY old -> new".
-      let p = line.slice(3).trim();
-      const arrow = p.indexOf(" -> ");
-      if (arrow >= 0) p = p.slice(arrow + 4);
-      p = p.replace(/^"|"$/g, "");
+    const rows = out.split("\0");
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row) continue;
+      const p = row.slice(3); // rows are "XY <path>"
+      if (/[RC]/.test(row.slice(0, 2))) i++; // a rename's old path is the next row
       try {
         const mt = statSync(join(path, p)).mtimeMs;
         if (mt > last) last = mt;
@@ -386,8 +395,22 @@ async function cmdPRs() {
   }
 }
 
+// The worktree this command runs in, spelled as `git worktree list` spells it:
+// the root even from a subfolder, with forward slashes on Windows.
+function gitToplevel() {
+  try {
+    return execSync("git rev-parse --show-toplevel", {
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .toString()
+      .trim();
+  } catch {
+    return null;
+  }
+}
+
 async function cmdWorktrees() {
-  const here = process.cwd();
+  const here = gitToplevel();
   const windowMs = parseWindowMs(opts.since);
   const now = Date.now();
   let rows = gitWorktrees().map((w) => {
@@ -434,7 +457,8 @@ async function cmdOpen() {
   if (!goal || !prompt) die("open needs --goal and --prompt");
   if (await exists(FILE)) {
     if (!opts.force) die(`channel exists: ${FILE} (use --force to rotate it aside)`);
-    const archived = FILE.replace(/\.md$/, `-${nowIso().replace(/[:T]/g, "-").replace("Z", "")}.md`);
+    // Matches with or without ".md", so the archive never gets the live file's own name.
+    const archived = FILE.replace(/(\.md)?$/, `-${nowIso().replace(/[:T]/g, "-").replace("Z", "")}$1`);
     await rename(FILE, archived);
     console.error(`rotated existing channel → ${archived}`);
   }
@@ -514,8 +538,9 @@ async function cmdWatch() {
   if (!(await exists(FILE))) die(`no channel at ${FILE}`);
   const timeout = Number(opts.timeout || 1800) * 1000;
   const interval = Number(opts.interval || 5) * 1000;
-  const baselineText = await read();
-  let baseTurns = parseTurns(splitDoc(baselineText).body).length;
+  const baseline = splitDoc(await withLock(read));
+  const wasOpen = yamlScalar(baseline.yaml, "status") !== "agreed";
+  let baseTurns = parseTurns(baseline.body).length;
   const start = Date.now();
   process.stderr.write(
     `watching ${FILE} as "${agent}" (every ${interval / 1000}s, timeout ${
@@ -530,17 +555,26 @@ async function cmdWatch() {
     await sleep(interval);
     let text;
     try {
-      text = await read();
+      // Under the writers' lock, so a half-written file is never read.
+      text = await withLock(read);
     } catch {
       continue;
     }
-    const turns = parseTurns(splitDoc(text).body);
-    if (turns.length <= baseTurns) continue;
+    const { yaml, body } = splitDoc(text);
+    const turns = parseTurns(body);
     const fresh = turns.slice(baseTurns);
-    baseTurns = turns.length;
+    baseTurns = Math.max(baseTurns, turns.length);
     // ignore our own turns — keep listening for someone ELSE
     const others = fresh.filter((t) => t.agent !== agent);
-    if (!others.length) continue;
+    if (!others.length) {
+      // A summation closes the room without adding a turn, so nobody else will post.
+      if (wasOpen && yamlScalar(yaml, "status") === "agreed") {
+        // The heading cmdSummation writes; the summary may have headings of its own.
+        console.log(body.slice(body.search(/^## SUMMATION\n\n_by /m)).trim());
+        process.exit(0);
+      }
+      continue;
+    }
     console.log(`NEW (${others.length}) after ${Math.round((Date.now() - start) / 1000)}s:\n`);
     for (const t of others) {
       console.log(`### ${t.agent} — ${t.ts}\n${t.text}\n`);

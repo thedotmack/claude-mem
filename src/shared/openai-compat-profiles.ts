@@ -26,10 +26,11 @@ import { MAX_MODEL_ID_LENGTH, redactUserinfo } from './openai-compat-session-end
 
 export const MAX_NAMED_PROFILES = 32; // Matches MAX_SESSION_ENDPOINTS; caps config parse cost and warning volume; excess entries are ignored with a warning.
 export const MAX_PROFILE_NAME_LENGTH = 64; // Short identifier cap for profile names used in logs and settings; longer names are rejected.
+export const MAX_FALLBACK_MODELS = 8; // Caps same-endpoint pre-work fallback models per profile (shared with CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS).
 const MAX_REPORTED_PROFILE_NAMES = 20; // Bounds the aggregated warning list so a large malformed value stays readable.
 const PROFILES_SETTING = 'CLAUDE_MEM_OPENAI_COMPAT_PROFILES';
 const KEY_WITH_SPACE_OR_CONTROL = /[\s\x00-\x1f\x7f]/;
-const ALLOWED_PROFILE_FIELDS = new Set(['preset', 'baseUrl', 'model', 'keyIndexes', 'extraBody']);
+const ALLOWED_PROFILE_FIELDS = new Set(['preset', 'baseUrl', 'model', 'keyIndexes', 'extraBody', 'fallbackModels']);
 const KNOWN_PRESET_IDS = new Set(OPENAI_COMPAT_PRESETS.map((preset) => preset.id));
 
 export interface OpenAICompatNamedProfile {
@@ -39,6 +40,7 @@ export interface OpenAICompatNamedProfile {
   model?: string;
   keyIndexes?: readonly number[];
   extraBody?: Readonly<Record<string, unknown>>;
+  fallbackModels?: readonly string[];
 }
 
 export interface ParsedOpenAICompatProfiles {
@@ -64,6 +66,8 @@ export interface ResolvedOpenAICompatEffectiveEndpoint {
   model: string;
   keyIndexes?: readonly number[];
   extraBody?: Record<string, unknown>;
+  /** Same-endpoint fallback models declared on the resolved named profile (empty array opts out of global fallback list). */
+  fallbackModels?: readonly string[];
   /** Active named profile id when CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE resolved cleanly. */
   profileName?: string;
   /** True when CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE resolved to a valid named profile. */
@@ -84,7 +88,7 @@ function formatProfileNames(names: ReadonlySet<string>): string {
   return remaining > 0 ? `${shown.join(', ')}, and ${remaining} more` : shown.join(', ');
 }
 
-function safeNameForLog(rawName: string): string {
+export function safeProfileNameForLog(rawName: string): string {
   if (rawName === '') return '(blank profile name)';
   const redacted = redactUserinfo(rawName);
   const bounded = redacted.length > MAX_PROFILE_NAME_LENGTH
@@ -157,7 +161,7 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
   const keptWithIgnoredFields = new Set<string>();
   const overCapEntries = new Set<string>();
   const report = (profileName: string, kind: 'ignored' | 'fields' | 'over-cap'): void => {
-    const label = safeNameForLog(profileName);
+    const label = safeProfileNameForLog(profileName);
     if (kind === 'ignored') {
       keptWithIgnoredFields.delete(label);
       ignoredEntries.add(label);
@@ -201,34 +205,47 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
       model?: string;
       keyIndexes?: number[];
       extraBody?: Record<string, unknown>;
+      fallbackModels?: string[];
     } = { name };
 
     let presetBaseUrl = '';
+    let explicitBaseUrl = '';
+    if (Object.hasOwn(entry, 'baseUrl')) {
+      if (typeof entry.baseUrl !== 'string') {
+        report(name, 'ignored');
+        continue;
+      }
+      explicitBaseUrl = entry.baseUrl.trim();
+      if (explicitBaseUrl !== '' && !isValidHttpUrlWithoutUserinfo(explicitBaseUrl)) {
+        report(name, 'ignored');
+        continue;
+      }
+    }
+
     if (Object.hasOwn(entry, 'preset')) {
       if (typeof entry.preset !== 'string') {
         report(name, 'ignored');
         continue;
       }
       const presetId = entry.preset.trim().toLowerCase();
-      if (!presetId || !KNOWN_PRESET_IDS.has(presetId)) {
-        report(name, 'ignored');
-        continue;
+      if (presetId !== '') {
+        if (!KNOWN_PRESET_IDS.has(presetId)) {
+          // An empty optional field means "not set". An unknown preset with a
+          // usable baseUrl drops only the preset; the entry keeps its endpoint.
+          if (explicitBaseUrl === '') {
+            report(name, 'ignored');
+            continue;
+          }
+          report(name, 'fields');
+        } else {
+          profile.preset = presetId;
+          presetBaseUrl = resolveOpenAICompatPreset(presetId).baseUrl;
+        }
       }
-      profile.preset = presetId;
-      presetBaseUrl = resolveOpenAICompatPreset(presetId).baseUrl;
     }
 
-    if (Object.hasOwn(entry, 'baseUrl')) {
-      if (typeof entry.baseUrl !== 'string') {
-        report(name, 'ignored');
-        continue;
-      }
-      const baseUrl = entry.baseUrl.trim();
-      if (!isValidHttpUrlWithoutUserinfo(baseUrl)) {
-        report(name, 'ignored');
-        continue;
-      }
-      profile.baseUrl = baseUrl;
+    if (explicitBaseUrl !== '') {
+      profile.baseUrl = explicitBaseUrl;
     }
 
     if (!profile.baseUrl && !presetBaseUrl) {
@@ -242,11 +259,13 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
         continue;
       }
       const model = entry.model.trim();
-      if (model === '' || KEY_WITH_SPACE_OR_CONTROL.test(model) || model.length > MAX_MODEL_ID_LENGTH) {
-        report(name, 'ignored');
-        continue;
+      if (model !== '') {
+        if (KEY_WITH_SPACE_OR_CONTROL.test(model) || model.length > MAX_MODEL_ID_LENGTH) {
+          report(name, 'ignored');
+          continue;
+        }
+        profile.model = model;
       }
-      profile.model = model;
     }
 
     if (Object.hasOwn(entry, 'keyIndexes')) {
@@ -265,16 +284,52 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
 
     if (Object.hasOwn(entry, 'extraBody')) {
       const rawExtra = entry.extraBody;
-      if (typeof rawExtra !== 'object' || rawExtra === null || Array.isArray(rawExtra)) {
-        report(name, 'ignored');
-        continue;
+      if (rawExtra !== null && rawExtra !== undefined) {
+        if (typeof rawExtra !== 'object' || Array.isArray(rawExtra)) {
+          report(name, 'ignored');
+          continue;
+        }
+        const parsedExtra = parseChatCompletionsExtraBody(rawExtra, `${PROFILES_SETTING}.${name}.extraBody`);
+        if (parsedExtra.warning) {
+          report(name, 'fields');
+        }
+        if (parsedExtra.extraBody) {
+          profile.extraBody = parsedExtra.extraBody;
+        }
       }
-      const parsedExtra = parseChatCompletionsExtraBody(rawExtra, `${PROFILES_SETTING}.${name}.extraBody`);
-      if (parsedExtra.warning) {
+    }
+
+    if (Object.hasOwn(entry, 'fallbackModels')) {
+      const rawFallbacks = entry.fallbackModels;
+      if (!Array.isArray(rawFallbacks)) {
         report(name, 'fields');
-      }
-      if (parsedExtra.extraBody) {
-        profile.extraBody = parsedExtra.extraBody;
+      } else {
+        const seen = new Set<string>();
+        const out: string[] = [];
+        let hadInvalidOrExcess = false;
+        const primaryModel = profile.model ?? '';
+        for (const item of rawFallbacks) {
+          if (typeof item !== 'string') {
+            hadInvalidOrExcess = true;
+            continue;
+          }
+          const id = item.trim();
+          if (id === '' || KEY_WITH_SPACE_OR_CONTROL.test(id) || id.length > MAX_MODEL_ID_LENGTH) {
+            hadInvalidOrExcess = true;
+            continue;
+          }
+          if (id === primaryModel || seen.has(id)) continue;
+          if (out.length >= MAX_FALLBACK_MODELS) {
+            hadInvalidOrExcess = true;
+            continue;
+          }
+          seen.add(id);
+          out.push(id);
+        }
+        if (hadInvalidOrExcess) {
+          report(name, 'fields');
+        }
+        profile.fallbackModels = out;
       }
     }
 
@@ -355,7 +410,7 @@ export function resolveOpenAICompatEffectiveEndpoint(
   const parsed = parseOpenAICompatProfiles(settings.CLAUDE_MEM_OPENAI_COMPAT_PROFILES);
   const profile = parsed.profiles.get(primaryProfileName);
   if (!profile) {
-    const unknownWarning = `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE names unknown profile "${safeNameForLog(primaryProfileName)}"; falling back to flat openai-compatible settings`;
+    const unknownWarning = `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE names unknown profile "${safeProfileNameForLog(primaryProfileName)}"; falling back to flat openai-compatible settings`;
     return {
       ...flatResult,
       unknownProfileName: primaryProfileName,
@@ -372,6 +427,7 @@ export function resolveOpenAICompatEffectiveEndpoint(
     model: profile.model ?? '',
     ...(profile.keyIndexes ? { keyIndexes: profile.keyIndexes } : {}),
     ...(profile.extraBody ? { extraBody: { ...profile.extraBody } } : {}),
+    ...(profile.fallbackModels !== undefined ? { fallbackModels: [...profile.fallbackModels] } : {}),
     profileName: profile.name,
     fromProfile: true,
     ...(parsed.warning ? { warning: parsed.warning } : {}),

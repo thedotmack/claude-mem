@@ -49,6 +49,7 @@ const BuildStory = lazy(() => import('@/pages/build-story').then(module => ({ de
 const FindWork = lazy(() => import('@/pages/find-work').then(module => ({ default: module.FindWork })))
 const Workspace = lazy(() => import('@/pages/workspace').then(module => ({ default: module.Workspace })))
 const MachineAndSync = lazy(() => import('@/pages/machine-sync').then(module => ({ default: module.MachineAndSync })))
+const TeamSharingPage = lazy(() => import('@/pages/team-sharing').then(module => ({ default: module.TeamSharingPage })))
 const RequestPage = lazy(() => import('@/pages/request').then(module => ({ default: module.RequestPage })))
 
 /** The shell remains usable while a secondary page's code arrives. */
@@ -243,6 +244,7 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
     workspace: () => <Workspace />,
     machine: () => <MachineAndSync />,
     find: () => <FindWork />,
+    teambrain: () => <TeamSharingPage />,
     suggested: () => <FocusAreas tab="suggested" />,
     'past-focus': () => <FocusAreas tab="past-focus" />,
     rules: () => <MyRules />,

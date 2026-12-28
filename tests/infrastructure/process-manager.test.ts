@@ -88,15 +88,16 @@ describe('ProcessManager', () => {
   describe('writePidFile', () => {
     it('should create file with PID info', () => {
       const testInfo: PidInfo = {
-        pid: 12345,
+        pid: process.pid,
         port: 37777,
         startedAt: new Date().toISOString()
       };
 
-      writePidFile(testInfo);
+      const written = writePidFile(testInfo);
 
       expect(existsSync(PID_FILE)).toBe(true);
-      expect(readPidFile()).toEqual(testInfo);
+      expect(written).toMatchObject(testInfo);
+      expect(readPidFile()).toEqual(written);
     });
 
     it('should overwrite existing PID file', () => {

@@ -14,6 +14,7 @@ import { isMyRulesList } from '../../../work-view/my-rules.mjs';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { isMyFocusList } from '../../../work-view/my-focus.mjs';
 import { isOwnerGoalsList } from '../../../work-view/owner-goals.mjs';
+import { isTopOfMindList } from '../../../work-view/top-of-mind-lists.mjs';
 import {
   isWorkStateFields,
   isWorkStateFieldValueMap,
@@ -22,7 +23,8 @@ import {
 } from '../../../../shared/work-state-fields.js';
 import { isSharedWorkList } from '../../../work-view/shared-records.mjs';
 import { isClosedWorkStateStatus } from '../../../work-view/work-state-status.mjs';
-import { checkWorkStateWrite } from '../work-state-write-guard.js';
+import { buildWorkStateGuardContext, checkWorkStateWrite } from '../work-state-write-guard.js';
+import { resolveWorkStateClose, WORK_STATE_CLOSE_TASK_ID_FIELD } from '../work-state-close.js';
 import {
   foldWorkStateList,
   fitWorkStateLines,
@@ -99,55 +101,66 @@ export class WorkStateRoutes extends BaseRouteHandler {
       res.status(403).send(`Not saved: "${list}" is written only from My Focus in the claude-mem viewer.`);
       return;
     }
-
-    // Goals rows are validated, not blocked: save_goals.py writes them here. An item of a kind My Work cannot read
-    // would stop the whole view (the reader throws rather than guess), so it is refused at the door.
-    if (isOwnerGoalsList(list)) {
-      const refusal = ownerGoalsRowRefusal(fields);
-      if (refusal) { res.status(400).send(`Not saved: ${refusal}`); return; }
+    // Top-of-mind rows are markers and their timeline, kept in their own project; only /api/top-of-mind writes them.
+    if (isTopOfMindList(list)) {
+      res.status(403).send(`Not saved: "${list}" is written only by the top_of_mind_mark tool.`);
+      return;
     }
 
     const checkout = getProjectContext(cwd);
     const store = this.dbManager.getSessionStore();
-    const task = fields.task == null ? '' : String(fields.task);
-    const currentSnapshot = () => {
-      const entries = store.getWorkStateEntries(checkout.allProjects, list)
-        .filter(entry => (entry.scope_project ?? entry.project) === checkout.primary);
-      const select = (folded: ReturnType<typeof foldWorkStateList>): WorkStateFields =>
-        task ? folded.tasks.get(task)?.fields ?? {} : folded.state;
-      let status: WorkStateFields[string] | undefined;
-      const history = entries
-        .filter(entry => (entry.fields.task == null ? '' : String(entry.fields.task)) === task)
-        .map(entry => {
-          if (Object.hasOwn(entry.fields, 'status')) status = entry.fields.status;
-          return { fields: entry.fields, closing: isClosedWorkStateStatus(status) };
-        });
-      return {
-        current: select(foldWorkStateList(entries)),
-        history,
-      };
-    };
     const scope = { project: checkout.primary, projects: checkout.allProjects, list };
-    let snapshot: ReturnType<typeof currentSnapshot> | undefined;
+
+    // Resolve a close directive (close_task_id) by item id, or refuse a close of a task name
+    // the list has never had (naming the open items), before anything validates or stores the
+    // write: the guard and the stored row both see the effective fields, never the directive
+    // itself (upstream #7688: an exact-string close otherwise orphans the original item and
+    // appends a duplicate). An empty task string is list-level state, like a missing task, so
+    // it never counts as a close. Only a write that could target an existing item pays the
+    // history read; plain updates keep the zero-read path.
+    const mayTargetAnItem = fields[WORK_STATE_CLOSE_TASK_ID_FIELD] !== undefined
+      || (fields.task !== undefined && fields.task !== null && fields.task !== '' && isClosedWorkStateStatus(fields.status));
+    let effectiveFields = fields;
+    if (mayTargetAnItem) {
+      const resolution = resolveWorkStateClose(store.getWorkStateEntries(checkout.allProjects, list), checkout.primary, list, fields);
+      if (resolution.kind === 'refusal') {
+        res.status(resolution.status).send(`Not saved: ${resolution.reason}`);
+        return;
+      }
+      effectiveFields = resolution.fields;
+      // Resolution swaps the directive for the target item's full task string and may add a
+      // closing status, so the effective map can outgrow the size the incoming map passed;
+      // hold resolved writes to the same saved-fields bound the schema enforces.
+      if (JSON.stringify(effectiveFields).length > MAX_WORK_STATE_FIELDS_JSON_CHARS) {
+        res.status(400).send(`Not saved: fields must be at most ${MAX_WORK_STATE_FIELDS_JSON_CHARS} characters as JSON.`);
+        return;
+      }
+    }
+
+    // Goals rows are validated, not blocked: save_goals.py writes them here. An item of a kind My Work cannot read
+    // would stop the whole view (the reader throws rather than guess), so it is refused at the door.
+    if (isOwnerGoalsList(list)) {
+      const refusal = ownerGoalsRowRefusal(effectiveFields);
+      if (refusal) { res.status(400).send(`Not saved: ${refusal}`); return; }
+    }
+
+    let snapshot: ReturnType<typeof buildWorkStateGuardContext> | undefined;
     const check = await checkWorkStateWrite(this.writeGuardPath, scope, () => {
-      snapshot = currentSnapshot();
-      const { current, history } = snapshot;
-      const proposed = { ...current, ...fields };
-      return {
-        ...scope, fields, current, proposed, history,
-        closing: isClosedWorkStateStatus(proposed.status),
-        currentClosing: isClosedWorkStateStatus(current.status),
-      };
+      snapshot = buildWorkStateGuardContext(store.getWorkStateEntries(checkout.allProjects, list), scope, effectiveFields);
+      return snapshot;
     });
     if (check.refusal) {
       res.status(409).send(`Not saved: ${check.refusal}`);
       return;
     }
-    if (check.checked && (!snapshot || JSON.stringify(currentSnapshot()) !== JSON.stringify(snapshot))) {
+    if (
+      check.checked
+      && (!snapshot || JSON.stringify(buildWorkStateGuardContext(store.getWorkStateEntries(checkout.allProjects, list), scope, effectiveFields)) !== JSON.stringify(snapshot))
+    ) {
       res.status(409).send('Not saved: the task changed during its write check. Read its current state and retry.');
       return;
     }
-    store.appendWorkStateEntry({ project: checkout.primary, listName: list, fields });
+    store.appendWorkStateEntry({ project: checkout.primary, listName: list, fields: effectiveFields });
     logger.debug('WORKER', 'Work state entry saved', { project: checkout.primary, list });
     // The row is a `work_state` sync op: nudge the push drain (null when sync is off).
     this.dbManager.getCloudSync()?.notify();
@@ -187,7 +200,7 @@ export class WorkStateRoutes extends BaseRouteHandler {
       res.json({ version: 1, project: checkout.primary, projects: checkout.allProjects, list: list ?? null, entries });
       return;
     }
-    const lines = renderWorkStateLines(entries, Date.now(), includeClosed);
+    const lines = renderWorkStateLines(entries, Date.now(), includeClosed, true);
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     if (lines.length > 0) {

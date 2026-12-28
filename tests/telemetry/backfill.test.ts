@@ -19,6 +19,8 @@ import {
   BACKFILL_VERSION,
 } from '../../src/services/telemetry/backfill';
 import { scrubProperties } from '../../src/services/telemetry/scrub';
+import { SessionStore } from '../../src/services/sqlite/SessionStore';
+import { calculateObservationTokens } from '../../src/services/context/TokenCalculator';
 import { __resetTelemetryForTests } from '../../src/services/telemetry/telemetry';
 
 const HOUR_MS = 3_600_000;
@@ -46,8 +48,12 @@ function makeDb(): Database {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       memory_session_id TEXT,
       project TEXT NOT NULL,
-      text TEXT NOT NULL DEFAULT '',
+      text TEXT,
       type TEXT NOT NULL DEFAULT 'other',
+      title TEXT,
+      subtitle TEXT,
+      facts TEXT,
+      narrative TEXT,
       agent_type TEXT,
       created_at_epoch INTEGER NOT NULL,
       discovery_tokens INTEGER DEFAULT 0
@@ -359,7 +365,8 @@ describe('buildBackfillEvents properties', () => {
   it('(f2) read_tokens uses ceil(len/4) and tokens_saved_vs_naive = discovery - read', () => {
     const db = makeDb();
     const epoch = Date.UTC(2025, 2, 4, 9, 0, 0); // 2025-03-04
-    // read cost mirrors live calculateObservationTokens: ceil(chars / 4).
+    // read cost mirrors live calculateObservationTokens: ceil(chars / 4). These
+    // rows only have `text`, as rows written before the content columns do.
     insertObs(db, { epoch, memId: 's-1', text: 'x'.repeat(400) }); // ceil(400/4)=100
     insertObs(db, { epoch: epoch + 1000, memId: 's-1', text: 'y'.repeat(401) }); // ceil(401/4)=101
     insertObs(db, { epoch: epoch + 2000, memId: 's-1', text: 'z'.repeat(7) }); // ceil(7/4)=2
@@ -384,6 +391,40 @@ describe('buildBackfillEvents properties', () => {
     expect(rollups[0].counters.read_tokens).toBe(1000);
     expect(rollups[0].counters.discovery_tokens).toBeUndefined();
     expect(rollups[0].counters.tokens_saved_vs_naive).toBe(0);
+  });
+
+  it('(f4) read_tokens counts what live capture stores, on the real schema', () => {
+    // Live capture leaves observations.text NULL; read cost has to come from
+    // the fields calculateObservationTokens reads.
+    const store = new SessionStore(join(tempDir, 'real.db'));
+    try {
+      const sdkId = store.createSDKSession('content-1', 'alpha', 'prompt');
+      store.ensureMemorySessionIdRegistered(sdkId, 'mem-1', 37777);
+      const epoch = Date.UTC(2025, 2, 6, 9, 0, 0); // 2025-03-06
+      const { id } = store.storeObservation('mem-1', 'alpha', {
+        type: 'discovery',
+        // Emoji are two UTF-16 units to live's string length, one to SQLite.
+        title: '🔒🔒🔒🔒 Cache reads skip the lock',
+        subtitle: 'Found in the read path',
+        facts: ['reads do not take the lock', 'writes do'],
+        narrative: 'n'.repeat(400),
+        concepts: [],
+        files_read: [],
+        files_modified: [],
+      }, 1, 0, epoch);
+      store.storeSummary('mem-1', 'alpha', {
+        request: 'r', investigated: 'i', learned: 'l', completed: 'c', next_steps: 'n', notes: null,
+      }, 1, 5000, epoch + 1000);
+      const readTokens = calculateObservationTokens(store.getObservationById(id)!);
+      expect(readTokens).toBeGreaterThan(100);
+
+      const rollups = collectDailyRollups(store.db, LAST_FULL_DAY, '2024-01-01');
+      const day = rollups.find((rollup) => rollup.day === '2025-03-06')!;
+      expect(day.counters.read_tokens).toBe(readTokens);
+      expect(day.counters.tokens_saved_vs_naive).toBe(5000 - readTokens);
+    } finally {
+      store.close();
+    }
   });
 
   it('(h) install_inferred uses the sessions MIN at noon UTC with first_active_date in $set', () => {

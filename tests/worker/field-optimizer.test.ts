@@ -25,6 +25,7 @@ const oversized = { body: 'x'.repeat(MAX * 3) };
 
 /** A complete reply: the model stopped on its own. */
 const ok = (text: string) => ({ text, truncated: false });
+const payload = (text: string) => ok(`<condensed_payload>${text}</condensed_payload>`);
 
 describe('oversized observation fields are condensed, not cut (#3800)', () => {
   it('leaves a field that already fits untouched, and never calls the model', async () => {
@@ -37,7 +38,7 @@ describe('oversized observation fields are condensed, not cut (#3800)', () => {
   });
 
   it('replaces an oversized field with a condensed summary of the whole field', async () => {
-    const compress: FieldCompressor = async () => ok('the file defines 3 helpers and exits 0');
+    const compress: FieldCompressor = async () => payload('the file defines 3 helpers and exits 0');
 
     const out = await optimizeField(oversized, compress, CTX, MAX) as string;
 
@@ -51,7 +52,7 @@ describe('oversized observation fields are condensed, not cut (#3800)', () => {
 
   it('asks for a budget under the cap so a slightly-long reply still fits', async () => {
     let asked = -1;
-    const compress: FieldCompressor = async (_t, budget) => { asked = budget; return ok('ok'); };
+    const compress: FieldCompressor = async (_t, budget) => { asked = budget; return payload('ok'); };
 
     await optimizeField(oversized, compress, CTX, MAX);
     expect(asked).toBeLessThan(MAX);
@@ -81,7 +82,7 @@ describe('oversized observation fields are condensed, not cut (#3800)', () => {
     // from disk); it must stay unread on the common turn where everything fits.
     let resolved = 0;
     const timeout = () => { resolved++; return 10_000; };
-    const compress: FieldCompressor = async () => ok('condensed');
+    const compress: FieldCompressor = async () => payload('condensed');
 
     expect(await optimizeField({ small: 'fits' }, compress, CTX, MAX, timeout)).toEqual({ small: 'fits' });
     expect(resolved).toBe(0);
@@ -100,7 +101,7 @@ describe('oversized observation fields are condensed, not cut (#3800)', () => {
 
   it('condenses both payload fields independently', async () => {
     const compress: FieldCompressor = async text =>
-      ok(text.includes('IN') ? 'condensed input' : 'condensed output');
+      payload(text.includes('IN') ? 'condensed input' : 'condensed output');
 
     const out = await optimizeObservationFields(
       { toolInput: { body: 'IN'.repeat(MAX * 2) }, toolOutput: oversized },
@@ -114,7 +115,7 @@ describe('oversized observation fields are condensed, not cut (#3800)', () => {
   });
 
   it('only condenses the field that is actually oversized', async () => {
-    const compress: FieldCompressor = async () => ok('condensed');
+    const compress: FieldCompressor = async () => payload('condensed');
     const small = { ok: 1 };
 
     const out = await optimizeObservationFields(
@@ -134,6 +135,74 @@ describe('oversized observation fields are condensed, not cut (#3800)', () => {
     expect(prompt).toContain('some payload');
     expect(prompt).toContain('file paths');
     expect(prompt).toContain('no code');
+    expect(prompt).toContain('<condensed_payload>');
+    expect(prompt).toContain('</condensed_payload>');
+  });
+});
+
+describe('a condense reply must be only a tagged payload', () => {
+  const warnOptions = (warn: ReturnType<typeof spyOn>) =>
+    warn.mock.calls.map(call => call[2] as Record<string, unknown>);
+
+  it('rejects commentary followed by a tagged payload and falls back to truncation', async () => {
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const commentary = "The user's CLAUDE.md requires a tool before condensing. Actually, correction: that rule applies only to prose.";
+      const reply = `${commentary}\n<condensed_payload>short summary</condensed_payload>`;
+      const compress: FieldCompressor = async () => ok(reply);
+
+      expect(await optimizeField(oversized, compress, CTX, MAX)).toBe(oversized);
+      const unusable = warnOptions(warn).find(data => data.reason === 'text-outside-payload-tag');
+      expect(unusable).toBeDefined();
+      expect(unusable?.returnedChars).toBe(reply.length);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps only the body of a whitespace-wrapped tagged payload', async () => {
+    const compress: FieldCompressor = async () =>
+      ok('\n  <condensed_payload>the file defines 3 helpers\nand exits 0</condensed_payload>\n');
+
+    const out = await optimizeField(oversized, compress, CTX, MAX) as string;
+
+    expect(out).toContain('the file defines 3 helpers\nand exits 0');
+    expect(out).not.toContain('<condensed_payload>');
+    expect(out).not.toContain('</condensed_payload>');
+    expect(out).toContain('<condensed');
+  });
+
+  it('rejects an untagged plain reply instead of storing it as the field', async () => {
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      expect(await optimizeField(oversized, async () => ok('a summary without its payload tag'), CTX, MAX))
+        .toBe(oversized);
+      expect(warnOptions(warn).some(data => data.reason === 'missing-payload-tag')).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('rejects an empty tagged payload', async () => {
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      expect(await optimizeField(oversized, async () => ok('<condensed_payload>  \n </condensed_payload>'), CTX, MAX))
+        .toBe(oversized);
+      expect(warnOptions(warn).some(data => data.reason === 'empty-payload')).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('rejects trailing commentary after the closing tag', async () => {
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const reply = '<condensed_payload>short summary</condensed_payload>\nI hope this helps.';
+      expect(await optimizeField(oversized, async () => ok(reply), CTX, MAX)).toBe(oversized);
+      expect(warnOptions(warn).some(data => data.reason === 'text-outside-payload-tag')).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -181,7 +250,7 @@ describe('a condense reply cut at the output-token limit is not a condensed fiel
   it('asks the compressor for the max_tokens-bounded budget, resolving it only when oversized', async () => {
     let asked = -1;
     let resolved = 0;
-    const compress: FieldCompressor = async (_t, budget) => { asked = budget; return ok('ok'); };
+    const compress: FieldCompressor = async (_t, budget) => { asked = budget; return payload('ok'); };
     const maxOutputTokens = () => { resolved++; return 10; };
 
     await optimizeField({ small: 'fits' }, compress, CTX, MAX, 10_000, undefined, maxOutputTokens);
@@ -195,7 +264,7 @@ describe('a condense reply cut at the output-token limit is not a condensed fiel
 
   it('forwards the max_tokens bound through optimizeObservationFields', async () => {
     const asked: number[] = [];
-    const compress: FieldCompressor = async (_t, budget) => { asked.push(budget); return ok('ok'); };
+    const compress: FieldCompressor = async (_t, budget) => { asked.push(budget); return payload('ok'); };
 
     await optimizeObservationFields({ toolInput: oversized, toolOutput: oversized }, compress,
       { sessionDbId: 1 }, MAX, 10_000, undefined, () => 10);
@@ -211,7 +280,7 @@ describe('a field too large for the observer model\'s condense prompt skips the 
 
   it('falls through to truncation without calling the model, and warns once with the token sizes', async () => {
     let calls = 0;
-    const compress: FieldCompressor = async () => { calls++; return ok('condensed'); };
+    const compress: FieldCompressor = async () => { calls++; return payload('condensed'); };
     const warn = spyOn(logger, 'warn');
     try {
       expect(await optimizeField(huge, compress, CTX, MAX, FIELD_OPTIMIZE_TIMEOUT_MS, 32_768)).toBe(huge);
@@ -227,7 +296,7 @@ describe('a field too large for the observer model\'s condense prompt skips the 
 
   it('condenses the same field when the observer window can take it', async () => {
     let calls = 0;
-    const compress: FieldCompressor = async () => { calls++; return ok('condensed'); };
+    const compress: FieldCompressor = async () => { calls++; return payload('condensed'); };
 
     const out = await optimizeField(huge, compress, CTX, MAX, FIELD_OPTIMIZE_TIMEOUT_MS, 1_000_000) as string;
     expect(calls).toBe(1);
@@ -238,7 +307,7 @@ describe('a field too large for the observer model\'s condense prompt skips the 
     // greptile's case: a dense payload under the 2M-char ceiling became a
     // 1.02M-token request the model rejected.
     let calls = 0;
-    const compress: FieldCompressor = async () => { calls++; return ok('condensed'); };
+    const compress: FieldCompressor = async () => { calls++; return payload('condensed'); };
     const dense = { body: 'eyJhIjoxfQ'.repeat(150_000) };
 
     expect(await optimizeField(dense, compress, CTX, MAX, FIELD_OPTIMIZE_TIMEOUT_MS, 1_000_000)).toBe(dense);
@@ -251,7 +320,7 @@ describe('a field too large for the observer model\'s condense prompt skips the 
 
   it('passes the observer window through optimizeObservationFields', async () => {
     let calls = 0;
-    const compress: FieldCompressor = async () => { calls++; return ok('condensed'); };
+    const compress: FieldCompressor = async () => { calls++; return payload('condensed'); };
     const fields = { toolInput: { small: 1 }, toolOutput: huge };
 
     await optimizeObservationFields(fields, compress, { sessionDbId: 1 }, MAX, FIELD_OPTIMIZE_TIMEOUT_MS, 32_768);
@@ -262,7 +331,7 @@ describe('a field too large for the observer model\'s condense prompt skips the 
 
   it('defaults to the fallback window when no window is known', async () => {
     let calls = 0;
-    const compress: FieldCompressor = async () => { calls++; return ok('condensed'); };
+    const compress: FieldCompressor = async () => { calls++; return payload('condensed'); };
     const maxTokens = condenseInputMaxTokens(FALLBACK_CONTEXT_WINDOW_TOKENS);
     const over = { body: prose(maxTokens * 4 + 4_000) };
 
@@ -293,7 +362,7 @@ describe('an over-budget condense reply is clamped once, and marked as clamped (
 
   it('keeps the head and tail of the reply, marks the cut, and is not cut again by the prompt', async () => {
     const reply = 'HEAD-' + 'y'.repeat(MAX * 2) + '-TAIL';
-    const out = await optimizeField(oversized, async () => ok(reply), CTX, MAX) as string;
+    const out = await optimizeField(oversized, async () => payload(reply), CTX, MAX) as string;
 
     expect(out).toContain('<condensed');
     expect(out).toContain('HEAD-');
@@ -308,7 +377,7 @@ describe('an over-budget condense reply is clamped once, and marked as clamped (
 
   it('counts JSON escapes, so a reply full of quotes and newlines still fits once encoded', async () => {
     const reply = Array.from({ length: MAX }, (_, i) => `"q${i}"\n`).join('');
-    const out = await optimizeField(oversized, async () => ok(reply), CTX, MAX) as string;
+    const out = await optimizeField(oversized, async () => payload(reply), CTX, MAX) as string;
 
     expect(JSON.stringify(out).length).toBeLessThanOrEqual(MAX);
     expect(asPromptOutcome(out)).not.toMatch(PROMPT_CUT_MARKER);
@@ -317,7 +386,7 @@ describe('an over-budget condense reply is clamped once, and marked as clamped (
   it('clamps a reply that fits as raw text but not once wrapped and encoded, instead of letting the prompt cut it', async () => {
     const reply = 'line\n'.repeat(Math.floor((MAX - 10) / 5));
     expect(reply.trim().length).toBeLessThanOrEqual(MAX);
-    const out = await optimizeField(oversized, async () => ok(reply), CTX, MAX) as string;
+    const out = await optimizeField(oversized, async () => payload(reply), CTX, MAX) as string;
 
     expect(out).toContain('<condensed');
     expect(out).toContain('reason="condense-over-budget"');
@@ -326,7 +395,7 @@ describe('an over-budget condense reply is clamped once, and marked as clamped (
   });
 
   it('leaves a reply that fits once encoded whole, with no clamp marker', async () => {
-    const out = await optimizeField(oversized, async () => ok('short summary'), CTX, MAX) as string;
+    const out = await optimizeField(oversized, async () => payload('short summary'), CTX, MAX) as string;
 
     expect(out).not.toContain('<elided');
     expect(asPromptOutcome(out)).toBe(JSON.stringify(out));
@@ -334,7 +403,7 @@ describe('an over-budget condense reply is clamped once, and marked as clamped (
 
   it('never splits a surrogate pair at the cut', async () => {
     const reply = '\u{1F600}'.repeat(MAX);
-    const out = await optimizeField(oversized, async () => ok(reply), CTX, MAX) as string;
+    const out = await optimizeField(oversized, async () => payload(reply), CTX, MAX) as string;
     const body = out.replace(/^<condensed[^>]*>\n/, '').replace(/\n<\/condensed>$/, '');
 
     expect(body).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
@@ -343,7 +412,7 @@ describe('an over-budget condense reply is clamped once, and marked as clamped (
   it('falls back to prompt truncation when the cap cannot hold the wrapper and marker at all', async () => {
     const tiny = 40;
     const field = { body: 'x'.repeat(tiny * 3) };
-    expect(await optimizeField(field, async () => ok('y'.repeat(tiny * 2)), CTX, tiny)).toBe(field);
+    expect(await optimizeField(field, async () => payload('y'.repeat(tiny * 2)), CTX, tiny)).toBe(field);
   });
 });
 
@@ -360,7 +429,7 @@ describe('the two field compressions run concurrently and both complete', () => 
       maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise(resolve => setTimeout(resolve, 10));
       inFlight--;
-      return ok('condensed');
+      return payload('condensed');
     };
 
     const out = await optimizeObservationFields(

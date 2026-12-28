@@ -23,7 +23,6 @@ function makeDbManager(): DatabaseManager {
     getSessionStore: () => ({
       getPromptNumberFromUserPrompts: () => 1,
     }),
-    getChromaSync: () => undefined,
   } as unknown as DatabaseManager;
 }
 

@@ -93,6 +93,12 @@ describe('extractTranscriptFileActivityFromJsonl', () => {
     expect(activity.writes.map(write => write.path)).toEqual(['/w/.scratch/letters.html']);
     // The earlier, public turn is public.
     expect(extractTranscriptFileActivityFromJsonl(privateTurn.split('\n').slice(0, 3).join('\n')).privateTurn).toBe(false);
+    // VS Code puts the open file in front of the prompt, as a block of its own.
+    const openFile = { type: 'text', text: '<ide_opened_file>The user opened the file /app/a.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>' };
+    const isPrivateWithOpenFile = (...prompt: object[]) => extractTranscriptFileActivityFromJsonl(user([openFile, ...prompt])).privateTurn;
+    expect(isPrivateWithOpenFile({ type: 'text', text: '<private>Write the severance letters</private>' })).toBe(true);
+    expect(isPrivateWithOpenFile({ type: 'text', text: 'Write the launch report' })).toBe(false);
+    expect(isPrivateWithOpenFile({ type: 'image' })).toBe(false);
     // A prompt that is private in part is not a private turn.
     expect(extractTranscriptFileActivityFromJsonl([user('Write it <private>quietly</private>'), assistant([{ type: 'text', text: 'ok' }])].join('\n')).privateTurn).toBe(false);
   });

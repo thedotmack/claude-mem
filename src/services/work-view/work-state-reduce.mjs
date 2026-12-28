@@ -2,6 +2,7 @@
 // (my-focus.mjs), which must not import each other.
 import { isSharedWorkList, sharedWorkListSql } from './shared-records.mjs';
 import { isClosedWorkStateStatus as isClosed } from './work-state-status.mjs';
+import { isTopOfMindList } from './top-of-mind-lists.mjs';
 const normalizedKey = (value) => String(value).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 const iso = (epoch) => epoch == null ? null : new Date(epoch).toISOString();
 const effectiveStatus = (status) => status == null || status === '' ? 'unknown' : String(status).toLowerCase();
@@ -27,7 +28,8 @@ export function readWorkStateRows(database, { listName = null, columns = null } 
 // Entries are patches, not full records. This is the same append/merge behavior
 // as claude-mem's WorkStateRenderer: state and named tasks are separate maps.
 export function reduceWorkState(entries, { currentProject, currentProjectScope = [], eventLimit = Infinity, localDeviceId = '' } = {}) {
-  entries = entries.filter(entry => !isSharedWorkList(entry.list_name));
+  // Top-of-mind markers and their event timeline are not lists, tasks or work events: top-of-mind.ts folds them.
+  entries = entries.filter(entry => !isSharedWorkList(entry.list_name) && !isTopOfMindList(entry.list_name));
   const scope = new Set(currentProjectScope.map(normalizedKey));
   const listsById = new Map();
   const events = [];

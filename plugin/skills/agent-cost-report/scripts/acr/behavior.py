@@ -7,7 +7,7 @@ Sources: box Claude Code transcripts (agent turns plus tagged user turns) and cl
 `user_prompts` rows (local and replica, tagged). Grok Bot chats stay "unavailable" (R1).
 Field names were verified on box transcripts 2026-09-25 (plan 2B.7): assistant lines carry
 `message.content[] {type: text|tool_use {id, name, input}}`, user lines carry
-`{type: tool_result {tool_use_id, is_error, content}}` or text; `entrypoint` is cli | sdk-cli | sdk-ts.
+`{type: tool_result {tool_use_id, is_error, content}}` or text; `entrypoint` is cli | claude-desktop | sdk-cli | sdk-ts.
 """
 import collections
 import datetime as dt
@@ -29,6 +29,8 @@ TEXT_KEEP = 6000             # chars of assistant text kept per turn (bounded me
 RESULT_KEEP = 2048           # first 2 KB of a tool result (S1 rule)
 INPUT_KEEP = 1500
 HEADLESS = ("sdk-cli", "sdk-ts")
+TYPED = ("cli", "claude-desktop")   # where the owner types
+AUTOMATED = ("task_notification", "sdk", "scheduled", "peer", "host_synthetic")   # turnOrigin of a turn nobody typed
 
 # Frustration Arc markers (MI:7) plus the agent markers in plan 2B.1 and the relay/automation
 # prefixes seen in claude-mem user_prompts on this box (2026-09-26 probe).
@@ -137,13 +139,13 @@ def new_session():
 def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
     """Stream the window's Claude Code transcripts (same glob and mtime prefilter as Phase 1).
     Returns {sessionId: {entrypoint, turns: {key: turn}, users: [user event], files}}.
-    A turn = one assistant API reply keyed (message.id, requestId) with its text, tool_uses and usage."""
+    A turn = one assistant API reply keyed by transcripts.assistant_key with its text, tool_uses and usage."""
     s_dt = dt.datetime.fromtimestamp(s_ms / 1000, PT) if s_ms is not None else None
     files = transcripts.claude_files(s_dt, pattern)
     sessions = collections.defaultdict(new_session)
     for f in files:
         with open(f, encoding="utf-8", errors="ignore") as fh:
-            for line in fh:
+            for line_no, line in enumerate(fh, 1):
                 if '"timestamp"' not in line or ('"assistant"' not in line and '"user"' not in line): continue
                 if session is not None and session not in line: continue
                 try: d = json.loads(line)
@@ -159,7 +161,7 @@ def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
                 if d.get("entrypoint") and not S["entrypoint"]: S["entrypoint"] = d["entrypoint"]
                 m = d.get("message") or {}
                 if typ == "assistant":
-                    key = (m.get("id"), d.get("requestId"))
+                    key = transcripts.assistant_key(d, m, f, line_no)
                     T = S["turns"].get(key)
                     if T is None:
                         u = m.get("usage") or {}
@@ -180,7 +182,7 @@ def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
                         elif b.get("type") == "text": texts.append(b.get("text") or "")
                     text = "\n".join(texts).strip()
                     if not results and not text: continue
-                    if d.get("isMeta") and not results: continue                  # harness meta lines are not prompts
+                    if (d.get("isMeta") or d.get("isCompactSummary")) and not results: continue   # harness lines are not prompts
                     S["users"].append(dict(ts_ms=t_ms, text=text[:TEXT_KEEP], results=results, sidechain=bool(d.get("isSidechain")),
                                           uuid=d.get("uuid"), turn_origin=d.get("turnOrigin")))
     return dict(sessions), dict(files_seen=len(files))
@@ -188,12 +190,12 @@ def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
 
 # ---- human-or-bot tagging (R2) ----
 def session_tag(S):
-    """alex_direct (interactive cli, no agent-prompt markers) | agent_relayed | unknown (plan 2B.1)."""
+    """alex_direct (terminal or desktop app, no agent-prompt markers) | agent_relayed | unknown (plan 2B.1)."""
     prompts = [u for u in S["users"] if u["text"] and not u["sidechain"] and not u["results"]]
     if S["entrypoint"] in HEADLESS: return "agent_relayed"
     marked = [bot_text(u["text"]) for u in prompts]
-    if marked and (marked[0] or all(marked)): return "agent_relayed"        # launched by an agent, or nothing but relays
-    if S["entrypoint"] == "cli" and prompts: return "alex_direct"           # a marker later on tags that prompt alone (tag_user_turns)
+    if marked and (marked[0] or all(m or u.get("turn_origin") in AUTOMATED for m, u in zip(marked, prompts))): return "agent_relayed"   # launched by an agent, or nothing but relays
+    if S["entrypoint"] in TYPED and prompts: return "alex_direct"           # a marker later on tags that prompt alone (tag_user_turns)
     return "unknown"
 
 
@@ -201,7 +203,7 @@ def tag_user_turns(S):
     tag = session_tag(S); S["tag"] = tag
     for u in S["users"]:
         if u["results"] and not u["text"]: u["author"] = "tool"; continue
-        if u["sidechain"] or tag == "agent_relayed" or bot_text(u["text"]) or u.get("turn_origin") in ("task_notification", "sdk", "scheduled", "peer"):
+        if u["sidechain"] or tag == "agent_relayed" or bot_text(u["text"]) or u.get("turn_origin") in AUTOMATED:
             u["author"] = "bot"
         elif tag == "alex_direct": u["author"] = "human"
         else: u["author"] = "unknown"
@@ -251,7 +253,8 @@ def human_messages(sessions, prompt_rows):
             tags[u["author"]] += 1
             msgs[sid].append(dict(ts_ms=u["ts_ms"], text=u["text"], author=u["author"], source="transcript"))
     for r in prompt_rows:
-        if r["session"] in sessions: continue
+        S = sessions.get(r["session"])
+        if S and S["files"]: continue               # a Codex session joins from usage rows alone, without its prompts
         a = tag_prompt_row(r["text"]); tags[a] += 1
         msgs[r["session"]].append(dict(ts_ms=r["ts_ms"], text=r["text"], author=a, source="user_prompts", device=r["device"]))
     for v in msgs.values(): v.sort(key=lambda m: m["ts_ms"])

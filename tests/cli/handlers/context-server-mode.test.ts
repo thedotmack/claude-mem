@@ -17,6 +17,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { createServer, type Server as NetServer, type Socket } from 'net';
 import { tmpdir } from 'os';
 import { basename, join } from 'path';
+import { rulesAndToolsPointerLine } from '../../../src/shared/claude-code-rules-import.js';
 
 const WORKER_SERVICE = join(import.meta.dir, '../../../src/services/worker-service.ts');
 const HOOK_BUDGET_MS = 5_000;
@@ -236,7 +237,8 @@ describe('SessionStart in server runtime (plan-24 step 4)', () => {
     const additionalContext = output.hookSpecificOutput?.additionalContext ?? '';
     // Rendered through the local renderer and budget, not the route's raw
     // pre-joined `context` string.
-    expect(additionalContext).toStartWith(`Access Claude-Mem Rules + Tools: ${join(dataDir, 'RULES-AND-TOOLS.md')}\n\n`);
+    // The pointer is home-shortened, and the temp dir sits under home on Windows.
+    expect(additionalContext).toStartWith(`${rulesAndToolsPointerLine(join(dataDir, 'RULES-AND-TOOLS.md'))}\n\n`);
     // Server runtime renders here, so the file the line points to is written here too.
     expect(readFileSync(join(dataDir, 'RULES-AND-TOOLS.md'), 'utf-8')).toContain('Fetch details: observation_search');
     expect(additionalContext).toContain('Import no longer aborts on a bad row');

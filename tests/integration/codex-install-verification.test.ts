@@ -22,13 +22,13 @@ function spawnResult(overrides: Partial<SpawnSyncReturns<string>>): SpawnSyncRet
 
 describe('verifyCodexPluginLoaded', () => {
   it('reports failure when Codex lists plugins but not claude-mem', () => {
-    const listing = 'Marketplace `openai-bundled`\nsites@openai-bundled  installed, enabled\n';
+    const listing = '{"installed":[{"pluginId":"sites@openai-bundled","installed":true}]}';
 
     expect(verifyCodexPluginLoaded(() => spawnResult({ stdout: listing }))).toBe(false);
   });
 
   it('reports success when Codex lists claude-mem', () => {
-    const listing = 'Marketplace `claude-mem-local`\nclaude-mem@claude-mem-local  installed, enabled  13.13.1\n';
+    const listing = '{"installed":[{"pluginId":"claude-mem@claude-mem-local","installed":true}]}';
 
     expect(verifyCodexPluginLoaded(() => spawnResult({ stdout: listing }))).toBe(true);
   });
@@ -47,13 +47,22 @@ describe('verifyCodexPluginLoaded', () => {
     expect(verifyCodexPluginLoaded(() => errored)).toBe(true);
   });
 
+  it('continues when the bounded listing times out', () => {
+    const timedOut = spawnResult({ status: null, error: new Error('spawnSync codex ETIMEDOUT') });
+    expect(verifyCodexPluginLoaded(() => timedOut)).toBe(true);
+  });
+
+  it('continues when Codex returns an unrecognized response', () => {
+    expect(verifyCodexPluginLoaded(() => spawnResult({ stdout: 'unrecognized output' }))).toBe(true);
+  });
+
   it('passes the plugin list subcommand to codex', () => {
     const calls: string[][] = [];
     verifyCodexPluginLoaded((args) => {
       calls.push(args);
-      return spawnResult({ stdout: 'claude-mem@claude-mem-local' });
+      return spawnResult({ stdout: '{"installed":[{"pluginId":"claude-mem@claude-mem-local","installed":true}]}' });
     });
 
-    expect(calls).toEqual([['plugin', 'list']]);
+    expect(calls).toEqual([['plugin', 'list', '--marketplace', 'claude-mem-local', '--json']]);
   });
 });

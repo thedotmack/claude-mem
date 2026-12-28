@@ -158,6 +158,7 @@ describe('packaged Screenpipe integration', () => {
     const env = { CLAUDE_MEM_DATA_DIR: dir };
     expect(defaultWorkerUrl(env)).toBe(`http://127.0.0.1:${port}`);
     expect(defaultWorkerUrl({ ...env, CLAUDE_MEM_WORKER_HOST: '::1' })).toBe(`http://[::1]:${port}`);
+    expect(defaultWorkerUrl({ ...env, CLAUDE_MEM_WORKER_HOST: '::' })).toBe(`http://[::1]:${port}`);
 
     const proc = Bun.spawn(['node', resolve('plugin/skills/screenpipe/screenpipe.mjs'), 'save', '--file', '-', '--project', 'demo'], {
       env: { ...process.env, CLAUDE_MEM_WORKER_PORT: '', CLAUDE_MEM_WORKER_HOST: '', ...env },
@@ -168,6 +169,16 @@ describe('packaged Screenpipe integration', () => {
     expect(code).toBe(0);
     expect(JSON.parse(stdout)).toMatchObject({ success: true, id: 7 });
     expect(received).toMatchObject({ text: 'Ship Friday. Source: Screenpipe Audio #20.', project: 'demo' });
+  });
+
+  it('saves to a worker that listens on every address', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'screenpipe-wildcard-'));
+    dirs.push(dir);
+    const url = serve(() => Response.json({ success: true, id: 8 }));
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_HOST: '0.0.0.0', CLAUDE_MEM_WORKER_PORT: new URL(url).port }));
+    const note = join(dir, 'note.txt');
+    await writeFile(note, 'Ship Friday.');
+    expect(await run(['save', '--file', note, '--project', 'demo'], { CLAUDE_MEM_DATA_DIR: dir })).toMatchObject({ id: 8 });
   });
 
   it('runs under Node and emits actionable CLI errors on stderr with a failing exit code', async () => {

@@ -2,7 +2,7 @@
 // now asserted against the typed status normalization instead of the vanilla viewer's presentWork.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { normalizeRequestStatus, presentStatus } from './status-normalization.ts'
+import { normalizeRequestStatus, presentStatus, statusFor } from './status-normalization.ts'
 
 const now = Date.parse('2026-10-20T12:00:00Z')
 const item = (status: string, kind = 'work-state') => ({ kind, status, lastUpdateEpoch: now })
@@ -72,6 +72,28 @@ describe('request status normalization', () => {
   it('closes a request whose work-state items were all dropped', () => {
     assert.equal(statusOf([item('dropped'), item('dropped')]), 'closed')
     assert.equal(statusOf([item('dropped'), item('doing')]), 'in-progress')
+  })
+
+  it('recognizes mixed-case and padded completed items without completing the request', () => {
+    for (const status of ['DONE', ' done ', 'Completed', ' completed ']) {
+      assert.equal(statusFor([item(status)], now), 'done')
+    }
+    const completed = [item('DONE'), item(' completed ')]
+    assert.equal(statusFor(completed, now), 'done')
+    assert.equal(statusOf(completed), 'unknown')
+    assert.equal(statusFor([item('DONE', 'session-request')], now), 'unknown')
+  })
+
+  it('closes requests when all work-state items are dropped regardless of case or padding', () => {
+    for (const status of ['Dropped', ' dropped ', 'DROPPED']) {
+      assert.equal(statusFor([item(status)], now), 'closed')
+      assert.equal(statusOf([item(status)]), 'closed')
+      assert.equal(normalizeRequestStatus({ items: [item(status)], lifecycle: null, checked: false, ownerMoveRecorded: true }, now), 'closed')
+    }
+    assert.equal(statusOf([item('Dropped'), item(' dropped ')]), 'closed')
+    assert.equal(statusOf([{ kind: 'work-state', status: 'doing', judgedStatus: ' Dropped ', lastUpdateEpoch: now - 3 * 86400000 }]), 'closed')
+    assert.equal(statusOf([item('Dropped'), item('doing')]), 'in-progress')
+    assert.equal(statusFor([item('Dropped', 'session-request')], now), 'unknown')
   })
 
   it('ages old recorded activity to quiet without inventing presence', () => {

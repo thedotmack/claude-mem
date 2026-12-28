@@ -1,6 +1,7 @@
 import type { PlatformAdapter, NormalizedHookInput, HookResult } from '../types.js';
 import { AdapterRejectedInput, isValidCwd } from './errors.js';
 import { resolveHookProjectPath } from '../../utils/project-name.js';
+import { stripEditorContext } from '../../utils/tag-stripping.js';
 import { withPersistedOutputTail } from './claude-code-persisted-output.js';
 import { SESSION_START_CARD_FILE_KEY } from '../../shared/session-start-card-slot.js';
 
@@ -77,14 +78,26 @@ export const claudeCodeAdapter: PlatformAdapter = {
     }
     const source = r.source;
     const toolName = firstFilledString(r.tool_name, r.toolName);
+    // Claude Code names its session in `session_id`; Grok Build sends the
+    // camelCase `sessionId` on the same adapter. With none of them there is no
+    // session to record: the worker's ingest schema declares `contentSessionId`
+    // as `z.string().min(1)`, so the event would be refused with a 400. It
+    // becomes a logged skip here instead, the same way the other adapters
+    // already reject a missing session id.
+    const sessionId = firstFilledString(r.session_id, r.id, r.sessionId);
+    if (!sessionId) {
+      throw new AdapterRejectedInput('missing_session_id');
+    }
+    const prompt = firstFilledString(r.prompt, r.userPrompt);
     return {
-      sessionId: r.session_id ?? r.id ?? r.sessionId,
+      sessionId,
       cwd,
       sessionSource: source === 'startup' || source === 'resume' || source === 'clear' || source === 'compact'
         ? source
         : undefined,
       sessionStartCardFile: firstFilledString(r[SESSION_START_CARD_FILE_KEY]),
-      prompt: firstFilledString(r.prompt, r.userPrompt),
+      // '' when only an image was sent; session-init then records a media prompt.
+      prompt: prompt && stripEditorContext(prompt),
       submittedPrompt: normalizeSubmittedPrompt(r),
       toolName,
       toolInput: withGrokReadPath(toolName, firstDefined(r.tool_input, r.toolInput)),

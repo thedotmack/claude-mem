@@ -234,8 +234,8 @@ struct ChatsView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
-                if model.contactsAccess == .denied, !model.showingHidden {
-                    ContactsAccessNote()
+                if model.showsContactsBanner, !model.showingHidden {
+                    ContactsNamesBanner()
                 }
                 List(selection: $model.selection) {
                     ForEach(model.visibleChats) { chat in
@@ -296,22 +296,88 @@ struct ChatsView: View {
     }
 }
 
-struct ContactsAccessNote: View {
+/// Why some chats have no name, and the one click that fixes it. Group names
+/// come from the chat itself, so groups read fine while people's names are
+/// missing; those come from Contacts and are not loaded yet.
+struct ContactsNamesBanner: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Contacts is off, so a chat with no name shows as \"Phone ending …\".")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "person.crop.circle.badge.questionmark")
+                .font(.title3)
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.callout.bold())
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ContactsActionButton()
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+    }
+
+    private var title: String {
+        let count = model.unnamedChatCount
+        return count == 1 ? "1 chat is missing names" : "\(count) chats are missing names"
+    }
+
+    private var message: String {
+        if model.contactsAccess == .denied {
+            return "People's names come from Contacts, and Contacts access is off, so you see a phone number or email address instead."
+        }
+        return "People's names come from Contacts, and they aren't loaded yet, so you see a phone number or email address instead."
+    }
+}
+
+/// The Contacts fix, shared by the banner and the chat detail: ask for
+/// access when it can still be asked, open Settings when it was refused.
+struct ContactsActionButton: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        if model.contactsAccess == .denied {
             Button("Allow Contacts in Settings") { model.openContactsSettings() }
                 .font(.caption)
+        } else {
+            Button("Use Names from Contacts") { Task { await model.importContacts() } }
+                .font(.caption)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
     }
+}
+
+/// Initials in a circle, so chats are told apart at a glance. A chat with no
+/// name gets a person or group icon instead of initials from its stand-in
+/// label.
+struct ChatAvatar: View {
+    let label: String
+    let isGroup: Bool
+    var size: CGFloat = 34
+
+    var body: some View {
+        ZStack {
+            Circle().fill(initials == nil ? Color.secondary.opacity(0.15) : Color.accentColor.opacity(0.18))
+            if let initials {
+                Text(initials)
+                    .font(.system(size: size * 0.38, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            } else {
+                Image(systemName: isGroup ? "person.3.fill" : "person.fill")
+                    .font(.system(size: size * 0.42))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    private var initials: String? { ChatNames.initials(for: label) }
 }
 
 struct ChatRow: View {
@@ -325,12 +391,20 @@ struct ChatRow: View {
                 .toggleStyle(.checkbox)
                 .labelsHidden()
                 .help(chat.observed ? "Stop observing this chat" : "Observe this chat")
-            Image(systemName: chat.isGroup ? "person.3.fill" : "person.fill")
-                .foregroundStyle(.secondary)
-                .frame(width: 22)
+            ChatAvatar(label: ChatNames.avatarLabel(for: chat), isGroup: chat.isGroup)
             VStack(alignment: .leading, spacing: 2) {
-                Text(chat.name).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(chat.name).fontWeight(.semibold).lineLimit(1)
+                    if chat.observed {
+                        Text("Observing")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.15), in: Capsule())
+                    }
+                }
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 4)
             if let date = chat.lastMessageDate {
@@ -358,6 +432,9 @@ struct ChatRow: View {
     private var subtitle: String {
         if !chat.focus.isEmpty && chat.observed { return "Watching for: \(chat.focus)" }
         if chat.isGroup { return chat.members.joined(separator: ", ") }
+        // An unnamed person is just a number ending; the service and count
+        // are what tell two of those rows apart.
+        if ChatNames.lacksName(chat) { return "\(chat.service) · \(chat.messageCount) messages" }
         return "\(chat.messageCount) messages"
     }
 }
@@ -374,17 +451,74 @@ struct ChatDetail: View {
         "Recommendations: places, books, links people share",
     ]
 
+    private var unnamedMessage: String {
+        let missing = chat.isGroup ? "Some people here have no name" : "This chat has no name"
+        if model.contactsAccess == .granted {
+            return chat.isGroup
+                ? "\(missing) because they aren't in Contacts. Add them there and their names show up here."
+                : "\(missing) because the person isn't in Contacts. Add them there and the name shows up here."
+        }
+        if model.contactsAccess == .denied {
+            return "\(missing) because Contacts access is off. People's names come from Contacts."
+        }
+        return "\(missing) because people's names come from Contacts, and they aren't loaded yet."
+    }
+
     var body: some View {
         Form {
             Section {
-                LabeledContent("Chat", value: chat.name)
-                LabeledContent("Kind", value: chat.isGroup ? "Group chat" : "Conversation")
-                if !chat.members.isEmpty {
-                    LabeledContent("People", value: chat.members.joined(separator: ", "))
+                HStack(spacing: 12) {
+                    ChatAvatar(label: ChatNames.avatarLabel(for: chat), isGroup: chat.isGroup, size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(chat.name).font(.title3.bold())
+                        Text(chat.isGroup ? "Group chat" : "Conversation")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if chat.observed {
+                        Text("Observing")
+                            .font(.caption.bold())
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.green.opacity(0.15), in: Capsule())
+                    }
+                }
+                .padding(.vertical, 4)
+                if ChatNames.lacksName(chat) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(unnamedMessage)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if model.contactsAccess != .granted {
+                            ContactsActionButton()
+                        }
+                    }
                 }
                 LabeledContent("Messages", value: "\(chat.messageCount)")
                 Toggle("Observe this chat", isOn: Binding(get: { chat.observed }, set: { model.setObserved(chat.guid, $0) }))
                     .disabled(model.savingPicks.contains(chat.guid))
+            }
+            if !chat.members.isEmpty {
+                Section("People") {
+                    ForEach(Array(chat.members.enumerated()), id: \.offset) { _, member in
+                        HStack(spacing: 10) {
+                            ChatAvatar(label: member, isGroup: false, size: 28)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(member)
+                                    .foregroundStyle(ChatNames.isPlaceholder(member) ? .secondary : .primary)
+                                if model.contactsAccess == .granted, ChatNames.isPlaceholder(member) {
+                                    Text("No name in Contacts")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
             }
             Section {
                 TextField("Anything worth remembering", text: $focus, axis: .vertical)

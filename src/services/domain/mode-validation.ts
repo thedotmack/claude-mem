@@ -1,5 +1,12 @@
 import type { ModePrompts } from './types.js';
 
+/** A mode id: a parent such as `code`, with optional `--override` segments. */
+const MODE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:--[a-z0-9]+(?:-[a-z0-9]+)*)*$/;
+
+export function isValidModeId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 128 && MODE_ID.test(value);
+}
+
 // The standalone mode installer ships without src/; its copy is kept in sync by a test.
 export const REQUIRED_PROMPT_KEYS = [
   'system_identity',

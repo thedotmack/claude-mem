@@ -6,7 +6,9 @@ import {
   extractLastMessage,
   extractLastAssistantTurn,
   extractLastAssistantModel,
+  extractLastAssistantModelFromJsonl,
   findLastMessageInJsonl,
+  findLastJsonlEntryBackward,
   TRANSCRIPT_TAIL_INITIAL_BYTES,
   TRANSCRIPT_TAIL_MAX_CHUNK_BYTES,
 } from '../../src/shared/transcript-parser.js';
@@ -79,6 +81,19 @@ describe('transcript-parser tail read', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('keeps the same UTF-8 entry offset across chunk boundaries, skipped records and line endings', () => {
+    const prefix = `${assistantLine('π🌱')}\r\n\n`;
+    const user = userLine('continue');
+    for (const tail of ['', `\r\n{invalid}\n\n${assistantLine('答'.repeat(90))}\n`]) {
+      writeFileSync(path, prefix + user + tail);
+      for (const size of [7, 64, 4096]) {
+        const offset = findLastJsonlEntryBackward(path, (node, position) => node.type === 'user' ? position : undefined,
+          { initialBytes: size, maxChunkBytes: size });
+        expect(offset).toBe(Buffer.byteLength(prefix));
+      }
+    }
+  });
+
   it('exports sane chunk constants (initial ≤ max chunk, max chunk far below the 2^31-1 string cap)', () => {
     expect(TRANSCRIPT_TAIL_INITIAL_BYTES).toBeGreaterThan(0);
     expect(TRANSCRIPT_TAIL_INITIAL_BYTES).toBeLessThanOrEqual(TRANSCRIPT_TAIL_MAX_CHUNK_BYTES);
@@ -90,6 +105,38 @@ describe('transcript-parser tail read', () => {
     expect(extractLastMessage(path, 'assistant')).toBe('last answer');
     expect(extractLastAssistantTurn(path)).toEqual({ text: 'last answer', model: 'claude-opus-4-1' });
     expect(extractLastAssistantModel(path)).toBe('claude-opus-4-1');
+  });
+
+  it('keeps the newest tool fallback across chunks, stopping at a real prompt even without text', () => {
+    const prompts = [
+      userLine('Now test checkout'),
+      userLine('<private>Test checkout</private>'),
+      ...['image', 'document'].map(type => JSON.stringify({ type: 'user', message: { content: [{ type }] } })),
+    ];
+    for (const prompt of prompts) {
+      writeFileSync(path, [assistantLine('Old answer'), prompt, toolOnlyAssistantLine('Read'),
+        toolResultLine(3000), toolOnlyAssistantLine('Bash')].join('\n'));
+      expect(extractLastAssistantTurn(path, true, { currentTurnOnly: true, initialBytes: 64, maxChunkBytes: 256 }).text)
+        .toBe('[Session ended mid-task. Last tools used: Bash(ls)]');
+      expect(extractLastAssistantTurn(path).text).toBe('Old answer');
+    }
+  });
+
+  it('does not borrow the prior model for a model-less reply in the same chunk', () => {
+    writeFileSync(path, [assistantLine('Old answer'), userLine('Now test checkout'), modellessAssistantLine('Done.')].join('\n'));
+    expect(extractLastAssistantTurn(path, true, { currentTurnOnly: true })).toEqual({ text: 'Done.' });
+  });
+
+  it('keeps same-turn text across tool results and notices, ignoring sidechain answers', () => {
+    writeFileSync(path, [
+      userLine('Test checkout'), assistantLine('Running checkout tests.'), toolResultLine(3000),
+      userLine('<system-reminder>Reminder</system-reminder>'),
+      JSON.stringify({ ...JSON.parse(userLine('Automatic notice')), isMeta: true }),
+      JSON.stringify({ ...JSON.parse(assistantLine('Subagent answer')), isSidechain: true }),
+      toolOnlyAssistantLine('Bash'),
+    ].join('\n'));
+    expect(extractLastAssistantTurn(path, true, { currentTurnOnly: true, initialBytes: 128, maxChunkBytes: 256 }).text)
+      .toBe('Running checkout tests.');
   });
 
   it('grows the window when the last assistant text sits past the first tail window', () => {
@@ -221,6 +268,46 @@ describe('transcript-parser tail read', () => {
     expect(expected).toBe('');
     expect(extractLastMessage(path, 'assistant', false, opts)).toBe(expected);
     expect(extractLastAssistantTurn(path, false, opts).text).toBe(expected);
+  });
+
+  it('a skipped assistant record in the newest chunk does not latch blank over an older tool-only synthesis', () => {
+    const skippedVariants = [
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: 'claude-sonnet-4-5', content: null } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: 'claude-sonnet-4-5' } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: 'claude-sonnet-4-5', content: { unexpected: true } } }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', content: null }),
+    ];
+    const opts = { initialBytes: 256, maxChunkBytes: 1024 };
+
+    for (const skipped of skippedVariants) {
+      expect(findLastMessageInJsonl(skipped, 'assistant', false)).toEqual({ kind: 'none', text: '' });
+
+      const lines = [userLine('go'), toolOnlyAssistantLine('Bash', 'claude-opus-4-1'), toolResultLine(3000), skipped];
+      const whole = lines.join('\n') + '\n';
+      writeFileSync(path, whole);
+
+      const expected = findLastMessageInJsonl(whole, 'assistant', false);
+      const expectedModel = extractLastAssistantModelFromJsonl(whole);
+      expect(expected).toEqual({
+        kind: 'synthesized',
+        text: '[Session ended mid-task. Last tools used: Bash(ls)]',
+      });
+      expect(extractLastMessage(path, 'assistant', false, opts)).toBe(expected.text);
+      expect(extractLastAssistantTurn(path, false, opts)).toEqual({
+        text: expected.text,
+        model: expectedModel,
+      });
+    }
+  });
+
+  it('returns kind none when every matching-role record in a transcript has missing or unknown content', () => {
+    const onlySkipped = [
+      userLine('hello'),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: null } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 42 } }),
+    ].join('\n') + '\n';
+
+    expect(findLastMessageInJsonl(onlySkipped, 'assistant', false)).toEqual({ kind: 'none', text: '' });
   });
 
   it('keeps walking for the model when the newest assistant entries carry none, exactly like a whole-file read', () => {

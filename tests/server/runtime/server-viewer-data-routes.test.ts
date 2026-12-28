@@ -157,7 +157,7 @@ describe('ServerViewerRoutes data endpoints', () => {
 
   it('requires an API key by default', async () => {
     await startServer();
-    for (const path of ['/api/projects', '/api/observations', '/api/summaries', '/api/sessions', '/api/processing-status', '/api/logs', '/stream']) {
+    for (const path of ['/api/projects', '/api/observations', '/api/summaries', '/api/sessions', '/api/processing-status', '/api/logs', '/api/logs/events', '/stream']) {
       const res = await get(path);
       expect(res.status).toBe(401);
     }
@@ -416,6 +416,117 @@ describe('ServerViewerRoutes data endpoints', () => {
     expect(events[1]).toEqual({ type: 'processing_status', isProcessing: false, queueDepth: 0 });
   });
 
+  it('pushes committed queue depth changes to open streams with team/project isolation', async () => {
+    await startServer();
+    const controller = new AbortController();
+    const headers = (key: string) => ({ Authorization: `Bearer ${key}` });
+    const open = async (key: string) => {
+      const res = await fetch(`${baseUrl}/stream`, { headers: headers(key), signal: controller.signal });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const next = async (): Promise<Record<string, unknown>> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end);
+            buffer = buffer.slice(end + 2);
+            if (frame.startsWith('data: ')) return JSON.parse(frame.slice(6));
+            continue;
+          }
+          const { value, done } = await reader.read();
+          if (done) throw new Error('SSE closed before status event');
+          buffer += decoder.decode(value, { stream: true });
+        }
+      };
+      expect((await next()).type).toBe('initial_load');
+      expect(await next()).toEqual({ type: 'processing_status', isProcessing: false, queueDepth: 0 });
+      return next;
+    };
+    const insert = async (id: string, owner: string, project: string) => {
+      await client.query(`INSERT INTO observation_generation_jobs
+        (id, team_id, project_id, source_type, source_id, job_type, status, idempotency_key)
+        VALUES ($1, $2, $3, 'observation_reindex', $1, 'event', 'queued', $1)`,
+        [id, owner, project]);
+    };
+    const expected = (queueDepth: number) => ({ type: 'processing_status', isProcessing: queueDepth > 0, queueDepth });
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const [teamNext, projectNext] = await Promise.all([open(teamKey), open(projectKey)]);
+      // The two viewers share a single dedicated connection, leaving the
+      // ordinary query pool available even with many open browser tabs.
+      const listeners = await client.query<{ pid: number }>(
+        "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query = 'LISTEN cmem_server_processing_status'");
+      expect(listeners.rows).toHaveLength(1);
+      const otherProject = await client.query<{ id: string }>("SELECT id FROM projects WHERE team_id = $1 AND id <> $2", [teamId, projectId]);
+      const foreign = await client.query<{ id: string; team_id: string }>("SELECT id, team_id FROM projects WHERE team_id <> $1", [teamId]);
+
+      await client.query('BEGIN');
+      await insert('rolled-back-job', teamId, projectId);
+      await client.query('ROLLBACK');
+      await insert('foreign-job', foreign.rows[0].team_id, foreign.rows[0].id);
+      await insert('other-project-job', teamId, otherProject.rows[0].id);
+      expect(await teamNext()).toEqual(expected(1));
+      await insert('our-job', teamId, projectId);
+      expect(await teamNext()).toEqual(expected(2));
+      expect(await projectNext()).toEqual(expected(1));
+      await client.query("UPDATE observation_generation_jobs SET status = 'completed' WHERE id = 'our-job'");
+      expect(await teamNext()).toEqual(expected(1));
+      expect(await projectNext()).toEqual(expected(0));
+      await client.query("DELETE FROM observation_generation_jobs WHERE id = 'other-project-job'");
+      expect(await teamNext()).toEqual(expected(0));
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+  }, 10_000);
+
+  it('ends streams on listener failure and catches up when a viewer reconnects', async () => {
+    await startServer();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    const open = async () => {
+      const response = await fetch(`${baseUrl}/stream`, {
+        headers: { Authorization: `Bearer ${projectKey}` }, signal: controller.signal,
+      });
+      const reader = response.body!.getReader();
+      let text = '';
+      while (!text.includes('processing_status')) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error('SSE closed before snapshot');
+        text += new TextDecoder().decode(value);
+      }
+      return { reader, text };
+    };
+    try {
+      const first = await open();
+      const listeners = await client.query<{ pid: number }>(
+        "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query = 'LISTEN cmem_server_processing_status'");
+      expect(listeners.rows).toHaveLength(1);
+      await client.query('SELECT pg_terminate_backend($1)', [listeners.rows[0].pid]);
+      // A lost subscription must not leave a deceptively healthy SSE stream.
+      let closed = false;
+      try {
+        while (!(await first.reader.read()).done) { /* drain */ }
+        closed = true;
+      } catch {
+        closed = !controller.signal.aborted;
+      }
+      expect(closed).toBe(true);
+      expect(controller.signal.aborted).toBe(false);
+      await client.query(`INSERT INTO observation_generation_jobs
+        (id, team_id, project_id, source_type, source_id, job_type, status, idempotency_key)
+        VALUES ('missed-job', $1, $2, 'observation_reindex', 'missed-job', 'event', 'queued', 'missed-job')`,
+        [teamId, projectId]);
+      const second = await open();
+      expect(second.text).toContain('"queueDepth":1');
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+  }, 10_000);
+
   it('leaves no keepalive timer behind when the client disconnects during the opening queries', async () => {
     // Hold the stream's processing-status query until the client has gone,
     // so the disconnect lands while the handler is still awaiting.
@@ -478,6 +589,7 @@ describe('ServerViewerRoutes data endpoints', () => {
     await startServer();
     expect((await fetch(`${baseUrl}/api/logs/clear`, { method: 'POST' })).status).toBe(401);
 
+    expect((await get('/api/logs/events', teamKey)).status).toBe(404);
     const read = await get('/api/logs', teamKey);
     expect(read.status).toBe(404);
     const readBody = await read.json() as Record<string, unknown>;

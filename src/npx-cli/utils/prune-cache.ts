@@ -35,7 +35,7 @@ export const PLUGIN_CACHE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
  * is left alone. */
 const VERSION_DIRECTORY_NAME = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
-function isVersionDirectoryName(name: string): boolean {
+export function isVersionDirectoryName(name: string): boolean {
   return VERSION_DIRECTORY_NAME.test(name);
 }
 

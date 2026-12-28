@@ -142,7 +142,8 @@ const OWNED_TIMER_SOURCE_PATHS = [
  * these tests run; counting those made every "zero live timers" check fail.
  */
 function scheduledByOwnedSource(): boolean {
-  const frames = (new Error().stack ?? '').split('\n').slice(3);
+  // Stack frames carry `\` on Windows; the owned paths above are written with `/`.
+  const frames = (new Error().stack ?? '').replaceAll('\\', '/').split('\n').slice(3);
   const microtaskBoundary = frames.findIndex((frame) => frame.includes('processTicksAndRejections'));
   const synchronousFrames = microtaskBoundary === -1 ? frames : frames.slice(0, microtaskBoundary);
   return synchronousFrames.some((frame) => OWNED_TIMER_SOURCE_PATHS.some((path) => frame.includes(path)));

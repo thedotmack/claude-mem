@@ -2,8 +2,10 @@ import { syncablePromptSql, workspaceAccountSql } from '../prompt-import/transcr
 import type { Database } from 'bun:sqlite';
 import { randomUUID } from 'node:crypto';
 import { sha256Base64Url, stableDocumentId, type CanonicalWireOp, type ContentKind } from './CanonicalContent.js';
-import { readSyncQueueInventory, type SyncQueueFlags } from './SyncQueueEvidence.js';
+import { accountAllowedNativeSql, readAccountUploadAfterEpochMs, readSyncQueueInventory, type SyncQueueFlags } from './SyncQueueEvidence.js';
+import { topOfMindObservationPushGateSql } from './sync-capabilities.js';
 import { sharedWorkListSql } from '../work-view/shared-records.mjs';
+import { asMs } from '../telemetry/common.js';
 
 const TABLES: Record<ContentKind, string> = { observation: 'observations', summary: 'session_summaries', prompt: 'user_prompts', work_state: 'work_state_entries' };
 export const RECOVERY_MAX_ITEMS = 1000;
@@ -55,13 +57,19 @@ export class SyncRecovery {
     return this.db.transaction(() => {
       const flags = this.source.flags();
       const accountSql = workspaceAccountSql(this.db, flags.workspaceAccount);
+      const effectiveUploadAfterMs = readAccountUploadAfterEpochMs(
+        this.db,
+        flags.uploadAfterEpochMs == null ? undefined : String(flags.uploadAfterEpochMs),
+      );
       const queue = readSyncQueueInventory(this.db, flags);
       const excludedCurrent = {} as Record<ContentKind, number>;
       const ledgerEntries = {} as Record<ContentKind, number>;
       for (const [kind, table] of Object.entries(TABLES) as [ContentKind, string][]) {
         excludedCurrent[kind] = (this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} t
           JOIN sync_launch_exclusions e ON e.kind = ? AND e.origin_local_id = CAST(t.id AS TEXT)
-          WHERE t.origin_device_id IS NULL ${kind === 'prompt' ? `AND ${syncablePromptSql('t.native_prompt_id', accountSql)}` : ''} AND (length(CAST(t.sync_rev AS TEXT)) < length(e.through_rev)
+          WHERE t.origin_device_id IS NULL ${kind === 'prompt' ? `AND ${syncablePromptSql('t.native_prompt_id', accountSql)}` : ''}
+          AND ${accountAllowedNativeSql(this.db, kind, 't', effectiveUploadAfterMs)}
+          AND (length(CAST(t.sync_rev AS TEXT)) < length(e.through_rev)
           OR (length(CAST(t.sync_rev AS TEXT)) = length(e.through_rev) AND CAST(t.sync_rev AS TEXT) <= e.through_rev))`).get(kind) as { n: number }).n;
         ledgerEntries[kind] = (this.db.prepare('SELECT COUNT(*) AS n FROM sync_launch_exclusions WHERE kind = ?').get(kind) as { n: number }).n;
       }
@@ -80,6 +88,10 @@ export class SyncRecovery {
     return this.db.transaction(() => {
       const flags = this.source.flags();
       const accountSql = workspaceAccountSql(this.db, flags.workspaceAccount);
+      const effectiveUploadAfterMs = readAccountUploadAfterEpochMs(
+        this.db,
+        flags.uploadAfterEpochMs == null ? undefined : String(flags.uploadAfterEpochMs),
+      );
       if (!this.deviceId) throw new RecoveryError('not_configured', 'Recovery requires a configured origin device');
       const items: RecoveryItem[] = [];
       for (const kind of scope.kinds) {
@@ -90,9 +102,10 @@ export class SyncRecovery {
         const held = kind === 'work_state' && !flags.sharedWorkWritesEnabled ? `AND NOT ${sharedWorkListSql('t.list_name')}` : '';
         const candidates = this.db.prepare(`SELECT CAST(t.id AS TEXT) AS id FROM ${from}
           JOIN sync_launch_exclusions e ON e.kind = ? AND e.origin_local_id = CAST(t.id AS TEXT)
-          WHERE t.origin_device_id IS NULL AND ${project} = ? AND t.created_at_epoch >= ? AND t.created_at_epoch < ?
+          WHERE t.origin_device_id IS NULL AND ${project} = ? AND ${asMs('t.created_at_epoch')} >= ? AND ${asMs('t.created_at_epoch')} < ?
           AND (t.synced_at IS NULL OR t.synced_at >= 0) ${held}
           ${kind === 'prompt' ? `AND ${syncablePromptSql('t.native_prompt_id', accountSql)}` : ''}
+          AND ${accountAllowedNativeSql(this.db, kind, 't', effectiveUploadAfterMs)}
           AND (length(CAST(t.sync_rev AS TEXT)) < length(e.through_rev)
           OR (length(CAST(t.sync_rev AS TEXT)) = length(e.through_rev) AND CAST(t.sync_rev AS TEXT) <= e.through_rev))
           ORDER BY t.id LIMIT ?`).all(kind, scope.project, Date.parse(scope.from), Date.parse(scope.to), scope.maxItems - items.length + 1) as { id: string }[];
@@ -165,11 +178,23 @@ export class SyncRecovery {
   /** Capability discovery must see selected history even when its native rows are launch-stamped. */
   hasSelectedWorkState(): boolean {
     if (!this.available) return false;
-    const sharedAllowed = this.source.flags().sharedWorkWritesEnabled;
+    const flags = this.source.flags();
+    const sharedAllowed = flags.sharedWorkWritesEnabled;
+    const effectiveUploadAfterMs = readAccountUploadAfterEpochMs(
+      this.db,
+      flags.uploadAfterEpochMs == null ? undefined : String(flags.uploadAfterEpochMs),
+    );
     return !!this.db.prepare(`SELECT 1 FROM sync_recovery_jobs j JOIN sync_recovery_items i ON i.job_id = j.id
       JOIN work_state_entries w ON w.id = i.origin_local_id AND w.origin_device_id IS NULL
       WHERE j.device_id = ? AND j.status = 'running' AND i.status = 'selected' AND i.kind = 'work_state'
+      AND ${accountAllowedNativeSql(this.db, 'work_state', 'w', effectiveUploadAfterMs)}
       AND (? = 1 OR NOT ${sharedWorkListSql('w.list_name')}) LIMIT 1`).get(this.deviceId, Number(sharedAllowed));
+  }
+
+  /** Likewise for selected top-of-mind observations waiting on the hub's holdback. */
+  hasSelectedWaitingTopOfMindObservation(): boolean {
+    return this.available && !!this.db.prepare(`SELECT 1 FROM sync_recovery_jobs j JOIN sync_recovery_items i ON i.job_id = j.id
+      WHERE j.device_id = ? AND j.status = 'running' AND i.status = 'selected' AND ${WAITING_TOP_OF_MIND_ITEM_SQL} LIMIT 1`).get(this.deviceId);
   }
 
   transition(id: string, action: 'resume' | 'pause' | 'cancel', expectedEpoch: string | null) {
@@ -205,6 +230,10 @@ export class SyncRecovery {
       const jobs = this.db.prepare("SELECT id, epoch FROM sync_recovery_jobs WHERE device_id = ? AND status = 'running' ORDER BY created_at_epoch LIMIT ?").all(this.deviceId, RECOVERY_MAX_ACTIVE_JOBS) as { id: string; epoch: string | null }[];
       const selections: RecoveryItem[] = [];
       const flags = this.source.flags();
+      const effectiveUploadAfterMs = readAccountUploadAfterEpochMs(
+        this.db,
+        flags.uploadAfterEpochMs == null ? undefined : String(flags.uploadAfterEpochMs),
+      );
       this.itemsSettledByLastPage = 0;
       for (const job of jobs) {
         if (job.epoch !== this.epoch()) {
@@ -214,8 +243,18 @@ export class SyncRecovery {
           AND (? = 1 OR i.kind != 'work_state')
           AND (? = 1 OR NOT EXISTS (SELECT 1 FROM work_state_entries w WHERE i.kind = 'work_state'
             AND w.id = i.origin_local_id AND ${sharedWorkListSql('w.list_name')}))
+          AND NOT ${WAITING_TOP_OF_MIND_ITEM_SQL}
           ORDER BY i.kind, i.origin_local_id LIMIT ?`).all(job.id, Number(flags.workStateSupported), Number(flags.sharedWorkWritesEnabled), Math.max(0, limit - selections.length)) as StoredItem[];
         for (const row of rows) {
+          const isAllowed = this.db.prepare(
+            `SELECT 1 FROM ${TABLES[row.kind]} t WHERE t.id = ? AND t.origin_device_id IS NULL AND ${accountAllowedNativeSql(this.db, row.kind, 't', effectiveUploadAfterMs)}`
+          ).get(row.origin_local_id);
+          if (!isAllowed) {
+            const existsNative = this.db.prepare(`SELECT 1 FROM ${TABLES[row.kind]} WHERE id = ? AND origin_device_id IS NULL`).get(row.origin_local_id);
+            this.finishItem(row, existsNative ? 'superseded' : 'deleted', existsNative ? 'account_switched' : 'native_missing');
+            this.itemsSettledByLastPage++;
+            continue;
+          }
           let snapshot: ReturnType<RecoverySource['snapshotNative']>;
           try { snapshot = this.source.snapshotNative(row.kind, row.origin_local_id); }
           catch { this.finishItem(row, 'failed', 'invalid_native_content'); this.itemsSettledByLastPage++; continue; }
@@ -298,6 +337,10 @@ export class SyncRecovery {
       AND NOT EXISTS (SELECT 1 FROM sync_recovery_items WHERE job_id = sync_recovery_jobs.id AND status IN ('selected', 'queued'))`).run(Date.now(), entityId);
   }
 }
+
+/** A selected item (`i`) the push gate holds back: it stays selected until the hub may receive it. */
+const WAITING_TOP_OF_MIND_ITEM_SQL = `(i.kind = 'observation' AND EXISTS (SELECT 1 FROM observations o
+  WHERE o.id = i.origin_local_id AND o.origin_device_id IS NULL AND NOT ${topOfMindObservationPushGateSql('o.project')}))`;
 
 interface StoredItem { job_id: string; kind: ContentKind; origin_local_id: string; entity_id: string; selected_rev: string; selected_sha256: string; estimated_bytes: number; queued_epoch: string | null }
 

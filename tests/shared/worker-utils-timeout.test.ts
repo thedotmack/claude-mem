@@ -134,7 +134,8 @@ describe('worker-utils API timeout resolution', () => {
     const workerUtils = await import('../../src/shared/worker-utils.js');
     workerUtils.clearPortCache();
 
-    expect(workerUtils.getSessionInitRequestTimeoutMs()).toBe(9000);
+    // Windows cuts any saved budget to what fits under the hook cap (7 s).
+    expect(workerUtils.getSessionInitRequestTimeoutMs()).toBe(Math.min(9000, maxSessionInitRequestTimeoutMs()));
   });
 
   it('prefers CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS env over settings.json (#3434)', async () => {
@@ -159,7 +160,7 @@ describe('worker-utils API timeout resolution', () => {
     const workerUtils = await import('../../src/shared/worker-utils.js');
     workerUtils.clearPortCache();
 
-    expect(workerUtils.getSessionInitRequestTimeoutMs()).toBe(HOOK_TIMEOUTS.SESSION_INIT_REQUEST);
+    expect(workerUtils.getSessionInitRequestTimeoutMs()).toBe(Math.min(HOOK_TIMEOUTS.SESSION_INIT_REQUEST, maxSessionInitRequestTimeoutMs()));
     expect(workerUtils.getSessionInitRequestTimeoutMs()).toBeLessThan(HOOK_TIMEOUTS.SESSION_INIT_HOOK_CAP);
   });
 
@@ -182,7 +183,14 @@ describe('worker-utils API timeout resolution', () => {
       workerUtils.clearPortCache();
     }
     // Elsewhere the same saved value is kept.
-    expect(workerUtils.getSessionInitRequestTimeoutMs()).toBe(10000);
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      workerUtils.clearPortCache();
+      expect(workerUtils.getSessionInitRequestTimeoutMs()).toBe(10000);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      workerUtils.clearPortCache();
+    }
   });
 
   it('rejects session-init overrides that exceed the host hook cap (#3434)', async () => {

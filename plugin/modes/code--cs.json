@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Co bylo dosud prozkoumáno? Co bylo přezkoumáno?]",
     "xml_summary_learned_placeholder": "[Co jste se naučili o tom, jak věci fungují?]",
     "xml_summary_completed_placeholder": "[Jaká práce byla dosud dokončena? Co bylo dodáno nebo změněno?]",
-    "xml_summary_next_steps_placeholder": "[Na čem aktivně pracujete nebo plánujete pracovat dále v této relaci?]",
+    "xml_summary_next_steps_placeholder": "[Které zaznamenané kroky ještě zbývají dokončit? Pokud žádné, nechte prázdné.]",
     "xml_summary_notes_placeholder": "[Další poznatky nebo poznámky o aktuálním pokroku]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in čeština",

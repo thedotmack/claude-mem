@@ -807,6 +807,64 @@ it.skipIf(!chromeExecutablePath)('swiping the current rule sideways shows what l
   }
 }, TEST_LIMIT_MS);
 
+it.skipIf(!chromeExecutablePath)('a swipe the browser cancels past 96px decides nothing, either way; the next swipe still decides', async () => {
+  try {
+    await openPage(rulesAt(SUGGESTIONS_TAB));
+    await phone();
+    await waitFor('document.querySelector("[data-slot=swipe-to-decide]")', 'the swipeable rule');
+    const start = await page!.evaluate('(() => { document.querySelector("[data-rules-content]").scrollIntoView({ block: "start" }); const box = document.querySelector("[data-slot=swipe-to-decide] [data-slot=suggestion-facts]").getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }; })()') as { x: number; y: number };
+    await page!.settle();
+    const touch = (type: string, x?: number) => page!.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y: start.y }] });
+    const swipePastTheDistance = async (way: 1 | -1, words: string) => {
+      await touch('touchStart', start.x);
+      for (let distance = 10; distance <= 130; distance += 10) await touch('touchMove', start.x + way * distance);
+      await waitFor(`document.querySelector("[data-slot=swipe-progress] p")?.textContent === ${JSON.stringify(words)}`, words);
+    };
+    const waiting = 'document.querySelector("[data-slot=swipe-to-decide] [data-slot=rule-suggestion-card]").textContent';
+    const rule = await page!.evaluate(waiting);
+    for (const [way, words] of [[1, 'Let go to approve'], [-1, 'Let go to reject']] as const) {
+      await swipePastTheDistance(way, words);
+      // The system took the touch (an incoming call, an app switch): the finger never let go.
+      await touch('touchCancel');
+      await waitFor('!document.querySelector("[data-slot=swipe-strip]")', 'the strip to leave');
+      await page!.settle();
+      expect(await page!.evaluate('document.querySelector("[data-slot=decision-result]")?.dataset.decision ?? null')).toBeNull();
+      expect(await page!.evaluate(waiting)).toBe(rule);
+    }
+    await swipePastTheDistance(1, 'Let go to approve');
+    await touch('touchEnd');
+    await waitFor(`document.querySelector("[data-slot=decision-result][data-decision=${APPROVED}]")`, 'the decision from the swipe');
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, TEST_LIMIT_MS);
+
+it.skipIf(!chromeExecutablePath)('a tap on the current rule leaves its card flat and fully opaque; a mouse over it still tilts it until it leaves', async () => {
+  try {
+    await openPage(rulesAt(SUGGESTIONS_TAB));
+    await phone();
+    await waitFor('document.querySelector("[data-slot=swipe-to-decide]")', 'the swipeable rule');
+    // Near the card's left edge, where the tilt is strongest.
+    const point = await page!.evaluate('(() => { const box = document.querySelector("[data-slot=swipe-to-decide] [data-slot=suggestion-facts]").getBoundingClientRect(); return { x: Math.round(box.left + 5), y: Math.round(box.top + box.height / 2) }; })()') as { x: number; y: number };
+    const look = '(() => { const { transform, opacity } = getComputedStyle(document.querySelector("[data-slot=swipe-to-decide] .transform-3d")); return `${transform} ${opacity}`; })()';
+    const FLAT = 'none 1';
+    expect(await page!.evaluate(look)).toBe(FLAT);
+    await page!.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await page!.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    // Thirty frames, about half a second: the browser sends a mousemove after a tap, and no mouseleave until another tap.
+    expect(await page!.evaluate(`new Promise((resolve) => { const seen = new Set(); let left = 30; const step = () => { seen.add(${look}); if (--left) requestAnimationFrame(step); else resolve([...seen]); }; requestAnimationFrame(step); })`)).toEqual([FLAT]);
+    const mouse = (x: number, y: number) => page!.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await mouse(point.x, point.y);
+    await waitFor(`${look} !== ${JSON.stringify(FLAT)}`, 'the card to tilt under a mouse');
+    await mouse(point.x, 2);
+    await waitFor(`${look} === ${JSON.stringify(FLAT)}`, 'the card to level once the mouse leaves');
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, TEST_LIMIT_MS);
+
 it.skipIf(!chromeExecutablePath)('a failed save reads in plain words with the cause under Details, and focus stays where the person can go on (G17, M5)', async () => {
   try {
     await openPage(`${rulesAt(SUGGESTIONS_TAB)}&sample-state=${sampleState('rule-saves-fail')}`);

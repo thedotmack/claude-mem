@@ -1,0 +1,18 @@
+{
+  "wrapped": {
+    "claude": "/2026",
+    "codex": "$claude-mem:2026",
+    "ledger": "announcements-2026.sqlite",
+    "delivery": "wrapped_2026_delivery",
+    "shown": "wrapped_2026_popup_shown",
+    "outcomes": { "shown": "closed", "open": "view_recap", "thread": "support_x", "dismiss": "dismissed" }
+  },
+  "personal-ai": {
+    "claude": "/me",
+    "codex": "$claude-mem:me",
+    "ledger": "personal-ai-invitation.sqlite",
+    "delivery": "personal_ai_invite_delivery",
+    "shown": "personal_ai_invite_shown",
+    "outcomes": { "shown": "closed", "open": "open_mine", "thread": "watch", "dismiss": "dismissed" }
+  }
+}

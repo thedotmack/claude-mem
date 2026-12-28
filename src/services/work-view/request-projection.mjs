@@ -5,6 +5,7 @@ import { canonicalJson } from '../sync/CanonicalContent.js';
 import { bucketFileAvailable, copyCoversSource, fileUrl, mergeProducts, productsFromDeliverable, productsFromObservation, productsFromToolUse, servableFile } from './work-product.mjs';
 import { NO_PROJECT, projectRoot } from './session-project.mjs';
 import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from './request-limits.mjs';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 // The card shows at most four thumbnails: the card strip in both existing
 // galleries shows four (MAX_CARD_THUMBNAILS in src/ui/viewer/utils/media.ts,
@@ -31,7 +32,7 @@ export function requestText(value, max = REQUEST_ASK_CHARS) {
     .trim();
   if (/^\s*#{1,2}\s+Files mentioned by the user\s*:/i.test(text)) return null;
   if (!text || /^\s*<(?:environment_context|instructions|system-reminder)\b/i.test(text)) return null;
-  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+  return text.length > max ? `${retainTextHeadTail(text, max - 1, 0).head.trimEnd()}…` : text;
 }
 
 export function isHumanActionRequest(value) {
@@ -63,21 +64,47 @@ const IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|
 const NOT_A_VERB = /^(?:the|and|for|with|from|now|then|just|not|about|after|before|into|onto|over|under|like|also|here|there|when|where|what|which|who|why|how|but|yet|all|any|some|its|our|your|this|that|these|those|they|she|his|her|one|two|three)$/i;
 const ENGLISH_WORDS = /\b(?:the|a|an|this|that|it|is|are|to|of|and|for|with|in|on|my|me|you|we|please|just|all|so|now|then|from|be|not)\b/i;
 
+const CLAUSE_BREAK = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|;\s/g;
+
+// Find the first clause boundary outside inline code spans, then unwrap their backticks.
+function firstClauseFromLine(line) {
+  if (!line.includes('`')) return line.split(CLAUSE_BREAK)[0];
+  const runs = [...line.matchAll(/`+/g)], spans = [];
+  for (let i = 0; i < runs.length; i++) {
+    const len = runs[i][0].length;
+    const close = runs.findIndex((run, idx) => idx > i && run[0].length === len);
+    if (close < 0) continue;
+    spans.push([runs[i].index, runs[close].index + len, len]);
+    i = close;
+  }
+  let end = line.length;
+  for (const m of line.matchAll(CLAUSE_BREAK)) if (!spans.some(([start, stop]) => m.index >= start && m.index < stop)) { end = m.index; break; }
+  let out = '', at = 0;
+  for (const [start, stop, len] of spans) {
+    if (start >= end) break;
+    out += line.slice(at, start) + line.slice(start + len, stop - len).replace(/^ | $/g, '');
+    at = stop;
+  }
+  return (out + line.slice(at, end)).replace(/\s+/g, ' ').trim();
+}
+
 export function humanRequestTitle(original) {
   const text = requestText(typeof original === 'string' ? original : original?.text);
   if (!text) return '';
   const goal = text.match(/(?:^|\n)\s*GOAL\s*:\s*([^\n]+)/i);
-  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+  const wordLines = (value) => value.split(/\n+/).map((line) => line.trim()).filter((line) => line && !/^`{3,}[^`]*$/.test(line));
+  // Prefer the words around a pasted code block to the code itself.
+  const outsideCode = wordLines(text.replace(/^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, ''));
+  const lines = outsideCode.length ? outsideCode : wordLines(text);
   const first = goal?.[1] ?? lines[0] ?? '';
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? '') ? ` ${lines[1]}` : '';
   const line = `${first}${nextQuotedLine}`
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/^#{1,6}\s*/, '').replace(/\s+/g, ' ').trim();
-  const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
+    .replace(/^#{1,6}\s*/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
+  const clause = firstClauseFromLine(line);
   if (clause.length <= 100) return clause;
-  const cut = clause.slice(0, 99), boundary = cut.lastIndexOf(' ');
+  const cut = retainTextHeadTail(clause, 99, 0).head, boundary = cut.lastIndexOf(' ');
   return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}…`;
 }
 
@@ -153,17 +180,30 @@ export function buildHumanRequests(view, records = {}, { titleCache = {}, ledger
   const flattened = (view.agents ?? []).flatMap((agent) => (agent.work ?? []).map((item) => ({ ...item, agentId: agent.id, agentLabel: agent.label, agentSessionId: agent.sessionId })));
   const subagentIds = new Set((view.agents ?? []).filter((agent) => agent.isSubagent).map((agent) => agent.id));
   const activityPool = new Map();
+  const agentsById = new Map();
+  const agentsBySession = new Map();
+  for (const [order, agent] of (view.agents ?? []).entries()) {
+    if (!agentsById.has(agent.id)) agentsById.set(agent.id, agent);
+    if (!agentsBySession.has(agent.sessionId)) agentsBySession.set(agent.sessionId, []);
+    agentsBySession.get(agent.sessionId).push({ agent, order });
+  }
   for (const agent of view.agents ?? []) for (const activity of agent.activity ?? []) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
   for (const activity of view.recentActivity ?? []) {
-    const agent = (view.agents ?? []).find((candidate) => candidate.id === activity.agentGroupId);
+    const agent = agentsById.get(activity.agentGroupId);
     if (agent) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
+  }
+  // Index the completed pool so a recent copy still replaces its local copy,
+  // and equal-time matches retain the pool's original insertion order.
+  const activityByAgent = new Map();
+  for (const activity of activityPool.values()) {
+    if (!activityByAgent.has(activity.agentId)) activityByAgent.set(activity.agentId, []);
+    activityByAgent.get(activity.agentId).push(activity);
   }
   function activityFor(items, requestId, limit) {
     const matches = new Map();
     for (const item of items) {
       const refs = new Set((item.sourceRefs ?? []).map((ref) => `${ref.kind}:${ref.id}`));
-      for (const activity of activityPool.values()) {
-        if (activity.agentId !== item.agentId) continue;
+      for (const activity of activityByAgent.get(item.agentId) ?? []) {
         const direct = refs.has(activity.id) || (activity.sourceRef && refs.has(`${activity.sourceRef.kind}:${activity.sourceRef.id}`));
         const observationForPrompt = activity.kind === 'observation' && item.request?.key && activity.requestKey === item.request.key;
         if (direct || observationForPrompt) matches.set(`${activity.agentId}:${activity.id}`, { ...activity, promptRequestKey: activity.requestKey ?? null, requestKey: requestId });
@@ -187,11 +227,23 @@ export function buildHumanRequests(view, records = {}, { titleCache = {}, ledger
   // A group decided before its project was known (the "no project" root) takes the repository its
   // members show now: the anchor's, else the one repository its other members went to. Members in any
   // other repository are not part of it.
+  let projectsByGroup;
   const rootFromMembers = (groupId, group) => {
     const anchorRoot = getProjectRoot(sessionsByKey.get(group.anchor)?.project);
     if (anchorRoot) return anchorRoot;
-    const memberRoots = new Set(Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId)
-      .map(([key]) => getProjectRoot(sessionsByKey.get(key)?.project)).filter(Boolean));
+    // Only loaded sessions can supply a project. Look up their assignments
+    // once, lazily, instead of scanning the full ledger for every missing root.
+    if (!projectsByGroup) {
+      projectsByGroup = new Map();
+      for (const [key, session] of sessionsByKey) {
+        const id = ledger.groups.conversations[key];
+        if (!id) continue;
+        if (!projectsByGroup.has(id)) projectsByGroup.set(id, []);
+        projectsByGroup.get(id).push(session.project);
+      }
+    }
+    const memberRoots = new Set((projectsByGroup.get(groupId) ?? [])
+      .map((project) => getProjectRoot(project)).filter(Boolean));
     return memberRoots.size === 1 ? [...memberRoots][0] : NO_PROJECT;
   };
   // The root of a group whose stored root is unknown: a group decided before roots were recorded takes
@@ -335,8 +387,15 @@ export function buildHumanRequests(view, records = {}, { titleCache = {}, ledger
     request.sourceProductHash = createHash('sha256').update(canonicalJson(JSON.parse(JSON.stringify(merged)))).digest('hex');
     // Legacy checks did not record this hash. Carry one forward only when all
     // current products have known source times that predate the check.
-    request.sourceProductRecordedAtEpoch = merged.every((product) => Number.isFinite(product.atEpoch) && product.atEpoch > 0)
-      ? merged.reduce((latest, product) => Math.max(latest, product.atEpoch), 0) : null;
+    let latestProductEpoch = 0, allProductTimesKnown = true;
+    for (const product of merged) {
+      if (Number.isFinite(product.atEpoch) && product.atEpoch > 0) latestProductEpoch = Math.max(latestProductEpoch, product.atEpoch);
+      else allProductTimesKnown = false;
+    }
+    request.sourceProductRecordedAtEpoch = allProductTimesKnown ? latestProductEpoch : null;
+    // A recorded publication or saved copy is new activity even when it
+    // arrives without an observation or another work-state update.
+    request.updatedAtEpoch = Math.max(request.updatedAtEpoch, latestProductEpoch);
     // A bucket copy that is on disk replaces the record that points at where the file was made (that place is often
     // deleted later), unless the file has been written since the copy: then the record is a newer version and stays.
     const copies = localFiles ? merged.filter((product) => product.deliverable && product.sourcePath) : [];
@@ -352,7 +411,11 @@ export function buildHumanRequests(view, records = {}, { titleCache = {}, ledger
     const related = [...relatedIds].flatMap((id) => promptsBySession.get(id) ?? []);
     // A new ask is activity on its request, even before any agent records work.
     request.updatedAtEpoch = Math.max(request.updatedAtEpoch, request.original.atEpoch ?? 0, ...related.map((prompt) => prompt.created_at_epoch ?? 0));
-    if (!request.agentIds.length) for (const agent of view.agents ?? []) if (relatedIds.has(agent.sessionId) && !request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
+    if (!request.agentIds.length) {
+      const relatedAgents = [...relatedIds].flatMap((id) => agentsBySession.get(id) ?? [])
+        .sort((a, b) => a.order - b.order);
+      for (const { agent } of relatedAgents) if (!request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
+    }
     request.scopeUpdates = related.filter((prompt) => !(request.original.source === 'user-prompt' && prompt.id === request.original.sourceId) && requestText(prompt.prompt_text) && (request.original.promptNumber == null || prompt.prompt_number >= request.original.promptNumber))
       .sort((a, b) => {
         const first = conversationKey(sessions.get(a.session_db_id)) ?? '';

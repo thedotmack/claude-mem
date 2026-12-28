@@ -26,8 +26,20 @@ const forcedReuse = new Set<number>();
  */
 const probeSeesReplacement = new Map<number, string>();
 
+/**
+ * PIDs whose start token stops being readable after this many successful
+ * hasMatchingProcessStartToken checks (0 = never readable).
+ */
+const tokenReadableChecks = new Map<number, number>();
+
 mock.module('../../src/shared/process-identity.js', () => ({
   ...realIdentitySnapshot,
+  hasMatchingProcessStartToken: (pid: number, token: string) => {
+    const remaining = tokenReadableChecks.get(pid);
+    if (remaining === 0) return false;
+    if (remaining !== undefined) tokenReadableChecks.set(pid, remaining - 1);
+    return realIdentitySnapshot.hasMatchingProcessStartToken(pid, token);
+  },
   captureProcessStartToken: (pid: number) =>
     probeSeesReplacement.get(pid) ?? realIdentitySnapshot.captureProcessStartToken(pid),
   isSameProcess: (pid: number, token: string | null) => {
@@ -147,6 +159,7 @@ afterEach(() => {
   killSpy.mockRestore();
   forcedReuse.clear();
   probeSeesReplacement.clear();
+  tokenReadableChecks.clear();
 });
 
 afterAll(async () => {
@@ -274,6 +287,54 @@ describe.if(isPosix)('killProcessTree is root-safe BY DEFAULT, with no token pas
 
     try { process.kill(rootPid, 'SIGKILL'); } catch { /* fine */ }
     try { process.kill(child, 'SIGKILL'); } catch { /* fine */ }
+  }, 30_000);
+});
+
+describe.if(isPosix)('killProcessTree with requireStartToken needs a readable, matching token', () => {
+  // By default an unknown token counts as a match. A caller whose only proof of
+  // ownership is the heartbeat cannot afford that.
+  async function expectNoSignals(expectedStartToken: string | null | undefined, readableChecks?: number) {
+    const { rootPid, childPid } = await spawnTermKillableChild();
+    const token = expectedStartToken === undefined
+      ? realIdentitySnapshot.captureProcessStartToken(rootPid)
+      : expectedStartToken;
+    if (readableChecks !== undefined) tokenReadableChecks.set(rootPid, readableChecks);
+
+    await killProcessTree(rootPid, { expectedStartToken: token, requireStartToken: true });
+
+    expect(signalsSentTo(rootPid)).toEqual([]);
+    expect(signalsSentTo(childPid)).toEqual([]);
+    for (const pid of [rootPid, childPid]) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* fine */ }
+    }
+  }
+
+  it('kills the tree when every token matches', async () => {
+    const { rootPid, childPid } = await spawnTermKillableChild();
+    const token = realIdentitySnapshot.captureProcessStartToken(rootPid);
+
+    await killProcessTree(rootPid, { expectedStartToken: token, requireStartToken: true });
+
+    expect(await waitUntil(() => !isPidAlive(rootPid) && !isPidAlive(childPid), 10_000)).toBe(true);
+  }, 30_000);
+
+  it('sends no signal when the expected token is missing', () => expectNoSignals(null), 30_000);
+
+  it('sends no signal when the current token is unreadable', () => expectNoSignals(undefined, 0), 30_000);
+
+  it('sends no signal, to the root or its children, when the token becomes unreadable during descendant discovery',
+    () => expectNoSignals(undefined, 1), 30_000);
+
+  it('skips a descendant whose token is unreadable', async () => {
+    const { rootPid, childPid } = await spawnTermKillableChild();
+    const token = realIdentitySnapshot.captureProcessStartToken(rootPid);
+    tokenReadableChecks.set(childPid, 0);
+
+    await killProcessTree(rootPid, { expectedStartToken: token, requireStartToken: true });
+
+    expect(signalsSentTo(childPid)).toEqual([]);
+    expect(await waitUntil(() => !isPidAlive(rootPid), 10_000)).toBe(true);
+    try { process.kill(childPid, 'SIGKILL'); } catch { /* fine */ }
   }, 30_000);
 });
 

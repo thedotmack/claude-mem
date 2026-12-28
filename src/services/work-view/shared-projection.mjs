@@ -10,6 +10,7 @@ import { isSharedReviewValue } from './shared-review-value.mjs';
 import { isReviewStackKind } from '../../shared/review-stack.js';
 import { isReviewStackValue } from './review-stack-schema.js';
 import { PROGRESS_STATES } from './progress-states.mjs';
+import { REFRESH_STATES } from './refresh-states.mjs';
 
 const TABLES = { observation: 'observations', summary: 'session_summaries', prompt: 'user_prompts', 'work-state': 'work_state_entries' };
 const SOURCE_KINDS = { 'user-prompt': 'prompt', 'session-summary-request': 'summary', 'session-summary': 'summary', 'session-initial-request': 'session', 'work-state': 'work-state', observation: 'observation' };
@@ -144,8 +145,9 @@ export function isSharedProjectionValue(kind, key, value, deleted = false, write
     // 200: the writer's cap for ownerMove.what (request-groups.mjs validateProgress, the milestone text cap).
     && optional(value.ownerMove, move => object(move) && string(move.what, 200) && move.what.trim().length > 0 && optional(move.since, date));
   if (kind === 'story') return optional(value.narrative, narrative => string(narrative, 48000)) && list(value.preferences, preference, 100)
+    && optional(value.ruleMergePairs, pairs => list(pairs, pair => typeof pair === 'string' && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20))
     && optional(value.writtenAt, date) && optional(value.generatedAt, at => date(at) || epoch(at)) && optional(value.source, source => string(source, 80));
-  if (kind === 'refresh') return value.originDeviceId === key && ['idle', 'running', 'ok', 'failed', 'waiting-for-agent'].includes(value.state)
+  if (kind === 'refresh') return value.originDeviceId === key && REFRESH_STATES.includes(value.state)
     && ['reason', 'agent', 'result'].every(key => optional(value[key], text => string(text, 12000)))
     && ['startedAt', 'finishedAt', 'checkedAt'].every(key => optional(value[key], date));
   if (kind === 'exclusion') {
@@ -163,6 +165,7 @@ export function isSharedProjectionValue(kind, key, value, deleted = false, write
       && optional(item.promptNumber, number => Number.isInteger(number) && number >= 0) && optional(item.atEpoch, epoch))
     && list(value.products, item => sharedProduct(item) && (item.availability !== 'origin-only' || writer === undefined || item.originDeviceId === writer))
     && list(value.launches, item => object(item) && string(item.agent_id, 256) && optional(item.status, status => string(status, 80))
+      && optional(item.prompt_number, number => Number.isInteger(number) && number >= 0)
       && optional(item.is_async, flag => typeof flag === 'boolean' || flag === 0 || flag === 1) && optional(item.description, text => string(text, 160)) && optional(item.created_at_epoch, epoch))
     && list(value.activity, item => object(item) && optional(item.agent_id, id => string(id, 256)) && optional(item.last_epoch, epoch));
   if (kind === 'copy') {
@@ -347,7 +350,7 @@ export function buildSharedProjectionUpdates(database, { ledger, records = {}, v
   }
   for (const [key, ignored] of Object.entries(ledger?.groups?.ignored ?? {})) add('ignored', key, portableWorkValue(database, ignored, deviceId));
   for (const [id, progress] of Object.entries(ledger?.progress ?? {})) add('progress', id, portableWorkValue(database, pick(progress, ['groupId', 'state', 'percent', 'startedAt', 'shippedAt', 'lastActivityAt', 'summary', 'narrative', 'milestones', 'preferences', 'outcome', 'ownerMove', 'evidence', 'reviewedThrough', 'reviewedConversations', 'coercedFields', 'checkedAt', 'changedAt', 'readings', 'title']), deviceId));
-  if (ledger?.story) add('story', 'current', portableWorkValue(database, pick(ledger.story, ['narrative', 'preferences', 'writtenAt', 'generatedAt', 'source']), deviceId));
+  if (ledger?.story) add('story', 'current', portableWorkValue(database, pick(ledger.story, ['narrative', 'preferences', 'ruleMergePairs', 'writtenAt', 'generatedAt', 'source']), deviceId));
   if (ledger?.refresh) {
     const fields = ['state', 'reason', 'agent', 'result', 'startedAt', 'finishedAt', 'checkedAt'];
     add('refresh', deviceId, { originDeviceId: deviceId, ...Object.fromEntries(fields.filter(key => ledger.refresh[key] !== undefined).map(key => [key, ledger.refresh[key]])) });
@@ -418,7 +421,11 @@ export function buildSharedProjectionUpdates(database, { ledger, records = {}, v
       }
     }
     const products = [...productsByIdentity.values()];
-    const launches = (launchesByConversation.get(key) ?? []).filter(row => typeof row.agent_id === 'string').map(row => ({ agent_id: row.agent_id, status: row.status ?? null, is_async: row.is_async ?? null, description: typeof row.description === 'string' ? row.description.slice(0, 160) : null, created_at_epoch: row.created_at_epoch ?? null }));
+    const launches = (launchesByConversation.get(key) ?? []).filter(row => typeof row.agent_id === 'string').map(row => ({
+      agent_id: row.agent_id, status: row.status ?? null, is_async: row.is_async ?? null,
+      description: typeof row.description === 'string' ? row.description.slice(0, 160) : null,
+      prompt_number: row.prompt_number ?? null, created_at_epoch: row.created_at_epoch ?? null,
+    }));
     const activity = (activityByConversation.get(key) ?? []).map(row => ({ agent_id: row.agent_id, last_epoch: row.last_epoch }));
     const sessionValue = Object.fromEntries(sessionFields.map(field => [field, clean(session[field])]));
     sessionValue.project = sharedProjectKey(sessionValue.project);
@@ -457,6 +464,7 @@ export function applySharedProjection(database, shared, { ledger = null, records
     progress: { ...ledger?.progress }, agentWrittenPromptIds: new Set(ledger?.agentWrittenPromptIds ?? []) };
   const copyEntries = new Map();
   const excludedOpenings = new Set();
+  const localLaunches = groupRecords(records.agentLaunches, conversationKey);
   const merged = { ...records, sessions: [...(records.sessions ?? [])], sharedAttributions: new Map(), sharedProducts: [], agentLaunches: [...(records.agentLaunches ?? [])], agentToolActivity: [...(records.agentToolActivity ?? [])] };
   // The reviewer reads its own asset and feedback rows. Keep them outside the ordinary work ledger.
   const ordered = values(shared).filter(record => !isReviewStackKind(record.kind)).sort((a, b) => {
@@ -527,7 +535,11 @@ export function applySharedProjection(database, shared, { ledger = null, records
       }
       merged.sharedProducts.push({ conversationKey: key, products: (value.products ?? []).filter(product => sharedProduct(product)
         && (product.availability !== 'origin-only' || product.originDeviceId === record.writer)) });
-      for (const launch of value.launches ?? []) if (!merged.agentLaunches.some(row => conversationKey(row) === key && row.agent_id === launch.agent_id)) merged.agentLaunches.push({ ...launch, platform_source: session.platform_source, content_session_id: session.content_session_id, shared: true });
+      // Prefer local evidence, but keep all launches of a remote agent in order.
+      const localAgents = new Set(localLaunches.get(key)?.map(row => row.agent_id));
+      for (const launch of value.launches ?? []) if (!localAgents.has(launch.agent_id)) {
+        merged.agentLaunches.push({ ...launch, platform_source: session.platform_source, content_session_id: session.content_session_id, shared: true });
+      }
       for (const activity of value.activity ?? []) if (!merged.agentToolActivity.some(row => conversationKey(row) === key && row.agent_id === activity.agent_id)) merged.agentToolActivity.push({ ...activity, platform_source: session.platform_source, content_session_id: session.content_session_id });
     }
   }

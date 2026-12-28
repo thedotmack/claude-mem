@@ -91,6 +91,12 @@ describe('native function signature boundaries', () => {
     expect(signature).not.toContain('BODY_ONLY');
   }, 120000);
 
+  test('keeps whole characters at the signature limit', () => {
+    const prefix = 'export function long(value = "'.padEnd(196, 'a');
+    const source = prefix + '🪐planet") { return value; }';
+    expect(parseFile(source, 'long.js').symbols[0].signature).toBe(prefix + '...');
+  }, 120000);
+
   const cases: Array<{ file: string; expected: Record<string, string> }> = [
   {
     "file": "signature-boundaries.go",

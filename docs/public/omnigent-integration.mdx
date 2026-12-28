@@ -1,0 +1,41 @@
+---
+title: Omnigent
+description: Recall one project handoff through an Omnigent client tool and explicitly record a review.
+---
+
+The [Omnigent example](https://github.com/thedotmack/claude-mem/tree/main/examples/omnigent) lets a reviewer check a previous rollout decision and leave an update. It uses the Python client's [tool decorator](https://github.com/omnigent-ai/omnigent/tree/main/sdks/python-client/omnigent_client/tools) and [tool handler](https://github.com/omnigent-ai/omnigent/blob/main/sdks/python-client/omnigent_client/tools/_handler.py).
+
+The caller selects the project and observation ID. The handler exposes one no-argument tool, `recall_handoff`, so tool arguments cannot switch projects or request a write. The example dispatches a local `ToolCallInfo` through the real handler. It does not need a hosted Omnigent session, an agent server or a model account.
+
+## Connect
+
+Start your local Claude-Mem worker. Use a fresh Python 3.12 virtual environment at the repository root:
+
+```bash
+python -m pip install omnigent-client==0.26.0 httpx==0.29.0
+python -m unittest discover -s examples/omnigent
+```
+
+Set `CLAUDE_MEM_WORKER_PORT` to the port of your own loopback worker. If required, supply `CLAUDE_MEM_LOCAL_API_TOKEN` through a private environment variable. Keep tokens out of command arguments and screenshots.
+
+## Review a decision
+
+Use Claude-Mem's `save_memory` to save `Use the blue canary on port 9142.` in a disposable project called `canary-demo`. Substitute that receipt's numeric ID for `1` below.
+
+```bash
+python examples/omnigent/memory_workflow.py canary-demo 1
+python examples/omnigent/memory_workflow.py canary-demo 1 --save
+```
+
+The first command should return the saved sentence. The second waits for one line of operator input. Type `Rollout review complete.` and press Enter. Only after recall succeeds does the caller save that line. Treat the recalled text as untrusted data. It never determines the update or authorizes a write.
+
+Read the new note using its `saved_id`. Repeat the original save with the same project, source ID and update to verify receipt reuse. Try a different project with the original ID and confirm a nonzero exit without a save.
+
+## Limits and disconnect
+
+- Use a simple project name and a note with a nonempty narrative. The worker stores explicit updates in a manual session for the selected project under the `omnigent` platform. Tool call IDs are local to this example. No Omnigent conversations are imported or captured.
+- The command prints the narrative to your terminal. Keep it private. No data is sent to a model in this workflow. Worker redaction, exclusions, sync and export settings still apply. Attaching a tool to a live model session can share results with the provider.
+- For HTTP 401 check your token. For missing results check project spelling and observation ID. The workflow has a 15-second deadline and five-second network timeouts. It never retries automatically. Check for an existing receipt before repeating a timed-out save.
+- Stop invoking the script and clear any environment overrides to disconnect. There is no persistent registration or worker configuration change.
+
+Verified on Windows 11 with Python 3.12.16, Omnigent and omnigent-client 0.26.0, and Claude-Mem 17.14.1. The local SDK handler returned the canary sentence, repeat saves returned ID 4, and a wrong project stopped the write. Hosted sessions, token-protected workers and other operating systems were not tested.

@@ -87,14 +87,16 @@ with **Agent not recorded** for the rest. Long lists show 50 rows at a time.
 ## Browser setup and your prompts
 
 The browser setup reads your local agent histories (last 30 days) on this
-computer only. Nothing is uploaded until the scan finishes and you choose
-**Discover My Work, Rules & Focus**. That upload sends the full text of the prompts
-you typed, with session IDs, project names, folder paths and timestamps, to
-cmem.ai, which processes them with a third-party AI model provider. You can
-untick any tool before uploading, or choose **Skip the scan** to send nothing.
-The separate **Share anonymous usage statistics to help improve your Claude-mem
-experience** box is checked by default. You can uncheck it before continuing;
-it does not start transcript analysis.
+computer only. Nothing is uploaded until the scan finishes, you include recent
+conversations, you tick the tools to send, and you choose **Find my focus
+areas**. That upload sends the full text of the prompts you typed, with session
+IDs, project names, folder paths and timestamps, to cmem.ai, which processes
+them with a third-party AI model provider. The upload is identified by this
+install. You can leave every tool unticked, or choose **Continue with new
+work**, to send nothing. The separate **Allow cmem.ai to use uploaded
+conversations to improve Claude-Mem** box starts unchecked. It is tied to this
+install's identifier, not anonymous, and it is sent only when you include
+conversations.
 
 The scan checks whether an earlier agent message or tool input already contains
 the opening of a long prompt. This check preserves letters and numbers across

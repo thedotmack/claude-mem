@@ -52,9 +52,9 @@ const spawnGate = {
 // below. The ghost-recovery behavior itself has dedicated unit coverage in
 // tests/shared/port-reclaim.test.ts and a Windows integration gate.
 const portReclaim = {
-  reclaimGhostListeningPort: mock(async () => ({
+  reclaimUnresponsiveWorkerPort: mock(async () => ({
     reclaimed: false,
-    reason: 'not-supported',
+    reason: 'no-owned-worker',
     killedPids: [] as number[],
   })),
 };
@@ -118,10 +118,35 @@ function resetMocks(): void {
   // The spawner reads CLAUDE_MEM_DATA_DIR at call time, so point it at the
   // throwaway tree for every test (another suite file may have changed it).
   process.env.CLAUDE_MEM_DATA_DIR = TEST_DATA_DIR;
+  // The previous synthetic launch failure may have armed Windows' two-minute
+  // cooldown. Keep this test's marker separate from the next test's assertion.
+  rmSync(join(TEST_DATA_DIR, '.worker-start-attempted'), { force: true });
   rmSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), { force: true });
 }
 
 describe('ensureWorkerStarted startup readiness', () => {
+  it('never reclaims or launches from a discard-proxy context', async () => {
+    resetMocks();
+    const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'];
+    const saved = keys.map(key => process.env[key]);
+    try {
+      for (const key of keys) process.env[key] = 'http://127.0.0.1:9';
+      healthMonitor.waitForHealth.mockResolvedValue(false);
+      healthMonitor.isPortInUse.mockResolvedValue(true);
+      expect(await ensureWorkerStarted(39008, import.meta.filename)).toBe('dead');
+      expect(getLastWorkerBootFailure()).toContain('discard proxies');
+      expect(portReclaim.reclaimUnresponsiveWorkerPort).not.toHaveBeenCalled();
+      expect(processManager.spawnDaemon).not.toHaveBeenCalled();
+      expect(processManager.removePidFileIfOwner).not.toHaveBeenCalled();
+      expect(existsSync(join(TEST_DATA_DIR, '.worker-start-attempted'))).toBe(false);
+    } finally {
+      keys.forEach((key, i) => {
+        if (saved[i] === undefined) delete process.env[key];
+        else process.env[key] = saved[i];
+      });
+    }
+  });
+
   it('waits for the full readiness budget for a live PID', async () => {
     resetMocks();
     const port = 39001;
@@ -273,7 +298,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     resetMocks();
     healthMonitor.isPortInUse.mockResolvedValue(true);
     healthMonitor.waitForReadiness.mockResolvedValue(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({
       reclaimed: true,
       killedPids: [3001, 3002],
     });
@@ -283,7 +308,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     // The ghost is gone, so the launcher must NOT give up: it proceeds to the
     // spawn path like a free port would.
     expect(result).toBe('ready');
-    expect(portReclaim.reclaimGhostListeningPort).toHaveBeenCalledWith(39008);
+    expect(portReclaim.reclaimUnresponsiveWorkerPort).toHaveBeenCalledWith(39008);
     expect(processManager.spawnDaemon).toHaveBeenCalledTimes(1);
     expect(healthMonitor.waitForReadiness).toHaveBeenCalledWith(39008, HOOK_TIMEOUTS.READINESS_WAIT);
   });
@@ -291,9 +316,9 @@ describe('ensureWorkerStarted startup readiness', () => {
   it('stays dead when the ghost port cannot be reclaimed', async () => {
     resetMocks();
     healthMonitor.isPortInUse.mockResolvedValue(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({
       reclaimed: false,
-      reason: 'owner-alive',
+      reason: 'no-owned-worker',
       killedPids: [],
     });
 
@@ -343,7 +368,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     healthMonitor.waitForReadiness
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({
       reclaimed: true,
       killedPids: [4242],
     });
@@ -351,7 +376,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     const result = await ensureWorkerStarted(39012, import.meta.filename);
 
     expect(result).toBe('ready');
-    expect(portReclaim.reclaimGhostListeningPort).toHaveBeenCalledWith(39012);
+    expect(portReclaim.reclaimUnresponsiveWorkerPort).toHaveBeenCalledWith(39012);
     // The reclaim proves ownership through the PID file, so it must still be
     // there when the reclaim runs.
     expect(processManager.removePidFileIfOwner).not.toHaveBeenCalled();
@@ -415,8 +440,8 @@ describe('Windows spawn cooldown keyed to a proven boot crash (plan-15 step 7)',
 
   beforeEach(() => {
     resetMocks();
-    portReclaim.reclaimGhostListeningPort.mockReset();
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({ reclaimed: false, reason: 'not-supported', killedPids: [] });
+    portReclaim.reclaimUnresponsiveWorkerPort.mockReset();
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({ reclaimed: false, reason: 'no-owned-worker', killedPids: [] });
     dataDir = mkdtempSync(join(tmpdir(), 'cmem-spawn-cooldown-'));
     process.env.CLAUDE_MEM_DATA_DIR = dataDir;
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
@@ -461,7 +486,7 @@ describe('Windows spawn cooldown keyed to a proven boot crash (plan-15 step 7)',
 
   it('does not cool down after a port-bound failure: once the port is free it spawns at once', async () => {
     healthMonitor.isPortInUse.mockResolvedValue(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({ reclaimed: false, reason: 'owner-alive', killedPids: [] });
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({ reclaimed: false, reason: 'no-owned-worker', killedPids: [] });
 
     expect(await ensureWorkerStarted(39104, import.meta.filename)).toBe('dead');
     expect(existsSync(marker())).toBe(false);
@@ -483,7 +508,7 @@ describe('Windows spawn cooldown keyed to a proven boot crash (plan-15 step 7)',
     writeFileSync(marker(), 'SyntaxError: bad bundle');
     healthMonitor.isPortInUse.mockResolvedValue(true);
     healthMonitor.waitForReadiness.mockResolvedValue(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({ reclaimed: true, killedPids: [3001] });
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({ reclaimed: true, killedPids: [3001] });
 
     expect(await ensureWorkerStarted(39106, import.meta.filename)).toBe('ready');
     expect(processManager.spawnDaemon).toHaveBeenCalledTimes(1);
@@ -502,7 +527,7 @@ describe('ensureWorkerStarted with CLAUDE_MEM_WORKER_AUTOSTART=false', () => {
 
   beforeEach(() => {
     resetMocks();
-    portReclaim.reclaimGhostListeningPort.mockReset();
+    portReclaim.reclaimUnresponsiveWorkerPort.mockReset();
     dataDir = mkdtempSync(join(tmpdir(), 'cmem-spawn-autostart-'));
     process.env.CLAUDE_MEM_DATA_DIR = dataDir;
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_AUTOSTART: 'false' }));
@@ -528,7 +553,7 @@ describe('ensureWorkerStarted with CLAUDE_MEM_WORKER_AUTOSTART=false', () => {
 
     expect(await ensureWorkerStarted(39202, import.meta.filename)).toBe('dead');
     expect(processManager.spawnDaemon).not.toHaveBeenCalled();
-    expect(portReclaim.reclaimGhostListeningPort).not.toHaveBeenCalled();
+    expect(portReclaim.reclaimUnresponsiveWorkerPort).not.toHaveBeenCalled();
     expect(spawnGate.acquireSpawnLock).not.toHaveBeenCalled();
   });
 });

@@ -38,6 +38,7 @@ const OTHER_PAGE_HEADING: Record<Exclude<Section, MyWorkPlaceId>, (t: Translate)
   workspace: (t) => t('Workspace'),
   machine: (t) => t('Machine and sync'),
   find: (t) => t('Find work'),
+  teambrain: (t) => t('TeamBrain sharing'),
 }
 
 /** The attribute Cmd K finds Find work's box by when Find work is already the page shown (pages/find-work.tsx). */

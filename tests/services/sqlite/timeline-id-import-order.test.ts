@@ -54,7 +54,19 @@ it('keeps tied-epoch boundaries while using the existing timestamp index without
     .toEqual([tiedBefore, anchor, later]);
   expect(plans).toHaveLength(6);
   for (const plan of plans) {
-    expect(plan.some(row => row.detail.includes('idx_observations_created'))).toBe(true);
+    expect(plan.some(row => /SEARCH o USING (?:COVERING )?INDEX idx_observations_created_ms/.test(row.detail))).toBe(true);
     expect(plan.some(row => row.detail.includes('TEMP B-TREE'))).toBe(false);
   }
+});
+
+it('keeps ID order and raw epochs for a mixed-unit tie at zero depth', () => {
+  store = new SessionStore(':memory:');
+  const sid = store.createSDKSession('ordered-content', 'ordered-project', 'prompt');
+  store.ensureMemorySessionIdRegistered(sid, 'ordered-memory');
+  const at = Date.UTC(2025, 5, 15, 14, 30);
+  const first = seed(at, 'first');
+  const anchor = seed(at, 'second');
+  store.db.run('UPDATE observations SET created_at_epoch = ? WHERE id = ?', [at / 1000, anchor]);
+  const rows = store.getTimelineAroundObservation(anchor, at / 1000, 0, 0, 'ordered-project').observations;
+  expect(rows.map(row => [row.id, row.created_at_epoch])).toEqual([[first, at], [anchor, at / 1000]]);
 });

@@ -8,7 +8,8 @@ import {
 failOnCiWithoutChrome('CI requires Chrome or Chromium for feed visit regressions.');
 
 for (const scope of ['project', 'session']) {
-  (chromeExecutablePath ? it : it.skip)(`ignores an earlier ${scope} visit after A to B to A`, async () => {
+  const mergedRowsCheck = scope === 'project' ? ' and shows rows merged into B through another project' : '';
+  (chromeExecutablePath ? it : it.skip)(`ignores an earlier ${scope} visit after A to B to A${mergedRowsCheck}`, async () => {
     const bundle = compileBrowserFixture(`
       import React from 'react';
       import { createRoot } from 'react-dom/client';
@@ -114,7 +115,9 @@ for (const scope of ['project', 'session']) {
         const next = selected === 'A' && !old && offset === UI.PAGINATION_PAGE_SIZE;
         const prefix = selected + (old ? '_OLD_' : '_CURRENT_');
         const common = { id: old ? 1000 : selected === 'B' ? 2000 : next ? 3000 : 1,
-          project: selected, content_session_id: selected, platform_source: 'claude',
+          // The worker reads whole merge chains, so B's page can hold rows stamped with a project that B absorbed.
+          ...(scope === 'project' && selected === 'B' ? { project: 'A/part', merged_into_project: 'A' } : { project: selected }),
+          content_session_id: selected, platform_source: 'claude',
           created_at_epoch: Date.now(), created_at: new Date().toISOString() };
         const items = url.pathname === '/api/observations' ? Array.from({ length: old || selected === 'B' || next ? 1 : UI.PAGINATION_PAGE_SIZE }, (_, i) => ({
           ...common, id: common.id + i, type: 'discovery', title: next ? 'A_NEXT_PAGE' : prefix + 'OBSERVATION_' + i,

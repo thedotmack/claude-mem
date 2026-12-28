@@ -1,4 +1,4 @@
-// Host adapters normalize the `mcp_<server>_<tool>` spelling that Gemini CLI and
+// Host adapters normalize the `mcp_<server>_<tool>` spelling that Antigravity, Gemini CLI and
 // Kiro use for MCP calls into the `mcp__<server>__<tool>` form shared by
 // isRecursiveMemoryTool and isExplicitMemoryWrite. Only known claude-mem server
 // slugs are rewritten (local claude-mem, CMEM Pro's `cmem` recall server); other
@@ -8,8 +8,10 @@
 // Known ambiguity: a genuinely unrelated server named `claude` whose tool starts
 // with `mem_` is indistinguishable from the `claude_mem` slug and will be
 // rewritten; that matches Gemini's pre-existing behavior and is accepted here.
-const MEMORY_MCP_SERVERS = ['claude-mem', 'claude_mem', 'mcp-search', 'mcp_search', 'cmem']
-  .sort((a, b) => b.length - a.length);
+// Antigravity namespaces plugin servers as <plugin>_<server>.
+const MEMORY_MCP_SERVERS = [
+  'claude-mem_claude-mem', 'claude-mem-ro', 'claude-mem', 'claude_mem', 'mcp-search', 'mcp_search', 'cmem',
+].sort((a, b) => b.length - a.length);
 
 export function normalizeMemoryMcpToolName(nativeName: string | undefined): string | undefined {
   if (!nativeName) return nativeName;

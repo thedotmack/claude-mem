@@ -1,5 +1,6 @@
 
 import type { ContextConfig, Observation, SessionSummary } from '../types.js';
+import { activeContextStrings } from '../context-modes.js';
 import { colors } from '../types.js';
 import * as Agent from '../formatters/AgentFormatter.js';
 import * as Human from '../formatters/HumanFormatter.js';
@@ -45,11 +46,12 @@ export function renderSummaryFields(
     output.push(...Human.renderHumanSummaryField('Next Steps', summary.next_steps, colors.magenta));
     output.push(...Human.renderHumanSummaryField('Notes', summary.notes ?? null, colors.cyan));
   } else {
-    output.push(...Agent.renderAgentSummaryField('Investigated', summary.investigated));
-    output.push(...Agent.renderAgentSummaryField('Learned', summary.learned));
-    output.push(...Agent.renderAgentSummaryField('Completed', summary.completed));
-    output.push(...Agent.renderAgentSummaryField('Next Steps', summary.next_steps));
-    output.push(...Agent.renderAgentSummaryField('Notes', summary.notes ?? null));
+    const strings = activeContextStrings();
+    output.push(...Agent.renderAgentSummaryField(strings.investigated, summary.investigated));
+    output.push(...Agent.renderAgentSummaryField(strings.learned, summary.learned));
+    output.push(...Agent.renderAgentSummaryField(strings.completed, summary.completed));
+    output.push(...Agent.renderAgentSummaryField(strings.nextSteps, summary.next_steps));
+    output.push(...Agent.renderAgentSummaryField(strings.notes, summary.notes ?? null));
   }
 
   return output;

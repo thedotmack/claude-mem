@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
@@ -55,6 +56,28 @@ describe('worker Dumb search with real SQLite fixtures', () => {
     expect(response.trace.map(row => row.operation)).toEqual(['search', 'timeline', 'fetch']);
     expect(response.observations.length).toBeGreaterThan(0);
     expect(response.observations.every(row => row.project === project)).toBe(true);
+  });
+
+  it('keeps unselected neighbors out of a partially merged project', async () => {
+    const target = 'selected-history';
+    db.prepare('UPDATE observations SET merged_into_project = ? WHERE id = ?').run(target, authId);
+    store.storeSummary(store.getOrCreateManualSession(project), project, {
+      request: 'Authentication notes', investigated: 'PRIVATE_SUMMARY', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, 0, epoch);
+
+    const result = await progressive.run({ query: 'authentication', project: target, maxDetails: 5 });
+    expect(result.observations.map(row => row.id)).toEqual([authId]);
+    expect(result.index.map(row => row.id)).toEqual([authId]);
+
+    // Neither an unselected observation nor a source prompt can take the one neighbor slot.
+    const session = store.createSDKSession('source-session', project, 'Source prompt');
+    store.saveUserPrompt('source-session', 1, 'Source prompt', session, undefined, undefined, epoch - 500);
+    const earlier = seed(project, 'Authentication history', 'EARLIER_DETAIL', epoch - 2000);
+    db.prepare('UPDATE observations SET merged_into_project = ? WHERE id = ?').run(target, earlier);
+    const expanded = await progressive.run({
+      query: 'authentication expiry', limit: 1, depthBefore: 1, depthAfter: 0,
+    }, [target]);
+    expect(expanded.observations.map(row => row.id)).toEqual([authId, earlier]);
   });
 
   it('keeps a strongly matching summary when observations fill their entire candidate budget', async () => {
@@ -129,6 +152,66 @@ describe('worker Dumb search with real SQLite fixtures', () => {
     expect(result.observations).toEqual([]);
   });
 
+  it('keeps exact identifiers ahead of same-prefix neighbors in the timeline', async () => {
+    const target = 'identifier-fixture';
+    // The two titles occur two commits apart in the project history (#5844, #5974).
+    const neighbor = seed(target, 'fix(openclaw): use the selected host config and state paths', 'CLAW_BODY', epoch - 2000);
+    seed(target, 'Purge in-flight results before returning', 'UNRELATED_BODY', epoch - 1000);
+    const exact = seed(target, 'perf(setup): stream OpenCode token usage rows', 'CODE_BODY', epoch);
+    const input = { query: 'OpenCode', project: target, limit: 1, maxDetails: 1 };
+    const result = await progressive.run(input);
+    expect(result.observations.map(row => row.id)).toEqual([exact]);
+    expect(result.observations[0].content).toContain('CODE_BODY');
+    expect(result.trace.map(row => row.operation)).toEqual(['search', 'timeline', 'fetch']);
+
+    // The earlier neighbor remains eligible through the existing prefix fallback.
+    const expanded = await progressive.run({ ...input, maxDetails: 2 });
+    expect(expanded.observations.map(row => row.id)).toEqual([exact, neighbor]);
+  });
+
+  it('keeps the preferred search hit ahead of a separate window with a more literal title', async () => {
+    const target = 'checklist-fixture';
+    seed(target, 'Release checklist prepared', 'The last release checklist allows deployment without sign-off.', epoch - 60_000);
+    // Separate the two hits so neither can appear in the other's timeline.
+    for (let i = 0; i < 3; i++) seed(target, `Gardening ${i}`, 'Unrelated', epoch - 30_000 + i * 1000);
+    const correction = seed(target, 'The last release checklists now require sign-off',
+      'The last release checklist now requires two approvals.', epoch);
+    const input = { query: 'what was the last release checklist', project: target };
+
+    // Exercise both the selection of a single anchor and the merge of two windows.
+    const single = await progressive.run({ ...input, maxDetails: 1 });
+    expect(single.observations.map(row => row.id)).toEqual([correction]);
+    const expanded = await progressive.run(input);
+    expect(expanded.observations[0].id).toBe(correction);
+    expect(expanded.observations[0].content).toContain('requires two approvals');
+  });
+
+  it('preserves timeline order between equally strong exact matches', async () => {
+    const target = 'identifier-order-fixture';
+    const earlier = seed(target, 'OpenCode initial configuration', 'EARLIER', epoch - 1000);
+    const later = seed(target, 'OpenCode configuration correction', 'LATER', epoch);
+    const result = await progressive.run({ query: 'OpenCode', project: target, maxDetails: 2 });
+    expect(result.observations.map(row => row.id)).toEqual([earlier, later]);
+  });
+
+  it.each([
+    ['What did we do for the embedding cache', 'Embedding cache', 'What did we do for the embedding rollout'],
+    ['Where are the release checklists', 'Release checklist', 'Where are the release notes'],
+    ['用户 登录', '修复用户登录失败', '用户'],
+    ['ユーザー 認証', 'ユーザー認証の不具合修正', 'ユーザー'],
+    ['ข้อมูล ผู้ใช้', 'แก้ไขข้อมูลผู้ใช้', 'ข้อมูล'],
+  ])('keeps both title terms in %s at the one-row cutoff', async (query, title, partial) => {
+    const target = 'script-ranking';
+    const match = seed(target, title, query, epoch - 1000);
+    seed(target, partial, query, epoch);
+    // Both bodies match. With no timeline neighbors, only the index can select the better title.
+    const input = { query, project: target, maxDetails: 1, depthBefore: 0, depthAfter: 0 };
+    for (const limit of [2, 1]) {
+      const result = await progressive.run({ ...input, limit });
+      expect(result.observations.map(row => row.id)).toEqual([match]);
+    }
+  });
+
   it('reranks semantic candidates beyond the requested limit before cutting the index (#4865)', async () => {
     const target = 'candidate-limit-fixture';
     const query = 'Authentication token expiry correction';
@@ -136,15 +219,9 @@ describe('worker Dumb search with real SQLite fixtures', () => {
     const ids = [...Array.from({ length: 5 }, (_, i) => `Authentication notes ${i}`), query]
       .map((title, i) => seed(target, title, `CANDIDATE_BODY_${i}`, recent + i));
     const exactId = ids[5];
-    const chroma = {
-      queryChroma: async () => ({
-        ids: ids.map(Number),
-        distances: ids.map((_, i) => 0.1 + i * 0.01),
-        metadatas: ids.map((id, i) => ({ sqlite_id: Number(id), doc_type: 'observation', project: target, created_at_epoch: recent + i })),
-      }),
-    };
+    const vectors = fixedVectorSearch(rankedHits('observation', ids.map(Number)));
     const semantic = new ProgressiveMemorySearch(
-      new SearchManager(new SessionSearch(db), store, chroma as any, new FormattingService(), new TimelineService()),
+      new SearchManager(new SessionSearch(db), store, vectors, new FormattingService(), new TimelineService()),
       store,
     );
     const result = await semantic.run({ query, project: target, limit: 5, maxDetails: 1, depthBefore: 0, depthAfter: 0 });
@@ -176,6 +253,30 @@ describe('worker Dumb search with real SQLite fixtures', () => {
       expect(error.isError).toBe(true);
       expect(error.content[0].text).toContain('limit must be an integer');
       expect(() => JSON.parse(error.content[0].text)).toThrow();
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('scopes the HTTP route to a folder\'s project keys when a host sends only its cwd (the wire gateway)', async () => {
+    const app = express();
+    app.use(express.json());
+    new SearchRoutes(manager).setupRoutes(app);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    try {
+      const address = server.address() as { port: number };
+      const post = (body: Record<string, unknown>, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${address.port}/api/dumb-search`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+      });
+      const ask = async (body: Record<string, unknown>) => (await post(body)).json();
+      const byFolder = await ask({ query: 'authentication', cwd: `/no/such/dir/${project}` });
+      expect(byFolder).toEqual(progressiveSearchToolResult(await progressive.run({ query: 'authentication' }, [project])));
+      expect(await ask({ query: 'authentication', cwd: '/no/such/dir/some-other-project' })).not.toEqual(byFolder);
+      // Resolving a folder runs git in it, so a page on another local port may not choose one.
+      const fromAnotherPage = { Origin: 'http://localhost:4999' };
+      expect((await post({ query: 'authentication', cwd: `/no/such/dir/${project}` }, fromAnotherPage)).status).toBe(403);
+      expect((await post({ query: 'authentication', project }, fromAnotherPage)).status).toBe(200);
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }

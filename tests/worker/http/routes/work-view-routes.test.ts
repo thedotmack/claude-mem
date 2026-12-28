@@ -1054,4 +1054,103 @@ describe('review content versions', () => {
     expect(calls).toBe(1);
     expect(JSON.parse(readFileSync(setupPath, 'utf8'))).toEqual(saved);
   });
+
+  it('reuses the recent snapshot source for SSE heartbeats without triggering extra snapshot reads', async () => {
+    await stop();
+    routes = new WorkViewRoutes({
+      databasePath,
+      reviewPath,
+      pollIntervalMs: 5_000,
+      heartbeatIntervalMs: 40,
+      humanCopy: null,
+      ledgerDir: null,
+      autoRefresh: null,
+      setupStatePath: join(directory, 'setup-state.json'),
+    });
+    const app = express();
+    app.use(express.json());
+    routes.setupRoutes(app);
+    await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', resolve); });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No test port');
+    origin = `http://127.0.0.1:${address.port}`;
+
+    let readerCalls = 0;
+    const reader = (routes as unknown as { sourceReader: { read: (...args: unknown[]) => Promise<unknown> } }).sourceReader;
+    const origRead = reader.read.bind(reader);
+    reader.read = (...args: unknown[]) => {
+      readerCalls++;
+      return origRead(...args);
+    };
+
+    const controller = new AbortController();
+    controllers.push(controller);
+    const response = await fetch(`${origin}/api/work-view/events`, { signal: controller.signal });
+    const stream = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const heartbeats: Array<{ at: string; source: { connected: boolean } }> = [];
+    const deadline = Date.now() + 3_000;
+    while (heartbeats.length < 2 && Date.now() < deadline) {
+      const chunk = await stream.read();
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      for (const frame of buffer.split('\n\n').slice(0, -1)) {
+        if (!frame.includes('event: heartbeat')) continue;
+        const dataLine = frame.split('\n').find(line => line.startsWith('data: '));
+        if (dataLine) heartbeats.push(JSON.parse(dataLine.slice(6)));
+      }
+      buffer = buffer.slice(buffer.lastIndexOf('\n\n') + 2);
+    }
+    controller.abort();
+
+    expect(heartbeats.length).toBeGreaterThanOrEqual(2);
+    expect(heartbeats[0].source.connected).toBe(true);
+    expect(readerCalls).toBe(1);
+  });
+
+  it('reads again instead of sending a heartbeat from before the poll stalled', async () => {
+    await stop();
+    routes = new WorkViewRoutes({
+      databasePath,
+      reviewPath,
+      pollIntervalMs: 20,
+      heartbeatIntervalMs: 500,
+      humanCopy: null,
+      ledgerDir: null,
+      autoRefresh: null,
+      setupStatePath: join(directory, 'setup-state.json'),
+    });
+    const app = express();
+    routes.setupRoutes(app);
+    await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', resolve); });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No test port');
+
+    const reader = (routes as unknown as { sourceReader: { read: (...args: unknown[]) => Promise<unknown> } }).sourceReader;
+    const origRead = reader.read.bind(reader);
+    let reads = 0;
+    reader.read = (...args: unknown[]) => ++reads > 3 ? Promise.reject(new Error('The database is gone.')) : origRead(...args);
+
+    const controller = new AbortController();
+    controllers.push(controller);
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/work-view/events`, { signal: controller.signal });
+    const stream = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let received = '';
+    const collected = (async () => {
+      for (;;) {
+        const chunk = await stream.read();
+        if (chunk.done) return;
+        received += decoder.decode(chunk.value, { stream: true });
+      }
+    })().catch(() => undefined);
+    await Bun.sleep(800); // One heartbeat is due at 500 ms, long after the last good read.
+    controller.abort();
+    await collected;
+
+    expect(reads).toBeGreaterThan(3);
+    expect(received).toContain('event: work-view');
+    expect(received).not.toContain('event: heartbeat');
+  });
 });

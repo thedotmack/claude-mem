@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 export const HUMAN_COPY_MAX_CHARS = 18_000;
 export const HUMAN_COPY_INSTRUCTIONS = `Write concise human-level copy for one human request and its workstreams. Explain the user's goal, current meaningful progress, and a recorded next step. Translate implementation jargon into understandable outcomes without adding facts. Ground every statement in the supplied original request, scope updates, current work, or observation evidence. Do not claim completion, approval, a blocker, a deadline, an agent's presence, or a next step unless the evidence supports it. Finished subtasks do not prove the overall request complete; only explicit requestLifecycle can establish that. If no next step is recorded, next must be an empty string. Do not rewrite each observation separately. Never alter a workstream id or emit status fields. Return only a JSON object with title (about 5 to 7 words that say what the task is, never the original request's words copied; at most 100 characters), summary (at most 240), next (at most 160), stage (at most 40 characters, a short plain-language stage supported by recordedStage; empty if unclear), and workstreams containing exactly every supplied id once, each with title (at most 90) and summary (at most 200). Never infer that something shipped from a completed task.`;
@@ -6,7 +7,7 @@ export const HUMAN_COPY_INSTRUCTIONS = `Write concise human-level copy for one h
 function text(value, max) {
   if (typeof value !== 'string') return '';
   const clean = value.replace(/\s+/g, ' ').trim();
-  return clean.length > max ? `${clean.slice(0, Math.max(0, max - 1)).trimEnd()}…` : clean;
+  return clean.length > max ? `${retainTextHeadTail(clean, Math.max(0, max - 1), 0).head.trimEnd()}…` : clean;
 }
 
 function sourceRef(value) {

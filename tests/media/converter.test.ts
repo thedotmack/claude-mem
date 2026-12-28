@@ -9,6 +9,57 @@ const makePng = (width = 80, height = 40) => sharp({
   create: { width, height, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 0.5 } },
 }).png().toBuffer();
 
+function recordEncodes(widths: number[]): typeof sharp {
+  return Object.assign((input: Buffer, inputOptions: sharp.SharpOptions) => {
+    const instance = sharp(input, inputOptions);
+    const toBuffer = instance.toBuffer.bind(instance) as (options: { resolveWithObject: true }) => Promise<{ data: Buffer; info: sharp.OutputInfo }>;
+    (instance as unknown as { toBuffer: unknown }).toBuffer = async (options: { resolveWithObject: true }) => {
+      const result = await toBuffer(options);
+      widths.push(result.info.width);
+      return result;
+    };
+    return instance;
+  }, sharp) as unknown as typeof sharp;
+}
+
+for (const recipe of ['screenshot-v1', 'photo-v1'] as const) {
+  test(`${recipe} encodes matching full-size variants only once`, async () => {
+    const source = await makePng(800, 450);
+    const widths: number[] = [];
+    const convert = createMediaConverter({ loadDecoder: async () => recordEncodes(widths) });
+    const result = await convert(source, 'image/png', recipe);
+    const expected = await sharp(source).autoOrient().webp({ quality: recipe === 'screenshot-v1' ? 80 : 90, effort: 4 }).toBuffer();
+    assert.deepEqual(result.viewer.bytes, expected);
+    assert.deepEqual(result.llm.bytes, expected);
+    assert.deepEqual(widths, [800]);
+  });
+}
+
+test('different variant sizes retain their independent native encodes', async () => {
+  const source = await makePng(1700, 900);
+  const widths: number[] = [];
+  const convert = createMediaConverter({ loadDecoder: async () => recordEncodes(widths) });
+  const result = await convert(source, 'image/png');
+  assert.deepEqual(widths, [1536, 1700]);
+  assert.equal(result.llm.width, 1536);
+  assert.equal(result.viewer.width, 1700);
+});
+
+test('a smaller derivative byte budget retains the initial full-size canonical encode', async () => {
+  const source = await noisyJpeg(800);
+  const expected = await sharp(source).autoOrient().webp({ quality: 80, effort: 4 }).toBuffer();
+  assert.ok(expected.length > MEDIA_LIMITS.maxDerivativeBytes);
+  assert.ok(expected.length < MEDIA_LIMITS.maxEncodedCanonicalBytes);
+  const widths: number[] = [];
+  const convert = createMediaConverter({ loadDecoder: async () => recordEncodes(widths) });
+  const result = await convert(source, 'image/jpeg');
+  assert.deepEqual(result.viewer.bytes, expected);
+  assert.equal(result.viewer.width, 800);
+  assert.ok(result.llm.width < result.viewer.width);
+  assert.ok(result.llm.byteLength <= MEDIA_LIMITS.maxDerivativeBytes);
+  assert.equal(widths.filter(width => width === 800).length, 1);
+});
+
 test('both variants are real bounded WebP, preserve alpha and never return source bytes', async () => {
   const source = await makePng(1700, 900);
   const result = await convertMedia(source, 'image/png');
@@ -193,7 +244,7 @@ test('each native step gets only the deadline time still left, in whole seconds'
     deadlineMs: 3_000,
     loadDecoder: () => new Promise(resolve => setTimeout(() => resolve(recordingDecoder), 1_200)),
   });
-  await convert(await makePng(), 'image/png');
+  await convert(await makePng(1700, 900), 'image/png');
   assert.ok(seconds.length >= 3, 'metadata and both encodes set a native timeout');
   assert.deepEqual(seconds, seconds.map(() => 2));
   // With no time used yet, a step gets the whole deadline.

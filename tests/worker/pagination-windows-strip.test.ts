@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
-import { PaginationHelper } from '../../src/services/worker/PaginationHelper.js';
+import { hydrateViewerSearchRows, PaginationHelper } from '../../src/services/worker/PaginationHelper.js';
 
 /**
  * stripProjectPath builds its marker with forward slashes only (`/leaf/`),
@@ -40,5 +40,50 @@ describe('PaginationHelper Windows path strip', () => {
   it('leaves a path without the project marker untouched', () => {
     const items = helper.getObservations(0, 20, 'myproj').items;
     expect(items).toHaveLength(2);
+  });
+
+  it('strips project paths from plain-string, JSON-string, and mixed file lists in both feed and search hydration', () => {
+    const insertObs = (title: string, filesRead: string | null, filesModified: string | null = null): number =>
+      Number(
+        store.db
+          .prepare(
+            `INSERT INTO observations (memory_session_id, project, merged_into_project, type, title, created_at, created_at_epoch, files_read, files_modified)
+             VALUES ('mem-1', 'myproj', NULL, 'discovery', ?, '2026-07-20T00:00:00.000Z', 1752969600001, ?, ?)`
+          )
+          .run(title, filesRead, filesModified).lastInsertRowid
+      );
+
+    const cases: Array<{ title: string; input: string | null; expected: string | null }> = [
+      { title: 'json-string-posix', input: JSON.stringify('/home/me/myproj/app.ts'), expected: JSON.stringify(['app.ts']) },
+      { title: 'json-string-win', input: JSON.stringify('C:\\Users\\me\\myproj\\app.ts'), expected: JSON.stringify(['app.ts']) },
+      { title: 'plain-posix', input: '/home/me/myproj/app.ts', expected: JSON.stringify(['app.ts']) },
+      { title: 'plain-win', input: 'C:\\Users\\me\\myproj\\app.ts', expected: JSON.stringify(['app.ts']) },
+      { title: 'mixed-array', input: '["/home/me/myproj/app.ts", "", null]', expected: JSON.stringify(['app.ts']) },
+      { title: 'json-null', input: 'null', expected: '[]' },
+      { title: 'whitespace', input: '   ', expected: '[]' },
+      { title: 'sql-null', input: null, expected: null },
+      { title: 'empty-string', input: '', expected: '' },
+    ];
+
+    const ids = cases.map(({ title, input }) => ({
+      title,
+      id: insertObs(title, input, input),
+    }));
+
+    const feedItems = helper.getObservations(0, 20, 'myproj').items;
+    const feedByTitle = new Map(feedItems.map((o) => [o.title, o]));
+    const hydrated = hydrateViewerSearchRows(store.db, {
+      observations: ids.map(({ id }) => ({ id })),
+      sessions: [],
+      prompts: [],
+    }).observations;
+    const hydratedByTitle = new Map(hydrated.map((o) => [o.title, o]));
+
+    for (const { title, expected } of cases) {
+      expect(feedByTitle.get(title)?.files_read).toBe(expected);
+      expect(feedByTitle.get(title)?.files_modified).toBe(expected);
+      expect(hydratedByTitle.get(title)?.files_read).toBe(expected);
+      expect(hydratedByTitle.get(title)?.files_modified).toBe(expected);
+    }
   });
 });

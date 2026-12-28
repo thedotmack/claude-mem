@@ -112,6 +112,61 @@ describe('resolveCandidatePath', () => {
     expect(deliverableRoots(join(dir, 'missing'))).not.toContain(join(dir, 'missing'));
   });
 
+  it('takes a file when its path as given or as the disk names it is inside a root', () => {
+    const [inside, elsewhere] = ['checkout', 'elsewhere'].map(name => {
+      mkdirSync(join(dir, name));
+      writeFileSync(join(dir, name, 'report.html'), 'x');
+      return realpathSync(join(dir, name, 'report.html'));
+    });
+    const roots = [realpathSync(join(dir, 'checkout'))];
+    const native = spyOn(realpathSync, 'native');
+    const taken = (file: string, onDisk: () => string) => {
+      native.mockImplementation(onDisk);
+      return resolveCandidatePath(file, dir, roots) === file;
+    };
+    try {
+      // Another letter case or an 8.3 name of the checkout.
+      expect(taken(elsewhere, () => inside)).toBe(true);
+      // A packaged Windows app: AppData is redirected to the package's own folder.
+      expect(taken(inside, () => elsewhere)).toBe(true);
+      // A RAM disk Windows cannot name.
+      expect(taken(inside, () => { throw new Error('EISDIR: illegal operation on a directory'); })).toBe(true);
+      expect(taken(elsewhere, () => elsewhere)).toBe(false);
+    } finally {
+      native.mockRestore();
+    }
+  });
+
+  // VS Code opens a folder as `c:\app` while the agent writes `C:\app\…`, and %TEMP% is an 8.3 path for an account with
+  // a long name. On a volume without 8.3 names the short path is the long one, and that spelling repeats the first.
+  it.skipIf(process.platform !== 'win32')('takes every Windows spelling of a folder for that folder, and refuses a file elsewhere in any spelling', () => {
+    const [checkout, temp, elsewhere] = ['Launch Project', 'Long Temp Folder', 'Launch Project Archive'].map(name => {
+      const folder = join(dir, name);
+      mkdirSync(folder);
+      writeFileSync(join(folder, 'report.html'), 'x');
+      const otherDrive = folder[0] === folder[0].toUpperCase() ? folder[0].toLowerCase() : folder[0].toUpperCase();
+      const short = execFileSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${folder}") do @echo %~sI"`], { encoding: 'utf-8', windowsVerbatimArguments: true }).trim();
+      return [folder, otherDrive + folder.slice(1), folder.toUpperCase(), short];
+    });
+    const saved = { TEMP: process.env.TEMP, TMP: process.env.TMP };
+    try {
+      for (const cwd of checkout) {
+        for (const tempDir of temp) {
+          process.env.TEMP = process.env.TMP = tempDir;
+          const roots = deliverableRoots(cwd);
+          const refused = [...checkout, ...temp].map(folder => join(folder, 'report.html')).filter(file => resolveCandidatePath(file, cwd, roots) !== file);
+          expect({ cwd, tempDir, refused }).toEqual({ cwd, tempDir, refused: [] });
+          for (const folder of elsewhere) expect(resolveCandidatePath(join(folder, 'report.html'), cwd, roots)).toBeNull();
+        }
+      }
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   it('cuts a declared title by whole code points, so an emoji at the boundary is never split', () => {
     const file = join(dir, 'report.txt');
     writeFileSync(file, 'x');

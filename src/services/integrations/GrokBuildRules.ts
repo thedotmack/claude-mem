@@ -1,5 +1,5 @@
 import path from 'path';
-import { existsSync, readFileSync, rmdirSync, unlinkSync } from 'fs';
+import { existsSync, readFileSync, rmdirSync, statSync, unlinkSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { logger } from '../../utils/logger.js';
 import { toBmpSafe } from '../../utils/bmp-safe.js';
@@ -84,8 +84,7 @@ function gitExcludeFile(workspaceRoot: string): string | null {
  * Keep the generated file out of `git status` without touching the user's
  * .gitignore: Grok skips gitignored files but still loads info/exclude ones.
  */
-function setGitExclude(workspaceRoot: string, present: boolean): boolean {
-  const file = gitExcludeFile(workspaceRoot);
+function setGitExclude(workspaceRoot: string, present: boolean, file = gitExcludeFile(workspaceRoot)): boolean {
   if (!file) return false;
   const current = existsSync(file) ? readFileSync(file, 'utf-8') : '';
   const lines = current.split(/\r?\n/);
@@ -190,7 +189,7 @@ export async function refreshGrokBuildContext(
  * A folder that never installed is left alone, and the exclude line stays while
  * another installed folder in the same repo still relies on it.
  */
-export function uninstallGrokBuildContext(workspaceRoot: string): void {
+export function uninstallGrokBuildContext(workspaceRoot: string, excludeFileOf = gitExcludeFile): void {
   const file = grokRulesFile(workspaceRoot);
   const key = registryKey(workspaceRoot);
   const registry = readRegistry();
@@ -205,21 +204,57 @@ export function uninstallGrokBuildContext(workspaceRoot: string): void {
     try { rmdirSync(dir); } catch { break; }
   }
 
-  const exclude = gitExcludeFile(workspaceRoot);
+  const exclude = excludeFileOf(workspaceRoot);
   const othersNeedIt = exclude !== null && Object.keys(registry).some(other =>
-    existsSync(grokRulesFile(other)) && gitExcludeFile(other) === exclude);
-  if (!othersNeedIt) setGitExclude(workspaceRoot, false);
+    existsSync(grokRulesFile(other)) && excludeFileOf(other) === exclude);
+  if (!othersNeedIt) setGitExclude(workspaceRoot, false, exclude);
+}
+
+/** Full uninstall: every folder that ran `grok install`. Returns 0 when at least one was cleaned, and throws when any was not. */
+export function uninstallAllGrokBuildContexts(): number {
+  let result = 1;
+  const failures: string[] = [];
+  // Each folder is compared with every other one, so ask git only once per folder.
+  const excludeFiles = new Map<string, string | null>();
+  const excludeFileOf = (workspaceRoot: string): string | null => {
+    if (!excludeFiles.has(workspaceRoot)) excludeFiles.set(workspaceRoot, gitExcludeFile(workspaceRoot));
+    return excludeFiles.get(workspaceRoot)!;
+  };
+  for (const workspaceRoot of Object.keys(readRegistry())) {
+    try {
+      uninstallGrokBuildContext(workspaceRoot, excludeFileOf);
+      result = 0;
+    } catch (error) {
+      // One folder failing must not stop the others; the uninstaller prints them all.
+      failures.push(`${grokRulesFile(workspaceRoot)}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (failures.length > 0) throw new Error(`could not remove ${failures.join('; ')}`);
+  return result;
 }
 
 export function grokBuildContextStatus(workspaceRoot: string): {
-  installed: boolean; registered: boolean; file: string; staleProject?: { stored: string | null; current: string };
+  installed: boolean;
+  registered: boolean;
+  file: string;
+  project: string;
+  rulesWrittenAt: number | null;
+  staleProject?: { stored: string | null; current: string };
 } {
   const file = grokRulesFile(workspaceRoot);
   const entry = readRegistry()[registryKey(workspaceRoot)];
-  const status = { installed: existsSync(file), registered: Boolean(entry), file };
-  if (!entry) return status;
-  const current = getProjectContext(workspaceRoot).primary;
-  return entry.projectName === current ? status : { ...status, staleProject: { stored: entry.projectName ?? null, current } };
+  const stat = statSync(file, { throwIfNoEntry: false });
+  const project = getProjectContext(workspaceRoot).primary;
+  const status = {
+    installed: stat?.isFile() ?? false,
+    registered: Boolean(entry),
+    file,
+    project,
+    rulesWrittenAt: stat?.isFile() ? stat.mtimeMs : null,
+  };
+  return !entry || entry.projectName === project
+    ? status
+    : { ...status, staleProject: { stored: entry.projectName ?? null, current: project } };
 }
 
 /**

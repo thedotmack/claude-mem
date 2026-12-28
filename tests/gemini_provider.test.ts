@@ -76,8 +76,6 @@ describe('GeminiProvider', () => {
   let mockStoreObservations: any; 
   let mockStoreSummary: any;
   let mockMarkSessionCompleted: any;
-  let mockSyncObservation: any;
-  let mockSyncSummary: any;
   let mockMarkProcessed: any;
   let mockCleanupProcessed: any;
   let mockResetStuckMessages: any;
@@ -115,8 +113,6 @@ describe('GeminiProvider', () => {
     mockStoreObservation = mock(() => ({ id: 1, createdAtEpoch: Date.now() }));
     mockStoreSummary = mock(() => ({ id: 1, createdAtEpoch: Date.now() }));
     mockMarkSessionCompleted = mock(() => {});
-    mockSyncObservation = mock(() => Promise.resolve());
-    mockSyncSummary = mock(() => Promise.resolve());
     mockMarkProcessed = mock(() => {});
     mockCleanupProcessed = mock(() => 0);
     mockResetStuckMessages = mock(() => 0);
@@ -136,14 +132,8 @@ describe('GeminiProvider', () => {
       db: sessionDbWithoutMedia(), ensureMemorySessionIdRegistered: mock(() => {}) 
     };
 
-    const mockChromaSync = {
-      syncObservation: mockSyncObservation,
-      syncSummary: mockSyncSummary
-    };
-
     mockDbManager = {
       getSessionStore: () => mockSessionStore,
-      getChromaSync: () => mockChromaSync,
       getCloudSync: () => null
     } as unknown as DatabaseManager;
 
@@ -302,7 +292,6 @@ describe('GeminiProvider', () => {
     await agent.startSession(session);
 
     expect(mockStoreObservations).toHaveBeenCalledTimes(1);
-    expect(mockSyncObservation).toHaveBeenCalled();
     expect(session.cumulativeInputTokens).toBeGreaterThan(0);
   });
 

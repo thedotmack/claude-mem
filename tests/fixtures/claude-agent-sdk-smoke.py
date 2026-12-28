@@ -24,7 +24,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   self.send_response(200);self.send_header('Content-Type','text/event-stream' if body.get('stream') else 'application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
 server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start()
 with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
-(data/'settings.json').write_text(json.dumps({'CLAUDE_MEM_WORKER_PORT':str(port),'CLAUDE_MEM_OBSERVER_ENABLED':'false','CLAUDE_MEM_CHROMA_ENABLED':'false','CLAUDE_MEM_AUTO_UPDATE':'false','CLAUDE_MEM_WORK_VIEW_AGENT':'off'}))
+(data/'settings.json').write_text(json.dumps({'CLAUDE_MEM_WORKER_PORT':str(port),'CLAUDE_MEM_OBSERVER_ENABLED':'false','CLAUDE_MEM_SEARCH_BY_MEANING':'false','CLAUDE_MEM_AUTO_UPDATE':'false','CLAUDE_MEM_WORK_VIEW_AGENT':'off'}))
 env={'PATH':str(bun.parent)+':'+os.environ['PATH'],'HOME':str(home),'CLAUDE_CONFIG_DIR':str(home/'.claude'),'CLAUDE_MEM_DATA_DIR':str(data),'CLAUDE_MEM_WORKER_PORT':str(port),'DO_NOT_TRACK':'1','ANTHROPIC_API_KEY':'synthetic-key','ANTHROPIC_BASE_URL':f'http://127.0.0.1:{server.server_port}','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC':'1','ENABLE_TOOL_SEARCH':'false'}
 worker=repo/'plugin/scripts/worker-service.cjs'
 def request(route,payload=None):

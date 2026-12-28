@@ -27,6 +27,8 @@ import {
   type ApiProviderId,
   type ApiTarget,
 } from '../../agent-runner/api-agent.js';
+import { epochMs } from '../../../shared/epoch-ms.js';
+import { foldCase } from '../../../shared/fold-case.js';
 import { logger } from '../../../utils/logger.js';
 import { AppError } from '../../server/ErrorHandler.js';
 import { CorpusRenderer } from './CorpusRenderer.js';
@@ -93,9 +95,7 @@ const STOP_WORDS = new Set([
 
 /** Matching keys only: preserve marks within words and equate canonical spellings. */
 function words(text: string): string[] {
-  return text
-    .toLowerCase()
-    .normalize('NFC')
+  return foldCase(text)
     .split(/[^\p{L}\p{M}\p{N}_]+/u);
 }
 
@@ -195,7 +195,7 @@ function selectObservations(
 
   const ordered = (matching.length > 0 ? matching : scored).slice().sort((a, b) =>
     b.score - a.score
-    || b.observation.created_at_epoch - a.observation.created_at_epoch
+    || epochMs(b.observation.created_at_epoch) - epochMs(a.observation.created_at_epoch)
     || a.observation.id - b.observation.id);
 
   const selected: Excerpt[] = [];

@@ -12,11 +12,15 @@ export function assertSharedMetadataRedactionSafe(fields, project = undefined) {
   if (project !== undefined && redactJsonStrings(project, config) !== project) {
     throw new TypeError('Shared My Work: redaction would change a project identity');
   }
-  const identity = { ...fields }; delete identity.payload;
+  // Hash slots hold digests that the record format defines. A random digest can read like an API key
+  // (sk-..., hf_...), so only the parts someone chose are checked. A commit payload is all digests.
+  const { payload, hash, base, ...identity } = fields;
   if (canonicalJson(redactJsonStrings(identity, config)) !== canonicalJson(identity)) {
     throw new TypeError('Shared My Work: redaction would change a protocol identity');
   }
-  if (fields.record !== 'entry' && canonicalJson(redactJsonStrings(JSON.parse(fields.payload), config)) !== fields.payload) {
+  if (fields.record !== 'manifest') return;
+  const named = JSON.parse(payload).map(({ kind, key, revision }) => ({ kind, key, revision }));
+  if (canonicalJson(redactJsonStrings(named, config)) !== canonicalJson(named)) {
     throw new TypeError('Shared My Work: redaction would change a manifest identity');
   }
 }

@@ -72,6 +72,7 @@ class FakeClaudeMem:
                 owner.requests.append({
                     "method": self.command, "path": self.path, "body": body,
                     "authorization": self.headers.get("authorization"),
+                    "token": self.headers.get("x-claude-mem-token"),
                 })
                 if owner.before_reply:
                     owner.before_reply(owner.requests[-1])
@@ -136,6 +137,9 @@ class ProviderTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/observations", "/api/sessions/summarize"])
         init, observation, summary = (r["body"] for r in self.fake.requests)
+        timestamp = init.pop("telemetryPromptEpochMs")
+        self.assertIsInstance(timestamp, int)
+        self.assertGreater(timestamp, 0)
         self.assertEqual(init, {"contentSessionId": "sess-1", "prompt": "Fix the failing login test",
                                 "platformSource": "hermes", "cwd": self.cwd})
         self.assertEqual(observation["tool_name"], "terminal")
@@ -336,6 +340,21 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(self.fake.requests, [])
         provider.shutdown()
 
+    def test_exclusion_patterns_match_like_the_worker(self):
+        # The same rules as src/utils/project-filter.ts isProjectExcluded.
+        for cwd, pattern, excluded in (
+            ("c:\\work\\secret", "C:\\work\\secret", True),
+            ("C:\\work\\Secret", "secret", True),
+            ("c:\\work\\secrets", "C:\\work\\secret", False),
+            ("/work/Secret", "/work/secret", False),
+            ("/work/secret", "/work/secret/**", True),
+            ("/work/private", "/work/**/private", True),
+            ("/work/team/private", "/work/**/private", True),
+            ("/work/notprivate", "/work/**/private", False),
+        ):
+            with self.subTest(cwd=cwd, pattern=pattern):
+                self.assertEqual(client_module.is_project_excluded(cwd, pattern), excluded)
+
     def test_overlapping_sections_are_removed_together(self):
         self.provider.on_turn_start(1, "run it")
         self.provider.record_tool_call("terminal", {}, "<system-reminder><private>a</system-reminder>SECRET</private>ok",
@@ -461,18 +480,33 @@ class TagScanTest(unittest.TestCase):
 class FailSoftTest(unittest.TestCase):
     def test_truncated_http_response_counts_toward_breaker(self):
         transport = client_module.Transport(client_module.Config("http://localhost"))
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(client_module.WORKER_OPENER, "open") as urlopen:
             urlopen.return_value.__enter__.return_value.read.side_effect = client_module.http.client.IncompleteRead(b"", 2)
             for _ in range(client_module.BREAKER_FAILURES):
                 with self.assertRaises(client_module.RequestFailed):
                     transport.worker("GET", "/test")
         self.assertTrue(transport.breaker.open())
 
+    def test_only_the_hosted_server_is_reached_through_the_environment_proxy(self):
+        worker, server, proxy = FakeClaudeMem(), FakeClaudeMem(), FakeClaudeMem()
+        for fake in (worker, server, proxy):
+            self.addCleanup(fake.close)
+        transport = client_module.Transport(client_module.Config(worker.base, server.base, "key", "project"))
+        # urlopen builds its opener, proxies included, on first use and keeps it.
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": proxy.base, "http_proxy": proxy.base,
+                                          "NO_PROXY": "", "no_proxy": ""}), \
+                mock.patch.object(client_module.urllib.request, "_opener", None):
+            transport.worker("POST", "/api/sessions/init", {"prompt": "stays on this machine"})
+            self.assertEqual(proxy.requests, [])
+            self.assertEqual(worker.paths(), ["/api/sessions/init"])
+            transport.server("POST", "/v1/events", {})
+        self.assertEqual(proxy.paths(), [server.base + "/v1/events"])
+
     def test_a_client_error_does_not_open_the_breaker(self):
         # HTTPError subclasses OSError, so a 4xx used to count as a transport
         # failure: three bad requests silenced every later call for 30 seconds.
         transport = client_module.Transport(client_module.Config("http://localhost"))
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(client_module.WORKER_OPENER, "open") as urlopen:
             urlopen.side_effect = urllib.error.HTTPError(
                 "http://localhost/test", 400, "Bad Request", {}, None)
             for _ in range(client_module.BREAKER_FAILURES * 2):
@@ -482,7 +516,7 @@ class FailSoftTest(unittest.TestCase):
 
     def test_a_server_error_still_counts_toward_the_breaker(self):
         transport = client_module.Transport(client_module.Config("http://localhost"))
-        with mock.patch("urllib.request.urlopen") as urlopen:
+        with mock.patch.object(client_module.WORKER_OPENER, "open") as urlopen:
             urlopen.side_effect = urllib.error.HTTPError(
                 "http://localhost/test", 503, "Service Unavailable", {}, None)
             for _ in range(client_module.BREAKER_FAILURES):
@@ -633,6 +667,13 @@ class SettingsTest(unittest.TestCase):
         config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory, "CLAUDE_MEM_WORKER_PORT": "39999"})
         self.assertEqual(config.worker_base, "http://[::1]:39999")
 
+    def test_a_worker_listening_on_every_address_is_reached_on_loopback(self):
+        for host, reached in (("0.0.0.0", "127.0.0.1"), ("::", "[::1]")):
+            with self.subTest(host=host):
+                directory = self.write_settings({"CLAUDE_MEM_WORKER_PORT": "39123", "CLAUDE_MEM_WORKER_HOST": host})
+                config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
+                self.assertEqual(config.worker_base, "http://%s:39123" % reached)
+
     def test_default_port_matches_the_shared_fallback(self):
         directory = self.write_settings({})
         config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
@@ -652,6 +693,34 @@ class SettingsTest(unittest.TestCase):
             for directory, expected_port in cases:
                 with self.subTest(directory=directory):
                     self.assertEqual(client_module.default_worker_port(directory), expected_port)
+
+    def test_the_local_api_token_is_sent_to_the_worker_and_never_to_the_hosted_server(self):
+        worker, server = FakeClaudeMem(), FakeClaudeMem()
+        self.addCleanup(worker.close)
+        self.addCleanup(server.close)
+        directory = self.write_settings({
+            "CLAUDE_MEM_WORKER_PORT": worker.base.rsplit(":", 1)[1], "CLAUDE_MEM_LOCAL_API_TOKEN": " secret ",
+            "CLAUDE_MEM_RUNTIME": "server", "CLAUDE_MEM_SERVER_URL": server.base,
+            "CLAUDE_MEM_SERVER_API_KEY": "k", "CLAUDE_MEM_SERVER_PROJECT_ID": "p"})
+        # The worker reads the token from settings.json alone, so the environment cannot replace it.
+        transport = client_module.Transport(client_module.Config.resolve(
+            {"CLAUDE_MEM_DATA_DIR": directory, "CLAUDE_MEM_LOCAL_API_TOKEN": "from-the-environment"}))
+        transport.worker("POST", "/api/sessions/init", {})
+        transport.server("POST", "/v1/events", {})
+        self.assertEqual([r["token"] for r in worker.requests + server.requests], ["secret", None])
+
+    def test_the_local_api_token_stays_on_this_machine(self):
+        for host, token in (("127.0.0.1", "secret"), ("::1", "secret"), ("localhost", "secret"),
+                            ("worker.example.com", ""), ("127.0.0.1.example.com", ""), ("192.168.1.20", "")):
+            with self.subTest(host=host):
+                directory = self.write_settings({"CLAUDE_MEM_WORKER_HOST": host, "CLAUDE_MEM_LOCAL_API_TOKEN": "secret"})
+                self.assertEqual(client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory}).worker_token, token)
+
+    def test_the_local_api_token_comes_from_the_data_directory_the_home_settings_name(self):
+        redirected = self.write_settings({"CLAUDE_MEM_LOCAL_API_TOKEN": "secret"})
+        home = self.write_settings({"CLAUDE_MEM_DATA_DIR": redirected, "CLAUDE_MEM_LOCAL_API_TOKEN": "stale"})
+        with mock.patch.object(client_module, "data_dir", lambda environ=None: (environ or {}).get("CLAUDE_MEM_DATA_DIR") or home):
+            self.assertEqual(client_module.Config.resolve({}).worker_token, "secret")
 
     def test_server_needs_all_three_settings(self):
         partial = self.write_settings({"CLAUDE_MEM_RUNTIME": "server", "CLAUDE_MEM_SERVER_URL": "https://m.example",
@@ -691,6 +760,20 @@ class CheckoutProjectTest(unittest.TestCase):
         plain = os.path.join(root, "notes")
         os.makedirs(plain)
         self.assertEqual(client_module.checkout_project(plain), "notes")
+
+    def test_a_non_ascii_checkout_keeps_its_name_whatever_the_locale(self):
+        import subprocess
+        root = tempfile.mkdtemp(prefix="hermes-keys-")
+        self.addCleanup(remove_tree, root)
+        inside = os.path.join(root, "проект", "src")
+        os.makedirs(inside)
+        self.git("init", "-q", os.path.dirname(inside))
+        # Windows Python decodes with its code page there already; the C locale does the same elsewhere.
+        env = {**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
+        code = "import client, os; print(ascii(client.checkout_project(os.getcwd())))"
+        found = subprocess.run([sys.executable, "-B", "-c", code], cwd=inside, text=True, capture_output=True,
+                               env={**env, "PYTHONPATH": os.path.join(REPO, "hermes", "claude-mem")})
+        self.assertEqual(found.stdout.strip(), ascii("проект"), found.stderr)
 
     def test_a_cache_entry_expires_at_its_original_deadline(self):
         client_module._PROJECT_KEYS.clear()
@@ -855,6 +938,22 @@ class ServerModeTest(unittest.TestCase):
         self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/events",
                                         "/v1/sessions/srv-2/end"])
         self.assertNotIn("hunter2", json.dumps([r["body"] for r in fake.requests]))
+
+
+class ManifestTests(unittest.TestCase):
+    def test_catalog_validation_can_see_the_registered_hook(self):
+        # Hermes catalog validation reads provides_hooks. The older hooks key is
+        # not enough: a pin that only lists hooks fails admission.
+        manifest = os.path.join(REPO, "hermes", "claude-mem", "plugin.yaml")
+        with open(manifest, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("provides_hooks:\n  - post_tool_call", text)
+        readme = os.path.join(REPO, "hermes", "claude-mem", "README.md")
+        with open(readme, encoding="utf-8") as handle:
+            disclosure = handle.read()
+        self.assertIn("settings.json", disclosure)
+        self.assertIn("git rev-parse", disclosure)
+        self.assertIn("not set `memory.provider`", disclosure)
 
 
 if __name__ == "__main__":

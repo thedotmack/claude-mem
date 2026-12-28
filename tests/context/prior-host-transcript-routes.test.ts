@@ -33,7 +33,7 @@ const fixture = String.raw`
     const team = await repos.teams.create({ name: 'Owned transcript team' });
     const project = await repos.projects.create({ teamId: team.id, name: 'Owned transcript project' });
     const session = await repos.sessions.create({ teamId: team.id, projectId: project.id, externalSessionId: 'prior-host', contentSessionId: 'prior-host', platformSource: 'claude' });
-    await repos.observations.create({ teamId: team.id, projectId: project.id, serverSessionId: session.id, kind: 'discovery', content: 'An observed fact', metadata: { title: 'Observed fact', project: 'project' } });
+    await repos.observations.create({ teamId: team.id, projectId: project.id, serverSessionId: session.id, kind: 'discovery', content: 'An observed fact', metadata: { title: 'Observed fact', project: 'project', concepts: ['how-it-works'] } });
     await repos.auth.createApiKey({ keyHash: createHash('sha256').update('owned-fixture-key').digest('hex'), teamId: team.id, projectId: project.id, actorId: 'owned-fixture-actor', name: 'Owned fixture key', scopes: ['memories:read'] });
     new ServerV1PostgresRoutes({ pool, queueManager: {}, authMode: 'api-key' }).setupRoutes(app);
     runtime = { projectId: project.id, serverSessionId: session.id };
@@ -65,8 +65,16 @@ const fixture = String.raw`
       const { generateServerContextWithStats } = await import('./src/services/context/ContextBuilder.ts');
       const client = new ServerClient({ serverBaseUrl: baseUrl, apiKey: 'owned-fixture-key' });
       const rows = await client.contextObservations({ projectId: runtime.projectId, folderProjects: ['project'] });
-      const result = await generateServerContextWithStats({ runtime: 'server', projectId: runtime.projectId, serverBaseUrl: baseUrl, client }, { projects: ['project'], cwd, session_id: 'current-host' });
-      console.log(JSON.stringify({ text: result.text, host: rows.observations[0].contentSessionId, distinct: runtime.serverSessionId !== 'prior-host' }));
+      const render = session_id => generateServerContextWithStats(
+        { runtime: 'server', projectId: runtime.projectId, serverBaseUrl: baseUrl, client },
+        { projects: ['project'], cwd, session_id },
+      );
+      const prior = await render('current-host');
+      const same = await render('prior-host');
+      console.log(JSON.stringify({
+        text: prior.text, sameSessionText: same.text,
+        host: rows.observations[0].contentSessionId, distinct: runtime.serverSessionId !== 'prior-host',
+      }));
     } else {
       const text = await (await fetch(baseUrl + '/api/context/inject?' + new URLSearchParams({ projects: 'project', cwd, sessionId: 'current-host' }))).text();
       const { emitContextInvalidation } = await import('./src/shared/context-invalidation.ts');
@@ -135,5 +143,8 @@ describe('prior host transcript in production context routes', () => {
     expect(result.distinct).toBe(true);
     expect(result.host).toBe('prior-host');
     expect(result.text).toContain('The prior host response.');
+    // The observation still belongs in the timeline, but a session is never its own prior host.
+    expect(result.sameSessionText).toContain('Observed fact');
+    expect(result.sameSessionText).not.toContain('The prior host response.');
   });
 });

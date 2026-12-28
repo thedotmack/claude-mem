@@ -101,6 +101,20 @@ To enable folder CLAUDE.md generation, edit your settings file:
 | `"false"` (default) | Folder CLAUDE.md generation disabled |
 | `"true"` | Auto-generate folder CLAUDE.md files |
 
+### Only some folders
+
+To keep the files in some folders only, leave the switch off and list those
+folders by project name:
+
+```json
+{
+  "CLAUDE_MEM_FOLDER_MD_PROJECTS": "[\"web\", \"api\"]"
+}
+```
+
+[TeamBrain](/usage/teambrain#add-context-to-shared-folders) fills in this list
+when you choose to add context to a folder you share.
+
 <Tip>
 If the settings file doesn't exist, create it with just the settings you want to change. Claude-mem will use defaults for any missing settings.
 </Tip>

@@ -34,7 +34,7 @@
  * PR #6054.
  */
 import type { spawn } from 'child_process';
-import { randomUUID } from 'crypto';
+import { createHmac, randomUUID } from 'crypto';
 import { statSync } from 'fs';
 import { dirname } from 'path';
 import { stripVTControlCharacters } from 'util';
@@ -52,6 +52,7 @@ import {
   type ConversationContinuation,
   type ConversationContinuationTarget,
   type ConversationOpenedInApp,
+  type ConversationSend,
   type PlatformWithItsOwnApp,
 } from '../../shared/conversation-continuation.js';
 
@@ -219,7 +220,7 @@ export interface ConversationContinuationDependencies {
 }
 
 /** A start or a stop: the exchange it concerns, or one sentence saying why it did not happen. */
-export type ConversationExchangeOrRefusal = { exchange: ConversationContinuation } | { refusalText: string };
+export type ConversationExchangeOrRefusal = { exchange: ConversationContinuation; replayed?: true } | { refusalText: string };
 
 /**
  * Opening a conversation in its app: it opened, with what the command printed as it did, or why it did not, followed by
@@ -468,6 +469,7 @@ export class ConversationContinuationRunner {
    */
   private readonly commandsRunning = new Map<string, RunningCommand>();
   private nextExchangeId = 1;
+  private readonly workerNonce = randomUUID();
   /** Set by close, once the worker has begun to shut down: nothing starts after it. */
   private workerIsShuttingDown = false;
   private readonly dependencies: ConversationContinuationDependencies;
@@ -481,6 +483,14 @@ export class ConversationContinuationRunner {
     return resolveConversationContinuationTarget(platform, conversationSessionId, this.dependencies);
   }
 
+  /**
+   * A restart loses the exchange history. Reject a Send from a previous worker or another conversation instead of
+   * treating an unknown click as new there. This is a precondition, not authorization: every route retains its guards.
+   */
+  sendScope(platform: string, conversationSessionId: string): string {
+    return createHmac('sha256', this.workerNonce).update(conversationKeyFor(platform, conversationSessionId)).digest('hex');
+  }
+
   /** The exchanges sent to this conversation from My Work since the worker started, oldest first. */
   exchanges(platform: string, conversationSessionId: string): ConversationContinuation[] {
     return [...(this.conversations.get(conversationKeyFor(platform, conversationSessionId))?.exchanges ?? [])];
@@ -490,9 +500,20 @@ export class ConversationContinuationRunner {
    * Sends the owner's message to the conversation as one turn, and answers with the running exchange without waiting
    * for the turn to end; `onChange` hears it again when it ends. A refusal starts nothing.
    */
-  async start(platform: string, conversationSessionId: string, ownerMessage: string): Promise<ConversationExchangeOrRefusal> {
+  async start(platform: string, conversationSessionId: string, ownerMessage: string, send?: ConversationSend): Promise<ConversationExchangeOrRefusal> {
     if (this.workerIsShuttingDown) return { refusalText: SHUTTING_DOWN_REFUSAL };
     const conversationKey = conversationKeyFor(platform, conversationSessionId);
+    if (send) {
+      if (send.scope !== this.sendScope(platform, conversationSessionId)) {
+        return { refusalText: 'The worker or conversation changed. Reopen the conversation and check its latest turn before sending again.' };
+      }
+      // A lost acknowledgement can be followed by a second click even after the CLI exits. Return its current
+      // exchange, including a failure, without a new detection, turn or event. A new click can repeat the same words.
+      const existing = this.conversations.get(conversationKey)?.exchanges.find(exchange => exchange.sendId === send.id);
+      if (existing) return existing.ownerMessage === ownerMessage
+        ? { exchange: existing, replayed: true }
+        : { refusalText: 'That Send already belongs to a different message.' };
+    }
     // One turn per conversation at a time. Claude Code's sessions docs ("Branch a session"): when two `claude -p` runs
     // resume the same session at once, both write to one transcript, and messages from one of them can be missing.
     if (this.conversations.get(conversationKey)?.runningTurnController || this.conversationKeysBeingStarted.has(conversationKey)) {
@@ -521,6 +542,7 @@ export class ConversationContinuationRunner {
 
     const exchange: ConversationContinuation = {
       exchangeId: this.nextExchangeId++,
+      ...(send && { sendId: send.id }),
       platform: continuablePlatform,
       conversationSessionId,
       state: 'running',

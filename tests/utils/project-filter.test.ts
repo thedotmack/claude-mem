@@ -1,7 +1,9 @@
 
-import { describe, it, expect } from 'bun:test';
+import { afterAll, beforeAll, describe, it, expect } from 'bun:test';
 import { isProjectExcluded, matchesAnyGlob } from '../../src/utils/project-filter.js';
-import { homedir } from 'os';
+import { homedir, tmpdir } from 'os';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'fs';
+import { join } from 'path';
 
 describe('Project Filter', () => {
   describe('isProjectExcluded', () => {
@@ -9,6 +11,24 @@ describe('Project Filter', () => {
       it('returns false for empty pattern string', () => {
         expect(isProjectExcluded('/Users/test/project', '')).toBe(false);
         expect(isProjectExcluded('/Users/test/project', '   ')).toBe(false);
+      });
+    });
+
+    describe('with Windows path casing', () => {
+      it('excludes the same folder when the host reports another casing', () => {
+        expect(isProjectExcluded('c:\\work\\secret', 'C:\\work\\secret')).toBe(true);
+        expect(isProjectExcluded('C:/Work/Secret', 'c:/work/secret')).toBe(true);
+        expect(isProjectExcluded('c:\\work\\secret\\api', 'C:\\work\\secret\\**')).toBe(true);
+        expect(isProjectExcluded('c:\\work\\secret', 'C:\\work\\secret\\**')).toBe(true);
+        expect(isProjectExcluded('C:\\work\\Secret', 'secret')).toBe(true);
+        expect(matchesAnyGlob('c:\\work\\secret', ['C:\\work\\*'])).toBe(true);
+        expect(isProjectExcluded('c:\\work\\secrets', 'C:\\work\\secret')).toBe(false);
+      });
+
+      it('keeps POSIX paths and project names case-sensitive', () => {
+        expect(isProjectExcluded('/work/Secret', '/work/secret')).toBe(false);
+        expect(isProjectExcluded('/work/Secret', 'secret')).toBe(false);
+        expect(isProjectExcluded('Secret', 'secret')).toBe(false);
       });
     });
 
@@ -22,6 +42,69 @@ describe('Project Filter', () => {
         expect(isProjectExcluded('/tmp/secret', '/tmp/secret/')).toBe(true);
         expect(isProjectExcluded(`${homedir()}/work/client`, '~/work/client/')).toBe(true);
         expect(isProjectExcluded('/tmp/public', '/tmp/secret/')).toBe(false);
+      });
+    });
+
+    describe('with trailing slashes on paths', () => {
+      it('matches non-existent, relative, and Unicode paths with trailing slashes', () => {
+        expect(isProjectExcluded('/old/secret/', '/old/secret')).toBe(true);
+        expect(isProjectExcluded('/old/secret/', '/old/secret/')).toBe(true);
+        expect(isProjectExcluded('/old/secret///', '/old/secret')).toBe(true);
+        expect(isProjectExcluded('/old/secret/', '/old/*')).toBe(true);
+        expect(isProjectExcluded('foo/bar/', 'foo/bar')).toBe(true);
+        expect(isProjectExcluded('/workspace/中文目录/', '/workspace/中文目录')).toBe(true);
+        expect(isProjectExcluded('/workspace/client-🧪/', '/workspace/client-?')).toBe(true);
+        expect(matchesAnyGlob('/old/secret/', ['/old/secret'])).toBe(true);
+        expect(matchesAnyGlob('/old/secret/', ['/old/*'])).toBe(true);
+
+        expect(isProjectExcluded('/old/secret-copy/', '/old/secret')).toBe(false);
+        expect(isProjectExcluded('/old/a/b/', '/old/*')).toBe(false);
+        expect(isProjectExcluded('/old/', '/old/*')).toBe(false);
+      });
+
+      it('excludes an existing symlinked project directory passed with a trailing slash', () => {
+        const tempRoot = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-symlink-slash-')));
+        try {
+          const workDir = join(tempRoot, 'work');
+          const externalTarget = join(tempRoot, 'external', 'client');
+          const linkedProject = join(workDir, 'client');
+          mkdirSync(workDir, { recursive: true });
+          mkdirSync(externalTarget, { recursive: true });
+          symlinkSync(externalTarget, linkedProject, 'junction');
+
+          expect(isProjectExcluded(`${linkedProject}/`, `${workDir}/*`)).toBe(true);
+          expect(matchesAnyGlob(`${linkedProject}/`, [`${workDir}/*`])).toBe(true);
+          expect(isProjectExcluded(`${linkedProject}/nested/`, `${workDir}/*`)).toBe(false);
+        } finally {
+          rmSync(tempRoot, { recursive: true, force: true });
+        }
+      });
+
+      it('preserves POSIX roots, Windows drive roots, and UNC share paths', () => {
+        expect(isProjectExcluded('/', '/')).toBe(true);
+        expect(isProjectExcluded('///', '/')).toBe(true);
+        expect(isProjectExcluded('/', '///')).toBe(true);
+        expect(isProjectExcluded('', '/')).toBe(false);
+        expect(isProjectExcluded('/', '/*')).toBe(true);
+        expect(isProjectExcluded('/', '/**')).toBe(true);
+        expect(isProjectExcluded('/tmp/', '/')).toBe(false);
+
+        expect(isProjectExcluded('C:\\', 'C:\\')).toBe(true);
+        expect(isProjectExcluded('C:\\', 'C:/')).toBe(true);
+        expect(isProjectExcluded('C://', 'C:\\')).toBe(true);
+        expect(isProjectExcluded('C:', 'C:\\')).toBe(false);
+        expect(isProjectExcluded('/work/C:', 'C:\\')).toBe(false);
+        expect(isProjectExcluded('C:\\', 'C:/*')).toBe(true);
+        expect(isProjectExcluded('C:\\', 'C:\\**')).toBe(true);
+        expect(isProjectExcluded('C:\\work\\secret\\', 'C:\\work\\secret')).toBe(true);
+        expect(isProjectExcluded('c:\\work\\secret\\', 'C:\\work\\*')).toBe(true);
+        expect(isProjectExcluded('C:\\work', 'C:\\')).toBe(false);
+
+        expect(isProjectExcluded('\\\\server\\share\\secret\\', '\\\\server\\share\\secret')).toBe(true);
+        expect(isProjectExcluded('\\\\server\\share\\secret\\', '\\\\server\\share\\*')).toBe(true);
+        expect(isProjectExcluded('\\\\server\\share\\', '\\\\server\\share')).toBe(true);
+        expect(isProjectExcluded('\\\\server\\share\\', '\\\\server\\share\\**')).toBe(true);
+        expect(isProjectExcluded('\\\\server\\share\\secret', '\\\\server\\share\\')).toBe(false);
       });
     });
 
@@ -190,6 +273,81 @@ describe('Project Filter', () => {
         expect(isProjectExcluded('/tmp/scratch', patterns)).toBe(true);
         expect(isProjectExcluded('/var/tmp/test', patterns)).toBe(true);
         expect(isProjectExcluded('/home/user/tmp', patterns)).toBe(false);
+      });
+    });
+
+    describe('with symlinked paths (macOS /tmp -> /private/tmp)', () => {
+      let root: string;
+      let alias: string;
+      let realDir: string;
+
+      beforeAll(() => {
+        root = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-project-filter-')));
+        realDir = join(root, 'private-tmp');
+        mkdirSync(join(realDir, 'scratch', 'nested'), { recursive: true });
+        mkdirSync(join(root, 'sibling', 'deep'), { recursive: true });
+        alias = join(root, 'tmp');
+        // A junction on Windows, which needs no extra rights there; a plain symlink elsewhere.
+        symlinkSync(realDir, alias, 'junction');
+      });
+
+      afterAll(() => {
+        rmSync(root, { recursive: true, force: true });
+      });
+
+      it('excludes the resolved hook path when the pattern spells the symlink', () => {
+        // macOS hooks receive the realpath: /private/tmp/scratch for a session
+        // started in /tmp/scratch. `/tmp/*` must still exclude it.
+        expect(isProjectExcluded(join(realDir, 'scratch'), `${alias}/*`)).toBe(true);
+        expect(isProjectExcluded(join(realDir, 'scratch', 'nested'), `${alias}/**`)).toBe(true);
+        expect(matchesAnyGlob(join(realDir, 'scratch'), [`${alias}/*`])).toBe(true);
+      });
+
+      it('excludes the symlink path when the pattern spells the resolved path', () => {
+        expect(isProjectExcluded(join(alias, 'scratch'), `${realDir}/*`)).toBe(true);
+        expect(isProjectExcluded(alias, realDir)).toBe(true);
+        expect(matchesAnyGlob(join(alias, 'scratch'), [`${realDir}/*`])).toBe(true);
+      });
+
+      it('excludes the folder itself when the pattern is the symlink without a wildcard', () => {
+        expect(isProjectExcluded(realDir, alias)).toBe(true);
+        expect(isProjectExcluded(alias, alias)).toBe(true);
+      });
+
+      it('keeps wildcard directory boundaries when matching through the symlink', () => {
+        expect(isProjectExcluded(join(realDir, 'scratch', 'nested'), `${alias}/*`)).toBe(false);
+        expect(isProjectExcluded(realDir, `${alias}/*`)).toBe(false);
+      });
+
+      it('does not exclude a sibling of the symlink target', () => {
+        expect(isProjectExcluded(join(root, 'sibling'), `${alias}/*`)).toBe(false);
+        expect(isProjectExcluded(join(root, 'sibling', 'deep'), `${alias}/**`)).toBe(false);
+        expect(matchesAnyGlob(join(root, 'sibling', 'deep'), [`${alias}/**`])).toBe(false);
+      });
+
+      it('excludes a child of the symlink target that does not exist yet', () => {
+        expect(isProjectExcluded(join(realDir, 'gone'), `${alias}/*`)).toBe(true);
+      });
+
+      it('excludes nothing when neither the pattern nor the path exists', () => {
+        expect(isProjectExcluded(join(root, 'gone'), `${root}/nowhere/*`)).toBe(false);
+        expect(isProjectExcluded(join(root, 'gone'), `${root}/nowhere`)).toBe(false);
+      });
+
+      // Windows does not allow `?` or `*` in a folder name.
+      it.skipIf(process.platform === 'win32')('never reads a wildcard character in the symlink target as a wildcard', () => {
+        for (const [targetName, unrelatedName] of [['client?', 'clientA'], ['team*', 'teamwork']] as const) {
+          const target = join(root, targetName);
+          const unrelated = join(root, unrelatedName);
+          const link = join(root, `link-to-${unrelatedName}`);
+          mkdirSync(target);
+          mkdirSync(join(unrelated, 'project'), { recursive: true });
+          symlinkSync(target, link);
+
+          expect(isProjectExcluded(join(unrelated, 'project'), `${link}/*`)).toBe(false);
+          expect(isProjectExcluded(join(unrelated, 'project'), `${link}/**`)).toBe(false);
+          expect(isProjectExcluded(unrelated, link)).toBe(false);
+        }
       });
     });
   });

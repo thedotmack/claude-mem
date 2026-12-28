@@ -49,6 +49,7 @@ import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { checkCloudSyncHubUrl, isCloudSyncConfigured } from '../../shared/cloud-sync-hub-url.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { readSyncErrorBody, readSyncJson } from './http-body.js';
 import { isSharedWorkList, sharedWorkListSql } from '../work-view/shared-records.mjs';
 import {
   assertCanonicalDecimal,
@@ -62,10 +63,27 @@ import {
   type CanonicalMutation,
   type ContentKind,
 } from './CanonicalContent.js';
-import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER } from './sync-capabilities.js';
+import {
+  HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY, SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER, TOP_OF_MIND_OBSERVATIONS_CAPABILITY,
+  topOfMindObservationPushGateSql,
+} from './sync-capabilities.js';
+import { TOP_OF_MIND_PROJECT } from '../work-view/top-of-mind-lists.mjs';
 import { PROMPT_TEXT_COLUMNS_SQL, clampPromptTextForSync } from './prompt-text-clamp.js';
+import { decodeLegacyListValue } from './string-list-field.js';
 import { SyncHistoryScopeReader } from './SyncHistoryScopeReader.js';
-import { SyncQueueEvidenceReader, type SyncQueueEvidenceSnapshot, type SyncQueueFlags } from './SyncQueueEvidence.js';
+import {
+  accountAllowedNativeSql,
+  frozenAccountAllowedSql,
+  hasSqliteTable,
+  ownedByActiveAccountSql,
+  parseUploadAfterEpochMs,
+  readAccountUploadAfterEpochMs,
+  SyncQueueEvidenceReader,
+  type SyncQueueEvidenceSnapshot,
+  type SyncQueueFlags,
+} from './SyncQueueEvidence.js';
+import { recordEntityHeadsCleared } from './entity-heads-cleared.js';
+import { asMs } from '../telemetry/common.js';
 import { SyncRecovery, type RecoveryItem } from './SyncRecovery.js';
 import { reservedRepair } from './SyncRepairReservation.js';
 import { affectedByMutationSql, FROZEN_SCOPE, HEAD_MUTATION_SQL, mutationPrerequisiteSql, nativeScope, PENDING_MUTATIONS_SQL, type MutationBlockage } from './SyncScheduling.js';
@@ -302,6 +320,287 @@ const TABLE_BY_KIND: Record<RowKind, string> = {
   work_state: 'work_state_entries',
 };
 
+const KIND_BY_TABLE: Record<string, RowKind> = {
+  observations: 'observation',
+  session_summaries: 'summary',
+  user_prompts: 'prompt',
+  work_state_entries: 'work_state',
+};
+
+const ACCOUNT_ISOLATION_TARGETS: ReadonlyArray<{ kind: RowKind; table: string }> = [
+  { kind: 'observation', table: 'observations' },
+  { kind: 'summary', table: 'session_summaries' },
+  { kind: 'prompt', table: 'user_prompts' },
+  { kind: 'work_state', table: 'work_state_entries' },
+];
+
+export interface AccountBoundaryReconcileInput {
+  userId: string;
+  uploadAfterEpochMs: number | null;
+  detectUserChange?: boolean;
+  now?: () => number;
+}
+
+export interface AccountBoundaryReconcileResult {
+  triggered: boolean;
+  userChanged: boolean;
+  epochTriggered: boolean;
+  excludedRows: number;
+}
+
+function maxNativeCreatedAtEpochMs(db: Database): number | null {
+  let maxMs: number | null = null;
+  for (const { table } of ACCOUNT_ISOLATION_TARGETS) {
+    if (!hasSqliteTable(db, table)) continue;
+    const row = db.prepare(
+      `SELECT MAX(${asMs('created_at_epoch')}) AS max_ms FROM ${table} WHERE origin_device_id IS NULL`
+    ).get() as { max_ms: number | null } | undefined;
+    if (typeof row?.max_ms === 'number' && Number.isFinite(row.max_ms)) {
+      maxMs = maxMs === null ? row.max_ms : Math.max(maxMs, row.max_ms);
+    }
+  }
+  return maxMs;
+}
+
+export function reconcileSyncAccountBoundary(
+  db: Database,
+  input: AccountBoundaryReconcileInput,
+): AccountBoundaryReconcileResult {
+  const userId = input.userId.trim();
+  if (!userId || !hasSqliteTable(db, 'sync_state')) {
+    return { triggered: false, userChanged: false, epochTriggered: false, excludedRows: 0 };
+  }
+  const tx = db.transaction((): AccountBoundaryReconcileResult => {
+    const storedUserRow = db.prepare(
+      "SELECT v FROM sync_state WHERE k = 'account_user_id'"
+    ).get() as { v: string } | undefined;
+    const storedUserId = storedUserRow?.v?.trim() || null;
+
+    const storedEpochRow = db.prepare(
+      "SELECT v FROM sync_state WHERE k = 'account_upload_after_epoch' AND v GLOB '[0-9]*' AND v NOT GLOB '*[^0-9]*'"
+    ).get() as { v: string } | undefined;
+    const storedUploadAfterMs = parseUploadAfterEpochMs(storedEpochRow?.v);
+
+    const userChanged = input.detectUserChange === true && storedUserId !== null && storedUserId !== userId;
+    const epochTriggered = input.uploadAfterEpochMs !== null
+      && (storedUploadAfterMs === null || storedUploadAfterMs < input.uploadAfterEpochMs);
+
+    if (!userChanged && !epochTriggered) {
+      if (input.detectUserChange === true && storedUserId === null) {
+        db.prepare(`
+          INSERT INTO sync_state (k, v) VALUES ('account_user_id', ?)
+          ON CONFLICT(k) DO UPDATE SET v = excluded.v
+        `).run(userId);
+      }
+      return { triggered: false, userChanged: false, epochTriggered: false, excludedRows: 0 };
+    }
+
+    const now = (input.now ?? Date.now)();
+    const epochScopedOnly = !userChanged && input.uploadAfterEpochMs !== null;
+    const epochClause = epochScopedOnly ? ` AND ${asMs('created_at_epoch')} <= ?` : '';
+    const epochArgs = epochScopedOnly ? [input.uploadAfterEpochMs!] : [];
+
+    // An unsent row is held for the account it was written under. It is stamped meanwhile, so an older
+    // worker that does not know this table cannot send it. A row already excluded keeps its owner.
+    let excludedRows = 0;
+    for (const { kind, table } of ACCOUNT_ISOLATION_TARGETS) {
+      if (!hasSqliteTable(db, table)) continue;
+      const inserted = db.prepare(`
+        INSERT INTO sync_account_exclusions (kind, origin_local_id, through_rev, owner_user_id, held)
+        SELECT ?, CAST(id AS TEXT), CAST(sync_rev AS TEXT), CASE WHEN synced_at IS NULL THEN ? END,
+          synced_at IS NULL AND ? IS NOT NULL
+        FROM ${table}
+        WHERE origin_device_id IS NULL${epochClause}
+        ON CONFLICT(kind, origin_local_id) DO UPDATE SET
+          through_rev = CASE
+            WHEN LENGTH(excluded.through_rev) > LENGTH(sync_account_exclusions.through_rev)
+              OR (LENGTH(excluded.through_rev) = LENGTH(sync_account_exclusions.through_rev)
+                  AND excluded.through_rev > sync_account_exclusions.through_rev)
+            THEN excluded.through_rev
+            ELSE sync_account_exclusions.through_rev
+          END,
+          held = sync_account_exclusions.held OR (excluded.held AND excluded.owner_user_id = sync_account_exclusions.owner_user_id)
+      `).run(kind, storedUserId, storedUserId, ...epochArgs);
+      excludedRows += inserted.changes;
+
+      db.prepare(`
+        UPDATE ${table} SET synced_at = ?
+        WHERE origin_device_id IS NULL AND synced_at IS NULL${epochClause}
+      `).run(now, ...epochArgs);
+    }
+
+    if (hasSqliteTable(db, 'sync_outbox')) {
+      if (userChanged) {
+        db.prepare('DELETE FROM sync_outbox').run();
+      } else {
+        db.prepare(`DELETE FROM sync_outbox WHERE ${asMs('created_at_epoch')} <= ?`).run(input.uploadAfterEpochMs!);
+      }
+    }
+
+    if (hasSqliteTable(db, 'sync_content_outbox')) {
+      if (userChanged) {
+        db.prepare('DELETE FROM sync_content_outbox').run();
+      } else {
+        db.prepare(`
+          DELETE FROM sync_content_outbox
+          WHERE EXISTS (
+            SELECT 1 FROM sync_account_exclusions AS acct
+            WHERE acct.kind = sync_content_outbox.kind
+              AND acct.origin_local_id = sync_content_outbox.origin_local_id
+              AND (
+                LENGTH(acct.through_rev) > LENGTH(sync_content_outbox.entity_rev)
+                OR (
+                  LENGTH(acct.through_rev) = LENGTH(sync_content_outbox.entity_rev)
+                  AND acct.through_rev >= sync_content_outbox.entity_rev
+                )
+              )
+          )
+          OR (deleted = 1 AND ${asMs('created_at_epoch')} <= ?)
+        `).run(input.uploadAfterEpochMs!);
+      }
+    }
+
+    if (hasSqliteTable(db, 'sync_entity_heads')) {
+      db.prepare('DELETE FROM sync_entity_heads').run();
+      // Rows acknowledged before now keep no head; top-of-mind doc-id lookups hash only those.
+      recordEntityHeadsCleared(db, now);
+    }
+
+    db.prepare(`
+      DELETE FROM sync_state
+      WHERE k IN ('epoch', 'cursor', 'restore_catch_up', 'top_of_mind_catch_up', 'work_state_set_aside_replayed')
+         OR k LIKE 'parked_title:%'
+    `).run();
+
+    if (hasSqliteTable(db, 'sync_recovery_items')) {
+      if (userChanged) {
+        db.prepare(`
+          UPDATE sync_recovery_items
+          SET status = 'superseded', detail = 'account_switched', updated_at_epoch = ?
+          WHERE status IN ('selected', 'queued')
+        `).run(now);
+      } else {
+        db.prepare(`
+          UPDATE sync_recovery_items
+          SET status = 'superseded', detail = 'account_switched', updated_at_epoch = ?
+          WHERE status IN ('selected', 'queued')
+            AND (
+              EXISTS (
+                SELECT 1 FROM sync_account_exclusions AS acct
+                WHERE acct.kind = sync_recovery_items.kind
+                  AND acct.origin_local_id = sync_recovery_items.origin_local_id
+              )
+              ${hasSqliteTable(db, 'sync_recovery_jobs')
+                ? 'OR job_id IN (SELECT id FROM sync_recovery_jobs WHERE created_at_epoch <= ?)'
+                : ''}
+            )
+        `).run(...(hasSqliteTable(db, 'sync_recovery_jobs') ? [now, input.uploadAfterEpochMs!] : [now]));
+      }
+    }
+
+    if (hasSqliteTable(db, 'sync_recovery_jobs')) {
+      if (userChanged) {
+        db.prepare(`
+          UPDATE sync_recovery_jobs
+          SET status = 'cancelled', pause_reason = 'account_switched', updated_at_epoch = ?
+          WHERE status IN ('paused', 'running')
+        `).run(now);
+      } else {
+        db.prepare(`
+          UPDATE sync_recovery_jobs
+          SET status = 'cancelled', pause_reason = 'account_switched', updated_at_epoch = ?
+          WHERE status IN ('paused', 'running')
+            AND (
+              created_at_epoch <= ?
+              OR NOT EXISTS (
+                SELECT 1 FROM sync_recovery_items i
+                WHERE i.job_id = sync_recovery_jobs.id AND i.status IN ('selected', 'queued')
+              )
+            )
+        `).run(now, input.uploadAfterEpochMs!);
+      }
+    }
+
+    if (hasSqliteTable(db, 'sync_conflict_repairs')) {
+      if (userChanged) {
+        db.prepare('DELETE FROM sync_conflict_repairs').run();
+      } else {
+        db.prepare('DELETE FROM sync_conflict_repairs WHERE created_at <= ?').run(input.uploadAfterEpochMs!);
+      }
+    }
+
+    if (hasSqliteTable(db, 'sync_repair_reservations') && userChanged) {
+      db.prepare('DELETE FROM sync_repair_reservations').run();
+    }
+
+    if (hasSqliteTable(db, 'media_attachments')) {
+      const mediaCols = new Set(
+        (db.query('PRAGMA table_info(media_attachments)').all() as Array<{ name: string }>).map(col => col.name)
+      );
+      const originFilter = mediaCols.has('origin') ? "origin = 'native' AND " : '';
+      const errorFilter = mediaCols.has('upload_error')
+        ? " OR (upload_state = 'failed' AND upload_error IN ('retry_limit', 'account_frozen'))"
+        : '';
+      const setError = mediaCols.has('upload_error') ? ", upload_error = 'account_switched'" : '';
+      const createdFilter = userChanged ? '' : ' AND created_at <= ?';
+      const mediaArgs = userChanged ? [] : [input.uploadAfterEpochMs!];
+      db.prepare(`
+        UPDATE media_attachments
+        SET upload_state = 'cancelled'${setError}
+        WHERE ${originFilter}(upload_state = 'pending'${errorFilter})${createdFilter}
+      `).run(...mediaArgs);
+    }
+
+    if (hasSqliteTable(db, 'media_cloud_deletions')) {
+      if (userChanged) {
+        db.prepare('DELETE FROM media_cloud_deletions').run();
+      } else {
+        db.prepare('DELETE FROM media_cloud_deletions WHERE queued_at <= ?').run(input.uploadAfterEpochMs!);
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO sync_state (k, v) VALUES ('account_user_id', ?)
+      ON CONFLICT(k) DO UPDATE SET v = excluded.v
+    `).run(userId);
+
+    // The account that is active now gets back what it had not sent before it was switched away.
+    for (const { kind, table } of ACCOUNT_ISOLATION_TARGETS) {
+      if (!hasSqliteTable(db, table)) continue;
+      db.prepare(`
+        UPDATE ${table} SET synced_at = NULL
+        WHERE origin_device_id IS NULL AND id IN (
+          SELECT CAST(origin_local_id AS INTEGER) FROM sync_account_exclusions
+          WHERE kind = ? AND owner_user_id = ? AND held = 1
+        )
+      `).run(kind, userId);
+    }
+    db.prepare('UPDATE sync_account_exclusions SET held = 0 WHERE owner_user_id = ? AND held = 1').run(userId);
+
+    let nextUploadAfterMs: number | null = input.uploadAfterEpochMs;
+    if (nextUploadAfterMs === null && userChanged) {
+      nextUploadAfterMs = maxNativeCreatedAtEpochMs(db);
+    }
+    if (nextUploadAfterMs !== null) {
+      const persisted = storedUploadAfterMs === null
+        ? nextUploadAfterMs
+        : Math.max(storedUploadAfterMs, nextUploadAfterMs);
+      db.prepare(`
+        INSERT INTO sync_state (k, v) VALUES ('account_upload_after_epoch', ?)
+        ON CONFLICT(k) DO UPDATE SET v = excluded.v
+      `).run(String(persisted));
+    }
+
+    logger.info('CLOUD_SYNC', 'Reconciled local sync boundary on account switch', {
+      userChanged,
+      epochTriggered,
+      excludedRows,
+    });
+    return { triggered: true, userChanged, epochTriggered, excludedRows };
+  });
+  return tx.immediate();
+}
+
 interface KindSpec {
   kind: RowKind;
   localTable: string;
@@ -329,16 +628,20 @@ function decimalPayload(value: unknown, name: string, nullable = false): string 
   return String(value);
 }
 
-function jsonPayloadColumn(value: unknown, name: string, expected: 'array' | 'object'): unknown {
+function jsonPayloadColumn(value: unknown, name: string, expected: 'array' | 'object' | 'observation-list'): unknown {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'string') {
     throw new Error(`cloud sync canonical payload: ${name} must be stored JSON text`);
   }
   let parsed: unknown;
   try { parsed = JSON.parse(value); } catch {
+    if (expected === 'observation-list') return decodeLegacyListValue(value);
     throw new Error(`cloud sync canonical payload: ${name} is not valid JSON`);
   }
-  if (expected === 'array' && !Array.isArray(parsed)) {
+  if (expected === 'observation-list' && !Array.isArray(parsed)) {
+    return decodeLegacyListValue(value, parsed);
+  }
+  if (expected !== 'object' && !Array.isArray(parsed)) {
     throw new Error(`cloud sync canonical payload: ${name} must decode to an array`);
   }
   if (expected === 'object' && (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))) {
@@ -347,7 +650,7 @@ function jsonPayloadColumn(value: unknown, name: string, expected: 'array' | 'ob
   return parsed;
 }
 
-const contentKindSpecs = (accountSql?: string): KindSpec[] => [
+const contentKindSpecs = (accountSql?: string, exclusions?: Record<RowKind, string>): KindSpec[] => [
   {
     kind: 'observation',
     localTable: 'observations',
@@ -359,6 +662,7 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
         metadata, merged_into_project, created_at, created_at_epoch
       FROM observations
       WHERE synced_at IS NULL AND origin_device_id IS NULL
+        AND ${exclusions?.observation ?? '1'}
       ORDER BY id LIMIT ?`,
     selectOneSql: `
       SELECT CAST(id AS TEXT) AS id, CAST(sync_rev AS TEXT) AS sync_rev,
@@ -367,7 +671,8 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
         discovery_tokens, content_hash, generated_by_model, agent_type, agent_id,
         metadata, merged_into_project, created_at, created_at_epoch
       FROM observations
-      WHERE id = ? AND origin_device_id IS NULL`,
+      WHERE id = ? AND origin_device_id IS NULL
+        AND ${exclusions?.observation ?? '1'}`,
     toBody: (r) => ({
       memory_session_id: r.memory_session_id ?? null,
       project: r.project ?? 'unknown',
@@ -375,9 +680,9 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
       type: r.type ?? null,
       title: r.title ?? null,
       subtitle: r.subtitle ?? null,
-      facts: jsonPayloadColumn(r.facts, 'facts', 'array'),
+      facts: jsonPayloadColumn(r.facts, 'facts', 'observation-list'),
       narrative: r.narrative ?? null,
-      concepts: jsonPayloadColumn(r.concepts, 'concepts', 'array'),
+      concepts: jsonPayloadColumn(r.concepts, 'concepts', 'observation-list'),
       files_read: jsonPayloadColumn(r.files_read, 'files_read', 'array'),
       files_modified: jsonPayloadColumn(r.files_modified, 'files_modified', 'array'),
       prompt_number: decimalPayload(r.prompt_number, 'prompt_number', true),
@@ -402,6 +707,7 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
         discovery_tokens, merged_into_project, created_at, created_at_epoch
       FROM session_summaries
       WHERE synced_at IS NULL AND origin_device_id IS NULL
+        AND ${exclusions?.summary ?? '1'}
       ORDER BY id LIMIT ?`,
     selectOneSql: `
       SELECT CAST(id AS TEXT) AS id, CAST(sync_rev AS TEXT) AS sync_rev,
@@ -409,7 +715,8 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
         completed, next_steps, files_read, files_edited, notes, prompt_number,
         discovery_tokens, merged_into_project, created_at, created_at_epoch
       FROM session_summaries
-      WHERE id = ? AND origin_device_id IS NULL`,
+      WHERE id = ? AND origin_device_id IS NULL
+        AND ${exclusions?.summary ?? '1'}`,
     toBody: (r) => ({
       memory_session_id: r.memory_session_id ?? null,
       project: r.project ?? 'unknown',
@@ -456,6 +763,7 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
         s.platform_source AS platform_source
       FROM user_prompts up LEFT JOIN sdk_sessions s ON up.session_db_id = s.id
       WHERE up.synced_at IS NULL AND up.origin_device_id IS NULL AND ${syncablePromptSql('up.native_prompt_id', accountSql)}
+        AND ${exclusions?.prompt ?? '1'}
       ORDER BY up.id LIMIT ?`,
     selectOneSql: `
       SELECT CAST(up.id AS TEXT) AS id, CAST(up.sync_rev AS TEXT) AS sync_rev,
@@ -465,7 +773,8 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
         s.memory_session_id AS memory_session_id, s.project AS project,
         s.platform_source AS platform_source
       FROM user_prompts up LEFT JOIN sdk_sessions s ON up.session_db_id = s.id
-      WHERE up.id = ? AND up.origin_device_id IS NULL AND ${syncablePromptSql('up.native_prompt_id', accountSql)}`,
+      WHERE up.id = ? AND up.origin_device_id IS NULL AND ${syncablePromptSql('up.native_prompt_id', accountSql)}
+        AND ${exclusions?.prompt ?? '1'}`,
     toBody: (r) => ({
       content_session_id: r.content_session_id ?? null,
       prompt_number: decimalPayload(r.prompt_number, 'prompt_number'),
@@ -490,12 +799,14 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
       FROM work_state_entries
       WHERE synced_at IS NULL AND origin_device_id IS NULL
         AND (? = 1 OR NOT ${sharedWorkListSql('list_name')})
+        AND ${exclusions?.work_state ?? '1'}
       ORDER BY id LIMIT ?`,
     selectOneSql: `
       SELECT CAST(id AS TEXT) AS id, CAST(sync_rev AS TEXT) AS sync_rev,
         project, list_name, fields, created_at, created_at_epoch
       FROM work_state_entries
-      WHERE id = ? AND origin_device_id IS NULL`,
+      WHERE id = ? AND origin_device_id IS NULL
+        AND ${exclusions?.work_state ?? '1'}`,
     toBody: (r) => ({
       project: r.project ?? 'unknown',
       list_name: r.list_name ?? null,
@@ -506,17 +817,58 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
   },
 ];
 
-/** Shared recovery/repair reader uses precisely the normal upload canonical mapping. */
-export const CONTENT_KIND_SPECS = contentKindSpecs();
-export function nativeContentSpec(db: Database, kind: ContentKind, account?: string) {
-  const specs = kind === 'prompt' ? contentKindSpecs(workspaceAccountSql(db, account)) : CONTENT_KIND_SPECS;
+function accountExclusionsForDb(
+  db: Database,
+  uploadAfterEpochMs: number | null,
+  applyTopOfMindPushGate = true,
+): Record<RowKind, string> {
+  return {
+    observation: accountAllowedNativeSql(db, 'observation', 'observations', uploadAfterEpochMs, applyTopOfMindPushGate),
+    summary: accountAllowedNativeSql(db, 'summary', 'session_summaries', uploadAfterEpochMs),
+    prompt: accountAllowedNativeSql(db, 'prompt', 'up', uploadAfterEpochMs),
+    work_state: accountAllowedNativeSql(db, 'work_state', 'work_state_entries', uploadAfterEpochMs),
+  };
+}
+
+/**
+ * Shared recovery/repair reader uses precisely the normal upload canonical
+ * mapping, with the one gate every observation reader carries: top-of-mind
+ * observations wait until the hub holds them back from older clients.
+ */
+export const CONTENT_KIND_SPECS = contentKindSpecs(undefined, {
+  observation: topOfMindObservationPushGateSql('observations.project'),
+  summary: '1',
+  prompt: '1',
+  work_state: '1',
+});
+export function nativeContentSpec(
+  db: Database,
+  kind: ContentKind,
+  account?: string,
+  uploadAfterEpochMs?: number | null,
+  applyTopOfMindPushGate = true,
+) {
+  const effectiveUploadAfterMs = readAccountUploadAfterEpochMs(
+    db,
+    uploadAfterEpochMs == null ? undefined : String(uploadAfterEpochMs),
+  );
+  const exclusions = accountExclusionsForDb(db, effectiveUploadAfterMs, applyTopOfMindPushGate);
+  const specs = contentKindSpecs(kind === 'prompt' ? workspaceAccountSql(db, account) : undefined, exclusions);
   const spec = specs.find(item => item.kind === kind);
   if (!spec) throw new Error('Unsupported content kind');
   return spec;
 }
 
-export function getNativeContentOperation(db: Database, kind: ContentKind, id: string, deviceId: string, revision?: string, account?: string) {
-  const spec = nativeContentSpec(db, kind, account);
+export function getNativeContentOperation(
+  db: Database,
+  kind: ContentKind,
+  id: string,
+  deviceId: string,
+  revision?: string,
+  account?: string,
+  uploadAfterEpochMs?: number | null,
+) {
+  const spec = nativeContentSpec(db, kind, account, uploadAfterEpochMs);
   const row = db.prepare(spec.selectOneSql).get(assertCanonicalDecimal(id)) as LocalRow | undefined;
   if (!row) return null;
   const localRevision = assertCanonicalDecimal(row.sync_rev, { positive: true });
@@ -533,6 +885,7 @@ export type CloudSyncSettingKeys = Pick<SettingsDefaults,
 > & Partial<Pick<SettingsDefaults,
   | 'CLAUDE_MEM_CLOUD_SYNC_CONTENT_BATCH_SIZE'
   | 'CLAUDE_MEM_CLOUD_SYNC_REQUEST_TIMEOUT_MS'
+  | 'CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH'
   | 'CLAUDE_MEM_WORK_VIEW_SHARED_STATE'
 >>;
 
@@ -629,6 +982,7 @@ export class CloudSync {
   private readonly token: string;
   private readonly userId: string;
   private readonly accountSql: string | undefined;
+  private readonly settingsUploadAfterEpochRaw: string | undefined;
   private readonly contentKinds: KindSpec[];
   /** Validated request URL; '' when the setting is empty or refused. */
   private readonly hubUrl: string;
@@ -727,8 +1081,19 @@ export class CloudSync {
     this.hubUrl = hub.url;
     this.hubUrlSet = (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim() !== '';
     this.hubUrlRefusal = this.isConfigured() ? hub.refusal : null;
+    this.settingsUploadAfterEpochRaw = settings.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH;
+    if (this.isConfigured()) {
+      reconcileSyncAccountBoundary(db, {
+        userId: this.userId,
+        uploadAfterEpochMs: parseUploadAfterEpochMs(this.settingsUploadAfterEpochRaw),
+        detectUserChange: true,
+      });
+    }
     this.accountSql = workspaceAccountSql(db, this.workspaceSyncAccount());
-    this.contentKinds = contentKindSpecs(this.accountSql);
+    this.contentKinds = this.getContentKinds();
+    // What a hub said about holding back top-of-mind observations is learned
+    // again from this hub's status, before any of them is pushed.
+    this.recordHubHoldsBackTopOfMindObservations(false);
     // Human-readable device label for the dashboard's Devices panel.
     this.deviceName = (settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME || hostname() || '').slice(0, 80);
     this.sharedWorkWritesEnabled = settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true';
@@ -761,9 +1126,19 @@ export class CloudSync {
         hubUrlForLog(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? ''));
     }
     this.recovery = new SyncRecovery(db, this.deviceId, {
-      snapshotNative: (kind, id) => getNativeContentOperation(db, kind, id, this.deviceId, undefined, this.workspaceSyncAccount()),
+      snapshotNative: (kind, id) => getNativeContentOperation(
+        db, kind, id, this.deviceId, undefined, this.workspaceSyncAccount(), this.effectiveUploadAfterEpochMs(),
+      ),
       flags: () => this.recoveryFlags(),
     });
+  }
+
+  private effectiveUploadAfterEpochMs(): number | null {
+    return readAccountUploadAfterEpochMs(this.db, this.settingsUploadAfterEpochRaw);
+  }
+
+  private getContentKinds(applyTopOfMindPushGate = true): KindSpec[] {
+    return contentKindSpecs(this.accountSql, accountExclusionsForDb(this.db, this.effectiveUploadAfterEpochMs(), applyTopOfMindPushGate));
   }
 
   /** Configured ⇔ token AND user id AND hub URL are all non-empty (isCloudSyncConfigured). */
@@ -779,8 +1154,13 @@ export class CloudSync {
   workspaceSyncAccount(): string { return workspaceSyncDestinationAccount(this.hubUrl, this.userId); }
 
   recoveryFlags(): SyncQueueFlags {
-    return { deviceId: this.deviceId, workspaceAccount: this.workspaceSyncAccount(), sharedWorkWritesEnabled: this.sharedWorkWritesEnabled,
-      workStateSupported: this.hubAcceptsKind('work_state') };
+    return {
+      deviceId: this.deviceId,
+      workspaceAccount: this.workspaceSyncAccount(),
+      sharedWorkWritesEnabled: this.sharedWorkWritesEnabled,
+      workStateSupported: this.hubAcceptsKind('work_state'),
+      uploadAfterEpochMs: this.effectiveUploadAfterEpochMs(),
+    };
   }
 
   /** Configured AND holding a usable device id (resolution can fail closed). */
@@ -937,14 +1317,14 @@ export class CloudSync {
         this.flushAgainRequested = false;
         // One status GET learns which kinds this hub accepts (hubAcceptsKind)
         // before anything work_state is sent, saved snapshots included.
-        if (this.hasPendingWorkState() && this.shouldProbeContentKinds()) {
+        if ((this.hasPendingWorkState() || this.hasWaitingTopOfMindObservations()) && this.shouldProbeContentKinds()) {
           await this.probeHubStatus();
           if (this.stopped) return;
         }
         let progressed: boolean;
         do {
           progressed = await this.drainMutationPage();
-          for (const kind of this.contentKinds) {
+          for (const kind of this.getContentKinds()) {
             if (this.stopped) return;
             if (this.hubAcceptsKind(kind.kind)) progressed = await this.drainContentPage(kind) || progressed;
           }
@@ -1161,12 +1541,52 @@ export class CloudSync {
     return Date.now() - (this.hubStatus.checkedAt ?? 0) >= this.contentKindsReprobeMs;
   }
 
+  /**
+   * Top-of-mind observations wait, unpushed, until the hub's status lists
+   * `top-of-mind-observations` in `capabilities` (it holds them back from
+   * older clients). While any wait, the status is re-read like work_state's.
+   * A saved snapshot or a selected recovery item waits too, though its native
+   * row can already be stamped synced.
+   */
+  private hasWaitingTopOfMindObservations(): boolean {
+    try {
+      return this.db.prepare(`SELECT 1 FROM observations
+        WHERE project = '${TOP_OF_MIND_PROJECT}' AND origin_device_id IS NULL
+          AND (synced_at IS NULL OR CAST(id AS TEXT) IN
+            (SELECT origin_local_id FROM sync_content_outbox WHERE kind = 'observation' AND deleted = 0))
+          AND NOT EXISTS (SELECT 1 FROM sync_state WHERE k = ? AND v = '1')
+        LIMIT 1`).get(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY) !== null
+        || this.recovery.hasSelectedWaitingTopOfMindObservation();
+    } catch {
+      // [ANTI-PATTERN IGNORED]: a database without these tables has nothing waiting.
+      return false;
+    }
+  }
+
+  /** The hub's word on the top-of-mind holdback, kept where every upload reader's SQL reads it. */
+  private recordHubHoldsBackTopOfMindObservations(holds: boolean): void {
+    try {
+      if (holds) {
+        this.db.prepare('INSERT INTO sync_state (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
+          .run(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY, '1');
+      } else {
+        this.db.prepare('DELETE FROM sync_state WHERE k = ?').run(HUB_HOLDS_BACK_TOP_OF_MIND_OBSERVATIONS_KEY);
+      }
+    } catch (error) {
+      logger.debug('CLOUD_SYNC', 'Could not record the hub top-of-mind holdback', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   /** Native, frozen, and explicitly selected historical work-state all need capability discovery. */
   private hasPendingWorkState(): boolean {
     return this.countPending('work_state_entries') > 0
       || this.recovery.hasSelectedWorkState()
-      || this.db.prepare(`SELECT 1 FROM sync_content_outbox WHERE kind = 'work_state'
-        AND ${this.sharedWorkAllowedSql("json_extract(body, '$.payload.list_name')")} LIMIT 1`).get() !== null;
+      || this.db.prepare(`SELECT 1 FROM sync_content_outbox o WHERE o.kind = 'work_state'
+        AND ${this.sharedWorkAllowedSql("json_extract(o.body, '$.payload.list_name')")}
+        AND ${frozenAccountAllowedSql(this.db, 'work_state', 'work_state_entries', 'o', this.effectiveUploadAfterEpochMs())}
+        LIMIT 1`).get() !== null;
   }
 
   /** Consumer-first rollout: keep previously queued internal records durable but unsent while disabled. */
@@ -1176,13 +1596,15 @@ export class CloudSync {
 
   /**
    * An idle device runs no flush, so work_state waiting on a hub that does not
-   * list the kind would never be re-checked. After a successful flush that
-   * leaves work_state pending, arm the flush timer for the next hourly
+   * list the kind, or top-of-mind observations waiting on one that does not hold
+   * them back, would never be re-checked. After a successful flush that leaves
+   * either waiting, arm the flush timer for the next hourly
    * re-check; a write's notify() replaces it with its short debounce, and that
    * flush arms it again.
    */
   private scheduleContentKindsRecheck(): void {
-    if (this.stopped || this.debounceTimer || this.retryTimer || !this.hasPendingWorkState()) return;
+    if (this.stopped || this.debounceTimer || this.retryTimer
+      || !(this.hasPendingWorkState() || this.hasWaitingTopOfMindObservations())) return;
     const sinceCheckMs = Date.now() - (this.hubStatus.checkedAt ?? 0);
     this.armFlushTimer(Math.max(this.contentKindsReprobeMs - sinceCheckMs, 0));
   }
@@ -1250,7 +1672,7 @@ export class CloudSync {
       checkedAt = Date.now();
       this.statusProbeSyncMode = response.headers.get('X-Sync-Mode');
       if (!response.ok) {
-        const rawBody = await response.text().catch(() => '');
+        const rawBody = await readSyncErrorBody(response).catch(() => '');
         const body = rawBody.slice(0, 200);
         throw new HubHttpError(
           'sync hub status',
@@ -1263,9 +1685,10 @@ export class CloudSync {
 
       let parsed: unknown;
       try {
-        parsed = await response.json();
-      } catch {
+        parsed = await readSyncJson<unknown>(response);
+      } catch (error) {
         if (signal.aborted) throw signal.reason;
+        if (!(error instanceof SyntaxError)) throw error;
         throw new Error('sync hub status: response is not JSON');
       }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -1292,6 +1715,11 @@ export class CloudSync {
       const contentKinds = Array.isArray(record.content_kinds)
         ? record.content_kinds.filter((kind): kind is string => typeof kind === 'string')
         : [];
+      // A hub without `capabilities` holds back nothing, so top-of-mind observations stay local.
+      const capabilities = Array.isArray(record.capabilities)
+        ? record.capabilities.filter((value): value is string => typeof value === 'string')
+        : [];
+      this.recordHubHoldsBackTopOfMindObservations(capabilities.includes(TOP_OF_MIND_OBSERVATIONS_CAPABILITY));
       this.hubStatus = {
         checkedAt,
         reachable: true,
@@ -1327,13 +1755,50 @@ export class CloudSync {
     assertCanonicalDecimal(originLocalId);
     const entityId = stableDocumentId(kind, this.deviceId, originLocalId);
     const table = TABLE_BY_KIND[kind];
+    const effectiveUploadAfterMs = this.effectiveUploadAfterEpochMs();
     let entityRev = '0';
+    let localOnlyDelete = false;
     const tx = this.db.transaction(() => {
-      const revisions: string[] = [];
       const local = this.db.prepare(
-        `SELECT CAST(sync_rev AS TEXT) AS entity_rev
+        `SELECT CAST(sync_rev AS TEXT) AS entity_rev, ${asMs('created_at_epoch')} AS created_at_ms
          FROM ${table} WHERE id = ? AND origin_device_id IS NULL`
-      ).get(originLocalId) as { entity_rev: string } | undefined;
+      ).get(originLocalId) as { entity_rev: string; created_at_ms: number } | null | undefined;
+
+      const acctExclusion = hasSqliteTable(this.db, 'sync_account_exclusions')
+        ? (this.db.prepare(
+            'SELECT through_rev FROM sync_account_exclusions WHERE kind = ? AND origin_local_id = ?'
+          ).get(kind, originLocalId) as { through_rev: string } | null | undefined)
+        : null;
+
+      const excludedByLedger = acctExclusion != null && (
+        !local
+        || compareCanonicalDecimals(
+          acctExclusion.through_rev,
+          assertCanonicalDecimal(local.entity_rev, { positive: true }),
+        ) >= 0
+      );
+      const excludedByEpoch = effectiveUploadAfterMs !== null
+        && local != null
+        && local.created_at_ms <= effectiveUploadAfterMs;
+
+      const ownedByActiveAccount = acctExclusion != null && this.db.prepare(
+        `SELECT 1 WHERE ${ownedByActiveAccountSql('?', '?')}`
+      ).get(kind, originLocalId) != null;
+
+      if ((excludedByLedger || excludedByEpoch) && !ownedByActiveAccount) {
+        localOnlyDelete = true;
+        entityRev = local?.entity_rev ?? acctExclusion?.through_rev ?? '0';
+        this.db.prepare('DELETE FROM sync_content_outbox WHERE entity_id = ?').run(entityId);
+        this.db.prepare(`DELETE FROM ${table} WHERE id = ? AND origin_device_id IS NULL`).run(originLocalId);
+        if (hasSqliteTable(this.db, 'sync_account_exclusions')) {
+          this.db.prepare('DELETE FROM sync_account_exclusions WHERE kind = ? AND origin_local_id = ?')
+            .run(kind, originLocalId);
+        }
+        this.recovery.recordDeletion(entityId);
+        return;
+      }
+
+      const revisions: string[] = [];
       if (local) revisions.push(local.entity_rev);
       const head = this.db.prepare(
         'SELECT entity_rev FROM sync_entity_heads WHERE entity_id = ?'
@@ -1374,7 +1839,7 @@ export class CloudSync {
       this.recovery.recordDeletion(entityId);
     });
     tx();
-    this.notify();
+    if (!localOnlyDelete) this.notify();
     return entityRev;
   }
 
@@ -1422,9 +1887,17 @@ export class CloudSync {
     const prerequisite = this.blockedMutationScope
       ? `CASE WHEN EXISTS (SELECT 1 FROM (SELECT ? AS mutation, ? AS rev) m
           WHERE ${mutationPrerequisiteSql(FROZEN_SCOPE, device)}) THEN 0 ELSE 1 END,` : '';
+    const accountFrozenAllowed = frozenAccountAllowedSql(
+      this.db,
+      kind,
+      TABLE_BY_KIND[kind],
+      'o',
+      this.effectiveUploadAfterEpochMs(),
+    );
     return this.db.prepare(`
       SELECT o.body, o.operation_sha256 FROM sync_content_outbox o
       WHERE o.kind = ? AND ${eligible}
+        AND ${accountFrozenAllowed}
         ${kind === 'prompt' ? `AND (o.deleted = 1 OR EXISTS (SELECT 1 FROM user_prompts p WHERE p.id = o.origin_local_id
           AND p.origin_device_id IS NULL AND ${syncablePromptSql('p.native_prompt_id', this.accountSql)}))` : ''}
         AND (o.kind != 'work_state' OR ${this.sharedWorkAllowedSql("CASE WHEN json_valid(o.body) THEN json_extract(o.body, '$.payload.list_name') END")})
@@ -1465,10 +1938,12 @@ export class CloudSync {
     if (this.stopped) return false;
     this.blockedMutation = null;
     this.blockedMutationScope = null;
+    const effectiveUploadAfterMs = this.effectiveUploadAfterEpochMs();
+    const mutationWhere = effectiveUploadAfterMs === null ? '' : `WHERE ${asMs('created_at_epoch')} > ${effectiveUploadAfterMs}`;
     const rows = this.db.prepare(
       `SELECT CAST(id AS TEXT) AS id, op_uuid, CAST(rev AS TEXT) AS rev,
               body, canonical_body, operation_sha256, created_at_epoch
-       FROM sync_outbox ORDER BY id LIMIT ?`
+       FROM sync_outbox ${mutationWhere} ORDER BY sync_outbox.id LIMIT ?`
     ).all(this.contentBatchSize) as MutationOutboxRow[];
     if (rows.length === 0) return false;
     let progressed = false;
@@ -1641,8 +2116,9 @@ export class CloudSync {
     if (selections.length > this.contentBatchSize) throw new Error('backfill page exceeds scheduler budget');
     let selected = 0;
     let settled = this.recovery.itemsSettledByLastPage;
+    const contentKinds = this.getContentKinds();
     for (const selection of selections) {
-      const kind = this.contentKinds.find(item => item.kind === selection.kind);
+      const kind = contentKinds.find(item => item.kind === selection.kind);
       if (!kind || !this.hubAcceptsKind(kind.kind)) continue;
       this.db.transaction(() => {
         const row = this.db.prepare(kind.selectOneSql).get(assertCanonicalDecimal(selection.originLocalId)) as LocalRow | undefined;
@@ -2092,7 +2568,7 @@ export class CloudSync {
       this.emitSyncMode(syncMode);
     }
     if (!res.ok) {
-      const rawBody = await res.text().catch(() => '');
+      const rawBody = await readSyncErrorBody(res).catch(() => '');
       const body = rawBody.slice(0, 200);
       throw new HubHttpError(
         'sync hub push',
@@ -2104,8 +2580,9 @@ export class CloudSync {
     }
     let parsed: unknown;
     try {
-      parsed = await res.json();
-    } catch {
+      parsed = await readSyncJson<unknown>(res);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
       throw new Error('sync hub push: response is not JSON');
     }
     const acked = (parsed as { acked?: unknown } | null)?.acked;
@@ -2301,7 +2778,9 @@ export class CloudSync {
     now: number,
   ): void {
     if (body.kind === 'mutation' || body.origin_local_id === null) return;
-    const spec = this.contentKinds.find(item => item.kind === body.kind);
+    // Without the push gate: a status probe can close it while the push is in
+    // flight, and a gated row would read as deleted and be tombstoned everywhere.
+    const spec = this.getContentKinds(false).find(item => item.kind === body.kind);
     if (!spec) return;
     const current = this.db.prepare(spec.selectOneSql).get(body.origin_local_id) as LocalRow | undefined;
 
@@ -2426,8 +2905,13 @@ export class CloudSync {
   }
 
   private countPending(table: string): number {
+    const kind = KIND_BY_TABLE[table];
+    const accountAllowed = kind
+      ? accountAllowedNativeSql(this.db, kind, table, this.effectiveUploadAfterEpochMs())
+      : '1';
     const row = this.db.prepare(
       `SELECT COUNT(*) AS n FROM ${table} WHERE synced_at IS NULL AND origin_device_id IS NULL
+      AND ${accountAllowed}
       ${table === 'user_prompts' ? `AND ${syncablePromptSql('native_prompt_id', this.accountSql)}` : ''}
       ${table === 'work_state_entries' ? `AND ${this.sharedWorkAllowedSql('list_name')}` : ''}`
     ).get() as { n: number };
@@ -2436,7 +2920,11 @@ export class CloudSync {
 
   private countPendingMutations(): number {
     try {
-      const row = this.db.prepare('SELECT COUNT(*) AS n FROM sync_outbox').get() as { n: number };
+      const effectiveUploadAfterMs = this.effectiveUploadAfterEpochMs();
+      const whereSql = effectiveUploadAfterMs === null
+        ? ''
+        : `WHERE ${asMs('created_at_epoch')} > ${effectiveUploadAfterMs}`;
+      const row = this.db.prepare(`SELECT COUNT(*) AS n FROM sync_outbox ${whereSql}`).get() as { n: number };
       return row.n;
     } catch {
       return 0; // pre-v42 DB (possible only for out-of-band callers)
@@ -2445,8 +2933,26 @@ export class CloudSync {
 
   private countPendingTombstones(): number {
     try {
+      const effectiveUploadAfterMs = this.effectiveUploadAfterEpochMs();
+      const clauses: string[] = [];
+      if (hasSqliteTable(this.db, 'sync_account_exclusions')) {
+        clauses.push(`NOT EXISTS (
+          SELECT 1 FROM sync_account_exclusions AS acct
+          WHERE acct.kind = o.kind
+            AND acct.origin_local_id = o.origin_local_id
+            AND (
+              LENGTH(acct.through_rev) > LENGTH(o.entity_rev)
+              OR (LENGTH(acct.through_rev) = LENGTH(o.entity_rev) AND acct.through_rev >= o.entity_rev)
+            )
+        )`);
+      }
+      if (effectiveUploadAfterMs !== null) {
+        clauses.push(`${asMs('o.created_at_epoch')} > ${effectiveUploadAfterMs}`);
+      }
+      const allowed = clauses.length === 0 ? '1' : clauses.join(' AND ');
+      const owned = hasSqliteTable(this.db, 'sync_account_exclusions') ? ownedByActiveAccountSql('o.kind', 'o.origin_local_id') : '0';
       return (this.db.prepare(
-        'SELECT COUNT(*) AS n FROM sync_content_outbox WHERE deleted = 1'
+        `SELECT COUNT(*) AS n FROM sync_content_outbox o WHERE o.deleted = 1 AND (${owned} OR (${allowed}))`
       ).get() as { n: number }).n;
     } catch {
       return 0;

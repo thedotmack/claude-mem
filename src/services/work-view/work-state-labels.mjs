@@ -18,6 +18,7 @@ import { isAgentLifecycleList } from './agent-lifecycle.mjs';
 import { isMyFocusList } from './my-focus.mjs';
 import { isMyRulesList } from './my-rules.mjs';
 import { isOwnerGoalsList } from './owner-goals.mjs';
+import { isTopOfMindList } from './top-of-mind-lists.mjs';
 import { answerOf, MAX_CANDIDATE_REQUESTS } from './request-judge.mjs';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
@@ -63,14 +64,14 @@ const notesOf = (fields) => Object.fromEntries(Object.entries(fields).filter(([k
  * takes at most half: one call a second. Measured 2026-11-11: unpaced, 78 calls in 22 s drew a 429. */
 export const LABEL_CALL_INTERVAL_MS = 1000;
 /** jevClient's messages for a call the service refused or never answered: any status but 400, or no connection. */
-const SERVICE_FAILURE = /^Jev (?:answered (?!400\b)\d{3}\b|request failed: )/;
+const SERVICE_FAILURE = /^(?:Jev|Drex) (?:answered (?!400\b)\d{3}\b|request failed: )/;
 
 /** Open agent-written work-state items as My Work lists them: tasks, and each list's own state when it has any.
- * System lists (owner goals, My Rules, My Focus, agent lifecycle) are not agent work notes. `labelKey` names the
+ * System lists (owner goals, My Rules, My Focus, agent lifecycle, top of mind) are not agent work notes. `labelKey` names the
  * version a label judged: the item's latest entry, and for a task whose list has notes (sent as list_notes) the
  * list's latest state entry too, so a write to either asks again. */
 export function workStateItems(state) {
-  const lists = state.lists.filter((list) => !isOwnerGoalsList(list.name) && !isMyRulesList(list.name) && !isMyFocusList(list.name) && !isAgentLifecycleList(list.name));
+  const lists = state.lists.filter((list) => !isOwnerGoalsList(list.name) && !isMyRulesList(list.name) && !isMyFocusList(list.name) && !isAgentLifecycleList(list.name) && !isTopOfMindList(list.name));
   if (!lists.length) return [];
   // Events are newest first in canonical write order. Keep the first state
   // event per list once, rather than searching the full history for each list.
@@ -106,6 +107,7 @@ export function readWorkStateLabels(dir) {
 /** One Jev call for one item: the state choice, and the two field choices when the item has 1 to 19 note fields
  * (one choice takes at most MAX_CANDIDATE_REQUESTS options plus `none`; more are left unasked, and the label says so). */
 export async function labelItem(client, item, now) {
+  const label = client.label ?? 'Jev';
   const notes = notesOf(item.fields);
   const keys = Object.keys(notes);
   const listNotes = item.recordKind === 'task' ? notesOf(item.list.fields) : null;
@@ -126,19 +128,19 @@ export async function labelItem(client, item, now) {
   // Agent notes can hold tokens, keys and cookies: redact every string before it leaves this computer.
   const answered = await client.decide(redactJsonStrings(state), questions);
   const choice = (id) => {
-    const answer = answerOf(answered, id, 'choice');
+    const answer = answerOf(answered, id, 'choice', label);
     const probability = answer.probabilities?.[answer.choice];
-    if (!Number.isFinite(probability)) throw new Error(`Jev gave no probability for "${answer.choice}".`);
+    if (!Number.isFinite(probability)) throw new Error(`${label} gave no probability for "${answer.choice}".`);
     return { answer: answer.choice, probability };
   };
   const pickedState = choice('state');
-  if (!Object.hasOwn(JUDGED_WORK_STATES, pickedState.answer)) throw new Error(`Jev picked "${pickedState.answer}", which was not offered.`);
+  if (!Object.hasOwn(JUDGED_WORK_STATES, pickedState.answer)) throw new Error(`${label} picked "${pickedState.answer}", which was not offered.`);
   const field = (id) => {
     if (!fieldsAsked) return { field: null, p: null };
     const picked = choice(id);
     if (picked.answer === 'none') return { field: null, p: picked.probability };
     const key = keys[Number(picked.answer.slice(1))];
-    if (key === undefined) throw new Error(`Jev picked "${picked.answer}", which was not offered.`);
+    if (key === undefined) throw new Error(`${label} picked "${picked.answer}", which was not offered.`);
     return { field: key, p: picked.probability };
   };
   const next = field('next'), result = field('result');

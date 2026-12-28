@@ -19,7 +19,7 @@ import {
   isSameHostOrigin,
   type WorkerOriginPolicy,
 } from './origin-policy.js';
-import { redactForLog } from '../../../utils/redaction.js';
+import { logSafeToolSummary } from '../../../utils/tag-stripping.js';
 import { scanMediaFields } from '../../../shared/media-ingress.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from '../../../shared/worker-http-limits.js';
 
@@ -53,8 +53,8 @@ export function createMiddleware(): RequestHandler[] {
   middlewares.push((req: Request, res: Response, next: NextFunction) => {
     const staticExtensions = ['.html', '.js', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.woff', '.woff2', '.ttf', '.eot'];
     const isStaticAsset = staticExtensions.some(ext => req.path.endsWith(ext));
-    const isPollingEndpoint = req.path === '/api/logs'; 
-    if (req.path.startsWith('/health') || req.path === '/' || isStaticAsset || isPollingEndpoint) {
+    const isLogRead = /^\/api\/logs(?:\/events)?\/?$/i.test(req.path);
+    if (req.path.startsWith('/health') || req.path === '/' || isStaticAsset || isLogRead) {
       return next();
     }
 
@@ -245,9 +245,9 @@ export interface LocalApiTokenOptions {
   openStaticPaths?: ReadonlySet<string>;
 }
 
-// The HTML shells ViewerRoutes serves from static bytes: My Work, the viewer and the
-// inert restart page. No data, the same on every install.
-const UI_SHELL_PATHS: readonly string[] = ['/', '/viewer', '/restart'];
+// The HTML shells served from static bytes: My Work, the viewer, the inert restart page
+// (ViewerRoutes) and Personal AI (PersonalAiRoutes). No data, the same on every install.
+const UI_SHELL_PATHS: readonly string[] = ['/', '/viewer', '/restart', '/me'];
 
 /**
  * The request paths of every file under the UI directories that express.static serves
@@ -338,7 +338,7 @@ export function summarizeRequestBody(method: string, path: string, body: any): s
   if (path.includes('/observations')) {
     const toolName = body.tool_name || '?';
     const toolInput = scanMediaFields(body.tool_input, undefined, 'disabled').toolInput;
-    const toolSummary = redactForLog(logger.formatTool(toolName, toolInput));
+    const toolSummary = logSafeToolSummary(toolName, toolInput);
     return `tool=${toolSummary}`;
   }
 

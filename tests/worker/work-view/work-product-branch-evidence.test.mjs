@@ -1,9 +1,10 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { productsFromToolUse } from '../../../src/services/work-view/work-product.mjs';
+import { productsFromToolUse, readProductRecords } from '../../../src/services/work-view/work-product.mjs';
 
 const directories = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -78,4 +79,29 @@ test('localized Git output still credits the branch it names', () => {
 test('an unrelated failure before an untaken branch creation credits nothing', () => {
   const npmFailure = 'npm error code ELIFECYCLE\nnpm error command failed\nnpm error command sh -c bun test\n';
   expect(branches('npm test && git switch -c x', { stdout: '', stderr: npmFailure })).toEqual([]);
+});
+
+test('a branch created with the long option or with options before it is recorded', () => {
+  const { git } = repository();
+  for (const [name, args] of [
+    ['long', ['switch', '--create', 'long']],
+    ['forced', ['switch', '--force-create', 'forced']],
+    ['equals', ['switch', '--create=equals']],
+    ['tracked', ['switch', '--no-track', '-c', 'tracked', 'main']],
+    ['conflicted', ['switch', '--conflict', 'merge', '-c', 'conflicted', 'main']],
+    ['checked-out', ['checkout', '--no-track', '-b', 'checked-out', 'main']],
+  ]) expect(branches(`git ${args.join(' ')}`, git(...args)), args.join(' ')).toEqual([name]);
+});
+
+test('the reader selects calls that create a branch with the long option or with options before it', () => {
+  const database = new Database(':memory:');
+  try {
+    database.run('CREATE TABLE tool_uses (id INTEGER PRIMARY KEY, session_db_id, prompt_number, tool_name, tool_input, tool_response, created_at_epoch)');
+    const commands = ['git switch --create a', 'git switch --force-create b', 'git switch --no-track -c c main', 'git checkout --no-track -b d main'];
+    for (const command of commands) {
+      database.run("INSERT INTO tool_uses (tool_name, tool_input, tool_response, created_at_epoch) VALUES ('Bash', ?, '{}', 100)", [JSON.stringify({ command })]);
+    }
+    const read = (sql, params) => /FROM tool_uses/.test(sql) ? database.prepare(sql).all(...params) : [];
+    expect(readProductRecords(read, 0).productCalls.map(row => JSON.parse(row.tool_input).command).sort()).toEqual([...commands].sort());
+  } finally { database.close(); }
 });

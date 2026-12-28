@@ -79,3 +79,11 @@ test('an older worker\'s English for a rule time that is not recorded reads as n
   for (const words of ['Time not recorded', 'not recorded', 'a date not recorded', '', null, undefined]) assert.equal(recordedTime(words), null, String(words))
   assert.equal(recordedTime('Oct 18, 10:00 am'), 'Oct 18, 10:00 am')
 })
+
+test('each original quote keeps its own provenance, with no guessed values for older quotes', () => {
+  const origin = { project: 'garden', folder: '/work/garden', conversationId: 'session-17', promptId: 0 }
+  const quotes = [{ ...suggestion.quotes[0], ...origin }, { ...suggestion.quotes[0], at: null, quote: '  原话\n第二行' }]
+  const [first, second] = mapRules({ rules: [{ ...suggestion, quotes }], ruleScopes: scopes }).rules[0].quotes
+  assert.deepEqual(first, { ...quotes[0], at: first.at, atIso: '2026-10-18T10:00:00.000Z', where: 'prompt' })
+  assert.deepEqual(second, { ...quotes[1], where: 'prompt' })
+})

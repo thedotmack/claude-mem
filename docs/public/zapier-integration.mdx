@@ -1,0 +1,47 @@
+---
+title: Zapier
+description: Send an approved project handoff to a Zap and save a reviewed outcome locally.
+---
+
+Use [Webhooks by Zapier](https://help.zapier.com/hc/en-us/articles/51051555581581-How-webhooks-work-in-Zapier) to put a public research question in a review queue. You need a Zapier account with access to the premium Catch Hook trigger and a destination you control. Only outbound HTTPS is needed.
+
+## Prepare a disposable note
+
+The [example](https://github.com/thedotmack/claude-mem/tree/main/examples/zapier) uses Node.js 22 with no extra packages. Local verification used Windows, Node.js 22.18.0 and Claude-Mem 17.16.1. The commands below use Bash (Git Bash on Windows).
+
+Start your own loopback worker. Use `save_memory` to store the exact text `Node.js release schedule` in project `demo`. Replace the sample port and ID with your worker port and the returned observation ID. Supply `CLAUDE_MEM_LOCAL_API_TOKEN` privately if required. Keep credentials out of command history and screenshots.
+
+```bash
+node --test examples/zapier/workflow.test.mjs
+export CLAUDE_MEM_WORKER_PORT=37777
+export CM_PROJECT=demo
+export CM_NOTE_ID=7
+```
+
+Use one worker account and project per process. The example requires a single matching ID and project and rejects blank, private-tagged or oversized notes (over 500 characters). If recall fails, check the worker port, local token and selection.
+
+## Send and review
+
+1. Create a test Zap with **Webhooks by Zapier → Catch Hook**. Leave silent mode off. Store the generated HTTPS URL privately in `ZAPIER_HOOK_URL`. Anyone with the URL can trigger the Zap.
+2. Run the following from the repository root. Check the local preview before approving the exact text. Use only disposable public data. Zap history and downstream apps can retain it.
+
+```bash
+node examples/zapier/workflow.mjs preview
+export APPROVED_TEXT='Node.js release schedule'
+node examples/zapier/workflow.mjs send
+```
+
+3. Test the trigger and choose **Formatter by Zapier / Text / Uppercase** for the action. Map the `handoff` field to **Input** and test the step. Expect `NODE.JS RELEASE SCHEDULE` in **Data out**. Leave the Zap unpublished. A successful hook response confirms acceptance only. A published Zap can perform real actions on each delivery. If the request times out, check Zap history before sending again.
+4. After reviewing the result, save your own brief conclusion locally. This separate command never calls Zapier.
+
+```bash
+REVIEW_RESULT='Zapier Formatter verified NODE.JS RELEASE SCHEDULE' node examples/zapier/workflow.mjs save
+```
+
+Identical trimmed reviews for the same project and observation use the same worker fingerprint. Review text and the handoff are independent. No callbacks, automatic capture or session hooks are installed.
+
+## Verify and disconnect
+
+In the hosted Zapier editor (v2026-12-18t16:52-45135e22), an unpublished Zap received the sample note through Catch Hook. Formatter returned the uppercase phrase above. Two explicit local saves returned ID 2 in the disposable project and reading it back confirmed the review text. Your ID will vary. For an unconfirmed hook check the URL, trigger status and silent mode. For a failed save inspect local memory before retrying.
+
+If published, disable the Zap. Remove the trigger when finished. Clear `ZAPIER_HOOK_URL`, `REVIEW_RESULT` and the variables above. Existing observations and downstream data remain.

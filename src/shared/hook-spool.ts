@@ -7,6 +7,7 @@ import { ensurePrivateDir, resolveDataDir } from './paths.js';
 import { normalizePlatformSource } from './platform-source.js';
 import { logger } from '../utils/logger.js';
 import type { AgentRole, InstructionState, WorkStateOutcome } from './work-state-telemetry.js';
+import type { SessionInitPayload } from '../services/worker/http/shared.js';
 
 /**
  * Durable metadata hand-off from short-lived hooks to the worker.
@@ -32,12 +33,19 @@ import type { AgentRole, InstructionState, WorkStateOutcome } from './work-state
  * each file all-or-nothing.
  */
 
-export const HOOK_SPOOL_KINDS = ['observation', 'file_edit', 'summarize', 'session_end', 'subagent_stop', 'advisor_calls', 'deliverables', 'remote_deliverables', 'work_state_telemetry'] as const;
+export const HOOK_SPOOL_KINDS = ['session_init', 'observation', 'file_edit', 'summarize', 'session_end', 'subagent_stop', 'advisor_calls', 'deliverables', 'remote_deliverables', 'work_state_telemetry'] as const;
 export type HookSpoolKind = typeof HOOK_SPOOL_KINDS[number];
 /** Inference kinds are legacy read/wire shapes, not writable spool kinds. */
 export type DurableHookSpoolKind = Exclude<HookSpoolKind, 'observation' | 'file_edit' | 'summarize'>;
+/** Inference kinds: only the wire gateway's live handoff writes them (enqueueLiveObserverHandoff). */
+export type LiveObserverHookSpoolKind = Extract<HookSpoolKind, 'observation' | 'file_edit' | 'summarize'>;
+
+/** The `POST /api/sessions/init` body (SessionRoutes sessionInitByClaudeIdSchema), for producers that never wait on the worker (the wire gateway). */
+export type SpooledSessionInitPayload = Pick<SessionInitPayload,
+  'contentSessionId' | 'platformSource' | 'prompt' | 'nativePromptId' | 'project' | 'projectKeySource' | 'customTitle' | 'cwd'>;
 
 export interface SpooledObservationPayload {
+  unconfirmedCodexPromptId?: string;
   contentSessionId: string;
   platformSource: string;
   /** Preserve missing host attribution separately from the legacy DB default. */
@@ -45,23 +53,39 @@ export interface SpooledObservationPayload {
   toolName: string;
   /** Exact host tool name before normalization, retained for configured exclusions. */
   nativeToolName?: string;
+  mcpToolName?: string;
   toolInput?: unknown;
   toolResponse?: unknown;
   cwd?: string;
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  /** The project to file the observation under when `cwd` is absent (the wire gateway's `<agentId>-unattributed`). */
+  project?: string;
+  /** The session's own account marker (#6996); see observer-account.ts. */
+  observerClaudeConfigDir?: string | null;
   /** When the tool use happened at its source; see ObservationPayload.eventOccurredAtEpochMs. */
   eventOccurredAtEpochMs?: number | null;
+  /** Checkout branch at capture time (null when detached); see utils/git-head.ts. */
+  branch?: string | null;
+  /** Checkout HEAD commit at capture time; branch-scoped memory filters on it. */
+  commitSha?: string;
 }
 
 export interface SpooledSummarizePayload {
+  unconfirmedCodexPromptId?: string;
+  transcriptTurn?: import('./archived-turn.js').TranscriptTurn;
   contentSessionId: string;
   platformSource: string;
   lastAssistantMessage: string;
   observedModel?: string;
   observedBilling?: string;
   cwd?: string;
+  /** The session's own account marker (#6996); see observer-account.ts. */
+  observerClaudeConfigDir?: string | null;
+  /** Checkout branch and HEAD commit when the summary was requested; see utils/git-head.ts. */
+  branch?: string | null;
+  commitSha?: string;
 }
 
 export interface SpooledSessionEndPayload {
@@ -142,6 +166,7 @@ export interface RemoteDeliverablesPayload {
   files: { name: string; version: string; occurredAtEpoch: number }[];
 }
 export interface HookSpoolPayloadByKind {
+  session_init: SpooledSessionInitPayload;
   observation: SpooledObservationPayload;
   file_edit: SpooledObservationPayload;
   summarize: SpooledSummarizePayload;
@@ -168,6 +193,13 @@ export type HookSpoolEntry = {
     kind: K;
     payload: HookSpoolPayloadByKind[K];
     enqueuedAtEpochMs: number;
+    /**
+     * Set only by enqueueLiveObserverHandoff (the wire gateway): this
+     * inference input is a live handoff the drain takes once while it is
+     * fresh, never a backlog. An inference entry without it is a legacy hook
+     * entry, which the drain discards.
+     */
+    liveObserverHandoff?: true;
   }
 }[HookSpoolKind];
 
@@ -203,7 +235,8 @@ export function remoteHookSpoolReceivedKey(receipt: string): string {
 }
 
 const ENTRY_FILENAME = /^[a-z_]+-[A-Za-z0-9_-]+\.json$/;
-const FILENAME_SAFE_TOOL_USE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** A tool-use or native prompt id that can go into an entry's file name as it is. */
+const FILENAME_SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CORRUPT_DIRNAME = 'corrupt';
 /**
  * Spool entries carry captured prompts, tool inputs and file paths, so a new entry is written
@@ -266,18 +299,32 @@ function isRemoteReceipt(entryKey: string): boolean {
   return /^remote_[a-z_]+-[a-f0-9]{64}$/.test(entryKey);
 }
 
+/** A session's scope for ids hosts number within a session (tool use ids, prompt ids): the shared team gateway's outbox scopes the tool_use_id it sends the server runtime the same way. */
+export function sessionScopeKey(payload: { contentSessionId: string; platformSource: string }): string {
+  return createHash('sha256')
+    .update(payload.contentSessionId)
+    .update('\0')
+    .update(normalizePlatformSource(payload.platformSource))
+    .digest('hex');
+}
+
 export function hookSpoolKeyFor<K extends HookSpoolKind>(kind: K, payload: HookSpoolPayloadByKind[K]): string {
   const toolUseId = (payload as { toolUseId?: unknown }).toolUseId;
-  if (typeof toolUseId === 'string' && FILENAME_SAFE_TOOL_USE_ID.test(toolUseId)) {
+  if (typeof toolUseId === 'string' && FILENAME_SAFE_ID.test(toolUseId)) {
     // Tool ids are opaque host values; some hosts number them within a
     // session. Scope the durable filename (and consumed marker) like the
     // worker dedup key, so a second session cannot overwrite the first.
-    const sessionKey = createHash('sha256')
-      .update(payload.contentSessionId)
-      .update('\0')
-      .update(normalizePlatformSource(payload.platformSource))
-      .digest('hex');
-    return `${sessionKey}-${toolUseId}`;
+    return `${sessionScopeKey(payload)}-${toolUseId}`;
+  }
+  const nativePromptId = kind === 'session_init' ? (payload as SpooledSessionInitPayload).nativePromptId : undefined;
+  if (typeof nativePromptId === 'string' && nativePromptId.length > 0) {
+    // One user turn, one file, like the worker's UNIQUE(session_db_id,
+    // native_prompt_id): a re-sent init overwrites its own entry. An id that
+    // cannot be a filename (`wire:<hex>`) is hashed.
+    const promptKey = FILENAME_SAFE_ID.test(nativePromptId)
+      ? nativePromptId
+      : createHash('sha256').update(nativePromptId).digest('hex');
+    return `${sessionScopeKey(payload)}-${promptKey}`;
   }
   return createHash('sha256')
     .update(kind)
@@ -301,7 +348,7 @@ function parseHookSpoolEntry(raw: string): HookSpoolEntry | { corruptReason: str
     return { corruptReason: `invalid JSON: ${error instanceof Error ? error.message : String(error)}` };
   }
   if (parsed === null || typeof parsed !== 'object') return { corruptReason: 'not an object' };
-  const candidate = parsed as { kind?: unknown; payload?: unknown; enqueuedAtEpochMs?: unknown };
+  const candidate = parsed as { kind?: unknown; payload?: unknown; enqueuedAtEpochMs?: unknown; liveObserverHandoff?: unknown };
   if (!HOOK_SPOOL_KINDS.includes(candidate.kind as HookSpoolKind)) {
     return { corruptReason: `unknown kind ${JSON.stringify(candidate.kind)}` };
   }
@@ -343,6 +390,7 @@ function parseHookSpoolEntry(raw: string): HookSpoolEntry | { corruptReason: str
     kind,
     payload: { ...payload, platformSource: normalizePlatformSource(payload.platformSource as string | undefined) },
     enqueuedAtEpochMs: candidate.enqueuedAtEpochMs,
+    ...(candidate.liveObserverHandoff === true ? { liveObserverHandoff: true } : {}),
   } as HookSpoolEntry;
 }
 
@@ -404,7 +452,7 @@ export class HookSpool {
     const normalizedPayload = { ...payload, platformSource: normalizePlatformSource(payload.platformSource) };
     let entryPath = join(this.directory, `${kind}-${hookSpoolKeyFor(kind, normalizedPayload)}.json`);
     const toolUseId = (normalizedPayload as { toolUseId?: unknown }).toolUseId;
-    if (typeof toolUseId === 'string' && FILENAME_SAFE_TOOL_USE_ID.test(toolUseId)) {
+    if (typeof toolUseId === 'string' && FILENAME_SAFE_ID.test(toolUseId)) {
       const legacyPath = join(this.directory, `${kind}-${toolUseId}.json`);
       try {
         const legacy = parseHookSpoolEntry(readFileSync(legacyPath, 'utf8'));
@@ -423,6 +471,27 @@ export class HookSpool {
     const enqueuedAtEpochMs = this.existingEnqueuedAt(entryPath) ?? requestedAtEpochMs ?? monotonicNowEpochMs();
     ensurePrivateDir(this.directory);
     writeJsonFileAtomic(entryPath, { kind, payload: normalizedPayload, enqueuedAtEpochMs }, { mode: SPOOL_ENTRY_MODE });
+    return entryPath;
+  }
+
+  /**
+   * The wire gateway's inference inputs (observation, file_edit, summarize):
+   * spooled behind the session_init they follow, so the drain keeps their
+   * order, but marked as a live handoff to the worker that is running now. The
+   * drain tries one once and removes it whatever comes of it; one that is
+   * older than LIVE_OBSERVER_MAX_AGE_MS or than the worker itself is removed
+   * untried (hook-spool-drain.ts), so an outage never becomes later observer
+   * work (#5347).
+   */
+  enqueueLiveObserverHandoff<K extends LiveObserverHookSpoolKind>(
+    kind: K,
+    payload: HookSpoolPayloadByKind[K],
+  ): string {
+    const normalizedPayload = { ...payload, platformSource: normalizePlatformSource(payload.platformSource) };
+    const entryPath = join(this.directory, `${kind}-${hookSpoolKeyFor(kind, normalizedPayload)}.json`);
+    const enqueuedAtEpochMs = this.existingEnqueuedAt(entryPath) ?? monotonicNowEpochMs();
+    ensurePrivateDir(this.directory);
+    writeJsonFileAtomic(entryPath, { kind, payload: normalizedPayload, enqueuedAtEpochMs, liveObserverHandoff: true }, { mode: SPOOL_ENTRY_MODE });
     return entryPath;
   }
 
@@ -566,7 +635,15 @@ export class HookSpool {
       if (accepted === 'expired') {
         // Ingest's verdict: this entry can never succeed (it was not handed
         // off — no marker was written). Retire it the way the retry window
-        // does, to expired/, never silently deleted.
+        // does (to expired/), except a session_end, which carries nothing
+        // worth keeping and is deleted with a debug log.
+        if (file.entry.kind === 'session_end') {
+          // A session_end holds only the session id and platform: nothing
+          // worth keeping once the init race is over.
+          if (await this.dropStaleSessionEnd(file)) expired++;
+          else retained++;
+          continue;
+        }
         if (await this.expireIfPastWindow(file, HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS, 'unknown-session grace window')) {
           expired++;
         } else {
@@ -652,6 +729,30 @@ export class HookSpool {
         error instanceof Error ? error : new Error(String(error)));
     }
     return false;
+  }
+
+  /**
+   * Deletes a `session_end` for a never-registered session once past the
+   * unknown-session grace window, with a debug log. True when the file is gone.
+   */
+  private async dropStaleSessionEnd(file: HookSpoolFile): Promise<boolean> {
+    const ageMs = Date.now() - file.entry.enqueuedAtEpochMs;
+    if (ageMs <= HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS) return false;
+    try {
+      await unlink(file.path);
+    } catch (error) {
+      // ENOENT: a concurrent drain (another worker process) already removed it.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      logger.warn('HOOK', 'Stale session_end for an unknown session could not be removed; keeping it', { file: file.filename },
+        error instanceof Error ? error : new Error(String(error)));
+      return false;
+    }
+    logger.debug('HOOK', 'Dropped session_end for a session that never started', {
+      contentSessionId: file.entry.payload.contentSessionId,
+      ageMinutes: Math.round(ageMs / 60_000),
+      file: file.filename,
+    });
+    return true;
   }
 
   /**

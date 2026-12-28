@@ -22,13 +22,84 @@ With an invitation, run:
 npx claude-mem teambrain join '<invite-link>'
 ```
 
-Sign in, approve the device, and choose which projects to share. The command
-keeps your observer and provider settings. It does not switch an install that
-already syncs as a different account.
+Sign in and approve the device. The command then opens **TeamBrain sharing** in
+the local viewer, where you choose which folders and connected apps your team
+gets, and whether claude-mem adds context to those folders automatically. Your
+team gets nothing from this computer until you save that page. Over SSH, or on
+a machine with no browser, the command asks the same questions in the terminal.
+
+The command keeps your observer and provider settings. It does not switch an
+install that already syncs as a different account.
+
+Teammates capture the same way when each computer's plugin, worker and hook
+launcher match. Session start refreshes a stale launcher on Claude Code, Codex,
+T3 Code and the other hosts that run `claude-mem hook`. Join, share and backfill
+warn when they still do not match: run `npx claude-mem install` and start a new
+session.
 
 Return to the local viewer, choose **TeamBrain**, and refresh the connection.
 The membership summary shows your team and current sharing choice. An empty
 project selection means no projects; it is different from sharing all projects.
+
+## Choose folders and connected apps
+
+Open **Workspace**, then **TeamBrain sharing**, to see what your team gets from
+this computer. The page has two lists:
+
+- **Folders:** each project claude-mem has recorded here, plus a switch for all
+  folders, including new ones.
+- **Apps connected to your account:** the MCP connections claude-mem finds on
+  this computer, such as Linear, Slack or Granola. Each one shows the address of
+  the Claude account it is connected through, the chosen folders it was used in,
+  and whether it is part of the shared folders.
+
+The app list follows the folders you choose. Every app shows as not part of the
+shared folders until you turn it on.
+
+The address is your Claude account's, read from Claude's own settings. Your team
+does not receive it. An app you set up in a config file has no Claude account, so
+it says so instead. claude-mem cannot see which login you used inside the app
+itself, such as which Slack workspace.
+
+In a folder you share, claude-mem does not save what a left-out app returns,
+not even to your own memory. Your other folders keep saving it. When you use a
+new app in a shared folder, claude-mem shows a line with a link to this page.
+It saves nothing from that app there until you choose.
+
+Limits:
+
+- A choice applies from the moment you save. It does not change or remove
+  memories saved earlier.
+- If your agent repeats an app's content in its own reply, that reply can still be
+  saved in a session summary or a memory.
+- The list can include apps you have since disconnected.
+- claude-mem recognizes an app by the name your coding tool gives its calls. If
+  your coding tool leaves the app out of that name, claude-mem cannot tell, and
+  saves the result like any other tool's.
+- `teambrain join` and your first `teambrain share` need the claude-mem worker,
+  because the worker keeps apps out. If it does not answer, nothing is shared.
+- If you joined before app choices existed, nothing changes until you save this
+  page or choose apps in the terminal. Until then, every app used in a shared
+  folder is part of it.
+
+## Add context to shared folders
+
+For each folder you share, the sharing page (or the terminal, right after you
+choose the folders) asks two questions:
+
+- **Team brief:** start agent sessions in that folder with what your teammates
+  shared about it. It is on unless you turn it off. Folders you never answered
+  for keep getting the brief.
+- **CLAUDE.md files:** keep a `CLAUDE.md` of recent work in the folder's
+  subfolders, updated as you work. See [Folder Context Files](/usage/folder-context).
+  It is off unless you turn it on, and it never writes the top folder of a git
+  repository, where your own `CLAUDE.md` lives.
+
+The answers are saved on this computer only, in `~/.claude-mem/settings.json`,
+when sharing is saved. They take effect from the next session and the next
+saved observation, with no restart. `npx claude-mem teambrain status` lists
+the folders whose answers differ from these defaults. Joining with `--share`
+or `--share-all` asks nothing, so those folders keep the defaults.
 
 ## Understand the shared board
 
@@ -52,12 +123,37 @@ review notes are not part of the shared board. The local UI uses the sync
 connection already approved for the install; it does not receive account tokens
 in the browser or forward browser cookies to the cloud.
 
-To inspect or change sharing from the terminal:
+To inspect or change sharing from the terminal, use the commands below.
+`--apps` includes the apps you name and leaves out the others used in those
+projects. Use `--apps none` to leave them all out.
 
 ```bash
 npx claude-mem teambrain status
 npx claude-mem teambrain share
+npx claude-mem teambrain share --share web,api --apps linear,slack
 ```
+
+`teambrain status` also prints the plugin version, worker version and launcher
+protocol this computer is using.
+
+To copy observations you already share from before you joined into the team
+feed, choose how many days back to go (1 to 90):
+
+```bash
+npx claude-mem teambrain backfill --days 30
+```
+
+Only projects you share with the team are copied. Once you have chosen which
+connected apps to include, backfill goes back only to when that choice took
+effect: older notes may include apps you left out. Sharing another project or
+leaving out another app starts that period again. The choices are saved on each
+computer, so a computer where you never chose apps does not apply this limit.
+If the command says your
+choices are not saved on this computer, run `npx claude-mem teambrain share`,
+then try again a day later. A large backfill can take up to two minutes. If the command stops waiting before the server answers, or says
+it stopped at the row cap, run the same command again: copies are never
+duplicated, and it reports what was left. Backfills for one team run at most
+once every 30 seconds.
 
 If the team connection is interrupted, the panel labels the last received
 board. If membership or access is refused, it clears that shared board. Your

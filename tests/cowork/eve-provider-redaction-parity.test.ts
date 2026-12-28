@@ -97,6 +97,17 @@ function loadPrivacyStripping(file: string): PrivacyStripping {
   return new Function(`${block}\nreturn { STRIP_TAGS_RE, stripPrivacyRegions };`)() as PrivacyStripping;
 }
 
+// A region holding another one, or overlapping one, goes whole: [input, what is kept].
+const NESTED_PRIVACY_SAMPLES: Array<[string, string]> = [
+  ['keep <private>drop <private>this</private> too</private> keep', 'keep  keep'],
+  ['keep &lt;private&gt;drop &lt;private&gt;this&lt;/private&gt; too&lt;/private&gt; keep', 'keep  keep'],
+  ['a<system-reminder>x<private>y</system-reminder>z</private>b', 'ab'],
+  ['a <private> left open, <private>drop</private> keep', 'a  keep'],
+  ['keep <private>drop <private-note>this</private-note> too</private > keep', 'keep  keep'],
+  // As in tag-stripping.ts, a closing tag has no attributes, so this one ends nothing.
+  ['keep <private>drop</private x> too</private> keep', 'keep  keep'],
+];
+
 // One input per stripped form: each tag in the list, attributes, multiline
 // regions, the HTML-escaped <private> form, an unclosed region (left for the
 // server, in both copies), and plain text.
@@ -108,6 +119,7 @@ const PRIVACY_SAMPLES = [
   'a<persisted-output>x</persisted-output>b<system-reminder>y</system-reminder>c',
   'escaped &lt;private&gt;drop&lt;/private&gt; and &LT;PRIVATE&GT;drop too&LT;/PRIVATE&GT; kept',
   '{"note":"<private>in json</private>","path":"a.ts"}',
+  ...NESTED_PRIVACY_SAMPLES.map(([text]) => text),
   'an unclosed <private> region stays for the server',
   'plain text with <b>html</b> and src/a.ts stays as it is',
 ];
@@ -126,10 +138,16 @@ describe('eve provider privacy tag stripping matches the Cowork shim', () => {
     });
   }
 
-  it('strips the function body identically, not just on these samples', () => {
+  for (const [text, kept] of NESTED_PRIVACY_SAMPLES) {
+    it(`strips the whole region: ${text.slice(0, 60)}`, () => {
+      expect(cowork.stripPrivacyRegions(text)).toBe(kept);
+    });
+  }
+
+  it.each(['removeTagRegions', 'stripPrivacyRegions'])('strips with the same %s body, not just on these samples', name => {
     const body = (file: string) => {
       const source = readFileSync(file, 'utf8');
-      const fnStart = source.indexOf('function stripPrivacyRegions(');
+      const fnStart = source.indexOf(`function ${name}(`);
       return source
         .slice(source.indexOf('{', fnStart), source.indexOf('\n}\n', fnStart))
         .replace(/\s+/g, ' ')

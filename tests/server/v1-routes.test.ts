@@ -393,6 +393,23 @@ describe('server REST API v1 routes', () => {
     expect(ftsCount.count).toBe(0);
   });
 
+  it('records the request id of the HTTP call in each audit row, supplied or minted', async () => {
+    const { project } = await (await post('/v1/projects', { name: 'Correlated' })).json();
+    const read = (headers: Record<string, string>) => fetch(`http://127.0.0.1:${port}/v1/context`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ projectId: project.id }),
+    });
+    const supplied = await read({ 'X-Request-Id': 'req-correlation-999' });
+    const minted = await read({});
+    expect(supplied.headers.get('x-request-id')).toBe('req-correlation-999');
+
+    const { audit } = await (await fetch(`http://127.0.0.1:${port}/v1/audit?projectId=${project.id}`)).json();
+    const recorded = audit.map((row: { metadata: { requestId?: string } }) => row.metadata.requestId);
+    expect(recorded).toContain('req-correlation-999');
+    expect(recorded).toContain(minted.headers.get('x-request-id'));
+  });
+
   it('denies writes when an API key lacks write scope', async () => {
     const key = createServerApiKey(db, {
       name: 'read only',

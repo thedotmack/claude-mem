@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -92,5 +92,44 @@ describe('logger initialization recovery', () => {
     expect(result.stderr).toContain('logger-owned-second');
     expect(result.stderr).toContain('logger-owned-third');
     expect(result.stderr.match(/Failed to initialize log file:/g)?.length).toBe(1);
+  });
+
+  // The logs sit under the data directory and can hold absolute paths and
+  // captured content, so they are created owner-only like the data dir itself
+  // (ensurePrivateDir). Windows applies no mode; the profile ACL bounds it there.
+  (process.platform === 'win32' ? it.skip : it)('creates the logs directory owner-only', () => {
+    const root = mkdtempSync(join(tmpdir(), 'claude-mem-logger-mode-'));
+    try {
+      const home = join(root, 'home');
+      mkdirSync(home);
+      const dataDir = join(root, 'data');
+      const driver = join(root, 'driver.ts');
+      writeFileSync(driver, `
+        import { logger } from ${JSON.stringify(loggerUrl)};
+        logger.info('SYSTEM', 'logger-owned');
+      `);
+      const child = spawnSync(process.execPath, [driver], {
+        cwd: root,
+        env: {
+          PATH: dirname(process.execPath),
+          HOME: home,
+          USERPROFILE: home,
+          TMPDIR: root,
+          TEMP: root,
+          TMP: root,
+          ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+          CLAUDE_MEM_DATA_DIR: dataDir,
+          CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
+          CLAUDE_MEM_TRACE_ENABLED: 'false',
+        },
+        encoding: 'utf8',
+        timeout: 3000,
+      });
+      expect(child.status).toBe(0);
+      const mode = statSync(join(dataDir, 'logs')).mode & 0o777;
+      expect(mode).toBe(0o700);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

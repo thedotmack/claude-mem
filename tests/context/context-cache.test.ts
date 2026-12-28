@@ -306,7 +306,7 @@ describe('ContextCacheService invalidation', () => {
     let deleteHandler: ((req: any, res: any) => void) | undefined;
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+      { getSessionStore: () => store, getCloudSync: () => null } as any,
       {} as any,
       { broadcast: () => {} } as any,
       {} as any,
@@ -334,7 +334,7 @@ describe('ContextCacheService invalidation', () => {
     let deleteHandler: ((req: any, res: any) => void) | undefined;
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+      { getSessionStore: () => store, getCloudSync: () => null } as any,
       {} as any,
       { broadcast: () => {} } as any,
       {} as any,
@@ -560,6 +560,66 @@ describe('ContextCacheService invalidation', () => {
   });
 });
 
+describe('ContextCacheService worktree refreshes (#8154)', () => {
+  const worktree = (n: number) => contextCacheKeys(['repo', `repo/wt-${n}`], 'claude', false);
+  let service: ContextCacheService;
+  let renders: string[];
+
+  beforeEach(() => {
+    renders = [];
+    service = new ContextCacheService({
+      debounceMs: 60_000, maxVariants: 8,
+      expandProjectReadKeys: projects => projects,
+      renderVariant: async keys => {
+        renders.push(keys.projects.at(-1)!);
+        return { body: 'refreshed', cacheable: true };
+      },
+    });
+  });
+
+  afterEach(() => {
+    service.stop();
+    rmSync(contextCacheDir(), { recursive: true, force: true });
+  });
+
+  it('drops a cold sibling and its queued refresh before evicting an unrelated project', async () => {
+    service.start();
+    const learn = (keys: ReturnType<typeof contextCacheKeys>, ticket = service.beginRenderSequence()) =>
+      service.recordLiveRender(keys, { body: 'live', cacheable: true }, Date.now(), undefined, ticket);
+    const other = contextCacheKeys(['other', 'other/wt-1'], 'claude', false);
+    await learn(other);
+    await learn(contextCacheKeys(['repo'], 'claude', false));
+    await learn(contextCacheKeys(['repo/slug'], 'claude', false));
+    await learn(contextCacheKeys(['repo', 'independent'], 'claude', false));
+    const delayed = service.beginRenderSequence();
+    for (let i = 1; i <= 4; i++) await learn(worktree(i));
+    await service.warmVariant(worktree(1), undefined, service.beginRenderSequence());
+    emitContextInvalidation({ projects: ['repo'] }, 'observation');
+    await learn(worktree(5));
+    await learn(worktree(2), delayed);
+    await service.flushPendingRenders();
+
+    expect(renders.sort()).toEqual(['independent', 'repo', 'repo/wt-1', 'repo/wt-3', 'repo/wt-4']);
+    expect(readContextCache(worktree(2))).toBeNull();
+    expect(readContextCache(worktree(5))?.body).toBe('live');
+    expect(readContextCache(other)?.body).toBe('live');
+    expect(service.knownVariantCount()).toBe(8);
+  });
+
+  it('trims an older index before the first refresh and forgets the evicted files', async () => {
+    const variants = Array.from({ length: 40 }, (_, i) => ({ keys: worktree(i), learnedAtEpochMs: i }));
+    writeContextCache(worktree(0), 'old', Date.now());
+    const index = join(contextCacheDir(), 'variants.json');
+    writeFileSync(index, JSON.stringify({ variants: variants.reverse() }));
+    service.start();
+    await service.flushPendingRenders();
+
+    expect(renders.sort()).toEqual(['repo/wt-36', 'repo/wt-37', 'repo/wt-38', 'repo/wt-39']);
+    expect(readContextCache(worktree(0))).toBeNull();
+    expect((await Bun.file(index).json()).variants).toHaveLength(4);
+  });
+});
+
 describe('ContextCacheService with cloud sync (servable only while Realtime is live)', () => {
   const keys = contextCacheKeys(['servable-proj'], 'claude', false);
   let renders: number;
@@ -708,13 +768,13 @@ describe('context hook reads the precomputed block', () => {
     showLastMessage = true;
     writeContextCache(agentKeys, 'A block without the prior reply', Date.now());
     const result = await runHook();
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&sessionId=cache-session']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&projectMode=&sessionId=cache-session']);
     expect(result.hookSpecificOutput?.additionalContext).toBe('LIVE CONTEXT');
   });
 
   it('takes the live path on a miss, including the observed checkout cwd', async () => {
     const result = await runHook();
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&projectMode=']);
     // Instructions on, and still nothing after the timeline: the MCP server sends them.
     expect(result.hookSpecificOutput?.additionalContext).toBe('LIVE CONTEXT');
   });
@@ -763,7 +823,7 @@ describe('context hook reads the precomputed block', () => {
     const result = await runHook('/tmp/cache-hook-repo/packages/app');
     // The model's block does not depend on the directory. The colored one shows
     // file headings relative to it, so that one is fetched for the new directory.
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo%2Fpackages%2Fapp&colors=true']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo%2Fpackages%2Fapp&projectMode=&colors=true']);
     expect(result.hookSpecificOutput?.additionalContext).toContain('- release: updated about 2 hours ago');
     expect(result.systemMessage).toMatch(/LIVE COLORED\n\nView Observations Live @ [^\n]+$/);
   });
@@ -772,7 +832,7 @@ describe('context hook reads the precomputed block', () => {
     showTerminalOutput = true;
     writeContextCache(agentKeys, cachedBody, Date.now());
     const result = await runHook();
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&colors=true']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&projectMode=&colors=true']);
     expect(result.systemMessage).toMatch(/LIVE COLORED\n\nView Observations Live @ [^\n]+$/);
   });
 });
@@ -897,7 +957,7 @@ describe('precomputed context end to end', () => {
         CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'true',
         CLAUDE_MEM_WORKER_PORT: '1',
         CLAUDE_MEM_PROVIDER: 'codex',
-        CLAUDE_MEM_CHROMA_ENABLED: 'false',
+        CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
         CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: 'true',
         CLAUDE_MEM_CONTEXT_OBSERVATIONS: '80',
       }));

@@ -1,9 +1,10 @@
+import { Database } from 'bun:sqlite';
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bucketFileAvailable, copyCoversSource, fileKind, isLocalPath, mergeProducts, productsFromDeliverable, productsFromFields, productsFromObservation, productsFromToolUse, recordedFile } from '../../../src/services/work-view/work-product.mjs';
+import { bucketFileAvailable, copyCoversSource, fileKind, isLocalPath, mergeProducts, productsFromDeliverable, productsFromFields, productsFromObservation, productsFromToolUse, readProductRecords, recordedFile } from '../../../src/services/work-view/work-product.mjs';
 import { buildHumanRequests } from '../../../src/services/work-view/request-projection.mjs';
 
 const call = (extra) => ({ id: 5, session_db_id: 7, prompt_number: 1, created_at_epoch: 100, ...extra });
@@ -21,6 +22,43 @@ test('gh pr create records the pull request URL and its title', () => {
   assert.equal(product.title, 'Add work product');
   const searched = call({ tool_name: 'Bash', tool_input: JSON.stringify({ command: `sqlite3 db "select * from tool_uses where tool_input like '%gh pr create%'"` }), tool_response: JSON.stringify({ stdout: 'x|https://github.com/o/r/pull/7', gitOperation: { pr: { number: 7, url: 'https://github.com/o/r/pull/7', action: 'created' } } }) });
   assert.deepEqual(productsFromToolUse(searched), []);
+});
+
+test('a pull request title keeps every part of a shell word that is quoted in pieces', () => {
+  for (const [argument, title] of [
+    [String.raw`'fix: don'\''t crash on an empty list'`, "fix: don't crash on an empty list"],
+    [`'fix: don'"'"'t crash on an empty list'`, "fix: don't crash on an empty list"],
+    [String.raw`fix:\ empty\ list`, 'fix: empty list'],
+    [String.raw`"fix: keep \"name\" literal"`, 'fix: keep "name" literal'],
+    ['wip;', 'wip'],
+  ]) {
+    const command = `gh pr create --title ${argument} --body x`;
+    const [product] = productsFromToolUse(call({ tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/pull/42\n' }) }));
+    assert.equal(product.title, title, command);
+  }
+});
+
+test('gh records a pull request opened with -R before the command, with its `new` alias, or with a token set for it', () => {
+  for (const command of [
+    'gh -R o/r pr create --title "Add work product"',
+    'gh pr --repo o/r create --title "Add work product"',
+    'gh pr new --title "Add work product"',
+    'gh pr -R o/r new --title "Add work product"',
+    'GH_TOKEN="$TOKEN" gh pr create --title "Add work product"',
+  ]) {
+    const tool_input = JSON.stringify({ command });
+    const [product] = productsFromToolUse(call({ tool_name: 'Bash', tool_input, tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/pull/42\n' }) }));
+    assert.equal(product?.url, 'https://github.com/o/r/pull/42', command);
+    assert.equal(product.title, 'Add work product');
+    // The reader selects candidate rows in SQL first, so that filter must keep the call too.
+    const database = new Database(':memory:');
+    try {
+      database.run('CREATE TABLE tool_uses (id INTEGER PRIMARY KEY, session_db_id, prompt_number, tool_name, tool_input, tool_response, created_at_epoch)');
+      database.run("INSERT INTO tool_uses VALUES (1, 1, 1, 'Bash', ?, '{}', 100)", [tool_input]);
+      const read = (sql, params) => /FROM tool_uses/.test(sql) ? database.prepare(sql).all(...params) : [];
+      assert.equal(readProductRecords(read, 0).productCalls.length, 1, command);
+    } finally { database.close(); }
+  }
 });
 
 test('gh pr create reads the title from --title=, -t, unquoted values, and escaped quotes', () => {
@@ -204,4 +242,69 @@ test('a bucket copy covers the source record only while it is on disk and the so
     const [unchanged] = buildHumanRequests({ agents }, records).humanRequests;
     assert.deepEqual(unchanged.workProduct.map((product) => product.title), ['Launch report']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a pull request takes its own title, not the one of an issue created before it in the same command', () => {
+  for (const [issueTitle, create] of [
+    ['Login loops forever', 'gh pr create'],
+    ['Login loops forever', 'gh pr new'],
+    ['Login loops forever', 'gh pr -R o/r create'],
+    ['Login loops forever', 'GH_TOKEN="$TOKEN" gh -R o/r pr create'],
+    ['gh pr create loops forever', 'gh pr create'],
+  ]) {
+    const [product] = productsFromToolUse(call({ tool_name: 'Bash',
+      tool_input: JSON.stringify({ command: `gh issue create --title "${issueTitle}" --body x && ${create} --title "Stop the login loop" --body "Closes #41"` }),
+      tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/issues/41\nhttps://github.com/o/r/pull/42\n' }) }));
+    assert.equal(product.url, 'https://github.com/o/r/pull/42', create);
+    assert.equal(product.title, 'Stop the login loop', create);
+  }
+});
+
+test('gh pr create reads only its own --title/-t arguments and skips option values, redirections, and later commands', () => {
+  const titleOf = (command) => productsFromToolUse(call({
+    tool_name: 'Bash',
+    tool_input: JSON.stringify({ command }),
+    tool_response: JSON.stringify({ stdout: 'https://github.com/o/r/pull/42\n' }),
+  }))[0].title;
+  for (const [command, expected] of [
+    ['gh pr create --body "Fix --title parsing" --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(cat <<\'EOF\'\nHandle "quoted" and don\'t break ) on --title "Fake"\nEOF\n)" --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(cat <<\\EOF\n  EOF\nPlain body\nEOF\n)" --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(cat <<-\'EOF\'\r\n  EOF\r\n\tEOF\r\n)" --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(\n# don\'t fail )\ncat <<\'EOF\'\nbody\nEOF\n)" --title "Real title"', 'Real title'],
+    ['gh pr create --body $(cat <<\'EOF\'\n--title "Fake"\nEOF\n) --title "Real title"', 'Real title'],
+    ['gh pr create --body "$(echo \'a)\' "b) --title fake" $(echo c))" --title "Real title"', 'Real title'],
+    ['gh pr create --title "Real title" --body `echo --title Fake`', 'Real title'],
+    ['gh pr create --body "`echo "--title Fake"`" --title "Real title"', 'Real title'],
+    ['gh pr create --body-file <(cat pr.md) --title "Real title"', 'Real title'],
+    ['gh pr create --title "Real title" > >(tee pr.log)', 'Real title'],
+    ['gh pr create --body-file - <<\'EOF\' --title "Real title"\n--title "Fake"\nEOF', 'Real title'],
+    ['gh pr create \\\n  --body "Fix --title" \\\n  --title "Continued title"', 'Continued title'],
+    ['gh pr create --body "x"\\\r\n  --title "CRLF continued"', 'CRLF continued'],
+    ['gh pr create --title "Real title" --body foo\\\n--title Fake', 'Real title'],
+    ['gh pr create --title foo\\\nbar --body x', 'foo bar'],
+    ['gh pr create -b "Fix -t parsing" -t "Real title"', 'Real title'],
+    ['gh pr create -b"Fix -t parsing" -t"Attached title"', 'Attached title'],
+    ["gh pr create -t'Single attached'", 'Single attached'],
+    ['gh pr create -tAttached', 'Attached'],
+    ['gh pr create -t="Equals attached"', 'Equals attached'],
+    ['gh pr create --title=-foo --body x', '-foo'],
+    ['gh pr create -t=-foo --body x', '-foo'],
+    ['gh pr create -t-foo --body x', '-foo'],
+    ['gh pr create -dt "Draft title"', 'Draft title'],
+    ['gh pr create -db "Mentions -t fake" -t "Real title"', 'Real title'],
+    ['gh pr create -xt "Not title"', 'PR #42'],
+    ['gh pr create --title "First" --title "Second"', 'Second'],
+    ['gh pr create --fill && gh issue create --title "Follow-up"', 'PR #42'],
+    ['gh pr create --fill | cat\ngh issue create --title "Follow-up"', 'PR #42'],
+    ['{ gh pr create --fill }; gh issue create --title "Follow-up"', 'PR #42'],
+    ['gh pr create --fill # --title "Commented"', 'PR #42'],
+    ['gh pr create -- --title "Not a title"', 'PR #42'],
+    ['gh pr create --title --draft', 'PR #42'],
+    ['gh pr create --title "--help flag crashes" --body x', '--help flag crashes'],
+    ['gh pr create --body "说明 --title" --title "修复标题解析 🚀"', '修复标题解析 🚀'],
+    ['gh pr create 2>&1 > /tmp/pr.log --title "After redirect"', 'After redirect'],
+  ]) {
+    assert.equal(titleOf(command), expected, command);
+  }
 });

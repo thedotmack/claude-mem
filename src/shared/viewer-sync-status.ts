@@ -1,4 +1,18 @@
 /** Public, credential-free sync evidence. Transport liveness is not replica freshness. */
+
+// The sync status lists have one definition here: the worker's composer, `sync-status-line.ts`,
+// and the viewer's `SyncStatusForDisplay`, `isSyncStatus` and `SYNC_STATE_LABELS`
+// (src/ui/viewer/utils/sync-presentation.ts) take their types and checks from this module.
+// No imports, so every bundle can load it.
+export const VIEWER_SYNC_STATES = ['unconfigured', 'unknown', 'current', 'catching-up', 'paused', 'offline', 'partial', 'stale'] as const;
+export type ViewerSyncState = (typeof VIEWER_SYNC_STATES)[number];
+
+export const VIEWER_SYNC_MODES = ['polling', 'realtime', 'disabled'] as const;
+export type ViewerSyncMode = (typeof VIEWER_SYNC_MODES)[number];
+
+export const VIEWER_SYNC_SCOPES = ['eligible', 'local-history-excluded', 'unknown'] as const;
+export type ViewerSyncScope = (typeof VIEWER_SYNC_SCOPES)[number];
+
 export interface SyncDownloadStatus {
   started: boolean;
   inFlight: boolean;
@@ -18,15 +32,15 @@ export interface SyncDownloadStatus {
 
 export interface ViewerSyncStatus {
   configured: boolean;
-  state: 'unconfigured' | 'unknown' | 'current' | 'catching-up' | 'paused' | 'offline' | 'partial' | 'stale';
-  mode: 'polling' | 'realtime' | 'disabled';
+  state: ViewerSyncState;
+  mode: ViewerSyncMode;
   checkedAt: number | null;
   observedAt: number;
   message: string;
   upload: { pending: number; lastSuccessAt: number | null; error: string | null };
   download: SyncDownloadStatus | null;
   projection: { epoch: string | null; headSeq: string | null; projectedSeq: string | null; remaining: string | null };
-  completeness: { pushQuarantine: number; pullQuarantine: number; excludedNative: number | null; scope: 'eligible' | 'local-history-excluded' | 'unknown' };
+  completeness: { pushQuarantine: number; pullQuarantine: number; excludedNative: number | null; scope: ViewerSyncScope };
 }
 
 export interface SyncUploadEvidence {

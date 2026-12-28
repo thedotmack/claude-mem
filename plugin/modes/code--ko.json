@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[지금까지 무엇을 탐색했습니까? 무엇을 검토했습니까?]",
     "xml_summary_learned_placeholder": "[작동 방식에 대해 무엇을 배웠습니까?]",
     "xml_summary_completed_placeholder": "[지금까지 어떤 작업이 완료되었습니까? 무엇이 배포되거나 변경되었습니까?]",
-    "xml_summary_next_steps_placeholder": "[이 세션에서 다음으로 적극적으로 작업 중이거나 작업할 계획인 것은 무엇입니까?]",
+    "xml_summary_next_steps_placeholder": "[기록된 작업 중 아직 남아 있는 것은 무엇입니까? 없으면 비워 두세요.]",
     "xml_summary_notes_placeholder": "[현재 진행 상황에 대한 추가 통찰이나 관찰]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in 한국어",

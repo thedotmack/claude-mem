@@ -1,4 +1,6 @@
 import path from 'path';
+import { marketplaceDirectory } from '../../shared/claude-code-plugin-paths.js';
+import { syncCodexReviewShortcut } from './codex-review-shortcut.js';
 import { homedir } from 'os';
 import {
   execFileSync,
@@ -10,6 +12,7 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
 } from 'fs';
 import { fileURLToPath } from 'url';
@@ -20,7 +23,7 @@ import { expandHome, paths } from '../../shared/paths.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommandCandidates, type SpawnSyncInvocation } from '../../shared/spawn.js';
 import { currentLauncherHostEnvironment, resolveLauncherBinaryPath } from '../../launcher/install-launcher.js';
-import { findTomlAssignmentInTable, readTomlBooleanInTable, stripTomlComment, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
+import { findTomlAssignmentInTable, readTomlBooleanInTable, scanTomlLines, setTomlValueInImplicitTable, stripTomlComment, tomlHeaderPath, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks, removeCodexUserHooks, type CodexUserHooksResult } from './codex-user-hooks.js';
 
 const CODEX_DIR = path.resolve(process.env.CODEX_HOME || path.join(homedir(), '.codex'));
@@ -40,9 +43,56 @@ const REQUIRED_MARKETPLACE_FILES = [
 ];
 export { readTomlBooleanInTable };
 
+function enabledCodexPluginIds(homePath = CODEX_DIR): string[] {
+  try {
+    const content = readFileSync(path.join(homePath, 'config.toml'), 'utf8');
+    return [CODEX_PLUGIN_ID, ...LEGACY_CODEX_PLUGIN_IDS].filter(pluginId =>
+      readTomlBooleanInTable(content, `[plugins."${pluginId}"]`, 'enabled') === true,
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Versions of the enabled claude-mem plugin copies in this Codex home's plugin cache. */
+export function readInstalledCodexPluginVersions(homePath = CODEX_DIR): string[] {
+  const versions = new Set<string>();
+  const marketplaces = enabledCodexPluginIds(homePath)
+    .map(pluginId => pluginId.split('@')[1])
+    .filter((name): name is string => Boolean(name));
+  for (const marketplace of new Set(marketplaces)) {
+    const root = path.join(homePath, 'plugins', 'cache', marketplace, 'claude-mem');
+    let entries: string[];
+    try {
+      entries = readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      try {
+        const manifest = JSON.parse(readFileSync(path.join(root, entry, '.codex-plugin', 'plugin.json'), 'utf8')) as { version?: unknown };
+        if (typeof manifest.version === 'string') versions.add(manifest.version);
+      } catch {
+        // Not a readable plugin copy; the hooks row still reports capture health.
+      }
+    }
+  }
+  return [...versions];
+}
+
+export function hasDeprecatedCodexHooksFlag(configPath = CODEX_CONFIG_PATH): boolean {
+  try {
+    const lines = tomlStructuralLines(readFileSync(configPath, 'utf8').split(/\r?\n/));
+    return findTomlAssignmentInTable(lines, '[features]', 'codex_hooks') !== null;
+  } catch {
+    return false;
+  }
+}
+
 const WINDOWS_CODEX_EXTENSIONS = new Set(['.cmd', '.exe', '.bat', '.com']);
 const MACOS_CODEX_BUNDLE_PATHS = [
   '/Applications/ChatGPT.app/Contents/Resources/codex',
+  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
   '/Applications/Codex.app/Contents/Resources/codex',
 ];
 
@@ -172,11 +222,13 @@ export function resolveCodexSpawnInvocation(
   platform: NodeJS.Platform = process.platform,
   windowsLookup: () => string | null = lookupCodexOnWindows,
   macOSLookup: () => string | null = lookupCodexOnMacOS,
+  timeout?: number,
 ): SpawnSyncInvocation {
   const resolvedCommand = resolveCodexCommand(platform, windowsLookup, macOSLookup);
   return buildSpawnSyncInvocation(resolvedCommand, args, {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout,
   }, platform);
 }
 
@@ -188,8 +240,8 @@ export function resolveCodexSpawnInvocation(
  * PATHEXT, so resolve the shim first. Native executables run directly; .cmd
  * and .bat shims use an explicit cmd.exe wrapper without the shell option.
  */
-export function codexSpawn(args: string[]): SpawnSyncReturns<string> {
-  const invocation = resolveCodexSpawnInvocation(args);
+export function codexSpawn(args: string[], timeout?: number): SpawnSyncReturns<string> {
+  const invocation = resolveCodexSpawnInvocation(args, undefined, undefined, undefined, timeout);
   return spawnSync(invocation.command, invocation.args, invocation.options);
 }
 
@@ -242,13 +294,24 @@ export function setTomlBooleanInTable(content: string, header: string, key: stri
   if (assignment) {
     // Preserve a dotted key's parent path; appending a second table would
     // redefine the same key and make an otherwise valid config unreadable.
-    lines[assignment.index] = `${lines[assignment.index].slice(0, assignment.keyEnd)}= ${enabled ? 'true' : 'false'}`;
+    // Keep what follows the value too: config.toml is hand-edited, so the rest
+    // of the line is often a trailing comment explaining why the flag was set.
+    const raw = lines[assignment.index];
+    const before = raw.slice(0, assignment.keyEnd);
+    // Lines are split on \n, so a CRLF file leaves a \r at the end; keep it.
+    const valueMatch = /^(\s*=\s*)(true|false)([^\n]*)$/.exec(raw.slice(assignment.keyEnd));
+    lines[assignment.index] = valueMatch
+      ? `${before}${valueMatch[1]}${enabled ? 'true' : 'false'}${valueMatch[3]}`
+      : `${before}= ${enabled ? 'true' : 'false'}`;
     return lines.join('\n');
   }
   const tableKey = tomlTableKey(header);
   const headerIndex = structuralLines.findIndex((line) => tableKey !== null && tomlTableKey(line) === tableKey);
 
   if (headerIndex === -1) {
+    // Defining the same table twice would make the whole file invalid TOML.
+    const inPlace = setTomlValueInImplicitTable(content, header, key, enabled ? 'true' : 'false');
+    if (inPlace !== null) return inPlace;
     const trimmed = content.trimEnd();
     return `${trimmed}${trimmed ? '\n\n' : ''}${header}\n${booleanLine}\n`;
   }
@@ -348,12 +411,9 @@ function repairStaleMarketplaceRegistration(): void {
   runCodex(['plugin', 'marketplace', 'remove', MARKETPLACE_NAME]);
 }
 
-function isLegacyMcpSearchHeader(normalizedHeader: string | null): boolean {
-  return normalizedHeader === 'mcp_servers.mcp-search';
-}
-
-function isLegacyMcpSearchChildHeader(normalizedHeader: string | null): boolean {
-  return typeof normalizedHeader === 'string' && normalizedHeader.startsWith('mcp_servers.mcp-search.');
+/** `[mcp_servers.mcp-search]` or any table below it. */
+function isInLegacyMcpSearch(headerPath: string[] | null): boolean {
+  return headerPath?.[0] === 'mcp_servers' && headerPath[1] === 'mcp-search';
 }
 
 function isClaudeMemMcpSearchBlock(block: string): boolean {
@@ -361,35 +421,43 @@ function isClaudeMemMcpSearchBlock(block: string): boolean {
 }
 
 export function removeLegacyCodexMcpSearchConfig(content: string): string {
-  const lines = content.split('\n');
-  const structuralLines = tomlStructuralLines(lines);
-  const blocks: Array<{ header: string | null; text: string }> = [];
-  let currentHeader: string | null = null;
-  let currentLines: string[] = [];
+  // Each line keeps its own line ending, so the lines that stay are unchanged.
+  const lines = content.split(/(?<=\n)/);
+  const scanned = scanTomlLines(lines);
+  // Refuse destructive removal if an unclosed string/array/table prevents locating table boundaries.
+  if (scanned.unclosed) return content;
+  const headers = scanned.lines.map((entry) => (
+    entry.startedInMultiline || entry.startedInContainer ? null : tomlHeaderPath(entry.uncommented)
+  ));
+  const legacyLines = new Set<number>();
+  let removeLegacyMcpSearch = false;
 
-  for (const [index, line] of lines.entries()) {
-    const header = normalizeTomlHeader(structuralLines[index]);
-    if (header !== null) {
-      blocks.push({ header: currentHeader, text: currentLines.join('\n') });
-      currentHeader = header;
-      currentLines = [line];
-    } else {
-      currentLines.push(line);
+  for (const [start, header] of headers.entries()) {
+    if (!isInLegacyMcpSearch(header)) continue;
+    // Every header ends the block before it. One that is not recognized, such as
+    // [[skills.config]], would be removed as part of the claude-mem server.
+    let end = start + 1;
+    while (end < lines.length && headers[end] === null) end++;
+    // Comments below the last setting are the user's notes on what follows.
+    while (/^\s*(?:#|$)/.test(lines[end - 1])) end--;
+    // Without comments or multiline-string continuations: a comment or prose block
+    // that mentions claude-mem does not make the server ours, while multiline args arrays still match.
+    const blockText = scanned.lines
+      .slice(start, end)
+      .map((entry) => (entry.startedInMultiline ? '' : entry.uncommented))
+      .join('\n');
+    if (header?.length === 2 && isClaudeMemMcpSearchBlock(blockText)) {
+      removeLegacyMcpSearch = true;
     }
+    let first = start;
+    while (first > 0 && lines[first - 1].trim() === '') first--;
+    for (let index = first; index < end; index++) legacyLines.add(index);
   }
-  blocks.push({ header: currentHeader, text: currentLines.join('\n') });
-
-  const removeLegacyMcpSearch = blocks.some(
-    (block) => isLegacyMcpSearchHeader(block.header) && isClaudeMemMcpSearchBlock(block.text),
-  );
   if (!removeLegacyMcpSearch) return content;
 
-  const kept = blocks.filter((block) =>
-    !isLegacyMcpSearchHeader(block.header) && !isLegacyMcpSearchChildHeader(block.header)
-  );
   // The stale claude-mem-owned server can have tool child tables; remove the
   // whole subtree so Codex falls back to the plugin-managed MCP declaration.
-  return kept.map((block) => block.text).join('\n').replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n');
+  return lines.filter((_, index) => !legacyLines.has(index)).join('').replace(/^(?:\r?\n)+/, '');
 }
 
 function writeCodexPluginConfig(enabled: boolean, configPath = CODEX_CONFIG_PATH): boolean {
@@ -641,6 +709,10 @@ Inspect the plugin and marketplace state with:
     return 1;
   }
 
+  if (marketplaceRoot === path.resolve(marketplaceDirectory()) && syncCodexReviewShortcut(CODEX_DIR)) {
+    console.log('  Year in Review: $2026 (fallback: $claude-mem:2026)');
+  }
+
   console.log(`
 Installation complete!
 
@@ -663,25 +735,44 @@ For a fresh setup, the supported entry point is:
 }
 
 /**
+ * Bound on `codex plugin list` during install verification. The scoped listing
+ * measured about 0.7 s on codex-cli 0.170.0, but the command can also contact
+ * remote marketplaces, and an unbounded call there could hang setup forever.
+ * Ten seconds leaves over 10x headroom on that measurement; a timeout only
+ * makes the state unknown, which warns and continues (see below).
+ */
+const CODEX_PLUGIN_LIST_TIMEOUT_MS = 10_000;
+
+/**
  * Surface a failed install instead of reporting success into a void: a plugin
  * that Codex cannot list will silently never inject context.
  *
  * Returns false only when Codex positively reported the plugin as absent. An
  * unusable `plugin list` (spawn error, non-zero exit) means the state is
- * unknown, not broken; the install steps themselves succeeded, so that warns
+ * unknown, not broken (as are a timeout and output that is not the JSON
+ * listing); the install steps themselves succeeded, so that warns
  * and continues rather than failing a good install on an unrelated CLI hiccup.
  */
-export function verifyCodexPluginLoaded(spawn: CodexSpawn = codexSpawn): boolean {
-  const result = spawn(['plugin', 'list']);
-  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
+export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(args, CODEX_PLUGIN_LIST_TIMEOUT_MS)): boolean {
+  const args = ['plugin', 'list', '--marketplace', MARKETPLACE_NAME, '--json'];
+  const result = spawn(args);
+  let installed: unknown;
+  if (!result.error && result.status === 0) {
+    try {
+      installed = JSON.parse(result.stdout ?? '').installed;
+    } catch {
+      // Older or unavailable Codex builds may not return a structured listing.
+    }
+  }
 
-  if (result.error || result.status !== 0) {
-    console.warn('  Could not verify the Codex plugin list. Check with: codex plugin list');
-    if (output) console.warn(`  ${output.split('\n')[0]}`);
+  if (!Array.isArray(installed)) {
+    console.warn(`  Could not verify the Codex plugin list. Check with: codex ${args.join(' ')}`);
+    const detail = result.error?.message || result.stderr?.trim();
+    if (detail) console.warn(`  ${detail.split('\n')[0]}`);
     return true;
   }
 
-  if (!output.includes(CODEX_PLUGIN_ID)) {
+  if (!installed.some(plugin => plugin?.pluginId === CODEX_PLUGIN_ID && plugin.installed === true)) {
     console.error(`  Codex did not list ${CODEX_PLUGIN_ID} after install.`);
     return false;
   }
@@ -694,6 +785,7 @@ export function uninstallCodexCli(): number {
   console.log('\nUninstalling Claude-Mem Codex CLI integration...\n');
 
   let failed = false;
+  syncCodexReviewShortcut(CODEX_DIR, true);
 
   try {
     disableCodexPluginConfig();

@@ -143,13 +143,16 @@ describe('deferred setup installer', () => {
     const state = pending();
     state.install!.status = 'ready';
     state.install!.selection = state.install!.catalog.defaults;
-    state.choice = { branch: 'home', memoryBilling: 'existing', chosenAt: 'now' };
+    state.choice = { branch: 'go', memoryBilling: 'existing', chosenAt: 'now' };
+    state.checkout = { state: 'waiting', requests: 1, error: null, updatedAt: 'now' };
     writeSetupState(state, statePath);
     run.children[0].emit('exit', 2, null);
     const saved = readSetupState(statePath);
     expect(saved.install?.status).toBe('ready');
     expect(saved.choice).toEqual(state.choice);
     expect(saved.installer).toMatchObject({ stage: 'failed' });
+    // The stopped installer's open checkout ends with it, so Retry setup can ask for a new one.
+    expect(saved.checkout).toBeNull();
     await run.resume();
     expect(run.children).toHaveLength(1);
   });

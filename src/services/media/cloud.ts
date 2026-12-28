@@ -124,11 +124,19 @@ async function errorCodeOf(response: Response): Promise<MediaErrorCode | null> {
   }
 }
 
-function retryAfterMs(header: string | null): number | null {
-  if (!header) return null;
-  const seconds = Number(header.trim());
-  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 24 * 60 * 60) return null;
-  return Math.round(seconds * 1000);
+/**
+ * Retry-After as a delay in ms: delay-seconds, or an HTTP date (every form starts with the day
+ * name) measured from now. A long delay is returned as it is; clampUploadPause caps it at 24 hours,
+ * so a server asking for more than that waits the cap, not the shorter default.
+ */
+function retryAfterMs(header: string | null, now: number = Date.now()): number | null {
+  const value = header?.trim();
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return seconds < 0 ? null : Math.round(seconds * 1000);
+  if (!/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/.test(value)) return null;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - now) : null;
 }
 
 function clampUploadPause(delayMs: number): number {
@@ -261,6 +269,11 @@ export class MediaCloudClient {
 
   /** 204 and 404 both mean "gone": a foreign or absent id is indistinguishable. */
   async deleteAttachment(attachmentId: string): Promise<CloudCallOutcome<null>> {
+    // The id goes straight into the request path, so refuse one that cannot
+    // name a single object before building the URL. resolveOnce validates
+    // before calling in; the deletion drain reads its id from the DB, so the
+    // boundary check has to live here too.
+    if (!UUID_V4.test(attachmentId)) return { kind: 'final', code: 'invalid_manifest' };
     const response = await this.request(`/${attachmentId}`, { method: 'DELETE' });
     if (!response) return { kind: 'retry', code: 'storage_unavailable' };
     if (response.ok || response.status === 404) {
@@ -273,6 +286,7 @@ export class MediaCloudClient {
   }
 
   async describe(attachmentId: string): Promise<CloudCallOutcome<CloudMediaDescriptor>> {
+    if (!UUID_V4.test(attachmentId)) return { kind: 'final', code: 'invalid_manifest' };
     const response = await this.request(`/${attachmentId}`, { method: 'GET' });
     if (!response) return { kind: 'retry', code: 'storage_unavailable' };
     if (!response.ok) return classifyFailure(response.status, await errorCodeOf(response));
@@ -287,6 +301,7 @@ export class MediaCloudClient {
   }
 
   async readVariant(attachmentId: string, variant: 'viewer' | 'llm', expected: VariantMetadata): Promise<CloudCallOutcome<Buffer>> {
+    if (!UUID_V4.test(attachmentId)) return { kind: 'final', code: 'invalid_manifest' };
     const response = await this.request(`/${attachmentId}/${variant}`, { method: 'GET' });
     if (!response) return { kind: 'retry', code: 'storage_unavailable' };
     if (!response.ok) return classifyFailure(response.status, await errorCodeOf(response));

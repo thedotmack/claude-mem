@@ -76,7 +76,7 @@ exit timer would otherwise stop capture of external note changes.
 
 A watch root may set `platformSource` (for example, `"codex"`). Direct
 `/api/memory/save` calls use `metadata.platformSource`. The source is retained
-in both SQLite and the Chroma index so source-scoped searches can recall the
+in SQLite and the local search index so source-scoped searches can recall the
 note. Omitting it preserves the default `claude` source.
 
 Claude's native notes may use `autoMemoryDirectory` in settings; see [Claude

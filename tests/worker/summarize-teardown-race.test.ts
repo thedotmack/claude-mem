@@ -21,7 +21,6 @@ function makeDbManager(): DatabaseManager {
       memory_session_id: null,
     }),
     getSessionStore: () => ({ getPromptNumberFromUserPrompts: () => 1 }),
-    getChromaSync: () => undefined,
   } as unknown as DatabaseManager;
 }
 

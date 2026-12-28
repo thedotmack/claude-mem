@@ -1,0 +1,194 @@
+import { afterEach, describe, expect, it } from 'bun:test';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
+import { SearchManager } from '../../../src/services/worker/SearchManager.js';
+import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
+import { SEARCH_CATEGORY_KIND, type SearchCategory, type SearchResults } from '../../../src/services/worker/search/types.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
+
+const QUERY = 'needleword';
+const PROJECT = 'relevance-pages';
+let store: SessionStore;
+afterEach(() => store?.close());
+
+function fixture(category: SearchCategory, count = 200) {
+  store = new SessionStore(':memory:');
+  const sessionId = store.createSDKSession('content', PROJECT, 'search work');
+  store.ensureMemorySessionIdRegistered(sessionId, 'memory');
+  const firstEpoch = Date.now() - 1_000_000;
+  for (let index = 0; index < count; index++) {
+    const epoch = firstEpoch + index;
+    if (category === 'observations') {
+      store.storeObservation('memory', PROJECT, {
+        type: 'discovery', title: `Ranking entry ${index}`, subtitle: null,
+        narrative: `${QUERY} record ${index}`, facts: [], concepts: [], files_read: [], files_modified: [],
+      }, index + 1, 0, epoch, undefined, { skipTitleDedup: true });
+    } else if (category === 'sessions') {
+      store.storeSummary('memory', PROJECT, {
+        request: `${QUERY} record ${index}`, investigated: null, learned: null,
+        completed: null, next_steps: null, notes: null,
+      }, index + 1, 0, epoch);
+    } else {
+      store.db.prepare(`INSERT INTO user_prompts
+        (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch)
+        VALUES (?, ?, ?, ?, ?, ?)`).run(sessionId, 'content', index + 1, `${QUERY} record ${index}`,
+        new Date(epoch).toISOString(), epoch);
+    }
+  }
+  const sqlite = new SessionSearch(store.db);
+  const keywordOptions = { project: PROJECT, limit: count, orderBy: 'relevance' as const };
+  const keyword = category === 'observations' ? sqlite.searchObservations(QUERY, keywordOptions)
+    : category === 'sessions' ? sqlite.searchSessions(QUERY, keywordOptions)
+      : sqlite.searchUserPrompts(QUERY, keywordOptions);
+  const keywordIds = keyword.map(row => row.id);
+  const semanticIds = [...keywordIds].reverse();
+  // Only the vector ranking is controlled. SQLite performs the keyword ranking,
+  // scope filtering, hydration and final page selection against unchanged rows.
+  const vectors = fixedVectorSearch();
+  vectors.searchByMeaning = (...args) => fixedVectorSearch(rankedHits(SEARCH_CATEGORY_KIND[category], semanticIds)).searchByMeaning(...args);
+  const manager = new SearchManager(sqlite, store, vectors, {} as any, {} as any);
+  const orchestrator = new SearchOrchestrator(sqlite, store, vectors);
+  const args = { query: QUERY, type: category, project: PROJECT, format: 'json', orderBy: 'relevance' };
+  return {
+    ids: keywordIds,
+    semanticIds,
+    vectors,
+    manager: (page: Record<string, unknown>) => manager.search({ ...args, ...page }) as Promise<SearchResults>,
+    orchestrator: async (page: Record<string, unknown>) => (await orchestrator.search({ ...args, ...page })).results,
+  };
+}
+
+describe('relevance pagination across candidate-window boundaries', () => {
+  for (const entryPoint of ['manager', 'orchestrator'] as const) {
+    for (const category of ['observations', 'sessions', 'prompts'] as const) {
+      it(`${entryPoint} visits each ${category} match once across the first 100 ranks`, async () => {
+        const source = fixture(category);
+        const collected: number[] = [];
+        for (let offset = 0; offset < source.ids.length; offset += 20) {
+          const result = await source[entryPoint]({ offset, limit: 20 });
+          expect(result[category]).toHaveLength(20);
+          collected.push(...result[category].map(row => row.id));
+        }
+        expect(new Set(collected).size).toBe(source.ids.length);
+        expect([...collected].sort((a, b) => a - b)).toEqual([...source.ids].sort((a, b) => a - b));
+        const exhausted = await source[entryPoint]({ offset: source.ids.length, limit: 20 });
+        expect(exhausted[category]).toEqual([]);
+      });
+    }
+
+    it(`${entryPoint} reads only the 100-rank voting prefix for a small first page`, async () => {
+      const source = fixture('observations');
+      const windows: number[] = [];
+      const search = source.vectors.searchByMeaning;
+      source.vectors.searchByMeaning = async (query, scope, k) => {
+        windows.push(k);
+        return search(query, scope, k);
+      };
+      const result = await source[entryPoint]({ limit: 8 });
+      expect(result.observations).toHaveLength(8);
+      expect(windows).toEqual([100]);
+    });
+
+    it(`${entryPoint} preserves explicit date ordering`, async () => {
+      const source = fixture('observations', 80);
+      const first = await source[entryPoint]({ orderBy: 'date_asc', offset: 0, limit: 20 });
+      const later = await source[entryPoint]({ orderBy: 'date_asc', offset: 40, limit: 20 });
+      // Every candidate matches in both legs; the ordered SQL union remains the clock order.
+      expect(first.observations.map(row => row.id)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
+      expect(later.observations.map(row => row.id)).toEqual(Array.from({ length: 20 }, (_, index) => index + 41));
+    });
+
+    it(`${entryPoint} continues keyword matches beyond the semantic prefix`, async () => {
+      const source = fixture('prompts', 2000);
+      const collected: number[] = [];
+      for (let offset = 0; offset < source.ids.length; offset += 100) {
+        const result = await source[entryPoint]({ offset, limit: 100 });
+        expect(result.prompts).toHaveLength(100);
+        collected.push(...result.prompts.map(row => row.id));
+      }
+      expect(new Set(collected).size).toBe(2000);
+      expect([...collected].sort((a, b) => a - b)).toEqual([...source.ids].sort((a, b) => a - b));
+    });
+
+    it(`${entryPoint} preserves explicitly large semantic-only result requests`, async () => {
+      const source = fixture('prompts', 2000);
+      const result = await source[entryPoint]({ query: 'semanticparaphrase', limit: 2000 });
+      expect(result.prompts).toHaveLength(2000);
+      expect(result.prompts.map(row => row.id)).toEqual([...source.ids].reverse());
+    });
+
+    it(`${entryPoint} continues semantic-only matches beyond the fixed prefix`, async () => {
+      const source = fixture('prompts', 2000);
+      const collected: number[] = [];
+      for (let offset = 0; offset < source.ids.length; offset += 100) {
+        const result = await source[entryPoint]({ query: 'semanticparaphrase', offset, limit: 100 });
+        expect(result.prompts).toHaveLength(100);
+        collected.push(...result.prompts.map(row => row.id));
+      }
+      expect(collected).toEqual([...source.ids].reverse());
+    });
+
+    it(`${entryPoint} pages overlapping and disjoint tails without changing earlier ranks`, async () => {
+      const source = fixture('prompts', 3500);
+      // Semantic IDs 1..3000 and keyword IDs 2001..3500 overlap, and each
+      // has exclusive matches beyond the fixed voting prefixes.
+      source.semanticIds.splice(0, source.semanticIds.length, ...Array.from({ length: 3000 }, (_, index) => index + 1));
+      store.db.prepare('UPDATE user_prompts SET prompt_text = ? WHERE id <= 2000')
+        .run('A related semantic paraphrase');
+      const collected: number[] = [];
+      for (let offset = 0; offset < 3500; offset += 100) {
+        const result = await source[entryPoint]({ offset, limit: 100 });
+        expect(result.prompts, `offset ${offset}`).toHaveLength(100);
+        collected.push(...result.prompts.map(row => row.id));
+      }
+      expect(new Set(collected).size).toBe(3500);
+      expect([...collected].sort((a, b) => a - b)).toEqual([...source.ids].sort((a, b) => a - b));
+      const whole = await source[entryPoint]({ limit: 3500 });
+      expect(whole.prompts.map(row => row.id)).toEqual(collected);
+      expect((await source[entryPoint]({ offset: 3500, limit: 100 })).prompts).toEqual([]);
+    });
+
+    it(`${entryPoint} fixes voting ranks before filtering the candidate prefix`, async () => {
+      const source = fixture('observations', 2000);
+      source.semanticIds.splice(0, source.semanticIds.length,
+        ...Array.from({ length: 1600 }, (_, index) => index + 1),
+        ...source.ids.filter(id => id > 1600).reverse());
+      store.db.prepare("UPDATE observations SET type = 'bugfix' WHERE id <= 1600").run();
+      const first = await source[entryPoint]({ obs_type: 'discovery', limit: 20 });
+      const whole = await source[entryPoint]({ obs_type: 'discovery', limit: 2000 });
+      expect(first.observations).toHaveLength(20);
+      expect(whole.observations).toHaveLength(400);
+      expect(whole.observations.slice(0, 20).map(row => row.id)).toEqual(first.observations.map(row => row.id));
+      expect(new Set(whole.observations.map(row => row.id)).size).toBe(400);
+    });
+
+    it(`${entryPoint} retains table-local IDs in every semantic continuation category`, async () => {
+      const source = fixture('prompts', 1800);
+      source.semanticIds.sort((a, b) => a - b);
+      const epoch = Date.now();
+      const observationId = store.storeObservation('memory', PROJECT, {
+        type: 'discovery', title: 'Related observation', subtitle: null, narrative: null,
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1, 0, epoch).id;
+      const summaryId = store.storeSummary('memory', PROJECT, {
+        request: 'Related summary', investigated: null, learned: null,
+        completed: null, next_steps: null, notes: null,
+      }, 1, 0, epoch).id;
+      expect(observationId).toBe(1);
+      expect(summaryId).toBe(1);
+      source.vectors.searchByMeaning = fixedVectorSearch([
+        ...rankedHits('prompt', source.semanticIds), ...rankedHits('observation', [observationId]), ...rankedHits('summary', [summaryId]),
+      ]).searchByMeaning;
+      const result = await source[entryPoint]({ query: 'semanticparaphrase', type: 'all', limit: 1802 });
+      expect(result.observations.map(row => row.id)).toEqual([observationId]);
+      expect(result.sessions.map(row => row.id)).toEqual([summaryId]);
+      expect(result.prompts.map(row => row.id)).toEqual(source.semanticIds);
+    });
+  }
+
+  it('keeps the existing omitted-limit ranked window', async () => {
+    const source = fixture('observations');
+    const result = await source.manager({});
+    expect(result.observations).toHaveLength(100);
+  });
+});

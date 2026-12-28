@@ -8,8 +8,10 @@
 // parent's history, timeline included, so only a subagent that starts with an
 // empty history gets the timeline here.
 import { closeSync, openSync, readSync } from 'fs';
+import { join } from 'path';
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
+import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../utils/logger.js';
 import { contextHandler } from './context.js';
 
@@ -49,6 +51,12 @@ function isForkedThread(transcriptPath: string | undefined): boolean {
 export const subagentContextHandler: EventHandler = {
   async execute(input: NormalizedHookInput): Promise<HookResult> {
     if (isForkedThread(input.transcriptPath)) {
+      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+    }
+    const settingsPath = join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'settings.json');
+    const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+    if (String(settings.CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT ?? '').trim().toLowerCase() === 'true') {
+      logger.debug('HOOK', 'SubagentStart: skipping context injection (CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT=true)');
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
     // Codex records even an empty additionalContext as a message, so none is

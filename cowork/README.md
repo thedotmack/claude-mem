@@ -16,7 +16,7 @@ are injected back into every new session and every spawned agent.
 | Hook | Event sent / behavior |
 |---|---|
 | `SessionStart` | Registers the session, pulls a compiled context block from cmem.ai and injects it |
-| `UserPromptSubmit` | `session-init` — registers the turn + prompt with the observer pipeline. Runs in the background, so a slow cmem.ai never holds up the prompt. `prompt-context` — once per session, injects memory picked with the first prompt as the query (Claude Duet, below) |
+| `UserPromptSubmit` | `session-init` — registers the turn + prompt with the observer pipeline. Runs in the background, so a slow cmem.ai never holds up the prompt. `prompt-context` — once per session, injects memory picked with the first prompt as the query (Claude Duet, below); on every prompt, asks cmem.ai which of your top-of-mind rules and tools fit it and adds only those lines (`inject.topOfMind: false` turns that off) |
 | `PostToolUse` (all tools) | `observation` — streams the raw tool-use fragment (truncated) for server-side synthesis |
 | `PreToolUse` on `Task`/`Agent` | Fetches observations relevant to the agent's prompt and prepends them to it |
 | `SubagentStop` | Marks the agent's work complete |
@@ -30,7 +30,9 @@ that work to cmem.ai, so capturing here too would record every session twice.
 A disabled plugin or an orphaned cache copy doesn't count as an install.
 
 Plus a **mem-search** skill: progressive Index → Timeline search against
-`/api/mcp memory_search`, available in any session.
+`/api/mcp memory_search`, available in any session, and a **top-of-mind**
+skill: when to mark a rule or tool with the connector's `top_of_mind_mark`,
+and how to check `top_of_mind` before briefing a helper.
 
 ## Memory tools (cmem.ai connector)
 

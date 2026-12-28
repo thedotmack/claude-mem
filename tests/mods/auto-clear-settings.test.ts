@@ -2,13 +2,10 @@ import { describe, it, expect } from 'bun:test';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import {
   AUTO_CLEAR_DEFAULT_PERCENT,
-  defaultDataDir,
-  expandHomePath,
   parseAutoClearPercent,
-  parseSettingsJson,
-  redirectedDataDir,
   resolveAutoClearSettings,
 } from '../../src/mods/auto-clear/settings.js';
+import { defaultDataDir, expandHomePath, parseSettingsJson, redirectedDataDir } from '../../src/mods/settings-file.js';
 
 describe('auto-clear settings', () => {
   it('ships off, at 40%, matching SettingsDefaultsManager', () => {

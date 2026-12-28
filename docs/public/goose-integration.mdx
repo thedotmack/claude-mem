@@ -1,0 +1,33 @@
+---
+title: Goose
+description: Search Claude-Mem from Goose, and optionally record Goose sessions with the Open Plugin
+icon: terminal
+---
+
+Goose can search memory you already saved after `npx claude-mem install --ide goose`. That command does not record Goose sessions.
+
+To record Goose sessions, install Claude-Mem first, then copy the Open Plugin from a checkout of the Claude-Mem repository. `npx claude-mem install` does not create `integrations/goose-plugin` in the current directory, and the npm package does not include that folder. Run the copy from the checkout root.
+
+```bash
+npx claude-mem install
+git clone https://github.com/thedotmack/claude-mem.git
+cd claude-mem
+mkdir -p ~/.agents/plugins
+cp -R integrations/goose-plugin ~/.agents/plugins/claude-mem
+```
+
+Restart Goose. The plugin hooks send session events to the local worker, including a tool call that failed. The MCP server in the plugin searches that same worker. The plugin does not write a second database.
+
+If Goose already starts the `claude-mem` MCP server from the installer, keep one copy of that server.
+
+## Check it
+
+1. Start a Goose session in a project and do a small piece of work.
+2. End the session.
+3. Start a new session and search for a fact from the first one.
+
+Text marked with `<private>` is left out of automatic capture. When a whole prompt is private, the tool results from that turn are left out too. If the worker is stopped, Goose keeps running and the session is not recorded.
+
+## Remove it
+
+Delete `~/.agents/plugins/claude-mem` or the project copy under `.agents/plugins/claude-mem`. Removing the plugin does not delete saved memories.

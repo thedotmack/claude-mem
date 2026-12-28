@@ -118,6 +118,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       evictedParkedObserverInputsTotal: 0,
       skippedFullBufferObserverInputsTotal: 0,
       discardedObserverInputsTotal: 0,
+      skippedHandoffObserverInputsTotal: 0,
       lastInputLossAt: null,
       lastInputLossKind: null,
     });
@@ -138,6 +139,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       evictedParkedObserverInputsTotal: 3,
       skippedFullBufferObserverInputsTotal: 7,
       discardedObserverInputsTotal: 4,
+      skippedHandoffObserverInputsTotal: 23,
       lastInputLossAt: 1_793_895_791_087,
       lastInputLossKind: 'discarded',
     });
@@ -163,6 +165,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       evictedParkedObserverInputsTotal: 3,
       skippedFullBufferObserverInputsTotal: 7,
       discardedObserverInputsTotal: 4,
+      skippedHandoffObserverInputsTotal: 23,
       lastInputLossAt: 1_793_895_791_087,
       lastInputLossKind: 'discarded',
     });

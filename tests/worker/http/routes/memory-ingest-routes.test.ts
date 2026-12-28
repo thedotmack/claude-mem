@@ -26,7 +26,6 @@ beforeEach(async () => {
 
   const dbManager = {
     getSessionStore: () => ({}),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   };
   const app = express();

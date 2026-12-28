@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import type { SessionCatalogEntry } from '../types';
 import { API_ENDPOINTS } from '../constants/api';
+import { epochMs } from '../../epoch-ms';
 import {
   catalogEntryRef,
   emptyCatalogJournal,
@@ -56,7 +57,7 @@ export function useSessionCatalog() {
   const fetchPage = useCallback(async (project: string, mode: 'replace' | 'append' | 'refresh') => {
     const sameProject = projectRef.current === project;
     const boundary = mode === 'refresh' && sameProject
-      ? sessionsRef.current.reduce<SessionCatalogEntry | null>((oldest, row) => !oldest || row.started_at_epoch <= oldest.started_at_epoch ? row : oldest, null)
+      ? sessionsRef.current.reduce<SessionCatalogEntry | null>((oldest, row) => !oldest || epochMs(row.started_at_epoch) <= epochMs(oldest.started_at_epoch) ? row : oldest, null)
       : null;
     const desiredCount = mode === 'refresh' && sameProject ? Math.max(SESSION_CATALOG_PAGE_SIZE, offsetRef.current) : SESSION_CATALOG_PAGE_SIZE;
     const pageBudget = Math.min(512, Math.ceil(desiredCount / SESSION_CATALOG_PAGE_SIZE) + 20);
@@ -107,7 +108,7 @@ export function useSessionCatalog() {
           if (mode !== 'refresh') break;
           if (boundary) {
             const index = sessions.findIndex(row => sameSession(catalogEntryRef(row), catalogEntryRef(boundary)));
-            const olderIndex = sessions.findIndex(row => row.started_at_epoch < boundary.started_at_epoch);
+            const olderIndex = sessions.findIndex(row => epochMs(row.started_at_epoch) < epochMs(boundary.started_at_epoch));
             const stop = index >= 0 ? index + 1 : olderIndex >= 0 ? olderIndex : -1;
             if (stop >= 0) {
               hasMore ||= stop < sessions.length;

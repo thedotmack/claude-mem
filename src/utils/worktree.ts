@@ -10,6 +10,10 @@ export interface WorktreeInfo {
   worktreeName: string | null;
   parentRepoPath: string | null;
   parentProjectName: string | null;
+  /** The superproject checkout holding a submodule, when that is a linked worktree and not `parentRepoPath` (#7819). */
+  superprojectWorktreePath?: string;
+  /** Set for a linked worktree of a submodule, which nests like the submodule itself. */
+  isSubmoduleWorktree?: boolean;
 }
 
 const NOT_A_WORKTREE: WorktreeInfo = {
@@ -66,6 +70,10 @@ export function detectWorktree(cwd: string): WorktreeInfo {
     };
   }
 
+  // Git writes `commondir` into every linked worktree's git directory, and never
+  // into a submodule's own.
+  const submoduleWorktree = existsSync(path.join(gitdirPath, 'commondir')) ? { isSubmoduleWorktree: true } : {};
+
   // Submodules point at `<super>/.git/modules/<name>`, which the worktrees
   // pattern never matched — they resolved to their own leaf name, a new empty
   // project, so context injection reported "no memory yet" (#2842).
@@ -77,7 +85,19 @@ export function detectWorktree(cwd: string): WorktreeInfo {
       isSubmodule: true,
       worktreeName: path.basename(cwd),
       parentRepoPath,
-      parentProjectName: path.basename(parentRepoPath)
+      parentProjectName: path.basename(parentRepoPath),
+      ...submoduleWorktree
+    };
+  }
+
+  const worktreeSubmodule = resolveWorktreeSubmodule(gitdirPath);
+  if (worktreeSubmodule) {
+    return {
+      isWorktree: false,
+      isSubmodule: true,
+      worktreeName: path.basename(cwd),
+      ...worktreeSubmodule,
+      ...submoduleWorktree
     };
   }
 
@@ -103,6 +123,35 @@ export function detectWorktree(cwd: string): WorktreeInfo {
   }
 
   return NOT_A_WORKTREE;
+}
+
+/**
+ * A submodule checked out inside a linked worktree keeps its git directory
+ * under the worktree's own: `<git dir>/worktrees/<name>/modules/<submodule>`
+ * (#7819). `parentRepoPath` is the main checkout, or the bare repository. Git
+ * records where the worktree is checked out in `worktrees/<name>/gitdir`; no
+ * such file means the path only looks like a worktree's.
+ */
+export function resolveWorktreeSubmodule(
+  submoduleGitDir: string
+): { parentRepoPath: string; parentProjectName: string | null; superprojectWorktreePath: string } | null {
+  const match = submoduleGitDir.match(/^((.+)[/\\]worktrees[/\\][^/\\]+)[/\\]modules[/\\].+$/s);
+  if (!match) return null;
+  const [, worktreeGitDir, repoGitDir] = match;
+
+  let checkoutGitFile: string;
+  try {
+    checkoutGitFile = readFileSync(path.join(worktreeGitDir, 'gitdir'), 'utf-8').trim();
+  } catch {
+    return null;
+  }
+  const isBare = path.basename(repoGitDir) !== '.git';
+  const parentRepoPath = isBare ? repoGitDir : path.dirname(repoGitDir);
+  return {
+    parentRepoPath,
+    parentProjectName: isBare ? bareRepositoryProjectName(parentRepoPath) : path.basename(parentRepoPath),
+    superprojectWorktreePath: path.dirname(path.resolve(worktreeGitDir, checkoutGitFile))
+  };
 }
 
 /**

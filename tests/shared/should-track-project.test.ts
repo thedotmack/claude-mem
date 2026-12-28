@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, mock } from 'bun:test';
 import { CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, OBSERVER_SESSIONS_DIR } from '../../src/shared/paths.js';
-import { join, normalize } from 'path';
+import { join, normalize, sep } from 'path';
 
 // Snapshot the real module BEFORE mock.module mutates the live namespace, then
 // re-register it in afterAll. bun's mock.module is process-global and
@@ -88,6 +88,20 @@ describe('shouldTrackProject — path normalization', () => {
         expect(shouldTrackProject(join(root, name, 'nested'))).toBe(false);
       });
     }
+
+    it(`does not track ${label} root with trailing separators or dot segments`, () => {
+      const forwardSlashRoot = root.replace(/\\/g, '/');
+      expect(shouldTrackProject(`${root}${sep}`)).toBe(false);
+      expect(shouldTrackProject(`${root}/`)).toBe(false);
+      expect(shouldTrackProject(`${forwardSlashRoot}/`)).toBe(false);
+      expect(shouldTrackProject(`${root}${sep}.`)).toBe(false);
+      if (process.platform === 'win32') {
+        expect(shouldTrackProject(root.toLowerCase())).toBe(false);
+        expect(shouldTrackProject(root.toUpperCase())).toBe(false);
+        expect(shouldTrackProject(`${root.toLowerCase()}${sep}`)).toBe(false);
+        expect(shouldTrackProject(join(root.toLowerCase(), 'nested'))).toBe(false);
+      }
+    });
 
     it(`keeps a sibling of ${label} eligible for tracking`, () => {
       expect(shouldTrackProject(join(root, '..', 'ordinary-project'))).toBe(true);

@@ -33,6 +33,21 @@ describe('explicit native conflict recovery', () => {
   });
   afterEach(() => db.close());
   const preview = (recovery: SyncConflictRecovery) => recovery.preview({ kind: 'observation', originLocalId: id, choice: 'local_current' });
+
+  // The hub is the one origin the user does not control. A repair reply past
+  // the sync response cap must be refused, not buffered whole by response.json().
+  it('refuses an oversized repair reply instead of buffering it', async () => {
+    const oversized = new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"protocol_version":1,"pad":"'));
+        controller.enqueue(new TextEncoder().encode('x'.repeat(33 * 1024 * 1024)));
+        controller.enqueue(new TextEncoder().encode('"}'));
+        controller.close();
+      },
+    }));
+    const recovery = new SyncConflictRecovery(db, { ...config(), fetch: (async () => oversized) as typeof fetch });
+    await expect(preview(recovery)).rejects.toMatchObject({ code: 'invalid_repair_response' });
+  });
   function retainUnknown(lane: 'pull' | 'dead', revision: string | null): void {
     const entityId = stableDocumentId('observation', deviceId, id);
     if (lane === 'pull') db.prepare(`INSERT INTO sync_pull_quarantine(epoch,seq,entity_id,entity_rev,reason,raw_body,created_at_epoch)
@@ -70,6 +85,32 @@ describe('explicit native conflict recovery', () => {
       expect(db.query(`SELECT raw_body,entity_rev FROM ${table}`).get()).toEqual({raw_body:'retained original diagnostic',entity_rev:null});
     });
   }
+
+  describe('a top-of-mind record waiting on the hub holdback', () => {
+    const setGate = (open: boolean) => open
+      ? db.prepare("INSERT OR REPLACE INTO sync_state (k, v) VALUES ('hub_holds_back_top_of_mind_observations', '1')").run()
+      : db.prepare("DELETE FROM sync_state WHERE k = 'hub_holds_back_top_of_mind_observations'").run();
+    beforeEach(() => { db.prepare("UPDATE observations SET project = '__top_of_mind__' WHERE id = ?").run(id); });
+
+    it('is not tombstoned when the hub stops holding it back while the repair is in flight', async () => {
+      setGate(true);
+      const recovery = new SyncConflictRecovery(db, config()); const p = await preview(recovery);
+      onSend = () => setGate(false);
+      const result = await recovery.apply({ previewToken: p.previewToken });
+      expect(result.state).toBe('verified');
+      expect(db.prepare('SELECT COUNT(*) AS n FROM sync_content_outbox WHERE deleted = 1').get()).toEqual({ n: 0 });
+      expect((db.prepare('SELECT synced_at FROM observations WHERE id = ?').get(id) as { synced_at: number | null }).synced_at).toBeNumber();
+    });
+    it('is never sent by a repair to a hub that does not hold it back', async () => {
+      setGate(false);
+      await expect(preview(new SyncConflictRecovery(db, config()))).rejects.toMatchObject({ code: 'hub_holdback_required' });
+      setGate(true);
+      const recovery = new SyncConflictRecovery(db, config()); const p = await preview(recovery);
+      setGate(false);
+      await expect(recovery.apply({ previewToken: p.previewToken })).rejects.toMatchObject({ code: 'hub_holdback_required' });
+      expect(sends).toBe(0);
+    });
+  });
 
   it('preview performs zero writes/uploads and returns no body or diagnostic text', async () => {
     const recovery = new SyncConflictRecovery(db, config());

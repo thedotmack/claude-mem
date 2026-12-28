@@ -414,8 +414,18 @@ describe('worker spool transport selection', () => {
     expect(usesRemoteHookSpool('worker.internal', 'filesystem')).toBe(false);
     expect(usesRemoteHookSpool('127.0.0.1', ' HTTP ')).toBe(true);
   });
-  it('uses HTTP spool transport for a worker URL in auto mode, including a loopback forward', () => {
-    expect(usesRemoteHookSpool('127.0.0.1', 'auto', 'http://127.0.0.1:37777')).toBe(true);
+  it('keeps a loopback worker URL without an ingest token on filesystem delivery in auto mode (#7432)', () => {
+    for (const url of ['http://127.0.0.1:37777', 'http://localhost:37700', 'http://[::1]:37700', ' http://127.0.0.1:37700/ ']) {
+      expect(usesRemoteHookSpool('127.0.0.1', 'auto', url)).toBe(false);
+      expect(usesRemoteHookSpool('127.0.0.1', 'auto', url, '   ')).toBe(false);
+    }
+    expect(usesRemoteHookSpool('127.0.0.1', 'http', 'http://127.0.0.1:37777')).toBe(true);
+  });
+  it('uses HTTP spool transport for a loopback forward that has an ingest token, and for any remote URL', () => {
+    expect(usesRemoteHookSpool('127.0.0.1', 'auto', 'http://127.0.0.1:37777', 'token')).toBe(true);
+    expect(usesRemoteHookSpool('127.0.0.1', 'auto', 'https://worker.example.test')).toBe(true);
+    expect(usesRemoteHookSpool('127.0.0.1', 'auto', 'not a url')).toBe(true);
+    expect(usesRemoteHookSpool('127.0.0.1', 'filesystem', 'http://127.0.0.1:37777', 'token')).toBe(false);
   });
   it('refuses token values that cannot safely be placed in an HTTP header', () => {
     expect(remoteHookSpoolToken(' token ')).toBe('token');

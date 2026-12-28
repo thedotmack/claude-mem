@@ -1,0 +1,8 @@
+{
+  "history_missing": 81,
+  "history_unavailable": 82,
+  "schema_unready": 83,
+  "database_busy": 84,
+  "stats_unknown": 85,
+  "stats_spawn": -1
+}

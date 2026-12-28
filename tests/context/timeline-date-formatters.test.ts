@@ -42,7 +42,7 @@ const config: ContextConfig = {
   showLastSummary: false, showLastMessage: false, mainAgentOnly: false,
 };
 const timestamp = '2026-11-13T01:34:00Z';
-const timeline: TimelineItem[] = [{ type: 'observation', data: {
+const timeline = [{ type: 'observation', data: {
   id: 1, memory_session_id: 'formatter-test', type: 'discovery', title: 'Saved memory',
   subtitle: null, narrative: null, facts: '[]', concepts: '[]', files_read: '[]', files_modified: '[]',
   discovery_tokens: 0, created_at: timestamp, created_at_epoch: Date.parse(timestamp),
@@ -51,7 +51,7 @@ const timeline: TimelineItem[] = [{ type: 'observation', data: {
   learned: null, completed: null, next_steps: null, created_at: timestamp,
   created_at_epoch: Date.parse(timestamp), displayEpoch: Date.parse(timestamp), displayTime: timestamp,
   shouldShowLink: false,
-} }];
+} }] satisfies [TimelineItem, TimelineItem];
 
 describe('timeline locale formatting', () => {
   for (const zone of ['UTC', 'America/New_York', 'Europe/Berlin', 'Asia/Kolkata', 'Pacific/Apia']) {
@@ -81,6 +81,21 @@ describe('timeline locale formatting', () => {
       expect(cached.formatTime(input)).toBe('Invalid Date');
       expect(cached.formatDateTime(input)).toBe('Invalid Date');
     }
+  });
+
+  it('formats a chained Chinese mode across a local year boundary, leaving row data intact', () => {
+    ModeManager.getInstance().loadMode('code--chill--zh');
+    const rows: TimelineItem[] = [
+      { type: 'summary', data: { ...timeline[1].data, displayTime: '2027-01-01T00:03:00',
+        request: null, investigated: 'API', learned: 'A', completed: 'B', next_steps: 'C', notes: 'D' } },
+      { type: 'observation', data: { ...timeline[0].data, created_at: '2026-12-31T23:59:00' } },
+    ];
+    const text = renderAgentTimeline(rows, new Set(), config, 2).join('\n');
+    expect(text).toStartWith('### 2026年12月31日\n1 23:59 ');
+    expect(text).toContain('Saved memory\n### 2027年1月1日\nS2 会话开始 (1月1日 ');
+    expect(text).toMatch(/0:03\)/);
+    for (const label of ['已调查', '发现', '已完成', '下一步', '备注']) expect(text).toContain(`**${label}**`);
+    expect(text).toContain('**已调查**: API');
   });
 
   it('observes a changed default time zone on the next actual timeline render', () => {

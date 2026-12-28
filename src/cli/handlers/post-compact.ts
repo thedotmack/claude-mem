@@ -4,8 +4,8 @@
 //
 // Codex PostCompact: the compaction just replaced this thread's history, memory
 // timeline included. PostCompact output cannot carry additionalContext, so the
-// handler only marks the thread; src/shared/codex-compaction-gate.ts says which
-// hook brings the timeline back.
+// handler only marks the thread. SessionStart or PostToolUse acknowledges
+// the marker after it gets a usable timeline.
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { markTimelinePending } from '../../shared/codex-compaction-gate.js';

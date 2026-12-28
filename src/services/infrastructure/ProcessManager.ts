@@ -1,5 +1,6 @@
 
 import path from 'path';
+import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { homedir, tmpdir } from 'os';
 import { existsSync, writeFileSync, readFileSync, unlinkSync, mkdirSync, statSync, utimesSync, mkdtempSync, renameSync, rmSync, realpathSync } from 'fs';
 import { execFileSync, spawnSync } from 'child_process';
@@ -184,11 +185,11 @@ import {
 } from '../../supervisor/process-registry.js';
 export { captureProcessStartToken, verifyPidFileOwnership, verifyWorkerPidFileOwnership, type PidInfo };
 
-export function writePidFile(info: PidInfo): void {
-  mkdirSync(DATA_DIR, { recursive: true });
+export function writePidFile(info: PidInfo): PidInfo {
   const resolvedToken = info.startToken ?? captureProcessStartToken(info.pid);
   const payload: PidInfo = resolvedToken ? { ...info, startToken: resolvedToken } : info;
-  writeFileSync(PID_FILE, JSON.stringify(payload, null, 2));
+  writeJsonFileAtomic(PID_FILE, payload);
+  return payload;
 }
 
 export function readPidFile(): PidInfo | null {

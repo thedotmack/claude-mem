@@ -16,6 +16,7 @@ import {
   ServerSessionsRepository,
 } from '../../../storage/sqlite/index.js';
 import { requireServerAuth } from '../../middleware/auth.js';
+import { requestIdMiddleware } from '../../middleware/request-id.js';
 import { isMemorySearchQueryWithinLimit, MAX_MEMORY_SEARCH_TERMS, sanitizeMemoryItemContent } from '../../../storage/sqlite/memory-items.js';
 
 declare const __DEFAULT_PACKAGE_VERSION__: string;
@@ -83,6 +84,9 @@ export class ServerV1Routes implements RouteHandler {
       allowLocalDevBypass: this.options.allowLocalDevBypass,
       requiredScopes: ['memories:write'],
     });
+
+    // Before auth, so a refused request carries an id too.
+    app.use('/v1', requestIdMiddleware());
 
     app.get('/healthz', (_req, res) => {
       res.json({ status: 'ok' });
@@ -348,6 +352,8 @@ export class ServerV1Routes implements RouteHandler {
       action,
       targetType: targetId ? action.split('.')[0] : null,
       targetId,
+      // Same key as ServerV1PostgresRoutes.auditWrite, so both runtimes' audit rows join the same way.
+      metadata: req.requestId ? { requestId: req.requestId } : {},
     });
   }
 }

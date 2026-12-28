@@ -39,8 +39,10 @@ def scan_rule_files(rules_dir):
     return out
 
 
-def _day_ms(day):
-    return int(dt.datetime.combine(dt.date.fromisoformat(day), dt.time(), tzinfo=PT).timestamp() * 1000)
+def _day_ms(day, offset=0):
+    # Move in calendar days before converting PT midnight to an instant.
+    date = dt.date.fromisoformat(day) + dt.timedelta(days=offset)
+    return int(dt.datetime.combine(date, dt.time(), tzinfo=PT).timestamp() * 1000)
 
 
 def _side(episodes, msgs, pattern, a_ms, b_ms):
@@ -58,17 +60,19 @@ def effectiveness(episodes, msgs, s_ms, e_ms, rules_dir=None, n_days=N_DAYS):
     rows = []; seen = set()
     if s_ms is None or e_ms is None: return rows            # a single-session run has no window to score rules in
     all_rules = seed_rules() + (scan_rule_files(rules_dir) if rules_dir else [])
+    first_day = dt.datetime.fromtimestamp(s_ms / 1000, PT).date()
+    earliest = _day_ms(first_day.isoformat(), -n_days)
     for r in all_rules:
         pat = PATTERN_MAP.get(r.get("pattern"), r.get("pattern"))
         landed = _day_ms(r["landed_pt"])
-        if not (s_ms - n_days * 86_400_000 <= landed < e_ms): continue
+        if not (earliest <= landed < e_ms): continue
         key = (r["rule_key"], r["landed_pt"])
         if key in seen: continue
         seen.add(key)
         if not pat:
             rows.append(dict(rule_key=r["rule_key"], name=r.get("name"), landed_pt=r["landed_pt"], pattern=None, n_days=n_days, before=None, after=None, verdict="not_enough_data", note="rule not mapped to a pattern", episode_ids_after=[])); continue
-        before, _ = _side(episodes, msgs, pat, landed - n_days * 86_400_000, landed)
-        after, ids = _side(episodes, msgs, pat, landed, landed + n_days * 86_400_000)
+        before, _ = _side(episodes, msgs, pat, _day_ms(r["landed_pt"], -n_days), landed)
+        after, ids = _side(episodes, msgs, pat, landed, _day_ms(r["landed_pt"], n_days))
         if before["per_100"] is None or after["per_100"] is None:
             verdict = "not_enough_data"
         elif after["per_100"] >= before["per_100"] and after["episodes"] >= 2: verdict = "not_stopped"

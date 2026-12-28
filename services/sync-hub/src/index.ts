@@ -16,7 +16,7 @@
  *
  * Routes:
  *   POST /v1/sync/ops      — push a batch of ops
- *   GET  /v1/sync/changes  — cursor read (?since=<seq>&limit=<n≤500>)
+ *   GET  /v1/sync/changes  — cursor read (?since=<seq>&limit=<n≤500>[&only=top-of-mind])
  *   GET  /v1/sync/status   — hub status for this user
  *   GET  /v1/sync/ws       — advisory WebSocket upgrade (Phase 4): the ONE
  *                            path forwarded via stub.fetch(request). Same
@@ -43,6 +43,11 @@ import {
 	PROJECTION_ERROR_PREFIX,
 	SOCKET_AUTH_DEADLINE_HEADER,
 	SyncHub,
+	TOP_OF_MIND_ONLY,
+	TOP_OF_MIND_OBSERVATIONS_ONLY,
+	HUB_CAPABILITIES,
+	topOfMindPullFor,
+	type TopOfMindPull,
 } from "./do/SyncHub";
 import { readKillSwitch, SYNC_MODE_HEADER, SYNC_MODE_POLL } from "./kill-switch";
 import {
@@ -132,7 +137,7 @@ function errorResponse(status: number, error: string): Response {
 const INVALID_TOKEN_MESSAGE =
 	"This sync token is no longer valid. Reconnect at https://cmem.ai (Connect) to resume cloud sync.";
 const SUBSCRIPTION_INACTIVE_MESSAGE =
-	"Your CMEM Pro subscription is not active. Renew at https://cmem.ai/pro to resume cloud sync.";
+	"Your CMEM Pro subscription is not active. Renew at https://cmem.ai/account to resume cloud sync.";
 
 /**
  * Map a Pro verify rejection to the same client contract `services/sync-api`
@@ -205,6 +210,37 @@ export function rewriteForwardUrl(request: Request, origin: string): URL {
 	target.pathname = incoming.pathname;
 	target.search = incoming.search;
 	return target;
+}
+
+/**
+ * The Pro projector endpoint that receives `Authorization: Bearer
+ * <CMEM_INTERNAL_PROJECTOR_SECRET>` on every projection drain. It follows the
+ * same rule as FORWARD_ORIGIN: https, or http only for a loopback host, with
+ * no query, fragment or credentials. Unset or blank means projection is not
+ * configured (drainProjection answers projection_not_configured); a configured
+ * value that cannot be used is a configuration fault, never a URL to send the
+ * internal secret to.
+ */
+export function resolveInternalProjectorUrl(raw: string | undefined | null): string | null {
+	const trimmed = (raw ?? "").trim();
+	if (trimmed.length === 0) return null;
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		throw new Error("INTERNAL_PROJECTOR_URL is not a valid URL");
+	}
+	const isLoopbackHttp = parsed.protocol === "http:" && LOOPBACK_FORWARD_HOSTNAMES.has(parsed.hostname);
+	if (parsed.protocol !== "https:" && !isLoopbackHttp) {
+		throw new Error("INTERNAL_PROJECTOR_URL must use https:// (http:// only for loopback hosts)");
+	}
+	if (parsed.search !== "" || parsed.hash !== "" || trimmed.includes("?") || trimmed.includes("#")) {
+		throw new Error("INTERNAL_PROJECTOR_URL must not contain a query string or fragment");
+	}
+	if (parsed.username !== "" || parsed.password !== "") {
+		throw new Error("INTERNAL_PROJECTOR_URL must not contain credentials");
+	}
+	return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
 }
 
 export function buildForwardRequest(request: Request, origin: string): Request {
@@ -703,6 +739,7 @@ async function handlePushOps(
 
 async function handleGetChanges(
 	url: URL,
+	capabilities: string | null,
 	env: Env,
 	userId: string,
 	deviceId: string,
@@ -710,8 +747,14 @@ async function handleGetChanges(
 ): Promise<Response> {
 	const sinceRaw = url.searchParams.get("since") ?? "0";
 	const limitRaw = url.searchParams.get("limit");
+	const only = url.searchParams.get("only");
 	if (!CANONICAL_DECIMAL.test(sinceRaw)) {
 		return errorResponse(400, "since must be a canonical unsigned decimal string");
+	}
+	// Two capabilities, decided apart (docs/architecture/top-of-mind.md). Same as services/sync-api.
+	const topOfMind: TopOfMindPull | null = topOfMindPullFor(only, capabilities);
+	if (topOfMind === null) {
+		return errorResponse(400, `only must be ${TOP_OF_MIND_ONLY} or ${TOP_OF_MIND_OBSERVATIONS_ONLY}`);
 	}
 	let limit = 500;
 	if (limitRaw !== null) {
@@ -724,7 +767,8 @@ async function handleGetChanges(
 
 	const stub = env.SYNC_HUB.getByName(userId);
 	try {
-		const result = await stub.getChanges(deviceId, sinceRaw, limit, deviceName);
+		// `now` stays the hub's own clock (undefined takes the default).
+		const result = await stub.getChanges(deviceId, sinceRaw, limit, deviceName, undefined, topOfMind);
 		if ("refused" in result) return errorResponse(409, result.error);
 		return json(200, result);
 	} catch (e) {
@@ -743,7 +787,8 @@ async function handleGetStatus(
 		const result = await stub.getStatus(deviceId, deviceName);
 		if ("refused" in result) return errorResponse(409, result.error);
 		// `content_kinds`: the client pushes a kind only once this list names it.
-		return json(200, { ...result, content_kinds: CONTENT_KIND_NAMES });
+		// `capabilities`: what this hub does that clients wait for (top-of-mind observations held back from older clients).
+		return json(200, { ...result, content_kinds: CONTENT_KIND_NAMES, capabilities: HUB_CAPABILITIES });
 	} catch (e) {
 		return mapHubError(e);
 	}
@@ -1328,6 +1373,14 @@ export default {
 			return fetchForward(request, forwardOrigin);
 		}
 
+		try {
+			resolveInternalProjectorUrl(env.INTERNAL_PROJECTOR_URL);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			console.error("sync-hub projection is misconfigured:", message);
+			return errorResponse(500, `sync_hub_misconfigured: ${message}`);
+		}
+
 		const url = new URL(request.url);
 		const { pathname } = url;
 		if (pathname === "/internal/v1/projection/drain") {
@@ -1428,7 +1481,7 @@ export default {
 			if (pathname === "/v1/sync/changes") {
 				if (request.method !== "GET") return errorResponse(405, "use GET");
 				if (!auth.deviceId) return errorResponse(400, "missing X-Device-Id header");
-				return handleGetChanges(url, env, auth.userId, auth.deviceId, auth.deviceName);
+				return handleGetChanges(url, request.headers.get("X-Sync-Capabilities"), env, auth.userId, auth.deviceId, auth.deviceName);
 			}
 
 			// /v1/sync/status

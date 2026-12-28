@@ -137,6 +137,21 @@ describe('#2842 — submodule folds into the superproject', () => {
     expect(beta.parent).toBe('outer');
   }, GIT_FIXTURE_TIMEOUT_MS);
 
+  // #7819: git keeps this submodule's git directory under
+  // `.git/worktrees/<name>/modules/`. Its name differs from its path here, so
+  // the key can only come from the path inside the worktree.
+  it('keys a submodule in a linked worktree like the same submodule in the main checkout', () => {
+    const child = path.join(tempRoot, 'peerless-origin');
+    git(superproject, 'worktree', 'add', '-b', 'feature', path.join(tempRoot, 'feature'));
+    const worktree = path.join(tempRoot, 'feature');
+    git(worktree, 'submodule', 'add', '--name', 'renamed', child, 'vendor/peerless');
+
+    const ctx = getProjectContext(path.join(worktree, 'vendor', 'peerless'));
+    expect(ctx.primary).toBe('react/vendor/peerless');
+    expect(ctx.allProjects).toEqual(['react', 'peerless', 'react/vendor/peerless']);
+    expect(ctx.isSubmodule).toBe(true);
+  }, GIT_FIXTURE_TIMEOUT_MS);
+
   it('leaves the superproject itself a plain top-level project', () => {
     const ctx = getProjectContext(superproject);
     expect(ctx.primary).toBe('react');

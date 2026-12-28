@@ -57,6 +57,13 @@ describe('OpenClaw removal accepts native JSON5 configuration', () => {
     expect(existsSync(extension)).toBe(false);
   });
 
+  it('leaves a configuration without claude-mem exactly as it was', () => {
+    const content = '{ // my gateway\n gateway: { port: 18789 }, plugins: { slots: { memory: "other" } }, }';
+    writeFileSync(config, content);
+    expect(uninstallOpenClawPlugin()).toBe(0);
+    expect(readFileSync(config, 'utf8')).toBe(content);
+  });
+
   it('reports malformed configuration without overwriting its bytes', () => {
     const invalid = '{plugins: {entries: invalid syntax}}';
     writeFileSync(config, invalid);

@@ -14,6 +14,9 @@ const attachment = attach.steps.find(step => step.name?.startsWith('Attach the M
 const notesCommand = workflow.jobs['release-notes'].steps.find(step => step.name?.startsWith('Prepare notes'))!.run!;
 const scriptPath = new URL('../../scripts/github-tagged-release.mjs', import.meta.url).pathname;
 const sha = 'a'.repeat(40);
+// The workflow pins its actions to the commits their v4 tags named (#7031).
+const DOWNLOAD_ARTIFACT_V4 = 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093';
+const UPLOAD_ARTIFACT_V4 = 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02';
 const appName = 'Claude-Mem-Messages.zip';
 const roots: string[] = [];
 
@@ -103,11 +106,11 @@ test('both publication triggers require the publicly verified Mac asset and an i
   expect(attach.needs).toEqual(['messages', 'release-notes']);
   expect(attach.permissions).toEqual({ contents: 'write' });
   expect(attach.steps.filter(step => step.uses).map(step => step.uses)).toEqual([
-    'actions/download-artifact@v4', 'actions/download-artifact@v4',
+    DOWNLOAD_ARTIFACT_V4, DOWNLOAD_ARTIFACT_V4,
   ]);
   expect(workflow.jobs['release-notes'].permissions).toEqual({ contents: 'read' });
   expect(workflow.jobs['release-notes'].steps[0].with?.ref).toBe('${{ github.sha }}');
-  expect(workflow.jobs['release-notes'].steps.find(step => step.uses === 'actions/upload-artifact@v4')?.with?.overwrite).toBe(true);
+  expect(workflow.jobs['release-notes'].steps.find(step => step.uses === UPLOAD_ARTIFACT_V4)?.with?.overwrite).toBe(true);
   const publishScript = workflow.jobs.publish.steps.find(step => step.name === 'Publish')!.run!;
   expect(publishScript).toContain('github-tagged-release.mjs publication-state');
   expect(publishScript).not.toContain('GITHUB_EVENT_NAME');

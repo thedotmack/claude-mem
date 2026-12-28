@@ -4,8 +4,15 @@ export function normalizePath(p: string): string {
 }
 
 export function isDirectChild(filePath: string, folderPath: string): boolean {
-  const normFile = normalizePath(filePath);
-  const normFolder = normalizePath(folderPath);
+  let normFile = normalizePath(filePath);
+  let normFolder = normalizePath(folderPath);
+
+  // A drive on either side identifies Windows evidence even when the other path is relative.
+  const drive = /^[A-Za-z]:(?:\/|$)/;
+  if (drive.test(normFile) || drive.test(normFolder)) {
+    normFile = normFile.toLowerCase();
+    normFolder = normFolder.toLowerCase();
+  }
 
   if (normFile.startsWith(normFolder + '/')) {
     const remainder = normFile.slice(normFolder.length + 1);
@@ -27,6 +34,13 @@ export function isDirectChild(filePath: string, folderPath: string): boolean {
   if (!absolutePath.test(normFolder) && absolutePath.test(normFile)
       && normFolder !== '' && fileDir.endsWith('/' + normFolder)) {
     return fileName !== '';
+  }
+
+  // Trailing-part matching below is only for an absolute folder against a
+  // project-relative stored path. A relative folder must match exactly:
+  // src/button.ts is not a child of packages/widget/src.
+  if (!absolutePath.test(normFolder)) {
+    return false;
   }
 
   if (normFolder.endsWith('/' + fileDir) || normFolder === fileDir) {

@@ -11,3 +11,8 @@ export function retainTextHeadTail(text: string, headChars: number, tailChars: n
   if (splitsPair(tailStart)) tailStart++;
   return { head: text.slice(0, headEnd), tail: text.slice(tailStart) };
 }
+
+/** The stored fallback title also identifies notes whose title must be rederived for automatic context. */
+export function manualMemoryTitle(text: string): string {
+  return retainTextHeadTail(text, 60, 0).head.trim() + (text.length > 60 ? '...' : '');
+}

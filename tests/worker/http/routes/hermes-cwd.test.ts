@@ -51,7 +51,6 @@ function memoryRoutes() {
   const getOrCreateManualSession = mock(() => 'manual-session');
   const routes = new MemoryRoutes({
     getSessionStore: () => ({ storeObservation, getOrCreateManualSession }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   } as any, 'default-project');
   return { routes, storeObservation, getOrCreateManualSession };

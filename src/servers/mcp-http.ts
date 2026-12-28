@@ -188,7 +188,7 @@ export interface StartMcpHttpOptions extends McpHttpOptions {
 }
 
 function sendJsonRpcError(res: ServerResponse, status: number, code: number, message: string): void {
-  if (res.headersSent) return;
+  if (res.headersSent || res.writableEnded || res.destroyed) return;
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ jsonrpc: '2.0', error: { code, message }, id: null }));
 }
@@ -204,31 +204,77 @@ class RequestBodyError extends Error {
   }
 }
 
-function readJsonBody(req: IncomingMessage): Promise<unknown> {
+export function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  if (req.destroyed && !req.complete) {
+    return Promise.reject(new RequestBodyError('Request body aborted before completion', 400, -32700));
+  }
   return new Promise((resolveBody, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    let tooLarge = false;
-    req.on('data', (chunk: Buffer) => {
-      if (tooLarge) return; // Drain the rest unread, so the 413 reaches the client.
+    let settled = false;
+
+    const cleanup = (): void => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.off('aborted', onAborted);
+      req.off('close', onClose);
+    };
+
+    const settle = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+
+    const onData = (chunk: Buffer): void => {
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        tooLarge = true;
         chunks.length = 0;
-        reject(new RequestBodyError(`Request body too large (limit ${MAX_BODY_BYTES} bytes)`, 413, -32600));
+        settle(() => {
+          // Drain the rest unread, so the 413 reaches the client.
+          req.resume();
+          reject(new RequestBodyError(`Request body too large (limit ${MAX_BODY_BYTES} bytes)`, 413, -32600));
+        });
         return;
       }
       chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (tooLarge) return;
+    };
+
+    const onEnd = (): void => {
+      let parsed: unknown;
       try {
-        resolveBody(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
-        reject(new RequestBodyError('Parse error: the request body is not valid JSON', 400, -32700));
+        chunks.length = 0;
+        settle(() => reject(new RequestBodyError('Parse error: the request body is not valid JSON', 400, -32700)));
+        return;
       }
-    });
-    req.on('error', reject);
+      chunks.length = 0;
+      settle(() => resolveBody(parsed));
+    };
+
+    const onError = (error: Error): void => {
+      chunks.length = 0;
+      settle(() => reject(error));
+    };
+
+    const onAborted = (): void => {
+      chunks.length = 0;
+      settle(() => reject(new RequestBodyError('Request body aborted before completion', 400, -32700)));
+    };
+
+    const onClose = (): void => {
+      if (req.complete) return;
+      onAborted();
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
   });
 }
 
@@ -237,8 +283,9 @@ export async function startMcpHttpServer(options: StartMcpHttpOptions): Promise<
   const maxSessions = options.maxSessions ?? MAX_SESSIONS;
   const sessions = new Map<string, Session>();
   // Sessions between createSession and the SDK's onsessioninitialized, so concurrent
-  // initialize requests cannot slip past the cap.
-  let initializing = 0;
+  // initialize requests cannot slip past the cap and shutdown can close them too.
+  const initializingSessions = new Set<Session>();
+  let closed = false;
   const defaultCwdResolution = resolveMcpProjectCwd({
     fallbackCwd: process.cwd(),
     pwd: process.env.PWD,
@@ -329,7 +376,10 @@ export async function startMcpHttpServer(options: StartMcpHttpOptions): Promise<
     session.transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (sessionId) => {
-        sessions.set(sessionId, session);
+        initializingSessions.delete(session);
+        if (!closed) {
+          sessions.set(sessionId, session);
+        }
       },
       // Kept as a second layer behind the Host check in `handle`. The SDK's Origin check is
       // not used: it only runs when allowedOrigins is non-empty, so `handle` checks Origin.
@@ -429,22 +479,41 @@ export async function startMcpHttpServer(options: StartMcpHttpOptions): Promise<
       sendJsonRpcError(res, 400, -32000, 'Bad Request: no valid session; send initialize first');
       return;
     }
-    if (sessions.size + initializing >= maxSessions) {
+    if (closed) {
+      sendJsonRpcError(res, 503, -32000, 'MCP HTTP server is shutting down');
+      return;
+    }
+    if (sessions.size + initializingSessions.size >= maxSessions) {
       logger.error('SYSTEM', `MCP HTTP: session limit reached (${maxSessions} open), refusing a new session`, {
         open: sessions.size,
-        initializing,
+        initializing: initializingSessions.size,
       });
       sendJsonRpcError(res, 503, -32000,
         `MCP HTTP session limit reached (${maxSessions} open). Close idle MCP clients or restart the server.`);
       return;
     }
-    initializing++;
+    let session: Session | undefined;
     try {
-      const session = createSession(req);
+      session = createSession(req);
+      initializingSessions.add(session);
       await session.server.connect(session.transport);
+      if (closed) {
+        sendJsonRpcError(res, 503, -32000, 'MCP HTTP server is shutting down');
+        return;
+      }
       await session.transport.handleRequest(req, res, body);
     } finally {
-      initializing--;
+      if (session) {
+        initializingSessions.delete(session);
+        const registeredId = session.transport.sessionId;
+        const isRegistered = !closed && registeredId !== undefined && sessions.get(registeredId) === session;
+        if (!isRegistered) {
+          if (registeredId && sessions.get(registeredId) === session) {
+            sessions.delete(registeredId);
+          }
+          await session.transport.close().catch(() => {});
+        }
+      }
     }
   };
 
@@ -486,10 +555,12 @@ export async function startMcpHttpServer(options: StartMcpHttpOptions): Promise<
     port: actualPort,
     sessionCount: () => sessions.size,
     close: async () => {
+      closed = true;
       clearInterval(sweeper);
-      const open = [...sessions.values()];
+      const open = new Set<Session>([...sessions.values(), ...initializingSessions]);
       sessions.clear();
-      await Promise.allSettled(open.map((s) => s.transport.close()));
+      initializingSessions.clear();
+      await Promise.allSettled([...open].map((s) => s.transport.close()));
       httpServer.closeAllConnections?.();
       await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()));
     },

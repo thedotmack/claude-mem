@@ -1,4 +1,5 @@
-import { describe, expect, it, mock } from 'bun:test';
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
+import { describe, expect, it, mock, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -8,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
-import type { ObservationSearchResult } from '../../src/services/sqlite/types.js';
+import type { ObservationSearchResult, SearchOptions } from '../../src/services/sqlite/types.js';
 
 const READ_KEYS_STUB = { getProjectReadKeys: (projects: string[]) => projects } as any;
 
@@ -17,12 +18,13 @@ function lastStdoutJson(result: Bun.SyncSubprocess): any {
   return JSON.parse(new TextDecoder().decode(result.stdout).trim().split('\n').at(-1)!);
 }
 
-function spawnFixture(directory: string, mode: 'worker' | 'inline'): { child: ReturnType<typeof spawn>; portPromise: Promise<number>; searchStarted: Promise<void> } {
+function spawnFixture(directory: string, mode: 'worker' | 'inline', meaning = false): { child: ReturnType<typeof spawn>; portPromise: Promise<number>; searchStarted: Promise<void> } {
   const child = spawn(process.execPath, ['-e', SEARCH_FIXTURE_SCRIPT], {
     cwd: process.cwd(),
     env: {
       ...process.env,
       SEARCH_FIXTURE_MODE: mode,
+      SEARCH_FIXTURE_MEANING: String(meaning),
       CLAUDE_MEM_DATA_DIR: directory,
       CLAUDE_CONFIG_DIR: directory,
       CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
@@ -74,23 +76,32 @@ import { SearchManager } from './src/services/worker/SearchManager.ts';
 import { FormattingService } from './src/services/worker/FormattingService.ts';
 import { TimelineService } from './src/services/worker/TimelineService.ts';
 import { ContextReadWorkerClient } from './src/services/context/ContextReadWorkerClient.ts';
+import { SessionSearch } from './src/services/sqlite/SessionSearch.ts';
+import { Database } from 'bun:sqlite';
+import { DB_PATH } from './src/shared/paths.ts';
+import { fixedVectorSearch, rankedHits } from './tests/helpers/vector-search.ts';
 
-const slowSyncRead = () => {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < 1500);
-  return [];
-};
-const slowInlineSearch = {
-  searchObservations: slowSyncRead,
-  searchSessions: slowSyncRead,
-  searchUserPrompts: slowSyncRead,
-};
+// Open before the test acquires its lock. Both the inline and worker paths
+// read real SQLite; an inline regression blocks this server's event loop.
+const inlineDb = new Database(DB_PATH, { readonly: true, create: false });
+inlineDb.run('PRAGMA busy_timeout = 5000');
+const inlineSearch = new SessionSearch(inlineDb, { readOnly: true });
 
 // Worker mode reads the database the test seeded and holds locked; it opens no writer of its own.
-const readKeysStub = { getProjectReadKeys: (projects) => projects };
+const semanticObservation = {
+  id: 999, memory_session_id: 'semantic-session', project: 'fixtureproj', type: 'discovery',
+  title: 'semantic-only match', created_at_epoch: Date.now(),
+};
+const vectors = process.env.SEARCH_FIXTURE_MEANING === 'true' ? fixedVectorSearch(rankedHits('observation', [999])) : null;
+const readKeysStub = {
+  getProjectReadKeys: (projects) => projects,
+  getObservationsByIds: () => [semanticObservation],
+  getSessionSummariesByIds: () => [],
+  getUserPromptsByIds: () => [],
+};
 const searchManager = process.env.SEARCH_FIXTURE_MODE === 'worker'
-  ? new SearchManager(slowInlineSearch, readKeysStub, null, new FormattingService(), new TimelineService(), undefined, new ContextReadWorkerClient())
-  : new SearchManager(slowInlineSearch, readKeysStub, null, new FormattingService(), new TimelineService());
+  ? new SearchManager(inlineSearch, readKeysStub, vectors, new FormattingService(), new TimelineService(), undefined, new ContextReadWorkerClient())
+  : new SearchManager(inlineSearch, readKeysStub, vectors, new FormattingService(), new TimelineService());
 
 const server = Bun.serve({
   hostname: '127.0.0.1',
@@ -100,7 +111,7 @@ const server = Bun.serve({
     if (path === '/health') return Response.json({ status: 'ok' });
     if (path !== '/search') return new Response('Not found', { status: 404 });
     console.log('SEARCH_STARTED');
-    const result = await searchManager.search({ query: 'hippoquarx', format: 'json' });
+    const result = await searchManager.search({ query: 'hippoquarx', type: 'observations', limit: 5, format: 'json' });
     return Response.json(result);
   },
 });
@@ -143,7 +154,65 @@ describe('SearchManager keyword-read delegation', () => {
     expect(result.observations).toEqual([sentinel]);
   });
 
-  it('propagates a later context-reader failure for an export and keeps ordinary search best effort', async () => {
+  it('delegates the keyword fusion leg after a successful search by meaning', async () => {
+    const semantic = { ...sentinel, id: 8, title: 'semantic match', created_at_epoch: Date.now() };
+    const readerSearch = mock(async (_query: string | undefined, _options: SearchOptions) => [sentinel]);
+    const inlineSearch = mock(() => []);
+    const vectors = fixedVectorSearch(rankedHits('observation', [semantic.id]));
+    const searchByMeaning = spyOn(vectors, 'searchByMeaning');
+    const manager = new SearchManager(
+      { getVectorScopeIds: () => undefined, searchObservations: inlineSearch } as any,
+      { ...READ_KEYS_STUB, getObservationsByIds: () => [semantic] },
+      vectors, {} as any, {} as any, undefined,
+      { searchObservations: readerSearch } as any,
+    );
+    const result = await manager.search({
+      query: 'zen garden', type: 'observations', project: 'proj', obs_type: 'discovery', concepts: 'gotcha',
+      limit: 5, format: 'json',
+    }, undefined, { recencyWindow: true });
+
+    expect(searchByMeaning).toHaveBeenCalled();
+    expect(readerSearch).toHaveBeenCalledTimes(1);
+    expect(readerSearch.mock.calls[0][1]).toMatchObject({
+      projects: ['proj'], type: ['discovery'], concepts: ['gotcha'], orderBy: 'relevance', limit: 100,
+      dateRange: { start: expect.any(Number) },
+    });
+    expect(inlineSearch).not.toHaveBeenCalled();
+    expect(new Set(result.observations.map((row: { id: number }) => row.id))).toEqual(new Set([7, 8]));
+
+    readerSearch.mockRejectedValueOnce(new Error('Context reader queue is full'));
+    await expect(manager.search({ query: 'zen garden', type: 'observations', limit: 5, format: 'json' }))
+      .rejects.toThrow('Context reader queue is full');
+    expect(inlineSearch).not.toHaveBeenCalled();
+  });
+
+  it('uses the reader for summary and prompt supplementation after an empty search by meaning', async () => {
+    const summary = { id: 2, request: 'garden plan', created_at_epoch: 1 };
+    const prompt = { id: 3, prompt_text: 'zen garden', created_at_epoch: 1 };
+    const reader = {
+      searchObservations: mock(async () => []),
+      searchSessions: mock(async () => [summary]),
+      searchUserPrompts: mock(async () => [prompt]),
+    };
+    const inline = {
+      getVectorScopeIds: () => undefined,
+      searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []),
+    };
+    const manager = new SearchManager(inline as any, READ_KEYS_STUB,
+      fixedVectorSearch(),
+      {} as any, {} as any, undefined, reader as any);
+    const result = await manager.search({ query: 'zen garden', limit: 5, orderBy: 'date_desc', format: 'json' });
+
+    expect(result.sessions).toEqual([summary]);
+    expect(result.prompts).toEqual([prompt]);
+    expect(reader.searchSessions).toHaveBeenCalled();
+    expect(reader.searchUserPrompts).toHaveBeenCalled();
+    expect(inline.searchObservations).not.toHaveBeenCalled();
+    expect(inline.searchSessions).not.toHaveBeenCalled();
+    expect(inline.searchUserPrompts).not.toHaveBeenCalled();
+  });
+
+  it('propagates a later context-reader failure for an export and labels partial ordinary results', async () => {
     const manager = managerWith({
       searchObservations: async () => [sentinel],
       searchSessions: async () => { throw new Error('context reader unavailable'); },
@@ -152,9 +221,10 @@ describe('SearchManager keyword-read delegation', () => {
     await expect(manager.search({ query: 'needle', format: 'export' })).rejects.toThrow('context reader unavailable');
     const regular = await manager.search({ query: 'needle', format: 'json' });
     expect(regular.observations).toEqual([sentinel]);
+    expect(regular.keywordFailures).toEqual([{ category: 'sessions', message: expect.stringContaining('context reader unavailable') }]);
   });
 
-  it('resolves with empty results when the read worker rejects, matching the inline failure catch', async () => {
+  it('reports a typed search error for both a rejected worker read and an inline read failure', async () => {
     const rejectingReader = {
       searchObservations: async () => { throw new Error('Context reader queue is full'); },
       searchSessions: async () => [],
@@ -166,28 +236,22 @@ describe('SearchManager keyword-read delegation', () => {
       searchUserPrompts: () => [],
     };
 
-    const viaWorker = await managerWith(rejectingReader, { searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) })
-      .search({ query: 'zen garden', format: 'json' });
-    const viaInline = await managerWith(null, throwingInline).search({ query: 'zen garden', format: 'json' });
-
-    expect(viaWorker.totalResults).toBe(0);
-    expect(viaWorker.observations).toEqual([]);
-    expect(viaInline.totalResults).toBe(0);
+    const viaWorker = managerWith(rejectingReader, { searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) });
+    const viaInline = managerWith(null, throwingInline);
+    for (const manager of [viaWorker, viaInline]) {
+      await expect(manager.search({ query: 'zen garden', format: 'json' }))
+        .rejects.toMatchObject({ code: 'KEYWORD_SEARCH_FAILED' });
+    }
   });
 
   it('propagates read-worker rejections from the date-ordered merge like inline throws', async () => {
     const observation = {
       id: 5, memory_session_id: 'mem', project: 'searchproj', text: null, type: 'discovery',
-      title: 'chroma hit', subtitle: null, facts: '[]', narrative: 'n', concepts: '[]',
+      title: 'semantic hit', subtitle: null, facts: '[]', narrative: 'n', concepts: '[]',
       files_read: '[]', files_modified: '[]', prompt_number: 1, discovery_tokens: 0,
       created_at: new Date().toISOString(), created_at_epoch: Date.now(),
     };
-    const chromaSync = {
-      queryChroma: mock(() => Promise.resolve({
-        ids: [observation.id], distances: [0.1],
-        metadatas: [{ sqlite_id: observation.id, doc_type: 'observation', project: 'searchproj', created_at_epoch: observation.created_at_epoch }],
-      })),
-    };
+    const vectors = fixedVectorSearch(rankedHits('observation', [observation.id]));
     const sessionStore = {
       getProjectReadKeys: (projects: string[]) => projects,
       getObservationsByIds: mock(() => [observation]),
@@ -200,13 +264,13 @@ describe('SearchManager keyword-read delegation', () => {
       searchUserPrompts: async () => [],
     };
     const manager = new SearchManager(
-      { searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
+      { getVectorScopeIds: () => undefined, searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
       sessionStore as any,
-      chromaSync as any,
+      vectors,
       {} as any, {} as any, undefined, rejectingReader,
     );
 
-    await expect(manager.search({ query: 'chroma hit', type: 'observations', orderBy: 'date_desc', format: 'json' }))
+    await expect(manager.search({ query: 'semantic hit', type: 'observations', orderBy: 'date_desc', format: 'json' }))
       .rejects.toThrow('Context reader queue is full');
   });
 });
@@ -262,7 +326,7 @@ describe('search reads through the context read worker', () => {
     }
   }, 30_000);
 
-  it('keeps /health responsive while a keyword search read is blocked on the read worker', async () => {
+  for (const meaning of [false, true]) it(`keeps /health responsive while a keyword ${meaning ? 'fusion' : 'fallback'} read is blocked on the read worker`, async () => {
     const directory = mkdtempSync(join(tmpdir(), 'search-read-http-'));
     const databasePath = join(directory, 'claude-mem.db');
     // Seed in a separate process so no connection of this one is left open when the journal mode changes.
@@ -284,7 +348,7 @@ describe('search reads through the context read worker', () => {
     // worker's read waits on SQLite's busy timeout until the test releases it.
     const lock = new Database(databasePath);
     lock.exec('PRAGMA journal_mode=DELETE');
-    const { child, portPromise, searchStarted } = spawnFixture(directory, 'worker');
+    const { child, portPromise, searchStarted } = spawnFixture(directory, 'worker', meaning);
     let locked = false;
     try {
       const port = await portPromise;
@@ -293,6 +357,9 @@ describe('search reads through the context read worker', () => {
       let searchSettled = false;
       const searchResponse = fetch(`http://127.0.0.1:${port}/search`, { signal: AbortSignal.timeout(15_000) })
         .finally(() => { searchSettled = true; });
+      // A failed health assertion still tears down the child in finally.
+      // Keep that teardown's rejected request handled until it can be awaited.
+      void searchResponse.catch(() => {});
       await searchStarted;
       await delay(100);
 
@@ -307,7 +374,8 @@ describe('search reads through the context read worker', () => {
       expect(search.ok).toBe(true);
       const result = await search.json();
       expect(result.totalResults).toBeGreaterThan(0);
-      expect(result.observations[0].title).toContain('hippoquarx');
+      expect(result.observations.some((row: { title: string }) => row.title.includes('hippoquarx'))).toBe(true);
+      if (meaning) expect(result.observations.some((row: { id: number }) => row.id === 999)).toBe(true);
     } finally {
       if (locked) lock.exec('ROLLBACK');
       lock.close();

@@ -64,6 +64,18 @@ describe('observation file paths', () => {
       files_read: JSON.stringify(files), files_modified: JSON.stringify(files) }} />);
     return [...html.matchAll(/(read|modified):<\/span> ([^<]*)/g)].map(match => `${match[1]}: ${match[2]}`);
   };
+  it('keeps distinct package files identifiable without expanding unrelated paths', () => {
+    const files = ['/work/api/src/index.ts', '/work/web/src/index.ts', '/work/api/src/main.ts'];
+    const labels = 'api/src/index.ts, web/src/index.ts, src/main.ts';
+    expect(filesShown(files)).toEqual([`read: ${labels}`, `modified: ${labels}`]);
+    expect(filesShown(files.map(path => path.replaceAll('/', '\\')))).toEqual(filesShown(files));
+  });
+  it('distinguishes a read from a modification in another package', () => {
+    const html = renderToStaticMarkup(<Opened observation={{ ...base,
+      files_read: '["/work/api/lib/src/index.ts"]', files_modified: '["/work/web/lib/src/index.ts"]' }} />);
+    expect(html).toContain('api/lib/src/index.ts');
+    expect(html).toContain('web/lib/src/index.ts');
+  });
   it('shortens a Windows path the same way as a POSIX path', () => {
     expect(filesShown(['C:\\Users\\me\\code\\app\\src\\server\\index.ts', 'C:\\Users\\me\\code\\app\\README.md']))
       .toEqual(filesShown(['/Users/me/code/app/src/server/index.ts', '/Users/me/code/app/README.md']));

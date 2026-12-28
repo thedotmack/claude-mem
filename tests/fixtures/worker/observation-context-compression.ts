@@ -28,7 +28,7 @@ try {
   const store = new SessionStore(':memory:');
   cleanup.push(() => store.close());
   const db = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
-    getChromaSync: () => null, getCloudSync: () => null } as unknown as DatabaseManager;
+    getCloudSync: () => null } as unknown as DatabaseManager;
   const manager = new SessionManager(db);
   const sid = store.createSDKSession('compression-content', 'owned-project', 'First user request');
   store.saveUserPrompt('compression-content', 1, 'First user request', sid);
@@ -48,7 +48,7 @@ try {
       assert.equal(session.lastPromptNumber, 1);
       store.saveUserPrompt('compression-content', 2, 'Second user request', sid);
       manager.initializeSession(sid, 'Second user request', 2);
-      return Response.json({ candidates: [{ content: { parts: [{ text: 'Condensed first-request payload' }] } }] });
+      return Response.json({ candidates: [{ content: { parts: [{ text: '<condensed_payload>Condensed first-request payload</condensed_payload>' }] } }] });
     }
     observed++;
     return Response.json({ candidates: [{ content: { parts: [{ text: xml }] } }] });

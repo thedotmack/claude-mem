@@ -1,5 +1,5 @@
 import { describe, it, expect, spyOn } from 'bun:test';
-import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, OVERSIZE_MARKER, _resetRedactionConfigCache } from '../../src/utils/redaction.js';
+import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, isCredentialReaderCommand, redactCredentialReaderResponse, CREDENTIAL_READER_MARKER, _resetRedactionConfigCache, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS } from '../../src/utils/redaction.js';
 import { logger } from '../../src/utils/logger.js';
 
 describe('redactSensitive', () => {
@@ -44,6 +44,22 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual([name]);
   });
 
+  it('redacts Resend API keys, and leaves key names and placeholders alone', () => {
+    const key = 'r' + 'e_' + '12345678' + '_' + '9ABCDEFGHJKL' + 'MNPQRSTUVWXY';
+    const marker = "<redacted type='resend_key'/>";
+    for (const [input, expected] of [
+      [`RESEND_API_KEY=${key} tail`, `RESEND_API_KEY=${marker} tail`],
+      [`resend emails list --api-key ${key}`, `resend emails list --api-key ${marker}`],
+      [`const resend = new Resend('${key}');`, `const resend = new Resend('${marker}');`],
+      [`curl -H "Authorization: Bearer ${key}" https://api.resend.com/emails`, `curl -H "Authorization: Bearer ${marker}" https://api.resend.com/emails`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['r' + 'e_key: string', 'r' + 'e_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // A closing `\b` after a trailing `-` needs a word character to follow, so
   // these keys were missed entirely (Google) or kept their final `-`.
   it.each([
@@ -61,6 +77,23 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual([name]);
   });
 
+  it('redacts LangSmith personal access tokens and service keys, and leaves key names and placeholders alone', () => {
+    const key = 'ls' + 'v2_pt_' + '0123456789abcdef' + '0123456789abcdef' + '_' + '0123456789';
+    const marker = "<redacted type='langsmith_key'/>";
+    for (const [input, expected] of [
+      [`LANGSMITH_API_KEY=${key} tail`, `LANGSMITH_API_KEY=${marker} tail`],
+      [`langsmith --api-key ${key} project list`, `langsmith --api-key ${marker} project list`],
+      [`client = Client(api_key="${key}")`, `client = Client(api_key="${marker}")`],
+      [`curl -H "x-api-key: ${key}" https://api.smith.langchain.com/info`, `curl -H "x-api-key: ${marker}" https://api.smith.langchain.com/info`],
+      [`LANGCHAIN_API_KEY=${key.replace('_pt_', '_sk_')} tail`, `LANGCHAIN_API_KEY=${marker} tail`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['ls' + 'v2_pt_key: string', 'ls' + 'v2_pt_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // Slack also issues app-level tokens (`xapp-`, Socket Mode) and refresh
   // tokens (`xoxe-`, token rotation); both grant access like a bot token.
   it.each([
@@ -73,6 +106,32 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual(['slack_token']);
   });
 
+  it('redacts a Telegram bot token on its own and in a Bot API URL', () => {
+    const token = '123456789' + ':AA' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ-_01234';
+    const marker = "<redacted type='telegram_bot_token'/>";
+    expect(redactSensitive(`TELEGRAM_BOT_TOKEN=${token} tail`, cfg).redacted).toBe(`TELEGRAM_BOT_TOKEN=${marker} tail`);
+    expect(redactSensitive(`curl https://api.telegram.org/bot${token}/getMe`, cfg).redacted)
+      .toBe(`curl https://api.telegram.org/bot${marker}/getMe`);
+  });
+
+  it('redacts Sourcegraph access tokens and Cody keys, and leaves key names and placeholders alone', () => {
+    const token = 'sg' + 'p_' + '0123456789abcdef' + '_' + '0123456789abcdef0123' + '456789abcdef01234567';
+    const local = 'sg' + 'p_local_' + '0123456789abcdef0123' + '456789abcdef01234567';
+    const cody = 'sl' + 'k_' + '0123456789abcdef'.repeat(4);
+    const marker = "<redacted type='sourcegraph_token'/>";
+    for (const [input, expected] of [
+      [`SRC_ACCESS_TOKEN=${token} tail`, `SRC_ACCESS_TOKEN=${marker} tail`],
+      [`src login --access-token=${local}`, `src login --access-token=${marker}`],
+      [`{"cody.accessToken":"${cody}"}`, `{"cody.accessToken":"${marker}"}`],
+      [`curl -H "Authorization: token ${token}" https://sourcegraph.com/.api/graphql`, `curl -H "Authorization: token ${marker}" https://sourcegraph.com/.api/graphql`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['sg' + 'p_token: string', 'sg' + 'p_example123', token + 'extra', cody + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // Access tokens of the registries a coding agent talks to; fixtures are
   // split so push protection doesn't flag them.
   it.each([
@@ -80,16 +139,60 @@ describe('redactSensitive built-in patterns', () => {
     ['gitlab_token', 'token ' + 'glp' + 'at-aBcDeFgHiJkLmNoPqRsT_-9.01.0abcdefgh1 tail'],
     ['gitlab_token', 'GITLAB_DEPLOY_TOKEN=' + 'gl' + 'dt-aBcDeFgHiJkLmNoPqRsT tail'],
     ['gitlab_token', 'GITLAB_RUNNER_TOKEN=' + 'gl' + 'rt-aBcDeFgHiJkLmNoPqRsT tail'],
+    // Every other prefix in https://docs.gitlab.com/security/tokens/.
+    ...['rtr', 'cbt', 'jsrt', 'ptt', 'ft', 'imt', 'agent', 'wt', 'soat', 'ffct', 'hcat', 'oas'].map(
+      (kind) => ['gitlab_token', 'token ' + 'gl' + kind + '-aBcDeFgHiJkLmNoPqRsT tail']),
     ['huggingface_token', 'HF_TOKEN=' + 'h' + 'f_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789 tail'],
     ['npm_token', '//registry.npmjs.org/:_authToken=' + 'np' + 'm_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789 tail'],
     ['docker_pat', 'DOCKER_PAT=' + 'dckr_' + 'pat_aBcDeFgHiJkLmNoPqRsTuVwXyZ0 tail'],
     ['docker_pat', 'docker login -u user -p ' + 'dckr_' + 'pat_aBcDeFgHiJkLmNoPqRsTuVwXyZ0 tail'],
+    ['docker_pat', 'docker login -u org -p ' + 'dckr_' + 'oat_aBcDeFgHiJkLmNoPqRsTuVwXyZ0 tail'],
   ])('redacts a %s', (name, input) => {
     const result = redactSensitive(input, cfg);
     expect(result.redacted).toContain(`<redacted type='${name}'/>`);
     expect(result.redacted).toMatch(/^.*'\/> tail$/);
     expect(result.redacted).not.toMatch(/gl(?:pat|dt|rt)-|hf_a|npm_a|dckr_pat_/);
     expect(Object.keys(result.counts)).toEqual([name]);
+  });
+
+  it('redacts 1Password service account tokens and account secret keys, and leaves key names and placeholders alone', () => {
+    const token = 'op' + 's_ey' + 'J' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ'.repeat(10) + '==';
+    const secretKey = 'A' + '3-ABC123-DEFGHJ-KLMNP-QRSTV-WXYZ2-34567';
+    const joined = 'A' + '3-ABC123-DEFGHJKLMNP-QRSTV-WXYZ2-34567';
+    const marker = "<redacted type='onepassword_token'/>";
+    for (const [input, expected] of [
+      [`OP_SERVICE_ACCOUNT_TOKEN=${token} tail`, `OP_SERVICE_ACCOUNT_TOKEN=${marker} tail`],
+      [`op account add --address acme.1password.com --secret-key ${secretKey}`, `op account add --address acme.1password.com --secret-key ${marker}`],
+      [`{"secretKey":"${joined}"}`, `{"secretKey":"${marker}"}`],
+      [`{"headers":{"Authorization":"Bearer ${token}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['op' + 's_token: string', 'op' + 's_eyJexample123', secretKey + 'extra', token + '_extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts a Replicate API token', () => {
+    const token = 'r' + '8_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789a';
+    expect(redactSensitive(`REPLICATE_API_TOKEN=${token} tail`, cfg).redacted)
+      .toBe("REPLICATE_API_TOKEN=<redacted type='replicate_token'/> tail");
+  });
+
+  it('redacts Apify API tokens, and leaves key names and placeholders alone', () => {
+    const token = 'apify' + '_api_' + 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5';
+    const marker = "<redacted type='apify_token'/>";
+    for (const [input, expected] of [
+      [`APIFY_TOKEN=${token} tail`, `APIFY_TOKEN=${marker} tail`],
+      [`apify login -t ${token}`, `apify login -t ${marker}`],
+      [`new ApifyClient({ token: '${token}' })`, `new ApifyClient({ token: '${marker}' })`],
+      [`curl "https://api.apify.com/v2/acts?token=${token}"`, `curl "https://api.apify.com/v2/acts?token=${marker}"`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['apify' + '_api_token: string', 'apify' + '_api_XXXXXXXX', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   // A PyPI token is the macaroon after `pypi-`; split for push protection too.
@@ -103,6 +206,28 @@ describe('redactSensitive built-in patterns', () => {
     expect(result.redacted).toContain("<redacted type='pypi_token'/> tail");
     expect(result.redacted).not.toContain('AgEIcHlwaS5vcmc');
     expect(Object.keys(result.counts)).toEqual(['pypi_token']);
+  });
+
+  it('redacts a RubyGems API key', () => {
+    const key = 'ruby' + 'gems_' + '0123456789abcdef'.repeat(3);
+    expect(redactSensitive(`:rubygems_api_key: ${key} tail`, cfg).redacted)
+      .toBe(":rubygems_api_key: <redacted type='rubygems_key'/> tail");
+  });
+
+  it('redacts Frame.io API tokens, and leaves key names and placeholders alone', () => {
+    const token = 'fio' + '-u-' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345' + '6789_-=abcdefghijklmnopqrstuvwxy';
+    const marker = "<redacted type='frameio_token'/>";
+    for (const [input, expected] of [
+      [`FRAMEIO_TOKEN=${token} tail`, `FRAMEIO_TOKEN=${marker} tail`],
+      [`new FrameioClient('${token}')`, `new FrameioClient('${marker}')`],
+      [`{"token":"${token}"}`, `{"token":"${marker}"}`],
+      [`curl -H "Authorization: Bearer ${token}" https://api.frame.io/v2/me`, `curl -H "Authorization: Bearer ${marker}" https://api.frame.io/v2/me`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['fio' + '-u-token: string', 'fio' + '-u-example123', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   // Databricks PATs (`dapi` + 32 hex) and HashiCorp Vault service/batch
@@ -137,6 +262,38 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
   });
 
+  it('redacts HCP Terraform / Terraform Cloud API tokens, and leaves key names and placeholders alone', () => {
+    const key = 'aBcDeFg' + 'HiJkLmN' + '.atl' + 'asv1.' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456' + '789aBcDeFgHiJkLmNoPqRsTuVwXyZ01234';
+    const marker = "<redacted type='terraform_cloud_token'/>";
+    for (const [input, expected] of [
+      [`TF_TOKEN_app_terraform_io=${key} tail`, `TF_TOKEN_app_terraform_io=${marker} tail`],
+      [`{"credentials":{"app.terraform.io":{"token":"${key}"}}}`, `{"credentials":{"app.terraform.io":{"token":"${marker}"}}}`],
+      [`credentials "app.terraform.io" { token = "${key}" }`, `credentials "app.terraform.io" { token = "${marker}" }`],
+      [`curl -H "Authorization: Bearer ${key}" https://app.terraform.io/api/v2/account/details`, `curl -H "Authorization: Bearer ${marker}" https://app.terraform.io/api/v2/account/details`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['the .atl' + 'asv1. segment', 'abc.atl' + 'asv1.example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts Clojars deploy tokens, and leaves key names and placeholders alone', () => {
+    const token = 'CLOJ' + 'ARS_' + '0123456789abcdef'.repeat(3) + 'aBcDeFgHiJkL';
+    const marker = "<redacted type='clojars_token'/>";
+    for (const [input, expected] of [
+      [`CLOJARS_PASSWORD=${token} tail`, `CLOJARS_PASSWORD=${marker} tail`],
+      [`clojure -T:build deploy :password '"${token}"'`, `clojure -T:build deploy :password '"${marker}"'`],
+      [`{:username "acme" :password "${token}"}`, `{:username "acme" :password "${marker}"}`],
+      [`<password>${token}</password>`, `<password>${marker}</password>`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['CLOJ' + 'ARS_PASSWORD: string', 'CLOJ' + 'ARS_example123', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // Two providers claude-mem's own OpenAI-compatible presets onboard users for
   // (src/shared/openai-compat-presets.ts): the NVIDIA NIM hint says the key
   // starts with `nvapi-`, Runcrate's says `rc_live_`. Neither prefix was
@@ -155,6 +312,128 @@ describe('redactSensitive built-in patterns', () => {
     expect(result.redacted).toMatch(/ tail$/);
     expect(result.redacted).not.toContain('aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789');
     expect(Object.keys(result.counts)).toEqual([name]);
+  });
+
+  it('redacts Infracost API keys, and leaves key names and placeholders alone', () => {
+    const key = 'ic' + 'o-' + 'aBcDeFgHiJkLmNoP' + 'qRsTuVwXyZ012345';
+    const marker = "<redacted type='infracost_key'/>";
+    for (const [input, expected] of [
+      [`INFRACOST_API_KEY=${key} tail`, `INFRACOST_API_KEY=${marker} tail`],
+      [`infracost configure set api_key ${key}`, `infracost configure set api_key ${marker}`],
+      [`api_key: ${key}`, `api_key: ${marker}`],
+      [`curl -H "X-Api-Key: ${key}" https://pricing.api.infracost.io/graphql`, `curl -H "X-Api-Key: ${marker}" https://pricing.api.infracost.io/graphql`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['ic' + 'o-key: string', 'ic' + 'o-example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts a New Relic user API key', () => {
+    const key = 'NRAK-' + 'A1B2C3D4E5F6G7H8J9K0L1M2N3P';
+    expect(redactSensitive(`newrelic profile add --apiKey ${key} --region us`, cfg).redacted)
+      .toBe("newrelic profile add --apiKey <redacted type='new_relic_key'/> --region us");
+  });
+
+  it.each(['tkn', 'oauth', 'pw'])('redacts a PlanetScale pscale_%s_ secret', (kind) => {
+    const secret = 'pscale_' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789-_aBcDe';
+    expect(redactSensitive(`mysql -h db.example.com -p${secret} main`, cfg).redacted)
+      .toBe("mysql -h db.example.com -p<redacted type='planetscale_token'/> main");
+    expect(redactSensitive(`pscale branch list app --service-token ${secret} --org acme`, cfg).redacted)
+      .toBe("pscale branch list app --service-token <redacted type='planetscale_token'/> --org acme");
+  });
+
+  it('redacts Contentful personal access tokens, and leaves key names and placeholders alone', () => {
+    const key = 'CF' + 'PAT-' + 'aBcDeFgHiJkLmNoPqRsT' + 'uVwXyZ0123456789aBcDe' + '_-';
+    const marker = "<redacted type='contentful_token'/>";
+    for (const [input, expected] of [
+      [`CONTENTFUL_MANAGEMENT_TOKEN=${key} tail`, `CONTENTFUL_MANAGEMENT_TOKEN=${marker} tail`],
+      [`contentful space list --management-token ${key}`, `contentful space list --management-token ${marker}`],
+      [`contentful.createClient({ accessToken: '${key}' })`, `contentful.createClient({ accessToken: '${marker}' })`],
+      [`{"headers":{"Authorization":"Bearer ${key}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['CF' + 'PAT-key: string', 'CF' + 'PAT-example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it.each(['k', 'ut', 'at'])('redacts a Cloudflare cf%s_ token', (kind) => {
+    const token = 'cf' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcD' + '1a2b3c4d';
+    expect(redactSensitive(`CLOUDFLARE_API_TOKEN=${token} tail`, cfg).redacted)
+      .toBe("CLOUDFLARE_API_TOKEN=<redacted type='cloudflare_token'/> tail");
+  });
+
+  it.each(['p', 'c', 'o'])('redacts a Netlify nf%s_ token, and leaves a function name of the same length alone', (kind) => {
+    const token = 'nf' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789';
+    expect(redactSensitive(`NETLIFY_AUTH_TOKEN=${token} tail`, cfg).redacted)
+      .toBe("NETLIFY_AUTH_TOKEN=<redacted type='netlify_token'/> tail");
+    const name = 'nf' + kind + '_' + 'register_unregister_target_device_cb';
+    expect(name).toHaveLength(token.length);
+    expect(redactSensitive(name, cfg).redacted).toBe(name);
+  });
+
+  it.each(['p', 'i', 'a', 'r', 'k'])('redacts a Vercel vc%s_ token, and leaves a snake_case name alone', (kind) => {
+    const token = 'vc' + kind + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwX';
+    expect(redactSensitive(`vercel deploy --token ${token} --prod`, cfg).redacted)
+      .toBe("vercel deploy --token <redacted type='vercel_token'/> --prod");
+    const name = 'vc' + kind + '_transport_recv_dgram_cb_register';
+    expect(redactSensitive(name, cfg).redacted).toBe(name);
+  });
+
+  it('redacts Square tokens and secrets, and leaves application IDs and base64 text alone', () => {
+    const body = 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789_-'.repeat(2);
+    const access = 'EA' + 'AA' + body.slice(0, 60);
+    for (const secret of [access, 'sq0' + 'atp-' + body.slice(0, 22), 'sq0' + 'csp-' + body.slice(0, 43)]) {
+      expect(redactSensitive(`SQUARE_KEY=${secret} tail`, cfg).redacted).toBe("SQUARE_KEY=<redacted type='square_token'/> tail");
+    }
+    for (const text of ['sq0idp-' + body.slice(0, 22), `iVBOR/${access}`, `${access}+Zm9v`]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts Shippo API tokens, and leaves key names and placeholders alone', () => {
+    const token = 'ship' + 'po_live_' + '0123456789abcdef0123' + '456789abcdef01234567';
+    const marker = "<redacted type='shippo_token'/>";
+    for (const [input, expected] of [
+      [`SHIPPO_API_KEY=${token} tail`, `SHIPPO_API_KEY=${marker} tail`],
+      [`curl -H "Authorization: ShippoToken ${token}" https://api.goshippo.com/shipments`, `curl -H "Authorization: ShippoToken ${marker}" https://api.goshippo.com/shipments`],
+      [`new Shippo({ apiKeyHeader: "${token}" })`, `new Shippo({ apiKeyHeader: "${marker}" })`],
+      [`SHIPPO_TOKEN=${token.replace('live', 'test')}`, `SHIPPO_TOKEN=${marker}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['ship' + 'po_token: string', 'ship' + 'po_example123', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts Tailscale keys, and leaves placeholders alone', () => {
+    const key = 'ts' + 'key-auth-k123456CNTRL-' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345';
+    expect(redactSensitive(`tailscale up --auth-key=${key} --ssh`, cfg).redacted)
+      .toBe("tailscale up --auth-key=<redacted type='tailscale_key'/> --ssh");
+    expect(redactSensitive('TS_AUTHKEY=tskey-auth-xxxxx', cfg).redacted).toBe('TS_AUTHKEY=tskey-auth-xxxxx');
+  });
+
+  it('redacts Fly.io tokens after FlyV1, in FLY_API_TOKEN lines and alone', () => {
+    // Built from pieces so the sample is not a token shape on its own.
+    const macaroon = 'fm' + '2_lJPECAAAAAAA' + 'Bc9dE8fG7hI6jK5lM4nO3pQ2rS1tU0vW+xY/z'.repeat(3);
+    const other = 'fm' + '2_lJPETAAAAAAA' + 'Zy9Xw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe+Dc/b'.repeat(3) + '==';
+    const marker = "<redacted type='fly_token'/>";
+    expect(redactSensitive(`FlyV1 ${macaroon},${other}`, cfg).redacted).toBe(`FlyV1 ${marker},${marker}`);
+    expect(redactSensitive(`FLY_API_TOKEN="FlyV1 ${macaroon}"`, cfg).redacted).toBe(`FLY_API_TOKEN="FlyV1 ${marker}"`);
+    expect(redactSensitive(JSON.stringify({ stdout: `FlyV1 ${macaroon}\n` }), cfg).redacted)
+      .toBe(JSON.stringify({ stdout: `FlyV1 ${marker}\n` }));
+    const personal = 'fo' + '1_' + 'aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9d';
+    expect(redactSensitive(`fly auth token\n${personal}`, cfg).redacted).toBe(`fly auth token\n${marker}`);
+  });
+
+  it('leaves short or prefix-only fm2_ text alone', () => {
+    for (const text of ['FlyV1 fm2_xxxxx', 'fm2_' + 'a'.repeat(99), 'see fo1_ in the docs', 'perform2_' + 'a'.repeat(120)]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   // Linear and Notion keys; split for push protection too.
@@ -183,6 +462,22 @@ describe('redactSensitive built-in patterns', () => {
     'lin_api_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ',
   ])('leaves %s alone', (input) => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
+  });
+
+  it('redacts Buildkite API access tokens, and leaves key names and placeholders alone', () => {
+    const key = 'bk' + 'ua_' + '0123456789abcdefghij' + 'klmnopqrstuvwxyz0123';
+    const marker = "<redacted type='buildkite_token'/>";
+    for (const [input, expected] of [
+      [`BUILDKITE_API_TOKEN=${key} tail`, `BUILDKITE_API_TOKEN=${marker} tail`],
+      [`bk configure --org my-org --token ${key}`, `bk configure --org my-org --token ${marker}`],
+      [`{"env":{"BUILDKITE_API_TOKEN":"${key}"}}`, `{"env":{"BUILDKITE_API_TOKEN":"${marker}"}}`],
+      [`curl -H "Authorization: Bearer ${key}" https://api.buildkite.com/v2/user`, `curl -H "Authorization: Bearer ${marker}" https://api.buildkite.com/v2/user`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['bk' + 'ua_key: string', 'bk' + 'ua_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   // Groq and xAI API keys; split for push protection too.
@@ -291,6 +586,22 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
   });
 
+  it('redacts Neon API keys, and leaves key names and placeholders alone', () => {
+    const key = 'na' + 'pi_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345' + '6789abcdefghijklmnopqrstuvwxyz01';
+    const marker = "<redacted type='neon_api_key'/>";
+    for (const [input, expected] of [
+      [`NEON_API_KEY=${key} tail`, `NEON_API_KEY=${marker} tail`],
+      [`neonctl projects list --api-key ${key}`, `neonctl projects list --api-key ${marker}`],
+      [`npx @neondatabase/mcp-server-neon start ${key}`, `npx @neondatabase/mcp-server-neon start ${marker}`],
+      [`{"headers":{"Authorization":"Bearer ${key}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['na' + 'pi_key: string', 'na' + 'pi_examplekey123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // Supabase and Sentry tokens; split for push protection too.
   const SUPABASE_BODY = '0123456789abcdef0123' + '456789abcdef01234567';
   const SENTRY_USER_BODY = '0123456789abcdef0123456789abcdef' + '0123456789abcdef0123456789abcdef';
@@ -299,6 +610,7 @@ describe('redactSensitive built-in patterns', () => {
   it.each([
     ['supabase_token', 'export SUPABASE_ACCESS_TOKEN=' + 'sb' + 'p_' + SUPABASE_BODY + ' tail', SUPABASE_BODY],
     ['supabase_token', '{"env":{"SUPABASE_ACCESS_TOKEN":"' + 'sb' + 'p_' + SUPABASE_BODY + '"}} tail', SUPABASE_BODY],
+    ['supabase_token', 'SUPABASE_SECRET_KEY=' + 'sb' + '_secret_' + 'aBcDeFgHiJkLmNoPqRsTuV_wXyZ0123' + ' tail', 'aBcDeFgHiJkLmNoPqRsTuV_wXyZ0123'],
     ['sentry_token', 'SENTRY_AUTH_TOKEN=' + 'sntr' + 'yu_' + SENTRY_USER_BODY + ' tail', SENTRY_USER_BODY],
     ['sentry_token', 'sentry-cli sourcemaps upload --auth-token ' + 'sntr' + 'ys_' + SENTRY_ORG_PAYLOAD + '_' + SENTRY_ORG_SECRET + ' tail', SENTRY_ORG_SECRET],
     ['sentry_token', '[auth]\ntoken=' + 'sntr' + 'ys_' + SENTRY_ORG_PAYLOAD + '_' + SENTRY_ORG_SECRET + ' tail', SENTRY_ORG_PAYLOAD],
@@ -312,6 +624,8 @@ describe('redactSensitive built-in patterns', () => {
 
   it.each([
     'sbp_short',
+    'sb_secret_key_name',
+    'sb_publishable_' + 'aBcDeFgHiJkLmNoPqRsTuV_wXyZ0123',
     'sntryu_short',
     'sntrys_short_token',
     'sbp_' + '0123456789abcdef0123456789abcdef',
@@ -326,6 +640,7 @@ describe('redactSensitive built-in patterns', () => {
   const GRAFANA_SA_BODY = 'aBcDeFgHiJkLmNoP' + 'qRsTuVwXyZ012345';
   const GRAFANA_SA_CHECK = '0a1b' + '2c3d';
   const GRAFANA_CLOUD_BODY = 'eyJvIjoiMTIzNDU2IiwibiI6InN0YWNr' + 'LWRlcGxveSIsImsiOiJhQmNEZUZnSGlK' + 'a0xtTm9QcVJzVHUifQ==';
+  const FIGMA_BODY = 'aBcDeFgHiJkLmNoPqRsT' + 'uVwXyZ0123456789_-aB';
   const POSTMAN_ID = '0123456789abcdef' + '01234567';
   const POSTMAN_SECRET = '0123456789abcdef0' + '123456789abcdef01';
   it.each([
@@ -333,6 +648,7 @@ describe('redactSensitive built-in patterns', () => {
     ['grafana_token', 'curl -H "Authorization: Bearer ' + 'gl' + 'sa_' + GRAFANA_SA_BODY + '_' + GRAFANA_SA_CHECK + '" tail', GRAFANA_SA_BODY],
     ['grafana_token', 'GRAFANA_CLOUD_TOKEN=' + 'gl' + 'c_' + GRAFANA_CLOUD_BODY + ' tail', GRAFANA_CLOUD_BODY],
     ['postman_key', 'POSTMAN_API_KEY=' + 'PM' + 'AK-' + POSTMAN_ID + '-' + POSTMAN_SECRET + ' tail', POSTMAN_SECRET],
+    ['figma_token', 'curl -H "X-Figma-Token: ' + 'fig' + 'd_' + FIGMA_BODY + '" tail', FIGMA_BODY],
     ['postman_key', '{"apiKey": "' + 'PM' + 'AK-' + POSTMAN_ID + '-' + POSTMAN_SECRET + '"} tail', POSTMAN_SECRET],
   ])('redacts a %s in %s', (name, input, body) => {
     const result = redactSensitive(input, cfg);
@@ -354,6 +670,47 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
   });
 
+  it('redacts SonarQube / SonarCloud tokens, and leaves key names and placeholders alone', () => {
+    const key = 'sq' + 'p_' + '0123456789abcdef0123' + '456789abcdef01234567';
+    const marker = "<redacted type='sonar_token'/>";
+    for (const [input, expected] of [
+      [`SONAR_TOKEN=${key} tail`, `SONAR_TOKEN=${marker} tail`],
+      [`sonar-scanner -Dsonar.token=${key}`, `sonar-scanner -Dsonar.token=${marker}`],
+      [`curl -u ${key}: https://sonarcloud.io/api/authentication/validate`, `curl -u ${marker}: https://sonarcloud.io/api/authentication/validate`],
+      [`{"headers":{"Authorization":"Bearer ${key}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+      [`SONAR_TOKEN=${key.replace('p_', 'u_')} tail`, `SONAR_TOKEN=${marker} tail`],
+      [`SONAR_TOKEN=${key.replace('p_', 'a_')} tail`, `SONAR_TOKEN=${marker} tail`],
+      [`SONAR_TOKEN=${'sq' + 'co_' + 'aB3dE9'.repeat(9) + 'aB3dE'} tail`, `SONAR_TOKEN=${marker} tail`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['sq' + 'p_key: string', 'sq' + 'p_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts Scalingo API tokens, and leaves key names and placeholders alone', () => {
+    const token = 'tk' + '-us-' + 'aBcDeFgHiJkLmNoPqRsTuVwX' + 'yZ0123456789_-abcdefghij';
+    const marker = "<redacted type='scalingo_token'/>";
+    for (const [input, expected] of [
+      [`SCALINGO_API_TOKEN=${token} tail`, `SCALINGO_API_TOKEN=${marker} tail`],
+      [`scalingo login --api-token ${token}`, `scalingo login --api-token ${marker}`],
+      [`{"token":"${token}"}`, `{"token":"${marker}"}`],
+      [`curl -u :${token} https://auth.scalingo.com/v1/tokens/exchange`, `curl -u :${marker} https://auth.scalingo.com/v1/tokens/exchange`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['tk' + '-us-token: string', 'tk' + '-us-example123', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts an Airtable personal access token', () => {
+    const token = 'pa' + 'tAbCdEfGhIjK012' + '.' + '0123456789abcdef'.repeat(4);
+    expect(redactSensitive(`AIRTABLE_API_KEY=${token} tail`, cfg).redacted)
+      .toBe("AIRTABLE_API_KEY=<redacted type='airtable_token'/> tail");
+  });
+
   // Pulumi access tokens and Doppler personal tokens; split for push
   // protection too.
   const PULUMI_BODY = '0123456789abcdef0123' + '456789abcdef01234567';
@@ -363,6 +720,8 @@ describe('redactSensitive built-in patterns', () => {
     ['pulumi_token', '{"accessToken": "' + 'pu' + 'l-' + PULUMI_BODY + '"} tail', PULUMI_BODY],
     ['doppler_token', 'DOPPLER_TOKEN=' + 'dp' + '.pt.' + DOPPLER_BODY + ' tail', DOPPLER_BODY],
     ['doppler_token', 'doppler configure set token ' + 'dp' + '.pt.' + DOPPLER_BODY + ' tail', DOPPLER_BODY],
+    ...['ct', 'sa', 'said', 'scim', 'audit', 'st', 'st.dev_personal'].map(
+      (kind) => ['doppler_token', 'DOPPLER_TOKEN=' + 'dp.' + kind + '.' + DOPPLER_BODY + ' tail', DOPPLER_BODY]),
   ])('redacts a %s in %s', (name, input, body) => {
     const result = redactSensitive(input, cfg);
     expect(result.redacted).toContain(`<redacted type='${name}'/>`);
@@ -376,10 +735,29 @@ describe('redactSensitive built-in patterns', () => {
     'pu' + 'l-' + '0123456789abcdef0123456789abcdef0123456G',
     'pu' + 'l-' + '0123456789abcdef0123456789abcdef012345678',
     'dp.pt.short',
-    'dp' + '.pt.' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcDeF',
-    'dp' + '.st.' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcDeFg',
+    'dp' + '.pt.' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBc',
+    'dp' + '.st.' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBc',
   ])('leaves %s alone', (input) => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
+  });
+
+  it('redacts Infisical service tokens, and leaves key names and placeholders alone', () => {
+    const key = 's' + 't.' + '01234567-89ab-cdef-0123-456789abcdef' + '.' + '0123456789abcdef' + '0123456789abcdef' + '.' + '0123456789abcdef' + '0123456789abcdef';
+    const marker = "<redacted type='infisical_token'/>";
+    for (const [input, expected] of [
+      [`INFISICAL_TOKEN=${key} tail`, `INFISICAL_TOKEN=${marker} tail`],
+      [`infisical run --token=${key} -- npm start`, `infisical run --token=${marker} -- npm start`],
+      [`{"serviceToken":"${key}"}`, `{"serviceToken":"${marker}"}`],
+      [`{"headers":{"Authorization":"Bearer ${key}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+      [`INFISICAL_TOKEN=${key.slice(0, -33)} tail`, `INFISICAL_TOKEN=${marker} tail`],
+      [`Use ${key.slice(0, -33)}.`, `Use ${marker}.`],
+      [`Use ${key}.`, `Use ${marker}.`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['s' + 't.key: string', 's' + 't.example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   // Heroku API keys and Atlassian API tokens; split for push protection too.
@@ -406,6 +784,22 @@ describe('redactSensitive built-in patterns', () => {
     'ATA' + 'TT3' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789',
   ])('leaves %s alone', (input) => {
     expect(redactSensitive(input, cfg).redacted).toBe(input);
+  });
+
+  it('redacts Prefect Cloud API keys, and leaves key names and placeholders alone', () => {
+    const key = 'pn' + 'u_' + 'aBcDeFgHiJkLmNoPqR' + 'sTuVwXyZ0123456789';
+    const marker = "<redacted type='prefect_key'/>";
+    for (const [input, expected] of [
+      [`PREFECT_API_KEY=${key} tail`, `PREFECT_API_KEY=${marker} tail`],
+      [`prefect cloud login -k ${key}`, `prefect cloud login -k ${marker}`],
+      [`[profiles.cloud]\nPREFECT_API_KEY = "${key}"`, `[profiles.cloud]\nPREFECT_API_KEY = "${marker}"`],
+      [`{"headers":{"Authorization":"Bearer ${key}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['pn' + 'u_key: string', 'pn' + 'u_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   it.each([
@@ -442,6 +836,44 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual([name]);
   });
 
+  it('redacts CircleCI personal API tokens, and leaves key names and placeholders alone', () => {
+    const key = 'CCI' + 'PAT_' + 'aBcDeFgHiJk' + 'LmNoPqRsTuV' + '_' + '0123456789abcdef0123' + '456789abcdef01234567';
+    const marker = "<redacted type='circleci_token'/>";
+    for (const [input, expected] of [
+      [`CIRCLECI_CLI_TOKEN=${key} tail`, `CIRCLECI_CLI_TOKEN=${marker} tail`],
+      [`circleci setup --no-prompt --host https://circleci.com --token ${key}`, `circleci setup --no-prompt --host https://circleci.com --token ${marker}`],
+      [`{"env":{"CIRCLECI_TOKEN":"${key}"}}`, `{"env":{"CIRCLECI_TOKEN":"${marker}"}}`],
+      [`curl -H "Circle-Token: ${key}" https://circleci.com/api/v2/me`, `curl -H "Circle-Token: ${marker}" https://circleci.com/api/v2/me`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['CCI' + 'PAT_key: string', 'CCI' + 'PAT_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it.each(['key', 'smtp'])('redacts a Brevo x%ssib- key', (kind) => {
+    const key = 'x' + kind + 'sib-' + '0123456789abcdef'.repeat(4) + '-' + 'aBcDeFgHiJkL0123';
+    expect(redactSensitive(`BREVO_KEY=${key} tail`, cfg).redacted)
+      .toBe("BREVO_KEY=<redacted type='brevo_key'/> tail");
+  });
+
+  it('redacts age encryption secret keys, and leaves key names and placeholders alone', () => {
+    const key = 'AGE-SECRET-' + 'KEY-1' + 'QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L'.repeat(2).slice(0, 58);
+    const marker = "<redacted type='age_secret_key'/>";
+    for (const [input, expected] of [
+      [`SOPS_AGE_KEY=${key} tail`, `SOPS_AGE_KEY=${marker} tail`],
+      [`# public key: age1example\n${key}`, `# public key: age1example\n${marker}`],
+      [`echo ${key} | age-keygen -y`, `echo ${marker} | age-keygen -y`],
+      [`{"ageKey":"${key}"}`, `{"ageKey":"${marker}"}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['AGE-SECRET-' + 'KEY-1: string', 'AGE-SECRET-' + 'KEY-1EXAMPLE123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   // Google OAuth 2.0 access tokens (`ya29.`), what `gcloud auth
   // print-access-token` and the metadata server print. Split for push
   // protection like the fixtures above.
@@ -455,6 +887,46 @@ describe('redactSensitive built-in patterns', () => {
     expect(result.redacted).toMatch(/ tail$/);
     expect(result.redacted).not.toMatch(/a0AfB_|Elt0Bx/);
     expect(Object.keys(result.counts)).toEqual(['google_oauth_token']);
+  });
+
+  it('redacts a Google OAuth client secret, also in JSON text after a line break', () => {
+    const secret = 'GOC' + 'SPX-aBcDeFgHiJkLmNoPqRsTuVwX_Y-Z';
+    const marker = "<redacted type='google_oauth_secret'/>";
+    expect(redactSensitive(`gcloud login ${secret} tail`, cfg).redacted).toBe(`gcloud login ${marker} tail`);
+    expect(redactSensitive(JSON.stringify(`id\n${secret}`), cfg).redacted).toBe(JSON.stringify(`id\n${marker}`));
+    expect(redactSensitive('GOCSPX-your-client-secret', cfg).redacted).toBe('GOCSPX-your-client-secret');
+  });
+
+  it('redacts Duffel API tokens, and leaves key names and placeholders alone', () => {
+    const token = 'duf' + 'fel_test_' + 'aBcDeFgHiJkLmNoPqRsTuV' + 'wXyZ0123456789_-aBcDe';
+    const marker = "<redacted type='duffel_token'/>";
+    for (const [input, expected] of [
+      [`DUFFEL_ACCESS_TOKEN=${token} tail`, `DUFFEL_ACCESS_TOKEN=${marker} tail`],
+      [`new Duffel({ token: '${token}' })`, `new Duffel({ token: '${marker}' })`],
+      [`{"headers":{"Authorization":"Bearer ${token}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+      [`DUFFEL_TOKEN=${token.replace('test', 'live')}`, `DUFFEL_TOKEN=${marker}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['duf' + 'fel_token: string', 'duf' + 'fel_example123', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts Pinecone API keys, and leaves key names and placeholders alone', () => {
+    const key = 'pc' + 'sk_' + 'aB3dE9' + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ01234' + '56789aBcDeFgHiJkLmNoPqRsTuVwXyZ0';
+    const marker = "<redacted type='pinecone_key'/>";
+    for (const [input, expected] of [
+      [`PINECONE_API_KEY=${key} tail`, `PINECONE_API_KEY=${marker} tail`],
+      [`pc auth configure --api-key ${key}`, `pc auth configure --api-key ${marker}`],
+      [`pc = Pinecone(api_key="${key}")`, `pc = Pinecone(api_key="${marker}")`],
+      [`curl -H "Api-Key: ${key}" https://api.pinecone.io/indexes`, `curl -H "Api-Key: ${marker}" https://api.pinecone.io/indexes`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['pc' + 'sk_key: string', 'pc' + 'sk_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   it.each(['ya29.short', 'the ya29. prefix'])('leaves %s alone', (input) => {
@@ -513,6 +985,12 @@ describe('redactSensitive built-in patterns', () => {
     ['postgres://app:hunter2pass@db.internal:5432/prod', "postgres://app:<redacted type='url_credentials'/>@db.internal:5432/prod"],
     ['origin https://alice:s3cr3t%21x@git.example.com/org/repo.git (fetch)', "origin https://alice:<redacted type='url_credentials'/>@git.example.com/org/repo.git (fetch)"],
     ['redis://:hunter2pass@localhost:6379/0', "redis://:<redacted type='url_credentials'/>@localhost:6379/0"],
+    ['postgres://app:p@ss@w0rd@db.internal/prod', "postgres://app:<redacted type='url_credentials'/>@db.internal/prod"],
+    ['postgres://app:@secret@db.internal/prod', "postgres://app:<redacted type='url_credentials'/>@db.internal/prod"],
+    ['postgres://app:p@@ss@db.internal/prod', "postgres://app:<redacted type='url_credentials'/>@db.internal/prod"],
+    // An `@` after the host is not part of the password.
+    ['https://app:hunter2pass@example.com?email=me@example.com', "https://app:<redacted type='url_credentials'/>@example.com?email=me@example.com"],
+    ['"redis://:hunter2pass@cache\\nme@example.com"', `"redis://:<redacted type='url_credentials'/>@cache\\nme@example.com"`],
     // A vendor-shaped start must not split the password and leave the rest visible.
     ['https://app:' + 'cm_' + 'pro_abcdefgh!suffix@host/repo', "https://app:<redacted type='url_credentials'/>@host/repo"],
     ['{"url":"mongodb+srv://u:p4ss.w0rd@c0.example.net/db"}', `{"url":"mongodb+srv://u:<redacted type='url_credentials'/>@c0.example.net/db"}`],
@@ -553,6 +1031,25 @@ text after`;
     expect(result.counts.private_key_pem).toBe(1);
   });
 
+  it('redacts a private key that was cut before its END line', () => {
+    const cut = `-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n${('A1b2+/'.repeat(10) + 'wxyz\n').repeat(3)}`;
+    const text = `$ head -7 key.pem\n${cut}$ echo done`;
+    const stored = "$ head -7 key.pem\n<redacted type='private_key_pem'/>\n$ echo done";
+    expect(redactSensitive(text, cfg).redacted).toBe(stored);
+    expect(JSON.parse(redactSensitive(JSON.stringify({ stdout: text }), cfg).redacted)).toEqual({ stdout: stored });
+    // The last, shorter line of a key whose END line is missing.
+    const noEnd = `${cut}A1b2+/A1b2+/A1b2+/==\n`;
+    expect(redactSensitive(noEnd, cfg).redacted).toBe("<redacted type='private_key_pem'/>\n");
+    expect(redactSensitive(JSON.stringify(noEnd), cfg).redacted).toBe("\"<redacted type='private_key_pem'/>\\n\"");
+    // Later output that starts like base64 stays, and short odd input stays fast.
+    const later = `${cut}/home/user/project/output.log`;
+    expect(redactSensitive(later, cfg).redacted).toBe("<redacted type='private_key_pem'/>\n/home/user/project/output.log");
+    const headers = `-----BEGIN PRIVATE KEY-----${' A: '.repeat(200)}!`;
+    expect(redactSensitive(headers, cfg).redacted).toBe(headers);
+    const prose = 'The file starts with -----BEGIN PRIVATE KEY----- and is read once.';
+    expect(redactSensitive(prose, cfg).redacted).toBe(prose);
+  });
+
   it('redacts a PGP private key block and an encrypted PKCS#8 key', () => {
     const pgp = '-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBF8wP0sBCADH\n=abcd\n-----END PGP PRIVATE KEY BLOCK-----';
     const pkcs8 = '-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIFHDBOBgkqhkiG\n-----END ENCRYPTED PRIVATE KEY-----';
@@ -571,6 +1068,37 @@ text after`;
     const standalone = 'random base64 abcdefghijklmnopqrstuvwxyz0123456789ABCD here';
     const r2 = redactSensitive(standalone, cfg);
     expect(r2.counts.aws_secret_key).toBeUndefined();
+  });
+
+  it('redacts AWS credentials passed as an argument after their key name', () => {
+    const secret = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
+    const token = 'FwoGZXIvYXdzE'.repeat(10);
+    for (const [prefix, value, suffix, type] of [
+      ['aws configure set aws_secret_access_key ', secret, ' --profile dev', 'aws_secret_key'],
+      ['setx AWS_SECRET_ACCESS_KEY "', secret, '"', 'aws_secret_key'],
+      ["[Environment]::SetEnvironmentVariable('AWS_SECRET_ACCESS_KEY', '", secret, "', 'User')", 'aws_secret_key'],
+      ['aws configure set aws_session_token ', token, '', 'aws_session_token'],
+      ['aws configure set aws_secret_access_key\t', secret, '', 'aws_secret_key'],
+      // A full stop after the value ends a sentence.
+      ['Use AWS_SECRET_ACCESS_KEY=', secret, '.', 'aws_secret_key'],
+      ['Use AWS_SESSION_TOKEN=', token, '. Then retry.', 'aws_session_token'],
+    ]) {
+      const command = prefix + value + suffix;
+      const stored = `${prefix}<redacted type='${type}'/>${suffix}`;
+      expect(redactSensitive(command, cfg).redacted).toBe(stored);
+      expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command: stored });
+    }
+  });
+
+  it('keeps a path or name typed after an AWS key name', () => {
+    for (const command of [
+      'grep -rn aws_secret_access_key src/services/worker/agents/providers/foo.ts',
+      'grep -rn aws_session_token src/services/worker/agents/providers/session-token-refresh-handler/refresh-the-cached-credentials.ts',
+      'rg SecretAccessKey packages/infrastructure-deployment/templates/stack-outputs.yaml',
+    ]) {
+      expect(redactSensitive(command, cfg).redacted).toBe(command);
+      expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command });
+    }
   });
 
   it('redacts aws_secret_key under the lowercase key of the AWS credentials file', () => {
@@ -606,6 +1134,22 @@ text after`;
     expect(redactJsonStrings({ SecretAccessKey: secret }, disabled)).toEqual({ SecretAccessKey: secret });
   });
 
+  it('redacts PostHog personal API keys, and leaves key names and placeholders alone', () => {
+    const key = 'ph' + 'x_' + 'aBcDeFgHiJkLmNoPqRsTuVw' + 'XyZ0123456789aBcDeFgHiJk';
+    const marker = "<redacted type='posthog_key'/>";
+    for (const [input, expected] of [
+      [`POSTHOG_PERSONAL_API_KEY=${key} tail`, `POSTHOG_PERSONAL_API_KEY=${marker} tail`],
+      [`POSTHOG_CLI_API_KEY=${key} posthog-cli sourcemap upload`, `POSTHOG_CLI_API_KEY=${marker} posthog-cli sourcemap upload`],
+      [`new PostHog(token, { personalApiKey: '${key}' })`, `new PostHog(token, { personalApiKey: '${marker}' })`],
+      [`{"headers":{"Authorization":"Bearer ${key}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['ph' + 'x_key: string', 'ph' + 'x_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it('redacts the AWS session token of temporary credentials', () => {
     const token = 'IQoJb3JpZ2luX2VjEJr//////////wEaCXVzLWVhc3QtMSJHMEUCIQDexample+sessiontokenvalue0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij==';
     const marker = "<redacted type='aws_session_token'/>";
@@ -623,10 +1167,48 @@ text after`;
 
     // JSON-escaped, as the worker scans JSON.stringify(toolInput).
     expect(redactSensitive(JSON.stringify(stsJson), cfg).counts.aws_session_token).toBe(1);
+    for (const separator of ['\n', '\t', '\r\n']) {
+      const credsOutput = `[default]${separator}aws_session_token = ${token}\n`;
+      const credsResult = redactSensitive(JSON.stringify({ stdout: credsOutput }), cfg);
+      expect(credsResult.counts.aws_session_token).toBe(1);
+      expect(credsResult.redacted).not.toContain(token);
+      expect(JSON.parse(credsResult.redacted).stdout).toBe(`[default]${separator}aws_session_token = ${marker}\n`);
 
-    // Short placeholders and unanchored base64 stay as written.
+      const namedOutput = `env${separator}SessionToken: ${token}\n`;
+      const namedResult = redactSensitive(JSON.stringify({ stdout: namedOutput }), cfg);
+      expect(namedResult.counts.aws_session_token).toBe(1);
+      expect(JSON.parse(namedResult.redacted).stdout).toBe(`env${separator}SessionToken: ${marker}\n`);
+    }
+
+    // Short placeholders, unanchored base64, and word-internal lookalikes stay as written.
     expect(redactSensitive('AWS_SESSION_TOKEN=changeme', cfg).counts.aws_session_token).toBeUndefined();
     expect(redactSensitive(`random ${token} here`, cfg).counts.aws_session_token).toBeUndefined();
+    expect(redactSensitive(JSON.stringify({ stdout: `myaws_session_token = ${token}` }), cfg).counts.aws_session_token).toBeUndefined();
+  });
+
+  it('redacts only the key of an Azure connection string', () => {
+    const marker = "<redacted type='azure_connection_key'/>";
+    const storage = (key: string) => `DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=${key};EndpointSuffix=core.windows.net`;
+    const bus = (key: string) => `Endpoint=sb://acme.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=${key}`;
+    expect(redactSensitive(storage('aB3+/xYz'.repeat(10) + 'aB3+/x=='), cfg).redacted).toBe(storage(marker));
+    expect(redactSensitive(bus('aB3+/xYz'.repeat(5) + 'aB3='), cfg).redacted).toBe(bus(marker));
+    expect(redactSensitive(storage('myAccountKey'), cfg).redacted).toBe(storage('myAccountKey'));
+  });
+
+  it('redacts ReadMe API keys, and leaves key names and placeholders alone', () => {
+    const key = 'rd' + 'me_' + 'abcdefghij0123456789'.repeat(3) + 'klmnopqrst';
+    const marker = "<redacted type='readme_key'/>";
+    for (const [input, expected] of [
+      [`README_API_KEY=${key} tail`, `README_API_KEY=${marker} tail`],
+      [`rdme openapi upload openapi.json --key=${key}`, `rdme openapi upload openapi.json --key=${marker}`],
+      [`curl -u ${key}: https://dash.readme.com/api/v1`, `curl -u ${marker}: https://dash.readme.com/api/v1`],
+      [`{"headers":{"Authorization":"Bearer ${key}"}}`, `{"headers":{"Authorization":"Bearer ${marker}"}}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['rd' + 'me_key: string', 'rd' + 'me_example123', key + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
   });
 
   describe('AWS session token in structured payloads (generic patterns off)', () => {
@@ -727,6 +1309,29 @@ describe('redactSensitive generic built-in patterns', () => {
     const result = redactSensitive(input, cfg);
     expect(result.counts.bearer_token).toBe(1);
     expect(result.redacted).not.toContain(secret);
+  });
+
+  it('bearer_token and basic_auth redact Authorization headers right after escaped whitespace in JSON tool output', () => {
+    for (const separator of ['\n', '\t', '\r\n']) {
+      const bearerRaw = `GET /api HTTP/1.1${separator}Authorization: Bearer abc12345defghi\n`;
+      const bearerResult = redactSensitive(JSON.stringify({ stdout: bearerRaw }), cfg);
+      expect(bearerResult.counts.bearer_token).toBe(1);
+      expect(bearerResult.redacted).not.toContain('abc12345defghi');
+      expect(JSON.parse(bearerResult.redacted).stdout).toBe(
+        `GET /api HTTP/1.1${separator}Authorization: Bearer <redacted type='bearer_token'/>\n`,
+      );
+
+      const basicRaw = `GET /api HTTP/1.1${separator}Authorization: Basic dXNlcjpodW50ZXIy\n`;
+      const basicResult = redactSensitive(JSON.stringify({ stdout: basicRaw }), cfg);
+      expect(basicResult.counts.basic_auth).toBe(1);
+      expect(basicResult.redacted).not.toContain('dXNlcjpodW50ZXIy');
+      expect(JSON.parse(basicResult.redacted).stdout).toBe(
+        `GET /api HTTP/1.1${separator}Authorization: Basic <redacted type='basic_auth'/>\n`,
+      );
+    }
+
+    expect(redactSensitive(JSON.stringify({ stdout: 'myAuthorization: Bearer abc12345defghi' }), cfg).counts).toEqual({});
+    expect(redactSensitive(JSON.stringify({ stdout: 'myAuthorization: Basic dXNlcjpodW50ZXIy' }), cfg).counts).toEqual({});
   });
 
   it.each([
@@ -938,6 +1543,24 @@ describe('redactSensitive generic built-in patterns', () => {
     }
     expect(Math.min(...large) / Math.min(...small)).toBeLessThan(3);
   });
+
+  it('stays linear on many BEGIN lines without an END line (grep output of key files)', () => {
+    // Each BEGIN used to scan to the end of the text for an END line.
+    const measure = (lines: number) => {
+      const listing = 'keys/id.pem:1:-----BEGIN PRIVATE KEY-----\n'.repeat(lines);
+      const started = performance.now();
+      redactSensitive(listing, cfg);
+      return performance.now() - started;
+    };
+    measure(1_000);
+    const small: number[] = [];
+    const large: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      small.push(measure(4_000));
+      large.push(measure(8_000));
+    }
+    expect(Math.min(...large) / Math.min(...small)).toBeLessThan(3);
+  });
 });
 
 describe('redactSensitive custom patterns', () => {
@@ -1031,13 +1654,74 @@ describe('redactSensitive custom patterns', () => {
 });
 
 describe('redactSensitive robustness', () => {
-  it('fails closed on an input over the 1M-char cap: the whole field becomes an oversize marker', () => {
-    const huge = 'a'.repeat(1024 * 1024 + 1);
-    const result = redactSensitive(huge + ' AKIAIOSFODNN7EXAMPLE', { enabled: true });
-    expect(result.redacted).toBe(OVERSIZE_MARKER);
-    expect(result.redacted).not.toContain('AKIAIOSFODNN7EXAMPLE');
-    expect(result.oversize).toBe(true);
-    expect(result.counts).toEqual({ oversize: 1 });
+  describe('fields over the 1M-char cap', () => {
+    const CAP = 1024 * 1024;
+    const KEY = 'AKIAIOSFODNN7EXAMPLE';
+    const AWS_MARKER = "<redacted type='aws_access_key'/>";
+    const PEM = `-----BEGIN RSA PRIVATE KEY-----\n${'MIIEsecretbody\n'.repeat(20)}-----END RSA PRIVATE KEY-----`;
+    const PEM_MARKER = "<redacted type='private_key_pem'/>";
+
+    it('redacts keys near both ends of a 5 MB single line, keeps the rest and sums the counts', () => {
+      const filler = ' x'.repeat(2.5 * CAP);
+      const result = redactSensitive(`${KEY}${filler} ${KEY}`, { enabled: true });
+      expect(result.redacted === `${AWS_MARKER}${filler} ${AWS_MARKER}`).toBe(true);
+      expect(result.counts).toEqual({ aws_access_key: 2 });
+      expect(result.oversize).toBe(true);
+    });
+
+    it('redacts a key wherever a window edge falls in it, once', () => {
+      for (const edge of [CAP, CAP - 64 * 1024]) {
+        for (const shift of [0, 1, 10, 19, 20]) {
+          const head = ' '.repeat(edge - shift);
+          const tail = ' '.repeat(CAP);
+          const result = redactSensitive(head + KEY + tail, { enabled: true });
+          expect(result.redacted === head + AWS_MARKER + tail).toBe(true);
+          expect(result.counts).toEqual({ aws_access_key: 1 });
+        }
+      }
+    });
+
+    it('redacts a multi-line private key whole, across a window edge too', () => {
+      for (const at of [100, CAP - 50, CAP - 64 * 1024 - 50]) {
+        const head = '\n'.repeat(at);
+        const tail = '\n'.repeat(2 * CAP);
+        const result = redactSensitive(head + PEM + tail, { enabled: true });
+        expect(result.redacted === head + PEM_MARKER + tail).toBe(true);
+        expect(result.counts).toEqual({ private_key_pem: 1 });
+      }
+    });
+
+    it('redacts a private-key block longer than a window', () => {
+      const block = `-----BEGIN PRIVATE KEY-----${'A'.repeat(2 * CAP)}-----END PRIVATE KEY-----`;
+      expect(redactSensitive(`a ${block} b`, { enabled: true }).redacted).toBe(`a ${PEM_MARKER} b`);
+    });
+
+    it('redacts to the end of the field when a private key never closes', () => {
+      const result = redactSensitive(`a -----BEGIN PRIVATE KEY-----${'A'.repeat(CAP)}`, { enabled: true });
+      expect(result.redacted).toBe(`a ${PEM_MARKER}`);
+    });
+
+    it('leaves private keys alone when private_key_pem is disabled', () => {
+      const input = PEM + ' '.repeat(CAP);
+      expect(redactSensitive(input, { enabled: true, disabledBuiltinPatterns: ['private_key_pem'] }).redacted === input).toBe(true);
+    });
+
+    it('redacts the rest of a cookie header longer than the window overlap', () => {
+      const result = redactSensitive(`Cookie: ${'sid=abc; '.repeat(CAP / 4)}\nnext line`, { enabled: true });
+      expect(result.redacted).toBe("Cookie: <redacted type='cookie_header'/>\nnext line");
+    });
+
+    it('keeps the custom name when a custom pattern and a built-in match the same text', () => {
+      const customPatterns = [{ name: 'my_aws', regex: 'AKIA[A-Z0-9]{16}' }];
+      const result = redactSensitive(KEY + ' '.repeat(CAP), { enabled: true, customPatterns });
+      expect(result.counts).toEqual({ my_aws: 1 });
+    });
+
+    it('finishes when a custom pattern matches the empty string', () => {
+      const input = ' '.repeat(CAP + 1);
+      const result = redactSensitive(input, { enabled: true, customPatterns: [{ name: 'empty', regex: '(?=INTERNAL-)|z*' }] });
+      expect(result.redacted === input).toBe(true);
+    });
   });
 
   it('redacts every match, with no cap that would let the tail through', () => {
@@ -1156,6 +1840,62 @@ describe('cookie header values', () => {
     }
   });
 
+  // Often it is code, a package version or a sentence that follows `cookie:` or
+  // `cookie =`, and what a marker replaces can't be recovered.
+  it.each([
+    'const cookie = parseCookies(req.headers.cookie);',
+    'if (cookie === undefined) return null;',
+    'let cookie = null;\ni=0;',
+    'function setCookie(cookie: Cookie, value: string): void {',
+    '  cookie: { secure: true, maxAge: 60_000 },',
+    "  headers: { Cookie: response1.headers.get('set-cookie') },",
+    'headers.push(`Set-Cookie: ${name}=${value}`);',
+    "document.cookie = name + '=' + value + '; path=/';",
+    'cookie = SimpleCookie(input=header)',
+    'fetchPage(url, cookie=session_cookie)',
+    'document.cookie=name+value;',
+    '    "cookie": "^1.0.2",',
+    'Fix the cookie: it expires after an hour instead of a week',
+  ])('leaves %s alone', (text) => {
+    expect(redactSensitive(text, cfg).redacted).toBe(text);
+    const stringified = JSON.stringify({ content: `before\n${text}\nafter` });
+    expect(redactSensitive(stringified, cfg).redacted).toBe(stringified);
+  });
+
+  const marker = "<redacted type='cookie_header'/>";
+  // The shortest id, made of every character that an id can hold.
+  const id = 'a/b+c%3d-e_f';
+  // How a Roblox login cookie starts. Scripts keep it without its name.
+  const robloxWarning = '_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-as-you-and-to-steal-your-ROBUX-and-items.|';
+  it.each([
+    ['Cookie: __Host-next-auth.csrf-token=opaque; theme=dark', `Cookie: ${marker}`],
+    ['Cookie: koa:sess=opaque; theme=dark', `Cookie: ${marker}`],
+    ['Cookie: cart[0]=opaque; theme=dark', `Cookie: ${marker}`],
+    ['Cookie: $Version=1; sid=opaque', `Cookie: ${marker}`],
+    ['Cookie: foo; sid=opaque', `Cookie: ${marker}`],
+    [`COOKIE=${id}`, `COOKIE=${marker}`],
+    // An assignment without spaces is a .env line, so 4 characters are enough.
+    ['COOKIE=hunter2', `COOKIE=${marker}`],
+    ['export COOKIE=opaque.short.value', `export COOKIE=${marker}`],
+    ['COOKIE="onlyletters"', `COOKIE="${marker}"`],
+    [`const cookie = "${robloxWarning}${id}";`, `const cookie = "${marker}";`],
+    [`Cookie: {JSESSIONID=${id}}`, `Cookie: ${marker}`],
+    [`cookie: {Name:sid Value:${id} Path:/}`, `cookie: ${marker}`],
+    [`Set-Cookie: my session=${id}; Path=/`, `Set-Cookie: ${marker}`],
+  ])('redacts %s', (text, expected) => {
+    expect(redactSensitive(text, cfg).redacted).toBe(expected);
+    const stringified = JSON.stringify({ stdout: `before\n${text}\nafter` });
+    expect(redactSensitive(stringified, cfg).redacted).toBe(JSON.stringify({ stdout: `before\n${expected}\nafter` }));
+  });
+
+  it('stays fast on text that repeats `cookie:`', () => {
+    const started = performance.now();
+    redactSensitive('cookie:'.repeat(20_000), cfg);
+    redactSensitive('cookie:'.repeat(20) + 'x'.repeat(200_000), cfg);
+    // About 50 ms. Reading on to the end from each `cookie:` takes 2 s or more.
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('can be turned off by name like every other built-in', () => {
     const result = redactSensitive('Cookie: sessionid=abc123def456ghi789', {
       enabled: true,
@@ -1210,6 +1950,69 @@ describe('cookie header values', () => {
     });
   });
 
+  it('redacts cookies passed to curl with -b or --cookie, and leaves file names and other -b options alone', () => {
+    const marker = "<redacted type='curl_cookie'/>";
+    for (const [command, stored] of [
+      [`curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b 'sid=abc123def456; theme=dark' \\\n  -H 'dnt: 1'`, `curl 'https://example.com/' \\\n  -H 'accept: */*' \\\n  -b '${marker}' \\\n  -H 'dnt: 1'`],
+      [`curl https://example.com \\\n\t-b 'sid=abc123def456'`, `curl https://example.com \\\n\t-b '${marker}'`],
+      // More than 2,000 characters of headers before the cookie.
+      [`curl https://example.com -H 'x-long: ${'v'.repeat(3000)}' -b 'sid=abc123def456'`, `curl https://example.com -H 'x-long: ${'v'.repeat(3000)}' -b '${marker}'`],
+      [`curl -H 'X-Note: a | b' -b 'sid=abc123def456' https://example.com`, `curl -H 'X-Note: a | b' -b '${marker}' https://example.com`],
+      [`curl\t-b\t'sid=abc123def456' https://example.com`, `curl\t-b\t'${marker}' https://example.com`],
+      ['curl -sSLb "sid=abc123def456" https://example.com', `curl -sSLb "${marker}" https://example.com`],
+      [`CURL.EXE -o 'out\\' -b 'sid=abc123def456' https://example.com`, `CURL.EXE -o 'out\\' -b '${marker}' https://example.com`],
+      [`curl -H $'X-Note: users\\' choices' -b 'sid=abc123def456' https://example.com`, `curl -H $'X-Note: users\\' choices' -b '${marker}' https://example.com`],
+      [`curl -o $'out\\\\' -b 'sid=abc123def456' https://example.com`, `curl -o $'out\\\\' -b '${marker}' https://example.com`],
+      [`curl -o $'out\\\\' example.com -b 'sid=abc123def456'`, `curl -o $'out\\\\' example.com -b '${marker}'`],
+      ['curl --cookie sid=abc123def456 https://example.com', `curl --cookie ${marker} https://example.com`],
+    ]) {
+      expect(redactSensitive(command, cfg).redacted).toBe(stored);
+      expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command: stored });
+    }
+    for (const command of [
+      'curl -b jar.txt -c jar.txt https://example.com',
+      'curl -B "data=ascii" https://example.com',
+      'curl https://example.com; git checkout -b "fix=login"',
+      'curl https://example.com\nsort -b key=value',
+      'curl https://example.com && python train.py -b batch=large',
+    ]) {
+      expect(redactSensitive(command, cfg).redacted).toBe(command);
+      expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command });
+    }
+  });
+
+  it('redacts curl cookies after a quoted path or a continued line, and keeps the command after an unquoted one', () => {
+    const marker = "<redacted type='curl_cookie'/>";
+    for (const [command, stored] of [
+      ['"/usr/bin/curl" -b "sid=abc123def456" https://example.com', `"/usr/bin/curl" -b "${marker}" https://example.com`],
+      [`& 'C:\\tools\\curl.exe' -b 'sid=abc123def456'`, `& 'C:\\tools\\curl.exe' -b '${marker}'`],
+      [`curl -b \\\n  'sid=abc123def456' https://example.com`, `curl -b \\\n  '${marker}' https://example.com`],
+      ['curl --cookie \\\r\n  sid=abc123def456 https://example.com', `curl --cookie \\\r\n  ${marker} https://example.com`],
+      ['curl -b sid=abc123def456;echo build=ok', `curl -b ${marker};echo build=ok`],
+      ['curl -b sid=abc123def456&&echo build=ok', `curl -b ${marker}&&echo build=ok`],
+      ['curl.exe -b sid=abc123def456;;secure;csrf=def456abc789 https://example.com', `curl.exe -b ${marker} https://example.com`],
+    ]) {
+      expect(redactSensitive(command, cfg).redacted).toBe(stored);
+      expect(JSON.parse(redactSensitive(JSON.stringify({ command }), cfg).redacted)).toEqual({ command: stored });
+    }
+  });
+
+  it('looks for curl cookies in time that grows with the text, not faster', () => {
+    const time = (size: number): number => Math.min(...[1, 2, 3].map(() => {
+      const started = performance.now();
+      for (const part of ['b', ' -b "a=b"', ' -bbbbbbbbb', " 'a\\\\' -b 'a=b'"]) {
+        redactSensitive('curl ' + part.repeat(size / part.length), cfg);
+      }
+      return performance.now() - started;
+    }));
+    time(10_000);
+    // JavaScriptCore turns about 10 times slower once a search back passes some
+    // 20-80 KB, so both sizes are above that. Twice the text takes twice the time
+    // when it grows with the text, and four times when it grows with its square.
+    expect(time(160_000)).toBeLessThan(time(80_000) * 3 + 50);
+    // Takes 3 s on an M-series Mac; Bun's default limit of 5 s is too close for CI.
+  }, 30_000);
+
   it('leaves no cookie readable when a vendor token sits in the same header', () => {
     const ghToken = 'ghp_' + 'G'.repeat(36);
     const header = `Cookie: gh=${ghToken}; sessionid=abc123def456ghi789`;
@@ -1233,5 +2036,250 @@ describe('cookie header values', () => {
       expect(twice.redacted).toBe(once);
       expect(twice.counts).toEqual({});
     }
+  });
+});
+
+describe('prefilter parity with unconditional pattern execution', () => {
+  const referenceRedact = (input: string, genericEnabled: boolean): { redacted: string; counts: Record<string, number> } => {
+    const counts: Record<string, number> = {};
+    let working = input;
+    const patterns = genericEnabled
+      ? [...BUILTIN_REDACTION_PATTERNS, ...GENERIC_REDACTION_PATTERNS]
+      : BUILTIN_REDACTION_PATTERNS;
+    for (const pattern of patterns) {
+      pattern.regex.lastIndex = 0;
+      working = working.replace(pattern.regex, () => {
+        counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
+        return `<redacted type='${pattern.name}'/>`;
+      });
+    }
+    return { redacted: working, counts };
+  };
+
+  const samples: Array<{ name: string; input: string; generic?: boolean }> = [
+    { name: 'cookie_header', input: 'SET-COOKIE: sid=abcd1234efgh5678' },
+    { name: 'curl_cookie', input: 'curl -b sid=abcd1234efgh5678' },
+    { name: 'url_credentials', input: 'POSTGRES://user:secretpass@db.example.com/app' },
+    { name: 'aws_access_key', input: 'AKIA1234567890ABCDEF and ASIA1234567890ABCDEF' },
+    { name: 'aws_secret_key', input: 'AWS_SECRET_ACCESS_KEY=' + 'A'.repeat(40) + ' SecretAccessKey="' + 'B'.repeat(40) + '"' },
+    { name: 'posthog_key', input: 'ph' + 'x_' + 'a'.repeat(47) },
+    { name: 'aws_session_token', input: 'SESSIONTOKEN=' + 'A'.repeat(100) },
+    { name: 'azure_connection_key', input: 'ACCOUNTKEY=' + 'a'.repeat(86) + '==;SharedAccessKey=' + 'b'.repeat(43) + '=' },
+    { name: 'readme_key', input: 'rd' + 'me_' + 'a'.repeat(70) },
+    { name: 'github_pat', input:'ghp_' + 'a'.repeat(36) + ' github_pat_' + 'b'.repeat(82) },
+    { name: 'openai_key', input: 'sk-' + 'a'.repeat(24) },
+    { name: 'resend_key', input: 'r' + 'e_' + 'a'.repeat(8) + '_' + 'b'.repeat(24) },
+    { name: 'anthropic_key', input: 'sk-ant-' + 'a'.repeat(24) },
+    { name: 'slack_token', input: 'xoxb-' + '1'.repeat(12) + ' xapp-' + '2'.repeat(12) },
+    { name: 'sourcegraph_token', input: 'sg' + 'p_' + 'a'.repeat(40) + ' sl' + 'k_' + 'b'.repeat(64) },
+    { name: 'telegram_bot_token', input: '123456789:A' + 'a'.repeat(34) },
+    { name: 'jwt', input: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456' },
+    { name: 'langsmith_key', input: 'ls' + 'v2_sk_' + 'a'.repeat(32) + '_' + 'b'.repeat(10) },
+    { name: 'private_key_pem', input: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----' },
+    { name: 'stripe_key', input: 'sk_live_' + 'a'.repeat(24) + ' whsec_' + 'b'.repeat(32) },
+    { name: 'shippo_token', input: 'ship' + 'po_live_' + 'a'.repeat(40) },
+    { name: 'square_token', input: 'EAAA' + 'a'.repeat(60) + ' sq0csp-' + 'b'.repeat(43) },
+    { name: 'google_api_key', input:'AIza' + 'a'.repeat(35) },
+    { name: 'pinecone_key', input: 'pc' + 'sk_' + 'a'.repeat(5) + '_' + 'b'.repeat(63) },
+    { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
+    { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
+    { name: 'duffel_token', input: 'duf' + 'fel_live_' + 'a'.repeat(43) },
+    { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
+    { name: 'huggingface_token', input: 'hf_' + 'a'.repeat(32) },
+    { name: 'apify_token', input: 'apify' + '_api_' + 'a'.repeat(36) },
+    { name: 'replicate_token', input: 'r8_' + 'a'.repeat(37) },
+    { name: 'planetscale_token', input: 'pscale_tkn_' + 'a'.repeat(43) },
+    { name: 'contentful_token', input: 'CF' + 'PAT-' + 'a'.repeat(43) },
+    { name: 'npm_token', input: 'npm_' + 'a'.repeat(36) },
+    { name: 'docker_pat', input: 'dckr_pat_' + 'a'.repeat(27) },
+    { name: 'onepassword_token', input: 'op' + 's_eyJ' + 'a'.repeat(250) + ' A' + '3-ABC123-DEFGHJKLMNP-QRSTV-WXYZ2-34567' },
+    { name: 'linear_key', input: 'lin_api_' + 'a'.repeat(40) },
+    { name: 'notion_token', input: 'ntn_' + 'a'.repeat(46) + ' secret_' + 'b'.repeat(43) },
+    { name: 'buildkite_token', input: 'bk' + 'ua_' + 'a'.repeat(40) },
+    { name: 'sendgrid_key', input: 'SG.' + 'a'.repeat(22) + '.' + 'b'.repeat(43) },
+    { name: 'brevo_key', input: 'xkeysib-' + 'a'.repeat(64) + '-' + 'b'.repeat(16) },
+    { name: 'age_secret_key', input: 'AGE-SECRET-' + 'KEY-1' + 'Q'.repeat(58) },
+    { name: 'digitalocean_token', input: 'dop_v1_' + 'a'.repeat(64) },
+    { name: 'shopify_token', input: 'shpat_' + 'a'.repeat(32) },
+    { name: 'circleci_token', input: 'CCI' + 'PAT_' + 'a'.repeat(22) + '_' + 'b'.repeat(40) },
+    { name: 'pypi_token', input: 'pypi-AgE' + 'a'.repeat(55) },
+    { name: 'rubygems_key', input: 'rubygems_' + 'a'.repeat(48) },
+    { name: 'frameio_token', input: 'fio' + '-u-' + 'a'.repeat(64) },
+    { name: 'databricks_token', input: 'dapi' + 'a'.repeat(32) },
+    { name: 'clojars_token', input: 'CLOJ' + 'ARS_' + 'a'.repeat(60) },
+    { name: 'vault_token', input: 'hvs.' + 'a'.repeat(95) + ' hvb.' + 'b'.repeat(145) },
+    { name: 'terraform_cloud_token', input: 'a'.repeat(14) + '.atl' + 'asv1.' + 'b'.repeat(67) },
+    { name: 'nvidia_nim_key', input: 'nvapi-' + 'a'.repeat(32) },
+    { name: 'runcrate_key', input: 'rc_live_' + 'a'.repeat(24) },
+    { name: 'infracost_key', input: 'ic' + 'o-' + 'a'.repeat(32) },
+    { name: 'cloudflare_token', input: 'cfut_' + 'a'.repeat(48) },
+    { name: 'netlify_token', input: 'nfp_' + 'a1'.repeat(18) },
+    { name: 'vercel_token', input: 'vcp_' + 'a'.repeat(24) },
+    { name: 'tailscale_key', input:'tskey-auth-' + 'a'.repeat(12) + '-' + 'b'.repeat(32) },
+    { name: 'fly_token', input: 'fm2_' + 'a'.repeat(120) },
+    { name: 'groq_key', input: 'gsk_' + 'a'.repeat(52) },
+    { name: 'xai_key', input: 'xai-' + 'a'.repeat(80) },
+    { name: 'perplexity_key', input: 'pplx-' + 'a'.repeat(48) },
+    { name: 'neon_api_key', input: 'na' + 'pi_' + 'a'.repeat(64) },
+    { name: 'supabase_token', input: 'sbp_' + 'a'.repeat(40) },
+    { name: 'sentry_token', input: 'sntryu_' + 'a'.repeat(64) + ' sntrys_' + 'A'.repeat(24) + '_' + 'B'.repeat(43) },
+    { name: 'grafana_token', input: 'glsa_' + 'a'.repeat(32) + '_1234abcd glc_' + 'A'.repeat(40) },
+    { name: 'postman_key', input: 'PMAK-' + 'a'.repeat(24) + '-' + 'b'.repeat(34) },
+    { name: 'sonar_token', input: 'sq' + 'a_' + 'a'.repeat(40) + ' sq' + 'p_' + 'b'.repeat(40) + ' sq' + 'u_' + 'c'.repeat(40) + ' sq' + 'co_' + 'd'.repeat(59) },
+    { name: 'new_relic_key', input: 'NRAK-' + 'A'.repeat(27) },
+    { name: 'figma_token', input: 'figd_' + 'a'.repeat(40) },
+    { name: 'scalingo_token', input: 'tk' + '-us-' + 'a'.repeat(48) },
+    { name: 'airtable_token', input: 'pat' + 'a'.repeat(14) + '.' + 'b'.repeat(64) },
+    { name: 'pulumi_token', input: 'pul-' + 'a'.repeat(40) },
+    { name: 'infisical_token', input: 's' + 't.' + '01234567-89ab-cdef-0123-456789abcdef' + '.' + 'a'.repeat(32) + '.' + 'b'.repeat(32) },
+    { name: 'doppler_token', input: 'dp.pt.' + 'a'.repeat(43) },
+    { name: 'heroku_key', input: 'HRKU-AA' + 'a'.repeat(58) },
+    { name: 'prefect_key', input: 'pn' + 'u_' + 'a'.repeat(36) },
+    { name: 'atlassian_token', input: 'ATATT3' + 'a'.repeat(186) },
+    { name: 'slack_webhook', input: 'https://HOOKS.SLACK.COM/services/T12345678/B12345678/' + 'a'.repeat(24) },
+    { name: 'discord_webhook', input: 'https://PTB.DISCORDAPP.COM/api/webhooks/123456789012345678/' + 'a'.repeat(64) },
+    { name: 'claude_mem_key', input: 'cmem_' + 'a'.repeat(32) + ' cm_pro_' + 'b'.repeat(12) },
+    { name: 'generic_password', input: 'DB_PASSWORD=supersecret99 MYSQL_PWD=othersecret99', generic: true },
+    { name: 'generic_token', input: 'MY_API_KEY=abcdefgh1234 --api-key=ijklmnop5678', generic: true },
+    { name: 'bearer_token', input: 'AUTHORIZATION: BEARER mytokenvalue1234', generic: true },
+    { name: 'basic_auth', input: 'AUTHORIZATION: BASIC dXNlcjpwYXNzd29yZA==', generic: true },
+  ];
+
+  it('covers every built-in and generic pattern and matches unconditional execution exactly', () => {
+    const covered = new Set(samples.map((s) => s.name));
+    for (const pattern of [...BUILTIN_REDACTION_PATTERNS, ...GENERIC_REDACTION_PATTERNS]) {
+      expect(covered.has(pattern.name)).toBe(true);
+    }
+    for (const sample of samples) {
+      const genericEnabled = sample.generic === true;
+      const actual = redactSensitive(sample.input, { enabled: true, genericEnabled });
+      const expected = referenceRedact(sample.input, genericEnabled);
+      expect(actual.redacted).toBe(expected.redacted);
+      expect(actual.counts).toEqual(expected.counts);
+      expect(actual.counts[sample.name]).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('credential-reader commands', () => {
+  const readers = [
+    'security find-generic-password -s my-service -w',
+    'security find-internet-password -a me -s example.com -g',
+    'gh auth token',
+    'cd repo && gh auth token | pbcopy',
+    'aws secretsmanager get-secret-value --secret-id prod/db',
+    'aws --profile dev secretsmanager get-secret-value --secret-id x',
+    'aws ssm get-parameter --name /prod/key --with-decryption',
+    'aws ssm get-parameters-by-path --path /prod --recursive --with-decryption',
+    'op read op://vault/item/password',
+    'vault read secret/data/app',
+    'vault kv get -field=token secret/app',
+    'kubectl get secret db-creds -o jsonpath={.data.password}',
+    'kubectl -n prod get secrets -o yaml',
+    '/usr/bin/security find-generic-password -s x -w',
+    'pass show email/work',
+    'gh.exe auth token',
+    'GH.EXE Auth Token',
+    '& "C:\\Program Files\\GitHub CLI\\gh.exe" auth token',
+    'op --account work read op://vault/item/password',
+    'op --account "My Team; EU" read op://vault/item/password',
+    `op --account 'My Team' read op://vault/item/password`,
+    'sh -c "gh auth token"',
+    'op --debug read op://vault/item/password',
+    'vault -address=https://vault.example.com kv get secret/app',
+    'security -q find-generic-password -s x -w',
+    'aws secretsmanager \\\n  get-secret-value --secret-id prod/db',
+    'aws ssm get-parameter --name /prod/key `\r\n  --with-decryption',
+    'kubectl get secret/db-creds -o yaml',
+    'kubectl get pods,secrets -o yaml',
+    'aws configure get aws_secret_access_key --profile dev',
+    'aws configure get profile.dev.aws_session_token',
+    'aws configure get --profile dev aws_secret_access_key',
+    'gcloud secrets versions access latest --secret=db-pass',
+    'gcloud --project prod secrets versions access 3 --secret db-pass',
+    'az keyvault secret show --vault-name prod --name db-pass --query value -o tsv',
+    'az storage account keys list --account-name acme',
+    'az storage account show-connection-string -n acme -o tsv',
+    'az cosmosdb keys list --name acme --resource-group prod',
+    'az redis list-keys --name acme --resource-group prod',
+    'az acr credential show --name acme',
+    'bw get password github',
+    'doppler secrets get DB_PASS --plain',
+    'doppler secrets download --no-file --format env',
+    'secret-tool lookup service github',
+    'oc -n prod get secret db-creds -o yaml',
+    'gopass show email/work',
+    'lpass show --password github',
+    'aws ecr get-login-password --region us-east-1',
+    'aws --profile dev codeartifact get-authorization-token --domain acme --query authorizationToken --output text',
+    'printf "protocol=https\\nhost=github.com\\n" | git credential fill',
+    'git credential-osxkeychain get',
+    'heroku config:get DATABASE_URL -a my-app',
+    'heroku config --json',
+    'sops -d secrets.enc.yaml',
+    'sops --input-type yaml --decrypt secrets.enc',
+    'sops decrypt secrets.enc.yaml',
+    'ansible-vault view group_vars/all/vault.yml',
+    'kubectl config view --minify --raw',
+    'op item get github --fields password --reveal',
+  ];
+  const ordinary = [
+    'sops -e -i secrets.yaml',
+    'sops updatekeys secrets.enc.yaml',
+    'ansible-vault encrypt vault.yml',
+    'kubectl config view',
+    'op item get github',
+    'ls -la',
+    'git status',
+    'security find-generic-password -s my-service',
+    'gh auth status',
+    'gh pr list',
+    'aws ssm get-parameter --name /prod/key',
+    'aws s3 ls',
+    'op item list',
+    'op --version; read answer',
+    'op item list | read answer',
+    'kubectl get pods -n prod',
+    'kubectl describe secret db-creds',
+    'kubectl get pods -n secret-store',
+    'bypass show me',
+    'vault status',
+    'aws configure get region',
+    'gcloud secrets versions list db-pass',
+    'az keyvault secret list --vault-name prod',
+    'az keyvault key list --vault-name prod',
+    'az storage account list',
+    'bw list folders',
+    'doppler secrets download app.json',
+    'secret-tool store --label=x service github',
+    'aws ecr describe-repositories',
+    'git config credential.helper',
+    'git credential approve',
+    'heroku config:unset DATABASE_URL',
+  ];
+
+  it.each(readers)('matches %s', (command) => {
+    expect(isCredentialReaderCommand(command)).toBe(true);
+  });
+
+  it.each(ordinary)('leaves %s alone', (command) => {
+    expect(isCredentialReaderCommand(command)).toBe(false);
+  });
+
+  it('returns the marker only while redaction is on and the built-in is not disabled', () => {
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: true })).toBe(CREDENTIAL_READER_MARKER);
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: false })).toBeNull();
+    expect(redactCredentialReaderResponse('gh auth token', { enabled: true, disabledBuiltinPatterns: ['credential_reader_output'] })).toBeNull();
+    expect(redactCredentialReaderResponse('git status', { enabled: true })).toBeNull();
+  });
+
+  it('stays fast on a long chained command line', () => {
+    const start = performance.now();
+    isCredentialReaderCommand(`kubectl ${'x '.repeat(5000)}`);
+    isCredentialReaderCommand('kubectl get '.repeat(1000));
+    isCredentialReaderCommand(`op ${'-a x '.repeat(20000)}`);
+    isCredentialReaderCommand('op -a '.repeat(20000));
+    // CI takes 80 to 210 ms. Without the option cap or the segment cap this takes 3 s or more.
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });

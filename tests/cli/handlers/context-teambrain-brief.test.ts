@@ -76,6 +76,7 @@ function joined(teambrainUrl: string = teamBrain.origin): Record<string, string>
 beforeEach(() => {
   teamBrain.requests.length = 0;
   teamBrain.state.brief = {};
+  teamBrain.state.rejectedTeamId = undefined;
   workerPaths.length = 0;
   rmSync(discoveryMarker, { force: true });
 });
@@ -97,6 +98,14 @@ describe('SessionStart TeamBrain brief', () => {
     expect(teamBrain.requests).toHaveLength(0);
   });
 
+  it('recovers a stale default on SessionStart without opening the viewer first', async () => {
+    settings = { ...joined(), CLAUDE_MEM_TEAMBRAIN_TEAM_ID: 'departed' };
+    teamBrain.state.rejectedTeamId = 'departed';
+    const result = await sessionStart();
+    expect(result.hookSpecificOutput?.additionalContext).toContain('Brief for repo-project');
+    expect(teamBrain.requestsTo('/api/teambrain/brief').map(r => r.query.get('team_id'))).toEqual(['departed', MOCK_TEAM.id]);
+  });
+
   it('adds the brief for this checkout ahead of the local context, outside the cached body', async () => {
     settings = joined();
     const result = await sessionStart();
@@ -106,6 +115,7 @@ describe('SessionStart TeamBrain brief', () => {
     );
     const [request] = teamBrain.requestsTo('/api/teambrain/brief');
     expect(request.query.get('project')).toBe('repo-project');
+    expect(request.query.get('team_id')).toBe(MOCK_TEAM.id);
     expect(request.authorization).toBe(`Bearer ${MOCK_SEAT_SETUP_TOKEN}`);
     // The cacheable worker route is asked for the local block only.
     expect(workerPaths.every(path => path.startsWith('/api/context/inject?'))).toBe(true);
@@ -124,6 +134,7 @@ describe('SessionStart TeamBrain brief', () => {
         { teambrainUrl: teamBrain.origin, syncToken: MOCK_SEAT_SETUP_TOKEN, syncUserId: MOCK_SEAT_USER_ID, teamId: MOCK_TEAM.id },
         'repo-project',
         2_000,
+        MOCK_TEAM.id,
       ]);
       const context = result.hookSpecificOutput?.additionalContext;
       expect(teamBrainLines(context)).toEqual([
@@ -145,13 +156,29 @@ describe('SessionStart TeamBrain brief', () => {
     expect(lines[0]).toStartWith(`[claude-mem] TeamBrain brief unavailable: could not reach 127.0.0.1:${offline.port}`);
   });
 
-  it('names a membership the server no longer has', async () => {
+  it('names a membership the server no longer has (both 404 and 403)', async () => {
     settings = joined();
-    teamBrain.state.brief = { status: 404, body: { error: 'not_a_member' } };
-    const result = await sessionStart();
-    expect(teamBrainLines(result.hookSpecificOutput?.additionalContext)).toEqual([
-      '[claude-mem] TeamBrain brief unavailable: this account is not in an active TeamBrain team',
-    ]);
+    for (const status of [404, 403]) {
+      teamBrain.state.brief = { status, body: { error: 'not_a_member' } };
+      const result = await sessionStart();
+      expect(teamBrainLines(result.hookSpecificOutput?.additionalContext)).toEqual([
+        '[claude-mem] TeamBrain brief unavailable: this account is not in an active TeamBrain team',
+      ]);
+    }
+  });
+
+  it('asks for no brief in a folder chosen to start without it, and still shows no TeamBrain promotion there', async () => {
+    settings = { ...joined(), CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '["repo-project"]', CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'true' };
+    const result = await sessionStart({ platform: 'claude-code', sessionSource: 'startup' });
+    expect(teamBrain.requestsTo('/api/teambrain/brief')).toHaveLength(0);
+    expect(result.hookSpecificOutput?.additionalContext).toBe('context from worker');
+    expect(result.systemMessage ?? '').not.toContain(TEAMBRAIN_DISCOVERY_LINE);
+  });
+
+  it('still adds the brief in a folder that was not left out', async () => {
+    settings = { ...joined(), CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: '["other-project"]' };
+    await sessionStart();
+    expect(teamBrain.requestsTo('/api/teambrain/brief')).toHaveLength(1);
   });
 
   it('asks nothing on a Claude resume, which restores the conversation as it was', async () => {

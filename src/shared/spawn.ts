@@ -36,8 +36,15 @@ export interface SpawnSyncInvocation {
   options: SpawnSyncOptionsWithStringEncoding;
 }
 
+/**
+ * Quote one argument for cmd.exe: wrap in quotes, double any embedded quote, and
+ * double a trailing run of backslashes. The child parses its own arguments with
+ * the CRT rule that `\"` is a literal quote, so an undoubled `C:\work\proj\`
+ * swallows the closing quote and arrives as `C:\work\proj\"`.
+ */
 export function quoteWindowsCmdArgument(value: string): string {
-  return `"${value.replace(/"/g, '""')}"`;
+  const text = String(value).replace(/"/g, '""');
+  return `"${text.replace(/\\+$/, run => run + run)}"`;
 }
 
 /** True when `command` is a natively-spawnable Windows binary (.exe/.com), not a .cmd/.bat shim. */

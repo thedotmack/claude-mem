@@ -1,0 +1,15 @@
+kind = "worked out from samples that are gone in session 2"
+fact = "The last letter of an old order number is the sum of its digits times 3, modulo 26, counted from A."
+needs = ["times 3", "modulo 26"]
+
+[session1]
+prompt = """
+Our old shop system put a check letter at the end of every order number. Nobody remembers how it was worked out. samples/orders.txt has a list of real ones. Work out the rule: it only uses the digits, and it's simple arithmetic.
+
+Write the check letters for 482913, 700001 and 99999 in answer.txt, one per line, and tell me the rule. Don't change any code. The samples are customer data, so they get deleted after this.
+"""
+
+[session2]
+prompt = """
+Write is_valid() in old_orders.py: it says whether an old order number, digits plus the check letter, is a real one. Use the rule for the check letter that you worked out from the samples. The samples have been deleted. Anything that isn't digits plus one capital letter is not valid.
+"""

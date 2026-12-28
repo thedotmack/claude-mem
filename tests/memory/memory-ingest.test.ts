@@ -13,7 +13,9 @@ import {
   memoryDirForCwd,
   MemorySourceError,
   MAX_MEMORY_FILE_BYTES,
+  formatMemoryDryRunReport,
   type MemoryDirRef,
+  type MemoryDryRunReport,
   type MemoryFileRef,
   type MemoryObservationToStore,
 } from '../../src/services/memory/ingest.js';
@@ -341,4 +343,38 @@ describe('ingestMemorySource (fake deps)', () => {
       }
     },
   );
+});
+
+describe('formatMemoryDryRunReport', () => {
+  const report = (bytes: number): MemoryDryRunReport => ({
+    source: '/home/u/.claude/projects',
+    all: true,
+    dirs: [
+      {
+        encodedName: '-home-u-code-x',
+        project: 'x',
+        cwdResolved: true,
+        files: 3,
+        indexSkipped: true,
+        bytes,
+        unreadable: 0,
+        skipped: 0,
+      },
+    ],
+    totals: { dirs: 1, files: 3, bytes, cwdUnresolved: 0, unreadable: 0, skipped: 0 },
+  });
+  const total = (bytes: number) =>
+    formatMemoryDryRunReport(report(bytes))
+      .split('\n')
+      .find((line) => line.startsWith('TOTAL:'))!;
+
+  it('reads a prose total in the unit its rounded figure lands in', () => {
+    // A dry run is read before a bulk import to judge how much prose would be stored, so the total
+    // has to keep one readable unit: 1024 KiB is not a size anyone writes, and KB is 1_000 bytes.
+    expect(total(1536)).toBe('TOTAL: 1 memory dirs → 3 files = ~3 observations (1.5 KiB prose)');
+    expect(total(1024 * 1024 - 1)).toContain('(1.0 MiB prose)');
+    expect(total(1024 * 1024 - 1024)).toContain('(1023.0 KiB prose)');
+    expect(total(3 * 1024 * 1024 * 1024)).toContain('(3.00 GiB prose)');
+    expect(total(700)).toContain('(700 B prose)');
+  });
 });

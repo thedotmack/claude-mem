@@ -74,13 +74,6 @@ export async function terminateThenForceKill(
 ): Promise<ManagedProcessRecord[]> {
   // Descendants snapshotted BEFORE the SIGTERM phase.
   //
-  // The survivor scan below used to test `isPidAlive(record.pid)` — the ROOT
-  // only. When uvx accepts the initial SIGTERM and exits cleanly, the record
-  // stops looking like a survivor, so the SIGKILL phase never runs even though
-  // uv/python/chroma-mcp have re-parented and are still alive. That made the
-  // force phase unreachable in exactly the case it exists for (#3482), so
-  // liveness has to be evaluated over the whole tree, and the tree has to be
-  // recorded while the root is still around to enumerate it from.
   const descendantsByRecord = new Map<string, Array<{ pid: number; startToken: string | null }>>();
   // The ROOT's identity, captured alongside its descendants. The force phase
   // below can run after the root has already exited (a live descendant keeps
@@ -382,13 +375,6 @@ async function signalProcess(record: ManagedProcessRecord, signal: 'SIGTERM' | '
       }
     }
 
-    // Per-pid fallback. This is NOT hypothetical for the chroma record: its
-    // pgid is recorded as the child's own pid, but chroma-mcp is spawned
-    // WITHOUT `detached`, so it shares the worker's group and is not a group
-    // leader — kill(-pid) therefore ESRCHes and always lands here. A bare
-    // per-pid signal orphans the uvx -> uv -> python chain exactly like the
-    // recycle path did (#3482).
-    //
     // The SIGTERM phase stays a single signal so the caller's 5s grace window
     // means something. The SIGKILL phase is the force phase — that window has
     // already elapsed by the time it runs — so it tree-kills instead, reaping

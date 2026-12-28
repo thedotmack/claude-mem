@@ -3,7 +3,9 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 
-describe('file search preserves explicit date ordering with Chroma', () => {
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
+
+describe('file search preserves explicit date ordering with vector search', () => {
   let store: SessionStore;
   afterEach(() => store?.close());
   function seed(epoch: number, label = String(epoch)): number {
@@ -18,11 +20,8 @@ describe('file search preserves explicit date ordering with Chroma', () => {
   function setup(ranking: 'newest' | 'oldest') {
     store = new SessionStore(':memory:');
     const ids = [seed(100), seed(200), seed(300)];
-    const chroma = { queryChroma: async () => ({
-      ids: ranking === 'newest' ? [...ids].reverse() : ids,
-      distances: [0.1, 0.2, 0.3], metadatas: [],
-    }) };
-    return { ids, search: new SearchOrchestrator(new SessionSearch(store.db), store, chroma as any) };
+    const vectors = fixedVectorSearch(rankedHits('observation', ranking === 'newest' ? [...ids].reverse() : ids));
+    return { ids, search: new SearchOrchestrator(new SessionSearch(store.db), store, vectors) };
   }
   for (const isFolder of [false, true]) {
     for (const orderBy of ['date_asc', 'date_desc'] as const) {
@@ -47,18 +46,18 @@ describe('file search preserves explicit date ordering with Chroma', () => {
       const { ids, search } = setup('oldest');
       const result = await search.findByFile('src/file.ts', { project: 'project', limit: 3, orderBy });
       expect(result.observations.map(row => row.id)).toEqual(ids);
-      expect(result.usedChroma).toBe(true);
+      expect(result.usedVector).toBe(true);
     });
   }
   for (const orderBy of ['date_asc', 'date_desc'] as const) {
     for (const limit of [2, 3]) {
-      it(`keeps ${orderBy} timestamp ties stable across Chroma and fallback with limit ${limit}`, async () => {
+      it(`keeps ${orderBy} timestamp ties stable across vector search and fallback with limit ${limit}`, async () => {
         store = new SessionStore(':memory:');
         const ids = [seed(100, 'first'), seed(100, 'second'), seed(100, 'third')];
         const expected = (orderBy === 'date_asc' ? ids : [...ids].reverse()).slice(0, limit);
         for (const ranked of [[], ids, [...ids].reverse()]) {
-          const chroma = { queryChroma: async () => ({ ids: ranked, distances: ranked.map(() => 0.1), metadatas: [] }) };
-          const search = new SearchOrchestrator(new SessionSearch(store.db), store, chroma as any);
+          const vectors = fixedVectorSearch(rankedHits('observation', ranked));
+          const search = new SearchOrchestrator(new SessionSearch(store.db), store, vectors);
           const result = await search.findByFile('src/file.ts', { project: 'project', limit, orderBy });
           expect(result.observations.map(row => row.id)).toEqual(expected);
         }

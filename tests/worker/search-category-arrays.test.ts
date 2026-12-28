@@ -10,8 +10,7 @@ const fixture = String.raw`
   import { SearchOrchestrator } from './src/services/worker/search/SearchOrchestrator.ts';
   import { FormattingService } from './src/services/worker/FormattingService.ts';
   import { TimelineService } from './src/services/worker/TimelineService.ts';
-  import { ChromaSync } from './src/services/sync/ChromaSync.ts';
-  import { ChromaMcpManager } from './src/services/sync/ChromaMcpManager.ts';
+  import { fixedVectorSearch, rankedHits } from './tests/helpers/vector-search.ts';
   const store = new SessionStore(':memory:');
   const sid = store.createSDKSession('host', 'categories', 'ask');
   store.ensureMemorySessionIdRegistered(sid, 'memory');
@@ -19,31 +18,29 @@ const fixture = String.raw`
   const obs = store.storeObservation('memory', 'categories', { type: 'discovery', title: 'Category needle observation', subtitle: null, narrative: 'categoryneedle', facts: [], concepts: [], files_read: [], files_modified: [] }, 1, 0, epoch).id;
   const summary = store.storeSummary('memory', 'categories', { request: 'categoryneedle summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null }, 1, 0, epoch).id;
   const prompt = store.saveUserPrompt('host', 1, 'categoryneedle prompt', sid);
-  const doc = (id, doc_type, sqlite_id) => ({ id, metadata: { doc_type, sqlite_id, project: 'categories', created_at_epoch: epoch } });
-  const docs = [doc('obs_' + obs + '_narrative', 'observation', obs), doc('summary_' + summary + '_request', 'session_summary', summary), doc('prompt_' + prompt, 'user_prompt', prompt)];
-  const matches = (where, meta) => !where || (where.$and ? where.$and.every(w => matches(w, meta)) : where.$or ? where.$or.some(w => matches(w, meta)) : Object.entries(where).every(([key, value]) => typeof value === 'object' && value.$in ? value.$in.includes(meta[key]) : meta[key] === value));
+  const vectors = fixedVectorSearch([
+    ...rankedHits('observation', [obs]), ...rankedHits('summary', [summary]), ...rankedHits('prompt', [prompt]),
+  ]);
   const calls = [];
-  ChromaMcpManager.getInstance().callTool = async (tool, args) => {
-    if (tool === 'chroma_create_collection') return {};
-    if (tool !== 'chroma_query_documents') throw new Error('unexpected tool ' + tool);
-    calls.push(args);
-    const hits = docs.filter(d => matches(args.where, d.metadata)).slice(0, args.n_results);
-    return { ids: [hits.map(d => d.id)], metadatas: [hits.map(d => d.metadata)], distances: [hits.map(() => 0.1)] };
+  const rank = vectors.searchByMeaning;
+  vectors.searchByMeaning = (query, scope, k) => {
+    calls.push(scope.kinds);
+    return rank(query, scope, k);
   };
   try {
     const results = [];
-    for (const chroma of [null, new ChromaSync('categories')]) {
+    for (const meaning of [null, vectors]) {
       const search = new SessionSearch(store.db);
-      const manager = new SearchManager(search, store, chroma, new FormattingService(), new TimelineService());
-      const orchestrator = new SearchOrchestrator(search, store, chroma);
+      const manager = new SearchManager(search, store, meaning, new FormattingService(), new TimelineService());
+      const orchestrator = new SearchOrchestrator(search, store, meaning);
       for (const type of ['observations,sessions', ['observations', 'sessions']]) {
         results.push(await manager.search({ project: 'categories', type, format: 'json' }));
-        results.push(await manager.search({ query: chroma ? 'semantic external request' : 'categoryneedle', project: 'categories', type, format: 'json' }));
-        results.push((await orchestrator.search({ query: chroma ? 'semantic external request' : 'categoryneedle', project: 'categories', type })).results);
+        results.push(await manager.search({ query: meaning ? 'semantic external request' : 'categoryneedle', project: 'categories', type, format: 'json' }));
+        results.push((await orchestrator.search({ query: meaning ? 'semantic external request' : 'categoryneedle', project: 'categories', type })).results);
       }
     }
     const aliases = await new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), new TimelineService()).search({ project: 'categories', type: ['discovery', 'bugfix'], format: 'json' });
-    console.log(JSON.stringify({ results, calls, aliases, scopeIds: [...new Set([obs, summary])] }));
+    console.log(JSON.stringify({ results, calls, aliases }));
   } finally { store.close(); }
 `;
 
@@ -64,21 +61,8 @@ describe('search category arrays', () => {
       expect(result.aliases.observations.map((o: { title: string }) => o.title)).toEqual(['Category needle observation']);
       expect(result.aliases.sessions).toEqual([]);
       expect(result.aliases.prompts).toEqual([]);
-      const filteredCalls = result.calls.filter((call: { where?: unknown }) => call.where);
-      expect(filteredCalls.length).toBeGreaterThan(0);
-      for (const call of filteredCalls) {
-        if ('sqlite_id' in call.where) {
-          // A fallback narrowed to the rows in scope (#5091) lists the requested
-          // categories' ids; the results above show the categories applied.
-          const ascending = (ids: number[]) => [...ids].sort((a, b) => a - b);
-          expect(ascending(call.where.sqlite_id.$in)).toEqual(ascending(result.scopeIds));
-          continue;
-        }
-        const where = JSON.stringify(call.where);
-        expect(where).toContain('observation');
-        expect(where).toContain('session_summary');
-        expect(where).not.toContain('user_prompt');
-      }
+      expect(result.calls.length).toBeGreaterThan(0);
+      for (const kinds of result.calls) expect(kinds).toEqual(['observation', 'summary']);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

@@ -33,7 +33,9 @@ worker and every client. Set it in the environment or in each machine's
 An unset worker token disables this endpoint. Settings replies mask the token.
 
 `CLAUDE_MEM_HOOK_SPOOL_TRANSPORT=auto` selects HTTP when `CLAUDE_MEM_WORKER_URL`
-is set, including a loopback SSH port forward, and for non-loopback worker hosts.
+or the worker host names another machine. A loopback URL, such as an SSH port
+forward, selects HTTP when the ingest token is set. Without a token it is taken
+as this machine's own worker, which drains the local spool.
 Local hosts keep filesystem capture. Use `filesystem` only where both processes
 actually share the spool directory.
 

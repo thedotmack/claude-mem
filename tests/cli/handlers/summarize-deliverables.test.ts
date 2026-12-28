@@ -27,6 +27,7 @@ import { codexAdapter } from '../../../src/cli/adapters/codex.js';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
 import { logger } from '../../../src/utils/logger.js';
 import { resolveDeliverablesDir } from '../../../src/shared/deliverables.js';
+import { resetHookSettingsCacheForTesting } from '../../../src/shared/hook-settings.js';
 import { deliverableRoots } from '../../../src/cli/deliverables-capture.js';
 import { outsideTempDir } from '../../helpers/hermetic.js';
 import { spooledEntries, useTempHookSpoolDataDir } from '../../helpers/temp-hook-spool.js';
@@ -45,11 +46,15 @@ const assistant = (content: unknown, extra: Record<string, unknown> = {}) => JSO
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input });
 const toolResult = (id: string) => ({ type: 'tool_result', tool_use_id: id, content: 'ok' });
 
+/** VS Code opens a Windows folder as `c:\app`, and the agent often writes `C:\app\…`. */
+const otherDriveCase = (path: string) => (path[0] === path[0].toUpperCase() ? path[0].toLowerCase() : path[0].toUpperCase()) + path.slice(1);
+
 /**
  * A repository that ignores .scratch/, with this turn's files already on disk, and the transcript that wrote them.
  * `sidechain` writes the transcript the way Claude Code writes a subagent's own file: isSidechain on every entry.
+ * `spell` changes how the agent writes the absolute paths of those files.
  */
-function makeTurn({ prompt = 'Make me a launch report', sidechain = false }: { prompt?: string; sidechain?: boolean } = {}): void {
+function makeTurn({ prompt = 'Make me a launch report', sidechain = false, spell = path => path }: { prompt?: string; sidechain?: boolean; spell?: (path: string) => string } = {}): void {
   execFileSync('git', ['init', '-q'], { cwd: repo });
   writeFileSync(join(repo, '.gitignore'), '.scratch/\n');
   for (const folder of ['.scratch', 'src', 'out']) mkdirSync(join(repo, folder), { recursive: true });
@@ -62,7 +67,7 @@ function makeTurn({ prompt = 'Make me a launch report', sidechain = false }: { p
     list: 'launch',
     fields: {
       task: 'report', status: 'done',
-      work_product: JSON.stringify([{ title: 'Launch notes', path: join(outside, 'notes.md') }, { title: 'Spec', url: 'https://example.com/spec' }]),
+      work_product: JSON.stringify([{ title: 'Launch notes', path: spell(join(outside, 'notes.md')) }, { title: 'Spec', url: 'https://example.com/spec' }]),
       output_pdf: 'out/slides.pdf',
       source_doc: 'src/index.ts',
       summary: 'done',
@@ -71,11 +76,11 @@ function makeTurn({ prompt = 'Make me a launch report', sidechain = false }: { p
   const extra = sidechain ? { isSidechain: true, agentId: 'agent-7' } : {};
   writeFileSync(transcriptPath, [
     user(prompt, extra),
-    assistant([toolUse('toolu_1', 'Write', { file_path: join(repo, '.scratch', 'report.html'), content: '' })], extra),
+    assistant([toolUse('toolu_1', 'Write', { file_path: spell(join(repo, '.scratch', 'report.html')), content: '' })], extra),
     user([toolResult('toolu_1')], extra),
-    assistant([toolUse('toolu_2', 'Write', { file_path: join(repo, 'src', 'page.html'), content: '' })], extra),
+    assistant([toolUse('toolu_2', 'Write', { file_path: spell(join(repo, 'src', 'page.html')), content: '' })], extra),
     user([toolResult('toolu_2')], extra),
-    assistant([toolUse('toolu_3', 'Write', { file_path: join(repo, 'src', 'index.ts'), content: '' })], extra),
+    assistant([toolUse('toolu_3', 'Write', { file_path: spell(join(repo, 'src', 'index.ts')), content: '' })], extra),
     user([toolResult('toolu_3')], extra),
     assistant([toolUse('toolu_4', 'mcp__plugin_claude-mem_mcp-search__work_state_write', workState)], extra),
     user([toolResult('toolu_4')], extra),
@@ -216,6 +221,18 @@ describe('Stop hook deliverables capture', () => {
       expect(file.sha256).toMatch(/^[a-f0-9]{64}$/);
       expect(readFileSync(file.bucketPath)).toEqual(readFileSync(file.sourcePath));
     }
+  });
+
+  it.skipIf(process.platform !== 'win32')('copies the same files when the agent writes their drive letter in the other case', async () => {
+    makeTurn({ spell: otherDriveCase });
+    const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
+
+    await summarizeHandler.execute(stopInput());
+
+    const [entry] = await spooledEntries('deliverables');
+    const files = (entry.payload as SpooledDeliverablesPayload).files;
+    expect(files.map(file => file.title)).toEqual(['Launch notes', 'slides.pdf', 'report.html']);
+    expect(files[2].sourcePath).toBe(otherDriveCase(join(repo, '.scratch', 'report.html')));
   });
 
   it('is a no-op for a turn that made nothing, and spools nothing when turned off', async () => {
@@ -423,6 +440,77 @@ describe('Stop hook deliverables capture', () => {
     expect(await spooledEntries('deliverables')).toHaveLength(0);
     expect(existsSync(resolveDeliverablesDir())).toBe(false);
     expect(await spooledEntries('summarize')).toHaveLength(3);
+  });
+
+  it.skipIf(process.platform !== 'win32')('sends one identity for a file the turn names with both drive letter cases', async () => {
+    makeTurn();
+    const report = join(repo, '.scratch', 'report.html');
+    writeFileSync(transcriptPath, [
+      user('Make me a launch report'),
+      assistant([toolUse('toolu_1', 'Write', { file_path: otherDriveCase(report), content: '' })]),
+      user([toolResult('toolu_1')]),
+      assistant([toolUse('toolu_2', 'work_state_write', { list: 'launch', fields: { work_product: report } })]),
+      user([toolResult('toolu_2')]),
+      '',
+    ].join('\n'));
+    workerHostForTest = 'memory.example.net';
+    const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
+
+    await summarizeHandler.execute(stopInput());
+
+    const files = (await spooledEntries('remote_deliverables')).flatMap(entry => entry.kind === 'remote_deliverables' ? entry.payload.files : []);
+    expect(files.map(file => file.name)).toEqual(['report.html', 'report.html']);
+    expect(files[1].version).toBe(files[0].version);
+  });
+
+  it('treats a loopback worker URL as another host only when an ingest token is set (#7432)', async () => {
+    const hookSettings = await import('../../../src/shared/hook-settings.js');
+    const { captureDeliverables } = await import('../../../src/cli/deliverables-capture.js');
+    const configured = hookSettings.loadFromFileOnce();
+    for (const [ingestToken, kind] of [['', 'deliverables'], ['token', 'remote_deliverables']] as const) {
+      makeTurn();
+      const settings = spyOn(hookSettings, 'loadFromFileOnce').mockReturnValue({ ...configured,
+        CLAUDE_MEM_WORKER_URL: 'http://127.0.0.1:37700', CLAUDE_MEM_WORKER_INGEST_TOKEN: ingestToken });
+      try { captureDeliverables(stopInput()); } finally { settings.mockRestore(); }
+      expect(await spooledEntries(kind)).toHaveLength(1);
+    }
+    expect(await spooledEntries('deliverables')).toHaveLength(1);
+  });
+
+  it('honors explicit http transport for a loopback worker URL when capturing deliverables', async () => {
+    makeTurn();
+    const savedUrl = process.env.CLAUDE_MEM_WORKER_URL;
+    const savedTransport = process.env.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT;
+    process.env.CLAUDE_MEM_WORKER_URL = 'http://127.0.0.1:37777';
+    process.env.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT = 'http';
+    resetHookSettingsCacheForTesting();
+    try {
+      const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
+      await summarizeHandler.execute(stopInput());
+      expect(await spooledEntries('deliverables')).toHaveLength(0);
+      const [entry] = await spooledEntries('remote_deliverables');
+      const files = (entry?.payload as { files: Array<{ name: string }> } | undefined)?.files ?? [];
+      expect(files.map(file => file.name)).toContain('report.html');
+      expect(JSON.stringify(entry?.payload)).not.toContain(repo);
+    } finally {
+      if (savedUrl === undefined) delete process.env.CLAUDE_MEM_WORKER_URL;
+      else process.env.CLAUDE_MEM_WORKER_URL = savedUrl;
+      if (savedTransport === undefined) delete process.env.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT;
+      else process.env.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT = savedTransport;
+      resetHookSettingsCacheForTesting();
+    }
+  });
+
+  it('sends only names to a worker on another host even when entries travel by filesystem', async () => {
+    const hookSettings = await import('../../../src/shared/hook-settings.js');
+    const { captureDeliverables } = await import('../../../src/cli/deliverables-capture.js');
+    makeTurn();
+    workerHostForTest = 'memory.example.net';
+    const settings = spyOn(hookSettings, 'loadFromFileOnce').mockReturnValue({ ...hookSettings.loadFromFileOnce(),
+      CLAUDE_MEM_HOOK_SPOOL_TRANSPORT: 'filesystem' });
+    try { captureDeliverables(stopInput()); } finally { settings.mockRestore(); }
+    expect(await spooledEntries('remote_deliverables')).toHaveLength(1);
+    expect(await spooledEntries('deliverables')).toHaveLength(0);
   });
 
   it('copies the first 50 files of an over-full turn and reports the rest within the remote schema\'s bound', async () => {

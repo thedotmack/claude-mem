@@ -39,6 +39,30 @@ function applyWires(target: ReturnType<typeof fixture>, wires: ReturnType<typeof
 const read = (device: ReturnType<typeof fixture>) => readSharedRecords(device.db, { deviceId: device.deviceId });
 
 describe('shared My Work records', () => {
+  test('group history retains both concurrent heads in order with independent record metadata', () => {
+    const a = fixture('device-a'), b = fixture('device-b');
+    const write = (device: ReturnType<typeof fixture>, value: string) => publishSharedRecords(device.db, {
+      deviceId: device.deviceId, project: 'repo', updates: [{ kind: 'group', key: 'g', value }],
+    });
+    write(a, 'original');
+    applyWires(b, wireRows(a));
+    write(b, 'second device');
+    write(a, 'first device');
+    applyWires(a, wireRows(b));
+    const key = sharedRecordKey('group', 'g');
+    const state = readSharedRecords(a.db, { deviceId: a.deviceId, includeHistory: true });
+    const group = state.records.get(key)!, heads = state.heads.get(key)!, history = state.history!.get(key)!;
+    expect(history.map(row => row.value)).toEqual(['original', 'first device', 'second device']);
+    expect(heads).toEqual(history.slice(1));
+    expect(group).toEqual(heads[1]);
+    expect(state.revision).toBe(read(a).revision);
+    expect(state.diagnostics.conflicts).toEqual([{ kind: 'group', key: 'g', revision: '2', writers: ['device-a', 'device-b'] }]);
+    group.writer = 'display label';
+    heads[0].writer = 'another label';
+    expect(heads[1].writer).toBe('device-b');
+    expect(history.map(row => row.writer)).toEqual(['device-a', 'device-a', 'device-b']);
+  });
+
   test('validates preloaded rows without another query and excludes unrelated malformed rows', () => {
     const a = fixture('device-a');
     publishSharedRecords(a.db, { deviceId: a.deviceId, project: 'repo', updates: [{ kind: 'group', key: 'a', value: 'A' }] });

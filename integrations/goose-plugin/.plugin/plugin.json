@@ -1,0 +1,12 @@
+{
+  "name": "claude-mem",
+  "version": "1.0.0",
+  "description": "Automatic cross-session memory for goose: passive lifecycle capture, project-scoped FTS5/semantic recall, fact superseding, and prompt-cache-safe Top-of-Mind digests.",
+  "author": {
+    "name": "Claude-Mem",
+    "url": "https://github.com/thedotmack/claude-mem"
+  },
+  "repository": "https://github.com/thedotmack/claude-mem",
+  "license": "MIT",
+  "skills": "./skills"
+}

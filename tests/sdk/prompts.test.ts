@@ -1,4 +1,4 @@
-import { describe, expect, it, spyOn } from 'bun:test';
+import { beforeAll, describe, expect, it, spyOn } from 'bun:test';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -7,9 +7,11 @@ import {
   buildContinuationPrompt,
   buildInitPrompt,
   buildObservationPrompt,
+  buildObserverSystemPrompt,
   buildSummaryPrompt,
   stripImagePayloadsFromField,
 } from '../../src/sdk/prompts.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import type { ModeConfig } from '../../src/services/domain/types.js';
 
 const summaryMode = {
@@ -43,6 +45,29 @@ describe('buildObservationPrompt', () => {
     const plain = { stdout: ' \r\n\t{ "image_url": "an ordinary field", "count": 3 }' };
     expect(stripImagePayloadsFromField(plain)).toBe(plain);
   });
+
+  // #7401: four modes told the observer the working directory arrives as "tool_cwd", a name no prompt sends.
+  // A mode that names the field in its instructions has to name the element the observation carries it in.
+  const shippedModes = join(import.meta.dir, '../../plugin/modes');
+  const observation = buildObservationPrompt({ id: 1, tool_name: 'Bash', tool_input: '{}', tool_output: '{}',
+    created_at_epoch: Date.now(), cwd: '/work/repo-7401' });
+  const cwdElement = observation.match(/<([a-z_]+)>\/work\/repo-7401<\/\1>/)?.[1];
+
+  it('sends the working directory in one named element', () => {
+    expect(cwdElement).toBe('working_directory');
+  });
+
+  for (const file of readdirSync(shippedModes).filter(name => name.endsWith('.json'))) {
+    it(`names the working directory element the observation sends in ${file}`, () => {
+      const instruction = JSON.parse(readFileSync(join(shippedModes, file), 'utf8')).prompts?.spatial_awareness;
+      // A mode without its own instruction inherits its parent's, which is checked under the parent's file.
+      if (typeof instruction !== 'string') return;
+      expect(instruction).not.toContain('tool_cwd');
+      const named = instruction.match(/working directory \(([^)]*)\)/);
+      // Modes that describe where things are without naming a field (group-chat, gbrain) have nothing to match.
+      if (named) expect(named[1]).toBe(`<${cwdElement}>`);
+    });
+  }
 
   it('instructs the observer to avoid prose skip responses', () => {
     const prompt = buildObservationPrompt({
@@ -91,6 +116,44 @@ describe('buildObservationPrompt', () => {
     expect(prompt).toContain(`If you see a "<redacted type='...'/>" marker`);
     expect(prompt).toContain('do not infer the literal value or copy the marker itself into generated memory content.');
   });
+
+  it('does not turn a delivered action into a future task in the default code summary', () => {
+    const mode = JSON.parse(readFileSync(join(import.meta.dir, '../../plugin/modes/code.json'), 'utf8')) as ModeConfig;
+    const prompt = buildSummaryPrompt({
+      id: 1,
+      memory_session_id: 'memory-session-1',
+      project: '/repo',
+      user_prompt: 'Prepare and deliver a report',
+      last_assistant_message: 'The report has been delivered. No further work is pending.',
+    }, mode);
+
+    expect(prompt).not.toContain('The session is ongoing');
+    expect(prompt).toContain('record only actions still outstanding at this checkpoint');
+    expect(prompt).toContain('leave it empty if none remain');
+    expect(prompt).toContain('<next_steps>[What recorded actions remain outstanding? Leave empty if none.]</next_steps>');
+    expect(prompt).toContain('The report has been delivered. No further work is pending.');
+  });
+
+  // Every translated code mode inherits the English summary_instruction, so a placeholder of its own that asked for
+  // planned work would contradict it. Each one's words for "leave empty": a new translation fails here until it has them.
+  const LEAVE_EMPTY: Record<string, string> = {
+    ar: 'اتركه فارغًا', bn: 'খালি রাখুন', cs: 'nechte prázdné', da: 'være tomt', de: 'Leer lassen', el: 'Αφήστε το κενό',
+    es: 'Déjalo vacío', fi: 'Jätä tyhjäksi', fr: 'Laissez vide', he: 'השאר ריק', hi: 'खाली छोड़ें', hu: 'Hagyd üresen',
+    id: 'Kosongkan', it: 'Lascia vuoto', ja: '空欄にして', ko: '비워 두세요', nl: 'Laat leeg', no: 'stå tomt',
+    pl: 'Pozostaw puste', 'pt-br': 'Deixe vazio', ro: 'Lasă gol', ru: 'Оставьте пустым', sv: 'Lämna tomt', th: 'เว้นว่างไว้',
+    tr: 'boş bırakın', uk: 'Залиште порожнім', ur: 'خالی چھوڑ دیں', vi: 'Để trống', zh: '请留空',
+  };
+  const modesFolder = join(import.meta.dir, '../../plugin/modes');
+  for (const file of readdirSync(modesFolder).filter(name => /^code--.+\.json$/.test(name))) {
+    it(`asks only for outstanding next steps in ${file}`, () => {
+      const placeholder = JSON.parse(readFileSync(join(modesFolder, file), 'utf8')).prompts?.xml_summary_next_steps_placeholder;
+      // A mode without its own placeholder inherits the one checked above.
+      if (placeholder === undefined) return;
+      const language = file.slice('code--'.length, -'.json'.length);
+      expect(LEAVE_EMPTY).toHaveProperty([language]);
+      expect(placeholder).toContain(LEAVE_EMPTY[language]);
+    });
+  }
 
   it('offers the skip sentinel, not silence, when there is nothing to summarize', () => {
     const prompt = buildSummaryPrompt({
@@ -537,4 +600,60 @@ describe('mode observation placeholders', () => {
     }
     expect(labelled).toEqual([]);
   });
+});
+
+describe('summary prompt accepts the skip sentinel in every bundled mode (#7400)', () => {
+  const modesFolder = join(import.meta.dir, '../../plugin/modes');
+  const modeIds = readdirSync(modesFolder)
+    .filter(name => name.endsWith('.json'))
+    .map(name => name.slice(0, -'.json'.length))
+    .sort();
+  // Unconditional "summary only" wording contradicts the skip rule later in
+  // the prompt. The mode footer may use this language, but only after it has
+  // been scoped to replies that actually contain a <summary> block.
+  const RULES_OUT_SKIP = [
+    'Always write at least a minimal summary',
+    'You MUST wrap your ENTIRE response in <summary>...</summary> tags.',
+    'The ONLY accepted root tag is <summary>',
+    'Your response MUST use <summary> as the root tag, NOT <observation>.',
+    'Answer a summary request with <summary>...</summary> XML only.',
+    'Do not output anything other than the summary',
+  ];
+  const session = {
+    id: 1,
+    memory_session_id: 'memory-session-1',
+    project: '/repo',
+    user_prompt: 'summarize',
+    last_assistant_message: 'Hello! What would you like to work on?',
+  };
+  const footerScope = 'When returning a <summary> block rather than the skip sentinel:';
+
+  beforeAll(() => {
+    ModeManager.getInstance().loadMode('code');
+  });
+
+  for (const id of modeIds) {
+    it(`${id} allows the skip reply and scopes its footer to summary replies`, () => {
+      const mode = ModeManager.getInstance().resolveMode(id);
+      expect(mode.id).toBe(id);
+
+      const prompt = buildSummaryPrompt(session, mode);
+      const scopedFooterIndex = prompt.indexOf(footerScope);
+      expect(scopedFooterIndex).toBeGreaterThan(0);
+      expect(prompt).toContain('reply with exactly <skip_summary reason="nothing durable" /> instead of an empty response or prose');
+      expect(prompt).toContain('unless the skip rule at the end of this prompt applies');
+      expect(prompt).toContain('The ONLY accepted replies are one <summary> block or the <skip_summary /> sentinel.');
+      expect(prompt).toContain('REMINDER: Unless you are skipping, your response MUST use <summary> as the root tag, NOT <observation>.');
+
+      const beforeFooter = prompt.slice(0, scopedFooterIndex);
+      for (const wording of RULES_OUT_SKIP) {
+        expect(beforeFooter).not.toContain(wording);
+      }
+      expect(prompt.slice(scopedFooterIndex + footerScope.length)).toContain(mode.prompts.summary_footer);
+
+      const systemPrompt = buildObserverSystemPrompt(mode);
+      expect(systemPrompt).toContain('or with the <skip_summary /> sentinel when that request allows it.');
+      expect(systemPrompt).not.toContain('Answer a summary request with <summary>...</summary> XML only.');
+    });
+  }
 });

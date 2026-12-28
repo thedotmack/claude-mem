@@ -47,6 +47,48 @@ describe('timeline context outside observation history', () => {
 
   afterEach(() => store.close());
 
+  it('opens only the selected summary after a search matches its body', async () => {
+    const owner = session();
+    const saved = {
+      request: 'Payment retries', investigated: 'Duplicate charges', learned: 'Replay needs a stable key',
+      completed: 'Implemented idempotency', next_steps: 'Run replay tests', notes: 'Keep the schema',
+    };
+    const selected = store.storeSummary(owner.memory, PROJECT, saved, 1, 0, EPOCH).id;
+    const other = store.storeSummary(session().memory, PROJECT, {
+      ...saved, request: 'Rollback', completed: '', next_steps: 'Check migration rollback',
+    }, 1, 0, EPOCH).id;
+
+    const index = (await manager.search({ project: PROJECT, query: 'idempotency' })).content[0].text;
+    expect(index).toContain(`#S${selected}`);
+    expect(index).not.toContain('Run replay tests');
+
+    const body = await timeline(`#S${selected}`, { depth_before: 0, depth_after: 0 });
+    expect(body).toContain(`#S${other}`);
+    expect(body).toContain('Completed: Implemented idempotency');
+    expect(body).toContain('Next steps: Run replay tests');
+    expect(body).toContain('Investigated: Duplicate charges');
+    expect(body).toContain('Learned: Replay needs a stable key');
+    expect(body).toContain('Notes: Keep the schema');
+    expect(body).not.toContain('Check migration rollback');
+    const alternate = await timeline(`S${other}`);
+    expect(alternate).toContain('Next steps: Check migration rollback');
+    expect(alternate).not.toContain('Run replay tests');
+    expect(await timeline(new Date(EPOCH).toISOString())).not.toContain('Run replay tests');
+  });
+
+  it('shows long fields in full, on one line each, and leaves out empty ones', async () => {
+    const owner = session();
+    const id = store.storeSummary(owner.memory, PROJECT, {
+      request: 'Large summary', investigated: '', learned: '', completed: 'a\n' + '🧪'.repeat(5000) + ' END',
+      next_steps: 'Verify the migration', notes: null,
+    }, 1, 0, EPOCH).id;
+    const body = await timeline(`S${id}`);
+    expect(body).toContain('> Completed: a ' + '🧪'.repeat(5000) + ' END');
+    expect(body).not.toContain('Investigated:');
+    expect(body).not.toContain('Notes:');
+    expect(body).toContain('Next steps: Verify the migration');
+  });
+
   it('includes nearby prompts and summaries around a summary when no observations exist', async () => {
     const owner = session();
     prompt(owner, 'FarEarlierPrompt', 1000);

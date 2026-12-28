@@ -9,6 +9,8 @@ import {
   mcpToolFeature,
   messagesSelectionCounts,
   messagesWindowProperties,
+  TOP_OF_MIND_WAIT_BAND_KEYS,
+  topOfMindAskProperties,
   workerFeature,
 } from '../../src/services/telemetry/usage.js';
 import { postHogCaptureCalls } from '../preload';
@@ -72,6 +74,40 @@ describe('usage-shape properties', () => {
     expect(encoded).not.toContain('how does login work');
   });
 
+  it('describes a top-of-mind question as its outcome, its wait and the lines shown', () => {
+    const properties = scrubProperties(topOfMindAskProperties('answered', 2450.6, 2));
+    expect(properties).toEqual({
+      outcome: 'answered', duration_ms: 2451, shown_count: 2,
+      wait_under_1s: 0, wait_1_to_2s: 0, wait_2_to_3s: 1, wait_3_to_5s: 0, wait_5_to_10s: 0, wait_10s_plus: 0,
+      ask_path: 'none', provider: 'none', error_reason: 'none', input_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0,
+      cache_cold: 0, ttft_ms: 0, note_chars: 0,
+    });
+    // Every key survives the whitelist, and exactly one wait band is set.
+    expect(Object.keys(properties).sort()).toEqual(Object.keys(topOfMindAskProperties('no_match', 0)).sort());
+    const band = (ms: number) => TOP_OF_MIND_WAIT_BAND_KEYS.filter(key => topOfMindAskProperties('timed_out', ms)[key] === 1);
+    expect(band(0)).toEqual(['wait_under_1s']);
+    expect(band(999)).toEqual(['wait_under_1s']);
+    expect(band(1000)).toEqual(['wait_1_to_2s']);
+    expect(band(4100)).toEqual(['wait_3_to_5s']);
+    expect(band(9999)).toEqual(['wait_5_to_10s']);
+    expect(band(60_000)).toEqual(['wait_10s_plus']);
+    expect(topOfMindAskProperties('error', -5, 9)).toMatchObject({ duration_ms: 0, shown_count: 3 });
+    expect(topOfMindAskProperties('error', Number.NaN, Number.NaN)).toMatchObject({ duration_ms: 0, shown_count: 0 });
+  });
+
+  it('says how a top-of-mind question was asked and what it cost, in closed values and counts only', () => {
+    const fork = scrubProperties(topOfMindAskProperties('answered', 1200, 1, {
+      path: 'fork', provider: 'claude_plan', usage: { inputTokens: 9000, cacheReadTokens: 8800, cacheWriteTokens: 0, ttftMs: 640 }, noteChars: 450,
+    }));
+    expect(fork).toMatchObject({ ask_path: 'fork', provider: 'claude_plan', error_reason: 'none', input_tokens: 9000, cache_read_tokens: 8800, cache_cold: 0, ttft_ms: 640, note_chars: 450 });
+    const cold = topOfMindAskProperties('answered', 1200, 1, { path: 'fork', provider: 'claude_api_key', usage: { inputTokens: 9000, cacheReadTokens: 0, cacheWriteTokens: 9000 } });
+    expect(cold).toMatchObject({ cache_cold: 1, cache_write_tokens: 9000 });
+    expect(topOfMindAskProperties('missed', 900, 0, { path: 'api', provider: 'openrouter' })).toMatchObject({ outcome: 'missed', ask_path: 'api' });
+    // Anything outside the closed sets never leaves as itself.
+    expect(topOfMindAskProperties('error', 10, 0, { path: 'secret-path', provider: 'my-model-name', reason: 'the prompt text' }))
+      .toMatchObject({ ask_path: 'none', provider: 'other', error_reason: 'none' });
+  });
+
   it('classifies corpus failures without keeping the error text', () => {
     expect(corpusUsageProperties({ action: 'rebuild', status: 409, durationMs: 5, shrinkRefused: true, previousObservationCount: 10, observationCount: 2 }).error_category).toBe('shrink');
     expect(corpusUsageProperties({ action: 'prime', status: 409, durationMs: 5 }).error_category).toBe('busy');
@@ -88,6 +124,7 @@ describe('usage-shape properties', () => {
   it('keeps CLI, MCP, worker, and Messages ids inside the closed sets', () => {
     expect(cliCommandFeature('doctor')).toBe('doctor');
     expect(cliCommandFeature('t3')).toBe('t3code');
+    expect(cliCommandFeature('gbrain')).toBe('gbrain');
     expect(cliCommandFeature('upgrade')).toBeNull();
     expect(cliCommandFeature('hook')).toBeNull();
     expect(cliCommandFeature('start')).toBeNull();

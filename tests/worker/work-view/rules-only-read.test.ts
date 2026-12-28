@@ -15,7 +15,8 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 describe('rules-only reader', () => {
   it('reads only saved rule rows and story, without any activity or evidence SQL', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rules-only-'));
-    cleanups.push(() => removeTempDir(dir));
+    // Unfinalized SQLite statements keep the files open on Windows until GC.
+    cleanups.push(() => { Bun.gc(true); return removeTempDir(dir); });
     const databasePath = join(dir, 'source.db');
     const writer = new Database(databasePath);
     cleanups.push(() => writer.close());
@@ -49,7 +50,8 @@ describe('rules-only reader', () => {
     // Shared My Work rows are most of work_state_entries on a busy replica (24,424 of 36,407 rows, 50 MB, on the
     // cloud viewer's account). A rules request must not load them all into memory again.
     const dir = mkdtempSync(join(tmpdir(), 'rules-only-shared-'));
-    cleanups.push(() => removeTempDir(dir));
+    // Unfinalized SQLite statements keep the files open on Windows until GC.
+    cleanups.push(() => { Bun.gc(true); return removeTempDir(dir); });
     const databasePath = join(dir, 'source.db');
     const owner = new SessionStore(databasePath);
     cleanups.push(() => owner.close());

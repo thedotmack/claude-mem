@@ -123,7 +123,11 @@ export async function runShutdownSequence(options: ShutdownSequenceOptions): Pro
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<'deadline'>((resolve) => {
     deadlineTimer = setTimeout(() => resolve('deadline'), options.gracefulDeadlineMs);
-    deadlineTimer.unref?.();
+    // Closing the listener can leave only unreferenced work (for example
+    // context-reader termination). A pending Promise alone cannot keep Bun
+    // alive to spawn the successor. Keep the bounded restart deadline alive
+    // until cleanup settles. Other exits have no successor to launch.
+    if (options.reason !== 'restart') deadlineTimer.unref?.();
   });
   let outcome: 'graceful' | 'graceful-error' | 'deadline';
   try {
@@ -154,11 +158,12 @@ export async function runShutdownSequence(options: ShutdownSequenceOptions): Pro
     if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
   }
 
-  // Every way out calls process.exit once this sequence returns (the shutdown routes through flushResponseThen, the
-  // signal handler, the idle exit), and a restart starts its successor below. A command still running then would outlive
-  // the worker: a detached CLI in a process group of its own, still writing to a conversation the successor may take a
-  // turn in. So it is force-stopped here, after the graceful shutdown however that ended, and before either. Like the
-  // steps above, a failure is logged and the sequence goes on.
+  // Every way out ends the process (exitWorkerProcess or runThenExitWorkerProcess) once this sequence returns (the
+  // shutdown routes through flushResponseThen, the signal handler, the idle exit, the Claude CLI self-heal restart), and
+  // a restart starts its successor below. A command still running then would outlive the worker: a detached CLI in a
+  // process group of its own, still writing to a conversation the successor may take a turn in. So it is force-stopped
+  // here, after the graceful shutdown however that ended, and before either. Like the steps above, a failure is logged
+  // and the sequence goes on.
   try {
     await options.forceStopCommandsStillRunning();
   } catch (error: unknown) {
@@ -200,7 +205,7 @@ export async function runShutdownSequence(options: ShutdownSequenceOptions): Pro
   // themselves, because this handoff runs the DYING install's resolver — a
   // stale install would respawn its own version forever (#3378). This runs
   // inside flushResponseThen's flushed action, so it completes before that
-  // helper's process.exit(0).
+  // helper's exitWorkerProcess(0).
   if (options.reason !== 'restart') return;
 
   const handoff = options.restartHandoff;

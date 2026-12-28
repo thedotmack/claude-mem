@@ -23,9 +23,9 @@ test.each(['mcpClient', 'contextReader'] as const)('%s close rejection still clo
   } finally { db.close(); supervisor.mockRestore(); }
 });
 
-test('session and Chroma errors both survive while later cleanup completes', async () => {
+test('session and context-reader errors both survive while later cleanup completes', async () => {
   const first = new Error('session drain failed');
-  const second = new Error('Chroma disconnected');
+  const second = new Error('context reader disconnected');
   const order: string[] = [];
   const supervisor = spyOn(getSupervisor(), 'stop').mockImplementation(async () => { order.push('supervisor'); });
   try {
@@ -35,7 +35,7 @@ test('session and Chroma errors both survive while later cleanup completes', asy
         server: null,
         sessionManager: { async shutdownAll() { throw first; } },
         mcpClient: { async close() { order.push('mcp'); } },
-        chromaMcpManager: { async stop() { throw second; } },
+        contextReader: { async close() { throw second; } },
         dbManager: { async close() { order.push('database'); } },
       });
     } catch (error) { failure = error; }
@@ -45,6 +45,6 @@ test('session and Chroma errors both survive while later cleanup completes', asy
     logger.error('SYSTEM', 'Worker shutdown failed', {}, failure);
     const text = readdirSync(paths.logsDir()).filter(name => name.endsWith('.log')).map(name => readFileSync(join(paths.logsDir(), name), 'utf8')).join('\n');
     expect(text).toContain('sessions: session drain failed');
-    expect(text).toContain('Chroma: Chroma disconnected');
+    expect(text).toContain('context reader: context reader disconnected');
   } finally { supervisor.mockRestore(); }
 });

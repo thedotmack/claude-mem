@@ -118,4 +118,27 @@ describe('fileEditHandler internal observer sessions', () => {
       enqueuedAtEpochMs: expect.any(Number),
     }]);
   });
+
+  it('stamps a live edit with its checkout, but not an edit the transcript watcher replays', async () => {
+    const { fileEditHandler } = await import('../../../src/cli/handlers/file-edit.js');
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('fs');
+    const checkout = mkdtempSync(join(tmpdir(), 'file-edit-branch-'));
+    const sha = 'd'.repeat(40);
+    mkdirSync(join(checkout, '.git', 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(checkout, '.git', 'HEAD'), 'ref: refs/heads/feature/x\n');
+    mkdirSync(join(checkout, '.git', 'refs', 'heads', 'feature'), { recursive: true });
+    writeFileSync(join(checkout, '.git', 'refs', 'heads', 'feature', 'x'), `${sha}\n`);
+    try {
+      const edit = { sessionId: 'user-session-branch', cwd: checkout, platform: 'Cursor',
+        filePath: join(checkout, 'a.ts'), edits: [{ oldText: 'a', newText: 'b' }] };
+      await fileEditHandler.execute(edit);
+      await fileEditHandler.execute({ ...edit, eventOccurredAtEpochMs: 1_700_000_000_000 });
+      const [live, replayed] = (await spooledEntries()).map((entry: any) => entry.payload);
+      expect(live).toMatchObject({ branch: 'feature/x', commitSha: sha });
+      expect('commitSha' in replayed).toBe(false);
+      expect('branch' in replayed).toBe(false);
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
+  });
 });

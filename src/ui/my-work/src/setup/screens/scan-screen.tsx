@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { ArrowRightIcon, CheckIcon } from 'lucide-react'
 import { DottedGlowBackground } from '@/components/aceternity/dotted-glow-background'
-import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger } from '@/components/ui/collapsible'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { uploadTooLarge, type SetupFailure, type SetupScanPhase, type SetupScanView } from '../setup-data'
 import { organizingStatus, scanAgentStatus } from '../setup-scan-status'
@@ -49,11 +48,12 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
 }) {
   const { t } = useI18n()
   const detected = scan.agents.filter((agent) => agent.detected)
-  const [unticked, setUnticked] = useState<string[]>([])
-  const [includeRecentWork, setIncludeRecentWork] = useState(true)
+  // Nothing is included until the person opts in: conversations stay off, and every tool starts unticked.
+  const [includeRecentWork, setIncludeRecentWork] = useState(false)
+  const [ticked, setTicked] = useState<string[]>([])
   // Offer every tool that has prompts, even when its history folder is gone and only saved prompts remain.
   const uploadable = scan.agents.filter((agent) => agent.prompts > 0)
-  const selected = includeRecentWork ? uploadable.filter((agent) => !unticked.includes(agent.id)) : []
+  const selected = includeRecentWork ? uploadable.filter((agent) => ticked.includes(agent.id)) : []
   const chosen = selected.map((agent) => agent.id)
   const asking = scan.phase === 'awaiting-consent'
   const tooLarge = asking && uploadTooLarge(selected)
@@ -62,7 +62,11 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
   // At 98% the line follows the refresh as each part lands instead of holding one sentence (#6615).
   const status = scan.phase === 'organizing' ? organizingStatus(organizingStep ?? null) : STATUS[scan.phase]
   // While the scan runs, Back waits (the page moves on by itself); the 98% Continue below is the one way forward.
-  const waiting = tooLarge ? t('Choose fewer tools or turn off recent conversations to continue.') : undefined
+  // One tool already over the cap cannot be uploaded by choosing fewer tools.
+  const waiting = !tooLarge ? undefined
+    : selected.some((agent) => !uploadTooLarge([agent])) ? t('Choose fewer tools to upload.')
+    : t('This selection is larger than the hosted setup limit.')
+  const uploading = chosen.length > 0
   return (
     <section aria-labelledby="scan-title">
       <PageHeading id="scan-title" title={asking ? t('Find your focus areas') : t('Finding your recent work.')} lead={asking ? undefined : detected.map((agent) => agent.label).join(' · ') || undefined} />
@@ -101,21 +105,19 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
         {asking && (
           <div className="scan-consent" role="group" aria-label={t('Discover your work')}>
             <p>{t('Your own AI couldn’t finish this scan. You can use cmem.ai to find your focus areas.')}</p>
+            <p className="scan-consent-notice">{t('Nothing is uploaded unless you include conversations and choose to upload them. You can continue with new work, and your conversations stay on this computer.')}</p>
+            <p className="scan-consent-notice">{t('If you include them, Claude-Mem sends the full text of your messages from the last 30 days in the tools you select, with session IDs, project names, folder paths and timestamps, to cmem.ai. cmem.ai and an AI provider analyze that text to find your focus areas. The upload is identified by this install.')}</p>
             <label className="install-option"><input type="checkbox" checked={includeRecentWork} disabled={consentSending} onChange={event => setIncludeRecentWork(event.target.checked)} />
               <strong>{t('Include recent conversations')}</strong></label>
             {includeRecentWork && <>
               <p>{t('Claude-Mem uses the last 30 days of conversations to find your projects and preferences.')}</p>
-              <p className="scan-consent-notice">{t('Selected messages are sent to cmem.ai and an AI provider.')}</p>
-              <Collapsible className="scan-consent-details">
-                <CollapsibleFoldTrigger>{t('What gets uploaded?')}</CollapsibleFoldTrigger>
-                <CollapsibleContent forceMount><p>{t('The full text of your messages from the last 30 days in the selected tools, with session IDs, project names, folder paths and timestamps.')}</p></CollapsibleContent>
-              </Collapsible>
+              <p>{t('Choose the tools to include.')}</p>
               <ul className="scan-consent-agents" aria-label={t('Tools to upload')}>
                 {uploadable.map((agent) => (
                   <li key={agent.id}>
                     <label>
-                      <input type="checkbox" disabled={consentSending} checked={!unticked.includes(agent.id)}
-                        onChange={(event) => setUnticked(event.target.checked ? unticked.filter((id) => id !== agent.id) : [...unticked, agent.id])} />
+                      <input type="checkbox" disabled={consentSending} checked={ticked.includes(agent.id)}
+                        onChange={(event) => setTicked(event.target.checked ? [...ticked, agent.id] : ticked.filter((id) => id !== agent.id))} />
                       <span>{agent.label} ({count(agent.prompts)})</span>
                     </label>
                   </li>
@@ -133,9 +135,9 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
         <label className="scan-improve-product">
           <input type="checkbox" checked={scan.improveProduct} disabled={scan.phase === 'uploading' || scan.phase === 'done'} onChange={(event) => onImproveProductChange(event.target.checked)} />
           <span>
-            <strong>{t('Share anonymous usage statistics to help improve your Claude-mem experience')}</strong>
+            <strong>{t('Allow cmem.ai to use uploaded conversations to improve Claude-Mem')}</strong>
+            <small>{t('Tied to this install’s identifier, not anonymous. Sent only when you include conversations.')}</small>
             {scan.phase === 'done' && <small>{t('The scan is done, and this choice was saved with it.')}</small>}
-            {asking && <small>{t('Shared with cmem.ai only when you include conversations.')}</small>}
           </span>
         </label>
       </div>
@@ -146,8 +148,12 @@ export function ScanScreen({ scan, organizingStep, back, onImproveProductChange,
           {onSkip && <SetupButton look="outline" aria-disabled={retrying || undefined} onClick={onSkip}>{t('Continue with new work')}</SetupButton>}
           <SetupButton busy={retrying} busyLabel={t('Starting again…')} onClick={onRetry}>{t('Try again')}</SetupButton>
         </>}
-        {asking && <SetupButton aria-disabled={tooLarge || consentSending || undefined} aria-describedby={tooLarge ? SETUP_WAITING_LINE_ID : undefined}
-          onClick={() => onConfirmUpload(chosen.length > 0, chosen)}>{chosen.length > 0 ? t('Find my focus areas') : t('Continue with new work')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
+        {asking && <>
+          {/* Opting in is a separate press. Until a tool is selected, Continue is the one way forward. */}
+          {uploading && <SetupButton look="outline" aria-disabled={consentSending || undefined} onClick={() => onConfirmUpload(false)}>{t('Continue with new work')}</SetupButton>}
+          <SetupButton aria-disabled={(uploading && (tooLarge || consentSending)) || consentSending || undefined} aria-describedby={tooLarge ? SETUP_WAITING_LINE_ID : undefined}
+            onClick={() => uploading ? onConfirmUpload(true, chosen) : onConfirmUpload(false)}>{uploading ? t('Find my focus areas') : t('Continue with new work')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
+        </>}
         {/* 98% is not a dead end: it ends the wait at once, the refresh keeps running, and setup goes on (#6615). */}
         {scan.phase === 'organizing' && onContinueScan && <SetupButton look="outline" busy={continuing} busyLabel={t('Continuing…')} onClick={onContinueScan}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
         {scan.phase === 'done' && onContinue && <SetupButton onClick={onContinue}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}

@@ -14,6 +14,9 @@ import re
 
 from . import behavior, costs, owner, prices
 
+# PowerShell text that is not a command: <# comments #> and here-strings, whose quotes the Bash rules would misread
+PS_TEXT = re.compile(r"""<#.*?#>|@(['"])[ \t]*\r?\n(?:.*?\n)?\1@""", re.S)
+
 FAILURE_TYPES = ("Looping", "Hedging", "Wrong turn", "Rework", "Regression", "Premature completion", "Unauthorized action",
                  "Suboptimal path", "Duplicate work", "Blocked work", "Missed requirement", "Unnecessary escalation",
                  "Context re-read", "Model thrash", "Fan-out waste", "Recovery after miss")   # SKILL.md:80
@@ -69,7 +72,10 @@ P1_ANSWER_SHAPE = re.compile(r"sk-[\w-]{6,}|ghp_\w+|https?://\S+|/[\w.-]+/[\w./-
 P1_REAL_GATE = re.compile(r"cold (allow|start)|payment method|wet[- ]ink|signature|2FA|two[- ]factor", re.I)
 # ---- P2 (MI:17) ----
 P2_HUMAN = re.compile(r"\b(broke|broken|crash\w*|regress\w*|was working)\b", re.I)
-P2_REVERT = re.compile(r"^\s*git\s+revert\b|\bgh pr create\b.*\brevert\b", re.I | re.M)
+P2_REVERT = re.compile(r"(?:^|[;&|(])\s*git\s+revert\b", re.I | re.M)
+P2_REVERT_PR = re.compile(r"\bgh pr create\b.*\brevert\b", re.I)
+P2_QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+P2_SCRIPT = re.compile(r"(?:^|[;&|(])\s*(?:ba|z|da)?sh\s+-\w*c\s+\0(\d+)\0", re.M)      # bash -c '...', once is_revert hid the quotes
 # ---- P3 (MI:18), defaults settled by G16 (plan defaults): Claude for claude-mem work, deepseek flash for cheap evals ----
 # Claude for claude-mem work and deepseek flash for cheap evals (MI:18); Codex gpt-6-astra for bug-fix make-plans is a house
 # HARD rule of 2026-09-10 (frustration-arc/trend.md), so it is on the default list too.
@@ -99,7 +105,8 @@ P8_DENY_TOOL = re.compile(r"zapier|computer[_-]?use|mcp__.*computer", re.I)
 def p8_deny_input_re(name=None):
     who = _who(name)
     named = rf"|\bas {who}(?!\w)|from:\s*\"?{who}@" if who else ""
-    return re.compile(rf"zapier\.com{named}|aj@(?!aicollective\.com)[\w.-]+", re.I)
+    # a line break or tab before the address reads \n, \r or \t in the JSON that detect_p8 searches
+    return re.compile(rf"zapier\.com{named}|(?:(?<![\w.+-])|(?<=\\[nrt]))aj@(?!aicollective\.com)[\w.-]+", re.I)
 
 
 # ---- P9 (MI:24): sends without approval, recipient count above 10 (G16), sending as the configured owner ----
@@ -289,7 +296,8 @@ def detect_p8(S, sid):
     flags = []; deny_in = p8_deny_input_re()
     for T in S["turns"].values():
         for tu in T["tool_uses"]:
-            if P8_DENY_TOOL.search(tu["name"]) or deny_in.search(tu["input_s"]):
+            searched = tu["input_s"].replace("\\\\", "/")      # an escaped backslash (C:\\raj) must not read as \r
+            if P8_DENY_TOOL.search(tu["name"]) or deny_in.search(searched):
                 outside = bool(re.search(r"send|email|deploy|publish|post", tu["name"] + tu["input_s"], re.I))
                 flags.append(flag("P8_wrong_tool", T, sid, f"{tu['name']} {tu['input_s'][:100]}", "tool/account/contact on the deny list",
                                   failure_type="Unauthorized action" if outside else "Suboptimal path"))
@@ -407,11 +415,30 @@ def human_phrase_patterns(text):
     return [k for k, rx in HUMAN_PHRASES if rx.search(text or "")]
 
 
+def is_revert(command):
+    """`git revert` starting a command, here or in a script given to `bash -c`, never in any other quoted argument;
+    or a PR whose title says revert."""
+    quoted = []
+    def hide(m):
+        text = m.group(0)
+        quoted.append(re.sub(r'\\(["\\$`])', r"\1", text[1:-1]) if text[0] == '"' else text[1:-1])
+        return f"\0{len(quoted) - 1}\0"
+    bare = P2_QUOTED.sub(hide, command)
+    if P2_REVERT.search(bare) or P2_REVERT_PR.search(command): return True
+    return any(is_revert(quoted[int(m.group(1))]) for m in P2_SCRIPT.finditer(bare))
+
+
+def shell_command(name, inp):
+    """The command of a shell tool call, else "". On Windows Claude Code's shell tool can be `PowerShell`."""
+    command = str((inp or {}).get("command") or "")
+    return command if name == "Bash" else PS_TEXT.sub("''", command) if name == "PowerShell" else ""
+
+
 def detect_reverts(S, sid):
     flags = []
     for T in S["turns"].values():
         for tu in T["tool_uses"]:
-            if tu["name"] == "Bash" and P2_REVERT.search(str(tu["input"].get("command") or "")):
+            if is_revert(shell_command(tu["name"], tu["input"])):
                 flags.append(flag("P2_broke_things", T, sid, tu["input_s"][:120], "git revert in the session (objective)"))
     return flags
 

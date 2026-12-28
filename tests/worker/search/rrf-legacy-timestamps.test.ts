@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
-import { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 
 describe('hybrid relevance with legacy observation timestamps', () => {
   it('keeps the newer memory on the first page when the fusion scores tie', async () => {
@@ -28,15 +28,8 @@ describe('hybrid relevance with legacy observation timestamps', () => {
       // Reversed rankings give both rows exactly 1/61 + 1/62, leaving recency
       // to decide which observation fills a one-result page.
       const semantic = [...keyword].reverse();
-      const chroma = Object.create(ChromaSync.prototype) as ChromaSync;
-      chroma.queryChroma = async () => ({
-        ids: semantic.map(row => row.id), distances: [0.1, 0.2],
-        metadatas: semantic.map(row => ({
-          sqlite_id: row.id, doc_type: 'observation', project: 'search-project',
-          platform_source: 'claude', created_at_epoch: row.created_at_epoch,
-        })),
-      });
-      const search = new SearchOrchestrator(sqlite, store, chroma);
+      const vectors = fixedVectorSearch(rankedHits('observation', semantic.map(row => row.id)));
+      const search = new SearchOrchestrator(sqlite, store, vectors);
       const query = {
         query: 'Authentication', project: 'search-project', searchType: 'observations',
         orderBy: 'relevance', ignoreDefaultRecencyWindow: true, limit: 1,

@@ -8,8 +8,13 @@ export const rawAdapter: PlatformAdapter = {
     if (!isValidCwd(cwd)) {
       throw new AdapterRejectedInput('invalid_cwd');
     }
+    // A shared placeholder id would file every such host's work under one session.
+    const sessionId = [r.sessionId, r.session_id].find((id) => typeof id === 'string' && id !== '');
+    if (!sessionId) {
+      throw new AdapterRejectedInput('missing_session_id');
+    }
     return {
-      sessionId: r.sessionId ?? r.session_id ?? 'unknown',
+      sessionId,
       cwd,
       prompt: r.prompt,
       toolName: r.toolName ?? r.tool_name,

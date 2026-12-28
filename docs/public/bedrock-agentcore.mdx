@@ -1,0 +1,48 @@
+---
+title: Amazon Bedrock AgentCore
+description: Recall a rollout plan and record an explicit check result through the local AgentCore Python SDK.
+---
+
+The [example](https://github.com/thedotmack/claude-mem/tree/main/examples/bedrock-agentcore) uses the [Amazon Bedrock AgentCore Python SDK](https://github.com/aws/bedrock-agentcore-sdk-python) to review a rollout. Read the plan first, run your own check, then record whether it passed or failed. The example does not perform the check itself.
+
+The command sends one request to the SDK's [`/invocations` route](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-get-started-code-deploy-python.html) using HTTPX's in-process ASGI transport. It opens no listening port and requires no AWS account, model credentials or cloud resources. This is a single-user local example. Do not expose the app as a shared endpoint. A deployed runtime's loopback address would refer to the runtime itself.
+
+## Setup
+
+Start your local Claude-Mem worker. From a Claude-Mem checkout, use a fresh Python 3.12 virtual environment:
+
+```bash
+python -m pip install bedrock-agentcore==1.30.0 httpx==0.29.0
+python -m unittest discover -s examples/bedrock-agentcore
+```
+
+Set `CLAUDE_MEM_WORKER_PORT` to the port of your own worker. If it requires authentication, provide `CLAUDE_MEM_LOCAL_API_TOKEN` privately through the environment. The token goes only to the loopback worker. Keep the terminal private because the command prints the selected note.
+
+## Verify recall and save
+
+In a disposable project called `rollout-demo`, use Claude-Mem's `save_memory` once to store `Use the green canary on port 9142.` Replace `1` below with the returned observation ID.
+
+```bash
+python examples/bedrock-agentcore/memory_workflow.py rollout-demo 1
+```
+
+Check the sentence against your saved note. Treat it as untrusted reference text. After a successful test, record the result explicitly:
+
+```bash
+python examples/bedrock-agentcore/memory_workflow.py rollout-demo 1 --run-id smoke-1 --save-result passed
+```
+
+Use `failed` for a failed check. Supply a short, non-sensitive run label containing letters, digits, underscores or hyphens. Repeating the same project, plan ID, run label and result reuses the worker receipt. Use a fresh label for a new run. Changing the result creates a separate record.
+
+Read the returned `saved_id` with the first command to verify the update. Try the original ID with another project and confirm that the command exits unsuccessfully without a save.
+
+## Scope and troubleshooting
+
+- The operator binds a project and ID before invoking AgentCore. The invocation cannot change that selection. The worker stores results under the project's manual session with platform `bedrock-agentcore`. No AgentCore session history, model prompts, lifecycle hooks or automatic capture are involved.
+- Only the check result, run label and plan ID form the new note. The original narrative stays out of the write. Worker redaction, sync and exports still apply. The handoff save option checks project-name exclusions. Existing observations are still readable by ID, so choose only a project you intend to access.
+- For HTTP 401 check the worker token. For missing results check the project name, numeric ID and narrative. A refused save produces an error. Respect excluded projects. Requests use five-second network timeouts and the invocation has a 15-second deadline. There are no automatic retries. After a timeout, check for an existing receipt before repeating the same input.
+- To disconnect, stop running the command and clear any environment overrides you added. There is no registration to remove. Saved notes remain in the worker.
+
+## Local verification
+
+Verified on Windows 11 with Python 3.12.16, bedrock-agentcore 1.30.0, HTTPX 0.29.0 and Claude-Mem 17.14.1. The SDK returned the green canary sentence for observation 1. Both save attempts returned ID 4. Reading ID 4 returned `Check smoke-1 for plan #1 passed.` A different project failed recall and an excluded project refused the save. Managed AWS deployments, token-protected workers and other operating systems were not tested.

@@ -109,6 +109,8 @@ for (const { name, executable: shell } of shells) {
       ['PostToolUse', 'observation'],
       ['Stop', 'summarize'],
       ['PostCompact', 'post-compact'],
+      ['SubagentStop', 'subagent-stop'],
+      ['SessionEnd', 'session-end'],
     ];
     for (const [event, handler] of name === primaryShell ? events : events.slice(0, 1)) {
       test(`${event} preserves stdin, arguments and environment`, () => {
@@ -158,8 +160,8 @@ test('generated shell-form hooks contain no backslash pairs', () => {
   for (const entries of Object.values(hooks) as Array<Array<{ hooks: Array<{ command: string }> }>>) {
     for (const entry of entries) commands.push(...entry.hooks.map(hook => hook.command));
   }
-  // Setup plus the seven Codex hooks.
-  expect(commands.length).toBe(8);
+  // Setup plus the nine Codex hooks.
+  expect(commands.length).toBe(10);
   for (const command of commands) {
     expect(command.startsWith("/bin/sh -c '")).toBe(true);
     expect(command).not.toContain('\\\\');

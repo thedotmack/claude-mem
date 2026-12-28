@@ -26,6 +26,43 @@ for (const [name, format] of [
   assert.ok(row.startsWith('| #'));
 });
 
+// Columns as a Markdown table reads them: an escaped \\| stays inside its cell.
+const columns = row => row.split(/(?<!\\)\|/).length;
+const piped = 'Run cat log | grep error || true';
+
+for (const [name, header, format] of [
+  ['observation index', formatter.formatTableHeader(), () => formatter.formatObservationIndex({ ...observation, title: piped }, 0)],
+  ['session index', formatter.formatTableHeader(), () => formatter.formatSessionIndex({ ...session, request: piped }, 0)],
+  ['prompt index', formatter.formatTableHeader(), () => formatter.formatUserPromptIndex({ ...prompt, prompt_text: piped }, 0)],
+  ['observation search', formatter.formatSearchTableHeader(), () => formatter.formatObservationSearchRow({ ...observation, title: piped }, '').row],
+  ['session search', formatter.formatSearchTableHeader(), () => formatter.formatSessionSearchRow({ ...session, request: piped }, '').row],
+  ['prompt search', formatter.formatSearchTableHeader(), () => formatter.formatUserPromptSearchRow({ ...prompt, prompt_text: piped }, '').row],
+]) test(name + ' keeps a title with pipes in the Title column', () => {
+  const row = format();
+  assert.equal(columns(row), columns(header.split('\n')[0]));
+  assert.ok(row.includes('Run cat log \\| grep error \\|\\| true'));
+});
+
+test('a long prompt is cut before its pipes are escaped', () => {
+  const row = formatter.formatUserPromptIndex({ ...prompt, prompt_text: 'a'.repeat(56) + '|' + 'b'.repeat(10) }, 0);
+  assert.ok(row.includes('a'.repeat(56) + '\\|...'));
+});
+
+test('timeline keeps a title with pipes in the Title column', async () => {
+  const stored = { ...observation, title: piped, project: 'timeline-pipes', narrative: 'Some context' };
+  const store = {
+    getProjectReadKeys: keys => keys,
+    getObservationsByIds: () => [stored],
+    getTimelineAroundObservation: () => ({ observations: [stored] }),
+  };
+  const manager = new SearchManager({}, store, null, formatter, new TimelineService());
+  const response = await manager.timeline({ anchor: stored.id, depth_before: 0, depth_after: 0 });
+
+  const lines = response.content[0].text.split('\n');
+  const row = lines.find(line => line.startsWith('| #'));
+  assert.equal(columns(row), columns(lines.find(line => line.startsWith('| ID |'))));
+});
+
 test('prompt truncation counts the normalized title and preserves stored text', () => {
   const prompt_text = 'a'.repeat(30) + '\r\n' + 'b'.repeat(29);
   const row = formatter.formatUserPromptIndex({ ...prompt, prompt_text }, 0);

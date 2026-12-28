@@ -5,25 +5,10 @@ import type { SessionStore } from '../../sqlite/SessionStore.js';
 import type { SearchOrchestrator } from '../search/SearchOrchestrator.js';
 import { parseStringListField } from '../../sync/string-list-field.js';
 import { epochMs } from '../../../shared/epoch-ms.js';
+import { parseJsonArray } from '../../../shared/timeline-formatting.js';
 import { CorpusRenderer } from './CorpusRenderer.js';
 import { CorpusStore } from './CorpusStore.js';
 import type { CorpusFile, CorpusFilter, CorpusObservation, CorpusStats } from './types.js';
-
-function safeParseJsonArray(value: unknown): string[] {
-  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string');
-  if (typeof value !== 'string') return [];
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
-  } catch (error) {
-    if (error instanceof Error) {
-      logger.warn('WORKER', 'Failed to parse JSON array field', {}, error);
-    } else {
-      logger.warn('WORKER', 'Failed to parse JSON array field (non-Error thrown)', { thrownValue: String(error) });
-    }
-    return [];
-  }
-}
 
 export class CorpusBuilder {
   private renderer: CorpusRenderer;
@@ -55,10 +40,10 @@ export class CorpusBuilder {
     if (filter.date_start) searchArgs.dateStart = filter.date_start;
     if (filter.date_end) searchArgs.dateEnd = filter.date_end;
     // The stored filter is the whole definition of a corpus; the 90-day window interactive
-    // search applies to date-less Chroma queries would shrink it on every rebuild.
+    // search applies to date-less semantic queries would shrink it on every rebuild.
     searchArgs.ignoreDefaultRecencyWindow = true;
 
-    const searchResult = await this.searchOrchestrator.search(searchArgs);
+    const searchResult = await this.searchOrchestrator.search(searchArgs, { unpaged: true });
 
     const observationIds = (searchResult.results.observations || []).map(
       (obs: { id: number }) => obs.id
@@ -93,6 +78,7 @@ export class CorpusBuilder {
       updated_at: now,
       filter,
       stats,
+      ...(searchResult.keywordFallback && { keywordFallback: true }),
       system_prompt: '',
       session_id: null,
       observations,
@@ -121,8 +107,8 @@ export class CorpusBuilder {
       narrative: row.narrative || row.text || null,
       facts: parseStringListField(row.facts, 'facts', row.id),
       concepts: parseStringListField(row.concepts, 'concepts', row.id),
-      files_read: safeParseJsonArray(row.files_read),
-      files_modified: safeParseJsonArray(row.files_modified),
+      files_read: parseJsonArray(row.files_read),
+      files_modified: parseJsonArray(row.files_modified),
       project: row.project,
       created_at: row.created_at,
       created_at_epoch: row.created_at_epoch,

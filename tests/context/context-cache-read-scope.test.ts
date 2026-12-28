@@ -138,7 +138,7 @@ describe('cached context read scope belongs to the accepted body', () => {
     expect(body()).toBeNull();
   });
 
-  it('a queued render retains the scope it actually rendered instead of the earlier lookup', async () => {
+  it('a queued render retains the scope it actually rendered', async () => {
     expand = () => previousScope;
     emitContextInvalidation('all', 'storeObservation');
     await service.flushPendingRenders();
@@ -174,11 +174,26 @@ describe('cached context read scope belongs to the accepted body', () => {
     expect(body()).toBeNull();
   });
 
-  it('still queues a later render when an additive write touches an in-flight expanded scope', async () => {
+  it('uses the rendered scope without a separate alias lookup or a refresh for unrelated writes (#8154)', async () => {
+    let lookups = 0;
+    expand = () => { lookups++; return previousScope; };
+    render = async () => {
+      if (renders === 1) emitContextInvalidation({ projects: ['unrelated'] }, 'storeObservation');
+      return { body: 'REFRESHED BODY', cacheable: true, readKeys: currentScope };
+    };
+    emitContextInvalidation('all', 'storeObservation');
+    await service.flushPendingRenders();
+    await service.flushPendingRenders();
+    expect(body()).toBe('REFRESHED BODY');
+    expect(lookups).toBe(0);
+    expect(renders).toBe(1);
+  });
+
+  it.each(['renderer', 'lookup'])('requeues a write to an alias learned from the %s during a refresh', async source => {
     const entered = deferred<void>();
     const pending = deferred<ContextVariantRender>();
     const nextScope = [...keys.projects, 'newly-adopted-project'];
-    expand = () => nextScope;
+    expand = () => source === 'lookup' ? nextScope : previousScope;
     render = async () => {
       if (renders === 1) { entered.resolve(); return pending.promise; }
       return { body: 'AFTER ADDITIVE WRITE', cacheable: true, readKeys: nextScope };
@@ -187,7 +202,7 @@ describe('cached context read scope belongs to the accepted body', () => {
     const flushing = service.flushPendingRenders();
     await entered.promise;
     emitContextInvalidation({ projects: ['NEWLY-ADOPTED-PROJECT'] }, 'storeObservation');
-    pending.resolve({ body: 'BEFORE ADDITIVE WRITE', cacheable: true, readKeys: nextScope });
+    pending.resolve({ body: 'BEFORE ADDITIVE WRITE', cacheable: true, readKeys: source === 'renderer' ? nextScope : undefined });
     await flushing;
     await service.flushPendingRenders();
     expect(renders).toBe(2);

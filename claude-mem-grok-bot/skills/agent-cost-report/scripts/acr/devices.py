@@ -58,12 +58,19 @@ def load(path):
     return d
 
 
+def _charge_key(session, row):
+    """Match the same charge across devices after resolving the session alias."""
+    return (session, row["ts"], row.get("src"), row.get("model"), row["input"], row["output"],
+            row["cache_read"], row.get("cache_write") or 0, row.get("cache_write_1h") or 0,
+            row.get("cache_write_5m") or 0)
+
+
 def merge(rows, exports, sess, window_block):
     """Append exported rows to `rows`, re-keyed to the box session's content_session_id when the export's
     memory_session_id (or content id) is known on the box. Returns a summary per export."""
     by_mem = {mid: v["content_session_id"] for mid, v in sess.items()}
     by_cs = {v["content_session_id"] for v in sess.values()}
-    seen = {(r["session"], r["ts"], r["input"], r["output"], r["cache_read"]) for r in rows}
+    seen = {_charge_key(r["session"], r) for r in rows}
     S, E = window_block.get("start_epoch_ms"), window_block.get("end_epoch_ms")           # None for a --session run (no period)
     out = []
     for d in exports:
@@ -75,7 +82,7 @@ def merge(rows, exports, sess, window_block):
             if mid in by_mem: cs2 = by_mem[mid]; joined += 1
             elif cs in by_cs: cs2 = cs; joined += 1
             else: cs2 = cs; unmatched += 1
-            key = (cs2, r["ts"], r["input"], r["output"], r["cache_read"])
+            key = _charge_key(cs2, r)
             if key in seen: dup += 1; continue
             seen.add(key)
             rows.append(dict(r, session=cs2, device=label, file=None, dir=f"device:{label}", cwd=None, export_memory_session_id=mid, export_session=cs))

@@ -13,7 +13,7 @@ import {
   type TranscriptObservationTransport,
 } from './processor.js';
 import { recordTimeEpochMs } from './field-utils.js';
-import { decompressZstdFrameBytes, isZstdSupported, scanZstdFramesInFile, type ZstdScanResult } from './zstd-frames.js';
+import { decompressZstdFrameBytes, isZstdSupported, scanZstdFramesInFile, ZstdFrameTooLargeError, type ZstdScanResult } from './zstd-frames.js';
 
 interface TailState {
   /**
@@ -122,8 +122,16 @@ async function zstdResumeOffset(filePath: string, size: number): Promise<number>
     let position = 0;
     while (position < size) {
       const scan = scanZstdFramesInFile(filePath, position, size, RESUME_SCAN_BYTES_PER_STEP);
-      if (scan.tornStart !== null) return scan.tornStart;
-      if (scan.frames.length === 0) break;
+      if (scan.tornStart !== null) {
+        return statSync(filePath).size >= scan.tornStart ? scan.tornStart : position;
+      }
+      // scanZstdFramesInFile clamps `end` to fstat size, so an empty scan with
+      // tornStart === null only reaches `size` after complete skippable frames
+      // (unless the file shrank below `position` before open).
+      if (scan.frames.length === 0) {
+        if (statSync(filePath).size >= size) return size;
+        break;
+      }
       position = scan.frames[scan.frames.length - 1].end;
       await yieldToEventLoop();
     }
@@ -154,7 +162,16 @@ async function readFirstLine(filePath: string, isZstd: boolean, limit: number): 
       if (frames.length === 0) return null;
       const frame = frames[0];
       const compressed = await readByteRange(filePath, frame.start, frame.end - frame.start);
-      const bytes = decompressZstdFrameBytes(compressed, { start: 0, end: compressed.length });
+      let bytes: Buffer;
+      try {
+        bytes = decompressZstdFrameBytes(compressed, { start: 0, end: compressed.length, contentSize: frame.contentSize });
+      } catch (error: unknown) {
+        // A first line this large cannot be read from the frames the caller
+        // allowed anyway; the watcher logs the frame it skipped and reads the
+        // rest of the transcript from the next frame boundary.
+        if (error instanceof ZstdFrameTooLargeError) return null;
+        throw error;
+      }
       const newline = bytes.indexOf(0x0a);
       parts.push(newline < 0 ? bytes : bytes.subarray(0, newline));
       // Decode only after the line is complete: a frame can also split UTF-8.
@@ -163,7 +180,11 @@ async function readFirstLine(filePath: string, isZstd: boolean, limit: number): 
     }
     return null;
   }
-  const text = (await readByteRange(filePath, 0, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
+  return readJsonlLine(filePath, 0, limit);
+}
+
+async function readJsonlLine(filePath: string, start: number, limit = FIRST_LINE_MAX_BYTES): Promise<string | null> {
+  const text = (await readByteRange(filePath, start, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
   const newline = text.indexOf('\n');
   return newline < 0 ? null : stripUtf8Bom(text.slice(0, newline));
 }
@@ -289,8 +310,7 @@ class FileTailer {
     initialFrameLinesDone = 0,
     initialFileIdentity?: string,
     initialCheckpointFingerprint?: string,
-    // Called when the file is read again from byte 0 (replaced or truncated).
-    private onReset?: () => void,
+    private onReopen?: (offset: number) => void,
     initialPartialBytes?: string
   ) {
     this.fileIdentity = initialFileIdentity;
@@ -323,6 +343,19 @@ class FileTailer {
 
   poke(): void {
     this.requestRead();
+  }
+
+  static async inspectPrefix(filePath: string, limit: number, onLine: (line: string) => Promise<void>): Promise<void> {
+    const reader = new FileTailer(filePath, 0, onLine, () => {});
+    while (reader.tailState.readOffset < limit) {
+      const before = reader.tailState.readOffset;
+      await reader.readPass(limit);
+      if (reader.tailState.readOffset === before) break;
+    }
+    if (!reader.isZstd && reader.pendingRecordBytes) {
+      const line = await readJsonlLine(filePath, reader.tailState.offset);
+      if (line) await onLine(line).catch(() => undefined);
+    }
   }
 
   /** True when the file ends past the bytes already read. A missing file does not. */
@@ -381,6 +414,7 @@ class FileTailer {
         this.tailState.readOffset = this.tailState.offset;
         this.pendingRecordParts = [];
         this.pendingRecordBytes = 0;
+        this.onReopen?.(this.tailState.offset);
       } else {
         replaced = true;
       }
@@ -389,7 +423,7 @@ class FileTailer {
 
     const reset = replaced || size < this.tailState.readOffset;
     if (reset) {
-      this.onReset?.();
+      this.onReopen?.(0);
       this.tailState.offset = 0;
       this.tailState.readOffset = 0;
       this.tailState.partial = '';
@@ -405,11 +439,11 @@ class FileTailer {
       return;
     }
 
-    if (this.isZstd) {
-      await this.readNewZstdFrames(size);
-    } else {
-      await this.readNewJsonl(size);
-    }
+    await this.readPass(size);
+  }
+
+  private readPass(size: number): Promise<void> {
+    return this.isZstd ? this.readNewZstdFrames(size) : this.readNewJsonl(size);
   }
 
   /** Durable checkpoint: record and persist where the next pass (or a restart) resumes. */
@@ -526,12 +560,25 @@ class FileTailer {
     const start = this.tailState.offset;
     let scan: ZstdScanResult;
     let bytes: Buffer;
+    let bytesStart: number;
     try {
       scan = scanZstdFramesInFile(this.filePath, start, size, MAX_BYTES_PER_PASS);
-      if (scan.frames.length === 0) return;
+      if (scan.frames.length === 0) {
+        const skippedTo = scan.tornStart ?? size;
+        if (skippedTo > start && statSync(this.filePath).size >= skippedTo) {
+          this.frameLinesDone = 0;
+          this.tailState.offset = skippedTo;
+          this.tailState.readOffset = skippedTo;
+          this.checkpoint(this.tailState.offset, this.tailState.partial);
+        }
+        return;
+      }
+      // Read from the first data frame, not from the offset: skippable frames
+      // before it can be any size, and MAX_BYTES_PER_PASS does not bound them.
+      bytesStart = scan.frames[0].start;
       const end = scan.frames[scan.frames.length - 1].end;
-      bytes = await readByteRange(this.filePath, start, end - start);
-      if (bytes.length < end - start) return;
+      bytes = await readByteRange(this.filePath, bytesStart, end - bytesStart);
+      if (bytes.length < end - bytesStart) return;
     } catch (error: unknown) {
       logger.warn('TRANSCRIPT', 'Failed to read zstd transcript frames', {
         file: this.filePath,
@@ -544,8 +591,29 @@ class FileTailer {
     for (const frame of scan.frames) {
       let plain: Buffer;
       try {
-        plain = decompressZstdFrameBytes(bytes, { start: frame.start - start, end: frame.end - start });
-      } catch {
+        plain = decompressZstdFrameBytes(bytes, { start: frame.start - bytesStart, end: frame.end - bytesStart, contentSize: frame.contentSize });
+      } catch (error) {
+        if (error instanceof ZstdFrameTooLargeError) {
+          // Skip the frame rather than park the cursor on it: the JSONL path
+          // skips a record past MAX_RECORD_BYTES the same way, and a frame that
+          // is over the cap every time would otherwise be retried on every
+          // change event and never make progress. Unlike that path, one frame can
+          // hold several records, and every one of them is lost here, along with
+          // the carried prefix its first line would have completed.
+          logger.warn('TRANSCRIPT', 'zstd frame decodes past the output cap; skipping the frame', {
+            file: this.filePath,
+            frameStart: frame.start,
+            frameEnd: frame.end,
+            declaredBytes: error.declaredBytes,
+            capBytes: error.limitBytes,
+          });
+          this.frameLinesDone = 0;
+          this.tailState.offset = frame.end;
+          this.tailState.readOffset = frame.end;
+          this.tailState.partial = '';
+          this.zstdPartialBytes = undefined;
+          continue;
+        }
         // decompressZstdFrame logged it; retried on the next change event.
         this.checkpoint(this.tailState.offset, this.tailState.partial);
         return;
@@ -588,6 +656,16 @@ class FileTailer {
 
     // A frame can end mid-record, and the offset is resumable only at frame
     // boundaries, so the unterminated prefix is persisted with it.
+    if (scan.tornStart !== null && scan.tornStart > this.tailState.offset) {
+      try {
+        if (statSync(this.filePath).size >= scan.tornStart) {
+          this.tailState.offset = scan.tornStart;
+          this.tailState.readOffset = scan.tornStart;
+        }
+      } catch {
+        // File vanished or became unreadable; keep the last decoded data frame boundary.
+      }
+    }
     this.checkpoint(this.tailState.offset, this.tailState.partial);
     if (scan.tornStart === null && this.tailState.offset < size) this.readPending = true;
   }
@@ -955,6 +1033,16 @@ export class TranscriptWatcher {
     this.processor.resetFileContext(fileContext);
     delete this.state.pendingTools?.[filePath];
     delete this.state.cwds?.[filePath];
+    delete this.state.headerFingerprints?.[filePath];
+    delete this.state.codexForkStarted?.[filePath];
+    delete this.state.codexTaskId?.[filePath];
+  }
+
+  private rememberHeader(filePath: string, fileContext: TranscriptFileContext, line: string): void {
+    const fingerprint = createHash('sha256').update(line.trim()).digest('hex');
+    const previous = this.state.headerFingerprints?.[filePath];
+    if (previous && previous !== fingerprint) this.forgetReplacedTranscript(filePath, fileContext);
+    (this.state.headerFingerprints ??= {})[filePath] = fingerprint;
   }
 
   private addDiscoveredTailers(resolvedPath: string, watch: WatchTarget, schema: TranscriptSchema): void {
@@ -1110,6 +1198,7 @@ export class TranscriptWatcher {
     }
 
     const sessionIdOverride = this.extractSessionIdFromPath(filePath);
+    const needsHeader = Boolean(schema.name === 'codex' || schema.sessionIdPath || watch.subagentSource);
     // The session's working directory and outstanding tool calls, restored
     // for a watcher that resumes past the lines that reported them.
     const fileContext = this.getFileContext(filePath);
@@ -1166,6 +1255,10 @@ export class TranscriptWatcher {
         delete this.state.partialBytes?.[filePath];
         delete this.state.frameLines?.[filePath];
         this.forgetReplacedTranscript(filePath, fileContext);
+      } else if (needsHeader && savedIdentity && identity !== savedIdentity && !this.state.headerFingerprints?.[filePath]
+        && (offset > CHECKPOINT_FINGERPRINT_BYTES || !this.state.checkpointFingerprints?.[filePath])) {
+        fileContext.cwd = undefined;
+        delete this.state.cwds?.[filePath];
       }
       if (replaced || identity !== savedIdentity) {
         (this.state.fileIdentities ??= {})[filePath] = identity;
@@ -1193,15 +1286,19 @@ export class TranscriptWatcher {
     // skipped). A tail that resumes past that line reads it once, before the
     // first new one, for its context only. A header-based identity is learned
     // even when a saved cwd exists; a UUID in the path may omit the host prefix.
-    let primeFirstLine = offset > 0 && (Boolean(schema.sessionIdPath) || Boolean(watch.subagentSource) || !fileContext.cwd);
+    let initialFrameLines = this.state.frameLines?.[filePath] ?? 0;
+    let firstLinePending = offset > 0
+      ? needsHeader || !fileContext.cwd
+      : needsHeader && (!initialFrameLines || schema.name === 'codex');
     const tailer = new FileTailer(
       filePath,
       offset,
       async (line: string) => {
         try {
-          if (primeFirstLine) {
-            primeFirstLine = false;
-            await this.primeFromFirstLine(filePath, offset, watch, schema, sessionIdOverride, fileContext);
+          if (firstLinePending) {
+            firstLinePending = false;
+            if (offset === 0 && !initialFrameLines) this.rememberHeader(filePath, fileContext, line);
+            else await this.primeFromFirstLine(filePath, offset, watch, schema, sessionIdOverride, fileContext);
           }
           await this.handleLine(line, watch, schema, filePath, sessionIdOverride, fileContext);
         } finally {
@@ -1223,6 +1320,12 @@ export class TranscriptWatcher {
             delete this.state.checkpointFingerprints[filePath];
           }
           this.state.offsets[filePath] = newOffset;
+          if (fileContext.codexForkStarted !== undefined) {
+            (this.state.codexForkStarted ??= {})[filePath] = fileContext.codexForkStarted;
+          }
+          if (fileContext.codexTaskId !== undefined) {
+            (this.state.codexTaskId ??= {})[filePath] = fileContext.codexTaskId;
+          }
           if (partial) {
             (this.state.partials ??= {})[filePath] = partial;
           } else if (this.state.partials) {
@@ -1240,10 +1343,16 @@ export class TranscriptWatcher {
         saveWatchState(this.statePath, this.state);
       },
       this.state.partials?.[filePath] ?? '',
-      this.state.frameLines?.[filePath] ?? 0,
+      initialFrameLines,
       this.state.fileIdentities?.[filePath],
       this.state.checkpointFingerprints?.[filePath],
-      () => this.forgetReplacedTranscript(filePath, fileContext),
+      resumedAt => {
+        if (resumedAt > 0 && schema.name !== 'codex') return;
+        offset = resumedAt;
+        initialFrameLines = 0;
+        firstLinePending = needsHeader;
+        if (resumedAt === 0) this.forgetReplacedTranscript(filePath, fileContext);
+      },
       this.state.partialBytes?.[filePath]
     );
 
@@ -1278,9 +1387,16 @@ export class TranscriptWatcher {
     fileContext: TranscriptFileContext
   ): Promise<void> {
     try {
-      const firstLine = await readFirstLine(filePath, filePath.endsWith(ZSTD_TRANSCRIPT_SUFFIX), resumedAt);
+      const isZstd = filePath.endsWith(ZSTD_TRANSCRIPT_SUFFIX);
+      const firstLine = await readFirstLine(filePath, isZstd, schema.name === 'codex' ? FIRST_LINE_MAX_BYTES : resumedAt);
       if (firstLine === null) return;
-      await this.processor.primeSessionContext(JSON.parse(firstLine), watch, schema, sessionIdOverride, fileContext);
+      if (schema.name === 'codex' || schema.sessionIdPath || watch.subagentSource) this.rememberHeader(filePath, fileContext, firstLine);
+      const header = JSON.parse(firstLine);
+      const readContext = this.processor.restoreCodexContext(
+        header, fileContext, watch, schema, this.state.codexForkStarted?.[filePath], this.state.codexTaskId?.[filePath]
+      );
+      if (readContext) await FileTailer.inspectPrefix(filePath, resumedAt, readContext);
+      await this.processor.primeSessionContext(header, watch, schema, sessionIdOverride, fileContext);
     } catch (error: unknown) {
       logger.debug('TRANSCRIPT', 'Could not read the first line of a resumed transcript', {
         watch: watch.name,

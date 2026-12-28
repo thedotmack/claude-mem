@@ -73,4 +73,81 @@ describe('Codex pool', () => {
     await Promise.all([a, b]);
     await h.pool.close();
   });
+
+  it('checks out idle clients during recycleIdle so concurrent runTurn waits and concurrent recycleIdle does not double-recycle', async () => {
+    const started: string[] = [];
+    const finishTurn: Array<() => void> = [];
+    const finishRecycle: Array<() => void> = [];
+    let recycleCalls = 0;
+    const pool = new CodexAppServerPool(2, () => ({
+      runTurn: async (o) => {
+        started.push(o.prompt);
+        return new Promise<{ content: string }>((resolve) => {
+          finishTurn.push(() => resolve({ content: o.prompt }));
+        });
+      },
+      close: async () => {},
+      recycle: async () => {
+        recycleCalls++;
+        return new Promise<void>((resolve) => { finishRecycle.push(resolve); });
+      },
+    }));
+
+    const firstRecycle = pool.recycleIdle();
+    const secondRecycle = pool.recycleIdle();
+    expect(recycleCalls).toBe(2);
+    await secondRecycle;
+
+    const turn = pool.runTurn({ ...options, prompt: 'after-recycle' });
+    await tick();
+    expect(started).toEqual([]);
+
+    // Finishing one client's recycle returns it to idle and drains the queued turn immediately.
+    finishRecycle[0]();
+    await tick();
+    expect(started).toEqual(['after-recycle']);
+
+    finishRecycle[1]();
+    finishTurn[0]();
+    expect(await turn).toEqual({ content: 'after-recycle' });
+    await firstRecycle;
+    await pool.close();
+  });
+
+  it('returns the client slot if recycle rejects, awaits in-flight recycleIdle in close(), and skips recycleIdle after close()', async () => {
+    let recycleCalls = 0;
+    let shouldFail = true;
+    let finishRecycle: (() => void) | undefined;
+    const pool = new CodexAppServerPool(1, () => ({
+      runTurn: async (o) => ({ content: o.prompt }),
+      close: async () => {},
+      recycle: async () => {
+        recycleCalls++;
+        if (shouldFail) {
+          shouldFail = false;
+          throw new Error('transient kill failure');
+        }
+        return new Promise<void>((resolve) => { finishRecycle = resolve; });
+      },
+    }));
+
+    await pool.recycleIdle();
+    expect(recycleCalls).toBe(1);
+    expect(await pool.runTurn({ ...options, prompt: 'still-usable' })).toEqual({ content: 'still-usable' });
+    await tick();
+
+    const inflightRecycle = pool.recycleIdle();
+    expect(recycleCalls).toBe(2);
+    let closeSettled = false;
+    const closing = pool.close().then(() => { closeSettled = true; });
+    await tick();
+    expect(closeSettled).toBe(false);
+
+    finishRecycle!();
+    await Promise.all([inflightRecycle, closing]);
+    expect(closeSettled).toBe(true);
+
+    await pool.recycleIdle();
+    expect(recycleCalls).toBe(2);
+  });
 });

@@ -21,13 +21,18 @@ export async function copyText(text: string): Promise<Error | null> {
   field.style.position = 'fixed';
   field.style.opacity = '0';
   document.body.appendChild(field);
-  field.select();
+  const previous = document.activeElement;
   try {
+    field.select();
     if (document.execCommand('copy')) return null;
     return new Error('The browser refused to copy the text.', { cause: refused });
   } catch (error) {
     return new Error('The browser refused to copy the text.', { cause: refused ?? error });
   } finally {
+    const restoreFocus = document.activeElement === field;
     field.remove();
+    if (restoreFocus && previous instanceof HTMLElement && previous.isConnected) {
+      previous.focus({ preventScroll: true });
+    }
   }
 }

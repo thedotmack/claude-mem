@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[अब तक क्या खोजा गया है? क्या समीक्षा की गई है?]",
     "xml_summary_learned_placeholder": "[आपने चीजों के काम करने के तरीके के बारे में क्या सीखा?]",
     "xml_summary_completed_placeholder": "[अब तक कौन सा काम पूरा हुआ है? क्या भेजा गया या बदला गया?]",
-    "xml_summary_next_steps_placeholder": "[इस सत्र में आप सक्रिय रूप से किस पर काम कर रहे हैं या आगे काम करने की योजना बना रहे हैं?]",
+    "xml_summary_next_steps_placeholder": "[दर्ज किए गए कौन-से काम अभी बाकी हैं? यदि कोई बाकी नहीं है, तो खाली छोड़ें।]",
     "xml_summary_notes_placeholder": "[वर्तमान प्रगति पर अतिरिक्त अंतर्दृष्टि या टिप्पणियां]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in हिन्दी",

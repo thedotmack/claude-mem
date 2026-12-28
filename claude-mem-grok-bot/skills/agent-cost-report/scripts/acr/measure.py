@@ -52,9 +52,11 @@ def _week_start(t):
 
 def bucket_rule(measured, window_block, now=None):
     """Plan 4.2: pick the UTC bucket (week, else month) whose figure is shown, say whether it fully covers
-    the PT report window (bucket_start_utc <= window_start_utc and now >= window_end_utc), and label it."""
+    the PT report window (bucket_start_utc <= window_start_utc and min(now, fetched) >= window_end_utc), and label it."""
     if not measured or measured.get("status") != "ok": return None
-    fetched = dt.datetime.fromisoformat(measured["fetched_at_utc"]); now = now or fetched
+    fetched = dt.datetime.fromisoformat(measured["fetched_at_utc"])
+    # A saved reading cannot include activity after its collection time.
+    cutoff = min(now, fetched) if now is not None else fetched
     if window_block.get("start_epoch_ms") is None or window_block.get("end_epoch_ms") is None:      # --session run: no period window
         week0 = _week_start(fetched)
         return dict(bucket="usage_weekly", bucket_start_utc=week0.isoformat(timespec="seconds"), usd=measured.get("usage_weekly"),
@@ -64,8 +66,8 @@ def bucket_rule(measured, window_block, now=None):
     week0 = _week_start(fetched); month0 = fetched.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     if ws >= week0: name, start, usd = "usage_weekly", week0, measured.get("usage_weekly")
     else: name, start, usd = "usage_monthly", month0, measured.get("usage_monthly")
-    covers = usd is not None and start <= ws and now >= we
-    inside = start <= ws and we <= now + dt.timedelta(seconds=1)
+    covers = usd is not None and start <= ws and cutoff >= we
+    inside = start <= ws and we <= cutoff + dt.timedelta(seconds=1)
     label = f"OpenRouter measured, current UTC {'week' if name == 'usage_weekly' else 'month'} {start:%a} {start.day} {start:%b} – now"
     note = None if covers else "measured bucket does not match the report window; shown for reference"
     return dict(bucket=name, bucket_start_utc=start.isoformat(timespec="seconds"), usd=usd, label=label, covers_window=bool(covers), window_inside_bucket=bool(inside), note=note, note_taker=NOTE_TAKER)
@@ -75,6 +77,7 @@ def apply(report, measured, now=None):
     """Mutates report['spend']: the total switches to MEASURED only when the bucket fully covers the window;
     line items keep cost_basis estimated_usage (per-session measured cost is not available, plan 4.2)."""
     s = report["spend"]
+    s.pop("measured_label", None)
     if not measured or measured.get("status") != "ok":
         s["agent_measured_usd"] = None
         s["measured_status"] = "unavailable" if not measured or measured.get("status") == "unavailable" else f"error (http {measured.get('http_status')})"

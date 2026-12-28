@@ -5,7 +5,7 @@ import { logger } from '../utils/logger.js';
 /**
  * Windows HANDLE_FLAG_INHERIT — when set, CreateProcess with
  * bInheritHandles=TRUE duplicates the handle into every child. Bun/Node
- * listening sockets are inheritable by default, so a chroma-mcp / SDK child
+ * listening sockets are inheritable by default, so an SDK child
  * that outlives a crashed worker keeps port 37800 LISTENING under the dead
  * parent PID (claude-mem#3300).
  */

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 async function run(mode: 'deadline' | 'reset' | 'refused') {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'claude-mem-merge-transport-'));
   const child = Bun.spawn([process.execPath, 'tests/fixtures/worker/project-merge-transport.ts', mode], {
-    env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDirectory, CLAUDE_MEM_CHROMA_ENABLED: 'false' },
+    env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDirectory, CLAUDE_MEM_SEARCH_BY_MEANING: 'false' },
     stdout: 'pipe', stderr: 'pipe',
   });
   try {

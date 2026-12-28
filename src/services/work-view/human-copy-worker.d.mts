@@ -1,5 +1,7 @@
 type HumanCopyProvider = ((input: unknown) => Promise<Record<string, unknown>>) & { isAvailable?: () => boolean; isOff?: () => boolean; getConfigKey?: () => string | null };
 export function chatCompletionsHumanCopyProvider(options: { url: string; apiKey: string; model: string; fallbackModels?: string[]; sendReasoningOff?: boolean; fetchImpl?: typeof fetch }): HumanCopyProvider;
+export const HUMAN_COPY_SYSTEM_PROMPT: string;
+export function parseHumanCopyAnswer(content: string, finishReason?: string | null): { output: unknown; error: string | null };
 export function fitGeneratedCopy(output: unknown): unknown;
 export const MAX_OUTPUT_REJECTION_ATTEMPTS: number;
 export class HumanCopyWorker {

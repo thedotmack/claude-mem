@@ -139,6 +139,27 @@ describe('Issue #2375: ANTHROPIC_BASE_URL env-var isolation', () => {
     expect(configured.ANTHROPIC_BASE_URL).toBeUndefined();
   });
 
+  it('saveClaudeMemEnv narrows an existing permissive .env to owner-only atomically', () => {
+    // A pre-existing world-readable .env must not stay readable while new keys
+    // land: the write goes through the atomic writer with the mode from the
+    // first byte, and the previous contents survive-or-replace whole.
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-old\n', { mode: 0o644 });
+    try { fs.chmodSync(TEST_ENV_FILE, 0o644); } catch { /* Windows: mode is a no-op */ }
+    const inodeBefore = fs.statSync(TEST_ENV_FILE).ino;
+
+    saveClaudeMemEnv({ GEMINI_API_KEY: 'gemini-key' });
+
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(TEST_ENV_FILE).mode & 0o777).toBe(0o600);
+      // A new inode means the file was replaced by rename, not truncated in place
+      // (a truncate-write keeps the inode and the old permissive window).
+      expect(fs.statSync(TEST_ENV_FILE).ino).not.toBe(inodeBefore);
+    }
+    expect(loadClaudeMemEnv()).toMatchObject({ ANTHROPIC_API_KEY: 'sk-ant-old', GEMINI_API_KEY: 'gemini-key' });
+    // No temp residue from the atomic write.
+    expect(fs.readdirSync(TEST_DATA_DIR).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  });
+
   it('~/.claude-mem/.env BASE_URL + AUTH_TOKEN reaches isolatedEnv', () => {
     // User intentionally configured a gateway with a gateway-appropriate
     // auth token. Both must be re-injected into isolatedEnv.
@@ -856,6 +877,8 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     'npm_config_noproxy',
     'NODE_USE_ENV_PROXY',
     'node_use_env_proxy',
+    'NODE_EXTRA_CA_CERTS',
+    'NODE_TLS_REJECT_UNAUTHORIZED',
   ] as const;
   const originalProxy = new Map<string, string | undefined>(
     PROXY_KEYS.map(key => [key, process.env[key]]),
@@ -910,6 +933,7 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
       npm_config_https_proxy: 'http://proxy.example:3128',
       NODE_USE_ENV_PROXY: '1',
       node_use_env_proxy: '1',
+      NODE_EXTRA_CA_CERTS: '/trusted/company-ca.pem',
     };
     writeSettings({ env });
 
@@ -957,12 +981,14 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
   it('does not override a proxy the worker already has, including an explicit empty value', () => {
     process.env.HTTPS_PROXY = 'http://from-worker:1';
     process.env.NO_PROXY = '';
+    process.env.NODE_EXTRA_CA_CERTS = '/worker/trusted-ca.pem';
     writeSettings({
       env: {
         HTTPS_PROXY: 'http://from-settings:2',
         HTTP_PROXY: 'http://from-settings:2',
         NO_PROXY: 'localhost',
         NODE_USE_ENV_PROXY: '1',
+        NODE_EXTRA_CA_CERTS: '/settings/trusted-ca.pem',
       },
     });
 
@@ -972,6 +998,7 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     expect(result.NO_PROXY).toBe('');
     expect(result.HTTP_PROXY).toBe('http://from-settings:2');
     expect(result.NODE_USE_ENV_PROXY).toBe('1');
+    expect(result.NODE_EXTRA_CA_CERTS).toBe('/worker/trusted-ca.pem');
   });
 
   it('copies proxy keys only: secrets, CLAUDE_CODE_*, blanks, and non-strings stay out', () => {
@@ -984,6 +1011,8 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
         CLAUDE_CODE_EFFORT_LEVEL: 'max',
         CLAUDE_CODE_OAUTH_TOKEN: 'should-not-leak',
         PATH: '/from-settings',
+        NODE_TLS_REJECT_UNAUTHORIZED: '0',
+        NODE_EXTRA_CA_CERTS: '   ',
       },
     });
 
@@ -993,6 +1022,8 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     expect(result.HTTP_PROXY).toBeUndefined();
     expect(result.NO_PROXY).toBe('localhost');
     expect(result.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(result.NODE_EXTRA_CA_CERTS).toBeUndefined();
+    expect(result.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined();
     expect(result.CLAUDE_CODE_EFFORT_LEVEL).toBeUndefined();
     expect(result.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(result.PATH).not.toBe('/from-settings');
@@ -1057,9 +1088,14 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
     const dataDirSpy = spyOn(paths, 'dataDir').mockImplementation(() => TEST_DATA_DIR);
     try {
       let unusableLogin: string | null = null;
-      const env = await buildIsolatedEnvWithFreshOAuth(true, { standIn, onUnusableLogin: reason => { unusableLogin = reason; } });
+      const cliRefreshes: Array<number | undefined> = [];
+      const env = await buildIsolatedEnvWithFreshOAuth(true, {
+        standIn,
+        onUnusableLogin: reason => { unusableLogin = reason; },
+        onCliRefresh: expiresAt => { cliRefreshes.push(expiresAt); },
+      });
       const warnings = warnSpy.mock.calls.map(call => String(call[1]));
-      return { env, warnings, unusableLogin };
+      return { env, warnings, unusableLogin, cliRefreshes };
     } finally {
       dataDirSpy.mockRestore();
       oauthSpy.mockRestore();
@@ -1068,13 +1104,14 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
   }
 
   it('an absent login is a WARN with the reason and the setup-token remedy, and is noted for the notice', async () => {
-    const { env, warnings, unusableLogin } = await spawnWith(absentStore);
+    const { env, warnings, unusableLogin, cliRefreshes } = await spawnWith(absentStore);
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     const warning = warnings.find(message => message.includes(UNREADABLE));
     expect(warning).toContain(absentStore.reason);
     expect(warning).toContain('claude setup-token');
     expect(warning).toContain('CLAUDE_CODE_OAUTH_TOKEN');
     expect(unusableLogin).toBe(absentStore.reason);
+    expect(cliRefreshes).toHaveLength(0);
   });
 
   it('no such WARN when the .env API key stands in for the missing login', async () => {
@@ -1085,10 +1122,32 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
     expect(unusableLogin).toBeNull();
   });
 
+  it('#5250: an old login behind an unreadable keychain is noted, writes no /login marker, and is still left to the CLI', async () => {
+    const lostKeychain: oauthToken.OAuthTokenResult = {
+      kind: 'expired',
+      reason: 'macOS keychain lookup failed for service "Claude Code-credentials" (account=a): x; The Claude Code login in the credential store has expired',
+      keychainLookupFailed: true,
+    };
+    const marker = join(TEST_DATA_DIR, 'oauth-stale.marker');
+    fs.writeFileSync(marker, 'left over from an earlier expiry');
+    const alone = await spawnWith(lostKeychain);
+    expect(alone.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(alone.unusableLogin).toBe(lostKeychain.reason);
+    expect(alone.cliRefreshes).toHaveLength(0);
+    expect(alone.warnings.some(message => message.includes('/login'))).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+
+    // The CLI may still renew the file's login, so a stand-in bills it, not the key.
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-standin\n', { mode: 0o600 });
+    const standIn = await spawnWith(lostKeychain, 'subscription');
+    expect(standIn.env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
   it('an ended login is noted too, and keeps the .env key a subscription stand-in can use', async () => {
     const alone = await spawnWith(endedStore);
     expect(alone.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(alone.unusableLogin).toBe(endedStore.reason);
+    expect(alone.cliRefreshes).toHaveLength(0);
 
     // An ended login has no refresh token left, so the CLI cannot renew it
     // the way it renews a lapsed one: the key it would have billed stays.
@@ -1106,7 +1165,8 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
   });
 
   it('a lapsed (not ended) login is left to the CLI refresh and is not reported', async () => {
-    const { unusableLogin } = await spawnWith({ kind: 'expired', reason: 'The Claude Code login in the credential store has expired', expiresAt: 1 });
+    const { unusableLogin, cliRefreshes } = await spawnWith({ kind: 'expired', reason: 'The Claude Code login in the credential store has expired', expiresAt: 1 });
     expect(unusableLogin).toBeNull();
+    expect(cliRefreshes).toEqual([1]);
   });
 });

@@ -52,7 +52,7 @@ describe('HTTP import preserves observation provenance in supported export shape
     const app = express();
     app.use(express.json());
     new DataRoutes(
-      {} as any, { getSessionStore: () => store, getChromaSync: () => null } as any,
+      {} as any, { getSessionStore: () => store } as any,
       {} as any, {} as any, {} as any, Date.now(),
     ).setupRoutes(app);
     server = await new Promise<Server>(resolve => {

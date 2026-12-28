@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import extension, { extractTextContent, type PiExtensionAPI } from '../../src/integrations/pi-extension/index.js';
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from '../../src/ui/memory-search-contract.js';
+import { _resetRedactionConfigCache } from '../../src/utils/redaction.js';
 
 type Handler = (event: any, context: any) => any;
 let originalFetch: typeof fetch;
 let tempDataDir: string;
 let prevDataDir: string | undefined;
 let prevPiHint: string | undefined;
+let prevRedactEnabled: string | undefined;
 let handlers: Map<string, Handler>;
 let tools: Map<string, any>;
 let calls: Array<{ route: string; url: URL; body?: any }>;
@@ -28,9 +31,12 @@ const useSession = (sid: string, cwd = '/work/project') => {
 beforeEach(() => {
   prevDataDir = process.env.CLAUDE_MEM_DATA_DIR;
   prevPiHint = process.env.CLAUDE_MEM_PI_TOOL_HINT_ENABLED;
+  prevRedactEnabled = process.env.CLAUDE_MEM_REDACT_ENABLED;
   tempDataDir = mkdtempSync(join(tmpdir(), 'cmem-pi-contract-'));
   process.env.CLAUDE_MEM_DATA_DIR = tempDataDir;
   delete process.env.CLAUDE_MEM_PI_TOOL_HINT_ENABLED;
+  delete process.env.CLAUDE_MEM_REDACT_ENABLED;
+  _resetRedactionConfigCache();
   originalFetch = globalThis.fetch;
   handlers = new Map(); tools = new Map(); calls = []; stamp = 100;
   useSession('real-session-id');
@@ -42,13 +48,18 @@ beforeEach(() => {
     calls.push({ route: url.pathname, url, body });
     if (url.pathname === '/api/sessions/native-prompt-capability') return capabilityResponse();
     if (url.pathname === '/api/sessions/init') return initResponse(body);
-    if (url.pathname === '/api/context/inject') return new Response('Useful project memory');
+    if (url.pathname === '/api/context/inject') {
+      const name = url.searchParams.get('headBranch');
+      return new Response(name ? 'memory on ' + name : 'Useful project memory');
+    }
     return Response.json({ content: [{ type: 'text', text: 'Found memory' }] });
   }) as typeof fetch;
   extension({ on: (name, handler) => handlers.set(name, handler), registerTool: tool => tools.set(tool.name, tool) } as PiExtensionAPI);
 });
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  if (prevRedactEnabled === undefined) delete process.env.CLAUDE_MEM_REDACT_ENABLED; else process.env.CLAUDE_MEM_REDACT_ENABLED = prevRedactEnabled;
+  _resetRedactionConfigCache();
   if (prevDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR; else process.env.CLAUDE_MEM_DATA_DIR = prevDataDir;
   if (prevPiHint === undefined) delete process.env.CLAUDE_MEM_PI_TOOL_HINT_ENABLED; else process.env.CLAUDE_MEM_PI_TOOL_HINT_ENABLED = prevPiHint;
   rmSync(tempDataDir, { recursive: true, force: true });
@@ -133,6 +144,83 @@ describe('native Pi capture', () => {
     ]);
     expect(calls.find(call => call.route === '/api/sessions/observations')?.body).toMatchObject({ tool_use_id: 'tool-7', tool_response: 'file text', telemetryToolEpochMs: 1234 });
     expect(calls.at(-1)?.body.last_assistant_message).toBe('The fix works');
+  });
+
+  function piCheckout() {
+    const git = join(tempDataDir, '.git');
+    mkdirSync(join(git, 'refs', 'heads'), { recursive: true });
+    const first = 'a'.repeat(40);
+    const next = 'b'.repeat(40);
+    writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/topic');
+    writeFileSync(join(git, 'refs/heads/topic'), first);
+    writeFileSync(join(git, 'refs/heads/main'), next);
+    return { git, first, next };
+  }
+
+  it('keeps the startup block through commits but reads the current branch for Pi requests and tools', async () => {
+    const { git, first, next } = piCheckout();
+    useSession('checkout', tempDataDir);
+    await emit('session_start');
+    expect((await ask('Compare builds', 'compare')).messages[0].content).toContain('memory on topic');
+    writeFileSync(join(git, 'refs/heads/topic'), next);
+    await request();
+    await tools.get('mem_search').execute('find', { query: 'build' });
+
+    writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/main');
+    expect((await request()).messages[0].content).toContain('memory on main');
+    await tools.get('mem_timeline').execute('around', { anchor: 1 });
+    expect(calls.filter(c => ['/api/context/inject', '/api/search', '/api/timeline'].includes(c.route))
+      .map(({ route, url }) => [route, ...['headRepo', 'headBranch', 'headSha'].map(k => url.searchParams.get(k))]))
+      .toEqual([
+        ['/api/context/inject', tempDataDir, 'topic', first],
+        ['/api/search', tempDataDir, 'topic', next],
+        ['/api/context/inject', tempDataDir, 'main', next],
+        ['/api/timeline', tempDataDir, 'main', next],
+      ]);
+    expect(inits()).toHaveLength(1);
+  });
+
+  it('uses the checkout of the calling tool without an automatic capture session', async () => {
+    const { first } = piCheckout();
+    await tools.get('mem_search').execute('find', { query: 'build' }, undefined, undefined, { cwd: tempDataDir });
+    const query = calls.find(c => c.route === '/api/search')!.url.searchParams;
+    expect([query.get('headRepo'), query.get('headBranch'), query.get('headSha')]).toEqual([tempDataDir, 'topic', first]);
+  });
+
+  it('drops a late Pi context if the checkout changes again during the read', async () => {
+    const { git } = piCheckout();
+    useSession('switch', tempDataDir);
+    await emit('session_start');
+    await ask('Compare builds', 'compare');
+    writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/main');
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+      const response = await fetch(...args);
+      writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/topic');
+      return response;
+    }) as typeof fetch;
+    expect(await request()).toBeUndefined();
+    expect((await request()).messages[0].content).toContain('memory on topic');
+  });
+
+  it('attributes queued Pi successes, failures and summaries before a checkout switch', async () => {
+    const { git, first: sha } = piCheckout();
+    useSession('queued', tempDataDir);
+    await emit('session_start');
+    await ask('Read the file', 'read');
+    const pending = [
+      emit('tool_result', { toolName: 'read', toolCallId: 'ok', content: 'file text' }),
+      emit('message_end', { message: { role: 'toolResult', isError: true, toolName: 'edit', toolCallId: 'err', content: 'failed' } }),
+      emit('agent_end'),
+    ];
+    writeFileSync(join(git, 'HEAD'), 'b'.repeat(40));
+    await Promise.all(pending);
+    expect(calls.filter(c => c.route === '/api/sessions/observations' || c.route === '/api/sessions/summarize')
+      .map(({ route, body }) => [route, body.branch, body.commitSha])).toEqual([
+        ['/api/sessions/observations', 'topic', sha],
+        ['/api/sessions/observations', 'topic', sha],
+        ['/api/sessions/summarize', 'topic', sha],
+      ]);
   });
 
   it('uses actual switched/forked SID and cwd without reusing the previous prompt', async () => {
@@ -235,6 +323,84 @@ describe('native Pi capture', () => {
     ]);
   });
 
+  it('keeps capturing a turn whose prompt was compacted out of the request', async () => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'long-turn');
+    await emit('tool_result', { toolName: 'read', toolCallId: 'before-compaction', content: 'file text' });
+    await emit('message_end', { message: { role: 'assistant', content: 'Reading the file' } });
+    // Pi compacts between two requests of one run: the prompt's entry stays on
+    // the branch, but the request carries a summary in its place.
+    await emit('session_before_compact');
+    branch.push({ type: 'compaction', id: 'compaction-1' });
+    messages = [messages[0], { role: 'compactionSummary', timestamp: ++stamp }];
+    const result = await request();
+    expect(result.messages[0].content).toContain('Useful project memory');
+    await emit('tool_result', { toolName: 'bash', toolCallId: 'after-compaction', content: 'tests pass' });
+    await emit('message_end', { message: { role: 'assistant', content: 'The parser is refactored' } });
+    await emit('agent_end');
+    expect(inits()).toHaveLength(1);
+    expect(calls.filter(call => call.route === '/api/sessions/observations').map(call => call.body.tool_use_id))
+      .toEqual(['before-compaction', 'after-compaction']);
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['The parser is refactored']);
+  });
+
+  it.each(['agent_end', 'session_shutdown'])('summarizes a compacted turn interrupted before its next reply on %s', async (ending: string) => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'interrupted-turn');
+    await emit('message_end', { message: { role: 'assistant', content: 'Reading the file' } });
+    await emit('session_before_compact');
+    branch.push({ type: 'compaction', id: 'compaction-1' });
+    messages = [messages[0], { role: 'compactionSummary', timestamp: ++stamp }];
+    await request();
+    await emit('message_end', { message: { role: 'assistant', content: [], stopReason: 'aborted' } });
+    await emit(ending);
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['Reading the file']);
+  });
+
+  it.each(['error', 'length'])('summarizes the final answer after Pi retries a reply that ended with %s', async (stopReason: string) => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'retried-turn');
+    const failed = { role: 'assistant', content: [], stopReason };
+    await emit('message_end', { message: failed });
+    await emit('agent_end', { messages: [failed] });
+    await request();
+    const answer = { role: 'assistant', content: 'The parser is refactored', stopReason: 'stop' };
+    await emit('message_end', { message: answer });
+    await emit('agent_end', { messages: [answer] });
+    await emit('agent_settled');
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['The parser is refactored']);
+  });
+
+  it('summarizes once when Pi gives up on a failing reply', async () => {
+    await emit('session_start');
+    await ask('Refactor the parser', 'failed-turn');
+    await emit('message_end', { message: { role: 'assistant', content: 'Reading the file', stopReason: 'toolUse' } });
+    const failed = { role: 'assistant', content: [], stopReason: 'error' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await emit('message_end', { message: failed });
+      await emit('agent_end', { messages: [failed] });
+    }
+    expect(calls.some(call => call.route === '/api/sessions/summarize')).toBe(false);
+    await emit('agent_settled');
+    expect(calls.filter(call => call.route === '/api/sessions/summarize').map(call => call.body.last_assistant_message))
+      .toEqual(['Reading the file']);
+  });
+
+  it('keeps a private turn excluded after its prompt is compacted out', async () => {
+    await emit('session_start');
+    initResponse = async () => Response.json({ sessionDbId: 42, skipped: true, reason: 'private' });
+    await ask('<private>secret</private>', 'private-long-turn');
+    branch.push({ type: 'compaction', id: 'compaction-1' });
+    messages = [messages[0], { role: 'compactionSummary', timestamp: ++stamp }];
+    expect(await request()).toBeUndefined();
+    await emit('tool_result', { toolName: 'read', content: 'private result' });
+    await emit('agent_end');
+    expect(calls.filter(call => call.body).map(call => call.route)).toEqual(['/api/sessions/init']);
+  });
+
   it('suppresses all private-turn context and capture, then accepts a public turn', async () => {
     await emit('session_start');
     initResponse = async () => Response.json({ sessionDbId: 42, skipped: true, reason: 'private' });
@@ -255,12 +421,30 @@ describe('native Pi capture', () => {
 
   it('offers progressive recall, validates timeline anchoring, and excludes image data', async () => {
     expect([...tools.keys()]).toEqual(['mem_search', 'mem_timeline', 'mem_get_observations']);
+    expect(tools.get('mem_search').description).toMatch(/Search Claude-Mem first.*mem_timeline.*mem_get_observations/);
     const result = await tools.get('mem_search').execute('id', { query: 'test', limit: 3 });
     expect(result.content[0].text).toBe('Found memory');
     expect(calls.at(-1)?.url.searchParams.get('limit')).toBe('3');
     const invalid = await tools.get('mem_timeline').execute('id', { anchor: 1, query: 'two anchors' });
     expect(invalid.content[0].text).toContain('exactly one');
     expect(extractTextContent([{ type: 'image', data: 'secret' }, { type: 'text', text: 'safe' }])).toBe('safe');
+  });
+
+  it('lets the memory tools wait for the worker keyword fallback, like the MCP search tool', async () => {
+    const timeout = spyOn(AbortSignal, 'timeout');
+    try {
+      for (const [name, params] of [
+        ['mem_search', { query: 'test' }],
+        ['mem_timeline', { query: 'test' }],
+        ['mem_get_observations', { ids: [1] }],
+      ] as const) {
+        timeout.mockClear();
+        await tools.get(name).execute('id', params);
+        expect(timeout).toHaveBeenCalledWith(MEMORY_SEARCH_CALLER_TIMEOUT_MS);
+      }
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('distinguishes equal text in distinct native entries even when their timestamps are equal', async () => {
@@ -545,5 +729,63 @@ describe('native Pi capture', () => {
     await emit('before_agent_start', { prompt: 'next', systemPrompt: 'Base prompt' });
     const afterReset = await request();
     expect(afterReset?.messages[0].content ?? '').not.toContain('<claude-mem-tool-hint>');
+  });
+
+  it('redacts secrets in persisted tool-result observations before posting', async () => {
+    process.env.CLAUDE_MEM_REDACT_ENABLED = 'true';
+    _resetRedactionConfigCache();
+    await emit('session_start');
+    await ask('read the file', 'user-redact');
+    const secret = 'sk-ant-1234567890abcdef1234567890ABCDEF';
+    await emit('tool_result', {
+      toolName: 'read',
+      toolCallId: 'redact-1',
+      input: { path: 'x.ts' },
+      isError: false,
+      content: `file content with key ${secret}`,
+    });
+    const observations = calls.filter(call => call.route === '/api/sessions/observations').map(call => call.body);
+    expect(observations).toHaveLength(1);
+    expect(observations[0].tool_response).not.toContain(secret);
+    expect(observations[0].tool_response).toContain("<redacted type='anthropic_key'/>");
+  });
+
+  it("scopes injected context to Pi's own memory by default", async () => {
+    // The worker filters observations by the platform that recorded them, so
+    // the source parameter decides what a session can see. Pi must ask for its
+    // own source unless the user opted into every source (#4251).
+    const originalAllSources = process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    writeFileSync(join(tempDataDir, 'settings.json'), JSON.stringify({}));
+    try {
+      await emit('session_start');
+      const inject = calls.find(call => call.route === '/api/context/inject');
+      expect(inject).toBeDefined();
+      expect(inject!.url.searchParams.get('platform_source')).toBe('pi');
+    } finally {
+      if (originalAllSources === undefined) delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+      else process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES = originalAllSources;
+    }
+  });
+
+  it('injects context from every source when CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES is true', async () => {
+    // The Claude Code hook path, the OpenCode plugin and the OMP hook honor
+    // this switch; the Pi extension must too, or a user who moves between
+    // harnesses sees their earlier memories disappear. The settings file is
+    // the switch under test, so the env var is cleared first.
+    const originalAllSources = process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+    writeFileSync(join(tempDataDir, 'settings.json'), JSON.stringify({
+      CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: 'true',
+    }));
+    try {
+      await emit('session_start');
+      const inject = calls.find(call => call.route === '/api/context/inject');
+      expect(inject).toBeDefined();
+      expect(inject!.url.searchParams.get('platform_source')).toBeNull();
+    } finally {
+      if (originalAllSources === undefined) delete process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES;
+      else process.env.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES = originalAllSources;
+    }
   });
 });

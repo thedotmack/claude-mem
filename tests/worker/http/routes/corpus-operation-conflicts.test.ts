@@ -1,8 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import type { Server } from 'node:http';
 import { CorpusRoutes } from '../../../../src/services/worker/http/routes/CorpusRoutes.js';
+import { CorpusStore } from '../../../../src/services/worker/knowledge/CorpusStore.js';
+import { CorpusBuilder } from '../../../../src/services/worker/knowledge/CorpusBuilder.js';
+import { SearchOrchestrator } from '../../../../src/services/worker/search/SearchOrchestrator.js';
+import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
+import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -24,6 +30,7 @@ function storeFixture(caseInsensitive = false) {
   const rows = new Map<string, any>([['alpha', corpus('alpha')], ['beta', corpus('beta')]]);
   const key = (name: string) => caseInsensitive ? name.trim().toLowerCase() : name.trim();
   return {
+    exists: (name: string) => rows.has(key(name)),
     read: (name: string) => structuredClone(rows.get(key(name)) ?? null),
     write: (value: any) => { rows.set(key(value.name), structuredClone(value)); },
     delete: (name: string) => rows.delete(key(name)),
@@ -44,6 +51,36 @@ const post = (url: string, body = {}, signal?: AbortSignal) => fetch(url, {
 });
 
 describe('corpus operations preserve one another', () => {
+  it('refuses a second create and preserves the primed corpus and its original filter', async () => {
+    const store = new CorpusStore();
+    const name = 'create-conflict-' + randomUUID();
+    const sessions = new SessionStore(':memory:');
+    const session = sessions.createSDKSession('create-conflict', 'first', 'seed');
+    sessions.ensureMemorySessionIdRegistered(session, 'memory-create-conflict');
+    const { id } = sessions.storeObservation('memory-create-conflict', 'first', {
+      type: 'discovery', title: 'Saved evidence', subtitle: null, narrative: 'A finding',
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 1);
+    const search = new SearchOrchestrator(new SessionSearch(sessions.db), sessions, null);
+    const builder = new CorpusBuilder(sessions, search, store);
+    const { server, url } = await serve(new CorpusRoutes(store, builder, {} as any));
+    try {
+      const create = (project: string) => post(url + '/api/corpus', { name, project });
+      assert.equal((await create('first')).status, 200);
+      const primed = { ...store.read(name)!, session_id: 'saved-session' };
+      assert.deepEqual(primed.observations.map(row => row.id), [id]);
+      store.write(primed);
+      const duplicate = await create('second');
+      assert.equal(duplicate.status, 409);
+      assert.equal((await duplicate.json() as any).code, 'CORPUS_ALREADY_EXISTS');
+      assert.deepEqual(store.read(name), primed);
+    } finally {
+      store.delete(name);
+      await close(server);
+      sessions.close();
+    }
+  });
+
   it('keeps differently cased aliases in the same operation on case-insensitive volumes', async () => {
     // Filesystem case sensitivity is a volume property, not an OS property:
     // this models the default macOS volume even when the test runs on Linux.
@@ -115,9 +152,50 @@ describe('corpus operations preserve one another', () => {
     } finally { await close(server); }
   });
 
+  it('caps concurrent corpus agent calls across names at the agent limit, and leaves builds out of it', async () => {
+    const store = storeFixture();
+    ['gamma', 'delta'].forEach(name => store.write(corpus(name)));
+    const enteredAll = deferred(); const release = deferred();
+    let entered = 0;
+    const agent = { prime: async (value: any) => {
+      if (++entered === 2) enteredAll.resolve();
+      await release.promise;
+      store.write({ ...value, session_id: 'primed' }); return 'primed';
+    } };
+    const builder = { build: async (name: string) => corpus(name) };
+    const routes = new CorpusRoutes(store as any, builder as any, agent as any, { maxConcurrentAgentCalls: 2 });
+    const { server, url } = await serve(routes);
+    const first = post(url + '/api/corpus/alpha/prime');
+    const second = post(url + '/api/corpus/beta/prime');
+    try {
+      await enteredAll.promise;
+      const third = await post(url + '/api/corpus/gamma/prime');
+      assert.equal(third.status, 429);
+      const refusal = await third.json() as any;
+      assert.equal(refusal.code, 'CORPUS_CAPACITY');
+      assert.match(refusal.error, /CLAUDE_MEM_MAX_CONCURRENT_AGENTS \(2\)/);
+      assert.equal(third.headers.get('retry-after'), null);
+      // A rebuild only filters saved observations, so it is not an agent call.
+      assert.equal((await post(url + '/api/corpus/delta/rebuild')).status, 200);
+      release.resolve();
+      assert.equal((await first).status, 200);
+      assert.equal((await second).status, 200);
+      assert.equal((await post(url + '/api/corpus/gamma/prime')).status, 200);
+      assert.equal((await post(url + '/api/corpus/delta/prime')).status, 200);
+    } finally {
+      release.resolve(); await Promise.allSettled([first, second]); await close(server);
+    }
+  });
+
   it('keeps a disconnected build admitted until its actual work settles', async () => {
     const store = storeFixture(); const entered = deferred(); const release = deferred();
-    const builder = { build: async () => { entered.resolve(); await release.promise; return corpus('alpha', 2); } };
+    store.delete('alpha');
+    const builder = { build: async () => {
+      entered.resolve(); await release.promise;
+      const saved = corpus('alpha', 2);
+      store.write(saved);
+      return saved;
+    } };
     const agent = { prime: async () => 'ok' };
     const routes = new CorpusRoutes(store as any, builder as any, agent as any);
     const { server, url } = await serve(routes);

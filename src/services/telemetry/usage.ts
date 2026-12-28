@@ -149,6 +149,84 @@ export function corpusUsageProperties(input: CorpusUsageInput): Record<string, s
   return props;
 }
 
+/**
+ * How one per-prompt top-of-mind question ended, as the worker's ask route
+ * decides it (TopOfMindRoutes.ts). A closed list:
+ * - answered: matches were shown
+ * - no_match: the model answered and nothing fit
+ * - timed_out: the prompt's budget ran out before an answer
+ * - cancelled: the prompt hook stopped waiting before the budget ran out
+ * - error: the provider failed, is held, has no one-shot path, or the answer was not the JSON asked for
+ * - skipped_budget: the hook's budget left nothing after the reply margin, so no model was asked
+ * - missed: nothing fit and the prompt asked for a job no how-to node covers (recorded for layer 3)
+ */
+export const TOP_OF_MIND_ASK_OUTCOMES = ['answered', 'no_match', 'timed_out', 'cancelled', 'error', 'skipped_budget', 'missed'] as const;
+
+/** How the question was asked: forked from the primed corpus, a one-shot, the short layout, the API corpus prefix, or not at all. */
+export const TOP_OF_MIND_ASK_PATHS = ['fork', 'one_shot', 'short', 'api', 'none'] as const;
+/** Who pays for the tokens, as a closed set: never a model name or a key. */
+export const TOP_OF_MIND_PROVIDERS = ['claude_plan', 'claude_api_key', 'openrouter', 'cmem', 'openai_compatible', 'gemini', 'codex', 'other', 'none'] as const;
+/** Why a question had no answer, as a closed set. */
+export const TOP_OF_MIND_ERROR_REASONS = ['provider_held', 'no_path', 'no_api_target', 'call_failed', 'fork_failed', 'unparseable', 'no_head', 'none'] as const;
+
+/** What the route knows of one question beyond its outcome: the path, the provider, the reason and the tokens. */
+export interface TopOfMindAskTelemetry {
+  path?: string;
+  provider?: string | null;
+  reason?: string;
+  usage?: { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; ttftMs?: number };
+  noteChars?: number;
+}
+export type TopOfMindAskOutcome = (typeof TOP_OF_MIND_ASK_OUTCOMES)[number];
+
+/**
+ * Wait bands, upper bound exclusive. Every event carries all of them (one is 1,
+ * the rest 0), so the daily sum is a count per band and the spread of the wait
+ * survives the rollup, not only its average.
+ */
+const TOP_OF_MIND_WAIT_BANDS: ReadonlyArray<readonly [number, string]> = [
+  [1_000, 'wait_under_1s'],
+  [2_000, 'wait_1_to_2s'],
+  [3_000, 'wait_2_to_3s'],
+  [5_000, 'wait_3_to_5s'],
+  [10_000, 'wait_5_to_10s'],
+  [Number.POSITIVE_INFINITY, 'wait_10s_plus'],
+];
+export const TOP_OF_MIND_WAIT_BAND_KEYS: readonly string[] = TOP_OF_MIND_WAIT_BANDS.map(([, key]) => key);
+
+/**
+ * Properties for one `top_of_mind_asked` event: the outcome, how long the
+ * question took, and how many lines were shown. The prompt, the rules and
+ * tools, their ids, the project and the session are not parameters here, so
+ * they cannot be sent.
+ */
+export function topOfMindAskProperties(
+  outcome: TopOfMindAskOutcome,
+  durationMs: number,
+  shownCount = 0,
+  trace: TopOfMindAskTelemetry = {},
+): Record<string, string | number> {
+  const duration = Math.max(0, Math.round(finite(durationMs) ? durationMs : 0));
+  const shown = finite(shownCount) ? Math.min(3, Math.max(0, Math.round(shownCount))) : 0;
+  const props: Record<string, string | number> = { outcome, duration_ms: duration, shown_count: shown };
+  const band = TOP_OF_MIND_WAIT_BANDS.find(([below]) => duration < below)![1];
+  for (const key of TOP_OF_MIND_WAIT_BAND_KEYS) props[key] = key === band ? 1 : 0;
+  const oneOf = <T extends string>(values: readonly T[], value: unknown, fallback: T): T =>
+    typeof value === 'string' && (values as readonly string[]).includes(value) ? value as T : fallback;
+  const count = (value: number | undefined) => finite(value) ? Math.max(0, Math.round(value)) : 0;
+  props.ask_path = oneOf(TOP_OF_MIND_ASK_PATHS, trace.path, 'none');
+  props.provider = oneOf(TOP_OF_MIND_PROVIDERS, trace.provider, trace.provider ? 'other' : 'none');
+  props.error_reason = oneOf(TOP_OF_MIND_ERROR_REASONS, trace.reason, 'none');
+  props.input_tokens = count(trace.usage?.inputTokens);
+  props.cache_read_tokens = count(trace.usage?.cacheReadTokens);
+  props.cache_write_tokens = count(trace.usage?.cacheWriteTokens);
+  // A fork that read nothing from the cache paid for the whole corpus again.
+  props.cache_cold = props.ask_path === 'fork' && trace.usage !== undefined && props.cache_read_tokens === 0 ? 1 : 0;
+  props.ttft_ms = count(trace.usage?.ttftMs);
+  props.note_chars = count(trace.noteChars);
+  return props;
+}
+
 /** MCP tools the server advertises. Anything else collapses to `other`. */
 export const MCP_TOOL_FEATURES = [
   'work_state_write', 'dumb_search', 'save_memory', 'important_workflow', 'search', 'timeline',
@@ -156,7 +234,7 @@ export const MCP_TOOL_FEATURES = [
   'team_brief', 'team_search', 'session_start_context', 'observation_add', 'observation_record_event',
   'observation_search', 'observation_context', 'observation_generation_status', 'smart_search',
   'smart_unfold', 'smart_outline', 'build_corpus', 'list_corpora', 'prime_corpus', 'query_corpus',
-  'rebuild_corpus', 'reprime_corpus',
+  'rebuild_corpus', 'reprime_corpus', 'repo_index_trace', 'top_of_mind', 'top_of_mind_mark',
 ] as const;
 
 const MCP_TOOL_FEATURE_SET = new Set<string>(MCP_TOOL_FEATURES);
@@ -184,7 +262,7 @@ const CLI_SKIP = new Set([
 
 const CLI_COMMANDS = new Set([
   'repair', 'stop', 'restart', 'status', 'doctor', 'prune', 'teambrain', 'server',
-  'antigravity-cli', 't3code', 'pi', 'gemini', 'kimi', 'hermes', 'imessage', 'aider',
+  'antigravity-cli', 't3code', 'pi', 'gemini', 'kimi', 'hermes', 'imessage', 'gbrain', 'me', 'aider',
   'devin', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'grok', 'worker', 'search', 'mcp', 'adopt',
   'project', 'cleanup', 'backup', 'restore', 'transcript', 'memory', 'messages', 'sync', 'import',
 ]);
@@ -225,6 +303,9 @@ export function workerFeature(method: string, path: string): string | null {
   if (verb === 'POST' && route === '/api/memory/ingest') return 'memory_ingest';
   if (verb === 'POST' && route === '/api/import') return 'memory_import';
   if (verb === 'POST' && route === '/api/backup/run') return 'backup';
+  if (verb === 'POST' && (route === '/api/repo-index/decisions' || route === '/api/repo-index/pin-observation')) return 'repo_index_decision';
+  if (verb === 'POST' && (route === '/api/repo-index/enroll' || route === '/api/repo-index/unenroll')) return 'repo_index_manage';
+  if (verb === 'POST' && route === '/api/repo-index/preview') return 'repo_index_preview';
   if (verb === 'POST' && route === '/api/dedup/scan') return 'dedup_scan';
   if (verb === 'POST' && /^\/api\/dedup\/candidates\/[^/]+\/resolve$/.test(route)) return 'dedup_resolve';
   if (verb === 'POST' && route === '/api/projects/merge') return 'project_merge';

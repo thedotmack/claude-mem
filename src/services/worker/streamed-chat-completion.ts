@@ -37,6 +37,15 @@ import { logger } from '../../utils/logger.js';
 export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 90_000;
 
 /**
+ * Ceiling on a non-streamed success body. The reply is one chat completion; a
+ * real one is far under this, and an endpoint that answers 200 with a huge body
+ * must not be buffered whole. The error path already caps at
+ * MAX_ERROR_BODY_BYTES, but that is a head-only classifier bound, too small for
+ * a real completion, so the success path gets its own, larger cap.
+ */
+export const MAX_SUCCESS_BODY_BYTES = 32 * 1024 * 1024;
+
+/**
  * The streamed request's idle window, resolved like every other CLAUDE_MEM_*
  * setting — CLAUDE_MEM_LLM_STREAM_IDLE_TIMEOUT_MS in the environment first,
  * then ~/.claude-mem/settings.json, then the default — and on every call, so a
@@ -271,8 +280,13 @@ async function openExchange(
   }
 }
 
-/** Read a non-streamed body: capped for an error, whole for a JSON reply. */
-async function readBodyText(chunks: AsyncIterable<Uint8Array>, maxBytes: number): Promise<string> {
+/**
+ * Read a non-streamed body, up to `maxBytes`. An error body is a classifier
+ * head, so stopping at the cap is expected. A success body is not: the result
+ * says `truncated` when the cap stopped it before the stream ended, and the
+ * caller refuses that reply instead of parsing a partial JSON document.
+ */
+async function readBodyText(chunks: AsyncIterable<Uint8Array>, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
   const decoder = new TextDecoder();
   let text = '';
   let bytesRead = 0;
@@ -281,9 +295,11 @@ async function readBodyText(chunks: AsyncIterable<Uint8Array>, maxBytes: number)
     const part = chunk.byteLength > remainingBytes ? chunk.subarray(0, remainingBytes) : chunk;
     bytesRead += part.byteLength;
     text += decoder.decode(part, { stream: true });
-    if (bytesRead >= maxBytes) break;
+    // Leaving the loop cancels the rest of the body. Only the success path
+    // treats `truncated` as a failure (see sendChatCompletion).
+    if (bytesRead >= maxBytes) return { text: text + decoder.decode(), truncated: true };
   }
-  return text + decoder.decode();
+  return { text: text + decoder.decode(), truncated: false };
 }
 
 /**
@@ -318,8 +334,11 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
     }
 
     let bodyText: string;
+    let successBodyCapped = false;
     try {
-      bodyText = await readBodyText(opened.chunks, opened.ok ? Number.POSITIVE_INFINITY : MAX_ERROR_BODY_BYTES);
+      const read = await readBodyText(opened.chunks, opened.ok ? MAX_SUCCESS_BODY_BYTES : MAX_ERROR_BODY_BYTES);
+      bodyText = read.text;
+      successBodyCapped = opened.ok && read.truncated;
     } catch (readError: unknown) {
       // A successful non-streaming response already establishes the billed
       // call, even if cancellation stops us reading its usage.
@@ -327,6 +346,17 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
       if (request.signal.aborted) throw readError;
       if (!opened.ok) throw classifyHttpError({ status: opened.status, bodyText: '', headers: opened.headers, cause: asError(readError) });
       throw outputFailure(`${request.label} response body could not be read: ${asError(readError).message}`, readError);
+    }
+
+    // readBodyText stops at the cap; a success body at or above it is not a real
+    // completion, so refuse it as an output failure (the send was billed) rather
+    // than let JSON.parse fail on the truncated tail.
+    if (successBodyCapped) {
+      request.onBilledFailure?.();
+      throw outputFailure(
+        `${request.label} response body is too large (over ${MAX_SUCCESS_BODY_BYTES} bytes)`,
+        new Error(`body exceeded ${MAX_SUCCESS_BODY_BYTES} bytes`),
+      );
     }
 
     if (streamThisSend && isStreamingFieldRefusal(opened.status, bodyText)) {
@@ -382,6 +412,7 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
   let finishReason: string | undefined;
   let usage: Record<string, unknown> | undefined;
   let model: string | undefined;
+  let fallbackModel: string | undefined;
   let id: string | undefined;
   let sawDone = false;
 
@@ -410,8 +441,17 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
       if (chunk === null || typeof chunk !== 'object') continue;
 
       if (id === undefined && typeof chunk.id === 'string' && chunk.id) id = chunk.id;
-      if (model === undefined && typeof chunk.model === 'string' && chunk.model) model = chunk.model;
-      if (chunk.usage && typeof chunk.usage === 'object') usage = chunk.usage as Record<string, unknown>;
+      const chunkUsage = chunk.usage && typeof chunk.usage === 'object' ? chunk.usage as Record<string, unknown> : undefined;
+      if (chunkUsage) usage = chunkUsage;
+      const chunkModel = typeof chunk.model === 'string' && chunk.model ? chunk.model : undefined;
+      if (chunkModel) {
+        const carriesReply = (Array.isArray(chunk.choices) && chunk.choices.length > 0) || chunkUsage !== undefined;
+        if (carriesReply) {
+          if (model === undefined) model = chunkModel;
+        } else if (fallbackModel === undefined) {
+          fallbackModel = chunkModel;
+        }
+      }
 
       if (chunk.error) {
         const errorCode = chunk.error.code;
@@ -454,7 +494,7 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
     }
   } catch (streamError: unknown) {
     if (outputStarted || usage || paidSendOutcomeOf(streamError) === 'output_failure') {
-      request.onBilledFailure?.(usage, model);
+      request.onBilledFailure?.(usage, model ?? fallbackModel);
     }
     if (streamError instanceof ClassifiedProviderError) throw streamError;
     if (request.signal.aborted) throw streamError;
@@ -464,23 +504,24 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
   // A server that closes without `[DONE]` but after a finish_reason finished
   // its reply; one that closes before either broke off.
   if (!sawDone && finishReason === undefined) {
-    if (outputStarted || usage) request.onBilledFailure?.(usage, model);
+    if (outputStarted || usage) request.onBilledFailure?.(usage, model ?? fallbackModel);
     throw transportFailure(new Error('stream ended before the reply finished'), outputStarted, opened, request);
   }
 
   // Some OpenAI-compatible servers ignore stream_options.include_usage. The
   // reply is still good; token counts and cost are just unknown (never estimated).
+  const servedModel = model ?? fallbackModel;
   if (!usage && !endpointsWarnedForMissingStreamUsage.has(request.url)) {
     endpointsWarnedForMissingStreamUsage.add(request.url);
     logger.warn('SDK', `${request.label} streamed reply carried no usage chunk; token counts and cost for this endpoint are not recorded`, {
       url: request.url,
-      ...(model ? { model } : {}),
+      ...(servedModel ? { model: servedModel } : {}),
     });
   }
 
   return {
     ...(id ? { id } : {}),
-    ...(model ? { model } : {}),
+    ...(servedModel ? { model: servedModel } : {}),
     choices: [{
       message: { role: 'assistant', content },
       ...(finishReason ? { finish_reason: finishReason } : {}),

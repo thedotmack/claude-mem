@@ -830,10 +830,15 @@ describe('prune diagnostics (#6349)', () => {
   it('npx claude-mem prune prints the reason for each version it removes or would remove', () => {
     scratch = mkdtempSync(join(tmpdir(), 'claude-mem-prune-6349-command-'));
     const root = join(scratch, 'cache');
+    const npmCacheIsolated = join(scratch, 'npm-cache-isolated');
+    const npxKeepMe = join(npmCacheIsolated, '_npx', 'keep-me', 'node_modules', 'claude-mem');
+    mkdirSync(npxKeepMe, { recursive: true });
+    writeFileSync(join(npxKeepMe, 'package.json'), '{"name":"claude-mem","version":"17.3.3"}');
     for (const version of ['13.20.0', '13.24.0', '13.25.0', '13.26.0']) mkdirSync(join(root, version), { recursive: true });
     writeFileSync(join(root, '13.20.0', '.orphaned_at'), String(Date.now()));
     const dead = exitedPid();
     writeHostInUseRecord(root, '13.20.0', dead);
+    const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'npm_config_cache'));
     const run = (args: string[]): string => {
       const script = `
         import { mock } from 'bun:test';
@@ -852,7 +857,11 @@ describe('prune diagnostics (#6349)', () => {
         await runPruneCommand(${JSON.stringify(args)});
       `;
       const child = spawnSync(process.execPath, ['--eval', script], {
-        env: { ...process.env, CLAUDE_MEM_DATA_DIR: join(scratch!, 'data'), CLAUDE_CONFIG_DIR: join(scratch!, 'claude'), NO_COLOR: '1' },
+        env: {
+          ...baseEnv,
+          CLAUDE_MEM_DATA_DIR: join(scratch!, 'data'), CLAUDE_CONFIG_DIR: join(scratch!, 'claude'), NO_COLOR: '1',
+          npm_config_cache: npmCacheIsolated, NPM_CONFIG_CACHE: npmCacheIsolated,
+        },
         encoding: 'utf8', timeout: 10_000,
       });
       expect(child.status, child.stderr).toBe(0);
@@ -861,10 +870,13 @@ describe('prune diagnostics (#6349)', () => {
 
     const preview = run(['--dry-run']);
     expect(preview).toContain(`Would remove: 13.24.0 (superseded), 13.20.0 (orphaned; .in_use pid ${dead} process-exited)`);
+    expect(preview).not.toContain('Npx cache root');
     expect(existsSync(join(root, '13.20.0'))).toBe(true);
 
     const removal = run([]);
     expect(removal).toContain(`Removed:   13.24.0 (superseded), 13.20.0 (orphaned; .in_use pid ${dead} process-exited)`);
+    expect(removal).not.toContain('Npx cache root');
     expect(existsSync(join(root, '13.20.0'))).toBe(false);
+    expect(existsSync(join(npmCacheIsolated, '_npx', 'keep-me'))).toBe(true);
   });
 });

@@ -97,9 +97,9 @@ export async function localChatObserver(requestedModel?: string, timeoutsMs = OL
       (info.capabilities && !info.capabilities.includes('completion'))) continue;
     return {
       model,
-      async observe(system, evidence) {
+      async observe(system, evidence, format) {
         const result = await request<{ response: string; done: boolean; done_reason?: string }>('/api/generate', {
-          model, system, prompt: evidence, stream: false,
+          model, system, prompt: evidence, stream: false, format,
           options: { temperature: 0, num_predict: NUM_PREDICT, num_ctx: NUM_CTX },
         }, timeoutsMs.generate);
         if (typeof result.response !== 'string') throw new Error('Local Ollama returned an invalid response.');

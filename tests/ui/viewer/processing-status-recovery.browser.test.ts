@@ -6,7 +6,7 @@ import {
 
 failOnCiWithoutChrome('CI requires Chrome for processing-status recovery tests');
 
-for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
+for (const scenario of ['focus', 'reconnect', 'stale-response', 'no-polling'] as const) {
   (chromeExecutablePath ? it : it.skip)(`viewer reconciles processing status: ${scenario}`, async () => {
     let finish!: (result: any) => void;
     const result = new Promise<any>(resolve => { finish = resolve; });
@@ -15,6 +15,12 @@ for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
       import {createRoot} from 'react-dom/client';
       import {useSSE} from './src/ui/viewer/hooks/useSSE';
       let stream, release, requested=false, settled=false, reads=0;
+      const intervals=[];
+      const nativeInterval=window.setInterval.bind(window);
+      window.setInterval=(callback,delay,...args)=>{
+        if(typeof callback==='function') intervals.push(()=>callback(...args));
+        return nativeInterval(callback,delay,...args);
+      };
       window.EventSource=class { constructor(){stream=this;} close(){} };
       const originalFetch=window.fetch.bind(window);
       window.fetch=async (url,options)=>{
@@ -40,6 +46,16 @@ for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
         if(${JSON.stringify(scenario)}==='stale-response'){
           emit(false);release();await wait(()=>settled);
           await new Promise(resolve=>setTimeout(resolve,50));
+        }else if(${JSON.stringify(scenario)}==='no-polling'){
+          await wait(()=>current().processing===false);
+          emit(true);await wait(()=>current().processing===true);
+          const before=reads;
+          // Exercise every recurring callback without waiting for wall time.
+          for(const tick of intervals)tick();
+          await new Promise(resolve=>setTimeout(resolve,50));
+          if(reads!==before)throw Error('Idle timer fetched processing status');
+          if(!current().processing)throw Error('Timer overwrote live status');
+          emit(false);await wait(()=>current().processing===false);
         }else{
           await wait(()=>current().processing===false);
           emit(true);await wait(()=>current().processing===true);
@@ -63,7 +79,7 @@ for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
       const actual = await withTimeout(result, 30000, 'Processing-status browser did not finish');
       expect(actual.error).toBeUndefined();
       expect(actual.status).toEqual({ processing: false });
-      if (scenario !== 'stale-response') expect(actual.reads).toBeGreaterThan(1);
+      if (scenario === 'focus' || scenario === 'reconnect') expect(actual.reads).toBeGreaterThan(1);
     } finally {
       await chrome?.close();
       server.stop(true);

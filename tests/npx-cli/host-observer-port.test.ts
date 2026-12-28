@@ -161,6 +161,33 @@ describe('host observer port resolution', () => {
     }
   });
 
+  it('finds an observer that only answers /v1/chat/completions', async () => {
+    const requests: string[] = [];
+    const completionsOnly = http.createServer((req, res) => {
+      requests.push(`${req.method} ${req.url}`);
+      if (req.url !== '/v1/chat/completions') {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'not found' } }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ object: 'chat.completion', choices: [{ message: { role: 'assistant', content: 'pong' } }] }));
+    });
+    try {
+      expect(await probeHostObserverPort(await listen(completionsOnly))).toBe('observer');
+      expect(requests).toEqual(['GET /v1/models', 'POST /v1/chat/completions']);
+    } finally {
+      await close(completionsOnly);
+    }
+  });
+
+  it('reports a port nothing listens on as free', async () => {
+    const released = http.createServer();
+    const port = await listen(released);
+    await close(released);
+    expect(await probeHostObserverPort(port)).toBe('free');
+  });
+
   it('treats HTTP 503 error-shaped payloads as occupied and never persists them', async () => {
     // spawnSync(curl) blocks this process, so the occupied listener must live
     // in a child. Otherwise the install-time probe never sees HTTP status.

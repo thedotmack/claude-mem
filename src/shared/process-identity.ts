@@ -222,7 +222,7 @@ function captureWindowsStartToken(pid: number, bypassCache = false): string | nu
 
   // A failed read of our own PID is not cached: one slow CIM query would
   // otherwise make every self-read in the next TTL return null — including the
-  // Chroma writer lock's, which then persists a token-less lock (#4239).
+  // process identity checks that depend on the start token.
   if (token !== null || pid !== process.pid) {
     windowsStartTokenCache.set(pid, { token, capturedAtMs: Date.now() });
   }
@@ -304,6 +304,51 @@ function readStartToken(pid: number, bypassCache: boolean): string | null {
  */
 export function captureProcessStartToken(pid: number): string | null {
   return readStartToken(pid, false);
+}
+
+// USER_HZ, the unit of /proc/<pid>/stat's starttime: 100 on every architecture Bun and Node ship for.
+const LINUX_CLOCK_TICKS_PER_SECOND = 100;
+
+/**
+ * The moment a start token names, in ms since the epoch, or null when it cannot be told.
+ * `linuxBootTimeSeconds` is `btime` from /proc/stat; a Linux token counts from it.
+ */
+export function startTokenToEpochMs(
+  token: string,
+  platform: NodeJS.Platform,
+  linuxBootTimeSeconds: number | null = null,
+): number | null {
+  if (platform === 'linux') {
+    if (linuxBootTimeSeconds === null || !/^\d+$/.test(token)) return null;
+    return (linuxBootTimeSeconds + Number(token) / LINUX_CLOCK_TICKS_PER_SECOND) * 1000;
+  }
+  if (platform === 'win32') {
+    // CIM's CreationDate, printed in the system's time zone, which Date reads it back in.
+    const match = token.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.(\d{3})/);
+    if (!match) return null;
+    const [year, month, day, hour, minute, second, ms] = match.slice(1).map(Number) as [number, number, number, number, number, number, number];
+    return new Date(year, month - 1, day, hour, minute, second, ms).getTime();
+  }
+  return isUtcPinnedStartToken(token) ? parseLstartWallClockMs(token.slice(UTC_START_TOKEN_PREFIX.length)) : null;
+}
+
+function readLinuxBootTimeSeconds(): number | null {
+  try {
+    const match = readFileSync('/proc/stat', 'utf-8').match(/^btime (\d+)$/m);
+    return match ? Number(match[1]) : null;
+  } catch (error: unknown) {
+    logger.debug('SYSTEM', 'Could not read the boot time from /proc/stat', {
+      error: error instanceof Error ? error.message : String(error)
+    });
+    return null;
+  }
+}
+
+/** When `pid` started, in ms since the epoch, or null when it cannot be read. */
+export function captureProcessStartTimeMs(pid: number): number | null {
+  const token = readStartToken(pid, true);
+  if (token === null) return null;
+  return startTokenToEpochMs(token, process.platform, process.platform === 'linux' ? readLinuxBootTimeSeconds() : null);
 }
 
 /**
@@ -391,8 +436,8 @@ export function isSameProcess(pid: number, snapshotToken: string | null): boolea
 }
 
 /**
- * A fail-closed identity check for test cleanup of already snapshotted
- * children. Unlike isSameProcess, an uncapturable current token fails the
+ * A fail-closed identity check, for killProcessTree's requireStartToken and
+ * test cleanup of already snapshotted children. Unlike isSameProcess, an uncapturable current token fails the
  * match (nothing to certify). Every readable token runs through
  * isSameProcessStartToken, so all token comparisons share one rule (#5311).
  */

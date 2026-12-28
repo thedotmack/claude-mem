@@ -31,18 +31,28 @@ import { DEFAULT_LLM_TIMEOUT_MS, SettingsDefaultsManager } from '../../shared/Se
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { FIELD_OPTIMIZE_TIMEOUT_MS } from './field-optimizer.js';
 
+// The three HTTP-date forms (RFC 9110 5.6.7): IMF-fixdate, RFC 850 and asctime.
+// A partial value such as "Mon, 01" must not reach Date.parse, which reads it as a 2001 date.
+const IMF_FIXDATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const RFC850_DATE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2}(?:\d{2})? \d{2}:\d{2}:\d{2} GMT$/;
+const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/;
+
 /**
  * Parse Retry-After header (seconds or HTTP-date).
  * Returns ms or undefined.
  */
 export function parseRetryAfterMs(value: string | null): number | undefined {
-  if (!value) return undefined;
-  const seconds = Number(value);
-  const milliseconds = seconds * 1000;
-  if (Number.isFinite(milliseconds) && seconds >= 0) {
-    return Math.floor(milliseconds);
+  const text = value?.trim();
+  if (!text) return undefined;
+  // Delay-seconds is plain digits. Number() alone also reads "", "0x10" and "1e3",
+  // and Date.parse() reads "-1" as a date in 2001, which became a 0 ms (immediate) retry.
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const milliseconds = Number(text) * 1000;
+    return Number.isFinite(milliseconds) ? Math.floor(milliseconds) : undefined;
   }
-  const dateMs = Date.parse(value);
+  if (![IMF_FIXDATE, RFC850_DATE, ASCTIME_DATE].some((form) => form.test(text))) return undefined;
+  // HTTP asctime omits the zone but still means UTC (RFC 9110 §5.6.7).
+  const dateMs = Date.parse(text.endsWith(' GMT') ? text : `${text} GMT`);
   if (!Number.isNaN(dateMs)) {
     const delta = dateMs - Date.now();
     return delta > 0 ? delta : 0;
@@ -332,7 +342,8 @@ export async function withRetry<T>(
     if (options.abortSignal?.aborted) {
       throw new Error('Aborted');
     }
-    if (budget && !budget.hasRemainingPaidSend()) {
+    const releaseUnbilledSend = budget?.reservePaidSend();
+    if (budget && !releaseUnbilledSend) {
       throw new ClassifiedProviderError(
         `${opts.label ?? 'Request'} not sent: this batch already made ${budget.spentPaidSends} paid sends`,
         {
@@ -356,9 +367,7 @@ export async function withRetry<T>(
     options.abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
     try {
-      const result = await fn(attemptController.signal);
-      budget?.recordPaidSend();
-      return result;
+      return await fn(attemptController.signal);
     } catch (err: unknown) {
       lastError = err;
       if (isClassified(err) && clientAttemptId && !err.clientAttemptId) {
@@ -374,7 +383,6 @@ export async function withRetry<T>(
       // fault — we abandoned a request the backend may still bill — and the
       // action is the remedy the session-start warning shows for it.
       if (deadlineExpired) {
-        budget?.recordPaidSend();
         throw new ClassifiedProviderError(
           `${opts.label ?? 'Request'} exceeded the ${opts.perAttemptTimeoutMs}ms per-attempt deadline.`,
           {
@@ -389,8 +397,8 @@ export async function withRetry<T>(
       }
 
       const outcome = paidSendOutcomeOf(err);
-      if (outcome !== 'refused_before_work' && outcome !== 'rejected') {
-        budget?.recordPaidSend();
+      if (outcome === 'refused_before_work' || outcome === 'rejected') {
+        releaseUnbilledSend?.();
       }
 
       // The caller cancelled mid-flight: report it the way the pre-send and

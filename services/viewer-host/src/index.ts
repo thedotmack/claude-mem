@@ -87,7 +87,7 @@ function runAccountViewer(): void {
     // No hooks run here, so no session ever wakes the pull loop: keep it pulling.
     CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING: process.env.CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING || 'true',
     // Nothing here captures sessions or searches by meaning: no hooks run on this machine.
-    CLAUDE_MEM_CHROMA_ENABLED: process.env.CLAUDE_MEM_CHROMA_ENABLED || 'false',
+    CLAUDE_MEM_SEARCH_BY_MEANING: process.env.CLAUDE_MEM_SEARCH_BY_MEANING || 'false',
     // The owner's own computer runs goals and progress refreshes and writes request copy; this
     // replica starts no agent and spends nothing unless these are set on purpose.
     CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH: process.env.CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH || 'false',

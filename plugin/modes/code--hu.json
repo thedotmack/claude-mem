@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Mit vizsgáltak meg eddig? Mit tekintettek át?]",
     "xml_summary_learned_placeholder": "[Mit tanultál arról, hogyan működnek a dolgok?]",
     "xml_summary_completed_placeholder": "[Milyen munka fejeződött be eddig? Mit szállítottak le vagy változtattak meg?]",
-    "xml_summary_next_steps_placeholder": "[Min dolgozol aktívan, vagy min tervezel dolgozni ebben az ülésben?]",
+    "xml_summary_next_steps_placeholder": "[Mely rögzített teendők vannak még hátra? Hagyd üresen, ha nincs ilyen.]",
     "xml_summary_notes_placeholder": "[További meglátások vagy megfigyelések a jelenlegi előrehaladásról]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in magyar",

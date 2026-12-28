@@ -1,7 +1,7 @@
 import { expect, it, mock } from 'bun:test';
 import { chromeExecutablePath, connectToPage, failOnCiWithoutChrome, type DevToolsPage, type OwnedChrome } from '../../helpers/chrome-devtools';
 import { connectLoadedSettings, launchSettingsFixture, serveSettingsFixture, SETTINGS_START_HASH, withSettingsFixture } from './settings-fixture';
-import { CHROMA_STATUSES, type ChromaStatus } from '../../../src/shared/chroma-status';
+import { MEANING_SEARCH_STATES, MEANING_SEARCH_STATE_WORDS, type MeaningSearchState, type MeaningSearchStatus } from '../../../src/ui/meaning-search-state';
 import { DEFAULT_THEME_APPEARANCE, THEME_APPEARANCE_STORAGE_KEY } from '../../../src/ui/theme-appearance';
 
 failOnCiWithoutChrome('CI requires Chrome or Chromium for the settings form.');
@@ -179,22 +179,18 @@ async function waitFor(page: DevToolsPage, expression: string) {
   }, { connect: connectLoadedSettings });
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('uses each Chroma probe result as the search status', async () => {
-  const words: Record<ChromaStatus, string> = {
-    healthy: 'Chroma is reachable.',
-    unhealthy: 'Could not verify the Chroma connection.',
-    disabled: 'Meaning search is disabled.',
-  };
-  let status: ChromaStatus;
+(chromeExecutablePath ? it : it.skip)('shows each search state, with the index count unless search by meaning is off', async () => {
+  let state: MeaningSearchState;
   const fixture = serveSettingsFixture({
     settings: {}, post: () => Response.json({ success: true }),
-    route: request => new URL(request.url).pathname === '/api/chroma/status' ? Response.json({ status }) : undefined,
+    route: request => new URL(request.url).pathname === '/api/search/status'
+      ? Response.json({ state, model: null, indexed: 2, total: 3 } satisfies MeaningSearchStatus) : undefined,
   });
-  await withSettingsFixture(fixture, 'claude-mem-settings-chroma-', async page => {
-    for (const result of CHROMA_STATUSES) {
-      status = result;
+  await withSettingsFixture(fixture, 'claude-mem-settings-search-', async page => {
+    for (state of MEANING_SEARCH_STATES) {
+      const text = MEANING_SEARCH_STATE_WORDS[state] + (state === 'off' ? '' : ' · 2 of 3 records indexed');
       await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/search"]\').click()');
-      await waitFor(page, `document.querySelector('.settings-search-status')?.textContent === ${JSON.stringify(words[result])}`);
+      await waitFor(page, `document.querySelector('.settings-search-status')?.textContent === ${JSON.stringify(text)}`);
       await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/next-session"]\').click()');
       await waitFor(page, '!document.querySelector(".settings-search-status")');
     }
@@ -276,8 +272,8 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
 (chromeExecutablePath ? it : it.skip)('waits for metadata, resets to the server default and searches without exposing credentials', async () => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
-  let releaseChroma!: () => void;
-  const chromaHeld = new Promise<void>(resolve => { releaseChroma = resolve; });
+  let releaseStatus!: () => void;
+  const statusHeld = new Promise<void>(resolve => { releaseStatus = resolve; });
   const posts: unknown[] = [];
   const probes: string[] = [];
   let storedSingleKey = false;
@@ -303,10 +299,10 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
           defaults: { ...metadata.defaults, [sessionsKey]: sessionsDefault, [endpoint]: '' },
         });
       }
-      if (url.pathname === '/api/chroma/status') {
+      if (url.pathname === '/api/search/status') {
         probes.push(url.search);
-        await chromaHeld;
-        return Response.json({ status: 'healthy' satisfies ChromaStatus, connected: true });
+        await statusHeld;
+        return Response.json({ state: 'ready', model: null, indexed: 3, total: 3 } satisfies MeaningSearchStatus);
       }
     },
   });
@@ -336,9 +332,13 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
       release();
       await until('!document.querySelector(".save-btn").disabled');
       await until(`document.activeElement.id === "${count}"`);
+      expect(await evaluate('document.querySelector(".settings-search-results") === null')).toBe(true);
+      await evaluate('document.querySelector(\'input[type="search"]\').focus()');
+      await until(`!!${result}`);
       await evaluate(`${result}.focus(); ${result}.click();`);
       await settle();
       expect(await evaluate('document.activeElement.id')).toBe(count);
+      expect(await evaluate('document.querySelector(".settings-search-results") === null')).toBe(true);
       await choose('next-session');
       await settle();
       expect(await evaluate(`!!${reset(sessionsKey)}`)).toBe(false);
@@ -371,8 +371,8 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
       await settle();
       const status = 'document.querySelector(".settings-search-status [role=status]")';
       expect(await evaluate(`${status}?.textContent ?? ''`)).toBe('');
-      releaseChroma();
-      await until(`${status}?.textContent.includes('Chroma に接続')`);
+      releaseStatus();
+      await until(`${status}?.textContent.includes('「意味で探す」を利用できます')`);
       expect(await evaluate('document.querySelector(".settings-search-status").textContent')).not.toContain('all-MiniLM-L6-v2');
       expect(await evaluate('document.querySelector(".settings-search-status").children.length')).toBe(1);
       expect(await evaluate(`${field(locked)}.disabled`)).toBe(true);
@@ -398,7 +398,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     });
   } finally {
     release();
-    releaseChroma();
+    releaseStatus();
   }
 }, 60_000);
 
@@ -542,7 +542,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     const choices = await evaluate(`['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_MODEL'].map(
       id => document.getElementById(id).selectedOptions[0].textContent
     )`);
-    expect(choices).toEqual(['Claude（アカウント認証）', 'haiku（最速）']);
+    expect(choices).toEqual(['Claude（アカウントログインに設定）', 'haiku（最速）']);
     await evaluate(`document.querySelector('.settings-categories a[href="#/settings/start"]').click()`);
     await settle();
     expect(await evaluate(`[...document.querySelectorAll('.settings-summary dd')].slice(0, 2).map(dd => dd.textContent)`)).toEqual(choices);
@@ -800,4 +800,23 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     expect(restartPageReads).toBe(1);
     expect(restartWrites).toBe(0);
   });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('finds English settings by search under Turkish locale', async () => {
+  const fixture = serveSettingsFixture({
+    script: "localStorage.setItem('claude-mem-ui-language', 'tr'); fetch('/ready');",
+    settings: { CLAUDE_MEM_PROVIDER: 'openrouter', [key]: 'fixture-key' },
+    post: () => Response.json({ success: true }),
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-tr-search-', async page => {
+    await page.evaluate(`{
+      const input = document.querySelector('input[type="search"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'api');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
+    await waitFor(page, `!!document.querySelector('[data-setting-result="${key}"]')`);
+    await page.evaluate(`document.querySelector('[data-setting-result="${key}"]').click()`);
+    await waitFor(page, `document.activeElement.id === '${key}'`);
+    expect(await page.evaluate('document.activeElement.id')).toBe(key);
+  }, { connect: connectLoadedSettings });
 }, 60_000);

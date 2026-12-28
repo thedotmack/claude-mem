@@ -4,6 +4,9 @@ import {
   isSyncStatus, presentSync, syncDetailWords, SYNC_LIMITED_SCOPE_LABEL, SYNC_MODE_SENTENCES, SYNC_REMAINING_SENTENCE, SYNC_STATE_LABELS, SYNC_VIEWER_SENTENCES,
   type SyncStatusForDisplay,
 } from '../../../src/ui/viewer/utils/sync-presentation.ts';
+import {
+  VIEWER_SYNC_MODES, VIEWER_SYNC_SCOPES, VIEWER_SYNC_STATES,
+} from '../../../src/shared/viewer-sync-status.ts';
 import { myworkZh } from '../../../src/ui/i18n/mywork-zh.ts';
 import { myworkKo } from '../../../src/ui/i18n/mywork-ko.ts';
 import { myworkTr } from '../../../src/ui/i18n/mywork-tr.ts';
@@ -71,6 +74,32 @@ describe('sync evidence presentation', () => {
     expect(shown.detail).toContain('realtime');
     status.download!.lastSuccessAt = null;
     expect(presentSync(status, 0, 10).state).toBe('unknown');
+  });
+  test('keeps fresh hosted same-head publication repair distinct from unknown or current', () => {
+    const status: SyncStatusForDisplay = {
+      ...current(), state: 'catching-up', mode: 'realtime', download: null,
+      message: 'Updating Work View review data.',
+      projection: { epoch: '1', headSeq: '17', projectedSeq: '17', remaining: '0' },
+    };
+    const shown = presentSync(status, 1000, 1000, 'cloud');
+    expect(shown.state).toBe('catching-up');
+    expect(shown.detail).toContain(status.message);
+    expect(shown.isCurrent).toBe(false);
+    expect(shown.detailParts?.remaining).toBeNull();
+    expect(presentSync(status, 1000, 60_001, 'cloud').state).toBe('stale');
+    expect(presentSync({ ...status, projection: { ...status.projection, remaining: '1' } }, 1000, 1000, 'cloud').state).toBe('unknown');
+    expect(presentSync({ ...status, projection: { ...status.projection, headSeq: '0', projectedSeq: '0' } }, 1000, 1000, 'cloud').state).toBe('unknown');
+    expect(presentSync({ ...status, projection: { ...status.projection, headSeq: '18', remaining: '1' } }, 1000, 1000, 'cloud').detailParts?.remaining).toBe('1');
+  });
+  // The sync status lists have one definition (src/shared/viewer-sync-status.ts): the viewer's
+  // validator and label table take every state, mode and scope from it instead of typing the values again.
+  test('validates and words every sync state, mode and scope the shared contract defines', () => {
+    for (const state of VIEWER_SYNC_STATES) expect(isSyncStatus({ ...current(), state })).toBe(true);
+    for (const mode of VIEWER_SYNC_MODES) expect(isSyncStatus({ ...current(), mode })).toBe(true);
+    for (const scope of VIEWER_SYNC_SCOPES) {
+      expect(isSyncStatus({ ...current(), completeness: { ...current().completeness, scope } })).toBe(true);
+    }
+    expect(Object.keys(SYNC_STATE_LABELS).sort()).toEqual([...VIEWER_SYNC_STATES].sort());
   });
   test('rejects malformed metadata and impossible clock evidence', () => {
     expect(isSyncStatus(current())).toBe(true);

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { scrubProperties } from '../../src/services/telemetry/scrub';
 import { postHogCaptureCalls } from '../preload';
 import { __resetTelemetryForTests } from '../../src/services/telemetry/telemetry';
 import { telemetryBuffer } from '../../src/services/telemetry/buffer';
@@ -196,6 +197,18 @@ describe('flushSession() — observer_turn_rollup', () => {
 
     const p = (postHogCaptureCalls[0] as { properties: Record<string, unknown> }).properties;
     expect(p.top_model).toBeUndefined();
+  });
+
+  it('counts setup failures within errors without exposing error details', () => {
+    telemetryBuffer.record('session_compressed', 37, { outcome: 'error', error_category: 'setup_required' });
+    telemetryBuffer.record('session_compressed', 37, { outcome: 'error', error_category: 'provider_error' });
+    telemetryBuffer.flushSession(37, 'session_end');
+    const p = (postHogCaptureCalls[0] as { properties: Record<string, unknown> }).properties;
+    expect(p).toMatchObject({ count: 2, outcomes_error: 2, outcomes_setup_required: 1, observations_created: 0 });
+    expect(p.error_category).toBeUndefined();
+    for (const value of ['private detail', false, -1, 0.5]) {
+      expect(scrubProperties({ outcomes_setup_required: value })).toEqual({});
+    }
   });
 
   it('names the dominant abort_reason among aborted turns as top_abort_reason (#4150)', () => {

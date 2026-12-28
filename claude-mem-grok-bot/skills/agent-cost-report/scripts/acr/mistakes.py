@@ -21,6 +21,11 @@ TILE_MAX = 4
 def classify_pass(flags, sessions, pricer, opts):
     """2B.4: only candidates the heuristics could not settle (P1 asks with no boost). A 'yes' confirms
     the flag with label_source classifier; 'no' drops it. Spend is reported separately, never added."""
+    model = opts.get("model") or classify_mod.DEFAULT_MODEL
+    cap = opts.get("cap_usd")
+    if cap is None: cap = classify_mod.CAP_USD
+    if cap == 0:
+        return dict(ran=False, model=model, spend_usd=0.0, cap_usd=0, sampled_n=0, note="zero classifier budget")
     cands = []; by_id = {}
     for i, f in enumerate(flags):
         if f["pattern"] == "P1_invented_gates" and f.get("unconfirmed"):
@@ -28,11 +33,10 @@ def classify_pass(flags, sessions, pricer, opts):
             before = next((u["text"] for u in reversed(users) if u["ts_ms"] < (f["ts_ms"] or 0)), "")
             after = next((u["text"] for u in users if u["ts_ms"] > (f["ts_ms"] or 0)), "")
             cid = f"c{i}"; by_id[cid] = f; cands.append(dict(id=cid, kind="P1_invented_gates", text=f["excerpt"], before=before, after=after))
-    model = opts.get("model") or classify_mod.DEFAULT_MODEL
     try:
-        labels, summary = classify_mod.run(cands, pricer.rate(model), model=model, cap_usd=opts.get("cap_usd") or classify_mod.CAP_USD, call=opts.get("call") or classify_mod._call)
+        labels, summary = classify_mod.run(cands, pricer.rate(model), model=model, cap_usd=cap, call=opts.get("call") or classify_mod._call)
     except classify_mod.ClassifierError as ex:
-        return dict(ran=False, model=model, spend_usd=None, cap_usd=opts.get("cap_usd") or classify_mod.CAP_USD, sampled_n=0, error=str(ex))
+        return dict(ran=False, model=model, spend_usd=None, cap_usd=cap, sampled_n=0, error=str(ex))
     for cid, lab in labels.items():
         f = by_id[cid]; f["label_source"] = "classifier"; f["classifier"] = lab
         if lab["label"] == "yes": f.pop("unconfirmed", None); f["basis"] += "; classifier: invented gate"

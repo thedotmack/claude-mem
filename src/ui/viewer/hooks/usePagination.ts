@@ -3,13 +3,13 @@ import { Observation, Summary, UserPrompt } from '../types';
 import { UI } from '../constants/ui';
 import { API_ENDPOINTS } from '../constants/api';
 import { sessionKey, type SessionRef } from '../utils/sessions';
+import { feedBoundaryOf, feedCursorSide, type FeedBoundary } from '../utils/feed-boundary';
 
 // offsetCapReachedAt: the server's deepest allowed offset, set when it stopped
 // this list there (src/shared/listing-offset-cap.ts) rather than running out of rows.
 interface PaginationState { isLoading: boolean; hasMore: boolean; offsetCapReachedAt: number | null }
 type DataType = 'observations' | 'summaries' | 'prompts';
 type DataItem = Observation | Summary | UserPrompt;
-type Boundary = { at: number; id: number };
 export const PAGINATION_REQUEST_TIMEOUT_MS = 10_000;
 
 /** A page request the server refused (a 4xx other than timeout/rate limit): repeating it gets the same answer. */
@@ -27,15 +27,11 @@ export function offsetCapOf(page: { offsetCapReached?: unknown; maxOffset?: unkn
   return page.offsetCapReached === true && typeof page.maxOffset === 'number' && Number.isFinite(page.maxOffset) ? page.maxOffset : null;
 }
 
-function boundaryOf(row: DataItem | undefined): Boundary | null {
-  return row && Number.isFinite(row.created_at_epoch) ? { at: row.created_at_epoch, id: row.id } : null;
-}
-
 function usePaginationFor<TItem extends DataItem>(endpoint: string, dataType: DataType, currentFilter: string, currentSession: SessionRef | null) {
   const [state, setState] = useState<PaginationState>({ isLoading: false, hasMore: true, offsetCapReachedAt: null });
   const selectionKey = `${currentFilter}|${currentSession ? sessionKey(currentSession) : ''}`;
   const offsetRef = useRef(0);
-  const boundaryRef = useRef<Boundary | null>(null);
+  const boundaryRef = useRef<FeedBoundary | null>(null);
   const selectionRef = useRef({ key: selectionKey, version: 0 });
   // An abandoned render must not retire the committed visit's requests.
   const selection = selectionRef.current.key === selectionKey ? selectionRef.current
@@ -118,13 +114,13 @@ function usePaginationFor<TItem extends DataItem>(endpoint: string, dataType: Da
         let reachedBoundary = false;
         let retained = 0;
         for (const row of data.items) {
-          if (refresh && previousBoundary && (row.created_at_epoch < previousBoundary.at
-            || (row.created_at_epoch === previousBoundary.at && row.id < previousBoundary.id))) {
+          const side = refresh && previousBoundary ? feedCursorSide(row, previousBoundary) : 'newer';
+          if (side === 'older') {
             reachedBoundary = true; break;
           }
           if (!seen.has(row.id)) { rows.push(row); seen.add(row.id); }
           retained++;
-          if (refresh && previousBoundary && row.created_at_epoch === previousBoundary.at && row.id === previousBoundary.id) {
+          if (side === 'cursor') {
             reachedBoundary = true; break;
           }
         }
@@ -137,7 +133,7 @@ function usePaginationFor<TItem extends DataItem>(endpoint: string, dataType: Da
       // Only retained prefix rows advance a refreshed cursor; discarded page
       // suffixes must remain available when the user asks for older history.
       offsetRef.current = refresh ? rows.length : offsetRef.current + rows.length;
-      boundaryRef.current = boundaryOf(rows.at(-1)) ?? (refresh ? null : boundaryRef.current);
+      boundaryRef.current = feedBoundaryOf(rows.at(-1)) ?? (refresh ? null : boundaryRef.current);
       setCurrentState({ isLoading: false, hasMore, offsetCapReachedAt });
       return rows;
     } catch (error) {

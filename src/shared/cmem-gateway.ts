@@ -28,7 +28,7 @@ import { paths, USER_SETTINGS_PATH } from './paths.js';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 import { updateSettingsDocument } from './settings-document.js';
 import { emitDiagnostic } from './hook-io.js';
-import { proTrialUrl } from './pro-promo.js';
+import { CMEM_ACCOUNT_URL } from './setup-funnel.js';
 import { relayedLine, relayedLink } from './relayed-text.js';
 
 /**
@@ -208,7 +208,7 @@ export function proFallbackNotice(notice: ProFallbackNotice, role: CmemGatewayRo
 
 function planLink(url: string | undefined): string {
   const link = relayedLink(url);
-  return link !== null && new URL(link).hostname === 'cmem.ai' ? link : proTrialUrl('fallback');
+  return link !== null && new URL(link).hostname === 'cmem.ai' ? link : CMEM_ACCOUNT_URL;
 }
 
 /**

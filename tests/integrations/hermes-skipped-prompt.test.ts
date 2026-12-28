@@ -52,7 +52,7 @@ for (const scenario of ['first-skipped', 'skipped-last-turn', 'fresh-turn', 'dup
     }));
     const store = new SessionStore(':memory:', { syncOpsEnabled: false });
     const db = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
-      getCloudSync: () => undefined, getChromaSync: () => undefined };
+      getCloudSync: () => undefined };
     const manager = new SessionManager(db as any);
     const broadcaster = { broadcastNewPrompt() {}, broadcastSessionStarted() {}, broadcastObservationQueued() {}, broadcastSummaryQueued() {} };
     const start = async () => {};

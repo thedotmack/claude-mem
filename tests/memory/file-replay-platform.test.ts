@@ -9,7 +9,7 @@ import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 
 function manager(store: SessionStore) {
   return { getConnection: () => store.db, getSessionStore: () => store,
-    getCloudSync: () => null, getChromaSync: () => null } as any;
+    getCloudSync: () => null } as any;
 }
 
 it('scopes exact file replay to the normalized source that owns the note', () => {

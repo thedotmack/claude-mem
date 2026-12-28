@@ -16,7 +16,7 @@ import { isSharedProjectionValue } from '../../../src/services/work-view/shared-
 import { foldCloudBatch } from '../../../src/services/work-view/cloud-renderer.js';
 import { prepareReviewStackWrite, renderReviewStack, reviewStackPage, ReviewStackError } from '../../../src/services/work-view/review-stack.js';
 import { randomUUID } from 'node:crypto';
-import { redactSharedValue } from '../../../src/services/work-view/shared-redaction.mjs';
+import { assertSharedMetadataRedactionSafe, redactSharedValue } from '../../../src/services/work-view/shared-redaction.mjs';
 import { WorkStateSource } from '../../../src/services/work-view/data-source.mjs';
 
 const AWS = 'AKIA' + 'ABCDEFGHIJKLMNOP';
@@ -368,4 +368,31 @@ test('the rules-only reader binds redaction receipts without needing a local sto
   policy(true); apply(b, wires(a));
   const source = new WorkStateSource({ databasePath: join(dir, 'state.db'), ledgerDir: join(dir, 'work-view'), localDeviceId: 'b' });
   try { const result = source.readRules(); expect(result.source.connected).toBe(true); expect(JSON.stringify(result)).not.toContain(AWS); expect(result.rules).toHaveLength(1); } finally { source.close(); }
+});
+
+// About 1 in 133,000 base64url digests reads like an API key, so a large save hit one by chance.
+test('a record hash that looks like an API key neither blocks the save nor the sync', () => {
+  policy(true);
+  const narrative = 'Story 106692';
+  const hash = sharedValueHash('story', 'current', { narrative, preferences: [] });
+  expect(hash).toBe('sk-LJuL5Fp8_OLnLgueq6cg0TPjT5COnO003Sto3FbY');
+  expect(redactJsonStrings(hash)).not.toBe(hash);
+  const a = fixture('a'), b = fixture('b');
+  story(a, narrative);
+  expect(apply(b, wires(a)).quarantined).toBe(0);
+  expect(read(b).records.get(sharedRecordKey('story', 'current'))?.value).toEqual({ narrative, preferences: [] });
+});
+
+test('no hash slot of an entry, manifest or commit is read as a secret, while a secret in a key still is', () => {
+  policy(true, ['^[A-Za-z0-9_-]{43}$']);
+  const a = fixture('a'), b = fixture('b');
+  story(a, 'First'); story(a, 'Second'); // The second entry carries a base hash.
+  expect(rows(a).some(row => JSON.parse(row.fields).base)).toBe(true);
+  expect(apply(b, wires(a)).quarantined).toBe(0);
+  expect(read(b).records.get(sharedRecordKey('story', 'current'))?.value).toMatchObject({ narrative: 'Second' });
+  const id = { batchId: 'batch', writer: 'a' };
+  const batch = createSharedBatch([createSharedEntry({ ...id, kind: 'group', key: AWS, revision: '1', value: {} })], id);
+  const refused = (record: string) => () => assertSharedMetadataRedactionSafe(batch.find(row => row.fields.record === record)!.fields);
+  expect(refused('entry')).toThrow('redaction would change a protocol identity');
+  expect(refused('manifest')).toThrow('redaction would change a manifest identity');
 });

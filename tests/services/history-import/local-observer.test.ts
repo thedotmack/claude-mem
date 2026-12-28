@@ -3,12 +3,12 @@ import { localChatObserver, OLLAMA_TIMEOUTS_MS } from '../../../src/services/his
 import { IncompleteObserverOutputError } from '../../../src/services/history-import/replay.js';
 
 /** A loopback daemon with one installed local completion model; `generate` answers /api/generate. */
-function localDaemon(generate: () => Response | Promise<Response>) {
+function localDaemon(generate: (req: Request) => Response | Promise<Response>) {
   return Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(req) {
     const path = new URL(req.url).pathname;
     if (path === '/api/tags') return Response.json({models: [{name: 'local-model'}]});
     if (path === '/api/show') return Response.json({capabilities: ['completion'], model_info: {'general.architecture': 'transformer'}});
-    if (path === '/api/generate') return generate();
+    if (path === '/api/generate') return generate(req);
     throw new Error('Unexpected request ' + path);
   }});
 }
@@ -79,5 +79,22 @@ it('stops with an error naming the wait when local Ollama does not answer in tim
     const reply = observer.observe('system', '{}');
     await expect(reply).rejects.toThrow('did not answer /api/generate within 0.2 seconds');
     await expect(reply).rejects.not.toBeInstanceOf(IncompleteObserverOutputError);
+  } finally { endpoint.stop(true); }
+});
+
+it('sends structured output schemas only for a caller that requests them', async () => {
+  const requests: unknown[] = [];
+  const endpoint = localDaemon(async req => {
+    requests.push(await req.json());
+    return Response.json({ response: '{}', done: true });
+  });
+  try {
+    process.env.OLLAMA_HOST = String(endpoint.url);
+    const observer = await localChatObserver();
+    const format = { type: 'object', properties: { answer: { type: 'string' } } };
+    await observer.observe('structured', '{}', format);
+    await observer.observe('legacy', '{}');
+    expect(requests[0]).toMatchObject({ system: 'structured', format });
+    expect(requests[1]).not.toHaveProperty('format');
   } finally { endpoint.stop(true); }
 });

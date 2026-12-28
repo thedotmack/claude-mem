@@ -16,6 +16,7 @@ export type NormalizedStatus =
 
 const NEEDS_YOU_VALUES = ['needs-you', 'needs-input', 'waiting-on-user', 'awaiting-approval', 'needs-approval']
 const NEEDS_REVIEW_VALUES = ['needs-review', 'review', 'in-review', 'awaiting-review', 'ready-for-review']
+const DONE_ITEM_VALUES = ['done', 'completed']
 const COMPLETE_LIFECYCLE_VALUES = ['done', 'completed', 'complete']
 const SHIPPED_LIFECYCLE_VALUES = ['shipped', 'delivered']
 
@@ -25,6 +26,11 @@ export function normalizeRecordedStatus(value: unknown): string {
   if (NEEDS_YOU_VALUES.includes(status)) return 'needs-you'
   if (NEEDS_REVIEW_VALUES.includes(status)) return 'needs-review'
   return status
+}
+
+/** True when a recorded work-state item status counts as done (`done` or `completed`, normalized). */
+export function isCompletedItemStatus(value: unknown): boolean {
+  return DONE_ITEM_VALUES.includes(normalizeRecordedStatus(value))
 }
 
 /** `judgedStatus`: the recorded status Jev's label stands for (work-state-labels.mjs), shown instead of `status`. */
@@ -37,8 +43,8 @@ export function statusFor(rawItems: StatusItem[], now: number): NormalizedStatus
   if (states.includes('needs-you')) return 'needs-you'
   if (states.includes('needs-review')) return 'needs-review'
   if (states.some((state) => ['blocked', 'failed'].includes(state))) return 'blocked'
-  if (items.length && items.every((item) => item.kind === 'work-state' && ['done', 'completed'].includes(item.status))) return 'done'
-  if (items.length && items.every((item) => item.kind === 'work-state' && item.status === 'dropped')) return 'closed'
+  if (items.length && items.every((item, index) => item.kind === 'work-state' && DONE_ITEM_VALUES.includes(states[index]))) return 'done'
+  if (items.length && items.every((item, index) => item.kind === 'work-state' && states[index] === 'dropped')) return 'closed'
   const updated = Math.max(0, ...items.map((item) => item.lastUpdateEpoch || 0))
   if (now - updated > STALE_AFTER_MS) return 'quiet'
   if (states.some((state) => ['doing', 'in-progress', 'active', 'running', 'open'].includes(state))) return 'in-progress'

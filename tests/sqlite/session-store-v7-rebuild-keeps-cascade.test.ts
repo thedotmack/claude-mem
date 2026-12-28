@@ -205,6 +205,8 @@ describe('session_summaries ON UPDATE CASCADE survives v7 rebuild (#3849)', () =
 
   afterEach(async () => {
     if (tempDir && existsSync(tempDir)) {
+      // Unfinalized SQLite statements keep the files open on Windows until GC.
+      Bun.gc(true);
       await removeTempDir(tempDir);
     }
   });
@@ -243,7 +245,7 @@ describe('session_summaries ON UPDATE CASCADE survives v7 rebuild (#3849)', () =
       `SELECT memory_session_id FROM session_summaries WHERE request = 'first summary'`
     ).get()).toEqual({ memory_session_id: 'mem-rotated' });
 
-    store.db.close();
+    store.close();
   });
 
   it('repairs a database with the v41 origin index that already lost CASCADE after v21', () => {
@@ -292,7 +294,7 @@ describe('session_summaries ON UPDATE CASCADE survives v7 rebuild (#3849)', () =
       `SELECT memory_session_id FROM observations WHERE text = 'healthy text'`
     ).get()).toEqual({ memory_session_id: 'mem-rotated' });
 
-    store.db.close();
+    store.close();
   });
 
   it('repairs observations that lost ON UPDATE CASCADE after v21 was stamped', () => {
@@ -313,7 +315,7 @@ describe('session_summaries ON UPDATE CASCADE survives v7 rebuild (#3849)', () =
       `SELECT memory_session_id FROM observations WHERE text = 'obs that should cascade'`
     ).get()).toEqual({ memory_session_id: 'mem-rotated' });
 
-    store.db.close();
+    store.close();
   });
 
   it('repair is a no-op on a second boot of an already-repaired database', () => {
@@ -325,7 +327,7 @@ describe('session_summaries ON UPDATE CASCADE survives v7 rebuild (#3849)', () =
       `SELECT id FROM sdk_sessions WHERE memory_session_id = 'mem-healthy'`
     ).get() as { id: number };
     first.updateMemorySessionId(session.id, 'mem-rotated');
-    first.db.close();
+    first.close();
 
     const second = new SessionStore(dbPath);
     expect(memorySessionFk(second.db, 'session_summaries')?.on_update).toBe('CASCADE');
@@ -336,6 +338,6 @@ describe('session_summaries ON UPDATE CASCADE survives v7 rebuild (#3849)', () =
     expect(second.db.prepare(
       `SELECT memory_session_id FROM session_summaries WHERE request = 'already summarised'`
     ).get()).toEqual({ memory_session_id: 'mem-rotated-again' });
-    second.db.close();
+    second.close();
   });
 });

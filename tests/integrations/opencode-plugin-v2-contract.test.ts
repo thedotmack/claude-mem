@@ -216,7 +216,7 @@ describe("OpenCode V2 hook registration", () => {
     expect(tools.map(tool => tool.name)).toEqual(["claude_mem_search", "claude_mem_timeline", "claude_mem_get_observations"]);
     const tool = tools[0];
     expect(tool.name).toBe("claude_mem_search");
-    expect(typeof tool.description).toBe("string");
+    expect(tool.description).toMatch(/Search Claude-Mem first.*claude_mem_timeline.*claude_mem_get_observations/);
     // JSON Schema object with a required `query`, matching the V1 zod arg.
     const input = tool.input as { type: string; properties: Record<string, unknown>; required: string[] };
     expect(input.type).toBe("object");
@@ -603,6 +603,40 @@ describe("OpenCode V2 event bus", () => {
       cwd: "/work/project",
       platform_source: "opencode",
     });
+  });
+
+  it("forgets the previous reply on a new prompt without clearing other sessions", async () => {
+    const host = await start();
+    const sessionID = "ses_turn";
+    await host.call("session.prompt", { sessionID, prompt: { text: "Test login" } });
+    host.stream.send(busEvent("session.text.ended", sessionID, { text: "Login passed" }));
+    host.stream.send(busEvent("session.execution.succeeded", sessionID));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+
+    await host.call("session.prompt", { sessionID: "ses_other", prompt: { text: "Test search" } });
+    host.stream.send(busEvent("session.text.ended", "ses_other", { text: "Search passed" }));
+    await host.call("session.prompt", { sessionID, prompt: { text: "Test checkout" } });
+    host.stream.send(busEvent("session.compaction.ended", sessionID));
+    host.stream.send(busEvent("session.execution.succeeded", "ses_other"));
+    host.stream.send(busEvent("session.execution.succeeded", sessionID));
+
+    await until(() => worker.to("/api/sessions/summarize").length === 4);
+    const summaries = worker.to("/api/sessions/summarize");
+    const replies = (id: string) => summaries
+      .filter(request => request.body?.contentSessionId === id)
+      .map(request => request.body?.last_assistant_message);
+    expect(replies(sessionID)).toEqual(["Login passed", undefined, undefined]);
+    expect(replies("ses_other")).toEqual(["Search passed"]);
+  });
+
+  it("omits last_assistant_message when a finished turn has no reply text", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_no_reply", prompt: { text: "Long task" } });
+    host.stream.send(busEvent("session.execution.succeeded", "ses_no_reply", {}));
+
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const [summary] = worker.to("/api/sessions/summarize");
+    expect(Object.prototype.hasOwnProperty.call(summary.body, "last_assistant_message")).toBe(false);
   });
 
   it("summarizes when a compaction ends, and never on the deprecated session.idle", async () => {

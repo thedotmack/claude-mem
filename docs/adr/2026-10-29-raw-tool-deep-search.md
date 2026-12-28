@@ -187,25 +187,19 @@ plan-25 (#3982). No native Windows or Linux host run was performed.
   Neither the original database nor the daily Worker was modified. No database,
   stored body, project name or query text is published.
 
-### plan-25 contract matrix and remaining scope question
+### plan-25 keyword search contract
 
-`tests/sqlite/raw-tool-cjk-contract.test.ts` uses the same text/query pairs against
-worker observations, worker raw bodies and the server SQLite memory repository.
-It covers Han, supplementary Han, Japanese, halfwidth Katakana, Katakana
-extensions, Korean, Thai, mixed Latin/CJK, case folding, missing AND terms and
-literal underscores, including project isolation. Upstream extended-Katakana
-ranges are preserved in the extracted shared worker helper.
+`tests/sqlite/raw-tool-cjk-contract.test.ts` checks the same queries against
+worker observations, raw tool bodies and server SQLite memories in two projects.
+A single `+` between unsegmented script runs separates required keywords.
+For example, `项目+配置` matches both `项目 配置` and `修改了项目配置文件`.
+In these queries, a term containing a percent sign, underscore or backslash
+must match literally. A search for `数据%池` cannot match `数据库连接池`, even
+if a percent sign occurs elsewhere in the record.
 
-Two existing cross-runtime differences are explicit tests, not hidden failures:
-server memory search tokenizes `+` and `%`, whereas worker observation/raw
-substring matching preserves them literally. For `项目+配置` in `项目 配置` and
-`数据%池` in `数据库连接池`, both worker tiers miss while server memory matches.
-The server also has a distinct 64-term query budget; raw substring queries reject
-more than 500 terms. No claim of complete cross-runtime equivalence is made.
+Each SQLite reader counts distinct terms after splitting. Server memory search
+rejects more than 64 terms. Worker observation search uses the first 500
+substring terms and raw search rejects queries above 500.
 
-Server **raw** search remains outside this local-first slice: `deep:true` is
-explicitly rejected. The matrix covers the SQLite server memory route, not
-Postgres or a new server raw endpoint. Maintainer confirmation is still needed
-on whether these existing plan-25 differences/server raw support must be resolved
-in this PR or tracked separately. Keep the PR draft pending that decision and a
-representative, nonempty real corpus.
+Server mode still rejects `deep:true`. PostgreSQL keyword and hybrid search
+have separate tests under `tests/storage/postgres/`.

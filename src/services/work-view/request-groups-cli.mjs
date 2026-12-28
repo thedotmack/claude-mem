@@ -1,6 +1,6 @@
 // Entry point bundled into the request-progress skill's scripts folder.
 import { join } from 'node:path';
-import { resolveHarnessAuthHeaders, resolveHarnessWorkerUrl, withHarnessAuth } from '../../integrations/harness-worker.js';
+import { resolveHarnessAuthHeaders, resolveHarnessLocalWriterConnection, resolveHarnessWorkerUrl, withHarnessAuth } from '../../integrations/harness-worker.js';
 import { resolveDataDir } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { runCli } from './request-groups.mjs';
@@ -36,6 +36,25 @@ let stopSharedWriter = null;
 /** Each shared ledger write this run made, in order: `saved` once its shared records committed, and for a saved one
  * whether writing or recording its file was left to the worker's reconciler (finishWrite 'pending', with the reason). */
 const writes = [];
+// The CLI uses a separate SQLite connection. Coalesce notifications for this
+// command, after the last write has finished (including a partial failure).
+let committed = false, rulesChanged = false, pending = false;
+async function wakeLocalWorker() {
+  if (!committed && !pending) return;
+  try {
+    // This command writes the local DB, never the configured remote worker.
+    const connection = resolveHarnessLocalWriterConnection(resolveDataDir());
+    if (!connection) return;
+    const { baseUrl: base, auth } = connection;
+    await fetch(base + '/api/work-view/shared-ledger/wake', withHarnessAuth({
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ committed, rulesChanged }),
+      // The route only schedules a timer, so a healthy local worker answers at once. The command waits for this before it
+      // exits, so a worker that hangs may cost it one second; the save is done and the compatibility sweep covers the wake.
+      signal: AbortSignal.timeout(1_000), redirect: 'error',
+    }, auth));
+  } catch { /* The save is durable; worker startup/compatibility catch-up still sees it. */ }
+}
 const command = process.argv[2];
 const writesLedger = ['apply', 'record-progress', 'record-titles', 'record-story'].includes(command) || (command === 'judge' && process.argv.includes('--apply'));
 
@@ -49,7 +68,10 @@ function openSharedWriter() {
   let adapter;
   try {
     localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join(resolveDataDir(), 'settings.json'), localDeviceId);
-    adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join(resolveDataDir(), 'work-view'), deviceId: localDeviceId });
+    adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join(resolveDataDir(), 'work-view'), deviceId: localDeviceId,
+      notify: change => { committed = true; rulesChanged ||= Boolean(change?.rules); },
+      onPendingMaterialization: () => { pending = true; },
+    });
   } catch (error) {
     if (!isTransientSqliteBusy(error)) throw error;
     throw new Error(`Another writer held the claude-mem database for longer than ${SQLITE_BUSY_TIMEOUT_MS} ms while this command prepared its shared write (device identity and file-state table), so nothing was saved. Run the command again.`, { cause: error });
@@ -95,7 +117,7 @@ try {
   await runCli(process.argv.slice(2), { saveFocus, localDeviceId, print });
 }
 catch (error) { console.error(error.message); process.exitCode = 1; }
-finally { stopSharedWriter?.(); sharedDatabase?.close(); }
+finally { stopSharedWriter?.(); sharedDatabase?.close(); await wakeLocalWorker(); }
 const notes = savedNotes(writes, process.exitCode === 1);
 if (notes) console.error(notes);
 if (output) await new Promise((resolve, reject) => process.stdout.write(output, (error) => error ? reject(error) : resolve()));

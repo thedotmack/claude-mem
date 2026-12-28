@@ -74,6 +74,19 @@ class Bucket(unittest.TestCase):
         b = measure.bucket_rule(self.measured(dt.datetime(2026, 9, 25, 12, 0, tzinfo=UTC)), w)
         self.assertEqual((b["bucket"], b["usd"], b["covers_window"]), ("usage_weekly", 42.25, True)); self.assertIn("week Mon 21 Sep", b["label"]); self.assertIsNone(b["note"])
 
+    def test_later_render_time_cannot_extend_a_saved_snapshot(self):
+        report = dict(window=self.window("2026-09-22", "2026-09-24"), spend={})
+        before_end = dt.datetime(2026, 9, 23, 12, tzinfo=UTC)
+        after_end = dt.datetime(2026, 9, 25, 12, tzinfo=UTC)
+        measure.apply(report, self.measured(after_end))
+        self.assertEqual(report["spend"]["measured_label"], "MEASURED")
+        spend = measure.apply(report, self.measured(before_end), now=after_end)
+        self.assertIsNone(spend["agent_measured_usd"])
+        self.assertFalse(spend["measured_reference"]["window_inside_bucket"])
+        self.assertNotIn("measured_label", spend)
+        measure.apply(report, self.measured(after_end))
+        self.assertNotIn("measured_label", measure.apply(report, None))
+
     def test_window_not_finished_is_reference_only(self):
         w = self.window("2026-09-22", "2026-09-27")                         # ends after "now"
         b = measure.bucket_rule(self.measured(dt.datetime(2026, 9, 25, 12, 0, tzinfo=UTC)), w)

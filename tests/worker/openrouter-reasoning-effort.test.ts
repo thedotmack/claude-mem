@@ -93,6 +93,31 @@ describe('buildOpenRouterRequestBody reasoning effort', () => {
     expect(observation.reasoning).toEqual({ max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high });
   });
 
+  it('caps a summary turn at low while observation turns keep the effort (#7321)', () => {
+    const summary = buildOpenRouterRequestBody({
+      ...base, apiUrl: OPENROUTER_URL, label: { kind: 'summary', sessionId: 'session-summary' }, reasoningEffort: 'high',
+    });
+    expect(summary.reasoning).toEqual({ max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low });
+    expect(summary.max_tokens).toBe(base.maxOutputTokens + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low);
+
+    const observation = buildOpenRouterRequestBody({
+      ...base, apiUrl: OPENROUTER_URL, label: { kind: 'observation', sessionId: 'session-observation' }, reasoningEffort: 'high',
+    });
+    expect(observation.reasoning).toEqual({ max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high });
+    expect(observation.max_tokens).toBe(base.maxOutputTokens + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high);
+
+    // none/low/minimal summaries and unset stays as configured.
+    for (const effort of ['none', 'minimal', 'low'] as const) {
+      const body = buildOpenRouterRequestBody({
+        ...base, apiUrl: OPENROUTER_URL, label: { kind: 'summary', sessionId: 's' }, reasoningEffort: effort,
+      });
+      expect(body.reasoning).toEqual(effort === 'none' ? { enabled: false } : { max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT[effort] });
+    }
+    expect(openRouterReasoningBudgetTokens({
+      apiUrl: OPENROUTER_URL, reasoningEffort: 'high', label: { kind: 'summary', sessionId: 's' },
+    })).toBe(OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low);
+  });
+
   it('can omit the reasoning field, including one the extra body would put back', () => {
     const openrouter = buildOpenRouterRequestBody({
       ...base,

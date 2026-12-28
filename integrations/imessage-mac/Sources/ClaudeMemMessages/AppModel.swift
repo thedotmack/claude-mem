@@ -166,6 +166,15 @@ final class AppModel: ObservableObject {
 
     var observedCount: Int { chats.filter(\.observed).count }
 
+    /// Chats showing a stand-in label ("Phone ending …") instead of a name.
+    var unnamedChatCount: Int { ChatNames.unnamedCount(in: chats) }
+
+    /// The banner above the chat list that explains missing people's names.
+    /// It stays until Contacts names are loaded or every chat has a name;
+    /// after a grant, a chat can still be unnamed simply because that person
+    /// is not in Contacts, and the banner would never clear.
+    var showsContactsBanner: Bool { contactsAccess != .granted && unnamedChatCount > 0 }
+
     // MARK: Setup
 
     private var refreshGeneration = 0

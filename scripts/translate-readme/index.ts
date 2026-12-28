@@ -3,6 +3,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { createHash } from "crypto";
 import { rewriteRelativeLinks } from "./links";
+import { stripWrapperFence } from "./wrapper-fence";
 
 interface TranslationCache {
   sourceHash: string;
@@ -177,10 +178,6 @@ CRITICAL OUTPUT RULES:
       systemPrompt: `You are an expert technical translator specializing in software documentation.
 You translate README files while preserving Markdown formatting and technical accuracy.
 Always output only the translated content without any surrounding explanation.`,
-      permissionMode: "bypassPermissions",
-      allowDangerouslySkipPermissions: true,
-      // The README is interpolated into the prompt verbatim — with
-      // bypassPermissions a hostile document could drive arbitrary tool use.
       // Translation needs no tools. `tools: []` is the true disable
       // (`allowedTools` only auto-approves; see src/sdk/hardened-options.ts),
       // with the deny-list as suspenders.
@@ -237,20 +234,7 @@ Always output only the translated content without any surrounding explanation.`,
     process.stdout.write("\r" + " ".repeat(60) + "\r");
   }
 
-  let cleaned = translation.trim();
-  if (cleaned.startsWith("```markdown")) {
-    cleaned = cleaned.slice("```markdown".length);
-  } else if (cleaned.startsWith("```md")) {
-    cleaned = cleaned.slice("```md".length);
-  } else if (cleaned.startsWith("```")) {
-    cleaned = cleaned.slice(3);
-  }
-  if (cleaned.endsWith("```")) {
-    cleaned = cleaned.slice(0, -3);
-  }
-  cleaned = cleaned.trim();
-
-  return { translation: cleaned, costUsd };
+  return { translation: stripWrapperFence(translation), costUsd };
 }
 
 export async function translateReadme(

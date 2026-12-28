@@ -5,41 +5,49 @@ description: "Add persistent memory to Antigravity CLI with claude-mem"
 
 # Antigravity CLI Setup
 
-> **Give Antigravity CLI persistent memory across sessions.**
-
-Antigravity CLI (`agy`) is Google's standalone successor to Gemini CLI — it reuses Gemini CLI's `~/.gemini/` config tree and, per Google, "keeps the most critical features of Gemini CLI: Agent Skills, Hooks, Subagents, and Extensions." Claude-mem changes what happens across sessions by capturing observations, decisions, and patterns — then injecting relevant context into each new session.
-
-<Info>
-**How it works:** Claude-mem installs lifecycle hooks into Antigravity CLI's `~/.gemini/config/hooks.json` that capture tool usage, agent responses, and session events. A local worker service extracts semantic observations and injects relevant history at session start — via `GEMINI.md`, an MCP server, and a rules file.
-</Info>
-
-<Note>
-Antigravity CLI is a different product from the Antigravity **desktop IDE** (`antigravity` binary) — both share the same `~/.gemini/antigravity` namespace, but the CLI's own binary is `agy`. Detection checks for `agy` in your `PATH` (or an existing `~/.gemini/antigravity` directory).
-</Note>
+Claude-mem installs a native Antigravity plugin under `~/.gemini/config/plugins/claude-mem/`.
+It loads project history at session start, captures live turns and tools, and provides memory search through MCP.
 
 ## Prerequisites
 
-- [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli) (`agy`) installed — `curl -fsSL https://antigravity.google/cli/install.sh | bash`
+- [Antigravity CLI](https://antigravity.google/docs/plugins/) (`agy`) with native plugin support
 - [Node.js](https://nodejs.org/) 18+
-- The `~/.gemini` directory must exist (created by Antigravity CLI / Gemini CLI on first run)
 
 ## Installation
 
-### Step 1: Install claude-mem
+### Step 1. Install claude-mem
 
 ```bash
 npx claude-mem install --ide antigravity
 ```
 
-The installer will:
-1. Auto-detect Antigravity CLI (checks for `agy` in `PATH`, or an existing `~/.gemini/antigravity` directory)
-2. Install the Antigravity CLI lifecycle hooks into `~/.gemini/config/hooks.json`
-3. Inject context configuration into `~/.gemini/GEMINI.md`
-4. Register claude-mem's MCP server in `~/.gemini/antigravity/mcp_config.json` **and** `~/.gemini/config/mcp_config.json`
-5. Write a rules/context placeholder to `~/.agents/rules/claude-mem-context.md`
-6. Start the worker service
+Automatic detection checks for `agy` on `PATH` or any of `~/.gemini/antigravity`,
+`~/.gemini/antigravity-cli`, and `~/.gemini/antigravity-ide`.
 
-### Step 2: Configure an AI provider
+The plugin includes `plugin.json`, `hooks.json`, `mcp_config.json`, an always-on
+`rules/AGENTS.md`, and `skills/mem-search/SKILL.md`. Hooks use the lightweight
+`hook-service.cjs` when available. Older bundles use `worker-service.cjs`.
+
+On upgrade the installer moves the standalone claude-mem hooks into the plugin
+and preserves disabled hooks, groups and handlers. Custom commands stay in
+place, even inside the `claude-mem` hook. The installer stages the plugin
+until the standalone changes succeed. It refuses to widen a customized
+`PostToolUse` matcher to all tools. If a user-managed command would capture
+an event twice, the installer names the conflict before making changes.
+
+The installer migrates generated MCP entries from
+`~/.gemini/config/mcp_config.json` and `~/.gemini/antigravity/mcp_config.json`.
+If you manage a `claude-mem` server in either file, the plugin uses that
+registration and skips adding a second server. A different plugin already
+occupying the destination directory must be moved before installation.
+The installer keeps a copy of its generated MCP command and arguments in
+`.claude-mem-mcp.json` inside the plugin so it can recognize an unchanged
+registration after the installation moves. For an older marketplace entry
+whose Node executable has disappeared, the installer replaces only the exact
+two-field entry for the original marketplace script. If you customized the
+entry, update its Node path before reinstalling.
+
+### Step 2. Configure an AI provider
 
 Claude-mem needs an AI provider to extract observations from your sessions. Choose one:
 
@@ -96,95 +104,52 @@ Claude-mem needs an AI provider to extract observations from your sessions. Choo
   </Tab>
 </Tabs>
 
-### Step 3: Verify installation
+### Step 3. Verify the installation
 
 ```bash
-# Check worker is running
 npx claude-mem status
-
-# Check hooks are installed — look for claude-mem entries
-cat ~/.gemini/config/hooks.json | grep claude-mem
-
-# Check MCP registration in either candidate config path
-cat ~/.gemini/antigravity/mcp_config.json | grep claude-mem
-cat ~/.gemini/config/mcp_config.json | grep claude-mem
+npx claude-mem antigravity-cli status
+agy plugin validate ~/.gemini/config/plugins/claude-mem --strict
 ```
 
-Open the worker URL printed on startup to see the memory viewer.
-
-### Step 4: Start using Antigravity CLI
-
-Launch Antigravity CLI normally. Claude-mem works in the background:
-
-```bash
-agy
-```
-
-On session start, you'll see claude-mem context injected with your recent observations and project history.
+Check for five mapped events and the MCP server. Restart Antigravity and
+check that `claude-mem` is enabled in the plugin manager. Start a session in
+your project and use `/mem-search` to recall prior decisions. The skill
+searches the index, checks the timeline, and fetches selected observations.
+Use `save_memory` for durable project decisions and verified fixes. Keep
+secrets and private material out of saved notes.
 
 ## What gets captured
 
-Claude-mem registers five of the lifecycle hooks Antigravity CLI (`agy` 1.2.1) fires:
-
 | Hook | Internal event | Purpose |
-|------|-----------------|---------|
-| **SessionStart** | `context` | Injects memory context (via `injectSteps`) once when a session starts, so the prompt prefix stays cacheable |
-| **PreInvocation** | `session-init` | Fires before every model call. Records your prompt once, on the first call of a turn (agy has no prompt-submit hook). On a later call in the same turn, if the last tool step read files that have history, injects that history once per file (via `injectSteps`) |
-| **PostToolUse** | `observation` | Captures tool results after execution |
-| **PostInvocation** | `observation` | Records the agent's response (from the transcript's `PLANNER_RESPONSE` node) |
-| **Stop** | `summarize` | Captures the session summary at turn/session end |
+|------|----------------|---------|
+| **SessionStart** | `context` | Injects project history once at startup. |
+| **PreInvocation** | `session-init` | Records the prompt on invocation zero. Later calls can supply memory search results, file history and saved rules for the preceding tool step. |
+| **PostToolUse** | `observation` | Captures tool results after execution. |
+| **PostInvocation** | `observation` | Captures the current planner response when it contains text. |
+| **Stop** | `summarize` | Summarizes completed turns (`NO_TOOL_CALL`) and accepts legacy events with no termination reason. |
 
-<Note>
-These are the event names `agy` reads from `hooks.json`. Earlier releases mistakenly registered Gemini CLI names (`BeforeAgent`, `AfterAgent`, `BeforeTool`, `AfterTool`) into `~/.gemini/settings.json`, where `agy` never reads them, so hooks never fired and no observations were recorded (issue [#4057](https://github.com/thedotmack/claude-mem/issues/4057)). Installs before [#4911](https://github.com/thedotmack/claude-mem/issues/4911) injected context on `PreInvocation`, before every model call, which broke prompt caching; re-run `claude-mem install --ide antigravity` to move it to `SessionStart`. `PreInvocation` is back as `session-init`: it records the prompt and injects file history only after a file read, not on every call. Installs before [#5078](https://github.com/thedotmack/claude-mem/issues/5078) also registered `PreToolUse`, whose `allow` answer skipped agy's permission prompt for every tool; re-running the installer removes it.
-</Note>
-
-## MCP registration
-
-Antigravity CLI has native MCP support, but which config path it reads was genuinely ambiguous at the time of writing — two real candidate paths exist on disk with no definitive documentation resolving which one `agy` loads. Claude-mem writes to **both**, safely and idempotently:
-
-- `~/.gemini/antigravity/mcp_config.json`
-- `~/.gemini/config/mcp_config.json`
-
-This gives claude-mem's search tools (`search`, `smart_search`, `timeline`, etc.) a chance to register correctly regardless of which path Antigravity CLI actually reads.
-
-## Future enhancement (not implemented in this release)
-
-Antigravity CLI ships a first-class plugin-marketplace subcommand system: `agy plugin {list,import,install,uninstall,enable,disable,validate,link}`. Notably, `agy plugin import gemini|claude` suggests native cross-tool plugin migration — structurally similar to Codex CLI's `.codex-plugin/plugin.json` marketplace mechanism. This could eventually be a cleaner, more idiomatic way to bundle claude-mem's hooks + MCP + skills registration than hand-editing `hooks.json`. It isn't implemented here because its manifest schema isn't discoverable without running `agy plugin import`/`install` against a real manifest, which would mutate a user's live local plugin state. Tracked as a candidate follow-up.
+Hosts without an invocation counter use the latest conversational transcript
+entry to identify a new turn. Without a usable step counter, assistant capture
+requires matching PreInvocation and PostInvocation events at the same user
+entry. A one-use marker stores a hashed position key and timestamp only.
+If the live prompt is missing, the first invocation can use a pending user
+entry. Continuation lookups and Stop summaries skip ambiguous turns.
+Continuations also skip lookups for private turns and private-tagged operations.
+Claude-mem leaves tool permissions to Antigravity
+and registers no `PreToolUse` hook. Capture is live. If the worker is unavailable,
+a missed event is skipped and the transcript stays on disk.
 
 ## Troubleshooting
 
 ### Hooks not firing
 
-1. Verify hooks exist in the hooks config:
-   ```bash
-   cat ~/.gemini/config/hooks.json
-   ```
-   Each top-level key is a **hook name**. claude-mem writes a single
-   `"claude-mem"` key wrapping the event keys, with `PostToolUse`
-   using the grouped `{ "matcher", "hooks" }` shape and
-   `SessionStart`/`PreInvocation`/`PostInvocation`/`Stop` using a flat array of handlers:
-   ```json
-   {
-     "claude-mem": {
-       "SessionStart": [ { "type": "command", "command": "...", "timeout": 30 } ],
-       "PreInvocation": [ { "type": "command", "command": "...", "timeout": 30 } ],
-       "PostToolUse": [ { "matcher": "*", "hooks": [ { "type": "command", "command": "...", "timeout": 30 } ] } ],
-       "PostInvocation": [ { "type": "command", "command": "...", "timeout": 30 } ],
-       "Stop": [ { "type": "command", "command": "...", "timeout": 30 } ]
-     }
-   }
-   ```
-   `timeout` is in **seconds** (agy's default is 30). If you see event names at
-   the top level, handlers tagged with `"name": "claude-mem"`, or
-   `"timeout": 10000`, you are on a pre-fix install — re-run the installer
-   below, which migrates the old layout automatically.
-
-2. Restart Antigravity CLI after installation.
-
-3. Re-run the installer:
-   ```bash
-   npx claude-mem install --ide antigravity
-   ```
+Run `npx claude-mem antigravity-cli status`. If hooks are disabled, check the
+plugin manager and the `enabled` setting under `claude-mem` in the plugin's
+`hooks.json`. Empty handler groups do not count as active hooks. Status lists
+any events active in both the native plugin and standalone hooks. To migrate
+older standalone registrations, rerun `npx claude-mem install --ide antigravity`
+and restart Antigravity.
 
 ### Worker not running
 
@@ -205,21 +170,15 @@ npx claude-mem restart
 2. You need at least one previous session with observations for context to appear
 3. Check your AI provider is configured in `~/.claude-mem/settings.json`
 
-### Raw escape codes in output
-
-If you see characters like `[31m` or `[0m` in the session context, your claude-mem version may need updating — the Antigravity CLI adapter strips ANSI color codes automatically:
-
-```bash
-npx claude-mem install --ide antigravity
-```
-
 ## Uninstalling
 
 ```bash
-npx claude-mem uninstall
+npx claude-mem antigravity-cli uninstall
 ```
 
-This removes claude-mem's hooks from `~/.gemini/config/hooks.json` (and any legacy entries from `~/.gemini/settings.json`), cleans up the context section in `~/.gemini/GEMINI.md`, removes claude-mem's entry from both MCP config files, and removes the rules context section — while preserving everything else in those files.
+Restart Antigravity after removal. The uninstaller removes generated plugin
+files, legacy claude-mem hooks and context sections, and matching MCP entries.
+It leaves user-managed servers, other hooks and edited guidance files in place.
 
 ## Next Steps
 

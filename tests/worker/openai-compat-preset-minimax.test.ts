@@ -105,13 +105,16 @@ describe('stripLeadingThinkBlock', () => {
     expect(stripLeadingThinkBlock('<think>still thinking')).toBe('<think>still thinking');
   });
 
-  it('is applied to every openai-compatible reply', async () => {
+  it.each([
+    ['a whole block', '<think>private</think>\n<observation>kept</observation>'],
+    ['only the closing tag', '<observation>draft</observation>\n</think>\n\n<observation>kept</observation>'],
+  ])('is applied to every openai-compatible reply: %s', async (_shape, content) => {
     const config = {
       apiKey: '', apiKeys: [], model: 'qwen3:8b', requiresApiKey: false,
       apiUrl: 'http://localhost:11434/v1/chat/completions', preset: resolveOpenAICompatPreset('ollama'),
     };
     const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
-      choices: [{ message: { content: '<think>private</think>\n<observation>kept</observation>' } }],
+      choices: [{ message: { content } }],
     }), { status: 200 }));
     try {
       const result = await (new OpenAICompatProvider({} as never, {} as never) as unknown as {

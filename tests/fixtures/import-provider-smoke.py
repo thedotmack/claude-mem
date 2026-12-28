@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory(prefix='provider import ') as directory:
     thread = threading.Thread(target=vendor.serve_forever, daemon=True); thread.start()
     settings = dict(CLAUDE_MEM_WORKER_PORT=str(port), CLAUDE_MEM_WORKER_HOST='127.0.0.1',
                     CLAUDE_MEM_WORKER_AUTOSTART='false', CLAUDE_MEM_RUNTIME='worker',
-                    CLAUDE_MEM_CHROMA_ENABLED='false', CLAUDE_MEM_OBSERVER_ENABLED='false',
+                    CLAUDE_MEM_SEARCH_BY_MEANING='false', CLAUDE_MEM_OBSERVER_ENABLED='false',
                     CLAUDE_MEM_TRANSCRIPTS_ENABLED='false', CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH='false',
                     CLAUDE_MEM_AUTO_UPDATE='false', CLAUDE_MEM_MEDIA_CAPTURE_ENABLED='false',
                     CLAUDE_MEM_NOTION_ENABLED='false', CLAUDE_MEM_GROK_BOT_AWARENESS_ENABLED='false',

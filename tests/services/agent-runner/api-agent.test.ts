@@ -245,6 +245,20 @@ describe('the API agent talks to the selected provider', () => {
     await expect(askApiTarget(target('https://example.test/v4/chat/completions'), 'the question')).rejects.toThrow(/quota/i);
   });
 
+  it('sends a routing session id only to OpenRouter and reports cached tokens, or 0 when absent', async () => {
+    const { calls } = fakeFetch([
+      { body: { choices: [{ message: { content: 'a' } }], usage: { prompt_tokens: 1200, prompt_tokens_details: { cached_tokens: 1000 } } } },
+      { body: { choices: [{ message: { content: 'b' } }], usage: { prompt_tokens: 50 } } },
+    ]);
+    const seen: Array<{ inputTokens: number; cacheReadTokens: number }> = [];
+    expect(await askApiTarget(target(), 'q', { routingSessionId: 'prefix-hash', onUsage: usage => seen.push(usage) })).toBe('a');
+    const other: ApiTarget = { provider: 'openai-compatible', url: 'https://example.test/v1/chat/completions', apiKey: 'k', model: 'm' };
+    expect(await askApiTarget(other, 'q', { routingSessionId: 'prefix-hash', onUsage: usage => seen.push(usage) })).toBe('b');
+    expect(calls[0].body.session_id).toBe('prefix-hash');
+    expect('session_id' in calls[1].body).toBe(false);
+    expect(seen).toEqual([{ inputTokens: 1200, cacheReadTokens: 1000 }, { inputTokens: 50, cacheReadTokens: 0 }]);
+  });
+
   it('merges the extra body into the request, but never over the fields the agent sets itself', async () => {
     // vLLM ignores `reasoning`; a Qwen chat template reads chat_template_kwargs.enable_thinking (#6223).
     const { calls } = fakeFetch([{ body: { choices: [{ message: { content: '{}' } }] } }]);

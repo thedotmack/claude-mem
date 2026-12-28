@@ -6,6 +6,7 @@ import { assertCanonicalDecimal, buildContentOperation, canonicalJson, compareCa
   type CanonicalWireOp, type ContentKind } from './CanonicalContent.js';
 
 import { initializeConflictEvidenceSchema, isKnownConflictRevision, listConflictEvidence, readLocalConflictEvidence, SyncRecoveryError, type LocalConflictEvidence } from './SyncConflictEvidence.js';
+import { readSyncJson } from './http-body.js';
 import { initializeRepairReservations, reserveRepair, reservedRepair } from './SyncRepairReservation.js';
 export { SyncRecoveryError } from './SyncConflictEvidence.js';
 export interface ConflictRecoveryConfig {
@@ -75,6 +76,13 @@ export class SyncConflictRecovery {
       : readLocalConflictEvidence(this.db, this.config.deviceId, kind, originLocalId, { validateBodies: true, workspaceAccount: workspaceSyncDestinationAccount(this.config.hubUrl, this.config.userId) });
   }
 
+  /** A repair sends the row itself, so a record waiting on the hub's top-of-mind holdback waits here too. */
+  private assertHubMayReceive(kind: ContentKind, originLocalId: string, native: LocalConflictEvidence['native']): void {
+    if (!native) return;
+    const spec = CONTENT_KIND_SPECS.find(item => item.kind === kind)!;
+    if (!this.db.prepare(spec.selectOneSql).get(originLocalId)) throw new SyncRecoveryError('hub_holdback_required', 409);
+  }
+
   private async request(path: string, body: unknown): Promise<any> {
     let response: Response;
     try {
@@ -87,7 +95,7 @@ export class SyncConflictRecovery {
     } catch { throw new SyncRecoveryError('repair_transport_unavailable', 503); }
     if (!response.ok) throw new SyncRecoveryError(response.status === 404 ? 'repair_capability_unavailable'
       : response.status === 401 || response.status === 403 ? 'repair_authority_denied' : 'repair_precondition_or_transport_failed', response.status);
-    try { return await response.json(); } catch { throw new SyncRecoveryError('invalid_repair_response', 502); }
+    try { return await readSyncJson(response); } catch { throw new SyncRecoveryError('invalid_repair_response', 502); }
   }
 
   private async hub(entityId: string): Promise<HubEvidence> {
@@ -113,6 +121,7 @@ export class SyncConflictRecovery {
     const local = await this.readLocal(input.kind, originLocalId);
     if (local.unknownRevisionCount) throw new SyncRecoveryError('repair_evidence_revision_unknown');
     if (!local.native) throw new SyncRecoveryError('native_origin_required', 403);
+    this.assertHubMayReceive(input.kind, originLocalId, local.native);
     if (local.outbox.some(v => v.deleted)) throw new SyncRecoveryError('native_tombstone_requires_new_preview');
     const hub = await this.hub(local.entityId);
     if (local.localEpoch !== null && local.localEpoch !== hub.epoch) throw new SyncRecoveryError('local_epoch_changed');
@@ -178,6 +187,7 @@ export class SyncConflictRecovery {
         this.db.prepare("UPDATE sync_conflict_repairs SET state='previous_epoch' WHERE token=?").run(token);
         return { state: 'previous_epoch', entityId: body.id, acknowledgedSeq: saved.acknowledged_seq ?? null };
       }
+      if (!saved?.acknowledged_seq) this.assertHubMayReceive(prepared.kind, prepared.originLocalId, before.native);
       if (!saved) {
         // Persist the chosen operation and its revision reservation in one
         // transaction before POST. Every native allocator sees the reservation

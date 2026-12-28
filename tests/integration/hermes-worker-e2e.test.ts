@@ -97,7 +97,7 @@ beforeAll(async () => {
     CLAUDE_MEM_WORKER_PORT: String(port),
     CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
     CLAUDE_MEM_WORKER_AUTOSTART: 'false',
-    CLAUDE_MEM_CHROMA_ENABLED: 'false',
+    CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
     CLAUDE_MEM_RUNTIME: 'worker',
   }));
 
@@ -222,6 +222,12 @@ describe.skipIf(!PYTHON)('Hermes session memory, end to end against a real worke
       // Search rows show the first 57 characters of a prompt.
       expect(text).toContain('Wire the zebracornflower flag into the shop-api');
       expect(text).toContain('needs the zebracornflower flag');
+      const unrelated = await client.callTool({
+        name: 'search',
+        arguments: { query: 'zebracornflower', project: 'unrelated-project' },
+      }) as CallToolResult;
+      expect(unrelated.isError).toBeFalsy();
+      expect(JSON.stringify(unrelated.content)).not.toContain('needs the zebracornflower flag');
     } finally {
       await client.close();
       await transport.close();

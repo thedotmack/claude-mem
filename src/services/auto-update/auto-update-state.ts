@@ -101,13 +101,9 @@ export function writeAutoUpdateState(state: AutoUpdateState, statePath: string =
  * missing state file is left missing. Throws when the file cannot be read or
  * written; the worker logs that and goes on.
  */
-export function resolveAutoUpdateFailuresOnWorkerReady(options: {
-  now: number;
-  workerVersion: string;
-  resolvedVersion: string | null;
-  isProcessAlive: (pid: number) => boolean;
-  statePath?: string;
-}): AutoUpdateFailuresResolved {
+export function resolveAutoUpdateFailuresOnWorkerReady(
+  options: Parameters<typeof markAutoUpdateFailuresResolvedByReadyWorker>[1] & { statePath?: string },
+): AutoUpdateFailuresResolved {
   const statePath = options.statePath ?? autoUpdateStatePath();
   const state = readAutoUpdateState(statePath);
   const resolved = markAutoUpdateFailuresResolvedByReadyWorker(state, options);

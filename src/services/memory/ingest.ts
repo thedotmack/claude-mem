@@ -12,7 +12,7 @@
  * KIND of artifact the observation generator produces. So memory-ingest does NOT
  * run the generation pipeline. It stores each file's prose DIRECTLY as an
  * observation (mechanical store-direct, zero model spend), reusing claude-mem's
- * existing `storeObservation` seam (content-hash dedup + Chroma sync).
+ * existing `storeObservation` seam (content-hash dedup).
  *
  * Reads stay inside Claude Code's projects directory: every source is resolved
  * (symlinks included) and must lie within it. A sibling transcript is read only
@@ -548,6 +548,14 @@ export async function dryRunMemorySource(source: string, options: ScanOptions = 
   };
 }
 
+/** Prose sizes read in the same ladder `doctor`'s `readableBytes` uses: KiB, MiB, GiB, never a 1024 quantity. */
+function proseBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (Number((bytes / 1024).toFixed(1)) < 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (Number((bytes / (1024 * 1024)).toFixed(1)) < 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+}
+
 /** Render a dry-run report as human-readable CLI lines. */
 export function formatMemoryDryRunReport(report: MemoryDryRunReport): string {
   const lines: string[] = [];
@@ -557,7 +565,7 @@ export function formatMemoryDryRunReport(report: MemoryDryRunReport): string {
   for (const d of report.dirs) {
     const cwdTag = d.cwdResolved ? d.project : `${d.project} (cwd UNRESOLVED)`;
     lines.push(
-      `${cwdTag}: ${d.files} files → ${d.files} obs, ${(d.bytes / 1024).toFixed(1)} KB` +
+      `${cwdTag}: ${d.files} files → ${d.files} obs, ${proseBytes(d.bytes)}` +
         (d.indexSkipped ? ', index skipped' : '')
     );
   }
@@ -565,7 +573,7 @@ export function formatMemoryDryRunReport(report: MemoryDryRunReport): string {
   const t = report.totals;
   lines.push(
     `TOTAL: ${t.dirs} memory dirs → ${t.files} files = ~${t.files} observations ` +
-      `(${(t.bytes / 1024).toFixed(1)} KB prose)`
+      `(${proseBytes(t.bytes)} prose)`
   );
   if (t.cwdUnresolved) {
     lines.push(
@@ -608,7 +616,7 @@ export interface MemoryObservationToStore {
 
 export interface MemoryIngestDeps {
   /**
-   * Persist one observation mechanically (storeObservation + Chroma sync) and
+   * Persist one observation mechanically (storeObservation) and
    * report whether it was newly inserted or collapsed onto an existing row by
    * content_hash. Implemented by the worker route; faked in tests.
    */

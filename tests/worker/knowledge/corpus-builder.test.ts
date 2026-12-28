@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 import { describe, expect, it, mock } from 'bun:test';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { CorpusBuilder } from '../../../src/services/worker/knowledge/CorpusBuilder.js';
@@ -73,32 +74,25 @@ describe('CorpusBuilder observation type filters', () => {
 });
 
 // A corpus is defined by its stored filter. Without dates, the implicit 90-day window that
-// interactive Chroma search applies would silently drop everything older than 90 days on each
+// interactive vector search search applies would silently drop everything older than 90 days on each
 // rebuild, so an ageing corpus would trip the shrink guard and need force to refresh.
 describe('CorpusBuilder recency window', () => {
-  it('keeps Chroma matches older than 90 days when the filter has no date range', async () => {
+  it('keeps vector search matches older than 90 days when the filter has no date range', async () => {
     const dayMs = 24 * 60 * 60 * 1000;
     const recent = { ...bugfixObservation, id: 51, created_at_epoch: Date.now() - dayMs };
     const old = { ...bugfixObservation, id: 52, created_at_epoch: Date.now() - 200 * dayMs };
     const rowsById = new Map([[recent.id, recent], [old.id, old]]);
     const getObservationsByIds = mock((ids: number[]) => ids.map(id => rowsById.get(id)).filter(Boolean));
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [recent.id, old.id],
-      distances: [0.1, 0.2],
-      metadatas: [
-        { sqlite_id: recent.id, doc_type: 'observation', created_at_epoch: recent.created_at_epoch },
-        { sqlite_id: old.id, doc_type: 'observation', created_at_epoch: old.created_at_epoch },
-      ],
-    }));
+    const vectors = fixedVectorSearch(rankedHits('observation', [recent.id, old.id]));
     const sessionStore = {
       getObservationsByIds,
       getSessionSummariesByIds: mock(() => []),
       getUserPromptsByIds: mock(() => []),
     };
     const searchOrchestrator = new SearchOrchestrator(
-      { searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
+      { getVectorScopeIds: () => undefined, searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
       sessionStore as any,
-      { queryChroma } as any,
+      vectors,
     );
     const builder = new CorpusBuilder(sessionStore as any, searchOrchestrator, { write: mock(() => undefined) } as any);
 

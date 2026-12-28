@@ -474,7 +474,7 @@ describe('CloudSync', () => {
       expect(call.headers['X-User-Id']).toBe('user-42');
       expect(call.headers['X-Device-Id']).toBe('device-fixture');
       expect(call.headers['X-Device-Name']).toBe('test-host');
-      expect(call.headers['X-Sync-Capabilities']).toBe('quarantine-unknown-kinds');
+      expect(call.headers['X-Sync-Capabilities']).toBe('quarantine-unknown-kinds,top-of-mind-lists,top-of-mind-observations');
       expect(call.hasSignal).toBe(true); // AbortSignal.timeout on every POST
     }
 
@@ -574,6 +574,74 @@ describe('CloudSync', () => {
     expect(body.facts).toBeNull();
     expect(body.files_modified).toBeNull();
     expect(body.memory_session_id).toBe('mem-1');
+  });
+
+  it('replicates observations restored from archives with legacy fact and concept strings', async () => {
+    const fact = '迁移说明, 保留逗号';
+    const concept = 'schema, compatibility';
+    const archivedRow = {
+      memory_session_id: 'mem-1', project: 'proj-x', type: 'discovery',
+      text: null, subtitle: null, narrative: null,
+      files_read: '[]', files_modified: '[]', prompt_number: 3, discovery_tokens: 0,
+      created_at: ISO, created_at_epoch: Date.parse(ISO),
+    };
+    store.importObservation({
+      ...archivedRow, title: 'Legacy lists', facts: fact, concepts: JSON.stringify(concept),
+    });
+    store.importObservation({
+      ...archivedRow, title: 'Modern lists', facts: JSON.stringify(['', fact]), concepts: null,
+    });
+    store.importObservation({
+      ...archivedRow, title: 'Empty legacy lists', facts: '', concepts: JSON.stringify(''),
+    });
+    store.importObservation({
+      ...archivedRow, title: 'Invalid fact array', facts: '[1,2]', concepts: null,
+    });
+    store.importObservation({
+      ...archivedRow, title: 'Invalid file list', facts: null, concepts: null, files_read: 'src/legacy.ts',
+    });
+
+    const { impl, calls } = makeFetchMock();
+    const sync = makeCloudSync(impl);
+    const replica = new SessionStore(':memory:');
+    try {
+      await sync.flush();
+      const operations = calls.flatMap(call => call.wireParsed.ops)
+        .map((op, index) => ({ ...op, seq: String(index + 1) }));
+      const result = new SyncApply(replica.db, { deviceId: 'replica' })
+        .applyOps(decodeChanges(operations), { epoch: '1' });
+      expect(result).toMatchObject({ applied: 3, quarantined: 0 });
+      expect(replica.db.query('SELECT title, facts, concepts FROM observations ORDER BY id').all()).toEqual([
+        { title: 'Legacy lists', facts: JSON.stringify([fact]), concepts: JSON.stringify([concept]) },
+        { title: 'Modern lists', facts: JSON.stringify(['', fact]), concepts: null },
+        { title: 'Empty legacy lists', facts: '[]', concepts: '[]' },
+      ]);
+      expect(db.query("SELECT facts, concepts FROM observations WHERE title = 'Legacy lists'").get())
+        .toEqual({ facts: fact, concepts: JSON.stringify(concept) });
+      expect(sync.status().quarantine.count).toBe(2);
+    } finally {
+      replica.close();
+    }
+  });
+
+  it.each([
+    ['bracket-led text', '[WIP] fix login redirect', ['[WIP] fix login redirect']],
+    ['brace-led text', '{config} moved', ['{config} moved']],
+    ['quote-led text', '"quoted" start', ['"quoted" start']],
+    ['JSON number', '404', ['404']],
+    ['JSON null', 'null', ['null']],
+    ['JSON boolean', 'true', ['true']],
+    ['JSON object', '{"a":1}', ['{"a":1}']],
+    ['blank text', ' \t ', []],
+  ] as const)('uploads legacy observation lists with %s', async (_shape, value, entries) => {
+    seedObservation({ facts: value, concepts: value });
+    const { impl, calls } = makeFetchMock();
+    const sync = makeCloudSync(impl);
+    await sync.flush();
+    const payloads = calls.flatMap(call => call.wireParsed.ops)
+      .map(op => JSON.parse(op.body).payload);
+    expect(payloads).toEqual([expect.objectContaining({ facts: entries, concepts: entries })]);
+    expect(sync.status().quarantine.count).toBe(0);
   });
 
   it('leaves join fields null for unlinked prompts (no legacy fallbacks)', async () => {
@@ -814,7 +882,7 @@ describe('CloudSync', () => {
     expect(calls[0].headers.get('X-User-Id')).toBe('user-42');
     expect(calls[0].headers.get('X-Device-Id')).toBe('device-fixture');
     expect(calls[0].headers.get('X-Device-Name')).toBe('test-host');
-    expect(calls[0].headers.get('X-Sync-Capabilities')).toBe('quarantine-unknown-kinds');
+    expect(calls[0].headers.get('X-Sync-Capabilities')).toBe('quarantine-unknown-kinds,top-of-mind-lists,top-of-mind-observations');
     expect(status.pending).toEqual({ observations: 0, summaries: 0, prompts: 0, workState: 0, mutations: 0, tombstones: 0 });
     expect(status.hub).toMatchObject({
       reachable: true,

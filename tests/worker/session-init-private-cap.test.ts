@@ -26,7 +26,7 @@ describe('POST /api/sessions/init: private block straddling the prompt cap', () 
     db = new Database(':memory:');
     const store = new SessionStore(db);
     const routes = new SessionRoutes(
-      { getSession: () => undefined } as any,
+      { getSession: () => undefined, setSessionMode: () => false } as any,
       { getSessionStore: () => store, getCloudSync: () => null } as any,
       {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
     );

@@ -4,6 +4,7 @@
  * @module dsh-claude-mem/tools
  */
 
+import { nativeSearchDescription } from '../../shared/search-first.js'
 import type { Context } from './sdk-contract.js'
 import { defineTool } from './vendor/sdk.mjs'
 import type { WorkerClient } from './worker.js'
@@ -145,7 +146,7 @@ export function applyMemoryTools(ctx: Context, worker: WorkerClient, config: Too
 function applySearchTool(ctx: Context, worker: WorkerClient, timeoutMs: number): void {
   ctx.tools.register(defineTool<QueryOutput>({
     name: 'mem_search',
-    description: 'Smart search (default), step 1: search persistent memory for an index with ids, titles, and types. Then inspect mem_timeline and fetch only selected ids with mem_get_observations.',
+    description: nativeSearchDescription('mem_'),
     parameters: {
       query: { type: 'string', required: true, description: 'Free-text search query.' },
       limit: { type: 'integer', description: 'Max results (default 20).' },
@@ -181,7 +182,8 @@ function applySearchTool(ctx: Context, worker: WorkerClient, timeoutMs: number):
     timeoutMs,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      return projectQueryResult(await worker.search(buildSearchRequest(args), exec.signal), { createdAtEpoch: true })
+      const input = { ...buildSearchRequest(args), cwd: exec.agent?.session.header.cwd }
+      return projectQueryResult(await worker.search(input, exec.signal), { createdAtEpoch: true })
     },
   }))
 }
@@ -209,6 +211,7 @@ function applyTimelineTool(ctx: Context, worker: WorkerClient, timeoutMs: number
               title: { type: 'string', required: true },
               type: { type: 'string' },
               project: { type: 'string' },
+              createdAtEpoch: { type: 'number' },
               narrative: { type: 'string' },
             },
           } },
@@ -221,6 +224,7 @@ function applyTimelineTool(ctx: Context, worker: WorkerClient, timeoutMs: number
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const input: MemTimelineRequest = {
+        cwd: exec.agent?.session.header.cwd,
         ...args.anchor !== undefined ? { anchor: args.anchor } : {},
         ...args.query !== undefined ? { query: args.query } : {},
         ...args.depthBefore !== undefined ? { depthBefore: args.depthBefore } : {},
@@ -352,6 +356,7 @@ function applyContextTool(ctx: Context, worker: WorkerClient, timeoutMs: number)
     async execute(args, exec) {
       if (args.projects.trim().length === 0) throw new Error('at least one project is required')
       return await worker.context({
+        cwd: exec.agent?.session.header.cwd,
         projects: args.projects,
         ...args.platformSource !== undefined ? { platformSource: args.platformSource } : {},
         ...args.full !== undefined ? { full: args.full } : {},
@@ -423,8 +428,18 @@ export function formatFullOutput(value: FullQueryOutput): string {
       if (item.filesModified !== undefined && item.filesModified.length > 0) lines.push(`filesModified: ${JSON.stringify(item.filesModified)}`)
       if (item.metadata !== undefined && Object.keys(item.metadata).length > 0) lines.push(`metadata: ${JSON.stringify(item.metadata)}`)
       if (item.contentHash !== undefined) lines.push(`contentHash: ${item.contentHash}`)
+      if (item.createdAtEpoch !== undefined) lines.push(`createdAtEpoch: ${item.createdAtEpoch}`)
+      if (item.promptNumber !== undefined) lines.push(`promptNumber: ${item.promptNumber}`)
+      if (item.discoveryTokens !== undefined) lines.push(`discoveryTokens: ${item.discoveryTokens}`)
+      if (item.generatedByModel !== undefined) lines.push(`generatedByModel: ${item.generatedByModel}`)
+      if (item.relevanceCount !== undefined) lines.push(`relevanceCount: ${item.relevanceCount}`)
+      if (item.mergedIntoProject !== undefined) lines.push(`mergedIntoProject: ${item.mergedIntoProject}`)
+      if (item.agentType !== undefined) lines.push(`agentType: ${item.agentType}`)
+      if (item.agentId !== undefined) lines.push(`agentId: ${item.agentId}`)
+      if (item.syncedAt !== undefined) lines.push(`syncedAt: ${item.syncedAt}`)
       if (item.originDeviceId !== undefined) lines.push(`originDeviceId: ${item.originDeviceId}`)
       if (item.originLocalId !== undefined) lines.push(`originLocalId: ${item.originLocalId}`)
+      if (item.syncRev !== undefined) lines.push(`syncRev: ${item.syncRev}`)
       return lines.join('\n')
     })
     .join('\n\n')

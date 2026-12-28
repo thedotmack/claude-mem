@@ -54,6 +54,7 @@ export interface ModePrompts {
 }
 
 export interface ModeConfig {
+  language?: string;
   id?: string;
   name: string;
   description: string;

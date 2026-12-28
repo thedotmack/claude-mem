@@ -1,9 +1,11 @@
 {
   "version": 1,
   "hooks": {
-    "beforeSubmitPrompt": [
-      { "command": "npx -y claude-mem hook cursor session-init" },
+    "sessionStart": [
       { "command": "npx -y claude-mem hook cursor context" }
+    ],
+    "beforeSubmitPrompt": [
+      { "command": "npx -y claude-mem hook cursor session-init" }
     ],
     "afterMCPExecution": [
       { "command": "npx -y claude-mem hook cursor observation" }

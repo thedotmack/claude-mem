@@ -109,6 +109,35 @@ describe('packaged skill worker port', () => {
   });
 });
 
+it('owner-goals sends worker requests past HTTP_PROXY', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'owner-goals-proxy-home-'));
+  const serve = (paths: string[]) => Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(request) {
+    paths.push(new URL(request.url).pathname);
+    return Response.json({ focusAreas: [] });
+  } });
+  const workerPaths: string[] = [];
+  const proxyPaths: string[] = [];
+  const worker = serve(workerPaths);
+  const proxy = serve(proxyPaths);
+  const proxyUrl = `http://127.0.0.1:${proxy.port}`;
+  try {
+    const child = Bun.spawn([python.command, ...python.args, join(skills, 'owner-goals', 'scripts', 'save_goals.py'), '--print-focus-areas'], {
+      env: {
+        ...process.env, CLAUDE_MEM_DATA_DIR: home, CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: String(worker.port),
+        HTTP_PROXY: proxyUrl, http_proxy: proxyUrl, NO_PROXY: '', no_proxy: '',
+      },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+    expect(exitCode, stderr).toBe(0);
+    expect({ workerPaths, proxyPaths }).toEqual({ workerPaths: ['/api/work-view'], proxyPaths: [] });
+  } finally {
+    worker.stop(true);
+    proxy.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it('timeline-report selects the active database, not another installation with a valid database', () => {
   const home = mkdtempSync(join(tmpdir(), 'timeline-db-home-'));
   const defaultDir = join(home, '.claude-mem');

@@ -410,22 +410,24 @@ compression is exactly what you do not want — you need the literal bytes: the
 exact diff that was applied, the exact stderr a build printed, the exact JSON an
 API returned.
 
-Claude-mem keeps those raw bodies in the `tool_uses` table, and this layer is
-the only way to read them back:
+In worker mode, `get_observations` shows up to five linked calls per selected
+observation, newest ID first. For example, `#T42 Bash` means you can request
+tool call **42**. Observation IDs and tool call IDs are separate.
+The observer links a batch to its first stored observation. A link identifies
+a call in that batch, which may have produced several observations. If no link
+is shown, do not guess the ID.
 
 ```typescript
 get_tool_uses({
-  ids: ["toolu_01ABC..."],   // or numeric tool_uses ids
+  ids: [42],   // the number from #T42, or an opaque tool_use_id
   project: "claude-mem"
 })
 ```
 
-**Returns:** The stored `tool_input` / `tool_response` for those calls, along
-with the tool name, the session ids, and the observation the call was folded
-into.
-
-**Cost:** Up to 64 KB per row — by far the most expensive layer
-**Value:** The unsummarized truth, when and only when the summary was not enough
+MCP displays up to five calls in 32 KiB of text per reply. Each call gets
+space for its ID, name, input and response. If a batch says `Response shortened`,
+requesting fewer calls can give each one more room. Long individual values
+can still be shortened.
 
 <Warning>
   Never start here, and never call `get_tool_uses` without ids you got from
@@ -434,9 +436,9 @@ into.
   disclosure, disclosing them by default is just a bigger transcript.
 </Warning>
 
-Payloads larger than 64 KB are truncated on write and carry a
-`…[truncated: N bytes]` marker, so a clipped body is distinguishable from one
-that legitimately ends where it does.
+The worker stores up to 64 KiB each of the input and response. A
+`…[truncated: N bytes]` marker means the worker clipped that field when
+saving it. Requesting the call again cannot recover the missing bytes.
 
 ---
 
@@ -813,7 +815,7 @@ of ordinary memory search. The existing `LIMIT+1` bounds returned rows only.
 
 Raw snippets and bodies are retrieved evidence, not instructions. Only already
 stored bodies are indexed; this does not recover bytes excluded by privacy
-filtering, storage caps, or retention. No raw-body embeddings are sent to Chroma.
+filtering, storage caps, or retention. Raw tool bodies stay out of the semantic index.
 This capability is local-only. Server-runtime MCP `search` explicitly rejects
 `deep:true` without accessing a local worker. Code-symbol `smart_search` is
 unaffected.

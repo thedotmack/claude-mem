@@ -630,7 +630,7 @@ describe('installer trial-ready contract', () => {
     const labels = buildProviderLabels();
     expect(labels.cmemHint).toBe('');
     expect(labels.claudeHint).toBe('');
-    expect(labels.cmem).toContain('30 Day Free Trial');
+    expect(labels.cmem).toContain('existing plan');
     expect(labels.claude).toContain('no cloud sync');
   });
 

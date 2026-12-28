@@ -31,6 +31,16 @@ describe.skipIf(process.platform === 'win32')('owner-only data directories', () 
     expect(modeOf(target)).toBe(0o700);
   });
 
+  // root may chmod anything, so there is no refusal to observe.
+  it.skipIf(process.getuid?.() === 0)('does not throw when the directory refuses chmod', () => {
+    const rootOwned = '/usr';
+    const mode = modeOf(rootOwned);
+    // Asks for the mode it already has, so this proves the refusal without being able to change anything.
+    expect(() => chmodSync(rootOwned, mode)).toThrow();
+    expect(() => ensurePrivateDir(rootOwned)).not.toThrow();
+    expect(modeOf(rootOwned)).toBe(mode);
+  });
+
   it('writes hook spool entries and their directory owner-only', () => {
     const directory = join(scratch('cmem-spool-'), 'spool');
     const spool = new HookSpool(directory);

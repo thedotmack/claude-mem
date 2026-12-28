@@ -15,12 +15,15 @@ import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from "../../ui/memory-search-contract.js";
 import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
 import { localApiTokenHeadersFor } from "../../shared/local-api-token.js";
 import { isWorkStateEnabled } from "../../shared/work-state-setting.js";
 import { stripMemoryTags } from "../../utils/tag-stripping.js";
+import { branchHeadBody, branchHeadQuery, gitHeadFields, parseBranchHead, readBranchHead, readGitHead, type BranchHead } from "../../utils/git-head.js";
+import { retainTextHeadTail } from "../../shared/text-truncation.js";
 import { deliverLiveObserverHandoff } from "../../shared/live-observer-handoff.js";
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
@@ -60,11 +63,13 @@ export interface OpenCodeClient {
 
 export interface OpenCodeMessageSnapshot {
   info?: {
+    id?: string;
+    parentID?: string;
     role?: string;
     summary?: boolean;
     time?: { completed?: number };
   };
-  parts?: Array<{ type: string; text?: string; ignored?: boolean }>;
+  parts?: Array<{ type: string; text?: string; ignored?: boolean; synthetic?: boolean }>;
 }
 
 /** The bits of the host context claude-mem actually reads. */
@@ -100,7 +105,7 @@ const MAX_TOOL_RESPONSE_LENGTH = 1000;
 // Read per request, not at module load: the worker URL is frozen at import,
 // but this decides which memories a session can see, and the file is the
 // user's own switch. A settings change should not need an OpenCode restart.
-function includeAllSources(): boolean {
+function contextSettings() {
   const settingsPath = join(
     SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"),
     "settings.json",
@@ -108,8 +113,24 @@ function includeAllSources(): boolean {
   // readOnly: the plugin only reads the switch. loadFromFile would otherwise
   // rewrite the settings file to migrate defaults, and the plugin must not
   // mutate user settings as a side effect of rendering context.
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
-  return settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === "true";
+  return SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+}
+
+// Read on every system prompt build, so it leaves out the refs fingerprint:
+// that one reads every branch file, and only the startup block's request uses it.
+function checkoutHead(cwd: string, settings = contextSettings()): BranchHead | null {
+  if (settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === "false") return null;
+  const head = readGitHead(cwd);
+  return head && parseBranchHead(head.repoRoot, head.branch, head.commitSha);
+}
+
+/**
+ * What a cached block belongs to: the branch, not its commit. A commit or a
+ * fetch must not rewrite a running session's system prompt, which would also
+ * throw away the provider's prompt cache.
+ */
+function branchScope(head: BranchHead | null): string {
+  return head ? JSON.stringify([head.repoRoot, head.branch]) : "";
 }
 
 /** CLAUDE_MEM_WORK_STATE_ENABLED, read per request like the other user switches. */
@@ -151,6 +172,8 @@ const JSON_HEADERS: Record<string, string> = { "Content-Type": "application/json
 // Every worker request is bounded, so a hung worker can neither hold a hook
 // open nor pile up pending requests inside OpenCode's process (plan-23 step 2).
 const WORKER_REQUEST_TIMEOUT_MS = 5_000;
+// An explicit observation search waits as long as the MCP search tool does.
+const WORKER_SEARCH_TIMEOUT_MS = MEMORY_SEARCH_CALLER_TIMEOUT_MS;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -161,6 +184,7 @@ async function postToWorker(fetchImpl: typeof fetch, path: string, payload: stri
   try {
     const response = await fetchImpl(`${WORKER_BASE_URL}${path}`, {
       method: "POST",
+      keepalive: false, // Bun before 1.4 can resend a POST when a reused socket closes before the reply.
       headers: JSON_HEADERS,
       body: payload,
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
@@ -185,7 +209,8 @@ async function workerPost(path: string, body: Record<string, unknown>): Promise<
   if (path === '/api/sessions/observations' || path === '/api/sessions/summarize') {
     try {
       await deliverLiveObserverHandoff(timeoutMs => fetchImpl(`${WORKER_BASE_URL}${path}`, {
-        method: 'POST', headers: JSON_HEADERS, body: payload,
+        // Bun before 1.4 can resend a POST when a reused socket closes before the reply.
+        method: 'POST', keepalive: false, headers: JSON_HEADERS, body: payload,
         signal: AbortSignal.timeout(timeoutMs),
       }));
     } catch (error) {
@@ -199,11 +224,11 @@ async function workerPost(path: string, body: Record<string, unknown>): Promise<
   await postToWorker(fetchImpl, path, payload);
 }
 
-async function workerGetText(path: string): Promise<string | null> {
+async function workerGetText(path: string, timeoutMs = WORKER_REQUEST_TIMEOUT_MS): Promise<string | null> {
   try {
     const response = await fetch(`${WORKER_BASE_URL}${path}`, {
       headers: JSON_HEADERS,
-      signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       console.warn(`[claude-mem] Worker GET ${path} returned ${response.status}`);
@@ -224,6 +249,7 @@ export async function fetchSemanticForPrompt(
   cwd: string,
   settings: SemanticInjectionSettings,
   platformSource: string,
+  head = checkoutHead(cwd),
 ): Promise<string> {
   const query = stripMemoryTags(promptText).trim();
   if (!settings.enabled || query.length < SEMANTIC_CONTEXT_MIN_QUERY_CHARS) {
@@ -239,6 +265,7 @@ export async function fetchSemanticForPrompt(
         limit: settings.limit,
         format: settings.format,
         platformSource: normalizePlatformSource(platformSource),
+        ...branchHeadBody(head),
       }),
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
@@ -260,6 +287,7 @@ const MAX_SESSION_MAP_ENTRIES = 1000;
 // transform without a session ID; that shared empty ID must never lend one
 // checkout's memory to another. Compaction clears only its own checkout.
 interface CachedMemoryContext {
+  scope: string;
   request: Promise<string | null>;
   /** When the fetch came back with nothing; set only for a failed fetch. */
   failedAt?: number;
@@ -267,6 +295,7 @@ interface CachedMemoryContext {
 const contextByOpenCodeSessionId = new Map<string, CachedMemoryContext>();
 
 interface SemanticCacheEntry {
+  scope: string;
   prompt: string;
   request: Promise<string>;
   failedAt?: number;
@@ -335,12 +364,22 @@ function truncate(text: string): string {
   // then keeps the (now unbalanced) remainder verbatim.
   const stripped = stripMemoryTags(text);
   return stripped.length > MAX_TOOL_RESPONSE_LENGTH
-    ? stripped.slice(0, MAX_TOOL_RESPONSE_LENGTH)
+    ? retainTextHeadTail(stripped, MAX_TOOL_RESPONSE_LENGTH, 0).head
     : stripped;
 }
 
 /**
- * The text of the session's latest completed assistant reply, for summarize's
+ * True for a user message OpenCode wrote itself: the compaction marker, which it
+ * saves before firing the compacting hook, and synthetic text such as the
+ * "Continue" that follows an automatic compaction. The turn goes on across these.
+ */
+function isWrittenByOpenCode(message: OpenCodeMessageSnapshot): boolean {
+  const parts = message.parts ?? [];
+  return parts.length > 0 && parts.every((part) => part.type === "compaction" || part.synthetic === true);
+}
+
+/**
+ * The text of the current turn's latest completed assistant reply, for summarize's
  * last_assistant_message. OpenCode fires chat.message for the user's message,
  * so the reply is read from OpenCode's own message list when the session idles
  * or compacts. Empty when the client offers no message list or it fails.
@@ -354,10 +393,22 @@ async function latestAssistantText(
   if (typeof session?.messages !== "function") return "";
   try {
     const { data } = await session.messages({ path: { id: openCodeSessionId }, query: { directory } });
+    const turnUserIds = new Set<string>();
     let latest: { completed: number; text: string } | null = null;
     for (const message of data ?? []) {
+      // The message list is chronological. A new prompt starts with no reply,
+      // even if the previous turn had text and this one only used tools.
+      if (message.info?.role === "user") {
+        if (!isWrittenByOpenCode(message)) {
+          turnUserIds.clear();
+          latest = null;
+        }
+        if (message.info.id) turnUserIds.add(message.info.id);
+        continue;
+      }
       const completed = message.info?.time?.completed;
       if (message.info?.role !== "assistant" || message.info.summary === true || typeof completed !== "number") continue;
+      if (turnUserIds.size > 0 && message.info.parentID && !turnUserIds.has(message.info.parentID)) continue;
       const text = (message.parts ?? [])
         .filter((part) => part.type === "text" && part.ignored !== true && typeof part.text === "string")
         .map((part) => part.text as string)
@@ -425,8 +476,13 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
 
   function memoryContextFor(openCodeSessionId: string, cwd: string): Promise<string | null> {
     const key = contextKeyFor(openCodeSessionId);
+    // A checkout can change branches without changing directory or session ID.
+    const settings = contextSettings();
+    const source = settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === "true" ? "" : `&platformSource=${PLATFORM_SOURCE}`;
+    const head = checkoutHead(cwd, settings);
+    const scope = source + branchScope(head);
     const cached = contextByOpenCodeSessionId.get(key);
-    if (cached && (cached.failedAt === undefined || Date.now() - cached.failedAt < FAILED_CONTEXT_RETRY_MS)) {
+    if (cached?.scope === scope && (cached.failedAt === undefined || Date.now() - cached.failedAt < FAILED_CONTEXT_RETRY_MS)) {
       return cached.request;
     }
     contextByOpenCodeSessionId.delete(key);
@@ -437,13 +493,10 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       contextByOpenCodeSessionId.delete(oldestKey);
     }
     // The worker resolves the project keys from the checkout, as it does for init.
-    // platformSource scopes the injected context to this harness's own
-    // observations; omitting it lets the worker return every source, which is
-    // what CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES asks for.
-    const platformSourceParam = includeAllSources() ? "" : `&platformSource=${PLATFORM_SOURCE}`;
     const entry: CachedMemoryContext = {
+      scope,
       request: workerGetText(
-        `/api/context/inject?cwd=${encodeURIComponent(cwd)}${platformSourceParam}`,
+        `/api/context/inject?cwd=${encodeURIComponent(cwd)}${source}${branchHeadQuery(head && readBranchHead(cwd))}`,
       ),
     };
     contextByOpenCodeSessionId.set(key, entry);
@@ -458,10 +511,16 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     options: { lastAssistantMessage?: string } = {},
   ): Promise<void> {
     const contentSessionId = resolveContentSessionId(sessionID);
+    const head = gitHeadFields(ctx.directory);
+    const provided = options.lastAssistantMessage?.trim()
+      ? options.lastAssistantMessage
+      : "";
+    const lastAssistantMessage =
+      provided || await latestAssistantText(ctx.client, sessionID, ctx.directory);
     await workerPost("/api/sessions/summarize", {
       contentSessionId,
-      last_assistant_message:
-        options.lastAssistantMessage ?? await latestAssistantText(ctx.client, sessionID, ctx.directory),
+      ...head,
+      ...(lastAssistantMessage ? { last_assistant_message: lastAssistantMessage } : {}),
       // The worker skips an excluded checkout; the plugin cannot check it.
       cwd: ctx.directory,
       platform_source: PLATFORM_SOURCE,
@@ -482,6 +541,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       }
       await workerPost("/api/sessions/observations", {
         contentSessionId,
+        ...gitHeadFields(ctx.directory),
         tool_name: canonicalCaptureToolName(tool),
         ...(nativeToolName ? { native_tool_name: nativeToolName } : {}),
         // Reading output.args instead shipped an empty tool_input for every
@@ -507,6 +567,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       if (!messageText) return;
       await workerPost("/api/sessions/observations", {
         contentSessionId,
+        ...gitHeadFields(ctx.directory),
         tool_name: "assistant_message",
         tool_input: {},
         tool_response: truncate(messageText),
@@ -533,8 +594,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
 
     primeSemanticContext(sessionID, promptText) {
       const key = contextKeyFor(sessionID);
-      const settingsPath = join(SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"), "settings.json");
-      const rawSettings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+      const rawSettings = contextSettings();
       const parsed = semanticInjectionSettings(rawSettings as unknown as Record<string, unknown>);
       const query = stripMemoryTags(promptText).trim();
       if (!parsed.enabled || query.length < SEMANTIC_CONTEXT_MIN_QUERY_CHARS) {
@@ -542,9 +602,11 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
         return;
       }
 
+      const head = checkoutHead(ctx.directory, rawSettings);
+      const scope = branchScope(head);
       const cached = semanticByOpenCodeSessionId.get(key);
       if (
-        cached &&
+        cached?.scope === scope &&
         cached.prompt === query &&
         cached.failedAt !== undefined &&
         Date.now() - cached.failedAt < FAILED_CONTEXT_RETRY_MS
@@ -560,8 +622,9 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       }
 
       const entry: SemanticCacheEntry = {
+        scope,
         prompt: query,
-        request: fetchSemanticForPrompt(query, ctx.directory, parsed, PLATFORM_SOURCE),
+        request: fetchSemanticForPrompt(query, ctx.directory, parsed, PLATFORM_SOURCE, head),
       };
       semanticByOpenCodeSessionId.set(key, entry);
       void entry.request.then((context) => {
@@ -570,7 +633,8 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     },
 
     semanticContext(sessionID) {
-      return semanticByOpenCodeSessionId.get(contextKeyFor(sessionID))?.request ?? Promise.resolve("");
+      const entry = semanticByOpenCodeSessionId.get(contextKeyFor(sessionID));
+      return entry && entry.scope === branchScope(checkoutHead(ctx.directory)) ? entry.request : Promise.resolve("");
     },
 
     forgetSemanticContext(sessionID) {
@@ -578,7 +642,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     },
 
     async timeline(anchor) {
-      const text = await workerGetText(`/api/timeline?anchor=${encodeURIComponent(anchor)}`);
+      const text = await workerGetText(`/api/timeline?anchor=${encodeURIComponent(anchor)}${branchHeadQuery(checkoutHead(ctx.directory))}`);
       if (!text) return 'claude-mem worker is not running. Start it with: npx claude-mem start';
       try { return formatWorkerMcpResponse('search', JSON.parse(text)).content[0].text; }
       catch { return 'Failed to parse memory timeline.'; }
@@ -602,10 +666,11 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
     async search(query) {
       if (!query) return "Please provide a search query.";
       const text = await workerGetText(
-        `/api/search/observations?query=${encodeURIComponent(query)}&limit=10`,
+        `/api/search/observations?query=${encodeURIComponent(query)}&limit=10${branchHeadQuery(checkoutHead(ctx.directory))}`,
+        WORKER_SEARCH_TIMEOUT_MS,
       );
       if (!text) {
-        return "claude-mem worker is not running. Start it with: npx claude-mem start";
+        return "Memory search did not complete. Check the worker with: npx claude-mem status";
       }
       return parseSearchResponse(text, query);
     },

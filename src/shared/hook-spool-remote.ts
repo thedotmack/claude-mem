@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { DELIVERABLE_ERRORS_PER_EVENT, type HookSpoolEntry } from './hook-spool.js';
 import { normalizePlatformSource } from './platform-source.js';
-import { formatHostForUrl } from './worker-url.js';
+import { formatHostForUrl, isLoopbackHostname } from './worker-url.js';
 
 export const REMOTE_SPOOL_PROTOCOL_VERSION = 1;
 export const REMOTE_SPOOL_TIMEOUT_MS = 1000;
@@ -20,6 +20,7 @@ const observationPayload = commonPayload.extend({
   toolUseId: z.string().max(2048).optional(),
   agentId: z.string().max(128).optional(),
   agentType: z.string().max(128).optional(),
+  project: z.string().max(1024).optional(),
 });
 const timestamp = z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const workStateTelemetryPayload = z.object({
@@ -30,6 +31,14 @@ const workStateTelemetryPayload = z.object({
   agentRole: z.enum(['main', 'subagent', 'unknown']).optional(),
 });
 const entrySchema = z.discriminatedUnion('kind', [
+  // Field limits copied from SessionRoutes sessionInitByClaudeIdSchema.
+  z.object({ kind: z.literal('session_init'), payload: commonPayload.extend({
+    prompt: z.string().optional(),
+    nativePromptId: z.string().min(1).max(256).regex(/^[^\s\x00-\x1f\x7f]+$/).optional(),
+    project: z.string().max(1024).optional(),
+    projectKeySource: z.string().max(128).optional(),
+    customTitle: z.string().max(1024).optional(),
+  }), enqueuedAtEpochMs: timestamp }),
   z.object({ kind: z.literal('observation'), payload: observationPayload, enqueuedAtEpochMs: timestamp }),
   z.object({ kind: z.literal('file_edit'), payload: observationPayload, enqueuedAtEpochMs: timestamp }),
   z.object({ kind: z.literal('summarize'), payload: commonPayload.extend({
@@ -111,11 +120,20 @@ export function remoteHookSpoolToken(value: unknown): string {
   return token.length <= 1024 && /^[\x20-\x7e]+$/.test(token) ? token : '';
 }
 
-export function usesRemoteHookSpool(host: string | undefined, transport: string = 'auto', workerUrl = ''): boolean {
+function isLoopbackWorkerUrl(workerUrl: string): boolean {
+  try { return isLoopbackHostname(new URL(workerUrl.trim()).hostname); } catch { return false; }
+}
+
+/**
+ * In `auto`, a loopback CLAUDE_MEM_WORKER_URL is either this machine's own worker or an SSH forward to another one,
+ * and the address can't tell them apart. The ingest token can: a forward delivers nothing without one, while the own
+ * worker drains this machine's spool and needs none (#7432).
+ */
+export function usesRemoteHookSpool(host: string | undefined, transport: string = 'auto', workerUrl = '', ingestToken: unknown = ''): boolean {
   transport = transport.trim().toLowerCase();
   if (transport === 'http') return true;
   if (transport === 'filesystem') return false;
-  if (workerUrl.trim()) return true;
+  if (workerUrl.trim()) return !isLoopbackWorkerUrl(workerUrl) || remoteHookSpoolToken(ingestToken) !== '';
   if (!host) return false;
   let normalized = host.toLowerCase().replace(/^\[|\]$/g, '');
   try { normalized = new URL(`http://${formatHostForUrl(host)}`).hostname.replace(/^\[|\]$/g, ''); } catch {}

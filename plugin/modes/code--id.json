@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Apa yang telah dieksplorasi sejauh ini? Apa yang telah diperiksa?]",
     "xml_summary_learned_placeholder": "[Apa yang Anda pelajari tentang cara kerja sesuatu?]",
     "xml_summary_completed_placeholder": "[Pekerjaan apa yang telah diselesaikan sejauh ini? Apa yang telah dikirim atau diubah?]",
-    "xml_summary_next_steps_placeholder": "[Apa yang sedang Anda kerjakan secara aktif atau rencanakan untuk dikerjakan selanjutnya dalam sesi ini?]",
+    "xml_summary_next_steps_placeholder": "[Tindakan tercatat apa yang masih belum selesai? Kosongkan jika tidak ada.]",
     "xml_summary_notes_placeholder": "[Wawasan atau pengamatan tambahan tentang kemajuan saat ini]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in Bahasa Indonesia",

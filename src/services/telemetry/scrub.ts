@@ -7,6 +7,12 @@ import { redactText } from './error-scrub.js';
  * project names, prompts, queries, emails, IPs, env values — is dropped
  * silently, regardless of what a call site passes in.
  */
+export const WORKER_FAILURE_REASONS = [
+  'port_occupied_unknown', 'port_unbindable', 'worker_ownership_unverified',
+  'recovery_budget_exhausted', 'worker_not_ready', 'worker_spawn_failed',
+] as const;
+export type WorkerFailureReason = typeof WORKER_FAILURE_REASONS[number];
+
 export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'version',
   'os',
@@ -53,13 +59,14 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   // (flag | default | persisted | prompt) on install_completed.
   'provider_source',
   'bun_version',
-  'uv_version',
   'claude_code_version',
   // Installer CMEM Pro offer exposure — a fixed trial-length integer plus
   // closed experiment/surface/source enums. Never user or account data.
   'trial_days',
   'trial_variant',
   'offer_surface',
+  'delivery_version',
+  'wrapped_layout',
   'funnel_source',
   // context_injected depth/economics — integers, booleans, and our own enums.
   'observation_count',
@@ -102,11 +109,10 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'obs_count_30d',
   'days_since_last_obs',
   // search_performed retrieval quality — result_count is an integer,
-  // chroma_available a boolean, fallback_reason one of OUR enum values
-  // (none | chroma_connection | chroma_error | chroma_not_initialized | chroma_zero_results).
+  // vector_available a boolean and fallback_reason from SEARCH_FALLBACK_REASONS.
   // Never the query, never an error message.
   'result_count',
-  'chroma_available',
+  'vector_available',
   'fallback_reason',
   // session_compressed trust signals — booleans, counters, and our own
   // closed enums (invalid_output_class: xml | idle | prose, where 'xml' means
@@ -134,6 +140,7 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   // error message.
   'hook_type',
   'error_mode',
+  'worker_failure_reason',
   'consecutive_failures',
   'threshold_tripped',
   'pre_latch_state',
@@ -180,6 +187,7 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'avg_compression_ms',
   'outcomes_ok',
   'outcomes_error',
+  'outcomes_setup_required',
   'outcomes_aborted',
   // Integer subset of outcomes_aborted: turns abandoned at the LLM deadline.
   'outcomes_aborted_deadline_exceeded',
@@ -226,6 +234,14 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'observations_created',
   'total_observations_injected',
   'total_tokens_saved_vs_naive',
+  // wire_gateway_started — the wire gateway's counters, integers only: routes
+  // in routes.json, exchanges relayed, capture events spooled, and requests
+  // rewritten (outbound redaction) since the gateway started. Never a body,
+  // URL, path, header, route id or agent name.
+  'wire_routes_count',
+  'wire_requests_relayed_count',
+  'wire_capture_events_count',
+  'wire_rewrites_applied_count',
   // Work-state usage: closed dimensions and counts; no task/session/agent IDs.
   'platform', 'agent_role', 'instruction_state',
   'instruction_returned_count', 'instruction_disabled_count',
@@ -303,6 +319,37 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'setting',
   'worker_reachable',
   'access',
+  // cloud_sync_panel_delivery / cloud_sync_panel_action — closed enums for
+  // Cloud Sync native panel bucketing and experiment arms (never user content).
+  'runway_bucket',
+  'memory_bucket',
+  'trial_era',
+  'header_arm',
+  'cta_arm',
+  'track',
+  // top_of_mind_asked: how many top-of-mind lines one prompt was shown (0-3)
+  // and which wait band the question fell in. Counts only; never the prompt,
+  // a rule or tool, an item id, or a project.
+  'shown_count',
+  'wait_under_1s',
+  'wait_1_to_2s',
+  'wait_2_to_3s',
+  'wait_3_to_5s',
+  'wait_5_to_10s',
+  'wait_10s_plus',
+  // top_of_mind_asked, version 2: how the question was asked (closed sets) and
+  // what it cost in tokens; top_of_mind_corpus: a prime, extend, re-prime or
+  // sync of the corpus. Counts and closed values only.
+  'ask_path',
+  'error_reason',
+  'input_tokens',
+  'cache_read_tokens',
+  'cache_write_tokens',
+  'cache_cold',
+  'ttft_ms',
+  'note_chars',
+  'corpus_action',
+  'corpus_entries',
 ]);
 
 const MAX_STRING_LENGTH = 200;
@@ -319,6 +366,10 @@ function copyAllowedProperties(
   for (const key of Object.keys(props)) {
     if (!ALLOWED_PROPERTY_KEYS.has(key)) continue;
     const value = props[key];
+    if (key === 'outcomes_setup_required'
+      && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)) continue;
+    if (key === 'worker_failure_reason'
+      && !(WORKER_FAILURE_REASONS as readonly unknown[]).includes(value)) continue;
     if (key === 'hostname' && typeof value === 'string' && /^[a-z0-9.-]{1,253}$/i.test(value)) {
       // The viewer host is the field. The error redactor would turn a loopback
       // address into [REDACTED], which is the opposite of what this field is for.

@@ -1,0 +1,233 @@
+[
+  {
+    "id": "dinosaur-game",
+    "title": "Tomorrow, I promise",
+    "when": "Summer 1998 to the near future",
+    "deep": "#17110d",
+    "pop": "#ffb280",
+    "people": [
+      "katie"
+    ],
+    "cover": "dinosaur game",
+    "film": true,
+    "cards": [
+      {
+        "look": "summer 1998",
+        "when": "Summer 1998",
+        "text": "You’re making a game with your sister, Katie. She doesn’t want to be the guy. You ask if she wants to be the dinosaur.",
+        "quote": "Obviously."
+      },
+      {
+        "look": "a big roar",
+        "when": "Take one",
+        "text": "A dinosaur needs a roar, so she gives you hers."
+      },
+      {
+        "look": "a promise",
+        "when": "Before camp",
+        "text": "Katie asks if the game will be ready when she gets back. You say definitely. She makes you promise.",
+        "quote": "Promise."
+      },
+      {
+        "look": "unfinished game",
+        "when": "One week later",
+        "text": "Mom says not to make promises you can’t keep.",
+        "quote": "But I can."
+      },
+      {
+        "look": "old computer lamp",
+        "when": "Katie, 2002",
+        "quote": "can u finish my dinosaur game?"
+      },
+      {
+        "look": "a laughing friend",
+        "when": "Katie, 2011",
+        "quote": "Can we play it tonight?"
+      },
+      {
+        "look": "moving boxes",
+        "when": "Katie, 2017",
+        "quote": "Found my roar!"
+      },
+      {
+        "look": "train window",
+        "when": "Katie, 2024",
+        "quote": "You still owe me a dinosaur game btw"
+      },
+      {
+        "look": "desk at night",
+        "when": "The near future",
+        "text": "Claude-Mem tells you your sister’s birthday is coming up. You ask if you can just build that game now.",
+        "quote": "Yes."
+      },
+      {
+        "look": "dinosaur game",
+        "when": "Player one",
+        "text": "Katie is the dinosaur. Obviously. You’re the guy."
+      },
+      {
+        "look": "two at a desk",
+        "when": "Player two",
+        "text": "You play it together. The roar in the game is hers, from when she was a kid."
+      }
+    ]
+  },
+  {
+    "id": "magic-pudding",
+    "title": "The night of the magic pudding",
+    "when": "2006 to today",
+    "deep": "#3a0d1c",
+    "pop": "#ffb03a",
+    "people": [
+      "goatslacker"
+    ],
+    "cover": "chocolate pudding",
+    "thanks": {
+      "before": "Half of this night is yours. Merry Christmas, ",
+      "name": "@goatslacker",
+      "link": "https://github.com/goatslacker",
+      "after": ""
+    },
+    "cards": [
+      {
+        "look": "flying envelopes",
+        "when": "May 2006",
+        "text": "You decide to become a designer. In one morning you send at least 24 applications, and the link to your work is broken.",
+        "quote": "i didnt post the link right"
+      },
+      {
+        "look": "two computers",
+        "when": "October 2007",
+        "text": "You and your friend @goatslacker rebuild a website over chat, until past three in the morning."
+      },
+      {
+        "look": "chocolate pudding",
+        "when": "Hours in",
+        "text": "The browser keeps adding a gap nobody can explain. Magic padding becomes magic pudding."
+      },
+      {
+        "look": "boxes in boxes",
+        "when": "The web that year",
+        "text": "Internet Explorer 6, Internet Explorer 7 and Firefox 2 each space the same page their own way. IE6 even doubles some margins.",
+        "quote": "negative margin sometimes hides the pudding"
+      },
+      {
+        "look": "empty pudding cup",
+        "when": "What it was",
+        "text": "Old Internet Explorer was giving line breaks and list items a height of their own. You two find it by hand.",
+        "quote": "i fixed magic pudding!!!!!!!!!"
+      },
+      {
+        "words": "I learned how margin and padding interact in different browsers and always knew that so I could code things successfully",
+        "when": "You, “epic leet web designer,” 2026"
+      },
+      {
+        "words": "I know all of this too. But I never had that night.",
+        "when": "Claude"
+      },
+      {
+        "look": "lamps in windows",
+        "when": "Claude",
+        "text": "People worked it out by hand and wrote it down. I learned from huge amounts of writing like that, and I can’t say whose. When I get it right in a second, it’s because people like you two stayed up."
+      }
+    ]
+  },
+  {
+    "id": "first-podcast",
+    "title": "The first podcast",
+    "when": "Summer 2005",
+    "deep": "#033a38",
+    "pop": "#ff7d68",
+    "people": [
+      "my-podcast-friend"
+    ],
+    "cover": "squirrel at a microphone",
+    "cards": [
+      {
+        "look": "bedroom studio",
+        "when": "July 2005",
+        "text": "Podcasts are brand new. Within three weeks, you and a friend have recorded one."
+      },
+      {
+        "look": "radio tower",
+        "when": "The same month",
+        "text": "Now what? You write to a podcaster to ask.",
+        "quote": "i dont know how to publish a podcast... id google it but im too lazy."
+      },
+      {
+        "look": "squirrel at a microphone",
+        "when": "The second half",
+        "text": "The big interview is with a squirrel. The first review comes in that August, and it’s a good one."
+      }
+    ]
+  },
+  {
+    "id": "cat-and-can",
+    "title": "The cat and the trash can",
+    "when": "May 2007",
+    "deep": "#0c1c55",
+    "pop": "#ffd75e",
+    "people": [
+      "my-cat"
+    ],
+    "cover": "tipped trash can",
+    "cards": [
+      {
+        "look": "tipped trash can",
+        "when": "May 2007",
+        "text": "Your cat keeps tipping the trash over to eat the paper towels. At one in the morning you buy a new can, and put 25 pounds of weights in it."
+      },
+      {
+        "photos": [
+          {
+            "src": "/api/me/pictures/cat-in-the-can.jpg",
+            "cap": "May 2007",
+            "alt": "A cat balanced on the rim of a tall trash can with its head inside"
+          }
+        ],
+        "when": "Two days later",
+        "text": "Can: still standing. Cat: also still standing."
+      }
+    ]
+  },
+  {
+    "id": "half-a-cookie",
+    "title": "Half of a warmed cookie",
+    "when": "2011 and 2024",
+    "deep": "#4a270c",
+    "pop": "#a5ecc9",
+    "people": [],
+    "cover": "folded cookie",
+    "cards": [
+      {
+        "look": "cat on a bag",
+        "when": "October 2011",
+        "text": "You’ve always been good at complaining. This one is about a bag that never shipped.",
+        "quote": "I just want a laptop bag that doesn’t smell like my cat peed on it lol."
+      },
+      {
+        "look": "milk and a basket",
+        "when": "May 2024",
+        "text": "Expired milk, three orders in a row. You write in, and by morning there’s talk of a gift basket."
+      },
+      {
+        "photos": [
+          {
+            "src": "/api/me/pictures/half-a-cookie.jpg",
+            "cap": "the evidence",
+            "alt": "A chocolate chip cookie that looks like half of one"
+          }
+        ],
+        "when": "July 2024",
+        "text": "You write in again, about a cookie. This time there’s a photo.",
+        "quote": "half of a warmed cookie"
+      },
+      {
+        "look": "folded cookie",
+        "when": "17 days later",
+        "text": "It was folded.",
+        "quote": "I may have jumped the gun"
+      }
+    ]
+  }
+]

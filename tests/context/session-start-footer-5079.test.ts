@@ -40,7 +40,7 @@ describe('SessionStart systemMessage stays within the field cap (#5079)', () => 
       '  \x1b[2m#241307\x1b[0m           🔵  Test lanes runner',
       '\x1b[33m#S9876\x1b[0m Session summary (Nov 9, 12:01 PM)',
     ].join('\n');
-    expect(countTerminalTimelineRows(preview)).toBe(3);
+    expect(countTerminalTimelineRows(preview, true)).toBe(3);
   });
 
   it('counts the plain block\'s rows, which antigravity-cli shows, and not its day headings', () => {
@@ -130,10 +130,10 @@ describe('SessionStart systemMessage stays within the field cap (#5079)', () => 
     const top = `${header}\n\n`;
     const bottom = `\n\n${sessionStartBannerFooter(viewerUrl, 3)}`;
     const roomForLastTwoLines = '  #2  middle row\n  #3  newest row'.length;
-    const systemMessage = composeSessionStartSystemMessage(preview, header, viewerUrl, null, top.length + roomForLastTwoLines + bottom.length)!;
+    const systemMessage = composeSessionStartSystemMessage(preview, header, viewerUrl, null, false, top.length + roomForLastTwoLines + bottom.length)!;
     expect(systemMessage).toBe(`${top}  #2  middle row\n  #3  newest row\n\n${sessionStartBannerFooter(viewerUrl, 2)}`);
     // One char less: the middle row no longer fits whole, so only the newest row is kept.
-    const tighter = composeSessionStartSystemMessage(preview, header, viewerUrl, null, top.length + roomForLastTwoLines + bottom.length - 1)!;
+    const tighter = composeSessionStartSystemMessage(preview, header, viewerUrl, null, false, top.length + roomForLastTwoLines + bottom.length - 1)!;
     expect(tighter).toBe(`${top}  #3  newest row\n\n${sessionStartBannerFooter(viewerUrl, 1)}`);
   });
 });

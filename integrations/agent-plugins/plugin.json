@@ -1,0 +1,7 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "claude-mem",
+  "version": "1.0.0",
+  "description": "Search, retrieve and explicitly save memories through the local Claude-Mem worker.",
+  "homepage": "https://docs.claude-mem.ai"
+}

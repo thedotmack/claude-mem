@@ -30,6 +30,16 @@ export function isCodexReasoningEffort(value: string): boolean {
   return (CODEX_REASONING_EFFORTS as readonly string[]).includes(value);
 }
 
+/** Effort levels Claude Code's --effort takes (the Agent SDK's EffortLevel). A model may serve fewer. */
+export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ClaudeEffort = typeof CLAUDE_EFFORTS[number];
+
+/** Trimmed and case-insensitive. Empty or unrecognized → undefined, so nothing is sent. */
+export function parseClaudeEffort(raw: unknown): ClaudeEffort | undefined {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return CLAUDE_EFFORTS.find(effort => effort === value);
+}
+
 export const OPENROUTER_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high'] as const;
 export type OpenRouterReasoningEffort = typeof OPENROUTER_REASONING_EFFORTS[number];
 

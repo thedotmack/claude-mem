@@ -6,7 +6,7 @@
 // while the loop turns between slow calls, and goes stale while it is held).
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -147,4 +147,39 @@ describe('worker heartbeat file', () => {
     expect(slowMaxAge).toBeLessThan(350);
     expect(heldAge).toBeGreaterThanOrEqual(650);
   }, 20_000);
+});
+
+it('round trips the worker identity but never publishes unrelated fields', async () => {
+  const path = join(dir, 'worker-heartbeat.json');
+  const owner = { pid: 123, port: 1234, startedAt: new Date().toISOString(), startToken: 'test', extra: 'ignore' };
+  const stop = startWorkerHeartbeat({ heartbeatPath: path, pid: owner.pid, owner, readLastResponseAtMs: () => null });
+  stop();
+  await waitFor(() => readWorkerHeartbeat(path) !== null);
+  const saved = readWorkerHeartbeat(path);
+  expect(saved).toMatchObject({ port: owner.port, startedAt: owner.startedAt, startToken: owner.startToken });
+  expect(saved).not.toHaveProperty('extra');
+});
+
+it('restores a missing owner file without replacing a successor or writing after shutdown', async () => {
+  const heartbeatPath = join(dir, 'worker-heartbeat.json');
+  const pidFilePath = join(dir, 'worker.pid');
+  const owner = { pid: process.pid, port: 4567, startedAt: new Date().toISOString(), startToken: 'test' };
+  let shuttingDown = false;
+  const stop = startWorkerHeartbeat({
+    heartbeatPath, owner, intervalMs: 20, readLastResponseAtMs: () => null,
+    pidFilePath, isShuttingDown: () => shuttingDown,
+  });
+  try {
+    await waitFor(() => existsSync(pidFilePath));
+    expect(JSON.parse(readFileSync(pidFilePath, 'utf8'))).toMatchObject(owner);
+    writeFileSync(pidFilePath, 'successor');
+    await Bun.sleep(80);
+    expect(readFileSync(pidFilePath, 'utf8')).toBe('successor');
+    shuttingDown = true;
+    rmSync(pidFilePath);
+    await Bun.sleep(80);
+    expect(existsSync(pidFilePath)).toBe(false);
+  } finally {
+    stop();
+  }
 });

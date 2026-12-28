@@ -10,7 +10,7 @@ import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManage
 it.each(['400-invalid-key', '401-control', 'bad-request-control'])('rotates Gemini key pool correctly for %s', async scenario => {
   resetKeyPoolStateForTesting();
   const store = new SessionStore(':memory:');
-  const db: any = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getChromaSync: () => null, getCloudSync: () => null };
+  const db: any = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getCloudSync: () => null };
   const manager = new SessionManager(db);
   const id = store.createSDKSession('owned-keypool-session', 'owned-keypool-project', 'Inspect owned file');
   const session = manager.initializeSession(id);

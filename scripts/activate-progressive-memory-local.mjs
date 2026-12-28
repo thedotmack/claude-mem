@@ -68,7 +68,10 @@ const targets = [
   { root: path.join(codexHome, `plugins/cache/claude-mem-local/claude-mem/${version}`), instructions: path.join(codexHome, 'AGENTS.md') },
 ].filter(target => existsSync(target.root));
 if (targets.length === 0) fail('No supported installed claude-mem plugin found for this version');
-const artifacts = ['scripts/worker-service.cjs', 'scripts/mcp-server.cjs', 'hooks/hooks.json', 'hooks/codex-hooks.json', 'skills/mem-search/SKILL.md'];
+const artifacts = [
+  'scripts/worker-dependencies.cjs', 'scripts/embedding-host.cjs', 'scripts/worker-service.cjs',
+  'scripts/mcp-server.cjs', 'hooks/hooks.json', 'hooks/codex-hooks.json', 'skills/mem-search/SKILL.md',
+];
 const changes = [];
 const addChange = (target, bytes) => {
   safeTarget(target);

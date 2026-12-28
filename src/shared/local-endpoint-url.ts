@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { isPrivateNetworkHostname } from './network-failure.js';
+
 /**
  * True for an endpoint on this machine or this network, where an
  * OpenAI-compatible server (Ollama, LM Studio, a bare vLLM) legitimately
@@ -18,13 +20,6 @@ export function isLocalEndpointUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
-  // URL() keeps IPv6 hosts in brackets.
-  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  if (bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local')) return true;
-  if (bare === '::1' || bare === '0.0.0.0' || bare === '::') return true;
-  if (/^127\./.test(bare)) return true;
-  if (/^10\./.test(bare)) return true;
-  if (/^192\.168\./.test(bare)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(bare)) return true;
-  return false;
+  // The same private hosts plain http is allowed to reach (chat-completions-url.ts).
+  return host === '0.0.0.0' || host === '[::]' || (host !== '' && isPrivateNetworkHostname(host));
 }

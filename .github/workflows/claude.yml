@@ -26,11 +26,10 @@ jobs:
       actions: read
     steps:
       # This job holds CLAUDE_CODE_OAUTH_TOKEN and fires on events any commenter
-      # can trigger, so the third-party action is pinned to a commit the way
-      # deploy-install-scripts.yml pins its own (#6719). actions/checkout stays
-      # on its major tag, as it does there.
+      # can trigger, so every action in it is pinned to a commit (#6719): the
+      # third-party one and actions/checkout alike.
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 1
 

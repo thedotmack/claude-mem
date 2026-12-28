@@ -5,15 +5,16 @@ import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
 import { parseJsonWithBom } from './atomic-json.js';
 import { readTomlBooleanInTable } from './codex-toml.js';
+import { canonicalIntegrationId } from './integration-id.js';
 
 const PLUGIN_SETTINGS_KEY = 'claude-mem@thedotmack';
 
 /**
- * Claude Code's plugin toggle. It is host-local: a Qoder hook (marked by
- * qoder-hook-launcher.cjs) runs even when the Claude Code plugin is disabled.
+ * Claude Code's plugin toggle applies only to its hooks. Qoder also uses the
+ * Claude Code adapter and marks its own hook in qoder-hook-launcher.cjs.
  */
-export function isPluginDisabledInClaudeSettings(): boolean {
-  if (process.env.CLAUDE_MEM_QODER_HOOK === '1') return false;
+export function isPluginDisabledInClaudeSettings(platform = 'claude-code'): boolean {
+  if (canonicalIntegrationId(platform) !== 'claude-code' || process.env.CLAUDE_MEM_QODER_HOOK === '1') return false;
   try {
     const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     const settingsPath = join(claudeConfigDir, 'settings.json');

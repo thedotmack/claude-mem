@@ -1,0 +1,2402 @@
+[
+  {
+    "queryId": "q_simple_0907",
+    "ja": "research ディレクトリを片付けたコマンド"
+  },
+  {
+    "queryId": "q_simple_0692",
+    "ja": "A案の詳細計画で修正するドキュメント"
+  },
+  {
+    "queryId": "q_complex_0742",
+    "ja": "memsearch ローカルのアブレーション、HTMLコメントと短いチャンクを除くと検索性能はどう変わる？どちらの影響が大きい？"
+  },
+  {
+    "queryId": "q_simple_0746",
+    "ja": "公式リポジトリのトラフィックにはどんなデータがある？"
+  },
+  {
+    "queryId": "q_complex_0175",
+    "ja": "モノレポ構成は npm と pnpm の選択にどう影響する？"
+  },
+  {
+    "queryId": "q_simple_0193",
+    "ja": "設定されていなかったテストフレームワーク"
+  },
+  {
+    "queryId": "q_simple_0893",
+    "ja": "memsearch のアップグレード先バージョン"
+  },
+  {
+    "queryId": "q_simple_0555",
+    "ja": "memsearch の埋め込みバッチサイズ設定"
+  },
+  {
+    "queryId": "q_complex_0566",
+    "ja": "空レスポンス修正でソースを直接更新せずキャッシュにスクリプトをコピーする理由とメリット・リスク"
+  },
+  {
+    "queryId": "q_complex_0447",
+    "ja": "Collection 分離でプロジェクト横断検索のメリットが複雑さを上回る理由"
+  },
+  {
+    "queryId": "q_multi_0130",
+    "ja": "Stop hook 修正をローカル開発版のプラグインで確認する方法、watch プロセスの生存確認"
+  },
+  {
+    "queryId": "q_multi_0289",
+    "ja": "AWS Lambda と AgentCore の関係、それぞれの料金体系"
+  },
+  {
+    "queryId": "q_multi_0227",
+    "ja": "Google Nano Banana の調査レポートの内容と baoyu-skills との連携方法"
+  },
+  {
+    "queryId": "q_simple_0226",
+    "ja": "このプロジェクトの主な機能"
+  },
+  {
+    "queryId": "q_simple_0460",
+    "ja": "最終的なコレクションの命名ルール"
+  },
+  {
+    "queryId": "q_simple_0806",
+    "ja": "ユーザーの好みの設定とは？"
+  },
+  {
+    "queryId": "q_complex_0269",
+    "ja": "ギーク風からモダンでプロっぽいテーマに変えたときの UX と見た目の改善点"
+  },
+  {
+    "queryId": "q_complex_0818",
+    "ja": "Remotion は動画制作をどうコード生成に置き換える？ メリットは？"
+  },
+  {
+    "queryId": "q_simple_0698",
+    "ja": "Claude Code が memsearch v0.1.15 をリリースした日時"
+  },
+  {
+    "queryId": "q_complex_0804",
+    "ja": "Claude が週報の項目を統合・簡略化する基準とユーザーの要望の反映方法"
+  },
+  {
+    "queryId": "q_complex_0308",
+    "ja": "README の GIF を最適化せず MP4 に置き換えた理由と影響"
+  },
+  {
+    "queryId": "q_simple_0722",
+    "ja": "PR #169 のマージ状況"
+  },
+  {
+    "queryId": "q_simple_0430",
+    "ja": "memsearch の自動重複排除の実装方法"
+  },
+  {
+    "queryId": "q_simple_0923",
+    "ja": "AWS マニュアルで完成した章は？"
+  },
+  {
+    "queryId": "q_simple_0212",
+    "ja": "handleSearchCode に Milvus コレクションの存在チェックを追加する方法"
+  },
+  {
+    "queryId": "q_simple_0174",
+    "ja": "Claude Code が見つけたインデックス処理が止まる原因"
+  },
+  {
+    "queryId": "q_simple_0489",
+    "ja": "Milvus の watch 機能を有効にするには"
+  },
+  {
+    "queryId": "q_simple_0153",
+    "ja": "Claude Code が変更した handlers.ts 付近の行番号"
+  },
+  {
+    "queryId": "q_complex_0228",
+    "ja": "memsearch の古い watch プロセスが古い DB に接続し続ける理由と影響"
+  },
+  {
+    "queryId": "q_simple_0448",
+    "ja": "最新バージョン番号"
+  },
+  {
+    "queryId": "q_complex_0468",
+    "ja": "Claude Code のプロセスグループ問題に setsid は効く？Milvus Lite の単一プロセス制約も踏まえた性能評価"
+  },
+  {
+    "queryId": "q_complex_0879",
+    "ja": "調査ディレクトリの削除確認後に Claude Code が誤削除を防ぐ手順"
+  },
+  {
+    "queryId": "q_complex_0467",
+    "ja": "watch 起動失敗で setsid を使ってプロセスグループを切り離す理由と Milvus Lite の構成への影響"
+  },
+  {
+    "queryId": "q_multi_0116",
+    "ja": "Milvus を .memsearch.toml でプロジェクトごとに分離する方法と ccplugin のメモリ Markdown 保存設計との不整合の影響"
+  },
+  {
+    "queryId": "q_complex_0911",
+    "ja": "Claude Code の環境・APIキー確認、プロバイダーのテスト優先度は何で決まる？"
+  },
+  {
+    "queryId": "q_complex_0293",
+    "ja": "PR 提出時にロゴ更新とドキュメントの内容を揃える方法"
+  },
+  {
+    "queryId": "q_simple_0528",
+    "ja": "memsearch プラグインのインストールを E2E で確認する方法"
+  },
+  {
+    "queryId": "q_simple_0429",
+    "ja": "要約生成で Haiku を呼んでいるファイル"
+  },
+  {
+    "queryId": "q_complex_0664",
+    "ja": "他の変更を巻き込まず CLAUDE.md だけ提出する方法"
+  },
+  {
+    "queryId": "q_complex_0535",
+    "ja": "Google embedding 障害 Issue #72 で PR #73・#78 より #70 をマージする理由"
+  },
+  {
+    "queryId": "q_complex_0367",
+    "ja": "README の構成変更でどの UX を改善したかった？"
+  },
+  {
+    "queryId": "q_simple_0389",
+    "ja": "Python API ドキュメントに載っている主なメソッド"
+  },
+  {
+    "queryId": "q_complex_0867",
+    "ja": "Claude Code の -p モードでタスクを直接自然言語で書くのが簡単で確実なのはなぜ？"
+  },
+  {
+    "queryId": "q_simple_0419",
+    "ja": "PR #28 に含まれるサンプルと構成ドキュメント"
+  },
+  {
+    "queryId": "q_complex_0599",
+    "ja": "SessionStart hook が二重実行される根本原因とユーザーへの影響"
+  },
+  {
+    "queryId": "q_complex_0136",
+    "ja": "カスタム git コマンドで jest の依存関係の変更をコミットするか確認する理由とコミットへの影響"
+  },
+  {
+    "queryId": "q_simple_0730",
+    "ja": "memsearch と ccplugin の現行バージョン"
+  },
+  {
+    "queryId": "q_complex_0483",
+    "ja": "手動シミュレーションと実際のフック実行テストの違い、実行テストが必要な理由"
+  },
+  {
+    "queryId": "q_multi_0265",
+    "ja": "memsearch コレクション名の自動推定と後方互換性"
+  },
+  {
+    "queryId": "q_complex_0551",
+    "ja": "リリース時の GitHub アクセス制限 いつ classic トークンに戻すか"
+  },
+  {
+    "queryId": "q_multi_0238",
+    "ja": "AWSマニュアルの監視・運用章と AI・機械学習章の主な違い"
+  },
+  {
+    "queryId": "q_complex_0857",
+    "ja": "Claude Code の MCP Chrome 案の比較と複数の名前を持つ MCP サーバー案の選定基準"
+  },
+  {
+    "queryId": "q_simple_0496",
+    "ja": "デバッグログで hook の実際の動きを確認する方法"
+  },
+  {
+    "queryId": "q_complex_0787",
+    "ja": "シンボリックリンク作成スキルでファイルやディレクトリが未指定のときの処理"
+  },
+  {
+    "queryId": "q_simple_0176",
+    "ja": "コードの処理順をこの順番にした理由"
+  },
+  {
+    "queryId": "q_complex_0648",
+    "ja": "Claude Code がユーザー設定を書き換えるとき CLAUDE.md との整合性を保つ方法"
+  },
+  {
+    "queryId": "q_simple_0480",
+    "ja": "Milvus Lite のファイルロック問題とは"
+  },
+  {
+    "queryId": "q_complex_0916",
+    "ja": "新規ドキュメントを git コミットや PR に含める判断基準"
+  },
+  {
+    "queryId": "q_complex_0832",
+    "ja": "Claude が以前話したスキルの仕組みを memsearch で探す手順"
+  },
+  {
+    "queryId": "q_complex_0299",
+    "ja": "flush から compact への改名で既存ユーザーの互換性と移行をどう確保した？"
+  },
+  {
+    "queryId": "q_complex_0310",
+    "ja": "GitHub で <video> タグが使えない影響と README のデモ動画差し替えの解決策"
+  },
+  {
+    "queryId": "q_complex_0184",
+    "ja": "mcp__claude-context__get_indexing_status 実行時に MCP サーバーの正常動作を確認する手順"
+  },
+  {
+    "queryId": "q_complex_0700",
+    "ja": "旧ドキュメントをサブページに分割すると閲覧しやすさとユーザーの変更投稿の判断はどう変わる？"
+  },
+  {
+    "queryId": "q_complex_0803",
+    "ja": "アクセシビリティツリーで装飾ノードの影響を避けて役割とテキストを残す方法"
+  },
+  {
+    "queryId": "q_complex_0654",
+    "ja": "PR #103 が PR #99 と競合した理由と以後のマージへの影響"
+  },
+  {
+    "queryId": "q_simple_0334",
+    "ja": "スコアリングの不具合を直したドキュメント"
+  },
+  {
+    "queryId": "q_simple_0779",
+    "ja": "このプラグインの名前"
+  },
+  {
+    "queryId": "q_complex_0084",
+    "ja": "Claude Code が push 前にコード変更の正しさを確認する手順"
+  },
+  {
+    "queryId": "q_complex_0836",
+    "ja": "context.md を references/chrome-devtools-mcp-setup.md に移した理由と構成への影響"
+  },
+  {
+    "queryId": "q_simple_0649",
+    "ja": "質問88の内容"
+  },
+  {
+    "queryId": "q_simple_0534",
+    "ja": "Lite モードで要約をインデックスする方法"
+  },
+  {
+    "queryId": "q_simple_0023",
+    "ja": "ローカルとリモートのリポジトリが同期済みか確認する方法"
+  },
+  {
+    "queryId": "q_complex_0359",
+    "ja": "今回のリリースでマージした PR がプロジェクト品質に与えた影響の評価方法"
+  },
+  {
+    "queryId": "q_complex_0500",
+    "ja": "memsearch プラグインのグローバルインストールで上書きされる問題 watch の管理を子プロセスに影響させない方法"
+  },
+  {
+    "queryId": "q_simple_0400",
+    "ja": "memsearch watch の起動時に起きる問題"
+  },
+  {
+    "queryId": "q_complex_0415",
+    "ja": "chunk_hash を主キーにして SQLite キャッシュなしで重複排除する方法と利点"
+  },
+  {
+    "queryId": "q_multi_0119",
+    "ja": "memsearch のコレクション名を一意にする方法とプロジェクトパス取得の互換性"
+  },
+  {
+    "queryId": "q_simple_0072",
+    "ja": "Tier 0 が出力される条件"
+  },
+  {
+    "queryId": "q_complex_0518",
+    "ja": "memsearch の Server/Lite で索引作成のタイミングと同期方式が違うと全体性能にどう影響する？"
+  },
+  {
+    "queryId": "q_complex_0554",
+    "ja": "memsearch のインストール方法ごとに更新コマンドを3種類用意する理由"
+  },
+  {
+    "queryId": "q_complex_0151",
+    "ja": "他の開発者に影響しうる同期時の force push を Claude が選んだ根拠"
+  },
+  {
+    "queryId": "q_simple_0062",
+    "ja": "Claude Code が処理した TUI アニメーションのノイズ行"
+  },
+  {
+    "queryId": "q_simple_0888",
+    "ja": "Exa の主な機能"
+  },
+  {
+    "queryId": "q_simple_0286",
+    "ja": "Mermaid 図の塗りつぶし色を揃える方法"
+  },
+  {
+    "queryId": "q_complex_0200",
+    "ja": "新旧の codebasePath 取得方法の違いとパフォーマンス改善"
+  },
+  {
+    "queryId": "q_complex_0912",
+    "ja": "Git リポジトリ作成時にコードを直接動かさずモックデータを使った理由"
+  },
+  {
+    "queryId": "q_complex_0892",
+    "ja": "AWSハンドブックの重要なDBサービスの網羅性とサンプルコードの正しさを確認する方法"
+  },
+  {
+    "queryId": "q_multi_0249",
+    "ja": "Claude Code が SKILL.md に追加した案と環境変数に関するユーザー提案の関係"
+  },
+  {
+    "queryId": "q_complex_0272",
+    "ja": "ホームの新しいターミナルコマンド表示を従来の Material スタイルと揃える方法"
+  },
+  {
+    "queryId": "q_complex_0363",
+    "ja": "claude -p でプラグインのライフサイクルが発火せず DB ファイルが見えない理由と設計上の制約"
+  },
+  {
+    "queryId": "q_simple_0183",
+    "ja": "zilliztech/CodeIndexer の未解決 PR・Issue で見つかった重大バグ"
+  },
+  {
+    "queryId": "q_simple_0570",
+    "ja": "Stop フックで要約が重複するときの対処"
+  },
+  {
+    "queryId": "q_complex_0773",
+    "ja": "Claude が ToolSearch と Glob でプロジェクトの主要情報を集めた手順と注意点"
+  },
+  {
+    "queryId": "q_simple_0546",
+    "ja": "pyproject.toml の更新後バージョン"
+  },
+  {
+    "queryId": "q_complex_0510",
+    "ja": "Milvus Lite の並行処理問題、ドキュメントで欠点を誇張しない修正方法と狙い"
+  },
+  {
+    "queryId": "q_multi_0269",
+    "ja": "Issue #72 の修正で PR #70 と #73・#78 はどう違う？"
+  },
+  {
+    "queryId": "q_complex_0017",
+    "ja": "Task 1 と Task 2 の外側 API 呼び出し・内側 cache_read の差が全体性能に与えた影響"
+  },
+  {
+    "queryId": "q_simple_0200",
+    "ja": "syncIndexedCodebasesFromCloud を collection の description から codebasePath を読むようにリファクタする方法"
+  },
+  {
+    "queryId": "q_simple_0029",
+    "ja": "内側の処理が終わったら外側に通知する仕組み"
+  },
+  {
+    "queryId": "q_complex_0665",
+    "ja": "Claude が PR のマージ中に遭遇した技術的な問題と解決方法"
+  },
+  {
+    "queryId": "q_complex_0201",
+    "ja": "作業後も Milvus のコレクション説明が旧形式だった理由と後続処理への影響"
+  },
+  {
+    "queryId": "q_simple_0293",
+    "ja": "memsearch ドキュメントに追記された内容"
+  },
+  {
+    "queryId": "q_complex_0428",
+    "ja": "プロバイダーごとの APIキー条件チェック、要件を満たす方法と互換性への影響"
+  },
+  {
+    "queryId": "q_complex_0074",
+    "ja": "Claude Code はログから問題をどう特定した？ cc_use_send 後の遅延が重要な理由"
+  },
+  {
+    "queryId": "q_complex_0335",
+    "ja": "プラグインの説明文を修正するときに性質と機能を正しく伝える方法"
+  },
+  {
+    "queryId": "q_simple_0531",
+    "ja": "Lite モードのデータ同期の仕組み"
+  },
+  {
+    "queryId": "q_complex_0675",
+    "ja": "memsearch と ccplugin の新バージョン番号の決め方と、それぞれの機能改善"
+  },
+  {
+    "queryId": "q_multi_0138",
+    "ja": "PR #81 と Issue #80 の違い、Windows 向け修正の対応"
+  },
+  {
+    "queryId": "q_multi_0236",
+    "ja": "AWS マニュアルの第1章と第19章の主なテーマ"
+  },
+  {
+    "queryId": "q_simple_0478",
+    "ja": "Milvus Lite のファイルロック問題"
+  },
+  {
+    "queryId": "q_complex_0685",
+    "ja": "Claude Code がマージコンフリクトを解消した手順"
+  },
+  {
+    "queryId": "q_simple_0093",
+    "ja": "この記事制作システムの依存関係"
+  },
+  {
+    "queryId": "q_simple_0267",
+    "ja": "ローカル main と official/main の同期方法"
+  },
+  {
+    "queryId": "q_complex_0630",
+    "ja": "API キーを平文で置かず env:VAR_NAME にする理由と一般的な運用"
+  },
+  {
+    "queryId": "q_simple_0500",
+    "ja": "watch プロセスが落ちる問題の直し方"
+  },
+  {
+    "queryId": "q_simple_0329",
+    "ja": "Claude Code プラグインの CLI サブコマンド一覧"
+  },
+  {
+    "queryId": "q_complex_0598",
+    "ja": "案1で空見出しを消しても stop.sh の機能を維持する方法"
+  },
+  {
+    "queryId": "q_simple_0327",
+    "ja": "0.1.3 の対応 Python バージョン"
+  },
+  {
+    "queryId": "q_complex_0357",
+    "ja": "環境変数の優先順位を簡素化する利点と影響"
+  },
+  {
+    "queryId": "q_simple_0305",
+    "ja": "memsearch の命名整理で flush は何に変わった？"
+  },
+  {
+    "queryId": "q_complex_0559",
+    "ja": "要約の遅延実行で性能はどう改善した？ 具体的な変更点は？"
+  },
+  {
+    "queryId": "q_simple_0203",
+    "ja": "Claude Code が description を確認した Milvus の Collection"
+  },
+  {
+    "queryId": "q_simple_0367",
+    "ja": "memsearch の環境変数による上書きは削除された？"
+  },
+  {
+    "queryId": "q_complex_0119",
+    "ja": "syncIndexedCodebasesFromCloud で文書検索を collection description に切り替えた理由と影響"
+  },
+  {
+    "queryId": "q_complex_0285",
+    "ja": "Claude Code プラグインの詳しい解説を追加した理由と読者への影響"
+  },
+  {
+    "queryId": "q_multi_0228",
+    "ja": "社内ナレッジベースと公開情報を両方検索できるエージェント設計 Milvus と Exa の連携"
+  },
+  {
+    "queryId": "q_complex_0478",
+    "ja": "Milvus Lite の複雑な接続・解放案をやめて setsid の修正にした理由と利点"
+  },
+  {
+    "queryId": "q_simple_0850",
+    "ja": "CLAUDE.md の調査結果保存ルール"
+  },
+  {
+    "queryId": "q_complex_0848",
+    "ja": "新しい章の追加で文書全体の構成や流れはどう改善した？"
+  },
+  {
+    "queryId": "q_simple_0346",
+    "ja": "docs/index.md のキャッチコピーの変更点"
+  },
+  {
+    "queryId": "q_complex_0528",
+    "ja": "上流 Issue #80 対応の PR #81、watch を無効にするだけより優れた設計と Lite ユーザーへの影響"
+  },
+  {
+    "queryId": "q_simple_0830",
+    "ja": "ユーザーが週報で改善を提案した箇所"
+  },
+  {
+    "queryId": "q_simple_0046",
+    "ja": "cc-use skills の作業フロー改善案"
+  },
+  {
+    "queryId": "q_complex_0726",
+    "ja": "GitHub Traffic API を読み取り専用ユーザーが参照できない理由とプロジェクトのアクセス制御への影響"
+  },
+  {
+    "queryId": "q_complex_0466",
+    "ja": "Milvus Lite のファイル排他で watch と search の同時アクセスを制限する理由と影響"
+  },
+  {
+    "queryId": "q_simple_0474",
+    "ja": "Milvus Lite の新規コレクションには何件入っている？"
+  },
+  {
+    "queryId": "q_complex_0719",
+    "ja": "Claude Code がこの Issue を外部宣伝やスパムと判定した根拠"
+  },
+  {
+    "queryId": "q_simple_0671",
+    "ja": "GitHub issue #93 でユーザーが言及したライブラリ"
+  },
+  {
+    "queryId": "q_simple_0743",
+    "ja": "注目すべきコントリビューター"
+  },
+  {
+    "queryId": "q_complex_0421",
+    "ja": "サブエージェントで memsearch を実行し、メインのコンテキストを汚さずチャット全体を見せる方法"
+  },
+  {
+    "queryId": "q_complex_0342",
+    "ja": "環境変数が競合したときに設定元をユーザーに明示する方法"
+  },
+  {
+    "queryId": "q_simple_0594",
+    "ja": "Claude が差分を確認しているファイル"
+  },
+  {
+    "queryId": "q_simple_0296",
+    "ja": "ドキュメント拡充で追加されたファイルと内容"
+  },
+  {
+    "queryId": "q_complex_0875",
+    "ja": "圧縮で Pillow 単体より pngquant と jpegoptim の併用を勧める理由"
+  },
+  {
+    "queryId": "q_simple_0853",
+    "ja": "chrome-replay-skill リポジトリの作成と clone 方法"
+  },
+  {
+    "queryId": "q_complex_0403",
+    "ja": "LlamaIndex と CrewAI の統合で決めた主な設計と機能実装への影響"
+  },
+  {
+    "queryId": "q_simple_0954",
+    "ja": "生成スクリーンショットのステップ1に表示されるシードエンティティ"
+  },
+  {
+    "queryId": "q_simple_0515",
+    "ja": "Lite モードで watch プロセスを起動しない方法"
+  },
+  {
+    "queryId": "q_simple_0572",
+    "ja": "現行の要約フローの設計上の問題"
+  },
+  {
+    "queryId": "q_simple_0224",
+    "ja": "memsearch で使っているモデル"
+  },
+  {
+    "queryId": "q_complex_0534",
+    "ja": "Windows互換性と embedding バッチ制限、各対策の実効性と実現性を確認した方法"
+  },
+  {
+    "queryId": "q_complex_0657",
+    "ja": "Claude Code が GITHUB_TOKEN を ~/.bashrc から ~/.profile に移すよう勧めた理由"
+  },
+  {
+    "queryId": "q_multi_0135",
+    "ja": "memsearch の Server モードと Lite モードの検証結果と構成の違い"
+  },
+  {
+    "queryId": "q_complex_0089",
+    "ja": "記事制作を滞らせず工程をつなぐ方法 下書きから文体調整への引き渡し"
+  },
+  {
+    "queryId": "q_complex_0617",
+    "ja": "ccplugin の Stop hook 対応で、タグ形式を変えて没入感の問題をどう改善した？"
+  },
+  {
+    "queryId": "q_complex_0417",
+    "ja": "ハイブリッド検索の実装が RRF の順位統合に与える影響"
+  },
+  {
+    "queryId": "q_simple_0040",
+    "ja": "Claude Code がテスト中に見つけたバグ"
+  },
+  {
+    "queryId": "q_simple_0841",
+    "ja": "mcp-chrome の README に載っているユースケース"
+  },
+  {
+    "queryId": "q_simple_0173",
+    "ja": "状態ロックが起きる原因"
+  },
+  {
+    "queryId": "q_simple_0577",
+    "ja": "空の Haiku が返る条件"
+  },
+  {
+    "queryId": "q_simple_0813",
+    "ja": "~/.claude 配下のシンボリックリンクを扱う skill の作り方"
+  },
+  {
+    "queryId": "q_simple_0135",
+    "ja": "クエリでデータが見つからないときローカル Collection を削除する理由"
+  },
+  {
+    "queryId": "q_simple_0558",
+    "ja": "埋め込みのバッチサイズに対応する方法"
+  },
+  {
+    "queryId": "q_multi_0230",
+    "ja": "Claude Code の -p モードでスラッシュコマンドとカレントディレクトリを扱う方法"
+  },
+  {
+    "queryId": "q_simple_0383",
+    "ja": "README.md の Python API とインストール手順はどこ？"
+  },
+  {
+    "queryId": "q_complex_0320",
+    "ja": "情報抽出と掘り下げで3つのサブコマンドをどう使い分けるか"
+  },
+  {
+    "queryId": "q_simple_0438",
+    "ja": "APIキー設定を動的に読み込む方法"
+  },
+  {
+    "queryId": "q_simple_0752",
+    "ja": "ユーザーが計画書を翻訳するよう指定した言語"
+  },
+  {
+    "queryId": "q_simple_0562",
+    "ja": "埋め込みのバッチサイズ変更が ccplugin の互換性に及ぼす影響の確認方法"
+  },
+  {
+    "queryId": "q_complex_0679",
+    "ja": "ユーザーの質問に対する PR の関連度と重要度の判断基準"
+  },
+  {
+    "queryId": "q_complex_0863",
+    "ja": "Claude Code が Notebook 全体を作るときにパート間の整合性を保つ方法"
+  },
+  {
+    "queryId": "q_complex_0080",
+    "ja": "通常テキストを TUI 行と誤判定しないフィルター、検出パターンと境界ケース"
+  },
+  {
+    "queryId": "q_simple_0424",
+    "ja": "ハイブリッド検索の RRF による順位融合の仕組み"
+  },
+  {
+    "queryId": "q_simple_0716",
+    "ja": "現在のセッションで環境変数を更新する方法"
+  },
+  {
+    "queryId": "q_simple_0760",
+    "ja": "Claude Code が完了を確認したステップはいくつ？"
+  },
+  {
+    "queryId": "q_complex_0883",
+    "ja": "Claude Code が Lambda と UDF の違いを比較表で伝える方法と利点"
+  },
+  {
+    "queryId": "q_complex_0063",
+    "ja": "案3の type コマンドの出力形式に依存する互換性リスクと選択への影響"
+  },
+  {
+    "queryId": "q_simple_0272",
+    "ja": "README に書いてある Markdown の利点"
+  },
+  {
+    "queryId": "q_complex_0673",
+    "ja": "Milvus コレクションの description が読み取り専用のときの実装方法と設計への影響"
+  },
+  {
+    "queryId": "q_complex_0789",
+    "ja": "多言語 README の翻訳で各言語版の整合性と抜け漏れを確認する手順"
+  },
+  {
+    "queryId": "q_complex_0460",
+    "ja": "プロジェクト分離と名前の衝突防止のためのコレクション名自動推定の設計詳細"
+  },
+  {
+    "queryId": "q_simple_0702",
+    "ja": "memsearch リポジトリの直近7日の優先度が高い通知"
+  },
+  {
+    "queryId": "q_simple_0792",
+    "ja": "プラグインと npx の両方のインストール方式を維持する方法"
+  },
+  {
+    "queryId": "q_complex_0326",
+    "ja": "今回のドキュメント修正の主な変更点と正確さ・使いやすさへの効果"
+  },
+  {
+    "queryId": "q_multi_0248",
+    "ja": "cc-use の設計要件と SKILL.md に追加したアイデアの関係"
+  },
+  {
+    "queryId": "q_complex_0594",
+    "ja": "When Is This Useful? のシナリオがさまざまなユーザーのニーズをカバーするようにするには"
+  },
+  {
+    "queryId": "q_complex_0837",
+    "ja": "Claude Code の参照パス更新に手作業ではなく Edit ツールを使う理由と利点"
+  },
+  {
+    "queryId": "q_simple_0084",
+    "ja": "cc-use プロジェクトで完了済みの変更"
+  },
+  {
+    "queryId": "q_complex_0054",
+    "ja": "前のセッションで同じことを聞かずすぐ作業再開する Claude の仕組みと UX への効果"
+  },
+  {
+    "queryId": "q_simple_0326",
+    "ja": "0.1.3 のリリース日"
+  },
+  {
+    "queryId": "q_complex_0189",
+    "ja": "MCPサーバーのテストで旧版のバグが直ったか確認する方法"
+  },
+  {
+    "queryId": "q_complex_0640",
+    "ja": "memsearch の設定ファイル間の優先順位の決め方と設定の柔軟性への影響"
+  },
+  {
+    "queryId": "q_simple_0320",
+    "ja": "GitHub README に追加したバッジ"
+  },
+  {
+    "queryId": "q_multi_0211",
+    "ja": "A2A プロトコルの設計と逆方向通信の関係"
+  },
+  {
+    "queryId": "q_simple_0897",
+    "ja": ".RESULT を RESULTS にリネームして参照も更新するには"
+  },
+  {
+    "queryId": "q_simple_0396",
+    "ja": "watch プロセスが新しいレコードを処理しなかった理由"
+  },
+  {
+    "queryId": "q_simple_0493",
+    "ja": "setsid の修正が効いているか確認する方法"
+  },
+  {
+    "queryId": "q_simple_0820",
+    "ja": "A2A プロトコルの調査結果を保存したファイル"
+  },
+  {
+    "queryId": "q_complex_0287",
+    "ja": "追加内容の claude-plugin.md と architecture.md の違いと、各ページが説明する設計・機能"
+  },
+  {
+    "queryId": "q_multi_0285",
+    "ja": "mcp-chrome と Remotion の調査レポートにある技術詳細と実装方針"
+  },
+  {
+    "queryId": "q_simple_0832",
+    "ja": "コーディングセッションの会話ログ全体の渡し方"
+  },
+  {
+    "queryId": "q_multi_0234",
+    "ja": "research ディレクトリ整理でユーザー確認後に実行した削除手順と結果"
+  },
+  {
+    "queryId": "q_multi_0100",
+    "ja": "README 整理での Claude Code Plugin 節の変更点と、新しい Python API ドキュメントの主なメソッド"
+  },
+  {
+    "queryId": "q_simple_0848",
+    "ja": "このドキュメントにあるプロジェクト情報"
+  },
+  {
+    "queryId": "q_multi_0085",
+    "ja": "CLI の expand と transcript の機能・対象ユーザー・ドキュメント更新"
+  },
+  {
+    "queryId": "q_complex_0718",
+    "ja": "PR 対応でマージ・クローズ・コメントをどう優先するか"
+  },
+  {
+    "queryId": "q_complex_0356",
+    "ja": "PR を squash merge にした理由とコミット履歴への影響"
+  },
+  {
+    "queryId": "q_complex_0319",
+    "ja": "全機能テストで CLI と Python API をどうテストし分けて動作を確認する？"
+  },
+  {
+    "queryId": "q_complex_0171",
+    "ja": "インデックス済みなら通常リクエストを拒否して force=true だけ許す理由"
+  },
+  {
+    "queryId": "q_complex_0743",
+    "ja": "データクリーニングで50文字未満を除外する理由とベンチマーク結果への影響"
+  },
+  {
+    "queryId": "q_complex_0509",
+    "ja": "Milvus Server/Lite の watch ライフサイクル対応でスクリプトを強化する理由と影響"
+  },
+  {
+    "queryId": "q_complex_0373",
+    "ja": "README.md の再構成で Python API の使い方を見つけやすくして可読性を上げる方法"
+  },
+  {
+    "queryId": "q_complex_0321",
+    "ja": "CLI の expand と transcript を Claude Code プラグイン専用と記載した理由とユーザーへの影響"
+  },
+  {
+    "queryId": "q_multi_0126",
+    "ja": "setsid の修正で watch の正常起動とリアルタイムインデックスを確認する手順"
+  },
+  {
+    "queryId": "q_simple_0573",
+    "ja": "PR #74 が解決する問題"
+  },
+  {
+    "queryId": "q_simple_0041",
+    "ja": "cc-use の cc-use-lib.sh の変更方法"
+  },
+  {
+    "queryId": "q_complex_0149",
+    "ja": "context.ts を変えず handlers.ts だけ修正する理由と影響"
+  },
+  {
+    "queryId": "q_simple_0104",
+    "ja": "JWT トークン検証エラーの修正対象ファイル"
+  },
+  {
+    "queryId": "q_simple_0185",
+    "ja": "Claude Code が Issue #238 を見つけられなかった理由"
+  },
+  {
+    "queryId": "q_complex_0332",
+    "ja": "Python 3.10 対応でフォールバックに tomli を選んだ理由と長所・短所"
+  },
+  {
+    "queryId": "q_simple_0358",
+    "ja": "claude-mem のリンク先リポジトリ"
+  },
+  {
+    "queryId": "q_simple_0874",
+    "ja": "Chrome や MCP サーバーを複数同時起動する方法"
+  },
+  {
+    "queryId": "q_complex_0129",
+    "ja": "前の監視タスクの失敗を無視できると Claude Code が判断した根拠とテスト結果への影響"
+  },
+  {
+    "queryId": "q_complex_0649",
+    "ja": "プロジェクト全体の中国語応答ルールを外した後、個人設定がユーザー体験に与える影響"
+  },
+  {
+    "queryId": "q_simple_0347",
+    "ja": "memsearch は Obsidian の wikilink と Logseq のブロック参照に対応してる？"
+  },
+  {
+    "queryId": "q_complex_0079",
+    "ja": "アイドル検知にキーワード判定を加えると UX がどう改善するか 実装手順"
+  },
+  {
+    "queryId": "q_simple_0700",
+    "ja": "PR #111 の主な問題"
+  },
+  {
+    "queryId": "q_simple_0930",
+    "ja": "AWS マニュアル第16章の節一覧"
+  },
+  {
+    "queryId": "q_complex_0525",
+    "ja": "Server と Lite のインデックス方式の違いが要約更新の効率と精度に与える影響"
+  },
+  {
+    "queryId": "q_complex_0170",
+    "ja": "コミュニティの3案のうちコード変更を抑えて問題を解決できる案と理由"
+  },
+  {
+    "queryId": "q_complex_0122",
+    "ja": "バックグラウンドタスクの出力を無視できると Claude Code が判断した理由と進捗への影響"
+  },
+  {
+    "queryId": "q_complex_0622",
+    "ja": "Claude Code が resume と fork の調査でコンテキストを分離しメイン会話の混入を防ぐ方法"
+  },
+  {
+    "queryId": "q_complex_0291",
+    "ja": "5 Agent でドキュメントを並行改稿する際の分担と一貫性・網羅性の確保"
+  },
+  {
+    "queryId": "q_multi_0124",
+    "ja": "memsearch のセッション中に新規メモリがインデックスされない原因と修正箇所"
+  },
+  {
+    "queryId": "q_simple_0168",
+    "ja": "Claude Code がバグの発生条件を絞り込む方法"
+  },
+  {
+    "queryId": "q_complex_0441",
+    "ja": "複数のドキュメントを直すとき内容を揃える方法と保守への影響"
+  },
+  {
+    "queryId": "q_simple_0623",
+    "ja": "セッション再開で起きる問題"
+  },
+  {
+    "queryId": "q_simple_0513",
+    "ja": "Milvus Server モードで watch を起動する方法"
+  },
+  {
+    "queryId": "q_complex_0769",
+    "ja": "プラグインと npx の両方をサポートする長期的な影響の評価"
+  },
+  {
+    "queryId": "q_simple_0101",
+    "ja": "セッション起動フックで日付別ディレクトリを初期化する方法"
+  },
+  {
+    "queryId": "q_multi_0233",
+    "ja": "スクショ圧縮のクロスプラットフォーム対応とドキュメントの関連記述"
+  },
+  {
+    "queryId": "q_multi_0156",
+    "ja": "memsearch の README.md と docs/claude-plugin.md の Mermaid 図タイトル修正と When Is This Useful? の追加手順"
+  },
+  {
+    "queryId": "q_simple_0932",
+    "ja": "Gemini Embedding 2 が対応するモダリティ"
+  },
+  {
+    "queryId": "q_multi_0208",
+    "ja": "pdb-mcp の主要ツールと Milvus マルチモーダル RAG チュートリアルを組み合わせて構成図を作る方法"
+  },
+  {
+    "queryId": "q_multi_0215",
+    "ja": "Chrome DevTools MCP の調査と OSS 比較を .STUDY_RESULT にまとめる方法"
+  },
+  {
+    "queryId": "q_simple_0005",
+    "ja": "tmux の外側のコンテキスト消費を減らす方法"
+  },
+  {
+    "queryId": "q_complex_0923",
+    "ja": "Claude Code のバックグラウンドタスク完了通知の正確性と実際のサービス状態の関係"
+  },
+  {
+    "queryId": "q_multi_0271",
+    "ja": "memsearch の TOML 設定は embedding モデルの設定にどう反映される？"
+  },
+  {
+    "queryId": "q_simple_0781",
+    "ja": "mygitplugin の Git ワークフロー用 skills 一覧"
+  },
+  {
+    "queryId": "q_simple_0243",
+    "ja": "MemSearch のコアで使うハッシュアルゴリズム"
+  },
+  {
+    "queryId": "q_simple_0732",
+    "ja": "Claude がバージョン更新を提出したプロジェクト"
+  },
+  {
+    "queryId": "q_simple_0934",
+    "ja": "最新のマルチモーダル embedding モデル"
+  },
+  {
+    "queryId": "q_simple_0757",
+    "ja": "完了通知が送られたバックグラウンドタスクの ID"
+  },
+  {
+    "queryId": "q_simple_0607",
+    "ja": "ccplugin のドキュメントで更新が必要な内容"
+  },
+  {
+    "queryId": "q_simple_0010",
+    "ja": "テストプロジェクトの実行に使う予定のツール"
+  },
+  {
+    "queryId": "q_complex_0134",
+    "ja": "今回の二重ガードが実行性能に与える影響と従来の append-only 方式に対する利点"
+  },
+  {
+    "queryId": "q_simple_0340",
+    "ja": "memsearch のインストールコマンドを更新する方法"
+  },
+  {
+    "queryId": "q_simple_0470",
+    "ja": "プロジェクトごとの Collection 名を生成する実装"
+  },
+  {
+    "queryId": "q_simple_0483",
+    "ja": "Milvus Lite は複数プロセスの同時アクセスに対応してる？"
+  },
+  {
+    "queryId": "q_simple_0269",
+    "ja": "README から削除された内容"
+  },
+  {
+    "queryId": "q_simple_0605",
+    "ja": "今のチャンク分割ロジックは妥当？"
+  },
+  {
+    "queryId": "q_multi_0006",
+    "ja": "SKILL.md に追加した3つの要点と tmux の出力テキストを促す機能との連携"
+  },
+  {
+    "queryId": "q_multi_0141",
+    "ja": "PR #70 が却下された理由と代替案の設計方針"
+  },
+  {
+    "queryId": "q_complex_0853",
+    "ja": "画像生成の無料枠と課金方式の比較、API プロキシに Cloudflare Workers を勧める理由と利点"
+  },
+  {
+    "queryId": "q_simple_0861",
+    "ja": "シンボリックリンクのリンク先を確認する方法"
+  },
+  {
+    "queryId": "q_complex_0445",
+    "ja": "Milvus のプロジェクト分離を調整して横断検索結果を改善する方法"
+  },
+  {
+    "queryId": "q_multi_0026",
+    "ja": "2026/2/28 の記事、Bluetoothキーボードと補助ツールへの複数の修正依頼に Claude はどう対応した？"
+  },
+  {
+    "queryId": "q_multi_0087",
+    "ja": "memsearch の marketplace.json 作成とドキュメント更新手順"
+  },
+  {
+    "queryId": "q_simple_0697",
+    "ja": "PR #110 のタイトル"
+  },
+  {
+    "queryId": "q_complex_0775",
+    "ja": "コミット時に追加して git 追跡対象にするファイルの選び方"
+  },
+  {
+    "queryId": "q_multi_0182",
+    "ja": "happy デーモン再起動後に環境変数が反映されたか確認する方法"
+  },
+  {
+    "queryId": "q_simple_0198",
+    "ja": "Claude Code は Bug #251 の修正をどう検証した？"
+  },
+  {
+    "queryId": "q_multi_0176",
+    "ja": "Claude Code のコレクション説明対応で変更したファイルと最終的なバージョン更新"
+  },
+  {
+    "queryId": "q_complex_0844",
+    "ja": "ユーザーのデバッグ記録をもとに Chrome DevTools MCP ドキュメントを改善する箇所"
+  },
+  {
+    "queryId": "q_multi_0107",
+    "ja": "memsearch の LlamaIndex と CrewAI 連携の実装、ドキュメントの例と機能の違い"
+  },
+  {
+    "queryId": "q_complex_0869",
+    "ja": ".RESULT を RESULTS に改名するとき Claude Code が参照の更新漏れを防ぐ方法"
+  },
+  {
+    "queryId": "q_complex_0858",
+    "ja": "追加したトラブルシューティングガイドの構成と原因を絞り込む使い方"
+  },
+  {
+    "queryId": "q_simple_0075",
+    "ja": "Claude Code で更新したドキュメント"
+  },
+  {
+    "queryId": "q_multi_0025",
+    "ja": "スマホで Claude Code を使う記事、ユーザーの具体的な修正要件と反映方法"
+  },
+  {
+    "queryId": "q_simple_0783",
+    "ja": "Claude Code プラグインの標準インストール手順"
+  },
+  {
+    "queryId": "q_complex_0578",
+    "ja": "ユーザーがテストメッセージを送る理由と期待していること"
+  },
+  {
+    "queryId": "q_multi_0002",
+    "ja": "SKILL.md の差分取得の提案と README.md のプロジェクト更新手順の関係"
+  },
+  {
+    "queryId": "q_complex_0579",
+    "ja": "メモリ記録への好反応は多言語入力の方針が成功した証拠？その理由"
+  },
+  {
+    "queryId": "q_complex_0422",
+    "ja": "ユーザープロンプト送信スクリプトの簡素化で自動意味検索を外した理由とスキル呼び出しへの影響"
+  },
+  {
+    "queryId": "q_complex_0399",
+    "ja": "LlamaIndex と CrewAI の統合テストで詰まった技術課題と対処"
+  },
+  {
+    "queryId": "q_simple_0947",
+    "ja": "Claude Code が DB に作成したエンティティ数とリレーション数"
+  },
+  {
+    "queryId": "q_simple_0685",
+    "ja": "Claude が PR マージ時に遭遇したエラー"
+  },
+  {
+    "queryId": "q_multi_0187",
+    "ja": "memsearch v0.1.16 で release-drafter は正常に動いた？ リリースページの内容"
+  },
+  {
+    "queryId": "q_simple_0155",
+    "ja": "Claude がローカル master に同期したブランチ"
+  },
+  {
+    "queryId": "q_simple_0330",
+    "ja": "Claude Code プラグイン専用の CLI コマンド"
+  },
+  {
+    "queryId": "q_complex_0507",
+    "ja": "Lite の初回バックグラウンド index() で索引の遅延を補う仕組みとメリット"
+  },
+  {
+    "queryId": "q_complex_0164",
+    "ja": "変更後の E2E テストで最初にスナップショットを削除する理由とバグ再現確認への影響"
+  },
+  {
+    "queryId": "q_simple_0009",
+    "ja": "README にプロジェクトの更新情報を追記する方法"
+  },
+  {
+    "queryId": "q_complex_0408",
+    "ja": "3段階の情報開示の設計意図と会話データの構造を理解しやすくする仕組み"
+  },
+  {
+    "queryId": "q_simple_0675",
+    "ja": "upstream の main から更新を取り込む方法"
+  },
+  {
+    "queryId": "q_complex_0484",
+    "ja": "デバッグ中に setsid が有効か確認する方法とタイミング競合の解消に役立つ理由"
+  },
+  {
+    "queryId": "q_simple_0114",
+    "ja": "Milvus SDK のクライアント切り替えの仕組み"
+  },
+  {
+    "queryId": "q_multi_0195",
+    "ja": "Hugging Face データセット更新時のデータクリーニングと README 設定"
+  },
+  {
+    "queryId": "q_complex_0217",
+    "ja": "段階的開示を3層構成にした理由と情報アクセス効率への影響"
+  },
+  {
+    "queryId": "q_multi_0049",
+    "ja": "Claude Code が増分同期の修正中に見つけた関連バグと増分同期への影響"
+  },
+  {
+    "queryId": "q_simple_0368",
+    "ja": "どのバージョンからどのバージョンに上げた？"
+  },
+  {
+    "queryId": "q_complex_0494",
+    "ja": "start_watch() と stop_watch() に MEMSEARCH_NO_WATCH チェックを追加する理由と修正の効果"
+  },
+  {
+    "queryId": "q_multi_0003",
+    "ja": "ユーザーテストの tmux セッション最適化と agent-browser スキルのインストール手順、両者の関係"
+  },
+  {
+    "queryId": "q_complex_0248",
+    "ja": "memsearch を memclaw に改名したときのブランチ競合対策と他メンバーとの連携"
+  },
+  {
+    "queryId": "q_simple_0235",
+    "ja": "ユーザーが挨拶したタイミング"
+  },
+  {
+    "queryId": "q_multi_0063",
+    "ja": "memsearch で古い watch プロセスが新設定を妨げる問題の修正と claude-mem の永続メモリ検索との関係"
+  },
+  {
+    "queryId": "q_multi_0072",
+    "ja": "ドキュメント更新時に Mermaid 図の表示をテーマごとに確認する方法"
+  },
+  {
+    "queryId": "q_complex_0524",
+    "ja": "Server と Lite のインデックスで Lite 側を Stop フック起点にした理由と設計上の妥協点"
+  },
+  {
+    "queryId": "q_simple_0801",
+    "ja": "pdb-mcp の主な機能"
+  },
+  {
+    "queryId": "q_simple_0456",
+    "ja": "Milvus のインデックスはどう共有される？"
+  },
+  {
+    "queryId": "q_multi_0005",
+    "ja": "Task 1・2 の性能指標分析にブラックボックス E2E テストの原則をどう取り入れた？"
+  },
+  {
+    "queryId": "q_simple_0247",
+    "ja": "claude-mem と memsearch の主な違い"
+  },
+  {
+    "queryId": "q_complex_0186",
+    "ja": "インデックスを消す際の終了コマンドとツールの違いを Claude Code がどう扱うか、UX への影響"
+  },
+  {
+    "queryId": "q_complex_0385",
+    "ja": "memsearch watch が起動時に既存ファイルをインデックスしない理由と性能・UX への影響"
+  },
+  {
+    "queryId": "q_simple_0285",
+    "ja": "terminal.css に追加された CSS 変数"
+  },
+  {
+    "queryId": "q_simple_0611",
+    "ja": "コマンドでプルリクエストを作成する方法"
+  },
+  {
+    "queryId": "q_complex_0090",
+    "ja": "記事制作システムで階層化と人・AIの協業によりコストと効率を改善する方法"
+  },
+  {
+    "queryId": "q_complex_0431",
+    "ja": "provider 別 API キー検証でハードコードをやめて動的検証にするメリット"
+  },
+  {
+    "queryId": "q_complex_0009",
+    "ja": "README のインストール手順と更新手順を統合した理由"
+  },
+  {
+    "queryId": "q_simple_0261",
+    "ja": "セッション c9f5ca22-f7f7-4ccf-839e-9b4916318795 を復元する方法"
+  },
+  {
+    "queryId": "q_complex_0239",
+    "ja": "memsearch と claude-mem の比較で自動化と柔軟性の利点をどう扱う？"
+  },
+  {
+    "queryId": "q_simple_0857",
+    "ja": "SKILL.md に足りない情報"
+  },
+  {
+    "queryId": "q_complex_0075",
+    "ja": "IDLE 検出の問題を Claude Code がどう特定・分析して修正案につなげた？"
+  },
+  {
+    "queryId": "q_simple_0284",
+    "ja": "ターミナル風ドキュメントのメインタイトルの色"
+  },
+  {
+    "queryId": "q_simple_0941",
+    "ja": "Claude が実装した embedding provider のコード"
+  },
+  {
+    "queryId": "q_complex_0767",
+    "ja": "git-get-notification の通知優先度の基準をどう決めるか ユーザーへの影響"
+  },
+  {
+    "queryId": "q_complex_0703",
+    "ja": "PR 対応時にコードの書式を規約に合わせるために Claude が取った対策"
+  },
+  {
+    "queryId": "q_simple_0639",
+    "ja": "ccplugin のドキュメントと README 更新手順"
+  },
+  {
+    "queryId": "q_simple_0631",
+    "ja": "memsearch で Claude が作ったブランチ"
+  },
+  {
+    "queryId": "q_simple_0381",
+    "ja": "README.md のリファクタ箇所"
+  },
+  {
+    "queryId": "q_simple_0835",
+    "ja": "プレゼンの録画に使えるツール"
+  },
+  {
+    "queryId": "q_multi_0121",
+    "ja": "memsearch のプロジェクト別コレクション名の生成・検証で起きた問題と対処"
+  },
+  {
+    "queryId": "q_complex_0451",
+    "ja": ".memsearch.toml を却下して設定を自動推定に寄せた経緯と設計・実装への影響"
+  },
+  {
+    "queryId": "q_simple_0476",
+    "ja": "Milvus Lite のローカル DB に追加されたレコード数"
+  },
+  {
+    "queryId": "q_complex_0146",
+    "ja": "context.ts で存在しないコレクションを例外にしても上位の呼び出しに影響させない方法"
+  },
+  {
+    "queryId": "q_complex_0352",
+    "ja": "README.md を簡素化すると読みやすさと保守性はどう変わる？"
+  },
+  {
+    "queryId": "q_simple_0532",
+    "ja": "Server モードの memsearch プラグインの PID"
+  },
+  {
+    "queryId": "q_simple_0742",
+    "ja": "memsearch で新しく開いた issue と PR"
+  },
+  {
+    "queryId": "q_simple_0656",
+    "ja": "memsearch の最新バージョン"
+  },
+  {
+    "queryId": "q_complex_0866",
+    "ja": "定期的なデータ取得の実装案で、初心者でも扱いやすい簡単な方式"
+  },
+  {
+    "queryId": "q_simple_0297",
+    "ja": "書き直して内容を追加したドキュメントのページ"
+  },
+  {
+    "queryId": "q_complex_0252",
+    "ja": "OpenClaw's memory, everywhere に方針変更した後の session ID と turn ID の検証方法と用途"
+  },
+  {
+    "queryId": "q_simple_0501",
+    "ja": "修正方法は？"
+  },
+  {
+    "queryId": "q_simple_0445",
+    "ja": "セッション開始時に memsearch のバージョンを更新する方法"
+  },
+  {
+    "queryId": "q_simple_0758",
+    "ja": "memsearch データセットを Hugging Face にアップロードする方法"
+  },
+  {
+    "queryId": "q_simple_0543",
+    "ja": "memsearch の未解決 issue とマージ済み PR"
+  },
+  {
+    "queryId": "q_simple_0581",
+    "ja": "ユーザーがテストを再開できるのはいつ？"
+  },
+  {
+    "queryId": "q_simple_0268",
+    "ja": "公式リポジトリにプルリクエストを出す方法"
+  },
+  {
+    "queryId": "q_multi_0042",
+    "ja": "データ消失対策の PR #234 と Issue #276 の根本原因の関係"
+  },
+  {
+    "queryId": "q_simple_0578",
+    "ja": "Haiku の戻り値が空になる理由"
+  },
+  {
+    "queryId": "q_complex_0010",
+    "ja": "ccontext の tmux セッションで問題を特定・分類した方法と最適化方針"
+  },
+  {
+    "queryId": "q_complex_0434",
+    "ja": "session-start で常に最新版の memsearch を使う方法とユーザー体験への影響"
+  },
+  {
+    "queryId": "q_multi_0020",
+    "ja": "wait_idle と watch を組み合わせてアイドル検出の精度を上げる方法とキーワード判定のユーザー提案"
+  },
+  {
+    "queryId": "q_simple_0449",
+    "ja": "Claude-Mem 比較表で更新された技術情報"
+  },
+  {
+    "queryId": "q_complex_0382",
+    "ja": "Mermaid フローチャートの改行表示を直した手順と影響"
+  },
+  {
+    "queryId": "q_simple_0207",
+    "ja": "claude-context でコードベースをインデックスする方法"
+  },
+  {
+    "queryId": "q_complex_0627",
+    "ja": "PR #96 のマージ後に official の更新を pull する理由"
+  },
+  {
+    "queryId": "q_simple_0377",
+    "ja": "OpenClaw のキャッチコピーを更新する方法"
+  },
+  {
+    "queryId": "q_complex_0339",
+    "ja": "OpenClaw との関係を示す文言を extraction から inspired by に変える理由と効果"
+  },
+  {
+    "queryId": "q_simple_0814",
+    "ja": "日本語版 README はどこに作った？"
+  },
+  {
+    "queryId": "q_simple_0369",
+    "ja": "memsearch の最新バージョン番号"
+  },
+  {
+    "queryId": "q_simple_0322",
+    "ja": "README.md の <video> タグを置き換えた理由"
+  },
+  {
+    "queryId": "q_simple_0582",
+    "ja": "CLAUDECODE とは"
+  },
+  {
+    "queryId": "q_multi_0022",
+    "ja": "Claude Code がドキュメント更新で参照形式を揃えた方法とスクリプトのテストで見つけた問題・対処"
+  },
+  {
+    "queryId": "q_complex_0350",
+    "ja": "README.md を簡潔にするとき他の文書と整合させる方法と具体的な変更点"
+  },
+  {
+    "queryId": "q_multi_0231",
+    "ja": "ユーザー依頼の .RESULT ディレクトリの改名とプラグイン・スキルの参照更新手順"
+  },
+  {
+    "queryId": "q_simple_0447",
+    "ja": "インストール済みバージョンを調べる方法"
+  },
+  {
+    "queryId": "q_complex_0479",
+    "ja": "Milvus Lite の複雑な設計案より setsid の簡易修正を選んだ理由と優先事項"
+  },
+  {
+    "queryId": "q_simple_0258",
+    "ja": "現在の README の内容を確認する方法"
+  },
+  {
+    "queryId": "q_complex_0364",
+    "ja": "README.md で Installation と Python API を上げて CC Plugin を下げた理由と想定ユースケース"
+  },
+  {
+    "queryId": "q_complex_0212",
+    "ja": "hybrid_search の結果統合に RRFRanker を選んだ理由と他の方式に対する利点"
+  },
+  {
+    "queryId": "q_complex_0737",
+    "ja": "embedding ベンチマークで外側と内側の Claude の役割分担、全体の効率への影響"
+  },
+  {
+    "queryId": "q_simple_0074",
+    "ja": "Claude が JSONL パースをどう改善した？"
+  },
+  {
+    "queryId": "q_simple_0298",
+    "ja": "README.md の冒頭で置き換えた内容"
+  },
+  {
+    "queryId": "q_simple_0323",
+    "ja": "README に追加されたバッジ"
+  },
+  {
+    "queryId": "q_multi_0219",
+    "ja": "chrome-replay-skill の README.md に npx での導入手順を追加し、インストールコマンドの順序を直す方法"
+  },
+  {
+    "queryId": "q_simple_0266",
+    "ja": "memsearch README の最近の変更点"
+  },
+  {
+    "queryId": "q_multi_0264",
+    "ja": "ユーザーが .memsearch.toml 案を却下した後の代替案とメリット・デメリット"
+  },
+  {
+    "queryId": "q_simple_0525",
+    "ja": "今のコレクションのレコード数"
+  },
+  {
+    "queryId": "q_multi_0281",
+    "ja": "pdb-mcp の主要機能と依存関係、セッション中にユーザーの挨拶をどう処理した？"
+  },
+  {
+    "queryId": "q_simple_0397",
+    "ja": "過去データを失わないよう memsearch の watch 起動処理を改善する方法"
+  },
+  {
+    "queryId": "q_multi_0259",
+    "ja": "memsearch のコアアーキテクチャと Claude Code プラグインの関係"
+  },
+  {
+    "queryId": "q_complex_0389",
+    "ja": "memsearch watch 実行時に既存ファイルの索引をすぐ作る方法と変更の利点"
+  },
+  {
+    "queryId": "q_multi_0270",
+    "ja": "Windows ローカルモード関連の最新 PR・Issue と Claude のマージ判断"
+  },
+  {
+    "queryId": "q_complex_0639",
+    "ja": "Issue 返信でドキュメントの不整合に答えつつ memsearch の軽量設計を伝える方法"
+  },
+  {
+    "queryId": "q_complex_0086",
+    "ja": "自動更新の3案の比較と SessionStart Hook を第一候補にする理由"
+  },
+  {
+    "queryId": "q_simple_0885",
+    "ja": "2026/3/2 にユーザーが Chrome DevTools MCP について聞いた内容"
+  },
+  {
+    "queryId": "q_simple_0554",
+    "ja": "memsearch のバッチサイズ設定方法"
+  },
+  {
+    "queryId": "q_simple_0353",
+    "ja": "設定の優先順位は何段階？"
+  },
+  {
+    "queryId": "q_simple_0160",
+    "ja": "issue #276 の根本原因"
+  },
+  {
+    "queryId": "q_complex_0235",
+    "ja": "MemSearch の自動書き込みで直近の会話が記録されない原因"
+  },
+  {
+    "queryId": "q_complex_0346",
+    "ja": "README.md を短くするとき情報の網羅性と読みやすさを両立する方法"
+  },
+  {
+    "queryId": "q_simple_0635",
+    "ja": "Claude がマージした2件の PR"
+  },
+  {
+    "queryId": "q_complex_0088",
+    "ja": "npx skills update -y の用途と更新範囲に影響しない根拠"
+  },
+  {
+    "queryId": "q_complex_0276",
+    "ja": "terminal.css のリファクタと mkdocs.yml 更新時に、新しい配色を全体のデザイン方針にそろえる方法"
+  },
+  {
+    "queryId": "q_simple_0688",
+    "ja": "Milvus コレクションの description をどう簡素化したい？"
+  },
+  {
+    "queryId": "q_multi_0077",
+    "ja": "memsearch README 冒頭のバナーロゴを正方形に変えた方法と追加した文書の内容"
+  },
+  {
+    "queryId": "q_complex_0296",
+    "ja": "memsearch で flush を compact に改名した理由と影響"
+  },
+  {
+    "queryId": "q_multi_0222",
+    "ja": "Cursor スキルの処理を確認する方法と GitHub の自作スキルを更新する方法"
+  },
+  {
+    "queryId": "q_complex_0678",
+    "ja": "PR #110 のマージ中に Claude Code に出たエラーと作業への影響"
+  },
+  {
+    "queryId": "q_complex_0865",
+    "ja": "ツールのアップグレード依頼で Bash を選んだ理由と利点"
+  },
+  {
+    "queryId": "q_complex_0877",
+    "ja": "ユーザー依頼で中国語名を英語名に変えた経緯 UX への影響は検討した？"
+  },
+  {
+    "queryId": "q_simple_0903",
+    "ja": "WebP の各プラットフォームでの互換性"
+  },
+  {
+    "queryId": "q_complex_0921",
+    "ja": "バックグラウンドタスク通知の nohup と uvicorn の実行状態の関係、API 安定性への影響"
+  },
+  {
+    "queryId": "q_simple_0739",
+    "ja": "ユーザーは誰？"
+  },
+  {
+    "queryId": "q_multi_0243",
+    "ja": "mm-embedding-bench に記録する情報と環境設定・プロバイダーのインストール状況の関係"
+  },
+  {
+    "queryId": "q_complex_0409",
+    "ja": "PR #28 の実例で段階的開示とメモリの仕組みを示す方法と、JSONL 構造の理解への効果"
+  },
+  {
+    "queryId": "q_complex_0480",
+    "ja": "start_watch() の条件付き起動の検証で Watch の生存とリアルタイム索引の両方を確認する理由、性能との関係"
+  },
+  {
+    "queryId": "q_simple_0951",
+    "ja": "ローカルの Vector Graph RAG の画面を Playwright でスクショする方法"
+  },
+  {
+    "queryId": "q_simple_0033",
+    "ja": "ログファイルの文字化けは正常？"
+  },
+  {
+    "queryId": "q_simple_0065",
+    "ja": "ユーザー用の実行ファイルディレクトリにファイルを配置する方法"
+  },
+  {
+    "queryId": "q_complex_0835",
+    "ja": "Cursor のスキル読み込みがユーザーの想定と違うと Claude がどう調べた？"
+  },
+  {
+    "queryId": "q_complex_0783",
+    "ja": "README 関連の説明でプロジェクトの構成と主要ツールの使い方を伝える方法"
+  },
+  {
+    "queryId": "q_simple_0420",
+    "ja": "memsearch のコアアーキテクチャ"
+  },
+  {
+    "queryId": "q_complex_0011",
+    "ja": "外側のコンテキスト消費が内側より多い理由と Claude Code の原因分析"
+  },
+  {
+    "queryId": "q_complex_0536",
+    "ja": "100 チャンク超の問題で他の実装案より PR #70 のマージを選んだ理由"
+  },
+  {
+    "queryId": "q_complex_0884",
+    "ja": "AWS 学習マニュアルの各章を読者に合わせつつ必要な技術詳細を網羅する方法"
+  },
+  {
+    "queryId": "q_complex_0264",
+    "ja": "memsearch README で冗長な内容の判断基準 Pluggable embeddings と Flexible storage を削った理由"
+  },
+  {
+    "queryId": "q_complex_0680",
+    "ja": "Claude が PR #111 を2本に分けるべきと判断した理由とレビューのベストプラクティス"
+  },
+  {
+    "queryId": "q_complex_0563",
+    "ja": "Haiku の応答が空のときに改善できる点"
+  },
+  {
+    "queryId": "q_simple_0775",
+    "ja": "このプロジェクトの主な機能"
+  },
+  {
+    "queryId": "q_complex_0301",
+    "ja": "CLI を flush から compact に変えた理由と UX・保守への影響"
+  },
+  {
+    "queryId": "q_complex_0172",
+    "ja": "修正案が既存機能を壊さないために Claude Code が決めた制約と検証基準"
+  },
+  {
+    "queryId": "q_simple_0740",
+    "ja": "プロジェクトの「capsules」は何のフォーマット？"
+  },
+  {
+    "queryId": "q_complex_0888",
+    "ja": "AWS マニュアル第12章の16トピックの要件を網羅する手順"
+  },
+  {
+    "queryId": "q_simple_0015",
+    "ja": "最近のコミット履歴"
+  },
+  {
+    "queryId": "q_complex_0042",
+    "ja": "ドキュメントディレクトリを追加するとき、既存の参照資料と整合させて補い合う方法"
+  },
+  {
+    "queryId": "q_complex_0472",
+    "ja": "プラグインがリアルタイム処理より session-start 時の同期初回 index() を選んだ理由、機能と性能への影響"
+  },
+  {
+    "queryId": "q_simple_0819",
+    "ja": "Claude Code が何をどのファイルに保存した？"
+  },
+  {
+    "queryId": "q_simple_0679",
+    "ja": "Happy デーモンに最新の環境変数を引き継がせる方法"
+  },
+  {
+    "queryId": "q_complex_0238",
+    "ja": "memsearch と claude-mem の比較で機能網羅性より設計思想に注目する理由と強み・弱みの見え方"
+  },
+  {
+    "queryId": "q_complex_0830",
+    "ja": "Claude が SKILL.md のヘッダーに追加した項目とスキルの機能を理解する上での役割"
+  },
+  {
+    "queryId": "q_simple_0662",
+    "ja": "TOML 設定ファイルの優先順位"
+  },
+  {
+    "queryId": "q_simple_0909",
+    "ja": "削除した一時調査ディレクトリ"
+  },
+  {
+    "queryId": "q_complex_0443",
+    "ja": "プロジェクト間の共有設計はユーザーにどう影響する？分離対応の優先度"
+  },
+  {
+    "queryId": "q_multi_0104",
+    "ja": "新版 memsearch のドキュメントと連携サンプルの変更点"
+  },
+  {
+    "queryId": "q_simple_0417",
+    "ja": "LlamaIndex と CrewAI の連携は動いた？"
+  },
+  {
+    "queryId": "q_complex_0571",
+    "ja": "Claude はエラーメッセージからどう解決策を導く？ その意義は？"
+  },
+  {
+    "queryId": "q_multi_0160",
+    "ja": "memsearch と ccplugin のバージョンを別管理にする実装とリリース手順の文書化"
+  },
+  {
+    "queryId": "q_complex_0105",
+    "ja": "2件のバグ修正で Claude Code が他機能への影響を防いだ方法"
+  },
+  {
+    "queryId": "q_complex_0104",
+    "ja": "JWT 検証で非 ASCII 文字を扱いつつ既存の公開 API に影響を出さない修正方法"
+  },
+  {
+    "queryId": "q_complex_0266",
+    "ja": "MkDocs 初期設定でダークテーマとコードハイライトを選んだ理由 UX への影響"
+  },
+  {
+    "queryId": "q_complex_0734",
+    "ja": "埋め込みプロバイダー評価時の Milvus Lite 対策とベンチマーク結果への影響"
+  },
+  {
+    "queryId": "q_complex_0064",
+    "ja": "エイリアス未設定時に出力を直接解析するより CLAUDE_CMD 環境変数を使う利点"
+  },
+  {
+    "queryId": "q_complex_0740",
+    "ja": "アブレーション実験でデータクリーニングが provider 順位に与えた影響と HTML コメント・短いチャンクの除去効果"
+  },
+  {
+    "queryId": "q_complex_0432",
+    "ja": "設定更新で埋め込みモデルが空のときの扱い 設定の整合性と保守性への影響"
+  },
+  {
+    "queryId": "q_complex_0895",
+    "ja": "生成された AWS の各章に含まれる実践プロジェクトと特徴"
+  },
+  {
+    "queryId": "q_complex_0161",
+    "ja": "Claude Code による同期前の未追跡ファイルの扱いと同期への影響"
+  },
+  {
+    "queryId": "q_multi_0069",
+    "ja": "memsearch の README 変更とワークフロー整備はどう影響し合った？"
+  },
+  {
+    "queryId": "q_simple_0571",
+    "ja": "改善後の要約の方針"
+  },
+  {
+    "queryId": "q_complex_0353",
+    "ja": "README.md を短くしつつ必要な内容と使いやすさを保つ方法"
+  },
+  {
+    "queryId": "q_simple_0604",
+    "ja": "embedding batch size で検索結果が出なかった理由"
+  },
+  {
+    "queryId": "q_complex_0337",
+    "ja": "文書の用語と説明を揃える方法、タグラインやアーキテクチャ説明の例"
+  },
+  {
+    "queryId": "q_complex_0196",
+    "ja": "E2E テストでインデックスと検索結果の正しさをどう検証する？ エラー・例外ケースは？"
+  },
+  {
+    "queryId": "q_simple_0264",
+    "ja": "memsearch 公式リポジトリのリモートURL"
+  },
+  {
+    "queryId": "q_simple_0089",
+    "ja": "修正が必要なドキュメントはある？"
+  },
+  {
+    "queryId": "q_simple_0405",
+    "ja": "連携ページの追加で更新したファイル"
+  },
+  {
+    "queryId": "q_complex_0493",
+    "ja": "SessionStart/SessionEnd 修正でプラグインのロード方法を変えず環境変数チェックを追加する理由と利点"
+  },
+  {
+    "queryId": "q_multi_0140",
+    "ja": "Google embedding で100チャンクを超える問題の対応と、要約を遅らせる案の役割"
+  },
+  {
+    "queryId": "q_simple_0735",
+    "ja": "memsearch のリリース情報を Web で確認する方法"
+  },
+  {
+    "queryId": "q_complex_0333",
+    "ja": "marketplace.json の形式修正で $schema を消した理由とプロジェクトへの影響"
+  },
+  {
+    "queryId": "q_complex_0819",
+    "ja": "Remotion 全体を把握するために Claude が行った調査手順と各ステップの関係"
+  },
+  {
+    "queryId": "q_simple_0249",
+    "ja": "memsearch のドキュメント更新内容"
+  },
+  {
+    "queryId": "q_multi_0291",
+    "ja": "FastAPI 起動とハリー・ポッターデータ読み込み後の DB・文書の扱い、既知の制約との関係"
+  },
+  {
+    "queryId": "q_complex_0521",
+    "ja": "Server と Lite の要約同期を揃える方法と性能・インデックス効率のトレードオフ"
+  },
+  {
+    "queryId": "q_simple_0058",
+    "ja": "cc-use スキルの実行ログに出た問題"
+  },
+  {
+    "queryId": "q_simple_0680",
+    "ja": "PR #101 の作成者"
+  },
+  {
+    "queryId": "q_complex_0707",
+    "ja": "Claude がブランチ確認後に PR を自動マージせずユーザーに確認する理由"
+  },
+  {
+    "queryId": "q_simple_0634",
+    "ja": "Claude が取得した PR と Issue の一覧"
+  },
+  {
+    "queryId": "q_multi_0090",
+    "ja": "memsearch による OpenClaw の関連付けの表現と対応 Markdown 構文の変更点"
+  },
+  {
+    "queryId": "q_simple_0522",
+    "ja": "Milvus Lite は同時アクセスに対応してる？"
+  },
+  {
+    "queryId": "q_simple_0827",
+    "ja": "Claude が説明した自動クリックの仕組み"
+  },
+  {
+    "queryId": "q_simple_0014",
+    "ja": "tmux のサブセッション名は固定？"
+  },
+  {
+    "queryId": "q_simple_0351",
+    "ja": "memsearch が対応するファイル形式"
+  },
+  {
+    "queryId": "q_simple_0403",
+    "ja": "コード内の ms を mem に置き換える方法"
+  },
+  {
+    "queryId": "q_simple_0204",
+    "ja": "description から codebasePath を取り出せているか検証する方法"
+  },
+  {
+    "queryId": "q_complex_0816",
+    "ja": "複数ターンの対話に対する Hangwin 案と Google 案の設計の違いと UX への影響"
+  },
+  {
+    "queryId": "q_multi_0258",
+    "ja": "memsearch の次元不一致対策とドキュメントの説明"
+  },
+  {
+    "queryId": "q_complex_0693",
+    "ja": "PR #119 の Action バージョン更新が終わる前のユーザー承認済み依頼への対応と、その後のマージへの影響"
+  },
+  {
+    "queryId": "q_complex_0035",
+    "ja": "段階的開示 Tier 0〜3 の発動条件と方法の違い、機能実装への影響"
+  },
+  {
+    "queryId": "q_multi_0070",
+    "ja": "memsearch の README 再構成とワークフロー調整の変更内容"
+  },
+  {
+    "queryId": "q_simple_0701",
+    "ja": "PR #108 に対する Claude のフィードバック"
+  },
+  {
+    "queryId": "q_complex_0378",
+    "ja": "README とドキュメント構成の変更で理解しやすさと使い勝手が改善したか確認する方法"
+  },
+  {
+    "queryId": "q_complex_0155",
+    "ja": "Claude Code が各 Issue と PR の重大度を評価し、対応の優先順位を決める基準"
+  },
+  {
+    "queryId": "q_simple_0464",
+    "ja": "skill サブエージェントの Bash はプロジェクトパスをどう取る？"
+  },
+  {
+    "queryId": "q_simple_0392",
+    "ja": "Mermaid フローチャートの改行を修正する方法"
+  },
+  {
+    "queryId": "q_complex_0496",
+    "ja": "MEMSEARCH_NO_WATCH チェックを追加する理由と start_watch()・stop_watch() への影響"
+  },
+  {
+    "queryId": "q_simple_0950",
+    "ja": "API サーバーの稼働状況"
+  },
+  {
+    "queryId": "q_simple_0912",
+    "ja": "Lambda と UDF の違い"
+  },
+  {
+    "queryId": "q_simple_0331",
+    "ja": "ドキュメント品質の問題点"
+  },
+  {
+    "queryId": "q_simple_0241",
+    "ja": "claude-mem プラグインの主な機能"
+  },
+  {
+    "queryId": "q_complex_0132",
+    "ja": "Claude Code の改善案3つの中で append-only sync が現実的とされた理由と解決する課題"
+  },
+  {
+    "queryId": "q_simple_0591",
+    "ja": "CLAUDECODE 環境変数を追加した時期"
+  },
+  {
+    "queryId": "q_complex_0784",
+    "ja": "複数セッションで README を繰り返し質問するユーザーから見えるセッション記憶の需要と設計への示唆"
+  },
+  {
+    "queryId": "q_multi_0023",
+    "ja": "npx skills の自動更新、セキュリティリスクと bashrc の設定方法"
+  },
+  {
+    "queryId": "q_simple_0773",
+    "ja": "パイプライン書き換えの評価手順"
+  },
+  {
+    "queryId": "q_simple_0452",
+    "ja": "claude-plugin.md と README.md で直した内容"
+  },
+  {
+    "queryId": "q_multi_0196",
+    "ja": "Hugging Face データセットの安全性と multi-hop ラベルの有効性を両立する処理"
+  },
+  {
+    "queryId": "q_complex_0520",
+    "ja": "常時 watch からオンデマンド索引にした検証時の判断とユーザー体験への影響"
+  },
+  {
+    "queryId": "q_complex_0786",
+    "ja": "pdb-mcp の主要ツールは対話デバッグでどう連携する？"
+  },
+  {
+    "queryId": "q_simple_0154",
+    "ja": "handlers.ts に追加が必要な行数"
+  },
+  {
+    "queryId": "q_simple_0412",
+    "ja": "docs/integrations.md の統合済みフレームワーク数"
+  },
+  {
+    "queryId": "q_simple_0182",
+    "ja": "ユーザーがバックグラウンドの依存関係インストールを終えた時刻"
+  },
+  {
+    "queryId": "q_simple_0864",
+    "ja": "context.md をどこに置く？"
+  },
+  {
+    "queryId": "q_simple_0751",
+    "ja": "embedding provider のベンチマーク計画の主な項目"
+  },
+  {
+    "queryId": "q_complex_0362",
+    "ja": "テスト中に claude -p でフックが実行されない理由と機能テストへの影響"
+  },
+  {
+    "queryId": "q_simple_0879",
+    "ja": "JimLiu/baoyu-skills で言及された生成モデル"
+  },
+  {
+    "queryId": "q_complex_0810",
+    "ja": "Claude はユーザー要望に応える際、ディレクトリ保護と情報の記録をどう両立する？"
+  },
+  {
+    "queryId": "q_complex_0182",
+    "ja": "修正対象の Issue 分析資料を作る手順と考慮事項、修正案への影響"
+  },
+  {
+    "queryId": "q_complex_0315",
+    "ja": "最低 Python バージョン引き下げの既存ユーザー・互換性・UX への影響"
+  },
+  {
+    "queryId": "q_simple_0625",
+    "ja": "ccplugin のバージョン管理は更新された？"
+  },
+  {
+    "queryId": "q_simple_0569",
+    "ja": "PR #74 で直る問題"
+  },
+  {
+    "queryId": "q_simple_0944",
+    "ja": "プロジェクト文書に書いてある既知の制限"
+  },
+  {
+    "queryId": "q_complex_0123",
+    "ja": "このケースのタスク ID の確認方法と失われた出力ファイルの復旧方法"
+  },
+  {
+    "queryId": "q_simple_0759",
+    "ja": "内側の Claude のベンチマーク結果"
+  },
+  {
+    "queryId": "q_complex_0891",
+    "ja": "現時点で全章完了の見込みはいつ？ 前倒しできる？"
+  },
+  {
+    "queryId": "q_complex_0295",
+    "ja": "既定モデルを text-embedding-004 から gemini-embedding-001 に変えたときの既存機能への影響と検証"
+  },
+  {
+    "queryId": "q_complex_0596",
+    "ja": "図の修正中に Claude が Grep で検索した理由とメリット"
+  },
+  {
+    "queryId": "q_simple_0539",
+    "ja": "現在の upstream リポジトリの未解決 Issue 数"
+  },
+  {
+    "queryId": "q_multi_0093",
+    "ja": "README 簡素化の進捗と Claude Code プラグインの導入手順の変更"
+  },
+  {
+    "queryId": "q_complex_0282",
+    "ja": "ダーク配色を保ちつつ文字色と背景色を調整して読みやすくする方法"
+  },
+  {
+    "queryId": "q_simple_0821",
+    "ja": "A2A プロトコルの利用例"
+  },
+  {
+    "queryId": "q_simple_0069",
+    "ja": "ローカルの bashrc に ccu エイリアスを追加する方法"
+  },
+  {
+    "queryId": "q_complex_0633",
+    "ja": "base_url 対応で Claude が後方互換性を保つ方法と各タスクの関係"
+  },
+  {
+    "queryId": "q_complex_0411",
+    "ja": "memsearch の段階的開示は UX をどう改善する？"
+  },
+  {
+    "queryId": "q_complex_0575",
+    "ja": "メモリ Markdown を確認する際のイベント要約とメタデータの品質チェック"
+  },
+  {
+    "queryId": "q_multi_0118",
+    "ja": "memsearch で .memsearch.toml 案が却下された理由と最終案"
+  },
+  {
+    "queryId": "q_complex_0190",
+    "ja": "データ消失バグの再現で Claude Code が削除操作の影響を確認した手順"
+  },
+  {
+    "queryId": "q_multi_0058",
+    "ja": "Claude Opus 4.6 で memsearch の段階的開示を実装する方法"
+  },
+  {
+    "queryId": "q_simple_0844",
+    "ja": "mcp-chrome の調査ドキュメントの内容"
+  },
+  {
+    "queryId": "q_simple_0263",
+    "ja": "チームのコードリポジトリのURL"
+  },
+  {
+    "queryId": "q_multi_0279",
+    "ja": "mygitplugin の git-get-notification スキルの実装と機能、他の Git ワークフローとの連携"
+  },
+  {
+    "queryId": "q_complex_0893",
+    "ja": "完了した Agent タスクの成果物に CI/CD ツールチェーンの流れがどう反映されてる？ 文書構成と例"
+  },
+  {
+    "queryId": "q_complex_0531",
+    "ja": "Windows 互換性の問題に使った対策とシステムを安定させる仕組み"
+  },
+  {
+    "queryId": "q_complex_0780",
+    "ja": "以前話した pdb-mcp の主要機能やインストール方法に変更はあった？"
+  },
+  {
+    "queryId": "q_complex_0229",
+    "ja": "is_watch_running() のスキップで新設定が反映されない原因と設計上の欠陥"
+  },
+  {
+    "queryId": "q_simple_0472",
+    "ja": "プロジェクトごとのコレクション名を求める処理の実装方法"
+  },
+  {
+    "queryId": "q_simple_0766",
+    "ja": "データクリーニングスクリプトのファイル名"
+  },
+  {
+    "queryId": "q_multi_0129",
+    "ja": "memsearch プラグインの不具合の根本原因と修正効果を確認する方法"
+  },
+  {
+    "queryId": "q_complex_0522",
+    "ja": "Lite と Server の索引方式で状況に応じて要約を Milvus に確実に同期する方法"
+  },
+  {
+    "queryId": "q_multi_0282",
+    "ja": "Milvus マルチモーダル RAG チュートリアルの構成図とシンボリックリンク作成 skill の関係"
+  },
+  {
+    "queryId": "q_simple_0484",
+    "ja": "現行のプラグインのワークフロー"
+  },
+  {
+    "queryId": "q_simple_0085",
+    "ja": "lib.sh の関数呼び出しの改善方法"
+  },
+  {
+    "queryId": "q_simple_0357",
+    "ja": "README.md のタグラインを何に変更する？"
+  },
+  {
+    "queryId": "q_complex_0763",
+    "ja": "mygitplugin のマーケットプレイス互換とローカル開発の柔軟性を両立する方法"
+  },
+  {
+    "queryId": "q_simple_0867",
+    "ja": "npx skills update で更新を確認する方法"
+  },
+  {
+    "queryId": "q_complex_0101",
+    "ja": "Claude Code の返答から問題を理解していると判断できる？理解不足ならその後の修正にどう影響する？"
+  },
+  {
+    "queryId": "q_multi_0237",
+    "ja": "AWS マニュアル第11章と第15章のテーマと進捗"
+  },
+  {
+    "queryId": "q_multi_0117",
+    "ja": "CWD コレクション名方式の利点とユーザーの反応、Partition Key や source プレフィックス方式との違い"
+  },
+  {
+    "queryId": "q_complex_0606",
+    "ja": "0.1.0 から 0.1.13 への更新で既存機能との互換性を保つための対策"
+  },
+  {
+    "queryId": "q_complex_0393",
+    "ja": "ms を削除せず mem に変更した理由と判断材料"
+  },
+  {
+    "queryId": "q_simple_0884",
+    "ja": "ユーザーが以前話していたプロジェクト"
+  },
+  {
+    "queryId": "q_complex_0873",
+    "ja": "スクショ処理で Pillow と pyvips を使い分ける基準とそれぞれの利点"
+  },
+  {
+    "queryId": "q_simple_0468",
+    "ja": "Collection 名を自動で推定する方法"
+  },
+  {
+    "queryId": "q_multi_0170",
+    "ja": "返答言語を中国語から英語に戻す依頼への対応と GitHub Issue #93 の議論への影響"
+  },
+  {
+    "queryId": "q_complex_0005",
+    "ja": "tmux 設計で内側の Claude のバグ修正力と外側のコンテキスト管理効率を両立する方法"
+  },
+  {
+    "queryId": "q_complex_0864",
+    "ja": "最新版への直接アップグレードかバージョン指定か、選ぶときの注意点"
+  },
+  {
+    "queryId": "q_simple_0312",
+    "ja": "README ヘッダーのレイアウトに使う HTML 構造"
+  },
+  {
+    "queryId": "q_simple_0022",
+    "ja": "Claude Code が SKILL.md に追加した新しいアイデア"
+  },
+  {
+    "queryId": "q_complex_0073",
+    "ja": "Claude Code がフィルターを動詞の列挙から正規表現に変えた理由と効果"
+  },
+  {
+    "queryId": "q_complex_0427",
+    "ja": "provider 別の API キー要件をシステムプロンプトにまとめた理由"
+  },
+  {
+    "queryId": "q_complex_0894",
+    "ja": "AWS マニュアル第10章の網羅性と正確性を担保するために使ったツールとサービス"
+  },
+  {
+    "queryId": "q_complex_0459",
+    "ja": "プロジェクト別コレクション分離で既存システムとの後方互換性を保つ設計"
+  },
+  {
+    "queryId": "q_complex_0066",
+    "ja": "Claude Code が ccu エイリアスを既存の構成に揃えた方法とその狙い"
+  },
+  {
+    "queryId": "q_simple_0487",
+    "ja": "Milvus Lite のファイルロックを解除する方法"
+  },
+  {
+    "queryId": "q_simple_0339",
+    "ja": "memsearch プラグインのインストール方法"
+  },
+  {
+    "queryId": "q_multi_0038",
+    "ja": "新バージョンのリリース時に Claude が PR をマージしてリリース状況を確認する方法"
+  },
+  {
+    "queryId": "q_complex_0548",
+    "ja": "embedding バッチサイズ設定を追加した際の既存システムとの互換性対策"
+  },
+  {
+    "queryId": "q_complex_0290",
+    "ja": "README 冒頭に横長バナーでなく正方形アイコンを採用した理由とサイトの見た目への影響"
+  },
+  {
+    "queryId": "q_simple_0589",
+    "ja": "CLAUDECODE 環境変数の役割"
+  },
+  {
+    "queryId": "q_complex_0785",
+    "ja": "アーキテクチャ図の作成でユーザー要望と現プロジェクトとの関連性を両立するには"
+  },
+  {
+    "queryId": "q_complex_0412",
+    "ja": "ハイブリッド検索で2経路の検索結果をうまく統合する方法と RRF の採用理由"
+  },
+  {
+    "queryId": "q_complex_0553",
+    "ja": "0.1.13 リリースで GitHub トークン問題を詳しく調べる必要があった理由と開発全体への影響"
+  },
+  {
+    "queryId": "q_complex_0375",
+    "ja": "README.md で VectorDB/Milvus の実装詳細より Python API を先に載せた理由 ユーザーの理解への影響"
+  },
+  {
+    "queryId": "q_complex_0772",
+    "ja": "今回のコミットの新しいフィルタールールが通知スキルに与える影響、想定ユースケースと課題"
+  },
+  {
+    "queryId": "q_complex_0924",
+    "ja": "Claude Code が Python スクリプトと CSS クラスの対応問題を解決した手順とデバッグ方針"
+  },
+  {
+    "queryId": "q_complex_0561",
+    "ja": "PR #74 の遅延要約は毎ターンの Stop hook の負荷と切り捨てによる情報落ちをどう防ぐ？"
+  },
+  {
+    "queryId": "q_simple_0060",
+    "ja": "Claude Code の ${CLAUDE_SKILL_DIR} 変数の用途"
+  },
+  {
+    "queryId": "q_multi_0253",
+    "ja": "Bug #279 と #251 の原因分析で SDK バージョン差とテスト手法をどう比較した？"
+  },
+  {
+    "queryId": "q_complex_0584",
+    "ja": "L2 展開の範囲の決め方と検索結果への影響"
+  },
+  {
+    "queryId": "q_simple_0849",
+    "ja": "npx skills って何？"
+  },
+  {
+    "queryId": "q_simple_0102",
+    "ja": "Claude Code でシンボリックリンク削除機能を確認する方法"
+  },
+  {
+    "queryId": "q_multi_0260",
+    "ja": "memsearch のコア設計と chunk_hash による重複排除のつながり"
+  },
+  {
+    "queryId": "q_simple_0471",
+    "ja": "プロジェクト別のコレクション名を自動生成する方法"
+  },
+  {
+    "queryId": "q_multi_0172",
+    "ja": "GITHUB_TOKEN を ~/.profile に移す提案の理由と Happy Code プロセスの環境変数との関係"
+  },
+  {
+    "queryId": "q_simple_0324",
+    "ja": "MemSearch が対応する最低 Python バージョン"
+  },
+  {
+    "queryId": "q_complex_0626",
+    "ja": "PR #96 で Claude Code が見つけた冗長な部分と機能への影響"
+  },
+  {
+    "queryId": "q_multi_0082",
+    "ja": "README 更新で大容量 GIF をどう処理し、最終的に動画をどう埋め込んだ？"
+  },
+  {
+    "queryId": "q_complex_0204",
+    "ja": "Bug #251 の再現でクラウド同期失敗時の旧コードを確認した手順と判定基準"
+  },
+  {
+    "queryId": "q_simple_0507",
+    "ja": "修正案で挙げている環境変数"
+  },
+  {
+    "queryId": "q_complex_0029",
+    "ja": "hook を使わずに現行方式の効率と改善案のメリットを評価する方法"
+  },
+  {
+    "queryId": "q_simple_0191",
+    "ja": "MCP インデックスシステムの動作確認手順"
+  },
+  {
+    "queryId": "q_complex_0067",
+    "ja": "ログから3つのバグを見つけて修正順を決めた方法と UX への効果"
+  },
+  {
+    "queryId": "q_multi_0198",
+    "ja": "このプロジェクトの目的・TODO・参考リンク"
+  },
+  {
+    "queryId": "q_complex_0854",
+    "ja": "調査レポートの新規ファイルを作成する際、既存資料との一貫性と網羅性を保つ方法"
+  },
+  {
+    "queryId": "q_simple_0167",
+    "ja": "パス指定なしで Claude Code が使うデフォルトディレクトリ"
+  },
+  {
+    "queryId": "q_complex_0715",
+    "ja": "Web で関連情報を見るユーザーに GitHub Releases の情報を示す意味"
+  },
+  {
+    "queryId": "q_simple_0252",
+    "ja": "memsearch のキャッチコピー"
+  },
+  {
+    "queryId": "q_simple_0184",
+    "ja": "GitHub Issue #238 の重大度"
+  },
+  {
+    "queryId": "q_complex_0788",
+    "ja": "Claude が日本語版 README の文体を英語版・中国語版に揃えた方法"
+  }
+]

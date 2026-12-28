@@ -4,6 +4,7 @@
  * Every parser stops before echoed argument payloads (`Arguments provided:` /
  * `Received arguments:`) and selects at most one host format per message.
  */
+import { retainTextHeadTail } from '../shared/text-truncation.js';
 
 export interface ValidationIssue {
   path: string;
@@ -154,9 +155,9 @@ export function boundValidationIssues(issues: readonly ValidationIssue[]): Valid
   const bounded: ValidationIssue[] = [];
   for (const issue of issues) {
     if (bounded.length >= MAX_VALIDATION_ISSUES) break;
-    const path = issue.path.trim().slice(0, MAX_VALIDATION_PATH_CHARS);
+    const path = retainTextHeadTail(issue.path.trim(), MAX_VALIDATION_PATH_CHARS, 0).head;
     if (!path) continue;
-    const message = issue.message.trim().slice(0, MAX_VALIDATION_MESSAGE_CHARS);
+    const message = retainTextHeadTail(issue.message.trim(), MAX_VALIDATION_MESSAGE_CHARS, 0).head;
     bounded.push({ path, message });
   }
   return bounded;
@@ -172,7 +173,9 @@ export function stripValidationArgumentsBlock(message: string): string {
 }
 
 export function buildQualifiedToolError(rawText: string, maxChars = MAX_TOOL_ERROR_CHARS): QualifiedToolError {
-  const error = stripValidationArgumentsBlock(rawText).slice(0, maxChars);
+  // Whole code points only: the cut is stored as the observation's tool response,
+  // and a lone surrogate has no UTF-8 form, so it lands as U+FFFD.
+  const error = retainTextHeadTail(stripValidationArgumentsBlock(rawText), maxChars, 0).head;
   const issues = boundValidationIssues(parseValidationIssues(error));
   return issues.length > 0
     ? { is_error: true, error, validationIssues: issues }

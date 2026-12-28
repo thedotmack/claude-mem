@@ -9,6 +9,15 @@ const NOW = Date.parse('2026-10-29T20:00:00Z')
 /** The sample requests placed in an area, by id (data.ts SAMPLE_REQUESTS: Viewer holds six since design pass Phase 8). */
 const placedIn = (model: Awaited<ReturnType<typeof sampleSource.loadWorkModel>>, focusAreaId: string) => model.requests.filter((request) => request.focusAreaId === focusAreaId)
 
+test('a shared area name keeps whole code points at the length limit', async () => {
+  const model = await sampleSource.loadWorkModel()
+  const prefix = 'a'.repeat(118)
+  for (const [name, expected] of [[prefix + '🎯more', prefix + '…'], [prefix + '🎯', prefix + '🎯']]) {
+    const focusAreas = model.focusAreas.map(area => area.id === 'fa-viewer' ? { ...area, name } : area)
+    assert.equal(toSharedFocusPage({ ...model, focusAreas }, 'fa-viewer', NOW)!.area.name, expected)
+  }
+})
+
 test('only requests placed in the area: none from other areas, Other or Sorting…', async () => {
   const model = await sampleSource.loadWorkModel()
   const page = toSharedFocusPage(model, 'fa-viewer', NOW)!

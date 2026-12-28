@@ -115,7 +115,7 @@ describe('postgres API key storage (#2541 salted scrypt)', () => {
       { match: isHashLookup, rows: [] },
     ]);
 
-    expect(await verifyPostgresApiKey(pool, 'cmem_wrong-key-0123456789', [])).toBeNull();
+    expect(await verifyPostgresApiKey(pool, 'cmem_wrong-key-0123456789', ['memories:read'])).toBeNull();
   });
 
   it('rejects a revoked or expired key even when the hash matches', async () => {
@@ -123,7 +123,7 @@ describe('postgres API key storage (#2541 salted scrypt)', () => {
     const revoked = mockPool([
       { match: isPrefixLookup, rows: [saltedRow(rawKey, { revoked_at: new Date() })] },
     ]);
-    expect(await verifyPostgresApiKey(revoked.pool, rawKey, [])).toBeNull();
+    expect(await verifyPostgresApiKey(revoked.pool, rawKey, ['memories:read'])).toBeNull();
 
     const expired = mockPool([
       {
@@ -131,7 +131,7 @@ describe('postgres API key storage (#2541 salted scrypt)', () => {
         rows: [saltedRow(rawKey, { expires_at: new Date(Date.now() - 1000) })],
       },
     ]);
-    expect(await verifyPostgresApiKey(expired.pool, rawKey, [])).toBeNull();
+    expect(await verifyPostgresApiKey(expired.pool, rawKey, ['memories:read'])).toBeNull();
   });
 
   it('rejects a matching key that lacks a required scope', async () => {
@@ -239,10 +239,10 @@ describe('postgres API key storage (#2541 salted scrypt)', () => {
     it('a cached proof is dropped when the row is re-keyed, so the old raw key stops working', async () => {
       const rawKey = 'cmem_cache-rekey-0123456789';
       const { pool, live } = poolWithLiveRow(saltedRow(rawKey, { id: 'key-cache-3' }));
-      expect(await verifyPostgresApiKey(pool, rawKey, [])).not.toBeNull();
+      expect(await verifyPostgresApiKey(pool, rawKey, ['memories:read'])).not.toBeNull();
 
       live.key_hash = hashApiKey('cmem_cache-rekey-NEWSECRET');
-      expect(await verifyPostgresApiKey(pool, rawKey, [])).toBeNull();
+      expect(await verifyPostgresApiKey(pool, rawKey, ['memories:read'])).toBeNull();
     });
 
     it('refuses with ScryptQueueFullError when failing verifications exceed the waiter cap', async () => {
@@ -250,7 +250,7 @@ describe('postgres API key storage (#2541 salted scrypt)', () => {
       const { pool } = poolWithLiveRow(saltedRow(validKey, { id: 'key-flood-1', key_hash: floodHash(validKey) }));
 
       const flood = Array.from({ length: SCRYPT_MAX_WAITERS + 20 }, (_, index) =>
-        verifyPostgresApiKey(pool, `cmem_flood-0123456789-wrong-${index}`, []).then(
+        verifyPostgresApiKey(pool, `cmem_flood-0123456789-wrong-${index}`, ['memories:read']).then(
           result => ({ ok: true as const, result }),
           error => ({ ok: false as const, error }),
         ),
@@ -265,16 +265,16 @@ describe('postgres API key storage (#2541 salted scrypt)', () => {
     it('a flood of wrong-suffix keys does not delay a valid cached key', async () => {
       const validKey = 'cmem_starve-0123456789-valid';
       const { pool } = poolWithLiveRow(saltedRow(validKey, { id: 'key-starve-1', key_hash: floodHash(validKey) }));
-      expect(await verifyPostgresApiKey(pool, validKey, [])).not.toBeNull();
+      expect(await verifyPostgresApiKey(pool, validKey, ['memories:read'])).not.toBeNull();
 
       let floodSettled = 0;
       const flood = Array.from({ length: SCRYPT_MAX_WAITERS }, (_, index) =>
-        verifyPostgresApiKey(pool, `cmem_starve-0123456789-wrong-${index}`, [])
+        verifyPostgresApiKey(pool, `cmem_starve-0123456789-wrong-${index}`, ['memories:read'])
           .catch(() => null)
           .finally(() => { floodSettled++; }),
       );
 
-      const valid = await verifyPostgresApiKey(pool, validKey, []);
+      const valid = await verifyPostgresApiKey(pool, validKey, ['memories:read']);
       expect(valid?.apiKeyId).toBe('key-starve-1');
       // The valid key answered while the flood was still queued on scrypt.
       expect(floodSettled).toBeLessThan(flood.length);

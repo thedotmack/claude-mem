@@ -770,6 +770,26 @@ describe("before_prompt_build context injection", () => {
     assert.ok(contextRequest!.url!.includes("projects=my-bot"), "should use custom project name");
   });
 
+  it("uses its own project context in each separately configured plugin instance", async () => {
+    const first = createMockApi({ workerPort, project: "nemo-demo-a" });
+    const second = createMockApi({ workerPort, project: "nemo-demo-b" });
+    const prompt = { currentUserMessage: "", prompt: "Continue with the project" };
+    const session = { sessionKey: "same-session-name", agentId: "main" };
+
+    claudeMemPlugin(first.api);
+    contextResponse = "Synthetic title A";
+    assert.equal((await first.fireEvent("before_prompt_build", prompt, session))?.appendSystemContext, contextResponse);
+
+    claudeMemPlugin(second.api);
+    contextResponse = "Synthetic title B";
+    assert.equal((await second.fireEvent("before_prompt_build", prompt, session))?.appendSystemContext, contextResponse);
+    assert.equal((await first.fireEvent("before_prompt_build", prompt, session))?.appendSystemContext, "Synthetic title A");
+
+    const requests = receivedRequests.filter(request => request.url?.startsWith("/api/context/inject?"));
+    assert.deepEqual(requests.map(request => new URL(request.url!, "http://127.0.0.1").searchParams.get("projects")),
+      ["nemo-demo-a,openclaw-main", "nemo-demo-b,openclaw-main"]);
+  });
+
   it("includes agent-scoped project in context request", async () => {
     const { api, fireEvent } = createMockApi({ workerPort });
     claudeMemPlugin(api);
@@ -995,6 +1015,57 @@ describe("SSE stream integration", () => {
     assert.ok(!sentMessages[0].text.includes("compact-feed"));
     assert.ok(sentMessages[0].text.length <= 900);
 
+  });
+
+  function observationFrame(id: number, title: string, narrative: string): string {
+    return `data: ${JSON.stringify({
+      type: "new_observation",
+      observation: { id, title, subtitle: null, type: "discovery", project: "test", prompt_number: 1, narrative, facts: "[]", concepts: "[]", created_at_epoch: Date.now() },
+      timestamp: Date.now(),
+    })}\n\n`;
+  }
+  const SSE_BUFFER_LIMIT = 1024 * 1024;
+
+  it("delivers complete frames when one read pushes the buffer past the limit", async () => {
+    const { api, sentMessages, getService } = createMockApi({
+      workerPort: serverPort,
+      observationFeed: { enabled: true, channel: "telegram", to: "12345" },
+    });
+    claudeMemPlugin(api);
+    services.push(getService());
+    await getService().start({});
+    await waitFor(() => serverResponses.length === 1);
+
+    const large = observationFrame(1, "Large observation", "x".repeat(SSE_BUFFER_LIMIT - 2000));
+    assert.ok(large.length < SSE_BUFFER_LIMIT);
+    const next = observationFrame(2, "Next observation", "y".repeat(4000));
+    // The end of the large frame and all of the next one arrive together, so
+    // the buffer passes the limit while it holds only complete frames.
+    serverResponses[0].write(large.slice(0, -100));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    serverResponses[0].write(large.slice(-100) + next);
+
+    await waitFor(() => sentMessages.length === 2);
+    assert.ok(sentMessages[0].text.includes("Large observation"));
+    assert.ok(sentMessages[1].text.includes("Next observation"));
+  });
+
+  it("drops an unfinished frame past the limit and keeps reading the stream", async () => {
+    const { api, logs, sentMessages, getService } = createMockApi({
+      workerPort: serverPort,
+      observationFeed: { enabled: true, channel: "telegram", to: "12345" },
+    });
+    claudeMemPlugin(api);
+    services.push(getService());
+    await getService().start({});
+    await waitFor(() => serverResponses.length === 1);
+
+    serverResponses[0].write(`data: ${"x".repeat(SSE_BUFFER_LIMIT + 1)}`);
+    await waitFor(() => logs.some((l) => l.includes("SSE buffer overflow")));
+    serverResponses[0].write(`\n\n${observationFrame(3, "After overflow", "z")}`);
+
+    await waitFor(() => sentMessages.length === 1);
+    assert.ok(sentMessages[0].text.includes("After overflow"));
   });
 
   it("keeps important feed messages more complete", async () => {

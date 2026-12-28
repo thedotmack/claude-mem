@@ -14,6 +14,8 @@ import {
   deriveMacKeychainServiceName,
   readMacOsKeychain,
   readClaudeCredentialsFile,
+  resetMacOsKeychainReadHistoryForTests,
+  MACOS_CONNECTION_LOST_REASON,
   sanitizeMacOsKeychainAccount,
 } from '../../src/shared/oauth-token.js';
 import { paths, CLAUDE_CONFIG_DIR, DEFAULT_CLAUDE_CONFIG_DIR } from '../../src/shared/paths.js';
@@ -576,6 +578,52 @@ describe('readClaudeOAuthToken (#2753) — darwin dispatch wires the derived ser
   });
 });
 
+describe('readClaudeOAuthToken (#5250) — an old .credentials.json behind a keychain that cannot be read', () => {
+  const login = (expiresAt: number) => JSON.stringify({ claudeAiOauth: { accessToken: 'sk-ant-oat01-test', refreshToken: 'r', expiresAt } });
+  const readable = mock(async () => ({ stdout: login(Date.now() + 60 * 60 * 1000), stderr: '' })) as any;
+  const failsWith = (code: number) => mock(async () => {
+    throw Object.assign(new Error('Command failed: security find-generic-password'), { code, stderr: 'security: lookup failed' });
+  }) as any;
+  let profile: { configDir: string; explicitConfigDir: boolean };
+
+  beforeEach(() => {
+    setPlatform('darwin');
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    resetMacOsKeychainReadHistoryForTests();
+    profile = { configDir: join(tempDir, 'claude-config'), explicitConfigDir: true };
+    fs.mkdirSync(profile.configDir, { recursive: true });
+  });
+  afterEach(() => resetMacOsKeychainReadHistoryForTests());
+
+  const storeFile = (expiresAt: number) => fs.writeFileSync(join(profile.configDir, '.credentials.json'), login(expiresAt));
+
+  it('blames the keychain, not the old file, once this worker has read the login before', async () => {
+    storeFile(Date.now() - 60 * 60 * 1000);
+    expect((await readClaudeOAuthToken(readable, profile)).kind).toBe('present');
+
+    const result = await readClaudeOAuthToken(failsWith(44), profile);
+    expect(result).toMatchObject({ kind: 'expired', keychainLookupFailed: true });
+    expect(result.kind === 'expired' && result.reason).toStartWith('macOS keychain lookup failed');
+  });
+
+  it('blames the keychain when macOS refuses the lookup, even on a fresh worker', async () => {
+    storeFile(Date.now() - 60 * 60 * 1000);
+    expect(await readClaudeOAuthToken(failsWith(36), profile)).toMatchObject({ kind: 'expired', keychainLookupFailed: true });
+  });
+
+  it('keeps the plain expiry when the keychain simply has no entry', async () => {
+    storeFile(Date.now() - 60 * 60 * 1000);
+    const result = await readClaudeOAuthToken(failsWith(44), profile);
+    expect(result.kind).toBe('expired');
+    expect(result).not.toHaveProperty('keychainLookupFailed');
+  });
+
+  it('still uses a live login in the file', async () => {
+    storeFile(Date.now() + 60 * 60 * 1000);
+    expect((await readClaudeOAuthToken(failsWith(36), profile)).kind).toBe('present');
+  });
+});
+
 /**
  * #4037 — Claude Code stores the OAuth blob under `-a claude-code-user`
  * when the Unix username fails `/^[a-zA-Z0-9._-]+$/` (MDM Macs named
@@ -720,6 +768,107 @@ describe('readMacOsKeychain (#4037) — keychain -a account follows Claude Code 
     expect(result.kind).toBe('present');
     expect(calls).toHaveLength(2);
     expect(calls[1]).toContain(join(homedir(), 'Library', 'Keychains', 'login.keychain-db'));
+  });
+
+  it('#5250: distinguishes genuinely missing entries from keychain access failures and post-read loss', async () => {
+    resetMacOsKeychainReadHistoryForTests();
+
+    const notFoundErr = () => Object.assign(new Error('Command failed: security find-generic-password'), {
+      code: 44,
+      stderr: 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.',
+    });
+    const accessDeniedErr = () => Object.assign(new Error('Command failed: security find-generic-password'), {
+      code: 36,
+      stderr: 'security: SecKeychainSearchCopyNext: User interaction is not allowed.',
+    });
+
+    type KeychainExec = Parameters<typeof readMacOsKeychain>[1];
+    // Fresh worker + exit 44 on both lookups => missing entry (#6319), not keychain access loss.
+    const missing = await readMacOsKeychain('Claude Code-credentials', mock(async () => { throw notFoundErr(); }) as unknown as KeychainExec, 'kirat');
+    expect(missing.kind).toBe('absent');
+    if (missing.kind === 'absent') {
+      expect(missing.reason).toContain('No macOS keychain entry');
+      expect(missing.reason).not.toContain('macOS keychain lookup failed');
+    }
+
+    // Non-44 access error => keychain lookup failure even on a fresh worker.
+    const denied = await readMacOsKeychain('Claude Code-credentials', mock(async () => { throw accessDeniedErr(); }) as unknown as KeychainExec, 'kirat');
+    expect(denied.kind).toBe('absent');
+    if (denied.kind === 'absent') {
+      expect(denied.reason).toContain('macOS keychain lookup failed');
+    }
+
+    // Once this worker has successfully read the keychain, subsequent exit-44 failures signal lost keychain access (#5250).
+    const ok = await readMacOsKeychain('Claude Code-credentials', mock(async () => ({ stdout: payload, stderr: '' })) as unknown as KeychainExec, 'kirat');
+    expect(ok.kind).toBe('present');
+    const lostAfterRead = await readMacOsKeychain('Claude Code-credentials', mock(async () => { throw notFoundErr(); }) as unknown as KeychainExec, 'kirat');
+    expect(lostAfterRead.kind).toBe('absent');
+    if (lostAfterRead.kind === 'absent') {
+      expect(lostAfterRead.reason).toContain('macOS keychain lookup failed');
+    }
+    resetMacOsKeychainReadHistoryForTests();
+  });
+
+  describe('#5250: what counts as lost access', () => {
+    type KeychainExec = Parameters<typeof readMacOsKeychain>[1];
+    const notFound = () => Object.assign(new Error('Command failed: security find-generic-password'), {
+      code: 44,
+      stderr: 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.',
+    });
+    const itemsByAccount = (items: Record<string, string>) => mock(async (_cmd: string, args: readonly string[]) => {
+      const stored = items[`${args[args.indexOf('-s') + 1]}/${args[args.indexOf('-a') + 1]}`];
+      if (stored === undefined) throw notFound();
+      return { stdout: stored, stderr: '' };
+    }) as unknown as KeychainExec;
+    const reasonOf = (result: Awaited<ReturnType<typeof readMacOsKeychain>>) => result.kind === 'present' ? '' : result.reason;
+
+    beforeEach(() => resetMacOsKeychainReadHistoryForTests());
+    afterEach(() => resetMacOsKeychainReadHistoryForTests());
+
+    it('a profile with no login of its own is a missing entry, even after another profile was read', async () => {
+      const exec = itemsByAccount({ 'Claude Code-credentials/kirat': payload });
+      expect((await readMacOsKeychain('Claude Code-credentials', exec, 'kirat')).kind).toBe('present');
+      const otherProfile = await readMacOsKeychain('Claude Code-credentials-0123abcd', exec, 'kirat');
+      expect(reasonOf(otherProfile)).toStartWith('No macOS keychain entry');
+    });
+
+    it('an item without a login under the other account does not turn a missing entry into lost access', async () => {
+      const exec = itemsByAccount({ 'Claude Code-credentials/claude-code-user': JSON.stringify({ mcpOAuth: {} }) });
+      await readMacOsKeychain('Claude Code-credentials', exec, 'kirat');
+      expect(reasonOf(await readMacOsKeychain('Claude Code-credentials', exec, 'kirat'))).toStartWith('No macOS keychain entry');
+    });
+
+    it('a login last read under the alternate account is reported as lost access', async () => {
+      const exec = itemsByAccount({ 'Claude Code-credentials/claude-code-user': payload });
+      expect((await readMacOsKeychain('Claude Code-credentials', exec, 'kirat')).kind).toBe('present');
+      const lost = reasonOf(await readMacOsKeychain('Claude Code-credentials', itemsByAccount({}), 'kirat'));
+      expect(lost).toStartWith('macOS keychain lookup failed');
+      expect(lost).toContain('account=claude-code-user');
+    });
+
+    const withLaunchctl = (failure: object | null) => mock(async (command: string) => {
+      if (command !== '/bin/launchctl') throw notFound();
+      if (failure) throw Object.assign(new Error('Command failed: launchctl managername'), failure);
+      return { stdout: 'Aqua\n', stderr: '' };
+    }) as unknown as KeychainExec;
+
+    it.each([
+      ['its exit code', { code: 153, stderr: '' }],
+      ['its message', { code: 1, stderr: 'Could not get manager name.' }],
+    ])('launchctl confirms the lost connection by %s, also for an item never read', async (_by, failure) => {
+      const reason = reasonOf(await readMacOsKeychain('Claude Code-credentials', withLaunchctl(failure), 'kirat'));
+      expect(reason).toStartWith('macOS keychain lookup failed');
+      expect(reason).toContain(MACOS_CONNECTION_LOST_REASON);
+    });
+
+    it.each([
+      ['answers (logged out)', null],
+      ['is missing', { code: 'ENOENT' }],
+      ['times out', { code: null, signal: 'SIGTERM' }],
+    ])('the connection is not reported as lost when launchctl %s', async (_how, failure) => {
+      const reason = reasonOf(await readMacOsKeychain('Claude Code-credentials', withLaunchctl(failure), 'kirat'));
+      expect(reason).toStartWith('No macOS keychain entry');
+    });
   });
 });
 
@@ -996,5 +1145,63 @@ describe('buildIsolatedEnvWithFreshOAuth — stored login close to expiry (#6650
     writeCredentialsFile(credentialJson('sk-ant-oat01-fresh'));
     const env = await buildIsolatedEnvWithFreshOAuth(true);
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-fresh');
+  });
+
+  describe('onCliRefresh identifies a login that is left to the CLI', () => {
+    const inMinutes = (minutes: number) => Date.now() + minutes * 60 * 1000;
+
+    async function spawnEnv() {
+      const onCliRefresh = mock((_expiresAt: number | undefined) => {});
+      const onUnusableLogin = mock((_reason: string) => {});
+      const env = await buildIsolatedEnvWithFreshOAuth(true, { onCliRefresh, onUnusableLogin });
+      // Only the expiry may leave the reader here, never the token.
+      expect(JSON.stringify(onCliRefresh.mock.calls)).not.toContain('sk-ant-');
+      return { env, reported: onCliRefresh.mock.calls.map(call => call[0]), onUnusableLogin };
+    }
+
+    it('reports the expiry of a login that expires in 10 minutes', async () => {
+      const expiresAt = inMinutes(10);
+      writeCredentialsFile(credentialJson('sk-ant-oat01-expiring', expiresAt));
+      const { env, reported, onUnusableLogin } = await spawnEnv();
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      expect(reported).toEqual([expiresAt]);
+      expect(onUnusableLogin).not.toHaveBeenCalled();
+    });
+
+    it('reports the expiry of a login that lapsed an hour ago', async () => {
+      const expiresAt = inMinutes(-60);
+      writeCredentialsFile(credentialJson('sk-ant-oat01-lapsed', expiresAt));
+      const { env, reported, onUnusableLogin } = await spawnEnv();
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      expect(reported).toEqual([expiresAt]);
+      expect(onUnusableLogin).not.toHaveBeenCalled();
+    });
+
+    it('reports another value once the login is replaced, even close to expiry', async () => {
+      const [before, after] = [inMinutes(5), inMinutes(10)];
+      writeCredentialsFile(credentialJson('sk-ant-oat01-old', before));
+      expect((await spawnEnv()).reported).toEqual([before]);
+      writeCredentialsFile(credentialJson('sk-ant-oat01-new', after));
+      expect((await spawnEnv()).reported).toEqual([after]);
+    });
+
+    it('reports the same value when only an MCP server login in the same file changes', async () => {
+      const expiresAt = inMinutes(10);
+      const withMcpLogin = (accessToken: string) => JSON.stringify({
+        claudeAiOauth: { accessToken: 'sk-ant-oat01-expiring', expiresAt },
+        mcpOAuth: { example: { accessToken, expiresAt: inMinutes(60) } },
+      });
+      writeCredentialsFile(withMcpLogin('mcp-old'));
+      expect((await spawnEnv()).reported).toEqual([expiresAt]);
+      writeCredentialsFile(withMcpLogin('mcp-new'));
+      expect((await spawnEnv()).reported).toEqual([expiresAt]);
+    });
+
+    it('reports nothing when the token is injected', async () => {
+      writeCredentialsFile(credentialJson('sk-ant-oat01-fresh'));
+      const { env, reported } = await spawnEnv();
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-fresh');
+      expect(reported).toHaveLength(0);
+    });
   });
 });

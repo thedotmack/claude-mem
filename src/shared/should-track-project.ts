@@ -6,8 +6,8 @@ import {
   CLAUDE_CONFIG_DIR,
   MARKETPLACE_ROOT,
   OBSERVER_SESSIONS_DIR,
-  OBSERVER_SESSIONS_PROJECT,
 } from './paths.js';
+import { isHiddenDisplayProject } from './hidden-projects.js';
 
 const PLUGINS_DIR_NAME = 'plugins';
 const PLUGIN_CACHE_DIR_NAME = 'cache';
@@ -24,11 +24,8 @@ const PLUGIN_CACHE_ROOT = join(
 const PLUGIN_MARKETPLACE_PLUGIN_ROOT = join(MARKETPLACE_ROOT, PLUGIN_RUNTIME_DIR_NAME);
 
 function isWithin(child: string, parent: string): boolean {
-  const normChild = normalize(child);
-  const normParent = normalize(parent);
-  if (normChild === normParent) return true;
-  const rel = relative(normParent, normChild);
-  return rel.length > 0 && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  const rel = relative(normalize(parent), normalize(child));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 export function shouldTrackProject(cwd: string): boolean {
@@ -44,7 +41,8 @@ export function shouldTrackProject(cwd: string): boolean {
   return !isProjectExcluded(cwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS);
 }
 
+/** Live broadcast and the Notion, Hindsight and GBrain exports skip the hidden projects (hidden-projects.ts). */
 export function shouldEmitProjectRow(project: string | null | undefined): boolean {
   if (!project) return true;
-  return project !== OBSERVER_SESSIONS_PROJECT;
+  return !isHiddenDisplayProject(project);
 }

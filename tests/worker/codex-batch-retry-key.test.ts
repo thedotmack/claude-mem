@@ -28,7 +28,6 @@ function harness() {
       storeObservations: mock(() => ({ observationIds: [], summaryId: null })),
       ensureMemorySessionIdRegistered: () => 'test',
     }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   };
   const provider: any = new CodexProvider(db as any, manager);

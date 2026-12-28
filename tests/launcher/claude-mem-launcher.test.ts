@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
 import { spawn, spawnSync } from 'child_process';
 import { once } from 'node:events';
 import path from 'path';
@@ -278,6 +278,97 @@ describe('claude-mem launcher', () => {
 
     expect(result.status).toBe(0);
     expect(parseStubWorkerOutput(result.stdout).pluginRoot).toBe(pluginRootFromSecondaryEnvironment);
+  });
+
+  for (const hint of ['CLAUDE_PLUGIN_ROOT', 'PLUGIN_ROOT']) {
+    it(`uses ${hint} for Codex only while the hinted cache version is live`, () => {
+      const temporaryHome = makeTemporaryHome();
+      const older = makeStubPluginRoot(cacheVersionRoot(temporaryHome, '17.14.1'));
+      const current = makeStubPluginRoot(cacheVersionRoot(temporaryHome, '17.17.0'));
+      for (const root of [older, current]) {
+        writeFileSync(path.join(root, 'scripts', 'hook-service.cjs'), STUB_WORKER_SOURCE);
+      }
+      const marker = path.join(older, '.orphaned_at');
+      const run = (event: string, host: Record<string, string>, expectedRoot: string) => {
+        const args = ['hook', 'codex', event];
+        const result = runLauncher(args, {
+          temporaryHome,
+          extraEnvironment: { ...host, [hint]: older + path.sep },
+          stdinPayload: event === 'context' ? '{"hook_event_name":"SessionStart","source":"startup"}' : '{"hook_event_name":"PostCompact"}',
+        });
+        expect(result.status).toBe(0);
+        expect(parseStubWorkerOutput(result.stdout)).toMatchObject({ pluginRoot: expectedRoot, argv: args });
+      };
+      const desktop = { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop' };
+      const terminal = { TERM_PROGRAM: 'Apple_Terminal' };
+      run('context', desktop, older);
+      writeFileSync(marker, '');
+      run('context', desktop, current);
+      run('post-compact', terminal, current);
+      unlinkSync(marker);
+      run('post-compact', terminal, older);
+    });
+  }
+
+  it('skips a retired cache alias in a custom Claude profile and preserves a separate checkout', () => {
+    const temporaryHome = makeTemporaryHome();
+    const config = path.join(temporaryHome, 'custom config');
+    const retired = makeStubPluginRoot(path.join(config, 'plugins', 'cache', 'thedotmack', 'claude-mem', '17.0.0'));
+    const alias = path.join(temporaryHome, 'alias');
+    symlinkSync(retired, alias, 'junction');
+    const checkout = makeStubPluginRoot(path.join(config, 'plugins', 'cache', 'thedotmack', 'claude-mem-dev', '17.0.0'));
+    for (const root of [retired, checkout]) writeFileSync(path.join(root, '.orphaned_at'), '');
+    const result = runObservationHook({
+      temporaryHome,
+      extraEnvironment: { CLAUDE_CONFIG_DIR: config, CLAUDE_PLUGIN_ROOT: alias, PLUGIN_ROOT: checkout },
+    });
+    expect(parseStubWorkerOutput(result.stdout).pluginRoot).toBe(checkout);
+  });
+
+  it('checks where numeric cache directories and their plugin children actually point', () => {
+    const temporaryHome = makeTemporaryHome();
+    const cached = (name: string) => cacheVersionRoot(temporaryHome, name);
+    const current = makeStubPluginRoot(cached('17.17.0'));
+    const retired = makeStubPluginRoot(cached('17.14.1/plugin'));
+    writeFileSync(cached('17.14.1/.orphaned_at'), '');
+    const staged = makeStubPluginRoot(cached('.cm-example/new'));
+    symlinkSync(staged, cached('20.0.0'), 'junction');
+    symlinkSync(retired, cached('19.0.0'), 'junction');
+    mkdirSync(cached('18.0.0'));
+    symlinkSync(retired, cached('18.0.0/plugin'), 'junction');
+
+    for (const hint of ['', '20.0.0', '19.0.0', '18.0.0', '18.0.0/plugin']) {
+      const result = runObservationHook({
+        temporaryHome,
+        extraEnvironment: hint ? { PLUGIN_ROOT: cached(hint) } : {},
+      });
+      expect(parseStubWorkerOutput(result.stdout).pluginRoot).toBe(current);
+    }
+  });
+
+  it('ignores staged and backup cache copies, then a marked destination until publication', () => {
+    const temporaryHome = makeTemporaryHome();
+    const staged = makeStubPluginRoot(cacheVersionRoot(temporaryHome, '.cm-test/new'));
+    const backup = makeStubPluginRoot(cacheVersionRoot(temporaryHome, '.CM-test/old'));
+    const target = cacheVersionRoot(temporaryHome, '18.0.0');
+    makeStubPluginRoot(path.join(target, 'plugin'));
+    writeFileSync(path.join(target, '.orphaned_at'), '');
+    const marketplace = makeStubPluginRoot(path.join(temporaryHome, '.claude', 'plugins', 'marketplaces', 'thedotmack', 'plugin'));
+    const marketBackup = makeStubPluginRoot(path.join(temporaryHome, '.claude', 'plugins', 'marketplaces', '.cm-test', 'old', 'plugin'));
+    for (const root of [staged, backup, marketBackup, target, path.join(target, 'plugin'), path.join(temporaryHome, 'missing')]) {
+      const result = runObservationHook({ temporaryHome, extraEnvironment: { CLAUDE_PLUGIN_ROOT: root } });
+      expect(parseStubWorkerOutput(result.stdout).pluginRoot).toBe(marketplace);
+    }
+  });
+
+  it('fails open when the only plugin is a retired cache hint', () => {
+    const temporaryHome = makeTemporaryHome();
+    const retired = makeStubPluginRoot(cacheVersionRoot(temporaryHome, '17.0.0'));
+    writeFileSync(path.join(retired, '.orphaned_at'), String(Date.now()));
+    const result = runObservationHook({ temporaryHome, extraEnvironment: { PLUGIN_ROOT: retired } });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('claude-mem: plugin scripts not found, continuing without memory\n');
   });
 
   it('prefers the highest cache version over the newest mtime and skips .orphaned_at dirs (2026-07-22 restart storm)', () => {

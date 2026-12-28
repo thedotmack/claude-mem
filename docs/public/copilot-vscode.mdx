@@ -33,6 +33,23 @@ Open Copilot Chat in **Agent** mode and confirm `claude-mem` appears in the tool
 
 VS Code asks "Allow tool from claude-mem?" before a call runs, and that prompt is VS Code's, not Claude-Mem's. In testing, `save_memory` waited on it and, once allowed, was stored in the worker database with the project and text we gave it. A following `search` appeared to run without a second prompt after **Allow in this Session**. **Skip** means the tool does not run, so nothing is saved; this was not tested. Read each call before approving it. Inspect the tool result itself; a fluent reply does not prove the call succeeded. To store something, ask for `save_memory` with an explicit project name.
 
+### Verify recall in a fresh chat
+
+Use a disposable project and a unique title. Pick a short random label that is absent from the title and your workspace. Keep the label out of the second prompt so the agent has to retrieve it.
+
+1. In Agent mode, replace the placeholder below with your label and send this prompt.
+
+   > Use claude-mem save_memory once in project "memory-practice" with title "Juniper restore drill" and text "The recovery label is YOUR-LABEL." Report the saved ID.
+
+2. Expand the tool result. Record the returned ID only if the save succeeded. If the call timed out, search for the title before trying to save again.
+3. Open a **new chat** in Agent mode and send this prompt.
+
+   > Use claude-mem search for "Juniper" in project "memory-practice". Find the exact title "Juniper restore drill". If there is exactly one match, call get_observations with its ID and the same project. Quote the saved sentence and report the ID. Otherwise stop and report what you found.
+
+4. Expand both results. The search hit should have the saved ID. The observation for that ID should include the original sentence, including your label. A tool invocation in the output log alone cannot confirm recall.
+
+If you get several matches, repeat the check with a new title. If the result is empty, check the project spelling and that both chats use the same worker. When sharing a verification report, include the VS Code and Claude-Mem versions, OS, and only the matching test rows from the expanded results. Remove account details, paths and unrelated observations.
+
 ## What works
 
 | Capability | Status |

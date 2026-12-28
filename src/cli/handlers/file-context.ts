@@ -7,6 +7,7 @@ import { executeWithWorkerFallback, isWorkerFallback } from '../../shared/worker
 import { logger } from '../../utils/logger.js';
 import { parseJsonArray, formatTime, formatDate, formatHeaderDateTime, compactTime } from '../../shared/timeline-formatting.js';
 import { epochMs } from '../../shared/epoch-ms.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
@@ -18,8 +19,8 @@ import { detectLanguage } from '../../services/smart-file-read/language-map.js';
 import { checkTreeSitterCliLoadable } from '../../services/smart-file-read/tree-sitter-bin-path.js';
 import { resolveWithinWorkspace } from '../../services/smart-file-read/workspace-path.js';
 import { claimFileContextInjection } from './file-context-dedupe.js';
-import { memorySearchHandler } from './memory-search.js';
-import { isQwenCodeHookEvent } from './session-init.js';
+import { memorySearchHandler, preToolBranchQuery } from './memory-search.js';
+import { isQwenCodeHookEvent } from '../claude-code-host.js';
 import { resolveRuntimeContext } from '../../services/hooks/runtime-selector.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import {
@@ -64,6 +65,23 @@ export const FILE_CONTEXT_WORKER_BUDGET_MS = 3_000;
 // Read them (markdown, config), so a full-file Read of them is never denied.
 const UNGATED_LANGUAGES = new Set(['unknown', 'markdown', 'yaml', 'toml']);
 
+/**
+ * Code Mode REPL scripts call tools with virtual tool_use ids prefixed `repl_`.
+ * Their `edit()`/`write()` helpers run a whole-file Read to satisfy the
+ * read-before-edit rule and the helper (not the model) consumes the result, so
+ * the File Read Gate must not deny it: the denial blocks the write without
+ * keeping the file out of the model's context. A script could already read the
+ * same file through Bash, so the gate does not apply inside Code Mode at all.
+ */
+const REPL_INNER_TOOL_USE_ID_PREFIX = 'repl_';
+
+/** Whether this event is a tool call a Code Mode REPL script made. */
+export function isReplInnerToolCall(input: Pick<NormalizedHookInput, 'platform' | 'toolUseId'>): boolean {
+  return input.platform === 'claude-code'
+    && typeof input.toolUseId === 'string'
+    && input.toolUseId.startsWith(REPL_INNER_TOOL_USE_ID_PREFIX);
+}
+
 const TYPE_ICONS: Record<string, string> = {
   decision: '\u2696\uFE0F',
   bugfix: '\uD83D\uDD34',
@@ -71,6 +89,9 @@ const TYPE_ICONS: Record<string, string> = {
   refactor: '\uD83D\uDD04',
   discovery: '\uD83D\uDD35',
   change: '\u2705',
+  security_alert: '\uD83D\uDEA8',
+  security_note: '\uD83D\uDD10',
+  sensitive: '\uD83E\uDD2B',
 };
 
 
@@ -86,9 +107,14 @@ interface ObservationRow {
   metadata?: string | null;
 }
 
+/** A path as the by-file lookup matches it: either slash, with or without `./`, either case of a drive letter. */
+function comparableFilePath(filePath: string): string {
+  return normalizeLineAnchorPath(filePath).replace(/^[A-Z]:/, drive => drive.toLowerCase());
+}
+
 function deduplicateObservations(
   observations: ObservationRow[],
-  targetPath: string,
+  targetPaths: string[],
   displayLimit: number
 ): ObservationRow[] {
   const seenSessions = new Set<string>();
@@ -101,12 +127,12 @@ function deduplicateObservations(
     }
   }
 
+  const targets = new Set(targetPaths.map(comparableFilePath));
   const scored = dedupedBySession.map(obs => {
     const filesRead = parseJsonArray(obs.files_read);
     const filesModified = parseJsonArray(obs.files_modified);
     const totalFiles = filesRead.length + filesModified.length;
-    const normalizedTarget = targetPath.replace(/\\/g, '/');
-    const inModified = filesModified.some(f => f.replace(/\\/g, '/') === normalizedTarget);
+    const inModified = filesModified.some(f => targets.has(comparableFilePath(f)));
 
     let specificityScore = 0;
     if (inModified) specificityScore += 2;
@@ -185,7 +211,7 @@ function formatObservationTimeline(
       lines.push(`### ${day}`);
       currentDay = day;
     }
-    const title = (obs.title || 'Untitled').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const title = retainTextHeadTail((obs.title || 'Untitled').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim(), 160, 0).head;
     const icon = TYPE_ICONS[obs.type] || '\u2753';
     const time = compactTime(formatTime(epochMs(obs.created_at_epoch)));
     lines.push(`${obs.id} ${time} ${icon} ${title}${formatLineAnchorSuffix(lineAnchorStatus?.get(obs.id))}`);
@@ -211,20 +237,23 @@ function formatFileContextTimeline(history: FileObservationHistory): string {
 }
 
 // The `Full-file Read blocked by claude-mem:` line is the read-gate eval's trace
-// anchor (tests/evals/read-gate) — keep it verbatim.
+// anchor (tests/evals/read-gate) — keep it verbatim. It is also the first line:
+// hosts show only that line for a denied call (the REPL's own error line), so a
+// leading timestamp would hide what blocked the Read.
 function formatFullFileReadDenyReason(history: FileObservationHistory): string {
   const safePath = escapePathForHint(history.filePath);
   const displayedIds = history.displayedObservations.map(obs => obs.id).join(', ');
   return [
-    `Current: ${formatHeaderDateTime()}`,
     `Full-file Read blocked by claude-mem: ${safePath} has prior observations (listed below). Get what you need without reading the whole file:`,
     `- Current code: call smart_outline(file_path="${safePath}") for its symbols and line numbers, then smart_unfold(file_path="${safePath}", symbol_name="<name>") for the ones you need (MCP tools mcp__plugin_claude-mem_mcp-search__smart_outline / __smart_unfold; load them with ToolSearch if they are deferred).`,
     `- Past work: call get_observations(ids=[${displayedIds}]) for the observations below that matter (~300 tokens each).`,
-    `- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. Partial reads are allowed and satisfy Edit's read requirement.`,
+    `- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. A bounded Read satisfies the built-in Edit tool's read requirement.`,
+    `- To turn the gate off instead, set CLAUDE_MEM_FILE_READ_GATE_ENABLED=false.`,
     ...(showsFoundLineAnchor(history)
       ? [LINE_ANCHOR_DENY_HINT]
       : []),
     `The titles below are history from earlier sessions, not the file's current contents.`,
+    `Current: ${formatHeaderDateTime()}`,
     ...formatObservationTimeline(history.displayedObservations, history.lineAnchorStatus),
   ].join('\n');
 }
@@ -317,6 +346,9 @@ function isFullFileReadGateCandidate(
   fileReadGateSetting: string | undefined,
 ): boolean {
   if (input.platform !== 'claude-code') return false;
+  // A Code Mode REPL script's inner tool call: its edit()/write() helpers need
+  // the whole-file Read, and the result never reaches the model.
+  if (isReplInnerToolCall(input)) return false;
   // Qwen Code runs the same `hook claude-code …` commands: context, never a deny.
   if (isQwenCodeHookEvent(input.transcriptPath)) return false;
   if (fileReadGateSetting === 'false') return false;
@@ -372,13 +404,42 @@ export function shouldDenyFullFileRead(
 
 export const fileContextHandler: EventHandler = {
   async execute(input: NormalizedHookInput): Promise<HookResult> {
+    // Neither a review nor a remote tool call identifies a local file. Skip
+    // even native memory lookups and host-supplied file_path/filePaths.
+    if (input.reviewOnly || input.toolTargetIsRemote) return { continue: true, suppressOutput: true };
+    // Antigravity reports an entire completed step. A memory result for one
+    // operation must not hide file history for the others in the same call.
+    if (input.toolOperations?.length) {
+      const [memory, history] = await Promise.all([memorySearchHandler.execute(input), fileHistoryHandler.execute(input)]);
+      const index = memory.hookSpecificOutput?.additionalContext;
+      const files = history.hookSpecificOutput?.additionalContext;
+      if (!index) return history;
+      if (!files) return memory;
+      return { hookSpecificOutput: { hookEventName: 'PreInvocation', additionalContext: `${index}\n\n${files}` } };
+    }
     const memoryContext = await memorySearchHandler.execute(input);
     if (memoryContext.hookSpecificOutput?.additionalContext) return memoryContext;
+    return fileHistoryHandler.execute(input);
+  },
+};
+
+const fileHistoryHandler: EventHandler = {
+  async execute(input: NormalizedHookInput): Promise<HookResult> {
     if (input.agentId) {
       logger.debug('HOOK', 'Skipping file context: subagent context detected', {
         sessionId: input.sessionId,
         agentId: input.agentId,
         agentType: input.agentType
+      });
+      return { continue: true, suppressOutput: true };
+    }
+    // A REPL helper's whole-file Read (REPL edit()/write() use one) is not a
+    // model Read of the file: denying it breaks the helper, and its result is
+    // not returned to the model. Skip both the deny and the timeline lookup.
+    if (isReplInnerToolCall(input)) {
+      logger.debug('HOOK', 'Skipping file context: Code Mode REPL inner tool call', {
+        sessionId: input.sessionId,
+        toolUseId: input.toolUseId,
       });
       return { continue: true, suppressOutput: true };
     }
@@ -407,8 +468,11 @@ export const fileContextHandler: EventHandler = {
       return { continue: true, suppressOutput: true };
     }
 
+    // Read HEAD once across paths, and only for files large enough to query.
+    let branchQuery: string | undefined;
+    const getBranchQuery = () => branchQuery ??= preToolBranchQuery(input.cwd);
     const lookupResults = await Promise.allSettled(
-      candidatePaths.map(candidatePath => lookupFileObservationHistory(input, candidatePath))
+      candidatePaths.map(candidatePath => lookupFileObservationHistory(input, candidatePath, getBranchQuery))
     );
     const histories: FileObservationHistory[] = [];
 
@@ -512,6 +576,7 @@ export function fileHistoryQueryPaths(
 async function lookupFileObservationHistory(
   input: NormalizedHookInput,
   filePath: string,
+  getBranchQuery: () => string,
 ): Promise<FileObservationHistory | null> {
   let fileMtimeMs = 0;
   let fileStatVerified = false;
@@ -578,7 +643,7 @@ async function lookupFileObservationHistory(
   }
 
   const result = await executeWithWorkerFallback<{ observations: ObservationRow[]; count: number }>(
-    `/api/observations/by-file?${queryParams.toString()}`,
+    `/api/observations/by-file?${queryParams}${getBranchQuery()}`,
     'GET',
     undefined,
     { timeoutMs: FILE_CONTEXT_WORKER_BUDGET_MS },
@@ -631,7 +696,7 @@ async function lookupFileObservationHistory(
   // the #1719 branch returned on an empty list, and deduplicateObservations
   // only ever drops same-session duplicates and truncates to DISPLAY_LIMIT, so
   // at least one row always survives.
-  const displayedObservations = deduplicateObservations(listedObservations, relativePath, DISPLAY_LIMIT)
+  const displayedObservations = deduplicateObservations(listedObservations, candidateQueryPaths, DISPLAY_LIMIT)
     .sort((a, b) => epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch));
 
   return {

@@ -1,11 +1,12 @@
 import { expect, it } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { workerBinaryBuildOptions } from '../../scripts/worker-binary-build-options.js';
+import { removeTempDir } from '../helpers/temp-dir.js';
 
 for (const format of ['cjs', 'standalone']) {
   it(`uses current data/config directories across processes sharing a cache (${format})`, async () => {
@@ -78,7 +79,7 @@ for (const format of ['cjs', 'standalone']) {
       // SessionStore's uncached statements are finalized by GC even after close.
       // Windows cannot unlink the fixture DB until those native handles release.
       Bun.gc(true);
-      rmSync(dir, { recursive: true, force: true });
+      await removeTempDir(dir);
     }
   }, 40_000);
 }

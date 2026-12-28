@@ -280,15 +280,16 @@ function settingsTarget(document) {
   return classifySettingsDocument(document) === "nested" ? document.env : document;
 }
 
-// src/shared/work-state-setting.ts
-function isWorkStateEnabled(value) {
-  return String(value ?? "").trim().toLowerCase() !== "false";
+// src/mods/settings-file.ts
+function settingValue(sources, key) {
+  const fromEnv = sources.env[key];
+  if (fromEnv !== void 0) return fromEnv;
+  return sources.document ? documentValue(sources.document, key) : void 0;
 }
-
-// src/mods/auto-clear/settings.ts
-var AUTO_CLEAR_DEFAULT_PERCENT = 40;
-var AUTO_CLEAR_MIN_PERCENT = 1;
-var AUTO_CLEAR_MAX_PERCENT = 95;
+function documentValue(document, key) {
+  const value = settingsTarget(document)[key];
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : void 0;
+}
 function parseSettingsJson(text) {
   try {
     const parsed = JSON.parse(text.replace(/^﻿/, ""));
@@ -296,28 +297,6 @@ function parseSettingsJson(text) {
   } catch {
     return null;
   }
-}
-function settingValue(sources, key) {
-  const fromEnv = sources.env[key];
-  if (fromEnv !== void 0) return fromEnv;
-  if (!sources.document) return void 0;
-  const value = settingsTarget(sources.document)[key];
-  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : void 0;
-}
-function parseAutoClearPercent(value) {
-  const percent = Number(String(value ?? "").trim());
-  if (!Number.isFinite(percent) || percent < AUTO_CLEAR_MIN_PERCENT || percent > AUTO_CLEAR_MAX_PERCENT) {
-    return AUTO_CLEAR_DEFAULT_PERCENT;
-  }
-  return percent;
-}
-function resolveAutoClearSettings(sources) {
-  const autoClearOn = String(settingValue(sources, "CLAUDE_MEM_AUTO_CLEAR_ENABLED") ?? "false").trim().toLowerCase() === "true";
-  const workStateOn = isWorkStateEnabled(settingValue(sources, "CLAUDE_MEM_WORK_STATE_ENABLED"));
-  return {
-    enabled: autoClearOn && workStateOn,
-    percent: parseAutoClearPercent(settingValue(sources, "CLAUDE_MEM_AUTO_CLEAR_PERCENT"))
-  };
 }
 function expandHomePath(path, home) {
   if (!home) return path;
@@ -339,6 +318,31 @@ function redirectedDataDir(homeDocument, envDataDir, home) {
   const expanded = expandHomePath(configured.trim(), home);
   const fallback = defaultDataDir(void 0, home);
   return fallback !== null && expanded.replace(/[\\/]+$/, "") === fallback ? null : expanded;
+}
+
+// src/shared/work-state-setting.ts
+function isWorkStateEnabled(value) {
+  return String(value ?? "").trim().toLowerCase() !== "false";
+}
+
+// src/mods/auto-clear/settings.ts
+var AUTO_CLEAR_DEFAULT_PERCENT = 40;
+var AUTO_CLEAR_MIN_PERCENT = 1;
+var AUTO_CLEAR_MAX_PERCENT = 95;
+function parseAutoClearPercent(value) {
+  const percent = Number(String(value ?? "").trim());
+  if (!Number.isFinite(percent) || percent < AUTO_CLEAR_MIN_PERCENT || percent > AUTO_CLEAR_MAX_PERCENT) {
+    return AUTO_CLEAR_DEFAULT_PERCENT;
+  }
+  return percent;
+}
+function resolveAutoClearSettings(sources) {
+  const autoClearOn = String(settingValue(sources, "CLAUDE_MEM_AUTO_CLEAR_ENABLED") ?? "false").trim().toLowerCase() === "true";
+  const workStateOn = isWorkStateEnabled(settingValue(sources, "CLAUDE_MEM_WORK_STATE_ENABLED"));
+  return {
+    enabled: autoClearOn && workStateOn,
+    percent: parseAutoClearPercent(settingValue(sources, "CLAUDE_MEM_AUTO_CLEAR_PERCENT"))
+  };
 }
 
 // src/mods/auto-clear/register.ts
@@ -480,6 +484,338 @@ function registerAutoClear(on) {
   });
 }
 
+// src/mods/claude-code-version.ts
+function isClaudeCodeAtLeast(version, minimum) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? "");
+  if (!match) return false;
+  for (let i = 0; i < minimum.length; i += 1) {
+    const part = Number(match[i + 1]);
+    if (part !== minimum[i]) return part > minimum[i];
+  }
+  return true;
+}
+
+// src/mods/endless-mode/fold.ts
+var TIMELINE_OPEN_TAG = "<claude-mem-timeline>";
+var TIMELINE_CLOSE_TAG = "</claude-mem-timeline>";
+function toolUseIdsOf(messages) {
+  return messages.flatMap((message) => message.toolUses.map((call) => call.tool_use_id));
+}
+var isBlank = (text) => text.trim() === "";
+function foldConversation(messages, rowsByToolUseId, foldable) {
+  const toolUseIds = toolUseIdsOf(messages).filter((toolUseId) => foldable.has(toolUseId));
+  let boundary = toolUseIds.length - 1;
+  while (boundary >= 0 && !rowsByToolUseId.get(toolUseIds[boundary])?.length) boundary -= 1;
+  if (boundary < 0) return null;
+  const covered = new Set(toolUseIds.slice(0, boundary + 1));
+  const folded = [];
+  const observationsShown = /* @__PURE__ */ new Set();
+  let waitingRows = [];
+  let hasFolded = false;
+  const placeWaitingRows = () => {
+    if (waitingRows.length === 0) return;
+    folded.push({
+      role: "assistant",
+      text: [TIMELINE_OPEN_TAG, ...waitingRows, TIMELINE_CLOSE_TAG].join("\n"),
+      toolUses: []
+    });
+    waitingRows = [];
+  };
+  for (const message of messages) {
+    if (message.role === "user") {
+      const results = message.toolResults ?? [];
+      const keptResults = results.filter((result) => !covered.has(result.tool_use_id));
+      if (keptResults.length === results.length) {
+        placeWaitingRows();
+        folded.push(message);
+      } else if (!isBlank(message.text) || keptResults.length > 0) {
+        placeWaitingRows();
+        folded.push({ role: "user", text: message.text, toolUses: [], ...keptResults.length > 0 ? { toolResults: keptResults } : {} });
+      }
+      continue;
+    }
+    const coveredCalls = message.toolUses.filter((call) => covered.has(call.tool_use_id));
+    if (coveredCalls.length === 0 && !hasFolded) {
+      folded.push(message);
+      continue;
+    }
+    hasFolded = true;
+    if (!isBlank(message.text)) {
+      placeWaitingRows();
+      folded.push({ role: "assistant", text: message.text, toolUses: [] });
+    }
+    for (const call of coveredCalls) {
+      for (const observation of rowsByToolUseId.get(call.tool_use_id) ?? []) {
+        if (observationsShown.has(observation.observationId)) continue;
+        observationsShown.add(observation.observationId);
+        waitingRows.push(observation.row);
+      }
+    }
+    const keptCalls = message.toolUses.filter((call) => !covered.has(call.tool_use_id));
+    if (keptCalls.length > 0) {
+      placeWaitingRows();
+      folded.push({ role: "assistant", text: "", toolUses: keptCalls });
+    }
+  }
+  placeWaitingRows();
+  return { messages: folded, foldedCalls: covered.size, rows: observationsShown.size, isComplete: covered.size === toolUseIds.length };
+}
+var blocksOf = (message) => typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
+function userTextsOf(messages) {
+  return messages.filter((message) => message.role === "user").flatMap(blocksOf).flatMap((block) => block.type === "text" && typeof block.text === "string" && !isBlank(block.text) ? [block.text] : []);
+}
+function textsLost(before, after) {
+  const left = userTextsOf(after).join("\n");
+  return [...new Set(userTextsOf(before))].filter((text) => !left.includes(text));
+}
+function holdsMediaBesideToolResults(messages) {
+  return messages.some((message) => {
+    const blocks = blocksOf(message);
+    return message.role === "user" && blocks.some((block) => block.type === "tool_result") && blocks.some((block) => block.type === "image" || block.type === "document");
+  });
+}
+
+// src/mods/endless-mode/controller.ts
+var FOLD_TRIES_AFTER_MS = [3e3, 1e4, 3e4, 6e4];
+var TOOL_USE_IDS_PER_LOOKUP = 500;
+var SESSION_START_AFTER_FOLD_MS = 5e3;
+var EndlessModeController = class {
+  /** Counts finished turns: a try scheduled for an earlier one does nothing. */
+  turnsFinished = 0;
+  /** The compaction this mod is asking for right now; null outside of it. */
+  ownFold = null;
+  /** Whether this mod's own fold just landed and its SessionStart is still to come. */
+  doesOwnFoldAwaitSessionStart = false;
+  /**
+   * Whether Claude Code has passed a SessionStart through this plugin's hooks
+   * module. Where an organization's security default skips the module's hooks,
+   * the compaction this mod asks for would go to Claude Code's own summarizer,
+   * so nothing is folded until a SessionStart shows the hooks are heard.
+   */
+  areHooksHeard = false;
+  /** Set when a compaction this mod asked for went past its hook: it asks for no other. */
+  isStopped = false;
+  /** A fork starts with its parent's calls, captured under the parent's session: they stay as they are. */
+  callsBeforeSession = null;
+  /**
+   * A SessionStart of `source`. True when it is the one Claude Code raises
+   * after this mod's own fold: the plugins' SessionStart hooks, which put
+   * their context back after a compaction, then have nothing to put back.
+   */
+  onSessionStart(source) {
+    this.areHooksHeard = true;
+    const isOwnFolds = source === "compact" && this.doesOwnFoldAwaitSessionStart;
+    this.doesOwnFoldAwaitSessionStart = false;
+    return isOwnFolds;
+  }
+  /** True while the compaction under way is this mod's own. */
+  get isFolding() {
+    return this.ownFold !== null;
+  }
+  async onTurnFinished(host, isAnswered) {
+    this.turnsFinished += 1;
+    this.doesOwnFoldAwaitSessionStart = false;
+    if (!isAnswered || this.isStopped || !this.areHooksHeard || !await host.worker() || !await host.isInteractive()) return;
+    this.scheduleTry(host, this.turnsFinished, 0);
+  }
+  scheduleTry(host, turn, tryIndex) {
+    const waited = tryIndex === 0 ? 0 : FOLD_TRIES_AFTER_MS[tryIndex - 1];
+    host.after(FOLD_TRIES_AFTER_MS[tryIndex] - waited, async () => {
+      if (turn !== this.turnsFinished) return;
+      const isLastTry = tryIndex === FOLD_TRIES_AFTER_MS.length - 1;
+      let outcome = "try-again";
+      try {
+        outcome = await this.tryToFold(host, turn, isLastTry);
+      } catch (error) {
+        host.debug(`claude-mem Endless Mode could not fold this time: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (outcome === "try-again" && !isLastTry && turn === this.turnsFinished) this.scheduleTry(host, turn, tryIndex + 1);
+    });
+  }
+  async tryToFold(host, turn, isLastTry) {
+    const worker = await host.worker();
+    if (!worker) return "finished";
+    const messages = await host.messages();
+    const toolUseIds = toolUseIdsOf(messages);
+    if (toolUseIds.length === 0) return "finished";
+    const calls = await this.lookUpCalls(host, worker, toolUseIds);
+    const fold = foldConversation(messages, calls.rows, calls.foldable);
+    if (!fold || !fold.isComplete && !isLastTry) return "try-again";
+    const before = await host.apiMessages();
+    if (holdsMediaBesideToolResults(before)) {
+      host.debug("claude-mem Endless Mode leaves this conversation as it is: it holds a picture or file sent while Claude worked");
+      return "finished";
+    }
+    if (turn !== this.turnsFinished) return "finished";
+    const ownFold = { ...calls, isAnswered: false };
+    this.ownFold = ownFold;
+    let result;
+    try {
+      result = await host.compact();
+    } finally {
+      this.ownFold = null;
+      host.after(SESSION_START_AFTER_FOLD_MS, async () => {
+        if (turn === this.turnsFinished) this.doesOwnFoldAwaitSessionStart = false;
+      });
+    }
+    if (result.skip !== void 0) {
+      host.debug(`claude-mem Endless Mode did not fold: ${result.skip}`);
+      return "finished";
+    }
+    if (!ownFold.isAnswered) {
+      this.isStopped = true;
+      host.warn("claude-mem Endless Mode is off until Claude Code restarts: another plugin or your organization's settings keep it from folding, so Claude Code compacted this conversation itself.");
+      return "finished";
+    }
+    for (const text of textsLost(before, await host.apiMessages())) await host.append(text);
+    host.debug(`claude-mem Endless Mode folded ${fold.foldedCalls} tool calls into ${fold.rows} timeline rows`);
+    return "finished";
+  }
+  /** The folded conversation for this mod's own compaction, or null when there is nothing to fold in it. */
+  answerOwnCompaction(messages) {
+    if (!this.ownFold) return null;
+    this.ownFold.isAnswered = true;
+    const fold = foldConversation(messages, this.ownFold.rows, this.ownFold.foldable);
+    this.doesOwnFoldAwaitSessionStart = fold !== null;
+    return fold;
+  }
+  async lookUpCalls(host, worker, toolUseIds) {
+    const contentSessionId = await host.sessionId();
+    const rows = /* @__PURE__ */ new Map();
+    const captured = /* @__PURE__ */ new Set();
+    for (let start = 0; start < toolUseIds.length; start += TOOL_USE_IDS_PER_LOOKUP) {
+      const answer = await host.lookUpObservations(worker, JSON.stringify({
+        platformSource: "claude",
+        contentSessionId,
+        toolUseIds: toolUseIds.slice(start, start + TOOL_USE_IDS_PER_LOOKUP)
+      }));
+      if (!answer.ok) throw new Error(`claude-mem's worker answered the observation lookup with HTTP ${answer.status}`);
+      const body = JSON.parse(answer.text);
+      for (const toolUseId of body.captured ?? []) captured.add(toolUseId);
+      for (const { toolUseId, observationId, row } of body.observations ?? []) {
+        if (typeof toolUseId !== "string" || typeof observationId !== "number" || typeof row !== "string" || row === "") continue;
+        rows.set(toolUseId, [...rows.get(toolUseId) ?? [], { observationId, row }]);
+      }
+    }
+    const firstCaptured = toolUseIds.findIndex((toolUseId) => captured.has(toolUseId));
+    if (this.callsBeforeSession?.sessionId !== contentSessionId && firstCaptured !== -1) {
+      this.callsBeforeSession = { sessionId: contentSessionId, toolUseIds: new Set(toolUseIds.slice(0, firstCaptured)) };
+    }
+    const callsBefore = this.callsBeforeSession?.sessionId === contentSessionId ? this.callsBeforeSession.toolUseIds : /* @__PURE__ */ new Set();
+    return { rows, foldable: new Set(toolUseIds.filter((toolUseId) => !callsBefore.has(toolUseId))) };
+  }
+};
+
+// src/mods/endless-mode/settings.ts
+var ENDLESS_MODE_MINIMUM_VERSION = [2, 1, 347];
+var WORKER_TOKEN_HEADER = "x-claude-mem-token";
+var HOSTS_ON_THIS_COMPUTER = /* @__PURE__ */ new Set(["", "127.0.0.1", "localhost", "0.0.0.0"]);
+var WIRE_GATEWAY_BASE_URL = /^https?:\/\/[^/]+(?:\/k\/[^/]+)?\/r\//i;
+function isEndlessModeEnabled({ env, document }) {
+  return String(settingValue({ env, document }, "CLAUDE_MEM_ENDLESS_MODE_ENABLED") ?? "false").trim().toLowerCase() === "true" && !WIRE_GATEWAY_BASE_URL.test(env.ANTHROPIC_BASE_URL ?? "");
+}
+function recordedWorkerPort(workerPidFile) {
+  if (!workerPidFile) return void 0;
+  try {
+    const port = JSON.parse(workerPidFile)?.port;
+    return typeof port === "number" ? String(port) : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function localWorker(sources) {
+  if ((settingValue(sources, "CLAUDE_MEM_WORKER_URL") ?? "").trim() !== "") return null;
+  if (!HOSTS_ON_THIS_COMPUTER.has((settingValue(sources, "CLAUDE_MEM_WORKER_HOST") ?? "").trim().toLowerCase())) return null;
+  const port = Number(settingValue(sources, "CLAUDE_MEM_WORKER_PORT") ?? recordedWorkerPort(sources.workerPidFile) ?? "");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const token = sources.document ? (documentValue(sources.document, "CLAUDE_MEM_LOCAL_API_TOKEN") ?? "").trim() : "";
+  return { port, headers: token ? { [WORKER_TOKEN_HEADER]: token } : {} };
+}
+
+// src/mods/endless-mode/register.ts
+var TURN_END_REASONS = ["answer", "aborted", "refusal", "error"];
+var SESSION_START_SOURCES = ["startup", "resume", "clear", "compact", "fork"];
+var LOOKUP_TIMEOUT_MS = 5e3;
+var NOTHING_TO_FOLD = { skip: "claude-mem Endless Mode found nothing to fold" };
+function registerEndlessMode(on) {
+  const controller = new EndlessModeController();
+  on("turn.complete", { reason: TURN_END_REASONS }, async ($, e, next) => {
+    const result = await next(e);
+    if (e.agentId !== void 0) return result;
+    const readText = async (path) => await $.fs.exists(path) ? $.fs.read(path) : null;
+    const readSettingsFile = async (dataDir) => {
+      const text = await readText(joinPath(dataDir, "settings.json"));
+      if (text === null) return null;
+      const document = parseSettingsJson(text);
+      if (!document) throw new Error(`settings.json in ${dataDir} is not a JSON object`);
+      return document;
+    };
+    const host = {
+      worker: async () => {
+        const home = await $.env.get("HOME") || await $.env.get("USERPROFILE") || void 0;
+        const envDataDir = await $.env.get("CLAUDE_MEM_DATA_DIR") || void 0;
+        let dataDir = defaultDataDir(envDataDir, home);
+        if (!dataDir) return null;
+        let document = await readSettingsFile(dataDir);
+        const redirected = redirectedDataDir(document, envDataDir, home);
+        if (redirected) {
+          dataDir = redirected;
+          document = await readSettingsFile(redirected);
+        }
+        const env = {
+          CLAUDE_MEM_ENDLESS_MODE_ENABLED: await $.env.get("CLAUDE_MEM_ENDLESS_MODE_ENABLED"),
+          CLAUDE_MEM_WORKER_URL: await $.env.get("CLAUDE_MEM_WORKER_URL"),
+          CLAUDE_MEM_WORKER_HOST: await $.env.get("CLAUDE_MEM_WORKER_HOST"),
+          CLAUDE_MEM_WORKER_PORT: await $.env.get("CLAUDE_MEM_WORKER_PORT"),
+          ANTHROPIC_BASE_URL: await $.env.get("ANTHROPIC_BASE_URL")
+        };
+        if (!isEndlessModeEnabled({ env, document })) return null;
+        const engine = await $.session.version();
+        if (!isClaudeCodeAtLeast(engine.base ?? engine.version, ENDLESS_MODE_MINIMUM_VERSION)) return null;
+        return localWorker({ env, document, workerPidFile: await readText(joinPath(dataDir, "worker.pid")) });
+      },
+      isInteractive: async () => (await $.session.surfaces()).length > 0,
+      sessionId: () => $.session.id(),
+      messages: () => $.session.messages(),
+      apiMessages: () => $.session.messages({ as: "api" }),
+      compact: () => $.session.compact(),
+      append: async (text) => {
+        await $.session.append({ message: { type: "user", content: [{ type: "text", text }] } });
+      },
+      lookUpObservations: (worker, body) => $.http.fetch(`http://127.0.0.1:${worker.port}/api/wire/tool-observations`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...worker.headers },
+        body,
+        timeoutMs: LOOKUP_TIMEOUT_MS
+      }),
+      after: (ms, task) => {
+        $.clock.after(ms, () => {
+          task().catch(() => {
+          });
+        });
+      },
+      debug: (text) => {
+        $.ui.log(text, { to: "debug" });
+      },
+      warn: (text) => {
+        $.ui.log(text);
+      }
+    };
+    try {
+      await controller.onTurnFinished(host, e.reason === "answer" && !e.isAborted);
+    } catch (error) {
+      $.ui.log(`claude-mem Endless Mode is off for this turn: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
+    }
+    return result;
+  }).catch(async ($, e, next) => next(e));
+  on("session.compact", { trigger: "plugin" }, async ($, e, next) => {
+    if (!controller.isFolding || e.agentId !== void 0) return next(e);
+    const fold = controller.answerOwnCompaction(e.messages);
+    return fold ? { messages: fold.messages } : NOTHING_TO_FOLD;
+  }).catch(async ($, e, next) => controller.isFolding ? NOTHING_TO_FOLD : next(e));
+  on("classic.SessionStart", { source: SESSION_START_SOURCES }, async ($, e, next) => controller.onSessionStart(e.source) ? {} : next(e)).catch(async ($, e, next) => next(e));
+}
+
 // src/shared/session-start-card-slot.ts
 var SESSION_START_CARD_FILE_KEY = "claude_mem_session_start_card_file";
 var SESSION_START_CARD_FOLDER = "session-start-card";
@@ -522,13 +858,7 @@ function newestSessionStartCardSlotSince(fileNames, sessionId, notBeforeEpochMs)
 var TERMINAL_ENTRYPOINT = "cli";
 var SESSION_START_CARD_MINIMUM_VERSION = [2, 1, 326];
 function supportsSessionStartCard(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? "");
-  if (!match) return false;
-  for (let i = 0; i < SESSION_START_CARD_MINIMUM_VERSION.length; i += 1) {
-    const part = Number(match[i + 1]);
-    if (part !== SESSION_START_CARD_MINIMUM_VERSION[i]) return part > SESSION_START_CARD_MINIMUM_VERSION[i];
-  }
-  return true;
+  return isClaudeCodeAtLeast(version, SESSION_START_CARD_MINIMUM_VERSION);
 }
 function isSessionStartCardSource(source) {
   return SESSION_START_CARD_SOURCES.includes(source);
@@ -854,6 +1184,7 @@ function registerSessionStartCard(on) {
 function register(on) {
   registerAutoClear(on);
   registerSessionStartCard(on);
+  registerEndlessMode(on);
 }
 export {
   register

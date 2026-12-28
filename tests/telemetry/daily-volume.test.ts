@@ -12,7 +12,7 @@ import {
   observeTelemetryVolume,
   WORK_VIEW_OPEN_INTERVAL_MS,
 } from '../../src/services/telemetry/daily-volume';
-import { messagesWindowProperties } from '../../src/services/telemetry/usage';
+import { messagesWindowProperties, topOfMindAskProperties } from '../../src/services/telemetry/usage';
 
 const DAY = Date.parse('2026-11-02T12:00:00.000Z');
 const NEXT = Date.parse('2026-11-03T00:00:01.000Z');
@@ -80,7 +80,7 @@ describe('daily telemetry volume', () => {
       arm(DAY);
       captureEvent('search_performed', { endpoint: 'unified', outcome: 'ok', result_count: 2, duration_ms: 10, search_strategy: 'chroma' });
       captureEvent('search_performed', { endpoint: 'by-file', outcome: 'ok', result_count: 5, duration_ms: 30, search_strategy: 'chroma' });
-      captureEvent('observer_turn_rollup', { count: 4, total_cost_usd: 0.1, outcomes_ok: 3, outcomes_error: 1, provider: 'claude' });
+      captureEvent('observer_turn_rollup', { count: 4, total_cost_usd: 0.1, outcomes_ok: 3, outcomes_error: 1, outcomes_setup_required: 1, provider: 'claude' });
       captureEvent('observer_turn_rollup', { count: 6, total_cost_usd: 0.2, outcomes_ok: 6, outcomes_error: 0, provider: 'claude' });
       expect(postHogCaptureCalls.map(call => call.event)).not.toContain('search_performed');
       expect(postHogCaptureCalls.map(call => call.event)).not.toContain('observer_turn_rollup');
@@ -97,6 +97,7 @@ describe('daily telemetry volume', () => {
       expect(turns[0].properties.count).toBe(10);
       expect(turns[0].properties.total_cost_usd).toBeCloseTo(0.3);
       expect(turns[0].properties.outcomes_ok).toBe(9);
+      expect(turns[0].properties.outcomes_setup_required).toBe(1);
       expect(turns[0].properties.provider).toBe('claude');
       expect(searches[0].properties.$process_person_profile).toBe(false);
       expect(searches[0].properties.$set).toBeUndefined();
@@ -210,6 +211,53 @@ describe('daily telemetry volume', () => {
       expect(tools.find(call => call.properties.feature === 'search')?.properties.count).toBe(2);
       expect(windows.find(call => call.properties.outcome === 'ok')?.properties.message_count).toBe(3);
       expect(windows.find(call => call.properties.error_category === 'skipped')?.properties.message_count).toBe(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('sums a day of top-of-mind questions per outcome, keeping the wait bands', () => {
+    directory = mkdtempSync(join(tmpdir(), 'telemetry-daily-top-of-mind-'));
+    try {
+      arm(DAY);
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 2_400, 1));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 3_600, 2));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('no_match', 800));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('timed_out', 12_000));
+      expect(postHogCaptureCalls.map(call => call.event)).not.toContain('top_of_mind_asked');
+
+      __setTelemetryVolumeClockForTests(() => NEXT);
+      captureEvent('test_event_after_midnight');
+      const days = postHogCaptureCalls.filter(call => call.event === 'top_of_mind_asked');
+      expect(days.map(call => call.properties.outcome).sort()).toEqual(['answered', 'no_match', 'timed_out']);
+      const answered = days.find(call => call.properties.outcome === 'answered')!.properties;
+      expect(answered).toMatchObject({ count: 2, duration_ms: 6_000, shown_count: 3, wait_2_to_3s: 1, wait_3_to_5s: 1, wait_under_1s: 0 });
+      expect(days.find(call => call.properties.outcome === 'timed_out')!.properties).toMatchObject({ count: 1, wait_10s_plus: 1 });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps each top-of-mind path apart and sums corpus jobs per action', () => {
+    directory = mkdtempSync(join(tmpdir(), 'telemetry-daily-top-of-mind-corpus-'));
+    try {
+      arm(DAY);
+      const fork = { path: 'fork', provider: 'claude_plan', usage: { inputTokens: 20_000, cacheReadTokens: 19_000, cacheWriteTokens: 0 } };
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 1_000, 1, fork));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 1_000, 1, fork));
+      captureEvent('top_of_mind_asked', topOfMindAskProperties('answered', 1_000, 1, { path: 'api', provider: 'openrouter' }));
+      captureEvent('top_of_mind_corpus', { corpus_action: 'sync', outcome: 'ok', duration_ms: 3, corpus_entries: 10, token_estimate: 900, cache_write_tokens: 0 });
+      captureEvent('top_of_mind_corpus', { corpus_action: 'sync', outcome: 'ok', duration_ms: 5, corpus_entries: 11, token_estimate: 990, cache_write_tokens: 0 });
+      expect(postHogCaptureCalls.map(call => call.event)).not.toContain('top_of_mind_corpus');
+
+      __setTelemetryVolumeClockForTests(() => NEXT);
+      captureEvent('test_event_after_midnight');
+      const asked = postHogCaptureCalls.filter(call => call.event === 'top_of_mind_asked');
+      expect(asked.find(call => call.properties.ask_path === 'fork')!.properties).toMatchObject({ count: 2, provider: 'claude_plan', cache_read_tokens: 38_000 });
+      expect(asked.find(call => call.properties.ask_path === 'api')!.properties).toMatchObject({ count: 1, provider: 'openrouter' });
+      const corpus = postHogCaptureCalls.filter(call => call.event === 'top_of_mind_corpus');
+      expect(corpus.length).toBe(1);
+      expect(corpus[0].properties).toMatchObject({ corpus_action: 'sync', outcome: 'ok', count: 2, duration_ms: 8 });
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

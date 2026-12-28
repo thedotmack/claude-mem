@@ -80,7 +80,7 @@ function answer(question: string, seen: string[] = [], single = false) {
       focus_areas: ['Releases', 'Reliability'].map((title, index) => ({ title, rank: index + 1, goal: 'Keep this work reliable.',
         matches: input.previous?.focus_areas?.[index]?.matches ?? null, latest_at: last.at, times_asked: 2, evidence })),
       asks: [{ title: 'Ship the release', focus_area: 'Releases', rank: 1, latest_at: last.at, times_asked: 2, evidence }],
-      rules: [{ when: '', then: 'Preserve checked changes.', latest_at: last.at, times_asked: 2, evidence }],
+      rules: [{ scopeTier: 'project', scopeName: 'releases', when: 'Before publishing', then: 'Preserve checked changes.', latest_at: last.at, times_asked: 2, evidence }],
     },
   });
 }
@@ -122,7 +122,9 @@ describe('initial owner-goals batches', () => {
       expect(await run(fixture, async question => {
         calls++;
         expect(Buffer.byteLength(question)).toBeLessThanOrEqual(OWNER_GOALS_QUESTION_BYTES);
-        expect(Buffer.byteLength(batchInput(question).markdown)).toBeLessThanOrEqual(OWNER_GOALS_BATCH_BYTES);
+        const { markdown, previous } = batchInput(question);
+        expect(Buffer.byteLength(markdown)).toBeLessThanOrEqual(OWNER_GOALS_BATCH_BYTES);
+        if (calls > 1) expect(previous.rules[0]).toMatchObject({ scopeTier: 'project', scopeName: 'releases', when: 'Before publishing' });
         expect(watermarks(fixture)).toHaveLength(0);
         return answer(question, seen);
       }, agent)).toBe('goals mapped.');

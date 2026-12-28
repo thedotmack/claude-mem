@@ -114,6 +114,7 @@ function fixtureApplyDeps(attempt: AutoUpdateApplyAttempt): AutoUpdateApplyDeps 
       ? { ok: true, pid: process.pid }
       : { ok: false, startupFailed: false, detail: `installed-version is ${readInstalledVersion() ?? 'missing'}` },
     readInstallVersions: readFixtureInstallVersions,
+    readInstallShape: () => ({ kind: 'looks-whole' }),
     readDatabaseSchemaStamp: () => ({ kind: 'no-database' }),
     supervisorSchemaVersion: LATEST_SCHEMA_VERSION,
     pluginCacheDirectory: (version) => path.join(fixturePaths.cache, version),

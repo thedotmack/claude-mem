@@ -53,6 +53,31 @@ test('on Windows a quoted tilde still names the home directory, as PowerShell re
   }
 }));
 
+test('on Windows cat, gc and type read a backslash path, as PowerShell does', { skip: process.platform !== 'win32' }, () => fixture((cwd, home) => {
+  mkdirSync(join(cwd, 'src'), { recursive: true });
+  writeFileSync(join(cwd, 'src', 'a.txt'), 'nested');
+  for (const reader of ['cat', 'gc', 'type', 'Get-Content']) {
+    assert.deepEqual(extractFilePaths('Bash', { command: reader + String.raw` src\a.txt` }, cwd, home), ['src/a.txt']);
+  }
+  // Git Bash on Windows still escapes a space with a backslash.
+  writeFileSync(join(cwd, 'my notes.txt'), 'spaced');
+  assert.deepEqual(extractFilePaths('Bash', { command: String.raw`cat my\ notes.txt` }, cwd, home), ['my notes.txt']);
+}));
+
+test('a backslash path is read in whichever command of the line reads it', () => fixture((cwd, home) => {
+  mkdirSync(join(cwd, 'src'), { recursive: true });
+  writeFileSync(join(cwd, 'src', 'a.txt'), 'nested');
+  for (const command of [String.raw`Write-Output ready; Get-Content src\a.txt`, String.raw`Write-Output ready 2>&1 | Out-Null; Get-Content 'src\a.txt'`,
+    String.raw`Get-Content missing.txt 2>&1 src\a.txt; Get-Content "src\a.txt"`]) {
+    assert.deepEqual(extractFilePaths('Bash', { command }, cwd, home), ['src/a.txt']);
+  }
+}));
+
+test('off Windows type and gc are not file readers', posixOnly, () => fixture((cwd, home) => {
+  writeFileSync(join(cwd, 'script.sh'), 'echo hi');
+  for (const command of ['type ./script.sh', 'gc script.sh']) assert.deepEqual(extractFilePaths('Bash', { command }, cwd, home), []);
+}));
+
 test('unquoted tilde expansion sees through a shell line continuation', posixOnly, () => fixture((cwd, home) => {
   assert.deepEqual(extractFilePaths('Bash', { command: 'cat \\\n~/notes.txt' }, cwd, home), [join(home, 'notes.txt')]);
   for (const continuation of ['\\\n', '\\\n\\\n']) {

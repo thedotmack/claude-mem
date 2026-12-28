@@ -1,0 +1,23 @@
+{
+  "name": "@claude-mem/claude-mem-lite",
+  "type": "module",
+  "version": "0.20.1",
+  "description": "Ordered decision recall alongside OpenClaw Memory Core",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thedotmack/claude-mem.git",
+    "directory": "packages/openclaw-claude-mem-lite"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.js"
+    ],
+    "compat": {
+      "pluginApi": ">=2026.12.15"
+    },
+    "build": {
+      "openclawVersion": "2026.12.15"
+    }
+  }
+}

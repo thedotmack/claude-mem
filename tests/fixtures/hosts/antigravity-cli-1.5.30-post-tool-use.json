@@ -1,0 +1,70 @@
+{
+  "_source": "PostToolUse stdin captured from agy 1.5.30 (macOS) with an isolated workspace .agents/hooks.json. Paths, conversation ids, tool call ids, and prompt text are synthetic; keys, nesting, and value shapes match agy 1.5.30 verbatim.",
+  "runCommandSuccess": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/11111111-2222-4333-8444-555555555555",
+    "conversationId": "11111111-2222-4333-8444-555555555555",
+    "cwd": "/home/user/project",
+    "error": "",
+    "hookEventName": "PostToolUse",
+    "lastUserInput": "Run echo hello and reply done.",
+    "modelName": "gemini-4-neon-high",
+    "result": "Command exited with code 0.\n\nCommand output:\nhello\r\n",
+    "rootConversationId": "11111111-2222-4333-8444-555555555555",
+    "stepIdx": 2,
+    "toolCall": {
+      "args": {
+        "CommandLine": "echo hello",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "Echo greeting"
+      },
+      "id": "call_1000000000000000001",
+      "name": "run_command"
+    },
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/11111111-2222-4333-8444-555555555555/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": ["/home/user/project"]
+  },
+  "runCommandNonZeroExit": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/11111111-2222-4333-8444-555555555555",
+    "conversationId": "11111111-2222-4333-8444-555555555555",
+    "cwd": "/home/user/project",
+    "error": "",
+    "hookEventName": "PostToolUse",
+    "lastUserInput": "Run failing shell command.",
+    "modelName": "gemini-4-neon-high",
+    "result": "Command exited with code 7.\n\nCommand output:\nstdout_err\r\n",
+    "rootConversationId": "11111111-2222-4333-8444-555555555555",
+    "stepIdx": 4,
+    "toolCall": {
+      "args": {
+        "CommandLine": "sh -c \"echo stdout_err; exit 7\"",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "Run failing shell command"
+      },
+      "id": "call_1000000000000000002",
+      "name": "run_command"
+    },
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/11111111-2222-4333-8444-555555555555/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": ["/home/user/project"]
+  },
+  "readFileError": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/11111111-2222-4333-8444-555555555555",
+    "conversationId": "11111111-2222-4333-8444-555555555555",
+    "cwd": "/home/user/project",
+    "error": "file does not exist",
+    "hookEventName": "PostToolUse",
+    "lastUserInput": "Read missing file.",
+    "modelName": "gemini-4-neon-high",
+    "result": "",
+    "rootConversationId": "11111111-2222-4333-8444-555555555555",
+    "stepIdx": 6,
+    "toolCall": {
+      "args": {
+        "Path": "/home/user/project/missing.txt"
+      },
+      "id": "call_1000000000000000003",
+      "name": "read_file"
+    },
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/11111111-2222-4333-8444-555555555555/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": ["/home/user/project"]
+  }
+}

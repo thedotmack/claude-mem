@@ -66,7 +66,11 @@ try {
   restored.CLAUDE_MEM_WORK_STATE_ENABLED = 'true';
   writeFileSync(settingsPath, JSON.stringify(restored));
   const bothOn = await render();
-  console.log(JSON.stringify({ initial, savedOff, memoryOff, bothOff, savedOn, memoryOn, bothOn, threadIds: reads.map(read => read.threadId) }));
+  const external = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  external.CLAUDE_MEM_WORKER_AUTOSTART = 'false';
+  writeFileSync(settingsPath, JSON.stringify(external));
+  const externalWorker = await render();
+  console.log(JSON.stringify({ initial, savedOff, memoryOff, bothOff, savedOn, memoryOn, bothOn, externalWorker, threadIds: reads.map(read => read.threadId) }));
 } finally {
   server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
   await reader.close(); store.close();
@@ -109,10 +113,16 @@ describe('Rules + Tools settings in the persistent context reader', () => {
 
   it('keeps the timeline and format guidance through changes without restarting', () => {
     expect(new Set(result.threadIds).size).toBe(1);
-    for (const snapshot of [result.initial, result.memoryOff, result.bothOff, result.memoryOn, result.bothOn]) {
+    for (const snapshot of [result.initial, result.memoryOff, result.bothOff, result.memoryOn, result.bothOn, result.externalWorker]) {
       expect(snapshot.timeline).toContain('RETAINED_MEMORY');
       expect(snapshot.text).toContain('Format: ID TIME TYPE TITLE');
       expect(snapshot.text).toContain('Fetch details: get_observations([IDs])');
     }
+  });
+
+  it('replaces the npx restart directive when CLAUDE_MEM_WORKER_AUTOSTART is false', () => {
+    expect(result.bothOn.text).toContain('npx claude-mem restart');
+    expect(result.externalWorker.text).not.toContain('npx claude-mem restart');
+    expect(result.externalWorker.text).toContain('managed externally');
   });
 });

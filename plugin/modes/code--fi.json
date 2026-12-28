@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Mitä on tutkittu tähän mennessä? Mitä on tarkasteltu?]",
     "xml_summary_learned_placeholder": "[Mitä olet oppinut siitä, miten asiat toimivat?]",
     "xml_summary_completed_placeholder": "[Mikä työ on valmistunut tähän mennessä? Mitä on toimitettu tai muutettu?]",
-    "xml_summary_next_steps_placeholder": "[Mitä työstät aktiivisesti tai aiot työstää seuraavaksi tässä istunnossa?]",
+    "xml_summary_next_steps_placeholder": "[Mitkä kirjatut toimet ovat vielä tekemättä? Jätä tyhjäksi, jos niitä ei ole.]",
     "xml_summary_notes_placeholder": "[Lisätietoja tai havaintoja nykyisestä edistymisestä]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in suomi",

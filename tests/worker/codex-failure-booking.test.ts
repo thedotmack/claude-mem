@@ -170,6 +170,9 @@ describe('a Codex setup failure reaches observer-health', () => {
     const { session, finalizeSession } = await runCodex(error);
 
     const health = readObserverHealth(healthPath);
+    expect(telemetrySpy).toHaveBeenCalledWith('session_compressed', session.sessionDbId, {
+      provider: 'codex', outcome: 'error', error_category: 'setup_required',
+    });
     expect(health?.lastErrorProvider).toBe('codex');
     expect(health?.lastErrorKind).toBe('setup_required');
     expect(health?.lastErrorAction).toContain('CLAUDE_MEM_CODEX_REASONING_EFFORT');
@@ -197,6 +200,7 @@ describe('a request the armed gate withheld is not booked again', () => {
       kind: 'setup_required', cause: null, code: CODEX_COOLDOWN_REFUSAL_CODE,
     }));
 
+    expect(telemetrySpy).not.toHaveBeenCalled();
     expect(getDependencyStatus('codex_cli')).toBe(armed);
     expect(readLedgerText()).toBe(ledger);
     expect(session.pausedReason).toBe('setup_required');

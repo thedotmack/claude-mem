@@ -4,13 +4,16 @@ import { createHash } from 'crypto';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { resolveOpenAICompatPreset, type OpenAICompatPreset } from '../../shared/openai-compat-presets.js';
+import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
 import {
+  MAX_FALLBACK_MODELS,
   describeProfileKeySelectionProblem,
-  MAX_PROFILE_NAME_LENGTH,
   parseOpenAICompatProfiles,
+  safeProfileNameForLog,
   selectProfileKeys,
 } from '../../shared/openai-compat-profiles.js';
+export { MAX_FALLBACK_MODELS };
 import { redactUserinfo } from '../../shared/openai-compat-session-endpoints.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
 import { normalizeEndpointForScope, resolveQuotaCooldownMs } from '../../shared/quota-cooldown.js';
@@ -25,9 +28,6 @@ import {
   paidSendOutcomeOf,
 } from './provider-errors.js';
 
-// Bounds the CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS list read from settings, so a pasted list cannot make every
-// refusal walk an unbounded candidate set; extra ids are dropped with a warning.
-export const MAX_FALLBACK_MODELS = 8;
 // Bounds the in-memory target-cooldown map (endpoint x model x key pool). Expired entries go first; when every
 // entry is still active, the one closest to expiry is dropped with a warning, never silently.
 export const MAX_TARGET_COOLDOWNS = 64;
@@ -46,6 +46,7 @@ export interface FailoverTargetConfig {
   failoverSecondary?: boolean;
   profileName?: string;
   profileKeyIndexes?: readonly number[];
+  profileFallbackModels?: readonly string[];
   extraBody?: Record<string, unknown>;
 }
 
@@ -55,6 +56,7 @@ interface TargetCooldownEntry {
 }
 
 const targetCooldowns = new Map<string, TargetCooldownEntry>();
+const endpointPoolCooldowns = new Map<string, TargetCooldownEntry>();
 
 export function modelRefusalKey(apiUrl: string, model: string): string {
   return `${apiUrl}\n${model}`;
@@ -66,24 +68,6 @@ export function cooldownTargetKey(apiUrl: string, model: string, keyPoolId: stri
 
 function endpointPoolKey(apiUrl: string, keyPoolId: string): string {
   return `${normalizeEndpointForScope(apiUrl)}\n${keyPoolId}`;
-}
-
-function isLocalFallbackUrl(rawUrl: string): boolean {
-  try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return true;
-    if (host.endsWith('.local')) return true;
-    if (/^10\./.test(host) || /^192\.168\./.test(host)) return true;
-    const m = /^172\.(\d+)\./.exec(host);
-    if (m) {
-      const second = Number(m[1]);
-      if (second >= 16 && second <= 31) return true;
-    }
-    return false;
-  } catch (err) {
-    logger.debug('SDK', 'Failed to parse fallback endpoint URL', {}, err as Error);
-    return false;
-  }
 }
 
 function parseKeyList(single: string | undefined, multi: string | undefined): string[] {
@@ -117,16 +101,17 @@ function warnFallbackProfileOnce(key: string, message: string): void {
 }
 
 /** Hash the raw registry so a credential pasted into it never sits in the warning cache. */
-function parsedProfilesWarningKey(rawProfiles: string): string {
-  return `profiles:${createHash('sha256').update(rawProfiles).digest('hex').slice(0, 16)}`;
+function parsedProfilesWarningKey(rawProfiles: unknown): string {
+  const text = typeof rawProfiles === 'string' ? rawProfiles : warningInputText(rawProfiles);
+  return `profiles:${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
 }
 
-/** Bound and redact an operator-supplied profile selector before it reaches a log line. */
-function profileRefForLog(raw: string): string {
-  const redacted = redactUserinfo(raw);
-  return redacted.length > MAX_PROFILE_NAME_LENGTH
-    ? `${redacted.slice(0, MAX_PROFILE_NAME_LENGTH)}...`
-    : redacted;
+function warningInputText(raw: unknown): string {
+  try {
+    return JSON.stringify(raw) ?? String(raw);
+  } catch {
+    return String(raw);
+  }
 }
 
 function sameKeyIdentity(
@@ -139,8 +124,10 @@ function sameKeyIdentity(
     const b = [...fallbackKeyIndexes].sort((x, y) => x - y);
     return a.length === b.length && a.every((v, idx) => v === b[idx]);
   }
-  return primary.apiKeys.length === fallbackKeys.length
-    && primary.apiKeys.every((v, idx) => v === fallbackKeys[idx]);
+  const primaryKeys = [...new Set(primary.apiKeys)].sort();
+  const candidateKeys = [...new Set(fallbackKeys)].sort();
+  return primaryKeys.length === candidateKeys.length
+    && primaryKeys.every((v, idx) => v === candidateKeys[idx]);
 }
 
 export function parseOpenAICompatFallbackModels(raw: string | undefined, primaryModel?: string): string[] {
@@ -168,7 +155,9 @@ export function resolveOpenAICompatFallbackConfig(
   settings: SettingsDefaults,
   primary?: FailoverTargetConfig,
 ): FailoverTargetConfig | null {
-  const fallbackProfileName = settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE?.trim() ?? '';
+  const fallbackProfileName = typeof settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE === 'string'
+    ? settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE.trim()
+    : '';
   if (fallbackProfileName) {
     const rawProfiles = settings.CLAUDE_MEM_OPENAI_COMPAT_PROFILES ?? '';
     const parsed = parseOpenAICompatProfiles(rawProfiles);
@@ -178,8 +167,8 @@ export function resolveOpenAICompatFallbackConfig(
     const profile = parsed.profiles.get(fallbackProfileName);
     if (!profile) {
       warnFallbackProfileOnce(
-        `unknown:${profileRefForLog(fallbackProfileName)}`,
-        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE names unknown profile "${profileRefForLog(fallbackProfileName)}"; fallback disabled`,
+        `unknown:${safeProfileNameForLog(fallbackProfileName)}`,
+        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE names unknown profile "${safeProfileNameForLog(fallbackProfileName)}"; fallback disabled`,
       );
       return null;
     }
@@ -200,7 +189,7 @@ export function resolveOpenAICompatFallbackConfig(
     const model = profile.model || preset.defaultModel;
     if (!model) return null;
 
-    const requiresApiKey = profile.baseUrl ? !isLocalFallbackUrl(apiUrl) : preset.requiresApiKey;
+    const requiresApiKey = profile.baseUrl ? !isLocalEndpointUrl(apiUrl) : preset.requiresApiKey;
     const pool = configuredOpenAICompatKeyPool(settings);
     // A fallback profile receives only the pool positions it names. Unlike a
     // primary profile it never takes a one-key pool by default: that key belongs
@@ -214,6 +203,7 @@ export function resolveOpenAICompatFallbackConfig(
           `key-${selection.problem}:${profile.name}:${pool.length}`,
           `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" ${describeProfileKeySelectionProblem(selection.problem, pool.length)}`,
         );
+        return null;
       }
     } else if (pool.length > 0) {
       warnFallbackProfileOnce(
@@ -233,7 +223,7 @@ export function resolveOpenAICompatFallbackConfig(
       && sameKeyIdentity(primary, profile.keyIndexes, filteredKeys)
     ) {
       warnFallbackProfileOnce(
-        `self-endpoint:${profile.name}:${normalizeEndpointForScope(apiUrl)}`,
+        `self-endpoint:${profile.name}:${createHash('sha256').update(normalizeEndpointForScope(apiUrl)).digest('hex').slice(0, 12)}`,
         `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" resolves to the same endpoint and key binding as primary; refusing self-failover`,
       );
       return null;
@@ -249,6 +239,7 @@ export function resolveOpenAICompatFallbackConfig(
       failoverSecondary: true,
       profileName: profile.name,
       ...(profile.keyIndexes ? { profileKeyIndexes: profile.keyIndexes } : {}),
+      ...(profile.fallbackModels !== undefined ? { profileFallbackModels: [...profile.fallbackModels] } : {}),
       ...(profile.extraBody ? { extraBody: { ...profile.extraBody } } : {}),
     };
   }
@@ -273,7 +264,7 @@ export function resolveOpenAICompatFallbackConfig(
   const model = modelSetting || preset.defaultModel;
   if (!model) return null;
 
-  const requiresApiKey = !isLocalFallbackUrl(apiUrl);
+  const requiresApiKey = !isLocalEndpointUrl(apiUrl);
   const rawKeys = parseKeyList(keySetting, keysSetting);
   const filteredKeys = keysForEndpoint(apiUrl, rawKeys);
   if (requiresApiKey && filteredKeys.length === 0) {
@@ -304,6 +295,52 @@ export function buildFailoverScopeFingerprint(settings: SettingsDefaults, primar
   return parts.join(';');
 }
 
+function writeBoundedCooldown(
+  map: Map<string, TargetCooldownEntry>,
+  key: string,
+  durationMs: number,
+  kind: string,
+  nowMs: number,
+  overflowLabel: string,
+): void {
+  if (durationMs <= 0) return;
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  if (map.size >= MAX_TARGET_COOLDOWNS) {
+    for (const [existingKey, entry] of [...map.entries()]) {
+      if (entry.untilMs <= nowMs) map.delete(existingKey);
+    }
+  }
+  if (map.size >= MAX_TARGET_COOLDOWNS) {
+    let soonestKey: string | undefined;
+    let soonestUntil = Infinity;
+    for (const [existingKey, entry] of map) {
+      if (entry.untilMs < soonestUntil) { soonestUntil = entry.untilMs; soonestKey = existingKey; }
+    }
+    if (soonestKey !== undefined) {
+      map.delete(soonestKey);
+      logger.warn('SDK', overflowLabel, { remainingMs: soonestUntil - nowMs });
+    }
+  }
+  map.set(key, { untilMs: nowMs + durationMs, kind });
+}
+
+function readActiveCooldown(
+  map: Map<string, TargetCooldownEntry>,
+  key: string,
+  nowMs: number,
+): { remainingMs: number; kind: string } | null {
+  const entry = map.get(key);
+  if (!entry) return null;
+  const remainingMs = entry.untilMs - nowMs;
+  if (remainingMs <= 0) {
+    map.delete(key);
+    return null;
+  }
+  return { remainingMs, kind: entry.kind };
+}
+
 export function armFailoverTargetCooldown(
   apiUrl: string,
   model: string,
@@ -312,30 +349,35 @@ export function armFailoverTargetCooldown(
   kind: string,
   nowMs: number = Date.now(),
 ): void {
-  if (durationMs <= 0) return;
-  const key = cooldownTargetKey(apiUrl, model, keyPoolId);
-  if (targetCooldowns.has(key)) {
-    targetCooldowns.delete(key);
-  }
-  if (targetCooldowns.size >= MAX_TARGET_COOLDOWNS) {
-    for (const [existingKey, entry] of [...targetCooldowns.entries()]) {
-      if (entry.untilMs <= nowMs) targetCooldowns.delete(existingKey);
-    }
-  }
-  if (targetCooldowns.size >= MAX_TARGET_COOLDOWNS) {
-    let soonestKey: string | undefined;
-    let soonestUntil = Infinity;
-    for (const [existingKey, entry] of targetCooldowns) {
-      if (entry.untilMs < soonestUntil) { soonestUntil = entry.untilMs; soonestKey = existingKey; }
-    }
-    if (soonestKey !== undefined) {
-      targetCooldowns.delete(soonestKey);
-      logger.warn('SDK', `OpenAI-compatible failover has ${MAX_TARGET_COOLDOWNS} active target cooldowns (MAX_TARGET_COOLDOWNS); dropped the one closest to expiry`, {
-        remainingMs: soonestUntil - nowMs,
-      });
-    }
-  }
-  targetCooldowns.set(key, { untilMs: nowMs + durationMs, kind });
+  writeBoundedCooldown(
+    targetCooldowns,
+    cooldownTargetKey(apiUrl, model, keyPoolId),
+    durationMs,
+    kind,
+    nowMs,
+    `OpenAI-compatible failover has ${MAX_TARGET_COOLDOWNS} active target cooldowns (MAX_TARGET_COOLDOWNS); dropped the one closest to expiry`,
+  );
+}
+
+/**
+ * Arm an endpoint+key-pool cooldown for refusals that apply across every model
+ * sharing `(apiUrl, keyPoolId)` (auth, quota, pre-send connection refusal).
+ */
+export function armFailoverEndpointPoolCooldown(
+  apiUrl: string,
+  keyPoolId: string,
+  durationMs: number,
+  kind: string,
+  nowMs: number = Date.now(),
+): void {
+  writeBoundedCooldown(
+    endpointPoolCooldowns,
+    endpointPoolKey(apiUrl, keyPoolId),
+    durationMs,
+    kind,
+    nowMs,
+    `OpenAI-compatible failover has ${MAX_TARGET_COOLDOWNS} active endpoint-pool cooldowns (MAX_TARGET_COOLDOWNS); dropped the one closest to expiry`,
+  );
 }
 
 export function getFailoverTargetCooldown(
@@ -344,15 +386,10 @@ export function getFailoverTargetCooldown(
   keyPoolId: string,
   nowMs: number = Date.now(),
 ): { remainingMs: number; kind: string } | null {
-  const key = cooldownTargetKey(apiUrl, model, keyPoolId);
-  const entry = targetCooldowns.get(key);
-  if (!entry) return null;
-  const remainingMs = entry.untilMs - nowMs;
-  if (remainingMs <= 0) {
-    targetCooldowns.delete(key);
-    return null;
-  }
-  return { remainingMs, kind: entry.kind };
+  const pool = readActiveCooldown(endpointPoolCooldowns, endpointPoolKey(apiUrl, keyPoolId), nowMs);
+  const target = readActiveCooldown(targetCooldowns, cooldownTargetKey(apiUrl, model, keyPoolId), nowMs);
+  if (pool && target) return pool.remainingMs >= target.remainingMs ? pool : target;
+  return pool ?? target;
 }
 
 export function getFailoverTargetRemainingMs(
@@ -377,8 +414,13 @@ export function clearFailoverTargetCooldown(apiUrl: string, model: string, keyPo
   targetCooldowns.delete(cooldownTargetKey(apiUrl, model, keyPoolId));
 }
 
+export function clearFailoverEndpointPoolCooldown(apiUrl: string, keyPoolId: string): void {
+  endpointPoolCooldowns.delete(endpointPoolKey(apiUrl, keyPoolId));
+}
+
 export function resetFailoverTargetCooldownsForTesting(): void {
   targetCooldowns.clear();
+  endpointPoolCooldowns.clear();
   warnedFallbackProfileKeys.clear();
 }
 
@@ -429,16 +471,22 @@ export function buildFailoverCandidates<T extends FailoverTargetConfig>(
     return [primary];
   }
   const candidates: T[] = [primary];
-  const fallbackModels = parseOpenAICompatFallbackModels(
-    settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS,
-    primary.model,
-  );
-  for (const model of fallbackModels) {
+  // An explicit profile fallbackModels field (including []) takes precedence over the global list.
+  const primaryFallbacks = primary.profileFallbackModels !== undefined
+    ? primary.profileFallbackModels.filter((model) => model !== primary.model)
+    : parseOpenAICompatFallbackModels(settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS, primary.model);
+  for (const model of primaryFallbacks) {
     candidates.push({ ...primary, model });
   }
   const secondary = resolveOpenAICompatFallbackConfig(settings, primary);
   if (secondary) {
     candidates.push(secondary as T);
+    if (secondary.profileFallbackModels && secondary.profileFallbackModels.length > 0) {
+      for (const model of secondary.profileFallbackModels) {
+        if (model === secondary.model) continue;
+        candidates.push({ ...(secondary as T), model });
+      }
+    }
   }
   return candidates;
 }
@@ -551,6 +599,7 @@ export async function withFailoverPool<T extends FailoverTargetConfig, R>(
     try {
       const result = await run(candidate, { hasOtherHealthyTarget, isHopped: candKey !== initialKey });
       clearFailoverTargetCooldown(candidate.apiUrl, candidate.model, candPoolId);
+      clearFailoverEndpointPoolCooldown(candidate.apiUrl, candPoolId);
       return { result, candidate, hopped: candKey !== initialKey };
     } catch (error) {
       lastError = error;
@@ -568,7 +617,7 @@ export async function withFailoverPool<T extends FailoverTargetConfig, R>(
         onModelRefused?.(candidate, error);
       } else if (decision.scope === 'endpoint_pool') {
         skippedEndpointPools.add(candEndpointPool);
-        armFailoverTargetCooldown(candidate.apiUrl, candidate.model, candPoolId, decision.cooldownMs, decision.kind);
+        armFailoverEndpointPoolCooldown(candidate.apiUrl, candPoolId, decision.cooldownMs, decision.kind);
       } else {
         armFailoverTargetCooldown(candidate.apiUrl, candidate.model, candPoolId, decision.cooldownMs, decision.kind);
       }

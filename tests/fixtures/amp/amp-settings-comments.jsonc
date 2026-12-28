@@ -1,0 +1,12 @@
+{
+  // Amp settings are JSONC: comments and trailing commas are valid.
+  "$schema": "https://ampcode.com/cli-settings.schema.json",
+  "amp.notifications.enabled": false,
+  "amp.mcpServers": {
+    // My notes server.
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/home/alex/notes"],
+    },
+  },
+}

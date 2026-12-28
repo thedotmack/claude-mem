@@ -11,7 +11,7 @@ import { projectRoot } from './session-project.mjs';
 import { observationMediaFromMetadata } from '../media/feed.js';
 import { applySharedProjection, decorateSharedView, isSharedProjectionValue, sharedPublishedUrl } from './shared-projection.mjs';
 import { foldPortableSharedRows } from './shared-record-store.mjs';
-import { sharedRecordKey } from './shared-records.mjs';
+import { sharedRecordKey, sharedKindResolvesConflict } from './shared-records.mjs';
 import { isReviewStackKind } from '../../shared/review-stack.js';
 import { automaticReviewCards, automaticReviewSources } from './automatic-review-cards.js';
 import { requestEvidenceRefs } from './request-evidence-refs.mjs';
@@ -44,7 +44,7 @@ function sharedState(heads, diagnostics, revision) {
     const competing = group.filter(row => row.revision === winner.revision);
     records.set(key, winner);
     byKey.set(key, competing);
-    if (new Set(competing.map(row => row.hash)).size > 1) conflicts.push({
+    if (new Set(competing.map(row => row.hash)).size > 1 && !sharedKindResolvesConflict(winner.kind)) conflicts.push({
       kind: winner.kind, key: winner.key, revision: winner.revision, writers: [...new Set(competing.map(row => row.writer))].sort(),
     });
   }

@@ -27,6 +27,8 @@ export interface WorkViewOfferChoice {
   keptExistingPro: boolean
   /** The observer already writes memories on cmem.ai (GET /api/setup/state `hostedObserver`). */
   hostedObserver: boolean
+  /** This install belongs to a paid TeamBrain seat (GET /api/setup/state `teambrainSeat`). */
+  teambrainSeat?: boolean
 }
 
 /** What the offers depend on, read from the worker. */
@@ -58,7 +60,7 @@ export function cloudSyncOfferDue(facts: WorkViewOfferFacts): boolean {
  * provider. Not someone who kept an existing CMEM Pro or Cloud Sync plan, nor an observer already on cmem.ai.
  */
 export function hostedOfferPossible(choice: WorkViewOfferFacts['choice']): boolean {
-  return choice?.branch === 'go' && choice.memoryBilling === 'existing' && !choice.keptExistingPro && !choice.hostedObserver
+  return choice?.branch === 'go' && choice.memoryBilling === 'existing' && !choice.keptExistingPro && !choice.hostedObserver && !choice.teambrainSeat
 }
 
 /** The hosted offer, once Cloud Sync has carried the first memory. */
@@ -128,7 +130,7 @@ export function memorySyncedIn(state: unknown): boolean {
 /** The setup choice in GET /api/setup/state, when it has the fields the offers read. */
 export function offerChoiceIn(state: unknown): WorkViewOfferFacts['choice'] {
   if (!state || typeof state !== 'object') return null
-  const view = state as { choice?: unknown; installer?: { stage?: unknown } | null; hostedObserver?: unknown }
+  const view = state as { choice?: unknown; installer?: { stage?: unknown } | null; hostedObserver?: unknown; teambrainSeat?: unknown }
   const choice = view.choice
   if (!choice || typeof choice !== 'object') return null
   const { branch, memoryBilling, chosenAt, cloudSyncOffer } = choice as Record<string, unknown>
@@ -140,5 +142,6 @@ export function offerChoiceIn(state: unknown): WorkViewOfferFacts['choice'] {
     keptExistingPro: view.installer?.stage === 'go-kept-existing-pro',
     // An older worker does not say; it is not taken as hosted, as before.
     hostedObserver: view.hostedObserver === true,
+    ...(view.teambrainSeat === true ? { teambrainSeat: true } : {}),
   }
 }

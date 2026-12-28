@@ -27,7 +27,6 @@ async function createFixture(contentSessionId: string) {
       return row;
     },
     getCloudSync: () => undefined,
-    getChromaSync: () => undefined,
   };
   const manager = new SessionManager(dbManager as any);
   const broadcaster = {

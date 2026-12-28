@@ -1,19 +1,20 @@
 
 import { open, readdir } from "node:fs/promises";
-import { basename, extname, join, relative } from "node:path";
+import { basename, extname, join, normalize, relative } from "node:path";
 import { parseFilesBatch, formatFoldedView, qualifySymbolName, matchScore, docCommentSummary, type FoldedFile } from "./parser.js";
 import { detectLanguage } from "./language-map.js";
 import { logger } from "../../utils/logger.js";
+import { foldCase } from "../../shared/fold-case.js";
 
 const CODE_EXTENSIONS = new Set([
   ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts",
-  ".py", ".pyw",
+  ".py", ".pyw", ".pyi",
   ".go",
   ".rs",
   ".rb",
   ".java",
   ".cs",
-  ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh",
+  ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh", ".hxx",
   ".swift",
   ".kt", ".kts",
   ".php",
@@ -39,6 +40,9 @@ const IGNORE_DIRS = new Set([
 ]);
 
 const MAX_FILE_SIZE = 512 * 1024; 
+
+// Languages whose source spells an owner with `::` (`Store::reset`).
+const SCOPE_SEPARATOR_LANGUAGES = new Set(["cpp", "rust", "php"]);
 
 export interface SearchResult {
   foldedFiles: FoldedFile[];
@@ -128,6 +132,13 @@ async function safeReadFile(filePath: string): Promise<string | null> {
   }
 }
 
+// macOS can store a name decomposed: é as e plus an accent, 회 as separate letters.
+// A query has whole characters, so look for it in that spelling too. The stored one
+// stays, because "cafe" is found in a decomposed "café" only there.
+function pathIncludes(path: string, text: string): boolean {
+  return path.toLowerCase().includes(text) || foldCase(path).includes(foldCase(text));
+}
+
 export async function searchCodebase(
   rootDir: string,
   query: string,
@@ -150,10 +161,12 @@ export async function searchCodebase(
   const queryLower = query.toLowerCase();
   const queryParts = queryLower.split(/[\s_\-./]+/).filter(p => p.length > 0);
 
-  // C++ scope resolution names the same owners that native inline declarations
-  // expose with dots. Tokenize it for symbol scoring, leaving literal path and
-  // signature searches unchanged.
-  const cppQueryParts = queryParts.flatMap(part => part.split("::")).filter(Boolean);
+  // Scope resolution names the same owners that symbol names expose with dots.
+  // Tokenize it for symbol scoring, leaving literal path and signature searches
+  // unchanged.
+  const scopedQueryParts = queryParts.flatMap(part => part.split("::")).filter(Boolean);
+  const symbolPartsFor = (language: string | undefined): string[] =>
+    language && SCOPE_SEPARATOR_LANGUAGES.has(language) ? scopedQueryParts : queryParts;
 
   // Retain paths for the whole walk, but keep only one bounded batch of source
   // text. Language groups preserve the native parser's existing tie order.
@@ -162,8 +175,8 @@ export async function searchCodebase(
   const portablePattern = pattern?.replaceAll("\\", "/") ?? "";
   for await (const filePath of walkDir(rootDir, rootDir, 20)) {
     const relPath = relative(rootDir, filePath);
-    if (pattern && !relPath.toLowerCase().includes(pattern)
-      && !relPath.toLowerCase().replaceAll("\\", "/").includes(portablePattern)) continue;
+    if (pattern && !pathIncludes(relPath, pattern)
+      && !pathIncludes(relPath.replaceAll("\\", "/"), portablePattern)) continue;
     const group = options.skipSymbolExtraction ? "" : detectLanguage(relPath);
     if (!pathsByLanguage.has(group)) pathsByLanguage.set(group, []);
     pathsByLanguage.get(group)!.push(filePath);
@@ -216,7 +229,7 @@ export async function searchCodebase(
     const pathMatch = matchScore(relPath.toLowerCase(), queryParts);
     let fileHasMatch = pathMatch > 0;
     const fileSymbolMatches: SymbolMatch[] = [];
-    const symbolQueryParts = parsed.language === "cpp" ? cppQueryParts : queryParts;
+    const symbolQueryParts = symbolPartsFor(parsed.language);
 
     const checkSymbols = (symbols: typeof parsed.symbols, parent?: string) => {
       for (const sym of symbols) {
@@ -303,7 +316,7 @@ export async function searchCodebase(
   // Computed relevance first. Equal relevance falls back to the qualified
   // identity, so `Beta.run` keeps Beta's method ahead of `Alpha.run`.
   const qualifiedRank = (symbol: SymbolMatch): number => matchScore(symbol.symbolName.toLowerCase(),
-    parsedFiles.get(symbol.filePath)?.language === "cpp" ? cppQueryParts : queryParts);
+    symbolPartsFor(parsedFiles.get(symbol.filePath)?.language));
   matchingSymbols.sort((a, b) => (symbolScores.get(b)! - symbolScores.get(a)!) || (qualifiedRank(b) - qualifiedRank(a)));
 
   const trimmedSymbols = matchingSymbols.slice(0, maxResults);
@@ -315,16 +328,23 @@ export async function searchCodebase(
   // Path hits without a shown symbol are listed one line each, never folded,
   // because results go straight into an agent's context: a common word like
   // "store" or "worker" is a substring of hundreds of paths. Only literal
-  // substrings qualify; the fuzzy fallback stays for symbol names. Every
-  // literal hit scores the same on its full path, so rank by the file name:
-  // an exact name, then a name containing the query, then a directory hit.
+  // substrings qualify. Rank exact paths and names before scoring their parts.
+  // Otherwise the "ts" in "server.test.ts" can give another file's stem a
+  // higher score than the named file.
+  const queryName = foldCase(query);
+  const queryPath = normalize(queryName);
+  const nameParts = queryParts.map(foldCase);
   const matchingFiles: FileMatch[] = queryParts.length === 0 ? [] : [...parsedFiles.values()]
-    .filter(file => {
-      const pathLower = file.filePath.toLowerCase();
-      return !relevantFiles.has(file.filePath) && queryParts.every(part => pathLower.includes(part));
+    .filter(file => !relevantFiles.has(file.filePath) && queryParts.every(part => pathIncludes(file.filePath, part)))
+    .map(file => {
+      const path = foldCase(file.filePath);
+      const name = basename(path);
+      const stem = basename(path, extname(path));
+      const exact = path === queryPath ? 3 : name === queryName ? 2 : stem === queryName ? 1 : 0;
+      const storedStem = basename(file.filePath, extname(file.filePath)).toLowerCase();
+      return { file, exact, nameScore: Math.max(matchScore(stem, nameParts), matchScore(storedStem, queryParts)) };
     })
-    .map(file => ({ file, nameScore: matchScore(basename(file.filePath, extname(file.filePath)).toLowerCase(), queryParts) }))
-    .sort((a, b) => b.nameScore - a.nameScore)
+    .sort((a, b) => b.exact - a.exact || b.nameScore - a.nameScore)
     .slice(0, maxResults)
     .map(({ file }) => ({
       filePath: file.filePath,

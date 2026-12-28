@@ -1,11 +1,12 @@
 import { expect } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { removeTempDir } from './temp-dir.js';
 
 function seedContextDatabase(path: string): void {
   const store = new SessionStore(path);
@@ -101,6 +102,6 @@ export async function assertContextReadResponsive(options: { entry?: string; cwd
     if (child.exitCode === null) child.kill();
     await Promise.race([exited, delay(5_000)]);
     if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
-    rmSync(directory, { recursive: true, force: true });
+    await removeTempDir(directory);
   }
 }

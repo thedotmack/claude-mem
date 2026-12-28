@@ -161,7 +161,7 @@ describe('DatabaseManager after a busy-retry close', () => {
   it('gives both search indexes a live shutdown signal after reinitializing', async () => {
     spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue({
       ...SettingsDefaultsManager.getAllDefaults(),
-      CLAUDE_MEM_CHROMA_ENABLED: 'false',
+      CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
     });
     const signals: (AbortSignal | undefined)[] = [];
     spyOn(SessionSearch.prototype, 'configureToolUseIndex').mockImplementation(async (_enabled, signal) => {

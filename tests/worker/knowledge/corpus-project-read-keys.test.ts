@@ -6,7 +6,7 @@ import { CorpusBuilder } from '../../../src/services/worker/knowledge/CorpusBuil
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
-import type { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 
 let store: SessionStore;
 afterEach(() => store?.close());
@@ -40,20 +40,17 @@ function fixture() {
   add('private/feature', 'unadopted-child', 'private');
   add('private/deep', 'unadopted-grandchild', 'private/feature');
   const search = new SessionSearch(store.db);
-  const chroma = { queryChroma: async () => ({
-    ids: rows.map(row => row.id), distances: rows.map(() => 0.1),
-    metadatas: rows.map(row => ({ ...row, sqlite_id: row.id, doc_type: 'observation' })),
-  }) } as unknown as ChromaSync;
-  return { search, chroma, expected: [own, repo, worktree, adopted, deep].sort((a, b) => a - b) };
+  const vectors = fixedVectorSearch(rankedHits('observation', rows.map(row => row.id)));
+  return { search, vectors, expected: [own, repo, worktree, adopted, deep].sort((a, b) => a - b) };
 }
 
 describe('corpus project scope matches interactive memory retrieval', () => {
   for (const mode of ['filter-only', 'keyword', 'semantic', 'semantic-empty'] as const) {
     it(`keeps whole merge chains without crossing partial adoption (${mode})`, async () => {
-      const { search, chroma, expected } = fixture();
+      const { search, vectors, expected } = fixture();
       const query = mode === 'filter-only' ? undefined : 'needle';
-      const vector = mode.startsWith('semantic') ? chroma : null;
-      if (mode === 'semantic-empty') chroma.queryChroma = async () => ({ ids: [], distances: [], metadatas: [] });
+      const vector = mode.startsWith('semantic') ? vectors : null;
+      if (mode === 'semantic-empty') vectors.searchByMeaning = async () => [];
       const manager = new SearchManager(search, store, vector, new FormattingService(), new TimelineService());
       const interactive = await manager.search({ project: 'work', query, type: 'observations', format: 'json', limit: 50 });
       expect(interactive.observations.map((row: { id: number }) => row.id).sort((a: number, b: number) => a - b)).toEqual(expected);

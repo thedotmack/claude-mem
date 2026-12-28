@@ -449,6 +449,28 @@ describe('CloudSync page fairness', () => {
     });
   }
 
+  it('keeps same-session title edits in FIFO order across row ID 9 to 10 after a restart', async () => {
+    for (let i = 1; i <= 10; i++) {
+      mutation(i, { op: 'set_title', target: { memory_session_id: 'memory' }, fields: { custom_title: 'edit-' + i } });
+    }
+    db.run('DELETE FROM sync_outbox WHERE id < 9');
+    observation();
+    const offline = hub(() => new Response('offline', { status: 503 }));
+    const first = syncFor(offline.fetchImpl, { contentBatchSize: 1 });
+    await first.flush();
+    first.stop();
+    const online = hub();
+    await syncFor(online.fetchImpl, { contentBatchSize: 1 }).flush();
+    expect(online.pages[0].raw).toBe(offline.pages[0].raw);
+    const received = online.pages.flatMap(page => page.ops);
+    expect(replica(received)).toMatchObject({ sessions: [{ memory_session_id: 'memory', custom_title: 'edit-10' }] });
+    const titles = online.pages.flatMap(page => page.bodies)
+      .filter(body => body.mutation?.op === 'set_title')
+      .map(body => body.mutation?.fields?.custom_title);
+    expect(titles).toEqual(['edit-9', 'edit-10']);
+    expect(db.query('SELECT COUNT(*) AS n FROM sync_outbox').get()).toEqual({ n: 0 });
+  });
+
   it('runs forty title mutations without prerequisite inventory scans', async () => {
     db.transaction(() => {
       for (let index = 0; index < 40; index++) {

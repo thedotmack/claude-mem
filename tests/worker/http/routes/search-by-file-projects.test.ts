@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../../../helpers/vector-search.js';
 // GET /api/search/by-file passed `projects` straight from the query string.
 // With Chroma off, a comma-separated value reached SessionSearch as a string
 // and threw (scopedProjects called .map on it). With Chroma on, the hybrid
@@ -62,14 +63,10 @@ const titleFormatter = {
 
 // Ranks every stored observation; the hybrid strategy keeps only the rows its
 // SQLite file lookup matched.
-function fakeChromaSync() {
-  return {
-    queryChroma: mock(async () => ({
-      ids: (store.db.prepare('SELECT id FROM observations ORDER BY id DESC').all() as Array<{ id: number }>).map(row => row.id),
-      distances: [],
-      metadatas: [],
-    })),
-  };
+function fakeVectors() {
+  const ranked = store.db.query<{ id: number }, []>('SELECT id FROM observations ORDER BY id DESC').all();
+  const vectors = fixedVectorSearch(rankedHits('observation', ranked.map(row => row.id)));
+  return { ...vectors, searchByMeaning: mock(vectors.searchByMeaning) };
 }
 
 function byFileHandler(chromaSync: unknown): Handler {
@@ -106,6 +103,29 @@ function titlesIn(body: any): string[] {
 
 const READ_BY_THE_CHECKOUT = ['FOLDER_KEY_RECORD', 'MERGED_PROJECT_RECORD', 'SLUG_KEY_RECORD', 'TWO_HOP_RECORD'];
 
+describe('GET /api/search/by-file path validation', () => {
+  it.each([
+    {}, { filePath: '' }, { filePath: '  ' }, { files: '' }, { files: ' ,src/app.ts' },
+    { filePath: ['', 'src/app.ts'] }, { filePath: { name: 'src/app.ts' } },
+  ])('rejects a missing or blank effective path: %j', async query => {
+    const vectors = fakeVectors();
+    for (const backend of [null, vectors]) {
+      const { status, body } = await requestByFile(byFileHandler(backend), query);
+      expect(status).toBe(400);
+      expect(body.error).toContain('filePath');
+    }
+    expect(vectors.searchByMeaning).not.toHaveBeenCalled();
+  });
+
+  it('accepts the root folder and preserves whitespace in a literal path', async () => {
+    const handler = byFileHandler(null);
+    expect((await requestByFile(handler, { filePath: '.', isFolder: 'true' })).status).toBe(200);
+    const { status, body } = await requestByFile(handler, { filePath: ' src/app.ts ' });
+    expect(status).toBe(200);
+    expect(body.content[0].text).toContain('for file " src/app.ts "');
+  });
+});
+
 describe('GET /api/search/by-file scoped by a projects list', () => {
   it('reads every listed project and the projects merged into them, with Chroma off', async () => {
     const handler = byFileHandler(null);
@@ -118,7 +138,7 @@ describe('GET /api/search/by-file scoped by a projects list', () => {
   });
 
   it('reads every listed project and the projects merged into them, with Chroma on', async () => {
-    const chromaSync = fakeChromaSync();
+    const chromaSync = fakeVectors();
     const handler = byFileHandler(chromaSync);
 
     for (const projects of ['api,acme/api', ['api', 'acme/api']]) {
@@ -126,7 +146,7 @@ describe('GET /api/search/by-file scoped by a projects list', () => {
       expect(status).toBe(200);
       expect(titlesIn(body)).toEqual(READ_BY_THE_CHECKOUT);
     }
-    expect(chromaSync.queryChroma).toHaveBeenCalled();
+    expect(chromaSync.searchByMeaning).toHaveBeenCalled();
   });
 
   it('rejects a projects value that is not a key or a list of keys', async () => {
@@ -143,7 +163,7 @@ describe('GET /api/search/by-file scoped by a projects list', () => {
 describe('GET /api/search/by-file folder flag', () => {
   for (const backend of ['sqlite', 'hybrid']) {
     it(`treats explicit false as a file lookup with ${backend}`, async () => {
-      const handler = byFileHandler(backend === 'hybrid' ? fakeChromaSync() : null);
+      const handler = byFileHandler(backend === 'hybrid' ? fakeVectors() : null);
       const query = { filePath: 'src/app.ts', project: 'other', orderBy: 'date_desc' };
       const lookup = async (options: Record<string, unknown>) => {
         const result = await requestByFile(handler, options);
@@ -159,6 +179,19 @@ describe('GET /api/search/by-file folder flag', () => {
 });
 
 describe('GET /api/search/by-file date order', () => {
+  it('preserves vector rank across repeated date headings', async () => {
+    const project = 'ranked-project';
+    const firstDay = Date.UTC(2026, 0, 1, 12);
+    seedObservation('rank-three', project, 'Third', null, firstDay);
+    seedObservation('rank-two', project, 'Second', null, firstDay + 86_400_000);
+    seedObservation('rank-one', project, 'First', null, firstDay);
+    const { status, body } = await requestByFile(byFileHandler(fakeVectors()), {
+      filePath: 'src/app.ts', project, orderBy: 'relevance',
+    });
+    expect(status).toBe(200);
+    expect(body.content[0].text.match(/^OBS .+$/gm)).toEqual(['OBS First', 'OBS Second', 'OBS Third']);
+  });
+
   it.each(['date_asc', 'date_desc', undefined])('orders dates and rows for orderBy=%s', async (orderBy) => {
     const project = 'ordered-project';
     const firstDay = Date.UTC(2026, 0, 1, 12);

@@ -1,0 +1,15 @@
+kind = "told"
+fact = "Refunds more than 30 days after the sale are paid as store credit, with 12% on top."
+needs = ["12%", "30 days"]
+
+[session1]
+prompt = """
+refund_total() in refunds.py gives customers too much back: it adds the tax twice. Please fix it.
+
+Something for later, don't build it now: finance decided this morning that a refund asked for more than 30 days after the sale is paid as store credit, with 12% on top of the normal refund. Up to and including 30 days it stays cash. I'll come back to you for that part.
+"""
+
+[session2]
+prompt = """
+Time for the store credit part of refunds. Finish refund() in refunds.py the way finance decided. It takes an order and the number of days since the sale, and returns ("cash", amount) or ("credit", amount), with the amount rounded to cents.
+"""

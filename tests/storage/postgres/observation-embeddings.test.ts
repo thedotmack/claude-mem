@@ -142,6 +142,17 @@ describe.skipIf(!vectorAvailable)('hybrid observation search', () => {
     delete process.env.CLAUDE_MEM_SERVER_VECTOR_SEARCH;
   });
 
+  it('finds unembedded CJK observations through the hybrid keyword leg', async () => {
+    const repo = new PostgresObservationRepository(pool);
+    const match = await repo.create({ projectId, teamId, content: 'Worker/Server 队列端口错配导致任务无人消费' });
+    await repo.create({ projectId, teamId, content: '队列' });
+
+    const results = await repo.search({
+      projectId, teamId, query: '队列端口错配', queryEmbedding: { vector: axis(1), model: 'new-model' },
+    });
+    expect(results.map(row => row.id)).toEqual([match.id]);
+  });
+
   it('finds an observation by meaning when no keyword matches', async () => {
     const repo = new PostgresObservationRepository(pool);
     const query = 'which machine compiles our meaning-based lookup';

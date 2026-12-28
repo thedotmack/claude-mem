@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'bun:test';
+import { beforeEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { extractPriorMessages } from '../../src/services/context/ObservationCompiler.js';
 import { renderPreviouslySection } from '../../src/services/context/sections/PreviouslyRenderer.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { _resetRedactionConfigCache } from '../../src/utils/redaction.js';
 
 function line(...text: string[]) {
@@ -23,6 +24,8 @@ function fixture(lines: string[], run: (path: string) => void) {
 }
 
 describe('prior-session context privacy', () => {
+  beforeEach(() => { ModeManager.getInstance().loadMode('code'); });
+
   it('removes private blocks across text parts before rendering the previous reply', () => {
     fixture([line('Public answer. <private>hidden', ' value</private> Public conclusion.')], path => {
       const prior = extractPriorMessages(path);

@@ -178,6 +178,39 @@ describe('OpenRouter secret stream', () => {
     }
   });
 
+  it('ignores a keepalive chunk model when a later content chunk names the served model', async () => {
+    installFetch(streamScript([
+      sse({ id: 'chatcmpl-keepalive', object: 'chat.completion.chunk', created: 0, model: 'keepalive', choices: [] }),
+      delta('<observation/>'),
+      // The frames after the content chunk name no model, so only the content chunk can supply it.
+      sse({ id: 'gen-1', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
+      sse({ id: 'gen-1', choices: [], usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 } }),
+      done,
+    ]));
+    const result = await new TestOpenRouterProvider().runQuery();
+    expect(result.servedModel).toBe('served/model');
+  });
+
+  it('ignores a keepalive chunk model when a later usage chunk names the served model', async () => {
+    installFetch(streamScript([
+      sse({ id: 'chatcmpl-keepalive', object: 'chat.completion.chunk', created: 0, model: 'keepalive', choices: [] }),
+      usage(),
+      done,
+    ]));
+    const result = await new TestOpenRouterProvider().runQuery();
+    expect(result.servedModel).toBe('served/model');
+  });
+
+  it('keeps a keepalive chunk model as a fallback when no later chunk supplies a model', async () => {
+    installFetch(streamScript([
+      sse({ id: 'chatcmpl-keepalive', object: 'chat.completion.chunk', created: 0, model: 'keepalive', choices: [] }),
+      sse({ id: 'chatcmpl-keepalive', choices: [{ index: 0, delta: { content: '<observation/>' }, finish_reason: 'stop' }] }),
+      done,
+    ]));
+    const result = await new TestOpenRouterProvider().runQuery();
+    expect(result.servedModel).toBe('keepalive');
+  });
+
   it('silence after output started trips the idle timer once and is never resent', async () => {
     timers = trackLiveTimers();
     const mock = installFetch(streamScript([delta('<observation>half'), { hang: true }]));

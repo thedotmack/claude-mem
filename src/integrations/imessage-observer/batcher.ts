@@ -12,6 +12,7 @@
  * docs/architecture/observer-lifecycle.md). The batcher is pure and takes the
  * clock as an argument, so tests drive it without timers.
  */
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { cleanMessageText } from './transcript.js';
 import type { ObserverEvent } from './types.js';
 
@@ -86,7 +87,7 @@ const REACTION_WORDS: Record<string, string> = {
  */
 function quote(text: string): string {
   const flat = cleanMessageText(text).replace(/\s+/g, ' ').trim();
-  return flat.length > 80 ? flat.slice(0, 77) + '...' : flat;
+  return flat.length > 80 ? retainTextHeadTail(flat, 77, 0).head + '...' : flat;
 }
 
 function reactionText(verb: string, target: WindowEntry): string {

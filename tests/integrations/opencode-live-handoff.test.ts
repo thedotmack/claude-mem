@@ -119,3 +119,25 @@ test('a refused POST is not re-sent after worker recovery', async () => {
     globalThis.setTimeout = originalSetTimeout;
   }
 });
+
+test('OpenCode capture POSTs opt out of connection reuse, so a lost reply cannot resend them', async () => {
+  const originalFetch = globalThis.fetch;
+  const posts: Array<{ route: string; keepalive: boolean | undefined }> = [];
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push({ route: new URL(String(url)).pathname, keepalive: init.keepalive });
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+  try {
+    const core = createCore({ directory: '/work/no-replay' });
+    await core.captureUserPrompt('no-replay', 'prompt');
+    await core.captureTool({ tool: 'read', sessionID: 'no-replay', output: 'result' });
+    await core.captureSummary('no-replay', { lastAssistantMessage: 'summary' });
+    assert.deepEqual(posts, [
+      { route: '/api/sessions/init', keepalive: false },
+      { route: '/api/sessions/observations', keepalive: false },
+      { route: '/api/sessions/summarize', keepalive: false },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

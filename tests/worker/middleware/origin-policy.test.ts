@@ -10,6 +10,7 @@ import {
   parseAllowedOriginsSetting,
   type WorkerOriginPolicy,
 } from '../../../src/services/worker/http/middleware.js';
+import { isSameHostOrigin } from '../../../src/services/worker/http/origin-policy.js';
 import { Server } from '../../../src/services/server/Server.js';
 
 // plan-23 step 4: same-host origins and an explicit allowlist for CORS, plus a
@@ -247,6 +248,23 @@ describe('browser deletes', () => {
     expect(isOwnPageOrigin('http://localhost:3000', 'localhost:37777', defaultPolicy)).toBe(false);
     expect(isOwnPageOrigin('http://localhost:37777', undefined, defaultPolicy)).toBe(false);
     expect(isOwnPageOrigin('not a url', 'localhost:37777', defaultPolicy)).toBe(false);
+  });
+
+  it('normalizes default ports and rejects non-origin or malformed Host inputs', () => {
+    expect(isSameHostOrigin('http://192.168.1.20:80', '192.168.1.20:80')).toBe(true);
+    expect(isSameHostOrigin('http://192.168.1.20', '192.168.1.20:80')).toBe(true);
+    expect(isSameHostOrigin('https://mybox.local:443', 'mybox.local:443')).toBe(true);
+    expect(isSameHostOrigin('https://mybox.local', 'mybox.local:443')).toBe(true);
+    expect(isSameHostOrigin('http://192.168.1.20:80', '192.168.1.20:443')).toBe(false);
+    expect(isSameHostOrigin('ftp://192.168.1.20:37777', '192.168.1.20:37777')).toBe(false);
+    expect(isSameHostOrigin('http://user@192.168.1.20:37777', '192.168.1.20:37777')).toBe(false);
+    expect(isSameHostOrigin('http://192.168.1.20:37777/path', '192.168.1.20:37777')).toBe(false);
+    expect(isSameHostOrigin('http://192.168.1.20:37777', '192.168.1.20:37777/path')).toBe(false);
+
+    expect(isOwnPageOrigin('http://192.168.1.20', '192.168.1.20:80', defaultPolicy)).toBe(true);
+    expect(isOwnPageOrigin('http://localhost:37777/path', 'localhost:37777', defaultPolicy)).toBe(false);
+    expect(isOwnPageOrigin('http://user@localhost:37777', 'localhost:37777', defaultPolicy)).toBe(false);
+    expect(isOwnPageOrigin('http://localhost:37777', '127.0.0.1:37777/evil', defaultPolicy)).toBe(false);
   });
 });
 

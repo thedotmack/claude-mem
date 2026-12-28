@@ -46,7 +46,6 @@ async function startSaveHarness(exclusions: string): Promise<SaveHarness> {
   app.use(express.json());
   const databaseManager = {
     getSessionStore: () => store,
-    getChromaSync: () => null,
     getCloudSync: () => null,
   } as unknown as DatabaseManager;
   new MemoryRoutes(databaseManager, 'fixture-project').setupRoutes(app);

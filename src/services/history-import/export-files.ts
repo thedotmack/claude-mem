@@ -14,7 +14,7 @@ export interface ExportFile {
 const CHAT_FILE = /^conversations(?:[-_]\d+)?\.json$/;
 const NATIVE_FILE = /^[^/]+\.jsonl$/i;
 const PROJECT_FILE = /^projects\/[\w-]+\.json$/;
-// Memory bounds, not measurements: every selected file is buffered and parsed in memory before
+// Memory bounds, not measurements: every selected file is parsed in memory before
 // replay, so these cap what one import can hold (abuse protection against a huge or crafted
 // export, such as a ZIP bomb). Hitting one stops the import with an error naming what to select.
 const MAX_FILE_BYTES = 256 * 1024 * 1024;
@@ -40,32 +40,59 @@ function checkSize(bytes: number, remaining: number): void {
 // Count actual bytes as well as the declared size. A changed file or corrupt
 // compressed entry cannot exceed the budget between the size check and JSON.parse.
 async function parseFile(name: string, stream: Readable, remaining: number): Promise<{file: ExportFile; bytes: number}> {
-  const chunks: Buffer[] = [];
+  const jsonl = /\.jsonl$/i.test(name);
+  let chunks: Buffer[] = [];
   let bytes = 0;
+  const value: unknown[] = [];
+  let skippedLines = 0;
+  let firstLine = true;
+  const parseLine = (buffer: Buffer) => {
+    let line = buffer.toString('utf8');
+    if (firstLine) line = line.replace(/^\uFEFF/, '');
+    firstLine = false;
+    if (!line.trim()) return;
+    try {
+      value.push(JSON.parse(line));
+    } catch {
+      skippedLines++;
+    }
+  };
   for await (const chunk of stream) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     bytes += buf.byteLength;
     checkSize(bytes, remaining);
-    chunks.push(buf);
+    if (!jsonl) {
+      chunks.push(buf);
+      continue;
+    }
+    // Keep only an unfinished line's bytes alongside the parsed records. Scan
+    // each incoming chunk once, and assemble a long line only when it ends.
+    // Decoding after assembly also preserves UTF-8 split across read windows.
+    let start = 0;
+    let newline = buf.indexOf(10);
+    while (newline !== -1) {
+      const tail = buf.subarray(start, newline);
+      if (chunks.length) {
+        chunks.push(tail);
+        parseLine(Buffer.concat(chunks));
+        chunks = [];
+      } else {
+        parseLine(tail);
+      }
+      start = newline + 1;
+      newline = buf.indexOf(10, start);
+    }
+    if (start < buf.length) chunks.push(buf.subarray(start));
   }
-  const raw = Buffer.concat(chunks, bytes).toString('utf8').replace(/^\uFEFF/, '');
   // JSON.parse messages on newer runtimes can contain fragments of private chats, so none is rethrown.
-  if (/\.jsonl$/i.test(name)) {
+  if (jsonl) {
     // A transcript copied while its session was live can end in a half-written line.
     // Skip and count each line that does not parse; a file with no parseable line is not a transcript.
-    const value: unknown[] = [];
-    let skippedLines = 0;
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        value.push(JSON.parse(line));
-      } catch {
-        skippedLines++;
-      }
-    }
+    if (chunks.length) parseLine(Buffer.concat(chunks));
     if (!value.length && skippedLines) throw new Error(`Invalid JSON in ${name}.`);
     return { file: skippedLines ? { name, value, skippedLines } : { name, value }, bytes };
   }
+  const raw = Buffer.concat(chunks, bytes).toString('utf8').replace(/^\uFEFF/, '');
   try {
     return { file: { name, value: JSON.parse(raw) }, bytes };
   } catch {

@@ -1,7 +1,7 @@
 
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from 'fs';
 import { dirname, join } from 'path';
-import { paths } from '../shared/paths.js';
+import { ensurePrivateDir, paths } from '../shared/paths.js';
 import { emitDiagnostic } from '../shared/hook-io.js';
 import { readJsonFileWithBom } from '../shared/atomic-json.js';
 import { settingsTarget } from '../shared/settings-document.js';
@@ -26,9 +26,6 @@ export type Component =
   | 'AWARENESS'
   | 'BACKUP'
   | 'BRANCH'
-  | 'CHROMA'
-  | 'CHROMA_MCP'
-  | 'CHROMA_SYNC'
   | 'CLAUDE_MD'
   | 'CLOUD_SYNC'
   | 'CONFIG'
@@ -46,6 +43,8 @@ export type Component =
   | 'HTTP'
   | 'IMPORT'
   | 'INGEST'
+  | 'GBRAIN'
+  | 'HINDSIGHT'
   | 'NOTION'
   | 'OAUTH'
   | 'OMP'
@@ -53,6 +52,7 @@ export type Component =
   | 'OPENCODE'
   | 'PARSER'
   | 'PROCESS'
+  | 'PROJECT_MODE'
   | 'PROJECT_NAME'
   | 'QUEUE'
   | 'REDACT'
@@ -69,6 +69,7 @@ export type Component =
   | 'TELEGRAM'
   | 'TRANSCRIPT'
   | 'WINDSURF'
+  | 'WIRE'
   | 'WORKER';
 
 interface LogContext {
@@ -150,8 +151,11 @@ class Logger {
     try {
       const logsDir = paths.logsDir();
 
+      // Logs hold absolute paths and captured tool output, so the directory is
+      // created owner-only like the data directory (ensurePrivateDir). On
+      // Windows this is just the mkdir; the profile ACL bounds the folder.
       if (!existsSync(logsDir)) {
-        mkdirSync(logsDir, { recursive: true });
+        ensurePrivateDir(logsDir);
       }
 
       this.logFilePath = join(logsDir, `claude-mem-${date}.log`);
@@ -445,7 +449,7 @@ class Logger {
       }
     }
 
-    const logLine = `[${timestamp}] [${levelStr}] [${componentStr}] ${correlationStr}${escapeLineBreaks(message)}${contextStr}${dataStr}`;
+    const logLine = redactWireClientKeys(`[${timestamp}] [${levelStr}] [${componentStr}] ${correlationStr}${escapeLineBreaks(message)}${contextStr}${dataStr}`);
 
     if (this.logFilePath) {
       try {
@@ -527,6 +531,24 @@ class Logger {
   failure(component: Component, message: string, context?: LogContext, data?: any): void {
     this.error(component, `✗ ${message}`, context, data);
   }
+}
+
+/**
+ * The wire gateway's client keys never reach a log (plan Phase 16): a
+ * shared gateway's base URL carries one as `/k/<key>/`, and the key itself is
+ * `cmw_` + 43 base64url characters. Only that exact shape is matched (with no
+ * key character on either side), so an ordinary path such as
+ * `/Users/k/project/a.ts` or a name such as `cmw_helper_function` is left
+ * alone. Applied to every line, whatever logged it, as the last step before it
+ * is written. (The gateway's own refusal logs redact any `/k/<segment>`,
+ * mistyped keys included: shared-admission.ts redactClientKeyPaths.)
+ */
+const WIRE_CLIENT_KEY_SHAPE = '(?<![A-Za-z0-9_-])cmw_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])';
+const WIRE_CLIENT_KEY_PATH_PATTERN = new RegExp(`/k/${WIRE_CLIENT_KEY_SHAPE}`, 'g');
+const WIRE_CLIENT_KEY_PATTERN = new RegExp(WIRE_CLIENT_KEY_SHAPE, 'g');
+export function redactWireClientKeys(line: string): string {
+  if (!line.includes('cmw_')) return line;
+  return line.replace(WIRE_CLIENT_KEY_PATH_PATTERN, '/k/[REDACTED]').replace(WIRE_CLIENT_KEY_PATTERN, 'cmw_[REDACTED]');
 }
 
 export const logger = new Logger();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import type { ContextReadReply, ContextReadRequest } from '../../src/services/context/ContextReadProtocol.ts';
-import { ContextReadTimeoutError, ContextReadWorkerClient } from '../../src/services/context/ContextReadWorkerClient.ts';
+import { ContextReadPausedError, ContextReadTimeoutError, ContextReadWorkerClient } from '../../src/services/context/ContextReadWorkerClient.ts';
 
 /**
  * A context-read thread stand-in. `silent` accepts a message and never
@@ -70,8 +70,9 @@ describe('context reader deadlines', () => {
     const first = rejectionOf(reader.readKeys(['a']));
     const second = rejectionOf(reader.readKeys(['b']));
     const [firstError, secondError] = await Promise.all([first, second]);
-    expect(firstError.message).toBe('Context reader timed out after 40ms');
-    expect(secondError.message).toBe('Context reader timed out after 40ms');
+    expect(firstError.message).toContain('Context reader timed out after 40ms');
+    expect(firstError.message).toContain('(method=readKeys, queued=0ms');
+    expect(secondError.message).toBe(firstError.message);
     expect(workers).toHaveLength(1);
     expect(workers[0].terminateCalls).toBe(1);
     expect(workers[0].messages.map(message => message.method)).toEqual(['readKeys', 'readKeys']);
@@ -107,7 +108,8 @@ describe('context reader deadlines', () => {
     const error = await stuck;
     expect(error).toBeInstanceOf(ContextReadTimeoutError);
     const timeout = error as ContextReadTimeoutError;
-    expect(timeout.message).toBe('Context reader timed out after 300ms');
+    expect(timeout.message).toContain('Context reader timed out after 300ms');
+    expect(timeout.message).toContain('(method=workState,');
     expect(timeout.method).toBe('workState');
     expect(timeout.queuedMs).toBeGreaterThanOrEqual(100);
     expect(timeout.runningMs).toBeGreaterThanOrEqual(100);
@@ -115,6 +117,43 @@ describe('context reader deadlines', () => {
     expect(workers[0].terminateCalls).toBe(1);
     expect(reported).toEqual([timeout]);
 
+    await reader.close();
+  });
+
+  it('pauses only the method whose timed-out reads still run, and resumes it when one finishes (#7399)', async () => {
+    const finishThread: Array<() => void> = [];
+    let opened = 0;
+    const reader = new ContextReadWorkerClient({
+      requestTimeoutMs: 40,
+      terminateTimeoutMs: 10,
+      createWorker: () => {
+        opened += 1;
+        const worker = new ScriptedWorker(opened <= 2 ? 'silent' : 'reply', true);
+        // terminate() settles only when the thread's SQLite statement ends.
+        if (opened <= 2) worker.terminate = () => new Promise(resolve => finishThread.push(() => resolve(0)));
+        return worker;
+      },
+    });
+    const search = () => reader.searchObservations('slow', {});
+
+    expect(await rejectionOf(search())).toBeInstanceOf(ContextReadTimeoutError);
+    expect(await rejectionOf(search())).toBeInstanceOf(ContextReadTimeoutError);
+    // Past terminateTimeoutMs the client stops waiting, but both threads still run.
+    await new Promise(resolve => setTimeout(resolve, 40));
+    for (let attempt = 0; attempt < 5; attempt++) {
+      expect(await rejectionOf(search())).toBeInstanceOf(ContextReadPausedError);
+    }
+    expect(opened).toBe(2);
+
+    // Session context does not depend on the slow searches.
+    await expect(reader.readKeys(['a'])).resolves.toEqual(['replaced']);
+    expect(await rejectionOf(search())).toBeInstanceOf(ContextReadPausedError);
+    expect(opened).toBe(3);
+
+    finishThread[0]();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await expect(search()).resolves.toEqual(['replaced'] as never);
+    expect(opened).toBe(3);
     await reader.close();
   });
 

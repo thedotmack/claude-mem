@@ -45,7 +45,7 @@ describe('nullable memory item updates', () => {
     const repo = new MemoryItemsRepository(db);
     const item = repo.create({ projectId: project.id, kind: 'manual', type: 'note', title: 'old', narrative: 'keep', facts: ['fact'], metadata: { source: 'manual' } });
     let patchHandler: any;
-    const app = { get() {}, post() {}, patch(path: string, ...handlers: any[]) { if (path === '/v1/memories/:id') patchHandler = handlers.at(-1); } };
+    const app = { use() {}, get() {}, post() {}, patch(path: string, ...handlers: any[]) { if (path === '/v1/memories/:id') patchHandler = handlers.at(-1); } };
     new ServerV1Routes({ getDatabase: () => db }).setupRoutes(app as any);
     let response: any;
     const res = { json(value: unknown) { response = value; }, status() { return this; } };
@@ -58,7 +58,7 @@ describe('nullable memory item updates', () => {
     db = new Database(':memory:');
     const project = new ProjectsRepository(db).create({ name: 'project' });
     const handlers = new Map<string, any>();
-    const app = { get() {}, post(path: string, ...callbacks: any[]) { handlers.set(path, callbacks.at(-1)); }, patch(path: string, ...callbacks: any[]) { handlers.set(path, callbacks.at(-1)); } };
+    const app = { use() {}, get() {}, post(path: string, ...callbacks: any[]) { handlers.set(path, callbacks.at(-1)); }, patch(path: string, ...callbacks: any[]) { handlers.set(path, callbacks.at(-1)); } };
     new ServerV1Routes({ getDatabase: () => db }).setupRoutes(app as any);
     let status: number; let response: any;
     const res = { json(value: unknown) { response = value; }, status(value: number) { status = value; return this; } };
@@ -83,7 +83,7 @@ describe('nullable memory item updates', () => {
     // the public creation check. An unrelated edit does not clear content.
     const item = repo.create({ projectId: project.id, kind: 'manual', type: 'note' });
     let patchHandler: any;
-    const app = { get() {}, post() {}, patch(path: string, ...handlers: any[]) { if (path === '/v1/memories/:id') patchHandler = handlers.at(-1); } };
+    const app = { use() {}, get() {}, post() {}, patch(path: string, ...handlers: any[]) { if (path === '/v1/memories/:id') patchHandler = handlers.at(-1); } };
     new ServerV1Routes({ getDatabase: () => db }).setupRoutes(app as any);
     let status = 200; let response: any;
     const res = { json(value: unknown) { response = value; }, status(value: number) { status = value; return this; } };

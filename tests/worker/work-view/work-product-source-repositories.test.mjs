@@ -36,3 +36,35 @@ test('repository evidence from another tool call does not fill an unassigned com
     push(2, FIRST, 'owner/first'), push(3, SECOND, 'owner/second')]);
   assert.equal(products.find(product => product.sha === UNKNOWN).url, undefined);
 });
+
+test('branch evidence respects the commit cutoff and retains every exact head', () => {
+  const commit = (sha, atEpoch) => ({ kind: 'commit', sha, atEpoch, branch: 'feature' });
+  const history = [
+    push(8, '1111112', 'owner/new'), push(3, FIRST, 'owner/old'),
+    push(10, '1111113', 'owner/new'), push(6, '1111114', 'owner/other'),
+  ];
+  for (const pushes of [history, [...history].reverse()]) {
+    const products = mergeProducts([...pushes, commit(FIRST, 2), commit(SECOND, 6), commit(UNKNOWN, 10), commit('ddddddd', 11)]);
+    const repo = sha => products.find(product => product.sha === sha).repo;
+    assert.equal(repo(FIRST), 'owner/old');
+    assert.equal(repo(SECOND), undefined);
+    assert.equal(repo(UNKNOWN), 'owner/new');
+    assert.equal(repo('ddddddd'), undefined);
+  }
+});
+
+test('repeated pushes to one branch take bounded repository reads per product', () => {
+  let reads = 0;
+  const count = 200;
+  const commits = Array.from({ length: count }, (_, i) => ({
+    kind: 'commit', branch: 'feature', sha: i.toString(16).padStart(8, '0'), atEpoch: i,
+  }));
+  const pushes = commits.map(({ atEpoch }) => ({
+    kind: 'branch', branch: 'feature', atEpoch,
+    get repo() { reads++; return 'owner/repo'; },
+  }));
+  const products = mergeProducts([commits, pushes], 2 * count);
+  assert.equal(products.length, count + 1);
+  assert.ok(products.every(product => product.repo === 'owner/repo'));
+  assert.ok(reads < 20 * count, `read push destinations ${reads} times`);
+});

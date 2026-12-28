@@ -1,0 +1,3 @@
+runs/
+__pycache__/
+!tasks/**/*.log

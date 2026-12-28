@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "claude-mem": {
+      "command": "${PLUGIN_ROOT}/scripts/mcp-launcher.sh",
+      "args": [],
+      "env": {}
+    }
+  }
+}

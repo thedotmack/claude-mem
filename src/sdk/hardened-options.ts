@@ -49,7 +49,8 @@
 
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { ensureObserverSessionsDir } from '../shared/paths.js';
-import { recordObserverToolAttempt } from '../utils/observer-audit.js';
+import { CLAUDE_EFFORTS, parseClaudeEffort, type ClaudeEffort } from '../ui/provider-options.js';
+import { recordObserverToolAttempt, type ObserverToolAttempt } from '../utils/observer-audit.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -97,6 +98,11 @@ export const OBSERVER_DISALLOWED_TOOLS = [
  *
  * ListAgents rides along because it is how a session finds peers to address.
  * Denying the send while leaving discovery open is half a boundary.
+ *
+ * The deny-list only covers what the Observer sends. Claude Code also gives
+ * every session an inbox, and a message another session drops in it starts a
+ * turn whose reply can be stored as a memory of the wrong work (#6350).
+ * `crossSessionInbound: 'refuse'` in buildHardenedSdkOptions closes that side.
  */
 
 /**
@@ -150,6 +156,22 @@ export function resolveObserverThinkingOption(raw: string | undefined): Observer
 }
 
 /**
+ * An effort setting as the level to send (#8040). Unlike thinking, effort has
+ * no shipped default: unset sends nothing and the model's own level applies.
+ * An unrecognized value is treated as unset, with a warn.
+ */
+export function resolveClaudeEffort(
+  raw: string | undefined,
+  setting: 'CLAUDE_MEM_OBSERVER_EFFORT' | 'CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT',
+): ClaudeEffort | undefined {
+  const effort = parseClaudeEffort(raw);
+  if (!effort && String(raw ?? '').trim()) {
+    logger.warn('SDK', `Ignoring unrecognized ${setting} value "${raw}"; sending no effort (supported: ${CLAUDE_EFFORTS.join(' | ')})`);
+  }
+  return effort;
+}
+
+/**
  * Fixed session titles (#6503). Without a title, the Claude Code CLI sends a
  * second /v1/messages request on each new session to name it from the first
  * prompt. These sessions are internal (claude-mem excludes the
@@ -159,18 +181,20 @@ export function resolveObserverThinkingOption(raw: string | undefined): Observer
 export const SDK_SESSION_TITLES: Record<HardenedSdkOptionsInput['source'], string> = {
   Observer: 'claude-mem observer',
   KnowledgeAgent: 'claude-mem knowledge agent',
+  TopOfMind: 'claude-mem top of mind',
+  MyWork: 'claude-mem card summary',
 };
 
 export interface HardenedSdkOptionsInput {
   /** Which call site is constructing options — flows into audit entries. */
-  source: 'Observer' | 'KnowledgeAgent';
+  source: ObserverToolAttempt['source'];
   /** Identifiers carried into the audit log for post-incident correlation. */
   sessionDbId?: number;
   contentSessionId?: string;
   project?: string;
 
   /**
-   * Observer thinking policy (#4732). Only honored for `source: 'Observer'` —
+   * Observer thinking policy (#4732). Honored for every source but one:
    * KnowledgeAgent leaves thinking to the CLI, whatever this says. Defaults
    * to `disabled` when the caller passes nothing, preserving the shipped
    * behavior for Anthropic-native endpoints; an always-thinking gateway
@@ -179,6 +203,14 @@ export interface HardenedSdkOptionsInput {
    * provider strips the param itself after one such rejection.
    */
   thinking?: ObserverThinkingOption;
+
+  /**
+   * Effort level (#8040), sent for whichever source passes one; absent sends
+   * nothing. `xhigh` and `max` go out as `high` while Haiku thinking is pinned
+   * off. Set only from claude-mem's own settings, never from
+   * CLAUDE_CODE_EFFORT_LEVEL (#2357).
+   */
+  effort?: Options['effort'];
 
   // Pass-through fields the caller still owns:
   model: string;
@@ -191,8 +223,28 @@ export interface HardenedSdkOptionsInput {
   cwd?: string;
   abortController?: AbortController;
   resume?: string;
+  /**
+   * With `resume` only: start a new session from the resumed one instead of
+   * continuing it (Agent SDK `forkSession`, "Use with `resume`"). Top of mind
+   * forks each prompt's question from its primed corpus session.
+   */
+  forkSession?: boolean;
+  /**
+   * The child's prompt cache lifetime (Settings `promptCacheTtl`). Unset keeps
+   * the automatic choice: 1 hour on a Claude plan, 5 minutes on an API key.
+   * It goes into this child's own --settings, the only place Settings reach a
+   * locked-down child.
+   */
+  promptCacheTtl?: '5m' | '1h';
   /** SDK SpawnFactory — typed via the SDK's own Options field. */
   spawnClaudeCodeProcess?: Options['spawnClaudeCodeProcess'];
+  /**
+   * System framing for the observer generation. KnowledgeAgent and one-turn
+   * helpers leave this unset; the observer passes its fixed instructions so a
+   * summary request is not read as an instruction from the observed session
+   * (#7041).
+   */
+  systemPrompt?: Options['systemPrompt'];
 }
 
 function normalizeModelForThinking(model: string): string {
@@ -246,7 +298,7 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     };
   };
 
-  const thinking = input.source === 'Observer' && input.thinking !== 'omit'
+  const thinking = input.source !== 'KnowledgeAgent' && input.thinking !== 'omit'
     ? input.thinking ?? { type: 'disabled' as const }
     : undefined;
   // Claude Code 2.1.337 sends adaptive thinking for Haiku 5.5 even with
@@ -254,6 +306,10 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
   // clear_thinking edit. The body override keeps thinking explicitly disabled
   // on the wire. Both settings belong to this child, outside the inherited env.
   const pinHaikuThinking = thinking?.type === 'disabled' && shouldPinHaikuThinking(input.model, input.env);
+  // Haiku 5.5 accepts disabled thinking only at effort high or below; xhigh and
+  // max are a 400. The CLI does not lower them, because the pin bypasses its
+  // check, so send high here, as Claude Code does for Opus 5 (#8040).
+  const effort = pinHaikuThinking && (input.effort === 'xhigh' || input.effort === 'max') ? 'high' : input.effort;
 
   return {
     model: input.model,
@@ -263,16 +319,25 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     title: SDK_SESSION_TITLES[input.source],
     ...(input.abortController ? { abortController: input.abortController } : {}),
     ...(input.resume ? { resume: input.resume } : {}),
+    ...(input.resume && input.forkSession ? { forkSession: true } : {}),
     ...(input.spawnClaudeCodeProcess ? { spawnClaudeCodeProcess: input.spawnClaudeCodeProcess } : {}),
+    ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
     ...(thinking ? { thinking } : {}),
-    ...(pinHaikuThinking
-      ? { settings: JSON.stringify({
-          env: {
+    ...(effort ? { effort } : {}),
+    // This child's own --settings. `settingSources: []` below does not drop it.
+    // Kept on argv: Claude Code before 2.1.327 cannot read it from stdin, and
+    // it holds nothing secret.
+    settingsDelivery: 'argv',
+    settings: JSON.stringify({
+      crossSessionInbound: 'refuse',                  // no messages from other sessions
+      ...(input.promptCacheTtl ? { promptCacheTtl: input.promptCacheTtl } : {}),
+      ...(pinHaikuThinking
+        ? { env: {
             CLAUDE_CODE_DISABLE_THINKING: '1',
             CLAUDE_CODE_EXTRA_BODY: JSON.stringify({ thinking }),
-          },
-        }) }
-      : {}),
+          } }
+        : {}),
+    }),
 
     // === Tool lockdown (defense-in-depth) ===
     tools: [],                                        // belt: disable ALL built-in tools

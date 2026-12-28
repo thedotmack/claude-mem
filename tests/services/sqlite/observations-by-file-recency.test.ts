@@ -2,13 +2,37 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { getObservationsByFilePath } from '../../../src/services/sqlite/observations/get.js';
 
-describe('file context recency when timestamps tie', () => {
+describe('file context recency', () => {
   let store: SessionStore;
   let serial = 0;
   const epoch = 1_700_000_000_000;
 
   beforeEach(() => { store = new SessionStore(':memory:'); serial = 0; });
   afterEach(() => store.close());
+
+  it('compares imported seconds and milliseconds before limiting file history', () => {
+    const path = 'src/services/sqlite/observations/get.ts';
+    const project = 'claude-mem';
+    // Three changes to this file, with the middle one imported in seconds.
+    function importChange(commit: string, title: string, at: string, seconds = false) {
+      const session = store.createSDKSession(commit, project, title);
+      const memory = store.ensureMemorySessionIdRegistered(session, commit);
+      return store.importObservation({
+        memory_session_id: memory, project, type: 'bugfix', title, text: null, subtitle: null,
+        facts: null, narrative: null, concepts: null, files_read: null, files_modified: JSON.stringify([path]),
+        prompt_number: null, discovery_tokens: 0, created_at: at,
+        created_at_epoch: seconds ? Date.parse(at) / 1000 : Date.parse(at),
+      }).id;
+    }
+
+    const newest = importChange('e758ce0e', 'Order tied observations before limiting', '2026-11-15T18:19:20Z');
+    const middle = importChange('88a3c213', 'Preserve literal backslashes in POSIX file history', '2026-11-11T18:46:27Z', true);
+    importChange('2502fbef', 'Follow whole project merges in file history', '2026-11-10T19:51:18Z');
+
+    const rows = getObservationsByFilePath(store.db, path, { projects: [project], limit: 2 });
+    expect(rows.map(row => row.id)).toEqual([newest, middle]);
+    expect(rows[1].created_at_epoch).toBe(Date.parse(rows[1].created_at) / 1000);
+  });
 
   function seed(options: { at?: number; paths?: string[]; project?: string; platform?: string } = {}): number {
     const identity = `file-recency-${++serial}`;

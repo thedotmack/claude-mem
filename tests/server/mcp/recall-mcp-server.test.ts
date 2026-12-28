@@ -106,6 +106,11 @@ describe('createRecallMcpServer', () => {
   it('Smart reads compact anchored context before selected details', async () => {
     const { backend, calls } = makeBackend();
     const client = await connectClient(backend);
+    expect(client.getInstructions()).toMatch(/Search Claude-Mem first.*search.*timeline.*get_observations/);
+    const index = await client.callTool({ name: 'search', arguments: { projectId: 'p1', query: 'decision' } });
+    expect(textOf(index)).toContain('o1');
+    expect(calls.timeline).toEqual([]);
+    expect(calls.selected).toEqual([]);
     const context = await client.callTool({ name: 'timeline', arguments: { projectId: 'p1', anchorId: 'o1' } });
     expect(calls.timeline).toEqual([{ projectId: 'p1', anchorId: 'o1', depthBefore: 3, depthAfter: 3 }]);
     expect(calls.selected).toEqual([]);

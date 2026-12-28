@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
@@ -86,6 +86,56 @@ describe('mode-creator skill', () => {
     expect(readdirSync(dataDir).filter(name => name.endsWith('.tmp'))).toEqual([]);
   });
 
+  it.each([
+    ['at the root, beside an env block without claude-mem keys',
+      { CLAUDE_MEM_WORKER_PORT: '45678', env: { FOO: 'bar' } },
+      { CLAUDE_MEM_WORKER_PORT: '45678', env: { FOO: 'bar' }, CLAUDE_MEM_MODE: 'code--studio' }],
+    ['inside env, beside other root keys',
+      { model: 'opus', env: { CLAUDE_MEM_WORKER_PORT: '45678' } },
+      { model: 'opus', env: { CLAUDE_MEM_WORKER_PORT: '45678', CLAUDE_MEM_MODE: 'code--studio' } }],
+  ])('keeps the whole settings file when claude-mem keys sit %s', (_where, before, after) => {
+    const dataDir = makeTempDir();
+    const settingsPath = path.join(dataDir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify(before));
+    const draftPath = path.join(dataDir, 'draft.json');
+    writeFileSync(draftPath, JSON.stringify({ name: 'Studio' }));
+
+    const result = spawnSync('node', [
+      path.join(skillDir, 'scripts/install-mode.mjs'),
+      '--mode', draftPath,
+      '--mode-id', 'code--studio',
+    ], {
+      cwd: projectRoot,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir },
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual(after);
+  });
+
+  it.each([
+    ['at the root, beside an env block without claude-mem keys', { CLAUDE_MEM_WORKER_PORT: '45678', env: { FOO: 'bar' } }],
+    ['inside env, beside other root keys', { model: 'opus', env: { CLAUDE_MEM_WORKER_PORT: '45678' } }],
+  ])('keeps the whole settings file on Telegram setup when claude-mem keys sit %s', (_where, before) => {
+    const dataDir = makeTempDir();
+    const settingsPath = path.join(dataDir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify(before));
+    const telegram = 'globalThis.fetch = async () => Response.json({ ok: true, result: { username: "studio_bot" } });';
+
+    const result = spawnSync('node', [
+      '--import', `data:text/javascript,${encodeURIComponent(telegram)}`,
+      path.join(skillDir, 'scripts/configure-telegram.mjs'),
+    ], {
+      cwd: projectRoot,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_TELEGRAM_BOT_TOKEN: 'token', CLAUDE_MEM_TELEGRAM_CHAT_ID: '12345' },
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const saved = { CLAUDE_MEM_WORKER_PORT: '45678', CLAUDE_MEM_TELEGRAM_ENABLED: 'true', CLAUDE_MEM_TELEGRAM_BOT_TOKEN: 'token', CLAUDE_MEM_TELEGRAM_CHAT_ID: '12345' };
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')))
+      .toEqual('model' in before ? { model: 'opus', env: saved } : { ...saved, env: { FOO: 'bar' } });
+  });
+
   it('writes settings through an exclusive random temp name, like its hardened sibling', () => {
     const installMode = readFileSync(path.join(skillDir, 'scripts/install-mode.mjs'), 'utf8');
     const configureTelegram = readFileSync(path.join(skillDir, 'scripts/configure-telegram.mjs'), 'utf8');
@@ -115,5 +165,69 @@ describe('mode-creator skill', () => {
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('collides with bundled mode');
+  });
+
+  it('installs a mode for one project only with --project, keeping other fields and the global mode', () => {
+    const dataDir = makeTempDir();
+    const settingsPath = path.join(dataDir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_MODE: 'code' }));
+    const project = path.join(dataDir, 'project');
+    mkdirSync(project);
+    writeFileSync(path.join(project, '.claude-mem.json'), JSON.stringify({ keep: 'me' }));
+    const draftPath = path.join(dataDir, 'draft.json');
+    writeFileSync(draftPath, JSON.stringify({
+      name: 'Studio', description: 'Studio memory', version: '1.0.0',
+      observation_types: [{ id: 'design-decision', label: 'Design Decision', description: 'A design choice', emoji: '📐', work_emoji: '✏️' }],
+      observation_concepts: [{ id: 'cost-impact', label: 'Cost Impact', description: 'Affects cost' }],
+      prompts: { type_guidance: 'type must be design-decision', concept_guidance: 'concepts may include cost-impact' },
+    }));
+
+    const result = spawnSync('node', [
+      path.join(skillDir, 'scripts/install-mode.mjs'),
+      '--mode', draftPath,
+      '--mode-id', 'code--studio',
+      '--project', project,
+    ], {
+      cwd: projectRoot,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir },
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, scope: 'project' });
+    expect(existsSync(path.join(dataDir, 'modes/code--studio.json'))).toBe(true);
+    expect(JSON.parse(readFileSync(path.join(project, '.claude-mem.json'), 'utf8'))).toEqual({ keep: 'me', mode: 'code--studio' });
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).CLAUDE_MEM_MODE).toBe('code');
+    // The old project file is backed up outside the project, where it can't be committed.
+    expect(readdirSync(project)).toEqual(['.claude-mem.json']);
+    expect(readdirSync(path.join(dataDir, 'backups')).some(name => name.startsWith('claude-mem.json.project.backup-'))).toBe(true);
+  });
+
+  it('refuses --project for a folder that does not exist or is a file', () => {
+    const dataDir = makeTempDir();
+    const draftPath = path.join(dataDir, 'draft.json');
+    writeFileSync(draftPath, readFileSync(path.join(projectRoot, 'plugin/modes/code--chill.json')));
+    const result = spawnSync('node', [
+      path.join(skillDir, 'scripts/install-mode.mjs'),
+      '--mode', draftPath,
+      '--mode-id', 'code--my-chill',
+      '--project', path.join(dataDir, 'missing'),
+    ], {
+      cwd: projectRoot,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(1);
+    const asFile = spawnSync('node', [
+      path.join(skillDir, 'scripts/install-mode.mjs'),
+      '--mode', draftPath,
+      '--mode-id', 'code--my-chill',
+      '--project', draftPath,
+    ], {
+      cwd: projectRoot,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir },
+      encoding: 'utf8',
+    });
+    expect(asFile.status).toBe(1);
+    expect(existsSync(path.join(dataDir, 'modes/code--my-chill.json'))).toBe(false);
   });
 });

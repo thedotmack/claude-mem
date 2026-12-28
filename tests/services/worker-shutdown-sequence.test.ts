@@ -11,6 +11,16 @@ import { runShutdownSequence, type ShutdownSequenceOptions, type WorkerShutdownR
 const PORT = 45678;
 const SCRIPT = '/marketplace/plugin/scripts/worker-service.cjs';
 
+it('stops meaning search through database close inside the graceful shutdown deadline', async () => {
+  const worker = await Bun.file(new URL('../../src/services/worker-service.ts', import.meta.url)).text();
+  const manager = await Bun.file(new URL('../../src/services/worker/DatabaseManager.ts', import.meta.url)).text();
+  const beforeDrain = worker.slice(worker.indexOf('beforeGracefulShutdown:'),
+    worker.indexOf('performGracefulShutdown:'));
+  expect(beforeDrain.length).toBeGreaterThan(0);
+  expect(beforeDrain).not.toContain('stopMeaningSearch');
+  expect(manager).toMatch(/async close\(\).*\{\s*await this\.stopMeaningSearch\(\)/);
+});
+
 interface Harness {
   options: ShutdownSequenceOptions;
   guard: { shuttingDown: boolean };
@@ -105,6 +115,31 @@ function makeHarness(overrides: {
 
   return { options, guard, calls, counters, spawnArgs };
 }
+
+it('hands off a restart after the HTTP server closes with only unreferenced cleanup left', () => {
+  // The test runner itself keeps the event loop alive. Run the actual sequence
+  // in a child with the same fire-and-forget entry as the HTTP finish listener.
+  const source = new URL('../../src/services/worker-shutdown.ts', import.meta.url).href;
+  const child = Bun.spawnSync([process.execPath, '-e', `
+    import { runShutdownSequence } from ${JSON.stringify(source)};
+    const noop = () => {};
+    void runShutdownSequence({
+      reason: 'restart', isShuttingDown: () => false, markShuttingDown: noop,
+      beforeGracefulShutdown: noop, gracefulDeadlineMs: 1000,
+      performGracefulShutdown: () => new Promise(resolve => {
+        setTimeout(() => { console.log('drained'); resolve(); }, 50).unref();
+      }),
+      forceStopCommandsStillRunning: noop, stopEveryRegisteredChildProcess: noop,
+      restartHandoff: {
+        port: 45678, portFreeTimeoutMs: 100, resolveSuccessorScript: () => 'worker.cjs',
+        waitForPortFree: async () => true, removePidFile: noop,
+        spawnDaemon: () => { console.log('spawned'); return 9999; },
+      },
+    });
+  `]);
+  expect(child.exitCode).toBe(0);
+  expect(child.stdout.toString()).toContain('drained\nspawned');
+});
 
 describe('runShutdownSequence — re-entrancy guard', () => {
   it('runs performGracefulShutdown exactly once when shutdown is invoked twice', async () => {

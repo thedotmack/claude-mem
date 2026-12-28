@@ -8,6 +8,8 @@
 // Postgres-gated: requires CLAUDE_MEM_TEST_POSTGRES_URL.
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import pg from 'pg';
 import { Server } from '../../../src/services/server/Server.js';
 import { ServerV1PostgresRoutes } from '../../../src/server/routes/v1/ServerV1PostgresRoutes.js';
@@ -144,6 +146,44 @@ describe('Phase 8 MCP-backing REST endpoints (/v1/memories, /v1/search, /v1/cont
     // Anti-pattern guard: /v1/memories MUST NOT create a generation job.
     const after = await pool.query(`SELECT count(*)::int AS n FROM observation_generation_jobs`);
     expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
+  });
+
+  it('recalls an explicitly saved checklist over HTTP MCP with a project-scoped read key', async () => {
+    const content = 'OutSystems demo checklist: run smoke tests before publishing the release.';
+    const input = { projectId, content, kind: 'manual', generationKey: 'outsystems-demo-checklist-1' };
+    const save = () => fetch(`http://127.0.0.1:${port}/v1/memories`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKeyRaw}` },
+      body: JSON.stringify(input),
+    });
+    const first = await save();
+    expect(first.status).toBe(201);
+    const { memory } = await first.json() as { memory: { id: string } };
+    const repeated = await save();
+    expect(repeated.status).toBe(200);
+    expect(await repeated.json()).toMatchObject({ memory: { id: memory.id }, existing: true });
+
+    const other = await storage.projects.create({ teamId, name: 'other' });
+    const { raw, hash } = newApiKey();
+    await storage.auth.createApiKey({
+      keyHash: hash, teamId, projectId, actorId: 'outsystems-test', scopes: ['memories:read'],
+    });
+    const reader = new Client({ name: 'outsystems-workflow-contract', version: '1' });
+    try {
+      await reader.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/v1/mcp`), {
+        requestInit: { headers: { Authorization: `Bearer ${raw}` } },
+      }));
+      const recall = (id: string) => reader.callTool({
+        name: 'get_observations', arguments: { projectId: id, ids: [memory.id] },
+      });
+      const saved = await recall(projectId);
+      expect(saved.isError).not.toBe(true);
+      expect(JSON.stringify(saved.content)).toContain(content);
+      const rejected = await recall(other.id);
+      expect(rejected.isError).toBe(true);
+      expect(JSON.stringify(rejected.content)).not.toContain(content);
+    } finally {
+      await reader.close();
+    }
   });
 
   it('observation_record_event path: POST /v1/events creates event row + outbox row atomically', async () => {

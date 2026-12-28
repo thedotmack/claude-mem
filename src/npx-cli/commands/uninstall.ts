@@ -1,5 +1,6 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
+import { spawnSync } from 'child_process';
 import { existsSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { homedir } from 'os';
 import { join, posix } from 'path';
@@ -19,13 +20,16 @@ import {
   forgetClaudeAutoMemoryOwnership,
   ownsClaudeAutoMemoryOverride,
 } from '../utils/claude-auto-memory.js';
+import { resolveNpmCacheRoot } from '../utils/npx-cache.js';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { isShellRcSkipRequested, SKIP_SHELL_RC_ENV_VAR } from '../../launcher/install-launcher.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
-import { USER_SETTINGS_PATH, resolveDataDir } from '../../shared/paths.js';
+import { USER_SETTINGS_PATH, WIRE_GATEWAY_DIR, paths, resolveDataDir } from '../../shared/paths.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { shutdownWorkerAndWait, type ShutdownResult } from '../../services/install/shutdown-helper.js';
-import { getWorkerPort } from '../../shared/worker-utils.js';
+import { getWorkerPort, resolvePluginRoot } from '../../shared/worker-utils.js';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { getBunPath } from '../install/setup-runtime.js';
 import {
   normalizeRuntimeFlag,
   SERVER_RUNTIME_SETTINGS_KEYS,
@@ -279,11 +283,27 @@ export function removeFromClaudeSettings(): string | undefined {
   return notice;
 }
 
-/** Exported for tests; `home` is injectable so tests never touch the real home directory. */
-export function removeStrayClaudeMemPaths(home: string = homedir()): number {
+/** Where Claude Code keeps each project's MCP logs: the `env-paths` cache directory of `claude-cli`. */
+function claudeCodeCacheRoot(home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  if (platform === 'darwin') return join(home, 'Library', 'Caches', 'claude-cli-nodejs');
+  if (platform === 'win32') {
+    return join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'claude-cli-nodejs', 'Cache');
+  }
+  return join(env.XDG_CACHE_HOME || join(home, '.cache'), 'claude-cli-nodejs');
+}
+
+/**
+ * Exported for tests; `home` is injectable so tests never touch the real home directory.
+ * `env` can point outside `home`, so it is empty unless the caller passes the real one.
+ */
+export function removeStrayClaudeMemPaths(
+  home: string = homedir(),
+  env: NodeJS.ProcessEnv = {},
+  platform: NodeJS.Platform = process.platform,
+): number {
   let removedCount = 0;
 
-  const npxRoot = join(home, '.npm', '_npx');
+  const npxRoot = join(resolveNpmCacheRoot(env, platform, home), '_npx');
   if (existsSync(npxRoot)) {
     let hashDirs: string[] = [];
     try {
@@ -303,7 +323,7 @@ export function removeStrayClaudeMemPaths(home: string = homedir()): number {
     }
   }
 
-  const cacheRoot = join(home, '.cache', 'claude-cli-nodejs');
+  const cacheRoot = claudeCodeCacheRoot(home, env, platform);
   if (existsSync(cacheRoot)) {
     let projectDirs: string[] = [];
     try {
@@ -397,16 +417,41 @@ export function preservedDataDirectoryHint(
  * `install --ide cursor` adds claude-mem's hooks to ~/.cursor/hooks.json and
  * its server to ~/.cursor/mcp.json. uninstallCursorHooks() also removes hooks
  * and scripts by the legacy script names alone, which the user's own hooks can
- * share, so it runs only when one of claude-mem's entries is there. Exported
- * for tests.
+ * share, so it runs only when one of claude-mem's entries is there. The project
+ * rules come from `claude-mem cursor install`, which adds no hooks, so they are
+ * removed either way. Exported for tests.
  */
 export async function removeCursorIntegration(): Promise<number> {
-  const { hasCursorIntegration, uninstallCursorHooks } = await import('../../services/integrations/CursorHooksInstaller.js');
+  const { hasCursorIntegration, removeCursorProjectRules, uninstallCursorHooks } = await import('../../services/integrations/CursorHooksInstaller.js');
+  const { removed, failed } = removeCursorProjectRules();
+  if (removed > 0) console.log(`  Removed Cursor project recall from ${removed} checkout(s)`);
   if (!hasCursorIntegration('user')) {
     console.log('  Cursor hooks + MCP not installed; nothing to remove.');
-    return 0;
+    return failed > 0 ? 1 : 0;
   }
-  return uninstallCursorHooks('user');
+  return uninstallCursorHooks('user') || (failed > 0 ? 1 : 0);
+}
+
+/**
+ * An agent connected with `claude-mem wire connect` sends its model requests
+ * to the wire gateway, so removing claude-mem without disconnecting it would
+ * leave that agent unable to reach its provider. Runs the installed gateway's
+ * own `disconnect --all` while the plugin is still there. `not-used` when
+ * nothing was ever connected, which is every install that never turned the
+ * gateway on. Exported for tests.
+ */
+export function disconnectWireGatewayAgents(onStart: () => void = () => {}): { status: 'not-used' | 'disconnected' | 'failed' | 'gateway-missing'; output: string } {
+  if (!existsSync(paths.wireGatewayRoutes()) && !existsSync(join(WIRE_GATEWAY_DIR, 'wiring', 'applied.json'))) return { status: 'not-used', output: '' };
+  const pluginRoot = resolvePluginRoot()?.root;
+  const bunPath = getBunPath();
+  const script = pluginRoot ? join(pluginRoot, 'scripts', 'wire-gateway-service.cjs') : null;
+  if (!script || !existsSync(script) || !bunPath) {
+    return { status: 'gateway-missing', output: '' };
+  }
+  onStart();
+  const child = spawnSync(bunPath, [script, 'disconnect', '--all'], { cwd: pluginRoot, env: sanitizeEnv(process.env), encoding: 'utf-8', windowsHide: true });
+  const output = `${child.stdout ?? ''}${child.stderr ?? ''}${child.error ? child.error.message : ''}`.trim();
+  return { status: child.status === 0 ? 'disconnected' : 'failed', output };
 }
 
 export async function runUninstallCommand(): Promise<void> {
@@ -450,6 +495,18 @@ export async function runUninstallCommand(): Promise<void> {
     console.warn('[uninstall] Worker shutdown attempt failed:', error instanceof Error ? error.message : String(error));
   }
 
+  // Before the plugin folder goes: it holds the script that puts the agents back.
+  const wireGateway = disconnectWireGatewayAgents(() => p.log.info('Disconnecting the agents connected to the wire gateway. A reply still running through it is let finish first, so this can take a few minutes.'));
+  if (wireGateway.status !== 'not-used' && wireGateway.output) p.log.info(wireGateway.output);
+  if (wireGateway.status === 'failed') {
+    p.log.error('The agents connected to the wire gateway could not all be put back, so claude-mem was not removed. The lines above say why. Fix that, or run `npx claude-mem wire disconnect <agent>`, then uninstall again.');
+    process.exitCode = 1;
+    return;
+  }
+  if (wireGateway.status === 'gateway-missing') {
+    p.log.warn('The wire gateway was used here but its script or Bun is gone, so its agents could not be checked. If one cannot reach its provider, remove the http://127.0.0.1 base URL from its config.');
+  }
+
   // #2568 — server-runtime teardown. Gated on the installed/selected runtime so
   // the worker uninstall path is completely unchanged. The bundled Docker
   // compose stack lives under the marketplace dir; if it's present we treat the
@@ -488,6 +545,10 @@ export async function runUninstallCommand(): Promise<void> {
     p.log.error('DeepSeek Harness cleanup failed. Its plugin record and the marketplace directory were kept; repair DSH and re-run uninstall to finish. Other integrations are still removed.');
     process.exitCode = 1;
   }
+
+  // Resolve the managed Air entry before the marketplace script is removed.
+  const { getMcpServerAbsolutePath } = await import('../../services/integrations/install-paths.js');
+  const airServerPath = getMcpServerAbsolutePath();
 
   // Shell rc files and the Windows user Path are left alone; the hint names the line to remove.
   const launcherRemovalOutcome: { result: LauncherRemovalResult | null } = { result: null };
@@ -565,7 +626,7 @@ export async function runUninstallCommand(): Promise<void> {
     {
       title: 'Removing stray claude-mem caches and logs',
       task: async () => {
-        const removed = removeStrayClaudeMemPaths();
+        const removed = removeStrayClaudeMemPaths(homedir(), process.env);
         return removed > 0
           ? `Stray paths removed: ${removed} ${styleText('green', 'OK')}`
           : `No stray paths found ${styleText('dim', 'skipped')}`;
@@ -591,6 +652,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallWindsurfHooks } = await import('../../services/integrations/WindsurfHooksInstaller.js');
       return uninstallWindsurfHooks();
     }},
+    { label: 'Grok Build rules files', fn: async () => {
+      const { uninstallAllGrokBuildContexts } = await import('../../services/integrations/GrokBuildRules.js');
+      return uninstallAllGrokBuildContexts();
+    }},
     { label: 'Goose MCP extension', fn: async () => {
       const { uninstallGooseMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallGooseMcpIntegration();
@@ -599,13 +664,29 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallCopilotCliMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallCopilotCliMcpIntegration();
     }},
+    { label: 'JetBrains Air MCP server', fn: async () => {
+      const { uninstallJetBrainsAirMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallJetBrainsAirMcpIntegration(airServerPath);
+    }},
+    { label: 'Junie MCP server', fn: async () => {
+      const { uninstallJunieMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallJunieMcpIntegration();
+    }},
     { label: 'Warp MCP server', fn: async () => {
       const { uninstallWarpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallWarpMcpIntegration();
     }},
+    { label: 'Roo Code MCP server', fn: async () => {
+      const { uninstallRooCodeMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallRooCodeMcpIntegration();
+    }},
     { label: 'Zed MCP server', fn: async () => {
       const { uninstallZedMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallZedMcpIntegration();
+    }},
+    { label: 'Amp MCP server', fn: async () => {
+      const { uninstallAmpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallAmpMcpIntegration();
     }},
     { label: 'OpenCode plugin', fn: async () => {
       const { uninstallOpenCodePlugin } = await import('../../services/integrations/OpenCodeInstaller.js');
@@ -655,7 +736,7 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallAtomCode } = await import('../../services/integrations/AtomCodeHooksInstaller.js');
       return uninstallAtomCode();
     }},
-    { label: 'OMP hooks', fn: async () => {
+    { label: 'OMP hooks + MCP', fn: async () => {
       const { uninstallOmpHooks } = await import('../../services/integrations/OmpHooksInstaller.js');
       return uninstallOmpHooks();
     }},

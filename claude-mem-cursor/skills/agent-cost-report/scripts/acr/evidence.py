@@ -70,7 +70,9 @@ def load_sessions(db, scope, transcript_sessions=()):
                   " or content_session_id in (select value from json_each(?)))")
         args = (scope.E, scope.S) + (scope.S, scope.E) * 3 + (json.dumps(sorted(set(transcript_sessions))),)
         if scope.kind == "project":   # a project and its worktrees (`<repo>/<worktree>`, src/utils/project-name.ts:100-125)
-            sql, args = f"select {cols} from sdk_sessions where {active} and (project=? or project like ?)", args + (scope.project, scope.project + "/%")
+            # LIKE interprets underscores and percent signs in repository names as wildcards.
+            sql = f"select {cols} from sdk_sessions where {active} and (project=? or instr(project, ?)=1)"
+            args += (scope.project, scope.project + "/")
         else:
             sql = f"select {cols} from sdk_sessions where {active}"
     sess = {}

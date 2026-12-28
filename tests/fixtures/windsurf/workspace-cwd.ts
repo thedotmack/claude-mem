@@ -33,7 +33,7 @@ process.env.CLAUDE_MEM_WORKER_PORT = String(server.port);
 writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_OBSERVE_BARE_PROMPTS: 'false' }));
 // The installed absolute command loads the actual adapter and live-handoff handler.
 writeFileSync(join(pluginRoot, 'scripts', 'worker-service.cjs'), `
-(async () => {
+await (async () => {
   const { windsurfAdapter } = await import(${JSON.stringify(join(sourceRoot, 'src/cli/adapters/windsurf.ts'))});
   const { observationHandler } = await import(${JSON.stringify(join(sourceRoot, 'src/cli/handlers/observation.ts'))});
   const { settleHookSpoolNudges } = await import(${JSON.stringify(join(sourceRoot, 'src/cli/spool-hook-event.ts'))});
@@ -48,7 +48,9 @@ try {
   assert.equal(await installWindsurfHooks(), 0);
   const config = JSON.parse(readFileSync(join(ownedHome, '.codeium', 'windsurf', 'hooks.json'), 'utf8'));
   const entry = config.hooks[event][0];
-  const child = Bun.spawn(['bash', '-c', entry.command], {
+  // The installer writes a PowerShell call (`& "bun" …`) on Windows, where Windsurf runs hooks in PowerShell.
+  const shell = process.platform === 'win32' ? ['powershell', '-NoProfile', '-Command'] : ['bash', '-c'];
+  const child = Bun.spawn([...shell, entry.command], {
     cwd: entry.working_directory ?? workspace,
     env: process.env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
   });
@@ -62,7 +64,7 @@ try {
   const { SessionManager } = await import('../../../src/services/worker/SessionManager.ts');
   const { ingestObservation, setIngestContext } = await import('../../../src/services/worker/http/shared.ts');
   const store = new SessionStore(':memory:');
-  const db: any = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getChromaSync: () => null, getCloudSync: () => null };
+  const db: any = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getCloudSync: () => null };
   const manager = new SessionManager(db);
   setIngestContext({ dbManager: db, sessionManager: manager, eventBroadcaster: { broadcastObservationQueued() {} } as any, ensureGeneratorRunning: async () => {} });
   try {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -60,7 +60,7 @@ function runCodexHookFromCache(scriptsToCopy: string[]) {
 
 describe('Worker bundle is self-contained', () => {
   it('runs a Codex hook from a plugin cache without node_modules', () => {
-    const hook = runCodexHookFromCache(['worker-service.cjs']);
+    const hook = runCodexHookFromCache(['worker-service.cjs', 'worker-dependencies.cjs']);
     expect(hook.stderr).toBe('');
     expect(hook.status).toBe(0);
     expect(JSON.parse(hook.stdout)).toEqual({ continue: true });
@@ -74,5 +74,16 @@ describe('Worker bundle is self-contained', () => {
     expect(hook.stderr).toBe('');
     expect(hook.status).toBe(0);
     expect(JSON.parse(hook.stdout)).toEqual({ continue: true });
+  });
+
+  // A second copy also breaks instanceof checks, such as one on the MCP client's McpError.
+  it('leaves no second copy of the shared packages in worker-service.cjs', () => {
+    const nodeModules = (bundle: string): string[] =>
+      (JSON.parse(readFileSync(path.join(projectRoot, 'plugin', 'scripts', `${bundle}.cjs.map`), 'utf-8')).sources as string[])
+        .filter(source => source.includes('node_modules/'));
+    const shared = new Set(nodeModules('worker-dependencies'));
+
+    expect(shared.size).toBeGreaterThan(0);
+    expect(nodeModules('worker-service').filter(source => shared.has(source))).toEqual([]);
   });
 });

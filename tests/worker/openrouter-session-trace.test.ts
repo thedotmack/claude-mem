@@ -6,6 +6,8 @@ import { join } from 'path';
 import type { ModeConfig } from '../../src/services/domain/types.js';
 import type { ObserverRequestLabel } from '../../src/services/worker/OpenAICompatibleProvider.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
+import { PaidSendBudget } from '../../src/services/worker/paid-send-budget.js';
+import { PAID_SEND_BUDGET_EXHAUSTED_CODE } from '../../src/services/worker/provider-errors.js';
 
 // Requests that reach OpenRouter carry `session_id` (one per observed session:
 // OpenRouter's sticky-routing key and PostHog's $ai_session_id) and a `trace`
@@ -237,6 +239,22 @@ class EndpointProvider extends OpenRouterProvider {
     };
   }
 }
+
+it('parallel field compressions share the last paid send in a recovery run', async () => {
+  const session = makeSession();
+  session.fixedPaidSendBudget = new PaidSendBudget(0, 1);
+  // Both reconstructed fields fit the 16k cap until the optimizer JSON-quotes them.
+  const queue = makeQueue(session, [{ ...observation(0, 'x'.repeat(16_000)), tool_input: 'y'.repeat(16_000) }]);
+  const provider = new EndpointProvider(queue, { apiUrl: OPENROUTER_URL, apiKey: 'sk-or-v1-fixture' });
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async () => chatResponse()) as unknown as typeof fetch);
+  try {
+    await expect(provider.startSession(session)).rejects.toMatchObject({ code: PAID_SEND_BUDGET_EXHAUSTED_CODE });
+    expect(sentBodies(fetchSpy).map(body => body.trace.generation_name)).toEqual(['field_compression']);
+    expect(session.fixedPaidSendBudget.spentPaidSends).toBe(1);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
 
 describe('across a history reset', () => {
   const endpoints = [

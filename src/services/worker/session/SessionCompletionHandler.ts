@@ -8,7 +8,8 @@ export class SessionCompletionHandler {
   constructor(
     private sessionManager: SessionManager,
     private eventBroadcaster: SessionEventBroadcaster,
-    private dbManager: DatabaseManager
+    private dbManager: DatabaseManager,
+    private readonly onCompleted?: () => void,
   ) {}
 
   async finalizeSession(sessionDbId: number): Promise<void> {
@@ -31,6 +32,7 @@ export class SessionCompletionHandler {
     // so there is nothing durable to clear here.
 
     this.eventBroadcaster.broadcastSessionCompleted(sessionDbId);
+    this.onCompleted?.();
 
     logger.info('SESSION', 'Session finalized', { sessionId: sessionDbId });
   }

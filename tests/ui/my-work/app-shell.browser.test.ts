@@ -499,7 +499,7 @@ async function chooseInWorkspace(row: string, option: string) {
     // since no feed was read: the fixture's source is the sample, so it says that, as Machine and sync does.
     expect(await page!.evaluate(`[document.querySelector('main h1').textContent, !!document.querySelector('main [role="alert"]')]`)).toEqual(['Workspace', false]);
     const rows: { title: string; name: string }[] = await page!.evaluate(WORKSPACE_ROWS);
-    expect(rows.map((row) => row.title)).toEqual(['Theme', 'Language', 'Focus area artwork', 'Machine and sync', 'Memory viewer', 'Memory settings', 'Team view', 'Help and feedback', 'Developer options']);
+    expect(rows.map((row) => row.title)).toEqual(['Theme', 'Language', 'Focus area artwork', 'Machine and sync', 'TeamBrain sharing', 'Memory viewer', 'Memory settings', 'Team view', 'Help and feedback', 'Developer options']);
     expect(rows.find((row) => row.title === 'Machine and sync')?.name).toBe('Machine and sync Sample data · not your work');
     await page!.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
     await chooseInWorkspace('Theme', 'Dark mode');
@@ -530,12 +530,12 @@ async function chooseInWorkspace(row: string, option: string) {
     // "…" is marked while Workspace is shown; no place is.
     expect(currentPlace(await page!.evaluate('window.headerControls()'))).toEqual(['Workspace']);
     const rows: { title: string; name: string; expanded: string | null; height: number }[] = await page!.evaluate(WORKSPACE_ROWS);
-    expect(rows.map((row) => row.title)).toEqual(['Theme', 'Language', 'Focus area artwork', 'Machine and sync', 'Memory viewer', 'Memory settings', 'Team view', 'Help and feedback', 'Developer options']);
+    expect(rows.map((row) => row.title)).toEqual(['Theme', 'Language', 'Focus area artwork', 'Machine and sync', 'TeamBrain sharing', 'Memory viewer', 'Memory settings', 'Team view', 'Help and feedback', 'Developer options']);
     // A choice says its value on its row: the theme in use (System, from the OS) and the language.
     expect(rows.slice(0, 2).map((row) => row.name)).toEqual(['Theme System', 'Language English']);
     // This computer's rows go somewhere: Machine and sync in the page, and Memory's own pages.
     expect(await page!.evaluate(`[...document.querySelectorAll('main a[href].rounded-none')].map((link) => { const url = new URL(link.href); url.searchParams.delete('source'); return url.pathname + url.search + url.hash; })`))
-      .toEqual(['/?view=machine', '/viewer', '/viewer#/settings']);
+      .toEqual(['/?view=machine', '/?view=teambrain', '/viewer', '/viewer#/settings']);
     // Account & billing is for the cloud viewer only; the star count and the team plan promotion left with the menu.
     expect(rows.some((row) => row.name.startsWith('Account & billing'))).toBe(false);
     expect(await page!.evaluate(`document.querySelectorAll('[data-star-count]').length`)).toBe(0);

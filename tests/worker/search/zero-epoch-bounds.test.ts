@@ -1,7 +1,8 @@
 import { afterEach, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
-import { ChromaSearchStrategy } from '../../../src/services/worker/search/strategies/ChromaSearchStrategy.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
+import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
@@ -42,14 +43,11 @@ for (const boundary of ['start', 'end'] as const) {
   });
 
   for (const bound of [0, '1970-01-01T00:00:00.000Z']) {
-    it(`honors ${JSON.stringify(bound)} as a Chroma ${boundary} bound`, async () => {
+    it(`honors ${JSON.stringify(bound)} as a vector search ${boundary} bound`, async () => {
       seed();
-      const rows = store.getObservationsByIds([1, 2]);
-      const chroma = { queryChroma: async () => ({ ids: rows.map(row => row.id),
-        metadatas: rows.map(row => ({ sqlite_id: row.id, doc_type: 'observation',
-          project: row.project, created_at_epoch: row.created_at_epoch })), distances: [0.1, 0.2] }) };
-      const strategy = new ChromaSearchStrategy(chroma as any, store);
-      const result = await strategy.search({ query: 'synthetic', searchType: 'observations',
+      const vectors = fixedVectorSearch(rankedHits('observation', [1, 2]));
+      const strategy = new SearchOrchestrator(new SessionSearch(store.db), store, vectors);
+      const result = await strategy.searchVector({ query: 'synthetic', searchType: 'observations',
         project: 'zero-project', dateRange: { [boundary]: bound } });
       expect(epochs(result.results.observations)).toEqual([boundary === 'start' ? 100 : -100]);
     });

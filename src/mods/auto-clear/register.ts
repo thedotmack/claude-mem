@@ -17,15 +17,8 @@
  */
 import { AutoClearController, WORK_STATE_WRITE_TOOL, type AutoClearHost, type ToolCallEnd } from './controller.js';
 import type { ApiContentBlock, On, SessionAppendEvent } from './mod-api.js';
-import {
-  AUTO_CLEAR_DEFAULT_PERCENT,
-  defaultDataDir,
-  joinPath,
-  parseSettingsJson,
-  redirectedDataDir,
-  resolveAutoClearSettings,
-  type AutoClearSettings,
-} from './settings.js';
+import { defaultDataDir, joinPath, parseSettingsJson, redirectedDataDir } from '../settings-file.js';
+import { AUTO_CLEAR_DEFAULT_PERCENT, resolveAutoClearSettings, type AutoClearSettings } from './settings.js';
 
 /** settings.json is read again at most this often, so a change applies within a minute without a read per tool call. */
 const SETTINGS_TTL_MS = 30_000;

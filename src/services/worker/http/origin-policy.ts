@@ -52,8 +52,43 @@ export function buildWorkerOriginPolicy(settings: {
   return { allowedOrigins, workerHost: settings.CLAUDE_MEM_WORKER_HOST ?? '' };
 }
 
+function parseOriginUrl(origin: string): URL | null {
+  if (!origin || /[\x00-\x1f\x7f\s]/.test(origin)) return null;
+  const schemeEnd = origin.indexOf('://');
+  if (schemeEnd === -1) return null;
+  const scheme = origin.slice(0, schemeEnd).toLowerCase();
+  if (scheme !== 'http' && scheme !== 'https') return null;
+  const authority = origin.slice(schemeEnd + 3);
+  if (!authority || /[/?#@\\]/.test(authority) || authority.endsWith(':')) return null;
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) return null;
+  return url;
+}
+
+function parseHostHeader(rawHost: string | undefined, protocol: string): URL | null {
+  if (!rawHost) return null;
+  const trimmed = rawHost.trim();
+  if (!trimmed || /[\x00-\x1f\x7f/?#@\\\s]/.test(trimmed) || trimmed.endsWith(':')) return null;
+  try {
+    const url = new URL(`${protocol}//${trimmed}`);
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 export function isLocalhostOrigin(origin: string): boolean {
-  return origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:');
+  const url = parseOriginUrl(origin);
+  if (!url || url.protocol !== 'http:') return false;
+  if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') return false;
+  return url.port !== '' || /:\d+$/.test(origin);
 }
 
 // An Origin naming the host and port the request was sent to: the viewer served
@@ -61,12 +96,10 @@ export function isLocalhostOrigin(origin: string): boolean {
 // check, which has already refused any Host the operator did not trust;
 // otherwise a rebound attacker page would qualify as "same host".
 export function isSameHostOrigin(origin: string, rawHost: string | undefined): boolean {
-  if (!rawHost) return false;
-  try {
-    return new URL(origin).host === rawHost.trim().toLowerCase();
-  } catch {
-    return false;
-  }
+  const originUrl = parseOriginUrl(origin);
+  if (!originUrl) return false;
+  const hostUrl = parseHostHeader(rawHost, originUrl.protocol);
+  return hostUrl !== null && originUrl.host === hostUrl.host;
 }
 
 const LOOPBACK_URL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -81,22 +114,12 @@ const LOOPBACK_URL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
  * Host check, like isSameHostOrigin.
  */
 export function isOwnPageOrigin(origin: string, rawHost: string | undefined, policy: WorkerOriginPolicy): boolean {
-  let originUrl: URL;
-  try {
-    originUrl = new URL(origin);
-  } catch {
-    return false;
-  }
-  if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+  const originUrl = parseOriginUrl(origin);
+  if (!originUrl) return false;
   if (policy.allowedOrigins.includes(originUrl.origin)) return true;
-  if (!rawHost) return false;
-  if (isSameHostOrigin(origin, rawHost)) return true;
-  let hostUrl: URL;
-  try {
-    hostUrl = new URL(`${originUrl.protocol}//${rawHost.trim().toLowerCase()}`);
-  } catch {
-    return false;
-  }
+  const hostUrl = parseHostHeader(rawHost, originUrl.protocol);
+  if (!hostUrl) return false;
+  if (originUrl.host === hostUrl.host) return true;
   return LOOPBACK_URL_HOSTNAMES.has(originUrl.hostname)
     && LOOPBACK_URL_HOSTNAMES.has(hostUrl.hostname)
     && originUrl.port === hostUrl.port;

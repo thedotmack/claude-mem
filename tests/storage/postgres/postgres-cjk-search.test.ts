@@ -87,6 +87,21 @@ describe('server beta postgres unsegmented-script keyword search (#3982)', () =>
     expect(await search(project.id, team.id, '東京')).toEqual(['新東京駅開業']);
   });
 
+  it('matches both plus-separated keywords inside longer runs', async () => {
+    const { team, project } = await scope('keywords');
+    await store(project.id, team.id, '修改了项目配置文件');
+    await store(project.id, team.id, '项目');
+    expect(await search(project.id, team.id, '项目+配置')).toEqual(['修改了项目配置文件']);
+  });
+
+  it.each(['数据%池', '数据_池', '数据\\池', '数据 % 池'])('requires the literal %s even when tsquery drops punctuation', async query => {
+    const { team, project } = await scope('literal');
+    await store(project.id, team.id, query);
+    await store(project.id, team.id, '数据 池');
+    await store(project.id, team.id, '数据库池');
+    expect(await search(project.id, team.id, query)).toEqual([query]);
+  });
+
   it('finds Japanese and Korean terms inside an unsegmented run', async () => {
     const { team, project } = await scope('kana');
     await store(project.id, team.id, '設定を変更しました');

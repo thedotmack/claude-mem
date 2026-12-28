@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
 
-function generateForTrackedFile(folder: string, filename: string): string | undefined {
+function generateForTrackedFile(folder: string, filename: string, writer: 'generate' | 'regenerate' = 'generate'): string | undefined {
   const root = mkdtempSync(join(tmpdir(), 'claude-mem-git-paths-'));
   try {
     const checkout = join(root, 'repo');
@@ -29,12 +29,13 @@ function generateForTrackedFile(folder: string, filename: string): string | unde
         'discovery', '2026-10-03T12:00:00.000Z', 1791028800000,
         ${JSON.stringify(JSON.stringify([`${folder}/${filename}`]))}, null, 10);
       db.close();
-      process.exitCode = await generateClaudeMd(false);
+      ${writer === 'generate' ? 'process.exitCode = await generateClaudeMd(false);'
+        : `await import(${JSON.stringify(join(import.meta.dir, '../scripts/regenerate-claude-md.ts'))});`}
     `;
     const child = Bun.spawnSync({
       cmd: [process.execPath, '-e', source],
       cwd: checkout,
-      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_CONFIG_DIR: join(root, 'config'),
+      env: { ...process.env, HOME: root, USERPROFILE: root, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_CONFIG_DIR: join(root, 'config'),
         CLAUDE_MEM_TELEMETRY: '0', DO_NOT_TRACK: '1' },
     });
     expect({ exitCode: child.exitCode, stderr: child.stderr.toString() }).toMatchObject({ exitCode: 0 });
@@ -46,6 +47,10 @@ function generateForTrackedFile(folder: string, filename: string): string | unde
 }
 
 describe('CLAUDE.md generation from native git filenames', () => {
+  it('regenerates context for tracked non-ASCII folders under Git default quoting', () => {
+    expect(generateForTrackedFile('日本語', 'file.ts', 'regenerate')).toContain('Tracked fixture observation');
+  });
+
   it('generates context for tracked non-ASCII folders under Git default quoting', () => {
     expect(generateForTrackedFile('日本語', 'file.ts')).toContain('Tracked fixture observation');
   });

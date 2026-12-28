@@ -1,12 +1,23 @@
-import { describe, expect, it, setSystemTime } from 'bun:test';
+import { describe, expect, it, setSystemTime, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
+import { sessionInitHandler, setSessionInitDependenciesForTesting } from '../../../../src/cli/handlers/session-init.js';
+import { observationHandler } from '../../../../src/cli/handlers/observation.js';
+import { summarizeHandler } from '../../../../src/cli/handlers/summarize.js';
+import { settleHookSpoolNudges } from '../../../../src/cli/spool-hook-event.js';
+import * as worker from '../../../../src/shared/worker-utils.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
+import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
+import { FormattingService } from '../../../../src/services/worker/FormattingService.js';
+import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
 import { SessionRoutes } from '../../../../src/services/worker/http/routes/SessionRoutes.js';
+import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
 import { SessionManager } from '../../../../src/services/worker/SessionManager.js';
+import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
 import { setIngestContext } from '../../../../src/services/worker/http/shared.js';
+import { insertTestVectors, sqliteVectorSearch } from '../../../helpers/vector-search.js';
 import { onContextInvalidation } from '../../../../src/shared/context-invalidation.js';
 
 async function createRealSessionFixture() {
@@ -20,7 +31,6 @@ async function createRealSessionFixture() {
       return row;
     },
     getCloudSync: () => undefined,
-    getChromaSync: () => undefined,
   };
   const manager = new SessionManager(dbManager as any);
   const starts: { source: string; promptNumber?: number; userPrompt?: string }[] = [];
@@ -59,13 +69,177 @@ async function createRealSessionFixture() {
     contentSessionId: 'recovery-session', platformSource: 'hermes', last_assistant_message: 'Real second-turn summary', cwd: dir,
   });
   return {
-    store, manager, starts, init, observe, summarize,
+    store, manager, starts, init, observe, summarize, post,
     close: async () => {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       store.close(); rmSync(dir, { recursive: true, force: true });
     },
   };
 }
+
+describe('Codex turn identity over HTTP', () => {
+  it('keeps native user turns in the compaction history and child briefings out, including on retry', async () => {
+    const f = await createRealSessionFixture();
+    const contentSessionId = 'codex-thread-history';
+    const session = { contentSessionId, platformSource: 'codex', project: 'fixture' };
+    try {
+      const child = { ...session, nativePromptId: 'turn-b', prompt: 'Check the build log' };
+      await f.post('init', { ...session, nativePromptId: 'turn-a', prompt: 'Investigate the release' });
+      await f.post('init', { ...child, agentId: 'child-thread', agentType: 'explorer' });
+      const retry = await f.post('init', child);
+      expect(retry.status).toBe(200);
+      expect(retry.body.promptNumber).toBe(2);
+
+      expect(f.store.getMainThreadPrompts(contentSessionId, 'codex')).toMatchObject({
+        prompts: [{ promptNumber: 1, text: 'Investigate the release' }],
+        unattributedPromptCount: 0,
+      });
+      expect(f.store.db.query('SELECT submitted_by_agent_id FROM user_prompts ORDER BY id').all())
+        .toEqual([{ submitted_by_agent_id: '' }, { submitted_by_agent_id: 'child-thread' }]);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('keeps equal prompts in distinct turns, accepts steering, and deduplicates both retries and imports', async () => {
+    const f = await createRealSessionFixture();
+    const sessionId = 'codex-turn-fixture';
+    const results: number[] = [];
+    const submit = (turnId: string, prompt: string) =>
+      sessionInitHandler.execute({ sessionId, platform: 'codex', turnId, cwd: process.cwd(), prompt });
+    try {
+      setSessionInitDependenciesForTesting({
+        shouldTrackProject: () => true,
+        resolveRuntimeContext: () => ({ runtime: 'worker' }),
+        loadFromFileOnce: () => ({ CLAUDE_MEM_SEMANTIC_INJECT: 'false' }),
+        isWorkerFallback: () => false,
+        executeWithWorkerFallback: async (route: string, _method: string, body: object) => {
+          expect(route).toBe('/api/sessions/init');
+          const response = await f.post('init', body);
+          expect(response.status).toBe(200);
+          results.push(response.body.promptNumber);
+          return response.body;
+        },
+      } as any);
+      await submit('turn-a', 'continue');
+      await submit('turn-b', 'continue');
+      await submit('turn-b', 'continue');
+      await submit('turn-b', 'inspect the test first');
+      expect(results).toEqual([1, 2, 2, 3]);
+      const claimedHookRowIds = new Set<number>();
+      for (const nativePromptId of ['message-a', 'message-b']) {
+        const imported = f.store.importTranscriptUserPrompt({
+          contentSessionId: sessionId, platformSource: 'codex', project: 'fixture',
+          nativePromptId, promptText: 'continue', createdAtEpoch: Date.now(), hookMatchWindowMs: 30_000,
+          claimedHookRowIds,
+        });
+        expect(imported.reason).toBe('recorded-by-hook');
+      }
+      expect(claimedHookRowIds.size).toBe(2);
+    } finally {
+      setSessionInitDependenciesForTesting();
+      await f.close();
+    }
+  });
+
+  it('does not file a tool or Stop under the previous prompt after a failed Codex submit', async () => {
+    const f = await createRealSessionFixture();
+    const sessionId = 'codex-unconfirmed-submit';
+    const base = { sessionId, platform: 'codex', cwd: process.cwd() };
+    const init = { ...base, hookEventName: 'UserPromptSubmit', turnId: 'second', prompt: 'next request' };
+    const results: unknown[] = [];
+    const receipts: unknown[] = [];
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async (route, options) => {
+      const body = JSON.parse(String(options?.body));
+      receipts.push(body.unconfirmedCodexPromptId);
+      const response = await f.post(route.split('/').pop()!, body);
+      results.push(response.body);
+      return Response.json(response.body);
+    });
+    const tool = async (turnId: string, toolUseId: string, agentId?: string) => {
+      await observationHandler.execute({ ...base, hookEventName: 'PostToolUse', turnId, agentId,
+        toolUseId, toolName: 'Read', toolInput: { file_path: 'example.ts' }, toolResponse: 'test' });
+      await settleHookSpoolNudges();
+    };
+    const stop = async () => {
+      await summarizeHandler.execute({ ...base, hookEventName: 'Stop', turnId: 'second', lastAssistantMessage: 'done' });
+      await settleHookSpoolNudges();
+    };
+    try {
+      await f.post('init', { contentSessionId: sessionId, platformSource: 'codex',
+        project: 'fixture', prompt: 'first request', nativePromptId: 'codex-turn:first:fixture' });
+      const beforeFailure = f.starts.length;
+      let delivery: 'missed' | 'lost-reply' | 'confirmed' = 'missed';
+      setSessionInitDependenciesForTesting({
+        shouldTrackProject: () => true,
+        resolveRuntimeContext: () => ({ runtime: 'worker' }),
+        loadFromFileOnce: () => ({ CLAUDE_MEM_SEMANTIC_INJECT: 'false' }),
+        executeWithWorkerFallback: async (_route: string, _method: string, body: object) => {
+          if (delivery === 'missed') return { fallback: true };
+          const response = await f.post('init', body);
+          return delivery === 'confirmed' ? response.body : { fallback: true };
+        },
+        isWorkerFallback: (result: any) => result.fallback === true,
+        consumeWorkerOutageNotice: async () => undefined,
+      } as any);
+      await sessionInitHandler.execute(init);
+      await tool('second', 'missed');
+      await stop();
+      const skip = { status: 'skipped', reason: 'codex_prompt_unavailable' };
+      expect(results).toEqual([skip, skip]);
+      expect(f.store.db.query('SELECT count(*) AS n FROM tool_uses').get()).toEqual({ n: 0 });
+      expect(f.starts).toHaveLength(beforeFailure);
+
+      // A message between agents has no submit. A child can share its parent's session.
+      await tool('message', 'between-agents');
+      await tool('second', 'child', 'other-thread');
+      expect(results.slice(2)).toEqual([{ status: 'queued' }, { status: 'queued' }]);
+
+      // A timeout can also mean the worker recorded the prompt but the reply was lost.
+      delivery = 'lost-reply';
+      await sessionInitHandler.execute(init);
+      await tool('second', 'after-write');
+      await stop();
+      expect(results.slice(4)).toEqual([{ status: 'queued' }, { status: 'queued' }]);
+      expect(f.store.db.query("SELECT prompt_number FROM tool_uses WHERE tool_use_id='after-write'").get())
+        .toEqual({ prompt_number: 2 });
+      expect(receipts[4]).toMatch(/^codex-turn:second:[a-f0-9]{64}$/);
+
+      // Steering changes the prompt within one turn. An earlier receipt is not a match.
+      delivery = 'missed';
+      const steering = { ...init, prompt: 'one more detail' };
+      await sessionInitHandler.execute(steering);
+      await tool('second', 'missed-steering');
+      expect(results.at(-1)).toEqual(skip);
+      delivery = 'confirmed';
+      await sessionInitHandler.execute(steering);
+      await tool('second', 'confirmed-steering');
+      expect(results.at(-1)).toEqual({ status: 'queued' });
+      expect(receipts.at(-1)).toBeUndefined();
+    } finally {
+      post.mockRestore();
+      setSessionInitDependenciesForTesting();
+      await f.close();
+    }
+  });
+
+  // Codex sends a subagent's tools under the parent's session with the child's
+  // own turn ID, and a message between agents starts a turn with no prompt hook.
+  it('still queues work from a turn that never submitted a prompt', async () => {
+    const f = await createRealSessionFixture();
+    const identity = { contentSessionId: 'codex-subagent', platformSource: 'codex' };
+    try {
+      await f.post('init', { ...identity, project: 'fixture', prompt: 'delegate this', nativePromptId: 'codex-turn:parent:example' });
+      const child = await f.post('observations', {
+        ...identity, codexTurnId: 'child', agentId: 'child-thread', agentType: 'worker', tool_name: 'Read',
+        tool_input: { file_path: 'fixture.ts' }, tool_response: 'fixture', tool_use_id: 'child-1', cwd: process.cwd(),
+      });
+      expect(child.body.status).toBe('queued');
+    } finally {
+      await f.close();
+    }
+  });
+});
 
 describe('native prompt init HTTP contract', () => {
   it('acknowledges native retries, preserves repeated equal turns, and validates IDs and conflicting bodies', async () => {
@@ -80,6 +254,7 @@ describe('native prompt init HTTP contract', () => {
     const active = new Map<number, any>();
     const manager = {
       getSession: (id: number) => active.get(id),
+      setSessionMode: () => false,
       initializeSession: (id: number, _prompt: string, promptNumber: number) => {
         const row = store.getSessionById(id)!;
         const session = { contentSessionId: row.content_session_id, project: row.project, lastPromptNumber: promptNumber };
@@ -88,7 +263,7 @@ describe('native prompt init HTTP contract', () => {
       getMessageBuffer: () => ({ getPendingCount: () => 0 }),
     };
     const routes = new SessionRoutes(manager as any,
-      { getSessionStore: () => store, getCloudSync: () => undefined, getChromaSync: () => undefined } as any,
+      { getSessionStore: () => store, getCloudSync: () => undefined } as any,
       {} as any, {} as any, {} as any, { broadcastNewPrompt() {}, broadcastSessionStarted() {} } as any,
       {} as any, {} as any);
     const app = express(); app.use(express.json({ limit: '1mb' })); routes.setupRoutes(app);
@@ -105,6 +280,10 @@ describe('native prompt init HTTP contract', () => {
       const capability = await fetch('http://127.0.0.1:' + address.port + '/api/sessions/native-prompt-capability');
       expect(capability.status).toBe(200);
       expect(await capability.json()).toEqual({ nativePromptId: 1 });
+      process.env.CLAUDE_MEM_RULES_INJECT_MODE = 'smart';
+      const withRules = await fetch('http://127.0.0.1:' + address.port + '/api/sessions/native-prompt-capability');
+      delete process.env.CLAUDE_MEM_RULES_INJECT_MODE;
+      expect(await withRules.json()).toEqual({ nativePromptId: 1, dynamicRules: 1 });
       expect(store.db.query('SELECT COUNT(*) AS count FROM sdk_sessions').get()).toEqual({ count: 0 });
       const base = { contentSessionId: 'real-session', project: 'fixture', prompt: 'repeat me', platformSource: 'hermes' };
       const first = await init({ ...base, nativePromptId: 'native-1' });
@@ -146,11 +325,16 @@ describe('native prompt init HTTP contract', () => {
     }
   });
 
-  it('broadcasts and vector-syncs each turn\'s own prompt when two native turns are saved in the same millisecond', async () => {
-    const store = new SessionStore(':memory:', { syncOpsEnabled: false });
+  it('broadcasts and schedules indexing for each turn\'s own prompt when two native turns are saved in the same millisecond', async () => {
+    const savedPromptIds: number[] = [];
+    const store = new SessionStore(':memory:', {
+      syncOpsEnabled: false,
+      onSearchDocumentSaved: (kind, id) => { if (kind === 'prompt') savedPromptIds.push(id); },
+    });
     const active = new Map<number, any>();
     const manager = {
       getSession: (id: number) => active.get(id),
+      setSessionMode: () => false,
       initializeSession: (id: number, _prompt: string, promptNumber: number) => {
         const row = store.getSessionById(id)!;
         const session = { contentSessionId: row.content_session_id, project: row.project, lastPromptNumber: promptNumber };
@@ -159,10 +343,8 @@ describe('native prompt init HTTP contract', () => {
       getMessageBuffer: () => ({ getPendingCount: () => 0 }),
     };
     const broadcast: { id: number; prompt_text: string }[] = [];
-    const synced: { id: number; text: string }[] = [];
     const routes = new SessionRoutes(manager as any, {
       getSessionStore: () => store, getCloudSync: () => undefined,
-      getChromaSync: () => ({ syncUserPrompt: async (id: number, _memorySessionId: unknown, _project: unknown, text: string) => { synced.push({ id, text }); } }),
     } as any, {} as any, {} as any, {} as any, {
       broadcastNewPrompt(prompt: { id: number; prompt_text: string }) { broadcast.push({ id: prompt.id, prompt_text: prompt.prompt_text }); },
       broadcastSessionStarted() {},
@@ -185,7 +367,7 @@ describe('native prompt init HTTP contract', () => {
       expect(rows[0]!.created_at_epoch).toBe(rows[1]!.created_at_epoch);
       const own = rows.map(row => ({ id: row.id, prompt_text: row.prompt_text }));
       expect(broadcast).toEqual(own);
-      expect(synced).toEqual(own.map(row => ({ id: row.id, text: row.prompt_text })));
+      expect(savedPromptIds).toEqual(rows.map(row => row.id));
     } finally {
       setSystemTime();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -359,4 +541,74 @@ describe('native prompt init HTTP contract', () => {
         .toEqual([receipt.promptNumber, receipt.promptNumber]);
     } finally { await fixture.close(); }
   });
+});
+
+it('finds a saved Cursor prompt by meaning in its own project and platform', async () => {
+  const project = 'payments/retry-worktree';
+  const directory = mkdtempSync(join(tmpdir(), 'cmem-cursor-prompt-index-'));
+  const store = new SessionStore(join(directory, 'claude-mem.db'), { syncOpsEnabled: false });
+  const dbManager = {
+    getSessionStore: () => store,
+    getSessionById: (id: number) => store.getSessionById(id),
+    getCloudSync: () => null,
+  };
+  const sessions = new SessionManager(dbManager as any);
+  const started = spyOn(sessions, 'initializeSession');
+  const broadcaster = { broadcastNewPrompt() {}, broadcastSessionStarted() {} };
+  const routes = new SessionRoutes(sessions, dbManager as any,
+    {} as any, {} as any, {} as any, broadcaster as any, {} as any, {} as any);
+  routes.ensureGeneratorRunning = async () => {};
+  const keywords = new SessionSearch(store.db);
+  const app = express();
+  app.use(express.json());
+  routes.setupRoutes(app);
+  new SearchRoutes(new SearchManager(keywords, store, sqliteVectorSearch(store.db),
+    new FormattingService(), new TimelineService())).setupRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const submit = async (platformSource: string, prompt: string) => {
+    const response = await fetch(`${base}/api/sessions/init`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contentSessionId: `chat-${platformSource}`, platformSource, project, prompt }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ skipped: false });
+    // The indexer embeds a saved prompt; this fixes its vector.
+    const { id } = store.db.query('SELECT MAX(id) AS id FROM user_prompts').get() as { id: number };
+    insertTestVectors(store.db, 'prompt', id, Float32Array.of(1, 0));
+  };
+  const query = 'prevent duplicate charges';
+  const search = async (platformSource: string, scope = project, viewer = false) => {
+    const response = await fetch(`${base}/api/search?` + new URLSearchParams({
+      query, project: scope, platformSource, type: 'prompts', format: 'json',
+      ...(viewer && { viewer: 'true' }),
+    }));
+    expect(response.status).toBe(200);
+    return (await response.json() as { prompts: Array<{ id: number; prompt_text: string }> }).prompts;
+  };
+  try {
+    await submit('cursor', 'Use an idempotency key for payment retries <private>fixture secret</private>');
+    expect(started).not.toHaveBeenCalled();
+    const [cursor] = store.db.query('SELECT id FROM user_prompts').all() as Array<{ id: number }>;
+    const saved = store.getUserPromptById(cursor.id)!;
+    expect(saved).toMatchObject({ project, platform_source: 'cursor', memory_session_id: null });
+    expect(saved.prompt_text.trim()).toBe('Use an idempotency key for payment retries');
+    expect(keywords.searchUserPrompts(query, { project })).toEqual([]);
+    const live = await search('cursor');
+    const viewer = await search('cursor', project, true);
+
+    await submit('claude', 'Continue work on the retry handler');
+    expect(started).toHaveBeenCalledTimes(1);
+    expect((await search('claude')).map(row => row.prompt_text)).toEqual(['Continue work on the retry handler']);
+    expect(await search('cursor', 'other-project')).toEqual([]);
+    expect({ live: live.map(row => row.id), viewer: viewer.map(row => row.id), later: (await search('cursor')).map(row => row.id) })
+      .toEqual({ live: [cursor.id], viewer: [cursor.id], later: [cursor.id] });
+    expect(viewer).toMatchObject([{ matchedBy: 'meaning' }]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

@@ -57,6 +57,7 @@ describe('SettingsRoutes settings document writes', () => {
 
     try {
       const observerSettings = {
+        CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED: 'false',
         CLAUDE_MEM_FIELD_CONDENSE_ENABLED: 'false',
         CLAUDE_MEM_SKIP_TOOLS: 'Read, Grep',
         CLAUDE_MEM_EXCLUDED_PROJECTS: 'scratch-*',

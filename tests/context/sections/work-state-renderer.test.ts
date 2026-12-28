@@ -47,7 +47,18 @@ describe('foldWorkStateList', () => {
     expect(folded.tasks.get('write-tests')).toEqual({
       fields: { task: 'write-tests', status: 'done', note: 'all green' },
       updatedAtEpoch: NOW_EPOCH - 7 * MINUTE_MS,
+      // The creating write's row id, not the latest write's.
+      id: 2,
     });
+  });
+
+  it('keeps the creating write as a task id when a rewrite would otherwise orphan the item', () => {
+    const entries = [
+      entry('plan', { task: 'write-tests', status: 'todo' }, 9 * MINUTE_MS),
+      entry('plan', { task: 'write-tests', status: 'done', note: 'all green' }, 7 * MINUTE_MS),
+    ];
+
+    expect(foldWorkStateList(entries).tasks.get('write-tests')?.id).toBe(entries[0].id);
   });
 });
 
@@ -86,6 +97,16 @@ describe('renderWorkStateList', () => {
     const lines = renderWorkStateList('release', foldWorkStateList(releaseEntries()), NOW_EPOCH, true);
 
     expect(lines).toContain('  - [dropped] publish (reason=superseded by 13.25.3), updated 5 minutes ago');
+  });
+
+  it('leads task lines with their stable id when asked, leaving the default shape untouched', () => {
+    const folded = foldWorkStateList(releaseEntries());
+
+    expect(renderWorkStateList('release', folded, NOW_EPOCH, false, true)).toEqual([
+      '- release: version=13.25.3, status=active, updated 5 minutes ago',
+      `  - [doing] pointer-comments (id=${folded.tasks.get('pointer-comments')!.id}, issues=3606 3794 4065 3829), updated 5 minutes ago`,
+      `  - [todo] timeout-decision (id=${folded.tasks.get('timeout-decision')!.id}), updated about 3 days ago`,
+    ]);
   });
 });
 

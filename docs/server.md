@@ -154,12 +154,12 @@ viewer.example.internal {
 }
 ```
 
-**New rows appear on reload.** The server has no in-process event bus, so
-`/stream` sends its two opening events (`initial_load`, `processing_status`)
-and then only keepalives; it carries no `data_changed` or `new_*` events.
-The feed and the session list show what existed when the page loaded or
-the stream last reconnected. Only the processing badge refreshes on its
-own, by polling `/api/processing-status`.
+**New rows appear on reload.** The server stream sends opening events
+(`initial_load`, `processing_status`) and pushes scoped processing status
+changes after database commits. Keepalives do not query the database. The
+feed and session list still show what existed when the page loaded or the
+stream last reconnected; the stream does not yet carry `data_changed` or
+`new_*` events.
 
 ## Compose stack
 

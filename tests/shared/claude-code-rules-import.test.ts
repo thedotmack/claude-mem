@@ -115,6 +115,16 @@ describe('SessionStart pointer line', () => {
     expect(withoutLoadedRulesPointer(pointer, paths)).toBe('');
   });
 
+  it('recognizes the exact Chinese pointer only when the file is loaded', () => {
+    const pointer = rulesAndToolsPointerLine(paths.rulesAndToolsPath, 'zh');
+    expect(pointer).toStartWith('查看 Claude-Mem 规则与工具：');
+    writeChain({ rulesImportTools: false });
+    expect(withoutLoadedRulesPointer(pointer, paths)).toBe(pointer);
+    writeChain();
+    expect(withoutLoadedRulesPointer(`${pointer}\n\n正文`, paths)).toBe('正文');
+    expect(withoutLoadedRulesPointer(`${pointer}.bak`, paths)).toBe(`${pointer}.bak`);
+  });
+
   it('stays when the chain is incomplete or the text starts differently', () => {
     writeChain({ claudeImportsRules: false });
     const pointer = rulesAndToolsPointerLine(paths.rulesAndToolsPath);

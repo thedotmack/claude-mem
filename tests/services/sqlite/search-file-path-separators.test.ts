@@ -27,6 +27,7 @@ for (const [stored, query] of [
   ['src\\feature\\main.ts', 'src/feature/main.ts'],
   ['src/feature/main.ts', 'src\\feature\\main.ts'],
   ['C:\\repo\\src\\main.ts', 'C:/repo/src/main.ts'],
+  ['C:\\repo\\src/main.ts', 'C:/repo/src/main.ts'],
   ['C:/repo/src/main.ts', 'C:\\repo\\src\\main.ts'],
 ]) {
   test(`file search matches equivalent path separators: ${JSON.stringify(stored)} -> ${JSON.stringify(query)}`, async () => {

@@ -1,3 +1,4 @@
+import { isAntigravityHookPlatform } from '../../shared/platform-source.js';
 import type { PlatformAdapter } from '../types.js';
 import { antigravityCliAdapter } from './antigravity-cli.js';
 import { atomcodeAdapter } from './atomcode.js';
@@ -15,6 +16,7 @@ import { windsurfAdapter } from './windsurf.js';
 import { zcodeAdapter } from './zcode.js';
 
 export function getPlatformAdapter(platform: string): PlatformAdapter {
+  if (isAntigravityHookPlatform(platform)) return antigravityCliAdapter;
   switch (platform) {
     case 'claude':
     case 'claude-code': return claudeCodeAdapter;
@@ -28,7 +30,6 @@ export function getPlatformAdapter(platform: string): PlatformAdapter {
     case 'muse-code': return museCodeAdapter;
     case 'windsurf': return windsurfAdapter;
     case 'zcode': return zcodeAdapter;
-    case 'antigravity': case 'antigravity-cli': return antigravityCliAdapter;
     case 'atomcode': return atomcodeAdapter;
     case 'raw': return rawAdapter;
     default: return rawAdapter;

@@ -113,19 +113,52 @@ export function getWorkStateEntries(
   // together match isSharedWorkList's /^__my_work_v\d+:/ exactly: GLOB's '*'
   // alone would also hide an authored name such as '__my_work_v1draft:notes'.
   const statement = db.prepare(`
-    SELECT id, project, list_name, fields, created_at_epoch
+    SELECT id, project, list_name, fields, created_at_epoch, origin_device_id, origin_local_id
     FROM work_state_entries
     WHERE project COLLATE NOCASE IN (${placeholders})${listFilter}
       AND NOT (
         list_name GLOB '__my_work_v[0-9]*:*'
         AND substr(list_name, 12, instr(substr(list_name, 12), ':') - 1) NOT GLOB '*[^0-9]*'
       )
-    ORDER BY created_at_epoch, COALESCE(origin_device_id, ?), COALESCE(CAST(origin_local_id AS INTEGER), id)
   `);
   try {
-    const rows = statement.all(...projects, ...(listName === undefined ? [] : [listName]), localDeviceId) as Array<Omit<WorkStateEntry, 'fields'> & { fields: string }>;
-    return rows.map(row => ({ ...row, fields: JSON.parse(row.fields) as WorkStateFields }));
+    const rows = statement.all(...projects, ...(listName === undefined ? [] : [listName])) as Array<
+      Omit<WorkStateEntry, 'fields'> & { fields: string; origin_device_id: string | null; origin_local_id: string | null }
+    >;
+    // Sort outside SQLite: the ORDER BY has no matching index, so its temp
+    // B-tree spills on every SessionStart cache render (#7942). The keys are
+    // the same as the former ORDER BY: write clock, writing device (a native
+    // row sorts as this device), then that device's rowid.
+    rows.sort((left, right) => {
+      if (left.created_at_epoch !== right.created_at_epoch) return left.created_at_epoch - right.created_at_epoch;
+      const leftDevice = left.origin_device_id ?? localDeviceId;
+      const rightDevice = right.origin_device_id ?? localDeviceId;
+      const deviceOrder = Buffer.compare(Buffer.from(leftDevice), Buffer.from(rightDevice));
+      if (deviceOrder !== 0) return deviceOrder;
+      const leftLocal = sqliteInteger(left.origin_local_id, left.id);
+      const rightLocal = sqliteInteger(right.origin_local_id, right.id);
+      return leftLocal < rightLocal ? -1 : leftLocal > rightLocal ? 1 : 0;
+    });
+    return rows.map(({ origin_device_id: _device, origin_local_id: _localId, ...row }) => ({
+      ...row,
+      fields: JSON.parse(row.fields) as WorkStateFields,
+    }));
   } finally {
     statement.finalize();
   }
+}
+
+const SQLITE_MIN_INTEGER = -(1n << 63n);
+const SQLITE_MAX_INTEGER = (1n << 63n) - 1n;
+const SQLITE_INTEGER_PREFIX = /^\s*([+-]?\d+)/;
+
+/** SQLite's CAST(value AS INTEGER), including its 64-bit clamp and numeric prefix. */
+function sqliteInteger(value: string | null, fallback: number): bigint {
+  if (value === null) return BigInt(fallback);
+  const match = SQLITE_INTEGER_PREFIX.exec(value);
+  if (!match) return 0n;
+  const parsed = BigInt(match[1]);
+  if (parsed > SQLITE_MAX_INTEGER) return SQLITE_MAX_INTEGER;
+  if (parsed < SQLITE_MIN_INTEGER) return SQLITE_MIN_INTEGER;
+  return parsed;
 }

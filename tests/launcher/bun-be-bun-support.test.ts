@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'bun:test';
-import { bunVersionHonoursBunBeBun, bunVersionHonoursMacosSignatureFix } from '../../src/launcher/bun-be-bun-support.js';
+import {
+  bunVersionHonoursBunBeBun,
+  bunVersionHonoursMacosSignatureFix,
+  bunVersionKeepsWorkerMemorySteadyOnWindows,
+} from '../../src/launcher/bun-be-bun-support.js';
 
 // #4933: BUN_BE_BUN only turns a `bun build --compile` binary into the bun CLI
 // from Bun 1.2.16 on; older runtimes run the embedded entrypoint instead.
@@ -30,6 +34,22 @@ describe('bunVersionHonoursMacosSignatureFix', () => {
   it('is false below Bun 1.4.1, and for anything unparseable', () => {
     for (const bunVersion of ['1.4.0', '1.3.9', '1.2.16', '0.9.0', '', 'garbage', undefined]) {
       expect(bunVersionHonoursMacosSignatureFix(bunVersion)).toBe(false);
+    }
+  });
+});
+
+// #7121: on Windows a worker on Bun 1.3.x grows its private memory with
+// uptime; 1.4.5 is the oldest version measured to stay steady.
+describe('bunVersionKeepsWorkerMemorySteadyOnWindows', () => {
+  it('is true from Bun 1.4.5 on', () => {
+    for (const bunVersion of ['1.4.5', '1.4.6', '1.5.0', '1.10.0', '2.0.0', '1.4.5-canary.1']) {
+      expect(bunVersionKeepsWorkerMemorySteadyOnWindows(bunVersion)).toBe(true);
+    }
+  });
+
+  it('is false for the measured growing versions, older ones, and anything unparseable', () => {
+    for (const bunVersion of ['1.4.4', '1.3.14', '1.3.11', '1.2.16', '', 'garbage', undefined]) {
+      expect(bunVersionKeepsWorkerMemorySteadyOnWindows(bunVersion)).toBe(false);
     }
   });
 });

@@ -16,7 +16,7 @@ import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
-import { getProjectName } from '../../utils/project-name.js';
+import { getProjectContext } from '../../utils/project-name.js';
 import { logger } from '../../utils/logger.js';
 import { AgentTextIndex, isAgentWritten, provenanceFingerprint } from './owner-prompt-filter.js';
 import { createPromptReaders, type AgentPromptReader, type PromptAgentId, type TypedPrompt } from './readers.js';
@@ -98,7 +98,7 @@ function cachedProjectResolver(): (cwd: string | null) => string {
   const cache = new Map<string, string>();
   return cwd => {
     const key = cwd ?? '';
-    if (!cache.has(key)) cache.set(key, getProjectName(cwd));
+    if (!cache.has(key)) cache.set(key, getProjectContext(cwd).primary);
     return cache.get(key)!;
   };
 }

@@ -8,6 +8,7 @@ const fixture = String.raw`
   import { mkdirSync, writeFileSync } from 'node:fs';
   import { join } from 'node:path';
   import { ModeManager } from './src/services/domain/ModeManager.ts';
+  import { saveMemory } from './src/services/memory/save-memory.ts';
   import { SessionStore } from './src/services/sqlite/SessionStore.ts';
   import { generateContextWithStats } from './src/services/context/ContextBuilder.ts';
   import { cwdToDashed } from './src/services/context/ObservationCompiler.ts';
@@ -34,6 +35,11 @@ const fixture = String.raw`
   if (process.env.PRIOR_COLLISION === 'true') transcript('newer-codex', 'UNRELATED_CLAUDE_REPLY');
   seed('active-claude', 'claude', 1700000120000);
   transcript('active-claude', 'CURRENT_SESSION_REPLY');
+  if (process.env.PRIOR_MANUAL === 'true') {
+    saveMemory({ getSessionStore: () => store, getCloudSync: () => null }, 'mixed-project', {
+      text: 'Manually saved note', title: 'MANUAL_NOTE',
+    });
+  }
   store.close();
   const context = await generateContextWithStats({
     projects: ['mixed-project'], cwd, session_id: 'active-claude', includeHealthWarning: false,
@@ -41,7 +47,7 @@ const fixture = String.raw`
   console.log(JSON.stringify(context));
 `;
 
-function run(includeClaude: boolean, collision: boolean): { text: string } {
+function run(includeClaude: boolean, collision: boolean, manual = false): { text: string } {
   const dir = mkdtempSync(join(tmpdir(), 'prior-platform-'));
   try {
     mkdirSync(join(dir, 'data'));
@@ -52,7 +58,8 @@ function run(includeClaude: boolean, collision: boolean): { text: string } {
     const child = Bun.spawnSync([process.execPath, '-e', fixture], {
       cwd: join(import.meta.dir, '../..'),
       env: { ...process.env, CLAUDE_MEM_DATA_DIR: join(dir, 'data'), CLAUDE_CONFIG_DIR: join(dir, 'config'),
-        CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE: 'true', PRIOR_INCLUDE_CLAUDE: String(includeClaude), PRIOR_COLLISION: String(collision) },
+        CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE: 'true', PRIOR_INCLUDE_CLAUDE: String(includeClaude), PRIOR_COLLISION: String(collision),
+        PRIOR_MANUAL: String(manual) },
       stdout: 'pipe', stderr: 'pipe', timeout: 15_000,
     });
     if (child.exitCode !== 0) throw new Error(child.stderr.toString());
@@ -72,6 +79,13 @@ describe('prior transcript candidates respect their host platform', () => {
       expect(text).toContain('prior-claude observation');
     });
   }
+
+  it('keeps a newer manual note in the timeline without losing the prior Claude reply', () => {
+    const { text } = run(true, false, true);
+    expect(text).toContain('MANUAL_NOTE');
+    expect(text).toContain('EXPECTED_CLAUDE_REPLY');
+    expect(text).not.toContain('CURRENT_SESSION_REPLY');
+  });
 
   it('does not interpret a Codex session ID as a Claude transcript when no prior Claude row exists', () => {
     const { text } = run(false, true);

@@ -20,19 +20,33 @@ import {
 } from './error-taxonomy.js';
 import { resolveDataDir } from '../../shared/paths.js';
 
+const INSTALL_FAILURE_PHASES = [
+  'setup-runtime', 'dependency-install', 'marketplace-deps', 'ide-install',
+  'post-ide', 'pre-overwrite', 'non-interactive-validation',
+] as const;
+type InstallFailurePhase = typeof INSTALL_FAILURE_PHASES[number];
+
+/** An explicit allowlist for the existing telemetry phase property. */
+export function installFailurePhase(phase: string): InstallFailurePhase | undefined {
+  return INSTALL_FAILURE_PHASES.find(value => value === phase);
+}
+
 export class InstallAbortError extends Error {
   readonly category: ErrorCategory;
   readonly remediation: string;
+  readonly phase: InstallFailurePhase | undefined;
 
   constructor(message: string, options: {
     category: ErrorCategory;
     remediation: string;
     cause: unknown;
+    phase?: InstallFailurePhase;
   }) {
     super(message, { cause: options.cause });
     this.name = 'InstallAbortError';
     this.category = options.category;
     this.remediation = options.remediation;
+    this.phase = options.phase;
   }
 }
 
@@ -139,7 +153,7 @@ export function installerError(
       writeLastInstallError(category, ctx, remediation, dataDir);
       throw new InstallAbortError(
         `${ctx.component} failed during ${ctx.phase}: ${causeMessage(ctx.cause)}`,
-        { category, remediation, cause: ctx.cause },
+        { category, remediation, cause: ctx.cause, phase: installFailurePhase(ctx.phase) },
       );
     }
     case ErrorSeverity.FAIL_LOUD_PER_IDE: {

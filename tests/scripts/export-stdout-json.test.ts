@@ -40,7 +40,7 @@ describe.skipIf(process.platform === 'win32')('JSON memory export to stdout', ()
     unavailable = false;
     app.use((_req, res, next) => unavailable ? res.status(503).send('fixture worker unavailable') : next());
     new SearchRoutes(manager).setupRoutes(app);
-    new DataRoutes({} as any, { getSessionStore: () => store, getChromaSync: () => null } as any,
+    new DataRoutes({} as any, { getSessionStore: () => store } as any,
       {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');

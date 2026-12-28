@@ -9,6 +9,7 @@ export type {
 
 export {
   processAgentResponse,
+  settleProviderOutputFailure,
   snapshotResponseContext,
   takeObserverSchemaReminder,
   type ResponseContext,

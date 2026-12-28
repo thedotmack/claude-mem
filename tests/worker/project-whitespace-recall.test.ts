@@ -28,7 +28,7 @@ const manager = new SearchManager(new SessionSearch(store.db), store, null, new 
 const app = express(); app.use(express.json());
 app.get('/api/health', (_req,res) => res.json({status:'ok'}));
 new SearchRoutes(manager).setupRoutes(app);
-new MemoryRoutes({ getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null }, 'default').setupRoutes(app);
+new MemoryRoutes({ getSessionStore: () => store, getCloudSync: () => null }, 'default').setupRoutes(app);
 const server = app.listen(0,'127.0.0.1');
 await new Promise(resolve => server.once('listening',resolve));
 const port = server.address().port;

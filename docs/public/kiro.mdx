@@ -39,7 +39,7 @@ Kiro runs hooks only in a trusted workspace, and this includes the global hooks 
 | Kiro trigger | Claude-Mem event | What it does |
 | --- | --- | --- |
 | `SessionStart` | `context` | Kiro adds your memory to the model context. The handler starts the worker if it is not running. |
-| `UserPromptSubmit` | `session-init` | Records the prompt. It prints nothing unless `CLAUDE_MEM_SEMANTIC_INJECT` is on, and then Kiro adds the related memories to your prompt. It never blocks a prompt. |
+| `UserPromptSubmit` | `session-init` | Records the prompt. It prints nothing unless `CLAUDE_MEM_SEMANTIC_INJECT` is on or `CLAUDE_MEM_RULES_INJECT_MODE` is `smart`, and then Kiro adds the related memories or matching rules to your prompt. It never blocks a prompt. |
 | `PostToolUse` | `observation` | Sends each tool call to the worker. Kiro does not show this output to the model. |
 
 The hooks have no `matcher`, so every tool is sent. Use `CLAUDE_MEM_SKIP_TOOLS` to skip tools. On the first prompt of a chat, Kiro fires `UserPromptSubmit` just before `SessionStart`.

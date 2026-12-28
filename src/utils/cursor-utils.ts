@@ -1,15 +1,23 @@
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { join } from 'path';
 import { logger } from './logger.js';
 import { toBmpSafe } from './bmp-safe.js';
-import { parseJsonWithBom } from '../shared/atomic-json.js';
+import { parseJsonWithBom, writeJsonFileAtomic } from '../shared/atomic-json.js';
 
 export interface CursorProjectRegistry {
   [projectName: string]: {
     workspacePath: string;
     installedAt: string;
   };
+}
+
+/** The rule file's body until the first refresh writes the timeline. */
+export const CURSOR_CONTEXT_PENDING = '*No context yet. Complete your first session and context will appear here.*';
+
+export function cursorContextFile(workspacePath: string): string {
+  return join(workspacePath, '.cursor', 'rules', 'claude-mem-context.mdc');
 }
 
 export interface CursorMcpConfig {
@@ -38,7 +46,9 @@ export function readCursorRegistry(registryFile: string): CursorProjectRegistry 
 export function writeCursorRegistry(registryFile: string, registry: CursorProjectRegistry): void {
   const dir = join(registryFile, '..');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(registryFile, JSON.stringify(registry, null, 2));
+  // Temp file + rename, like the rest of the installers: a truncated registry
+  // would lose the list of folders whose context this install keeps updated.
+  writeJsonFileAtomic(registryFile, registry);
 }
 
 export function registerCursorProject(
@@ -65,7 +75,9 @@ export function unregisterCursorProject(registryFile: string, projectName: strin
 export function writeContextFile(workspacePath: string, context: string): void {
   const rulesDir = join(workspacePath, '.cursor', 'rules');
   const rulesFile = join(rulesDir, 'claude-mem-context.mdc');
-  const tempFile = `${rulesFile}.tmp`;
+  // Random name + exclusive create, as in claude-md-utils: a checkout can ship
+  // a predictable `.tmp` sibling, even as a symlink, and it must not be written.
+  const tempFile = `${rulesFile}.${randomUUID()}.tmp`;
 
   mkdirSync(rulesDir, { recursive: true });
 
@@ -84,8 +96,13 @@ ${toBmpSafe(context)}
 *Updated after last session. Use claude-mem's MCP search tools for more detailed queries.*
 `;
 
-  writeFileSync(tempFile, content);
-  renameSync(tempFile, rulesFile);
+  writeFileSync(tempFile, content, { flag: 'wx' });
+  try {
+    renameSync(tempFile, rulesFile);
+  } catch (error) {
+    try { unlinkSync(tempFile); } catch { /* best effort */ }
+    throw error;
+  }
 }
 
 export function configureCursorMcp(mcpJsonPath: string, mcpServerScriptPath: string): void {
@@ -110,5 +127,9 @@ export function configureCursorMcp(mcpJsonPath: string, mcpServerScriptPath: str
     args: [mcpServerScriptPath]
   };
 
-  writeFileSync(mcpJsonPath, JSON.stringify(config, null, 2));
+  // Replace the file instead of truncating it in place: mcp.json holds every
+  // MCP server the user configured, and the parse guard above exists so that a
+  // bad write cannot cost them. An interrupted in-place write would do exactly
+  // that, and uninstallCursorHooks already writes the same file atomically.
+  writeJsonFileAtomic(mcpJsonPath, config);
 }

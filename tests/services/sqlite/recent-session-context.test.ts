@@ -38,6 +38,40 @@ describe('recent session context selection', () => {
       .toEqual(['memory-selected']);
   });
 
+  it('chooses the newest sessions across epoch units before the limit, then shows them oldest first', () => {
+    session('old', 1000);
+    const newest = session('new', 3000);
+    session('middle', 2000);
+    session('elsewhere', 4000, 'app', 'codex');
+    const seconds = (epoch + 3000) / 1000;
+    store.db.run('UPDATE sdk_sessions SET started_at_epoch = ? WHERE id = ?', [seconds, newest]);
+
+    const rows = store.getRecentSessionsWithStatus('app', 2, 'claude-code');
+    expect(rows.map(row => row.memory_session_id)).toEqual(['memory-middle', 'memory-new']);
+    expect(rows[1]).toMatchObject({ started_at_epoch: seconds });
+  });
+
+  it('picks the latest summary even when its timestamp is in seconds', () => {
+    session('done', 0, 'app', 'claude-code', 1);
+    store.storeSummary('memory-done', 'app', {
+      request: 'latest', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 2, 0, (epoch + 1000) / 1000);
+    expect(store.getSummaryForSession('memory-done')?.request).toBe('latest');
+  });
+
+  it('lists active observations in time order across epoch units', () => {
+    session('active', 0);
+    for (const [index, time] of [(epoch + 1000) / 1000, epoch].entries()) {
+      store.storeObservation('memory-active', 'app', {
+        type: 'discovery', title: `observation ${index}`, subtitle: null, narrative: null,
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, index + 1, 0, time);
+    }
+
+    expect(store.getObservationsForSession('memory-active').map(row => row.title))
+      .toEqual(['observation 1', 'observation 0']);
+  });
+
   it('keeps status, prompt and source timestamp fields unchanged', () => {
     const id = session('done', 7, 'app', 'claude-code', 2);
     store.markSessionCompleted(id);
@@ -63,15 +97,16 @@ describe('recent session context selection', () => {
     }
     const plan = store.db.query(`EXPLAIN QUERY PLAN ${query}`).all('app', 3) as Array<{ id: number; parent: number; detail: string }>;
     expect(plan.map(row => row.detail).join('\n')).not.toContain('GROUP BY');
-    const sessionRead = plan.find(row => row.detail.includes('SEARCH s USING INDEX idx_sdk_sessions_project_nocase_recent'));
-    expect(sessionRead).toBeDefined();
-    // The summary EXISTS lookup has its own covering index; that alone says
-    // nothing about whether the session history is scanned and sorted first.
-    const innerPlan = plan.filter(row => row.parent === sessionRead!.parent);
-    expect(innerPlan.some(row => row.detail.includes('TEMP B-TREE'))).toBe(false);
+    const sessionReads = plan.filter(row => row.detail.includes('SEARCH s USING INDEX idx_sdk_sessions_project_nocase_recent'));
+    expect(sessionReads).toHaveLength(2);
+    // Each epoch range must stop in index order, before the bounded merge.
+    for (const read of sessionReads) {
+      const innerPlan = plan.filter(row => row.parent === read.parent);
+      expect(innerPlan.some(row => row.detail.includes('TEMP B-TREE'))).toBe(false);
+    }
     const sorts = plan.filter(row => row.detail.includes('TEMP B-TREE FOR ORDER BY'));
     expect(sorts).toHaveLength(1);
-    expect(sorts[0].parent).toBe(0); // only the outer chronological sort
+    expect(sorts[0].parent).toBe(0); // only the outer merge
     expect(plan.some(row => row.detail.includes('SEARCH sum USING COVERING INDEX'))).toBe(true);
   });
 });

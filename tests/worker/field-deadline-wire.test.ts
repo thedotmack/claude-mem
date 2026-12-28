@@ -69,7 +69,7 @@ test('a field deadline longer than CLAUDE_MEM_LLM_TIMEOUT_MS governs a non-strea
     req.resume();
     const reply = setTimeout(() => {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'condensed by the model' } }] }));
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '<condensed_payload>condensed by the model</condensed_payload>' } }] }));
     }, 700);
     res.on('close', () => clearTimeout(reply));
   });

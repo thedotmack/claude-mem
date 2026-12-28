@@ -31,10 +31,12 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
   claudeConfigDirectory = mkdtempSync(path.join(scratchRoot, 'doctor-auto-update-wiring-'));
   statePathBefore = existsSync(statePath) ? readFileSync(statePath, 'utf-8') : null;
-  savedEnvironment = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT };
+  savedEnvironment = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT, npm_config_cache: process.env.npm_config_cache, NPM_CONFIG_CACHE: process.env.NPM_CONFIG_CACHE };
   process.env.CLAUDE_CONFIG_DIR = claudeConfigDirectory;
   process.env.PATH = '/usr/bin:/bin';
   delete process.env.CLAUDE_PLUGIN_ROOT;
+  process.env.npm_config_cache = path.join(claudeConfigDirectory, 'empty-npm-cache');
+  delete process.env.NPM_CONFIG_CACHE;
   globalThis.fetch = (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch;
   spyOn(workerUtils, 'resolvePluginRoot').mockReturnValue(null);
   spyOn(autoUpdateCheck, 'claudeCodeManagedSettingsDirectory').mockReturnValue(path.join(claudeConfigDirectory, 'no-managed-settings'));
@@ -70,6 +72,12 @@ async function runDoctorOutputLines(): Promise<string[]> {
     process.exitCode = previousExitCode ?? 0;
   }
   return log.mock.calls.map((call) => call.map(String).join(' ')).join('\n').replace(ANSI_STYLE, '').split('\n');
+}
+
+async function runDoctorWithState(state: AutoUpdateState): Promise<string[]> {
+  mkdirSync(path.dirname(statePath), { recursive: true });
+  writeFileSync(statePath, JSON.stringify(state));
+  return runDoctorOutputLines();
 }
 
 describe('npx claude-mem doctor prints the Auto-update row', () => {
@@ -108,5 +116,78 @@ describe('npx claude-mem doctor prints the Auto-update row', () => {
     expect(continuationText.at(-1)).toBe('Fix: run `npx claude-mem@15.13.0 update`, then restart Claude Code.');
     // Every continuation line is indented to the detail column and no further.
     for (const line of continuation) expect(line.charAt(DETAIL_COLUMN)).not.toBe(' ');
+  }, 30_000);
+
+  it('shows the next retry and contextualizes the failed check', async () => {
+    const now = Date.now();
+    const state: AutoUpdateState = {
+      ...defaultAutoUpdateState(),
+      lastNetworkCheckAt: now - 60_000,
+      lastSeenPromotedVersion: '15.13.0',
+      lastCheckError: { at: now - 60_000, message: 'getaddrinfo ENOTFOUND raw.githubusercontent.com' },
+      networkRetryAt: now + 60_000,
+      networkRetryCount: 1,
+      lastDecision: { decision: 'check-failed', reason: 'the last check could not read the promoted release file', decidedAt: now - 60_000 },
+    };
+    mkdirSync(path.dirname(statePath), { recursive: true });
+    writeFileSync(statePath, JSON.stringify(state));
+
+    const output = await runDoctorOutputLines();
+
+    const first = output.findIndex((line) => line.includes(' Auto-update '));
+    expect(first).toBeGreaterThan(-1);
+    expect(output[first]).toContain('The last update check failed: getaddrinfo ENOTFOUND raw.githubusercontent.com Retrying at ');
+    expect(output.slice(first + 1).some((line) => /^\s+Next retry: /.test(line))).toBe(true);
+  }, 30_000);
+
+  it('shows no next retry for a retry already due', async () => {
+    const now = Date.now();
+    const state: AutoUpdateState = {
+      ...defaultAutoUpdateState(),
+      lastNetworkCheckAt: now - 60_000,
+      lastSeenPromotedVersion: '15.13.0',
+      lastCheckError: { at: now - 60_000, message: 'getaddrinfo ENOTFOUND raw.githubusercontent.com' },
+      networkRetryAt: now - 1_000,
+      networkRetryCount: 1,
+      lastDecision: { decision: 'check-failed', reason: 'the last check could not read the promoted release file', decidedAt: now - 60_000 },
+    };
+    const output = await runDoctorWithState(state);
+    const text = output.join('\n');
+    expect(text).not.toContain('Retrying at');
+    expect(text).not.toMatch(/Next retry: /);
+  }, 30_000);
+
+  it('shows no next retry while the updater is off', async () => {
+    const now = Date.now();
+    const state: AutoUpdateState = {
+      ...defaultAutoUpdateState(),
+      lastNetworkCheckAt: now - 60_000,
+      lastSeenPromotedVersion: '15.13.0',
+      lastCheckError: { at: now - 60_000, message: 'getaddrinfo ENOTFOUND raw.githubusercontent.com' },
+      networkRetryAt: now + 60_000,
+      networkRetryCount: 1,
+      lastDecision: { decision: 'disabled', reason: 'CLAUDE_MEM_AUTO_UPDATE=false', decidedAt: now - 60_000 },
+    };
+    const output = await runDoctorWithState(state);
+    const text = output.join('\n');
+    expect(text).not.toContain('Retrying at');
+    expect(text).not.toMatch(/Next retry: /);
+  }, 30_000);
+
+  it('clamps a next retry left too far ahead instead of showing the raw time', async () => {
+    const now = Date.now();
+    const state: AutoUpdateState = {
+      ...defaultAutoUpdateState(),
+      lastNetworkCheckAt: now - 60_000,
+      lastSeenPromotedVersion: '15.13.0',
+      lastCheckError: { at: now - 60_000, message: 'getaddrinfo ENOTFOUND raw.githubusercontent.com' },
+      networkRetryAt: now + 48 * 60 * 60_000,
+      networkRetryCount: 1,
+      lastDecision: { decision: 'check-failed', reason: 'the last check could not read the promoted release file', decidedAt: now - 60_000 },
+    };
+    const output = await runDoctorWithState(state);
+    const text = output.join('\n');
+    expect(text).toMatch(/Next retry: /);
+    expect(text).not.toContain(new Date(now + 48 * 60 * 60_000).toLocaleString());
   }, 30_000);
 });

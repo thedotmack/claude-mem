@@ -9,6 +9,8 @@
  * the ingestion host (default https://us.i.posthog.com).
  */
 
+import { mirrorRow, mirrorToken, sendMirror } from '../../../src/shared/telemetry-mirror.js';
+
 export const VIEWER_USAGE_PATH = '/api/viewer-usage';
 export const VIEWER_ANON_COOKIE = 'cmem_viewer_anon';
 /** Same publishable token as src/services/telemetry/common.ts TELEMETRY_PUBLIC_KEY. */
@@ -20,7 +22,7 @@ const DEFAULT_POSTHOG_HOST = 'https://us.i.posthog.com';
  * tests/work-view/hosted-usage-views.test.ts fails when the two lists differ.
  */
 export const HOSTED_USAGE_VIEWS = [
-  'setup', 'work', 'focus', 'requests', 'review-stack', 'rules', 'suggested', 'past-focus', 'build-story', 'workspace', 'machine', 'find',
+  'setup', 'work', 'focus', 'requests', 'review-stack', 'rules', 'suggested', 'past-focus', 'build-story', 'workspace', 'machine', 'find', 'teambrain',
 ] as const;
 const VIEWS = new Set<string>(HOSTED_USAGE_VIEWS);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -98,16 +100,21 @@ export async function sendPostHogEvent(
   capture: PostHogCapture,
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch,
+  allowMirror = true,
 ): Promise<void> {
   const { apiKey, host } = posthogTarget(env);
-  await fetchImpl(`${host}/capture/`, {
+  const token = allowMirror ? mirrorToken(env) : undefined;
+  const row = token && mirrorRow('viewer', capture);
+  const primary = fetchImpl(`${host}/capture/`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       api_key: apiKey,
       event: capture.event,
       distinct_id: capture.distinctId,
-      properties: capture.properties,
+      ...(row && { uuid: row.fact_id, timestamp: row.occurred_at }),
+      properties: row ? { ...capture.properties, cmem_mirror_source: row.source } : capture.properties,
     }),
   });
+  await Promise.allSettled([primary, row && token && sendMirror([row], token, fetchImpl)]);
 }

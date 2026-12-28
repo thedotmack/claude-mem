@@ -1,0 +1,69 @@
+---
+title: "Composio"
+description: "Save and recall a project note through Composio local tools"
+icon: "robot"
+---
+
+The [Composio example](https://github.com/thedotmack/claude-mem/tree/main/examples/composio)
+saves a sample release checklist through `save_memory` and reads that exact
+observation through `get_observations` in a fresh Composio session. Composio's
+[local tools](https://docs.composio.dev/docs/extending-sessions/local-tools-and-toolkits)
+call the existing Claude-Mem MCP server over stdio.
+
+Use Python 3.12, Node.js on `PATH` and a running local Claude-Mem worker. The
+example pins Composio Python SDK 0.37.0 and MCP SDK 2.4.0. It needs a Composio
+project API key to create two sessions. It makes zero model requests, installs
+no capture hooks, and does not inject context automatically.
+
+## Run the example
+
+From a Claude-Mem checkout, install the example requirements in an isolated
+Python environment. Point `--mcp-server` at the installed Claude-Mem MCP bundle,
+or at the bundle produced by `npm run build` in your checkout. Check the worker
+with `npx claude-mem doctor` before running the example.
+
+```powershell
+python -m venv .venv-composio
+.venv-composio\Scripts\python -m pip install -r examples/composio/requirements.txt
+.venv-composio\Scripts\python examples/composio/memory_workflow.py `
+  --mcp-server "plugin/scripts/mcp-server.cjs" --project "composio-demo"
+```
+
+Set `COMPOSIO_API_KEY` in the process environment before running the last
+command. On macOS or Linux use `.venv-composio/bin/python` and shell line
+continuations, or put the command on one line. `--user-id` can override the
+opaque demo user identifier sent to Composio.
+
+```json
+{"project":"composio-demo","observation_id":123,"recalled":true}
+```
+
+The ID depends on your worker. The repeated demo uses the existing save
+fingerprint contract, so the same project, title and text resolve to the same
+observation. The project is selected by the application for both local tools.
+It cannot be supplied as a tool argument. Project scoping controls lookup;
+use separate worker data directories and credentials for separate trust domains.
+
+## Data and disconnect
+
+Composio receives the user identifier and local tool definitions when it creates
+sessions. Tool execution and note content stay between the example and the
+local worker. If you adapt the example for a model, any recalled note you put
+in a conversation is sent to that model provider. Use synthetic data for demo
+runs and treat recalled notes as reference data.
+
+The process closes its MCP connection on exit and leaves the saved checklist
+in Claude-Mem. To disconnect, stop running the example and remove its virtual
+environment and `COMPOSIO_API_KEY` from your shell. If the worker is unavailable,
+the example exits unsuccessfully without starting it or scheduling a retry.
+A failure during recall can occur after a confirmed save.
+
+## Run the offline tests
+
+```powershell
+.venv-composio\Scripts\python -m unittest discover -s examples/composio -v
+```
+
+The tests use the pinned Composio SDK with an in-process session API fixture.
+They check both sessions are registered locally, repeated saves use the same
+fingerprint, project scope is preserved, and a worker error ends the workflow.

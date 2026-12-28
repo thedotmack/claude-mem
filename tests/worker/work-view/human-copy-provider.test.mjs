@@ -1,14 +1,16 @@
-import { afterEach, test } from 'bun:test';
+import { afterEach, spyOn, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configuredHumanCopyProvider } from '../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import * as readiness from '../../../src/shared/claude-fallback-readiness.js';
 
 const disposals = [];
 afterEach(() => { for (const dispose of disposals.splice(0).reverse()) dispose(); });
 
 const ENV_KEYS = [
+  'CLAUDE_CODE_PATH',
   'CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER', 'CLAUDE_MEM_WORK_VIEW_COPY_MODEL',
   'CLAUDE_MEM_OPENROUTER_API_KEY', 'CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENROUTER_MODEL',
   'OPENROUTER_API_KEY', 'OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_API_KEY',
@@ -162,6 +164,29 @@ test('a copy-model override works for an endpoint with no observer model', async
   assert.equal(provider.isAvailable(), true);
   await provider({ request: 'presentation only' });
   assert.equal(JSON.parse(sent().init.body).model, 'copy-only-model');
+});
+
+test('signed-out or missing Claude Code keeps recorded wording even with an OpenRouter primary', async () => {
+  const { settingsPath, save } = isolateSettings();
+  const login = spyOn(readiness, 'hasClaudeSubscriptionLogin').mockReturnValue(false);
+  disposals.push(() => login.mockRestore());
+  const sent = mockFetch();
+  const settings = {
+    CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_API_KEY: 'fixture',
+    CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: 'claude', CLAUDE_CODE_PATH: process.execPath,
+  };
+  save(settings);
+  const provider = configuredHumanCopyProvider(settingsPath);
+  assert.equal(provider.isAvailable(), false);
+  assert.equal(provider.getConfigKey(), null);
+  await assert.rejects(provider({}), /No supported My Work summary provider/);
+  login.mockReturnValue(true);
+  save({ ...settings, CLAUDE_CODE_PATH: join(settingsPath, 'missing') });
+  assert.equal(provider.isAvailable(), false);
+  await assert.rejects(provider({}), /No supported My Work summary provider/);
+  assert.equal(sent(), undefined);
+  save(settings);
+  assert.equal(provider.isAvailable(), true);
 });
 
 test('off disables copy even when the primary provider is configured', () => {

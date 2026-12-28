@@ -83,6 +83,8 @@ dumb_search(query="authentication token expiry", project="my-project")
 ```
 
 Dumb search is a one-call lookup that chooses records by matching words in titles.
+For example, a search for `用户 登录` counts both terms in `修复用户登录失败`
+even though the title has no spaces. A title such as `用户` matches only one.
 Different Unicode spellings of the same accented word match each other. Titles
 are displayed as saved, and different accents remain distinct.
 It can miss relevant records and does not reconcile conflicting evidence.
@@ -107,9 +109,11 @@ Search your memory and get a compact index with IDs.
 - `type` - Record category: `observations`, `sessions` or `prompts` (default: all). Any other value is treated as an observation type, like `obs_type`
 - `obs_type` - Filter observations by type (bugfix, feature, decision, discovery, refactor, change); comma-separated for several
 - `project` - Filter by project name
-- `dateStart` - Filter by start date (YYYY-MM-DD)
-- `dateEnd` - Filter by end date (YYYY-MM-DD)
+- `dateStart` - Include results from the start of this day (YYYY-MM-DD)
+- `dateEnd` - Include results through the end of this day (YYYY-MM-DD). A month (YYYY-MM) or a year (YYYY) works for both and is included whole
 - `orderBy` - Sort order (date_desc, date_asc, relevance)
+
+On a direct loopback connection, dates use the worker's local calendar, matching the viewer in the same time zone. Remote and forwarded requests use UTC days. For exact instants, pass ISO timestamps with an offset or `Z`, or epoch milliseconds.
 
 **Returns:** Compact index table with IDs, titles, dates, types
 
@@ -123,12 +127,16 @@ search(query="database migration", type="bugfix", limit=5, orderBy="date_desc")
 Get a chronological view of observations around a specific point or query.
 
 **Parameters:**
-- `anchor` - Observation ID to center timeline around (optional if query provided)
+- `anchor` - Observation ID or worker session summary ID (optional if query provided)
 - `query` - Search query to find anchor automatically (optional if anchor provided)
 - `depth_before` - Number of observations before anchor (default: 3)
 - `depth_after` - Number of observations after anchor (default: 3)
 - `project` - Filter by project name
 - `projects` - Explicit project scope (array or comma-separated names, worker runtime)
+
+For a worker search hit like `#S42`, use `timeline(anchor="S42")` to read the
+saved summary. Only that row expands, and its fields are shown in full. Treat
+next steps as a record of what was pending at the time. Keep the S prefix, since `42` selects an observation.
 
 In the worker runtime, when no project scope is supplied, an observation or
 session-summary anchor limits the surrounding observations, summaries, and prompts
@@ -263,13 +271,14 @@ Step 3: get_observations(ids=[<critical_observations>])
 
 ## How the query is matched
 
-When the vector index (Chroma) is running, `search` first matches your query **by meaning**, so describe what you are looking for in plain words: `query="why the worker failed to start after the upgrade"`. Keyword matching fills any record category the semantic pass left empty, and answers on its own when the vector index is off or unavailable.
+When search by meaning is available, `search` combines semantic and keyword matches. Describe what you are looking for in plain words, for example `query="why the worker failed to start after the upgrade"`. Keyword matching works on its own when search by meaning is off or unavailable.
 
 Keyword matching of observations and session summaries reads the query as plain words. It has no operators:
 
 - **Every word must appear** somewhere in the record, in any order and in any field. `query="security deprecated"` finds records that mention both.
 - **`AND`, `OR`, `NOT`, quotes, parentheses and `field:` prefixes are ordinary words.** `query="security NOT deprecated"` requires "not" and "deprecated" too, and `query='"database migration"'` is not a phrase search: the two words can appear anywhere. To narrow results, use the `obs_type`, `project`, `dateStart` and `dateEnd` parameters.
 - **Case does not matter. Punctuation inside a word splits it into parts that must appear together, in order**, so `query="worker-service.ts"` finds that file name, but not a record that only mentions "worker", "service" and "ts" apart.
+- **A file name also matches the files an observation read or changed.** `query="worker-service.ts"` finds an observation that changed `src/services/worker-service.ts` without mentioning it, after those that do mention it. Use the whole name with its extension, or the end of the path: `query="services/worker-service.ts"`.
 - **Words can match inside longer words when nothing matches whole words.** If no record contains every whole word, each word must still appear, but may be part of a longer one, so `query="migrat"` finds "migration". Text in scripts written without spaces between words (Chinese, Japanese, Korean, Thai and others) is always matched this way.
 
 ```
@@ -353,6 +362,10 @@ search(query="API", project="my-app", limit=15)
 ```
 
 ### Pagination
+
+In the combined text index, `offset` skips rows across observations, summaries, and prompts. This works in the default relevance order and in date order (`date_desc` or `date_asc`), even when only keyword matches are available. If the first page shows 10 rows in all, use `offset=10` for the next page.
+
+When you sort a query by date across multiple kinds of results, search by meaning uses up to 100 of the closest matches of each kind. That set stays the same as you page through the results. Keyword matches beyond those 100 still appear in date order. If any kind reaches 100 matches by meaning, the reply tells you, even on an empty page. Try a narrower date range or sort by relevance to explore more matches by meaning.
 
 ```
 # First page
@@ -464,7 +477,7 @@ If searches seem slow:
 
 ## Technical Details
 
-**Architecture:** MCP tools are a thin wrapper over the local Worker HTTP API. The MCP server translates tool calls into HTTP requests to the worker service, which handles all business logic, database queries, and Chroma vector search.
+**Architecture:** MCP tools are a thin wrapper over the local Worker HTTP API. The MCP server translates tool calls into HTTP requests to the worker service, which handles all business logic, database queries, and local vector search.
 
 **MCP Server:** Located at `~/.claude/plugins/marketplaces/thedotmack/plugin/scripts/mcp-server.cjs`
 
@@ -472,7 +485,7 @@ If searches seem slow:
 
 **Database:** SQLite FTS5 full-text search on `~/.claude-mem/claude-mem.db`
 
-**Vector Search:** Chroma embeddings for semantic search (underlying implementation)
+**Vector Search:** Local embeddings stored in SQLite (underlying implementation)
 
 ## Next Steps
 

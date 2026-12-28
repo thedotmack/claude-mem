@@ -41,14 +41,37 @@ export class PaidSendBudget {
   recordPaidSend(): void {
     this.paidSendsSpent += 1;
   }
+
+  /**
+   * Count the attempt before dispatch. Concurrent field compressions share a
+   * recovery budget, and a request can outlive the field deadline.
+   * Only a confirmed refusal or rejection can return this particular send.
+   */
+  reservePaidSend(): (() => void) | undefined {
+    if (!this.hasRemainingPaidSend()) return undefined;
+    this.recordPaidSend();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.paidSendsSpent -= 1;
+    };
+  }
 }
 
 /**
  * The budget of the batch this session has claimed right now, created when the
- * head changes. Undefined when nothing is claimed (an init turn), which is not
- * a batch and carries no budget.
+ * head changes. A transient recovery run supplies one fixed run-scoped budget
+ * that also covers init, condensation, and summary turns; otherwise this is
+ * undefined when nothing is claimed, because an init turn carries no batch.
  */
 export function paidSendBudgetForClaimedBatch(session: ActiveSession): PaidSendBudget | undefined {
+  if (session.fixedPaidSendBudget) {
+    for (const messageId of session.claimedMessageIds) {
+      session.fixedPaidSendBudget.batchMessageIds.add(messageId);
+    }
+    return session.fixedPaidSendBudget;
+  }
   const batchHeadMessageId = session.claimedMessageIds[0];
   if (batchHeadMessageId === undefined) return undefined;
   if (session.paidSendBudget?.batchHeadMessageId !== batchHeadMessageId) {
@@ -58,4 +81,14 @@ export function paidSendBudgetForClaimedBatch(session: ActiveSession): PaidSendB
     session.paidSendBudget.batchMessageIds.add(messageId);
   }
   return session.paidSendBudget;
+}
+
+/**
+ * Whether the claimed batch may not be sent again. A live batch only: a
+ * transient recovery run spends one budget over many batches and reports its
+ * own end.
+ */
+export function isClaimedBatchOutOfPaidSends(session: ActiveSession): boolean {
+  return !session.fixedPaidSendBudget
+    && paidSendBudgetForClaimedBatch(session)?.hasRemainingPaidSend() === false;
 }

@@ -1,0 +1,167 @@
+---
+title: Agrasandhany Integration
+description: Export selected Claude-Mem observations as notes into an agrasandhany vault; the agy daemon turns them into memories any MCP client can recall.
+icon: book-bookmark
+---
+
+## What this connection does
+
+[Agrasandhany](https://github.com/yugandhar-maram/agrasandhany) ("agy") turns
+local Markdown notes into long-term memory for AI agents: a daemon watches
+your vault folders, extracts memories through a local
+[Hindsight](https://hindsight.vectorize.io/) engine, and serves them to agents
+over [MCP](https://github.com/yugandhar-maram/agrasandhany/blob/main/docs/usage.md#mcp-server).
+
+This integration moves selected Claude-Mem observations into that pipeline.
+`scripts/export-agrasandhany.ts` writes the observations you choose as
+Markdown notes into an existing agrasandhany vault, where the agy daemon
+extracts them into memories your other agents can recall. It is an explicit,
+one-way export: it does not scan or import the vault, capture conversations,
+run in the background, or change anything inside Claude-Mem. It uses the
+local worker's existing selected-observation API.
+
+<Warning>
+**No automatic capture, and recall only on the agrasandhany side.** The
+export copies observations you select by ID and nothing else. Agrasandhany's
+MCP tools are read-only: an agent can search and read what the vault already
+synced, but cannot save new memories through MCP. Agrasandhany does not see
+your Claude Code conversations; it sees only the notes this export writes.
+</Warning>
+
+## Capabilities
+
+| Capability | Agrasandhany |
+|---|---|
+| Automatic capture | **No** — the export runs only when you run it |
+| Explicit save | **Into the vault only** — each export writes new `.md` notes; the agy daemon does the rest |
+| Recall | **Yes, via agrasandhany's MCP tools** (`search_user_memories`, `read_memory_source`, `list_memory_scopes`) for any MCP client |
+| Injection | **No** — agrasandhany does not inject context into sessions |
+| Export | **This is the export** — Claude-Mem → vault, one way |
+
+Catalog-ready description: Agrasandhany connects to Claude-Mem as an export
+destination. You select observations; the exporter writes them as notes in
+your vault and the agy daemon extracts them into scope-tagged memories that
+any MCP client can recall. Nothing is captured automatically and the vault is
+never scanned.
+
+## Requirements
+
+- An [agrasandhany](https://github.com/yugandhar-maram/agrasandhany) checkout
+  (v0.1.0 or newer, MIT) with its daemon running: `uv run agy daemon start`.
+  Agrasandhany needs [uv](https://docs.astral.sh/uv/getting-started/installation/),
+  Python 3.11–3.13, and an LLM provider configured for Hindsight extraction
+  (see its [configuration docs](https://github.com/yugandhar-maram/agrasandhany/blob/main/docs/configuration.md)).
+- A Claude-Mem source checkout with its dependencies installed, Bun 1.4.4 or
+  newer, and a running local worker (`npx claude-mem start`). Like the
+  Obsidian export, this repository script is not a command shipped inside the
+  installed `claude-mem` package.
+
+## Export selected notes
+
+Register the destination folder with the agy daemon first, then export:
+
+```bash
+uv run agy vault add /absolute/path/to/vault --name notes
+
+bun scripts/export-agrasandhany.ts \
+  --vault '/absolute/path/to/vault' \
+  --source laptop \
+  --project my-app \
+  --ids 12,34
+```
+
+Use [mem-search](/usage/search-tools) to find the observation IDs in the
+chosen project. `--vault` must be an absolute path to an existing directory;
+agrasandhany vaults are plain folders with no marker file, so registration on
+the agy side is what makes the folder a vault. `--project` is one literal
+project key, including any commas or spaces; the exporter does not widen it
+to worktree parents or adopted projects. Select between one and 100 IDs per
+invocation. `--source` is a stable label you choose for this worker
+installation, using lowercase letters, digits, underscores or hyphens. It
+separates notes from two computers that both have a memory numbered `12`.
+
+The output reports created and skipped IDs:
+
+```json
+{"created":[12,34],"skipped":[]}
+```
+
+The files are `Claude-Mem/laptop/12.md` and `Claude-Mem/laptop/34.md` beneath
+the vault. Each contains a quoted title, source, project and original
+observation ID in frontmatter, followed by the selected observation's
+readable prose inside a literal text block, so Markdown image links, HTML and
+embeds cannot activate when readers or models open the note. Publication is
+atomic and refuses to overwrite: a file already in the vault is reported as
+`skipped` and left untouched, so re-running an export never clobbers your
+edits, and the daemon never sees a half-written note.
+
+## Recall the exported memories
+
+The agy daemon picks up the new notes on its next sync
+(`uv run agy sync run --vault notes` forces one) and extracts memories tagged
+with the note's folder as scope. Exported notes land in the
+`/claude-mem/<source>` scope, next to your own notes but never mixed with
+them. Any MCP client configured for agrasandhany — its README shows the
+`mcpServers` entry — can then:
+
+- `list_memory_scopes` — see `/claude-mem/laptop` among your scopes
+- `search_user_memories` — recall an exported observation's content
+- `read_memory_source` — fetch the original note verbatim, including the
+  `claude_mem_id`, `claude_mem_source` and `claude_mem_project` frontmatter
+
+A saved Claude-Mem observation stays in Claude-Mem for your coding sessions;
+the exported note adds it to the long-term memory your other agents share.
+Delete the note from the vault and the next sync clears its memory — the
+filesystem is agrasandhany's source of truth.
+
+## Verify it end to end
+
+1. Start the worker for an isolated data directory
+   (`CLAUDE_MEM_DATA_DIR=/tmp/demo-data CLAUDE_MEM_WORKER_PORT=37771 npx claude-mem start`),
+   save a note through `POST /api/memory/save`, and note its observation ID.
+2. Run the exporter against a registered vault folder.
+3. Sync the vault (`uv run agy sync run --vault <name>`) and wait for the
+   daemon to extract.
+4. From any MCP client, call `search_user_memories` with a query about the
+   note, then `read_memory_source` with the returned `doc_id` and compare the
+   frontmatter with step 1.
+
+The connection was verified on Linux x86_64 with Claude-Mem 17.3.2 (source
+checkout, Bun 1.4.5), agrasandhany v0.1.0 (commit `0078d39`), uv 0.13.13,
+Python 3.13.18, hindsight-all 0.8.2, Ollama 0.40.21 with the
+`qwen2.5:3b-instruct` model, and Hindsight's local embedding models. The real
+exporter wrote a real worker's observation into a real vault, and a real MCP
+stdio client recalled both an extracted memory and the verbatim note with
+matching frontmatter. Windows and macOS were not verified here. Hindsight
+extraction quality depends on the configured LLM provider; a weak local model
+produces thin memories from the same note.
+
+## Troubleshoot and disconnect
+
+- **The exporter refuses the vault path.** It must be absolute, exist, and be
+  a directory. Registering it with `uv run agy vault add` does not change
+  what the exporter accepts — the folder just has to exist before the export.
+- **Nothing shows up in recall.** Check `uv run agy daemon status`, force a
+  sync with `uv run agy sync run --vault <name>`, and give the extraction
+  model time on its first run — embedding models download once. If model
+  downloads from huggingface.co time out on your network, `HF_ENDPOINT`
+  accepts a mirror such as `https://hf-mirror.com`.
+- **A note says `skipped`.** A file with that number already exists in the
+  export folder. The exporter never overwrites; delete the note in the vault
+  if you want a fresh copy.
+- **Memories are thin or wrong.** Extraction is agrasandhany's job, not the
+  export's. Check the provider configuration in agrasandhany's `.env` and the
+  daemon logs (`~/.agy/logs`, `~/.hindsight/profiles`).
+
+To disconnect, stop exporting — nothing is installed, no configuration is
+touched, and no process stays behind. To remove exported memories from
+agrasandhany, delete the `Claude-Mem/` folder inside the vault and run
+`uv run agy sync run --vault <name>`; the daemon clears their memories on the
+next sync. Claude-Mem's own memory, worker and settings are never modified by
+the exporter.
+
+References · [Agrasandhany](https://github.com/yugandhar-maram/agrasandhany) ·
+[Agrasandhany usage and MCP setup](https://github.com/yugandhar-maram/agrasandhany/blob/main/docs/usage.md) ·
+[Hindsight](https://hindsight.vectorize.io/) ·
+[Claude-Mem memory search](/usage/search-tools) ·
+[Obsidian export](/obsidian)

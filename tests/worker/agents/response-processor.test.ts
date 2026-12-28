@@ -117,8 +117,6 @@ let mockGetClaimedMessages: ReturnType<typeof mock>;
 
 describe('ResponseProcessor', () => {
   let mockStoreObservations: ReturnType<typeof mock>;
-  let mockChromaSyncObservation: ReturnType<typeof mock>;
-  let mockChromaSyncSummary: ReturnType<typeof mock>;
   let mockBroadcast: ReturnType<typeof mock>;
   let mockBroadcastProcessingStatus: ReturnType<typeof mock>;
   let mockRecordAiInteraction: ReturnType<typeof mock>;
@@ -152,18 +150,12 @@ describe('ResponseProcessor', () => {
       createdAtEpoch: 1700000000000,
     } as StorageResult));
 
-    mockChromaSyncObservation = mock(() => Promise.resolve());
-    mockChromaSyncSummary = mock(() => Promise.resolve());
 
     mockDbManager = {
       getSessionStore: () => ({
         storeObservations: mockStoreObservations,
         db: sessionDbWithoutMedia(), ensureMemorySessionIdRegistered: mock(() => {}),  // FK fix (Issue #846)
         getSessionById: mock(() => ({ memory_session_id: 'memory-session-456' })),  // FK fix (Issue #846)
-      }),
-      getChromaSync: () => ({
-        syncObservation: mockChromaSyncObservation,
-        syncSummary: mockChromaSyncSummary,
       }),
       getCloudSync: () => null,
     } as unknown as DatabaseManager;
@@ -229,6 +221,28 @@ describe('ResponseProcessor', () => {
       ...overrides,
     } as ActiveSession;
   }
+
+  describe('folder CLAUDE.md files', () => {
+    const read = '<observation><type>discovery</type><title>Read</title><narrative>Result</narrative>'
+      + '<files_read><file>src/app/main.ts</file></files_read></observation>';
+    const processIn = (project: string) => {
+      claimedMessages = [{ type: 'observation', tool_name: 'Read', tool_input: { file_path: 'src/app/main.ts' } }];
+      return processAgentResponse(read, createMockSession({ project }), mockDbManager, mockSessionManager, mockWorker, 100, null, 'TestAgent');
+    };
+
+    it('keeps them for a folder chosen when joining a TeamBrain, with the switch for every folder off', async () => {
+      extraMockSettings = { CLAUDE_MEM_FOLDER_MD_PROJECTS: '["test-project"]' };
+      await processIn('test-project');
+      expect(mockUpdateFolderClaudeMdFiles).toHaveBeenCalledTimes(1);
+      expect(mockUpdateFolderClaudeMdFiles.mock.calls[0]?.slice(0, 2)).toEqual([['src/app/main.ts'], 'test-project']);
+    });
+
+    it('keeps none for a folder that was not chosen', async () => {
+      extraMockSettings = { CLAUDE_MEM_FOLDER_MD_PROJECTS: '["test-project"]' };
+      await processIn('other-project');
+      expect(mockUpdateFolderClaudeMdFiles).not.toHaveBeenCalled();
+    });
+  });
 
   it('commits a real claimed tool identity with its stored observation', async () => {
     const store = new SessionStore(':memory:');
@@ -398,9 +412,9 @@ describe('ResponseProcessor', () => {
   });
 
   describe('parsing observations from XML response', () => {
-    it('skips Chroma sync and the SSE broadcast for a Tier-0 dedup merge (#3038)', async () => {
-      // Item 1 reused an existing row: syncing its new content under id 3 would
-      // overwrite that row's vector and show text the row does not hold.
+    it('skips the SSE broadcast for a Tier-0 dedup merge (#3038)', async () => {
+      // Item 1 reused an existing row, so broadcasting its proposed text
+      // would show content the stored row does not hold.
       mockStoreObservations.mockImplementation(() => ({
         observationIds: [7, 3],
         mergedIntoExisting: [false, true],
@@ -424,7 +438,6 @@ describe('ResponseProcessor', () => {
 
       await processAgentResponse(responseText, createMockSession(), mockDbManager, mockSessionManager, mockWorker, 100, null, 'TestAgent');
 
-      expect(mockChromaSyncObservation.mock.calls.map(call => call[0])).toEqual([7]);
       const broadcastIds = mockBroadcast.mock.calls
         .map(call => call[0] as { type: string; observation?: { id: number } })
         .filter(event => event.type === 'new_observation')
@@ -432,7 +445,7 @@ describe('ResponseProcessor', () => {
       expect(broadcastIds).toEqual([7]);
     });
 
-    it('drops a title-less observation before storing, so Chroma and the brainbeat webhook get the right ids', async () => {
+    it('drops a title-less observation before storing, so the brainbeat webhook gets the right ids', async () => {
       // Like the real store: one id per TITLED observation it is handed. Before
       // the fix the untitled one was handed over too, and every later id shifted
       // onto the wrong parsed observation.
@@ -475,8 +488,6 @@ describe('ResponseProcessor', () => {
       const stored = mockStoreObservations.mock.calls[0][2] as Array<{ title: string | null; type: string }>;
       expect(stored.map(observation => [observation.title, observation.type]))
         .toEqual([['First finding', 'discovery'], ['Third finding', 'bugfix']]);
-      expect(mockChromaSyncObservation.mock.calls.map(call => [call[0], (call[3] as { title: string }).title]))
-        .toEqual([[101, 'First finding'], [102, 'Third finding']]);
       const webhookPayloads = fetchSpy.mock.calls.map(call => JSON.parse(String((call[1] as RequestInit).body)));
       expect(webhookPayloads.map(payload => [payload.observation_id, payload.title]))
         .toEqual([[101, 'First finding'], [102, 'Third finding']]);
@@ -542,7 +553,6 @@ describe('ResponseProcessor', () => {
       expect(promptNumber).toBe(1);
       expect(observations[0].agent_id).toBe('agent-old');
       expect(observations[0].agent_type).toBe('planner');
-      expect(mockChromaSyncObservation.mock.calls[0][2]).toBe('repo-a');
       expect(mockBroadcast.mock.calls[0][0].observation.project).toBe('repo-a');
       expect(mockBroadcast.mock.calls[0][0].observation.prompt_number).toBe(1);
     });

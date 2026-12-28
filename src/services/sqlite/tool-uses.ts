@@ -17,7 +17,9 @@ import { Database } from 'bun:sqlite';
 import { createHash } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
-import { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
+import { isRecursiveMemoryTool, MCP_TOOL_CALLS_SHOWN } from '../../shared/memory-retrieval-tools.js';
+import { epochMs } from '../../shared/epoch-ms.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 export { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 
 /**
@@ -67,6 +69,8 @@ export interface ToolUseRow {
   or_generation_id: string | null;
   or_session_id: string | null;
   content_hash: string | null;
+  /** `mcp__<server>__<tool>` when `tool_name` alone does not say which connected app it was (Cursor keeps the bare name). */
+  mcp_tool_name: string | null;
   created_at: string;
   created_at_epoch: number;
 }
@@ -97,6 +101,8 @@ export interface UpsertToolUseInput {
   agentId?: string | null;
   orGenerationId?: string | null;
   orSessionId?: string | null;
+  /** See ToolUseRow.mcp_tool_name. */
+  mcpToolName?: string | null;
   createdAtEpoch?: number;
 }
 
@@ -207,6 +213,12 @@ export function createToolUsesSchema(db: Database): void {
     if (sequence) db.run("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'tool_uses'", [sequence.seq]);
   }).immediate();
 
+  // Which connected app a tool use belongs to when its name does not say so
+  // (TeamBrain app choices). Nullable and added in place, so an older worker
+  // sharing the database keeps working; no version row, like the table itself.
+  const columns = db.query('PRAGMA table_info(tool_uses)').all() as Array<{ name: string }>;
+  if (!columns.some(column => column.name === 'mcp_tool_name')) db.run('ALTER TABLE tool_uses ADD COLUMN mcp_tool_name TEXT');
+
   db.run('CREATE INDEX IF NOT EXISTS idx_tool_uses_project ON tool_uses(project)');
   db.run('CREATE INDEX IF NOT EXISTS idx_tool_uses_project_nocase_created ON tool_uses(project COLLATE NOCASE, created_at_epoch DESC, id DESC)');
   db.run('CREATE INDEX IF NOT EXISTS idx_tool_uses_memory_session ON tool_uses(memory_session_id)');
@@ -216,6 +228,29 @@ export function createToolUsesSchema(db: Database): void {
   db.run('CREATE INDEX IF NOT EXISTS idx_tool_uses_created_at_epoch ON tool_uses(created_at_epoch)');
   db.run('CREATE INDEX IF NOT EXISTS idx_tool_uses_observation_id ON tool_uses(observation_id)');
   db.run('CREATE INDEX IF NOT EXISTS idx_tool_uses_or_generation_id ON tool_uses(or_generation_id)');
+
+  // Every observation of the batch a tool use was summarized in. tool_uses.observation_id
+  // keeps only the batch's first one; Endless Mode shows each of them as a timeline row.
+  // The rows go with their tool use, whoever deletes it (a session delete, the retention purge).
+  db.run(`
+    CREATE TABLE IF NOT EXISTS tool_use_observation_batches (
+      platform_source TEXT NOT NULL,
+      content_session_id TEXT NOT NULL,
+      tool_use_id TEXT NOT NULL,
+      observation_id INTEGER NOT NULL,
+      PRIMARY KEY (platform_source, content_session_id, tool_use_id, observation_id)
+    ) WITHOUT ROWID
+  `);
+  // Reading a selected observation needs the reverse of the per-call primary key.
+  db.run('CREATE INDEX IF NOT EXISTS idx_tool_use_batches_observation_id ON tool_use_observation_batches(observation_id)');
+  db.run(`
+    CREATE TRIGGER IF NOT EXISTS tool_use_observation_batches_follow_tool_use
+    AFTER DELETE ON tool_uses
+    BEGIN
+      DELETE FROM tool_use_observation_batches
+      WHERE platform_source = OLD.platform_source AND content_session_id = OLD.content_session_id AND tool_use_id = OLD.tool_use_id;
+    END
+  `);
 }
 
 /**
@@ -245,9 +280,9 @@ export function upsertToolUse(db: Database, input: UpsertToolUseInput): number |
       tool_use_id, content_session_id, memory_session_id, session_db_id, project,
       platform_source, tool_name, tool_input, tool_response, cwd, prompt_number,
       agent_type, agent_id, or_generation_id, or_session_id, content_hash,
-      created_at, created_at_epoch
+      mcp_tool_name, created_at, created_at_epoch
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(platform_source, content_session_id, tool_use_id) DO UPDATE SET
       memory_session_id = CASE WHEN tool_uses.observation_id IS NULL
         THEN COALESCE(excluded.memory_session_id, tool_uses.memory_session_id)
@@ -263,6 +298,7 @@ export function upsertToolUse(db: Database, input: UpsertToolUseInput): number |
       agent_id          = COALESCE(excluded.agent_id, tool_uses.agent_id),
       or_generation_id  = COALESCE(excluded.or_generation_id, tool_uses.or_generation_id),
       or_session_id     = COALESCE(excluded.or_session_id, tool_uses.or_session_id),
+      mcp_tool_name     = COALESCE(excluded.mcp_tool_name, tool_uses.mcp_tool_name),
       content_hash      = excluded.content_hash
     RETURNING id
   `).all(
@@ -282,6 +318,7 @@ export function upsertToolUse(db: Database, input: UpsertToolUseInput): number |
     input.orGenerationId ?? null,
     input.orSessionId ?? null,
     contentHash,
+    input.mcpToolName ?? null,
     createdAt,
     createdAtEpoch
   ) as { id: number }[])[0] ?? null;
@@ -307,10 +344,17 @@ export function linkToolUsesToObservation(
     toolUseIds: string[];
     observationId: number;
     memorySessionId?: string | null;
+    /**
+     * Every observation the batch stored, `observationId` (its first) among them. Recorded for
+     * the tool uses this batch owns (their observation_id is `observationId`), so a batch that
+     * re-claims a tool use another batch owns adds nothing to it.
+     */
+    batchObservationIds?: number[];
   }
 ): number {
   const ids = params.toolUseIds.filter(id => typeof id === 'string' && id.length > 0);
   if (ids.length === 0) return 0;
+  const batchObservationIds = [...new Set([params.observationId, ...(params.batchObservationIds ?? [])])];
 
   const placeholders = ids.map(() => '?').join(',');
   const result = db.prepare(`
@@ -334,7 +378,33 @@ export function linkToolUsesToObservation(
     params.observationId
   );
 
+  const recordBatchObservation = db.prepare(`
+    INSERT OR IGNORE INTO tool_use_observation_batches (platform_source, content_session_id, tool_use_id, observation_id)
+    SELECT platform_source, content_session_id, tool_use_id, ? FROM tool_uses
+    WHERE content_session_id = ? AND platform_source = ? AND tool_use_id IN (${placeholders}) AND observation_id = ?
+  `);
+  const platformSource = normalizePlatformSource(params.platformSource);
+  for (const batchObservationId of batchObservationIds) {
+    recordBatchObservation.run(batchObservationId, params.contentSessionId, platformSource, ...ids, params.observationId);
+  }
+
   return Number(result.changes ?? 0);
+}
+
+/**
+ * Whether the tool use `(platformSource, contentSessionId, toolUseId)` already
+ * produced an observation (its `observation_id` is linked). A replay of such a
+ * tool use after a worker restart must not be queued again: the in-memory
+ * dedupe in SessionMessageBuffer lasts one worker lifetime only. A row with no
+ * linked observation yet is not "done": its generation may have been lost.
+ * Host ids are unique only within a platform (v75), so the platform is part
+ * of the identity.
+ */
+export function isToolUseLinkedToObservation(db: Database, contentSessionId: string, toolUseId: string, platformSource?: string): boolean {
+  const row = db.prepare(
+    'SELECT 1 AS linked FROM tool_uses WHERE platform_source = ? AND content_session_id = ? AND tool_use_id = ? AND observation_id IS NOT NULL'
+  ).get(normalizePlatformSource(platformSource), contentSessionId, toolUseId) as { linked: number } | null;
+  return row !== null && row !== undefined;
 }
 
 function mapPlatformFilter(platformSource: string | undefined): { clause: string; param: string } | null {
@@ -355,6 +425,42 @@ function mapPlatformFilter(platformSource: string | undefined): { clause: string
  * accepted id can still page hundreds of raw payloads.
  */
 export const TOOL_USES_BATCH_DEFAULT_ROWS = 100;
+
+/**
+ * Calls belong to a batch, not to a single fact. Older batches recorded only
+ * the first observation. Check the originating session as well: a repeat may
+ * link to an older canonical row.
+ */
+export function withLinkedToolUses<T extends { id: number }>(db: Database, observations: T[], projects: string[]) {
+  const scope = projects.length ? projectScopeSql('t', projects, { includeMerged: false }) : null;
+  // IN counts a call only once even when both indexes point to the first
+  // observation. Apply the display limit after checking the raw project scope.
+  const shown = MCP_TOOL_CALLS_SHOWN;
+  const lookup = db.prepare(`
+    SELECT t.id, substr(t.tool_name, 1, 64) AS tool_name
+    FROM observations o
+    JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
+    JOIN tool_uses t ON t.id IN (
+      SELECT id FROM tool_uses WHERE observation_id = ?1
+      UNION ALL
+      SELECT u.id FROM tool_use_observation_batches b
+      JOIN tool_uses u USING (platform_source, content_session_id, tool_use_id)
+      WHERE b.observation_id = ?1
+    )
+    WHERE o.id = ?1 AND t.project = o.project COLLATE NOCASE
+      AND t.content_session_id = s.content_session_id AND t.platform_source = s.platform_source
+      ${scope ? `AND ${scope.sql}` : ''}
+    ORDER BY t.id DESC LIMIT ?
+  `);
+  try {
+    return observations.map(observation => {
+      const refs = lookup.all(observation.id, ...(scope?.params ?? []), shown + 1);
+      return refs.length ? { ...observation, tool_use_refs: refs.slice(0, shown), more_tool_uses: refs.length > shown } : observation;
+    });
+  } finally {
+    lookup.finalize();
+  }
+}
 
 /**
  * Layer-4 fetch: full tool bodies for an explicitly filtered set of ids.
@@ -422,9 +528,122 @@ export function getToolUsesByIds(
   return db.prepare(`
     SELECT * FROM tool_uses
     WHERE ${conditions.join(' AND ')}
-    ORDER BY created_at_epoch DESC
+    ORDER BY ${asMs('created_at_epoch')} DESC, id DESC
     LIMIT ${rowLimit}
   `).all(...params) as ToolUseRow[];
+}
+
+/** A tool use's observation as the wire gateway's Endless Mode needs it: no tool bodies. */
+export interface ToolUseObservationRow {
+  tool_use_id: string;
+  observation_id: number;
+  type: string;
+  title: string | null;
+  subtitle: string | null;
+  narrative: string | null;
+  facts: string | null;
+  files_read: string | null;
+  files_modified: string | null;
+  created_at_epoch: number;
+}
+
+/**
+ * For each of `toolUseIds` of one session that is linked to an observation,
+ * one row per observation of its batch (tool_use_observation_batches; a link
+ * made before that table existed has only the batch's first), with each
+ * observation's type, title, subtitle, narrative, facts, files and creation time (POST
+ * /api/wire/tool-observations). Ids with no observation yet are left out.
+ */
+export function getToolUseObservations(
+  db: Database,
+  query: { contentSessionId: string; platformSource?: string; toolUseIds: string[] },
+): ToolUseObservationRow[] {
+  const toolUseIds = [...new Set(query.toolUseIds.filter(id => typeof id === 'string' && id.length > 0))];
+  if (toolUseIds.length === 0) return [];
+  const params: Array<string | number> = [query.contentSessionId, ...toolUseIds];
+  const conditions = ['t.content_session_id = ?', `t.tool_use_id IN (${toolUseIds.map(() => '?').join(',')})`];
+  const platform = mapPlatformFilter(query.platformSource);
+  if (platform) {
+    conditions.push(platform.clause.replace('platform_source', 't.platform_source'));
+    params.push(platform.param);
+  }
+  return db.prepare(`
+    SELECT t.tool_use_id AS tool_use_id, o.id AS observation_id, o.type AS type, o.title AS title, o.subtitle AS subtitle, o.narrative AS narrative, o.facts AS facts,
+      o.files_read AS files_read, o.files_modified AS files_modified, o.created_at_epoch AS created_at_epoch
+    FROM tool_uses t
+    JOIN observations o ON o.id IN (
+      SELECT t.observation_id
+      UNION
+      SELECT b.observation_id FROM tool_use_observation_batches b
+      WHERE b.platform_source = t.platform_source AND b.content_session_id = t.content_session_id AND b.tool_use_id = t.tool_use_id
+    )
+    WHERE ${conditions.join(' AND ')}
+    ORDER BY t.tool_use_id, o.id
+  `).all(...params) as ToolUseObservationRow[];
+}
+
+/** Which of `toolUseIds` were captured in this session, observed or not. */
+export function getCapturedToolUseIds(
+  db: Database,
+  query: { contentSessionId: string; platformSource?: string; toolUseIds: string[] },
+): string[] {
+  if (query.toolUseIds.length === 0) return [];
+  const conditions = ['content_session_id = ?', `tool_use_id IN (${query.toolUseIds.map(() => '?').join(',')})`];
+  const params = [query.contentSessionId, ...query.toolUseIds];
+  const platform = mapPlatformFilter(query.platformSource);
+  if (platform) {
+    conditions.push(platform.clause);
+    params.push(platform.param);
+  }
+  const rows = db.prepare(`SELECT tool_use_id FROM tool_uses WHERE ${conditions.join(' AND ')}`).all(...params) as Array<{ tool_use_id: string }>;
+  return rows.map(row => row.tool_use_id);
+}
+
+/** One call that ran a script (Codex's `exec`), and when it ran. */
+export interface ScriptCall {
+  toolUseId: string;
+  fromEpochMs: number;
+  untilEpochMs: number;
+}
+
+/** Codex names a tool call its script made `exec-<uuid>`. */
+const CALL_MADE_BY_A_SCRIPT = 'exec-*';
+
+/**
+ * getToolUseObservations for script calls. Hooks capture the calls a script
+ * made, never the script call itself, so each script call gets the
+ * observations of the calls captured while it ran, under its own id. It has
+ * them only once its last call is covered (an observation exists of that call
+ * or a later one), so a script half observed is not taken as remembered.
+ */
+export function getScriptCallObservations(
+  db: Database,
+  query: { contentSessionId: string; platformSource?: string; subagentId: string | null; scriptCalls: ScriptCall[] },
+): ToolUseObservationRow[] {
+  const conditions = ['content_session_id = ?', 'agent_id IS ?'];
+  const params: Array<string | null> = [query.contentSessionId, query.subagentId];
+  const platform = mapPlatformFilter(query.platformSource);
+  if (platform) {
+    conditions.push(platform.clause);
+    params.push(platform.param);
+  }
+  const latestObserved = db.prepare(`SELECT max(id) AS id FROM tool_uses WHERE ${conditions.join(' AND ')} AND observation_id IS NOT NULL`)
+    .get(...params) as { id: number | null };
+  if (latestObserved.id === null) return [];
+  const callsWhileItRan = db.prepare(`
+    SELECT id, tool_use_id FROM tool_uses
+    WHERE ${conditions.join(' AND ')} AND tool_use_id GLOB '${CALL_MADE_BY_A_SCRIPT}'
+      AND created_at_epoch > ? AND created_at_epoch <= ?
+    ORDER BY id
+  `);
+  return query.scriptCalls.flatMap(({ toolUseId, fromEpochMs, untilEpochMs }) => {
+    const calls = callsWhileItRan.all(...params, fromEpochMs, untilEpochMs) as Array<{ id: number; tool_use_id: string }>;
+    if (calls.length === 0 || calls[calls.length - 1].id > latestObserved.id!) return [];
+    const seen = new Set<number>();
+    return getToolUseObservations(db, { ...query, toolUseIds: calls.map(call => call.tool_use_id) })
+      .filter(row => !seen.has(row.observation_id) && seen.add(row.observation_id))
+      .map(row => ({ ...row, tool_use_id: toolUseId }));
+  });
 }
 
 /** Bounded full-row listing for callers that explicitly need stored bodies. */
@@ -483,26 +702,46 @@ function queryToolUseRows(db: Database, filters: ToolUseQueryFilters, projection
     conditions.push(platform.clause);
     params.push(platform.param);
   }
-  if (typeof filters.dateStart === 'number') {
-    conditions.push('created_at_epoch >= ?');
-    params.push(filters.dateStart);
-  }
-  if (typeof filters.dateEnd === 'number') {
-    conditions.push('created_at_epoch <= ?');
-    params.push(filters.dateEnd);
-  }
 
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const order = filters.orderBy === 'date_asc' ? 'ASC' : 'DESC';
   const limit = Math.min(Math.max(Math.floor(filters.limit ?? 50), 1), 500);
   const offset = Math.max(Math.floor(filters.offset ?? 0), 0);
 
-  return db.prepare(`
-    SELECT ${projection} FROM tool_uses
-    ${whereClause}
-    ORDER BY created_at_epoch ${order}, id ${order}
-    LIMIT ${limit} OFFSET ${offset}
-  `).all(...params);
+  // created_at_epoch holds seconds on legacy rows and milliseconds on current
+  // rows. Read each unit range through its own index-ordered scan, then merge
+  // by the instant and id, instead of sorting every row by a CASE expression.
+  // The merge reads ids only, so a deep page never loads the bodies it skips.
+  const readRange = (rangeSql: string, msPerUnit: number): Array<{ id: number; created_at_epoch: number }> => {
+    const rangeConditions = [...conditions, rangeSql];
+    const rangeParams = [...params];
+    if (typeof filters.dateStart === 'number') {
+      rangeConditions.push('created_at_epoch >= ?');
+      rangeParams.push(filters.dateStart / msPerUnit);
+    }
+    if (typeof filters.dateEnd === 'number') {
+      rangeConditions.push('created_at_epoch <= ?');
+      rangeParams.push(filters.dateEnd / msPerUnit);
+    }
+    return db.prepare(`
+      SELECT id, created_at_epoch FROM tool_uses
+      WHERE ${rangeConditions.join(' AND ')}
+      ORDER BY created_at_epoch ${order}, id ${order}
+      LIMIT ?
+    `).all(...rangeParams, offset + limit) as Array<{ id: number; created_at_epoch: number }>;
+  };
+  const combined = [
+    ...readRange(`created_at_epoch >= ${MILLIS_EPOCH_FLOOR}`, 1),
+    ...readRange(`created_at_epoch < ${MILLIS_EPOCH_FLOOR}`, 1000),
+  ];
+  const direction = order === 'ASC' ? 1 : -1;
+  combined.sort((a, b) => direction * (epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch))
+    || direction * (a.id - b.id));
+  const pageIds = combined.slice(offset, offset + limit).map(row => row.id);
+  if (pageIds.length === 0) return [];
+  const rows = db.prepare(`SELECT ${projection} FROM tool_uses WHERE id IN (${pageIds.map(() => '?').join(',')})`)
+    .all(...pageIds) as Array<{ id: number }>;
+  const position = new Map(pageIds.map((id, index) => [id, index]));
+  return rows.sort((a, b) => position.get(a.id)! - position.get(b.id)!);
 }
 
 /**
@@ -530,11 +769,11 @@ export function countToolUses(
     params.push(filters.agentId);
   }
   if (typeof filters.dateStart === 'number') {
-    conditions.push('created_at_epoch >= ?');
+    conditions.push(`${asMs('created_at_epoch')} >= ?`);
     params.push(filters.dateStart);
   }
   if (typeof filters.dateEnd === 'number') {
-    conditions.push('created_at_epoch <= ?');
+    conditions.push(`${asMs('created_at_epoch')} <= ?`);
     params.push(filters.dateEnd);
   }
 
@@ -547,6 +786,52 @@ export function countToolUses(
     GROUP BY tool_name
     ORDER BY uses DESC, tool_name ASC
   `).all(...params) as Array<{ tool_name: string; uses: number }>;
+}
+
+export interface McpToolUse {
+  project: string;
+  toolName: string;
+  lastUsedAt: number;
+  platform?: string;
+}
+
+/**
+ * The newest tool uses read for the TeamBrain sharing page. Measured
+ * 2026-12-16 on a synthetic in-memory table: 1M rows take 606 ms unbounded and
+ * 64 ms bounded, 3M rows 2,059 ms and 125 ms, and the read runs on the
+ * worker's thread at each page load and save. An app used only before this
+ * window is not listed; it stays undecided, so it is still held back in a
+ * shared folder and asked about at its next use. A bounded read is logged.
+ */
+const MCP_TOOL_USE_ROWS = 100_000;
+
+/**
+ * Each tool that may belong to an MCP server, with each folder it was used in.
+ * The name range ('`' follows '_') is answered by idx_tool_uses_tool_name.
+ * OpenCode's names have no prefix, so its rows are found by platform, and a
+ * Cursor or Windsurf call that kept its bare name is found by `mcp_tool_name`.
+ */
+export function listMcpToolUses(db: Database, rowLimit = MCP_TOOL_USE_ROWS): McpToolUse[] {
+  const recent = 'id > (SELECT COALESCE(MAX(id), 0) FROM tool_uses) - ?';
+  const uses = db.prepare(`
+    SELECT project, tool_name AS toolName, platform_source AS platform, MAX(${asMs('created_at_epoch')}) AS lastUsedAt
+    FROM tool_uses WHERE tool_name >= 'mcp_' AND tool_name < 'mcp\`' AND ${recent}
+    GROUP BY project, tool_name, platform_source
+    UNION
+    SELECT project, tool_name, platform_source, MAX(${asMs('created_at_epoch')})
+    FROM tool_uses WHERE platform_source = 'opencode' AND instr(tool_name, '_') > 0 AND ${recent}
+    GROUP BY project, tool_name
+    UNION
+    SELECT project, mcp_tool_name, platform_source, MAX(${asMs('created_at_epoch')})
+    FROM tool_uses WHERE mcp_tool_name IS NOT NULL AND ${recent}
+    GROUP BY project, mcp_tool_name, platform_source
+  `).all(rowLimit, rowLimit, rowLimit) as McpToolUse[];
+  const older = db.prepare('SELECT EXISTS(SELECT 1 FROM tool_uses WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM tool_uses) - ?) AS found')
+    .get(rowLimit) as { found: number };
+  if (older.found) {
+    logger.warn('DB', `Connected apps were read from the newest ${rowLimit} tool uses only; an app used only before them is not listed and stays held back in shared folders until chosen`);
+  }
+  return uses;
 }
 
 /** Diagnostic helper used by the worker health/stat surfaces. */
@@ -582,10 +867,11 @@ export function purgeLinkedToolUses(db: Database, retentionDays: number, nowEpoc
       .prepare(
         `DELETE FROM tool_uses
           WHERE observation_id IS NOT NULL
-            AND created_at_epoch < ?
+            AND ((created_at_epoch >= ${MILLIS_EPOCH_FLOOR} AND created_at_epoch < ?)
+              OR (created_at_epoch < ${MILLIS_EPOCH_FLOOR} AND created_at_epoch < ?))
             AND EXISTS (SELECT 1 FROM observations WHERE observations.id = tool_uses.observation_id)`
       )
-      .run(cutoffEpoch);
+      .run(cutoffEpoch, cutoffEpoch / 1000);
     // Bun's run().changes includes FTS shadow-table writes from triggers.
     const { changes } = db.query('SELECT changes() AS changes').get() as { changes: number };
     if (changes > 0) {

@@ -1,0 +1,69 @@
+---
+title: NemoClaw with OpenClaw
+description: Evaluate Claude-Mem in an isolated NemoClaw OpenClaw sandbox
+---
+
+This walkthrough uses the existing [Claude-Mem OpenClaw plugin](/openclaw-integration).
+Use an OpenClaw sandbox you already operate and a dedicated Claude-Mem worker
+inside that sandbox. Start with synthetic memories. A live NemoClaw walkthrough
+still needs verification against the installed NemoClaw and OpenClaw versions.
+
+## Set up a disposable sandbox
+
+Follow NVIDIA's [prerequisites](https://docs.nvidia.com/nemoclaw/v0/user-guide/openclaw/get-started/prerequisites)
+and [OpenClaw plugin guide](https://docs.nvidia.com/nemoclaw/v0/user-guide/openclaw/manage-sandboxes/install-openclaw-plugins).
+On Windows use the documented WSL2 path. Build Claude-Mem in a checkout with
+`npm run build`. Stage the built `openclaw` package in the sandbox using your
+approved file-transfer workflow. It needs `package.json`,
+`openclaw.plugin.json`, `dist/index.js` and its packaged skills.
+
+Start the Claude-Mem worker in the same sandbox using the existing CLI. Give
+it a sandbox-owned data directory and a loopback listener. Verify the worker
+port with `claude-mem doctor` **inside** the sandbox. Each sandbox needs its own
+worker data, and `127.0.0.1` inside a sandbox refers to that sandbox.
+
+Record the sandbox's current memory slot and the versions of NemoClaw,
+OpenClaw and Claude-Mem. The following example uses `cmem-demo` for the sandbox,
+`/sandbox/workspace/claude-mem-plugin` for the staged package and `37777` as an
+example port. Substitute the worker port reported by your installation.
+
+```bash
+nemoclaw cmem-demo exec -- openclaw plugins install /sandbox/workspace/claude-mem-plugin
+nemoclaw cmem-demo exec -- openclaw plugins enable claude-mem
+nemoclaw cmem-demo exec -- openclaw config set plugins.slots.memory claude-mem
+nemoclaw cmem-demo exec -- openclaw config set plugins.entries.claude-mem.config.workerHost 127.0.0.1
+nemoclaw cmem-demo exec -- openclaw config set plugins.entries.claude-mem.config.workerPort 37777
+nemoclaw cmem-demo exec -- openclaw config set plugins.entries.claude-mem.config.project nemo-demo-a
+nemoclaw cmem-demo exec -- openclaw config set plugins.entries.claude-mem.hooks.allowConversationAccess true
+nemoclaw cmem-demo exec -- openclaw plugins inspect claude-mem --runtime --json
+```
+
+Reuse an existing verified installation and its worker settings on repeat runs.
+The conversation grant is for this plugin and lets OpenClaw deliver prompt and
+session hooks. Grant it only in a sandbox whose conversation data may be
+processed by the configured memory provider. Keep the worker and its data
+inside the sandbox. Follow NemoClaw's gateway lifecycle commands if OpenClaw
+reports that a reload is needed.
+
+## Verify context, isolation and an outage
+
+1. Use the worker's local `save_memory` MCP tool to save a synthetic note with a
+   unique title under project `nemo-demo-a`. Start a new OpenClaw conversation
+   and confirm that its Claude-Mem injected context or agent answer contains the
+   title. Keep the title out of the verification prompt.
+2. Repeat with a newly configured sandbox, a distinct worker data directory,
+   project `nemo-demo-b` and a different title. Confirm each agent sees its own
+   marker, and that neither sandbox's injected context or answers contain the
+   other sandbox's marker. The plugin can request both the base project and an agent-specific
+   project such as `openclaw-main`. Separate workers and data directories
+   provide the storage separation even when two sandboxes use the same agent ID.
+3. Stop one sandbox's worker. Start a fresh agent session after the plugin's
+   60-second context cache has expired. Verify that the agent can continue
+   without memory. Restore the worker and check that the missed activity did
+   not create new observations or observer requests. Confirm fresh activity can
+   use memory again. Use synthetic data and record sanitized results.
+
+To disconnect, disable and uninstall only the sandbox's `claude-mem` plugin
+using OpenClaw's CLI, then restore the previous memory slot if it changed.
+Stop the dedicated worker and retain its data directory if you need the saved
+memories. The agent's other settings can stay in place.

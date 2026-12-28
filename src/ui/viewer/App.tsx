@@ -8,11 +8,14 @@ import { ProjectPicker } from './components/ProjectPicker';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MemorySearchDateFilter, MemorySearchInput, MemorySearchToolErrorFilter, useMemorySearchKeys } from './components/MemorySearchControls';
 import { MemorySearchResults } from './components/MemorySearchResults';
-import { ViewTabs } from './components/ViewTabs';
+import { ViewTabs, type ViewTab } from './components/ViewTabs';
 import { SessionList } from './components/SessionList';
 import { SessionDetailPage } from './components/SessionDetailPage';
+import { WirePage } from './components/WirePage';
+import { useWireInUse } from './hooks/useWireGateway';
 import { SettingsPage } from './components/ContextSettingsModal';
 import { ContextPreviewPage } from './components/ContextPreviewPage';
+import { RepoIndexPage } from './components/RepoIndexPage';
 import { LogsPage } from './components/LogsPage';
 import { WelcomeCard, getStoredWelcomeDismissed, setStoredWelcomeDismissed } from './components/WelcomeCard';
 import { useSSE, type MemoryChange } from './hooks/useSSE';
@@ -32,6 +35,7 @@ import { formatCount } from './utils/formatters';
 import { memorySearchUrl, type MemorySearchDates } from './utils/memory-search';
 import { removeLoadedRow } from './utils/feed-deletion';
 import {
+  bySessionStartDesc,
   catalogEntryRef,
   deleteSession,
   removeSessionRows,
@@ -39,6 +43,8 @@ import {
   sameSession,
   sessionKey,
   sessionRefOf,
+  parseAppRoute,
+  type AppRoute,
   type SessionRef,
   type SessionScopedRow,
 } from './utils/sessions';
@@ -54,12 +60,15 @@ function feedScopeKey(scope: FeedScope): string {
   return `${scope.project}|${scope.session ? sessionKey(scope.session) : ''}`;
 }
 
-/** The feed a page shows, or null for a page with no feed (the Sessions list, settings, logs), which keeps the last one. */
-function scopeForRoute(route: ViewRoute, project: string): FeedScope | null {
+/** The feed a page shows, or null for a page with no feed (the Sessions list, settings, logs, the Wire page), which keeps the last one. */
+function scopeForRoute(route: AppRoute, project: string): FeedScope | null {
   if (route.view === 'session') return { project: '', session: route.session };
   if (route.view === 'timeline') return { project, session: null };
   return null;
 }
+
+/** What the settings draft sees while the Wire page is open: a page that is not a settings page. */
+const WIRE_PAGE_AS_MEMORY_ROUTE: ViewRoute = { view: 'timeline', find: null };
 
 function navigate(hash: string): void {
   window.location.hash = hash;
@@ -114,7 +123,7 @@ export function App() {
   const runResyncRef = useRef<() => Promise<void>>(async () => {});
   const disposedRef = useRef(false);
   const [connectionWaitExpired, setConnectionWaitExpired] = useState(false);
-  const [route, setRoute] = useState<ViewRoute>(() => parseViewRoute(window.location.hash));
+  const [route, setRoute] = useState<AppRoute>(() => parseAppRoute(window.location.hash));
   const searchQuery = timelineQuery.trim();
   // The Sessions list keeps the last timeline/session scope, so switching back
   // does not reload pages that are still correct.
@@ -161,7 +170,9 @@ export function App() {
   } = useSettings();
   // The settings draft and its save state, above the settings and preview pages so the trip between them keeps both.
   // Declared before the hashchange listener below: its own (capturing) listener asks before the settings pages are left.
-  const settingsDraft = useSettingsDraft({ settings, isSaving, saveStatus }, route);
+  // The Wire page is no settings page: the draft reads it as the timeline does (a constant, so its effects stay put).
+  const settingsDraft = useSettingsDraft({ settings, isSaving, saveStatus }, route.view === 'wire' ? WIRE_PAGE_AS_MEMORY_ROUTE : route);
+  const wireInUse = useWireInUse();
   const { preference, setThemePreference } = useTheme();
   // The reading palette, face and size (src/ui/theme-appearance.ts): applied here so every page and the error card share it.
   useAppearance();
@@ -293,7 +304,7 @@ export function App() {
   useLayoutEffect(() => { runResyncRef.current = runDataRefresh; });
 
   useEffect(() => {
-    const onHashChange = () => setRoute(parseViewRoute(window.location.hash));
+    const onHashChange = () => setRoute(parseAppRoute(window.location.hash));
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
@@ -330,23 +341,25 @@ export function App() {
     }
   }, [projects, currentFilter]);
 
+  // The worker already scoped loaded pages to the selected project, including whole merge chains. A row names only
+  // the project it was merged into itself, so filtering those pages again by project would drop the chained rows.
   const allObservations = useMemo(() => {
     const live = observations.filter(matchesScope);
-    const paginated = paginatedObservations.filter(matchesScope);
+    const paginated = feedScope.session ? paginatedObservations.filter(matchesScope) : paginatedObservations;
     return mergeAndDeduplicateByProject(live, paginated);
-  }, [observations, paginatedObservations, matchesScope]);
+  }, [observations, paginatedObservations, feedScope.session, matchesScope]);
 
   const allSummaries = useMemo(() => {
     const live = summaries.filter(matchesScope);
-    const paginated = paginatedSummaries.filter(matchesScope);
+    const paginated = feedScope.session ? paginatedSummaries.filter(matchesScope) : paginatedSummaries;
     return mergeAndDeduplicateByProject(live, paginated);
-  }, [summaries, paginatedSummaries, matchesScope]);
+  }, [summaries, paginatedSummaries, feedScope.session, matchesScope]);
 
   const allPrompts = useMemo(() => {
     const live = prompts.filter(matchesScope);
-    const paginated = paginatedPrompts.filter(matchesScope);
+    const paginated = feedScope.session ? paginatedPrompts.filter(matchesScope) : paginatedPrompts;
     return mergeAndDeduplicateByProject(live, paginated);
-  }, [prompts, paginatedPrompts, matchesScope]);
+  }, [prompts, paginatedPrompts, feedScope.session, matchesScope]);
 
   const feedItems = useMemo(
     () => buildFeedItems(allObservations, allSummaries, allPrompts),
@@ -388,7 +401,7 @@ export function App() {
   const visibleSessions = useMemo(() => {
     return catalog.sessions
       .filter(session => !currentFilter || rowInProject(session, currentFilter))
-      .sort((a, b) => b.started_at_epoch - a.started_at_epoch);
+      .sort(bySessionStartDesc);
   }, [catalog.sessions, currentFilter]);
 
   const handleLoadMore = useCallback(async () => {
@@ -571,7 +584,7 @@ export function App() {
     ?? pagination.summaries.offsetCapReachedAt ?? pagination.prompts.offsetCapReachedAt;
   // Retry still helps when a sibling list has more, even if one list was refused.
   const feedCanRetry = hasMore || feedLoadError !== rejectedFeedErrorRef.current;
-  const activeTab = tabOfRoute(route);
+  const activeTab: ViewTab | null = route.view === 'wire' ? 'wire' : tabOfRoute(route);
   // Below the heading and tabs, so its arrival never moves them.
   const notices = (showLatestRefresh || feedRefreshNotice) ? (
     <div className="memory-page-notices">
@@ -590,10 +603,11 @@ export function App() {
   const tabs = (
     <>
       <header className="mem-pagehead">
-        <h1 className="mem-title" tabIndex={-1}>{route.view === 'timeline' ? t('Memory timeline') : t('Sessions')}</h1>
+        <h1 className="mem-title" tabIndex={-1}>{route.view === 'timeline' ? t('Memory timeline') : route.view === 'wire' ? t('Wire') : t('Sessions')}</h1>
         {route.view === 'sessions' && <p className="mem-leadtext">{t('Revisit one agent conversation and what it saved.')}</p>}
+        {route.view === 'wire' && <p className="mem-leadtext">{t('Agents wired through the gateway, their live model calls, and what memory costs and saves.')}</p>}
       </header>
-      {activeTab && <ViewTabs active={activeTab} />}
+      {activeTab && <ViewTabs active={activeTab} wireInUse={wireInUse} />}
       {notices}
     </>
   );
@@ -652,7 +666,9 @@ export function App() {
       : undefined;
 
   let content: React.ReactNode;
-  if (route.view === 'sessions') {
+  if (route.view === 'wire') {
+    content = <WirePage header={tabs} />;
+  } else if (route.view === 'sessions') {
     content = (
       <SessionList
         header={tabs}
@@ -723,6 +739,8 @@ export function App() {
         }}
       />
     );
+  } else if (route.view === 'repo-index') {
+    content = <RepoIndexPage draft={settingsDraft} />;
   } else {
     content = (
       <Feed

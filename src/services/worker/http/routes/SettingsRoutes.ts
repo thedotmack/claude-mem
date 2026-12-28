@@ -5,6 +5,7 @@ import path from 'path';
 import { existsSync, renameSync } from 'fs';
 import { getPackageRoot, paths, expandTilde } from '../../../../shared/paths.js';
 import { logger } from '../../../../utils/logger.js';
+import { ModeManager } from '../../../domain/ModeManager.js';
 import { SettingsManager } from '../../SettingsManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
@@ -26,41 +27,12 @@ const toggleMcpSchema = z.object({
 
 const updateSettingsSchema = z.object({}).passthrough();
 
-// GET /api/settings has no auth. Mask known secrets before they leave the
-// process. Explicit allowlist — a /API_KEY|_TOKEN|SECRET/i regex also matches
+// GET /api/settings has no auth. Secrets are masked via SECRET_SETTING_KEYS,
+// derived from the schema flags and the file-only set below (see its
+// definition for why derivation beats a hand list). A bare
+// /API_KEY|_TOKEN|SECRET/i regex over ALL keys would also match
 // CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS / SHOW_WORK_TOKENS (boolean display
-// prefs) and corrupts them on every GET (#3680 / #3861).
-const SECRET_SETTING_KEYS = new Set<string>([
-  ...SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret),
-  // The rotation pools hold credentials exactly like the singular keys above.
-  // Leaving them out would mask the primary key and hand back every rotation
-  // key in cleartext from an unauthenticated GET.
-  'CLAUDE_MEM_GEMINI_API_KEYS',
-  'CLAUDE_MEM_OPENROUTER_API_KEYS',
-  'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
-  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
-  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
-  'CLAUDE_MEM_CHROMA_API_KEY',
-  'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
-  'CLAUDE_MEM_TELEGRAM_BOT_TOKEN',
-  'CLAUDE_MEM_TELEGRAM_WRAPUP_ROUTES',
-  'CLAUDE_MEM_SERVER_API_KEY',
-  'CLAUDE_MEM_SERVER_BETA_API_KEY',
-  'CLAUDE_MEM_LOCAL_API_TOKEN',
-  'CLAUDE_MEM_WORKER_INGEST_TOKEN',
-  'CLAUDE_MEM_PRO_MEMORY_KEY',
-  'CLAUDE_MEM_REDIS_URL',
-  // Brainbeat webhook: the shared secret, and the URL (it can carry userinfo
-  // or query tokens). Both are file/env only — never on the POST whitelist.
-  'CLAUDE_MEM_GROK_BOT_WEBHOOK_SECRET',
-  'CLAUDE_MEM_GROK_BOT_WEBHOOK_URL',
-  'CLAUDE_MEM_NOTION_TOKEN',
-  // Contact details, not credentials, but this GET answers any localhost page.
-  // The viewer never shows them, and HTTP cannot write them.
-  'CLAUDE_MEM_ONLINE_SIGNUP_EMAIL',
-  'CLAUDE_MEM_ONLINE_SIGNUP_NOTE',
-  'CLAUDE_MEM_PRO_TRIAL_EMAIL',
-]);
+// prefs) and corrupt them on every GET (#3680 / #3861).
 
 function maskSecretString(value: string): string {
   if (value.length <= 4) return '*'.repeat(value.length);
@@ -121,7 +93,6 @@ function redactSecretSettings<T extends object>(settings: T): T {
 export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   ...SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].fileOnly),
   'CLAUDE_MEM_WORKER_INGEST_TOKEN',
-  'CLAUDE_MEM_CHROMA_UVX_PATH',
   'CLAUDE_MEM_WORKER_HOST',
   'CLAUDE_MEM_AUTO_UPDATE',
   'CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL',
@@ -140,6 +111,62 @@ export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   // a caller that could point it at its own host over HTTP would only have to wait
   // for the next hook to hand it the token (#6390).
   'CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST',
+  // These two name the Claude credential profile: the directory the OAuth
+  // token is read from and the one the SDK child inherits as
+  // CLAUDE_CONFIG_DIR. On Linux and Windows that directory holds the
+  // credential file itself (src/shared/oauth-token.ts readStoredClaudeCredential);
+  // on macOS the keychain lookup is derived from the path and falls back to the
+  // same file. A caller that could rewrite either over HTTP could point the
+  // credential store at a directory it controls and have the worker inject
+  // that directory's token into every SDK child it spawns, or read a
+  // .credentials.json from any path it names. File/env only, like the token
+  // above.
+  'CLAUDE_MEM_CLAUDE_CONFIG_DIR',
+  'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
+  // The folder that holds files about the owner's life. A caller that could
+  // point it elsewhere over HTTP would choose where those are written and what
+  // the page reads back.
+  'CLAUDE_MEM_PERSONAL_AI_DIR',
+]);
+
+// The GET mask set, derived: schema-flagged secrets (incl. the rotation
+// pools), every credential-shaped file-only key above, and the contact
+// details the viewer never shows. The file-only scope is what makes the
+// shape test safe - display prefs like CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS
+// are not file-only, so they are never masked. Adding a secret to the schema
+// (secret: true) or the file-only set masks it by construction;
+// settings-mask-derivation.test.ts pins the derivation.
+const CREDENTIAL_SHAPED_KEY = /TOKEN|SECRET|API_KEY|_KEYS$|PASSWORD|PROFILE/;
+export const SECRET_SETTING_KEYS: ReadonlySet<string> = new Set<string>([
+  ...SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret),
+  ...[...FILE_ONLY_SETTING_KEYS].filter(key => CREDENTIAL_SHAPED_KEY.test(key)),
+  // Credentials that live in neither registry above (not schema-flagged, not
+  // file-only) but must never leave via this unauthenticated GET. Keep this
+  // list short: prefer schema/file-only membership for new secrets.
+  // The rotation pools hold credentials exactly like the singular keys;
+  // leaving them out would mask the primary key and hand back every rotation
+  // key in cleartext from an unauthenticated GET.
+  'CLAUDE_MEM_GEMINI_API_KEYS',
+  'CLAUDE_MEM_OPENROUTER_API_KEYS',
+  'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
+  'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
+  'CLAUDE_MEM_TELEGRAM_BOT_TOKEN',
+  'CLAUDE_MEM_TELEGRAM_WRAPUP_ROUTES',
+  'CLAUDE_MEM_SERVER_API_KEY',
+  'CLAUDE_MEM_SERVER_BETA_API_KEY',
+  'CLAUDE_MEM_PRO_MEMORY_KEY',
+  'CLAUDE_MEM_REDIS_URL',
+  'CLAUDE_MEM_GROK_BOT_WEBHOOK_SECRET',
+  'CLAUDE_MEM_GROK_BOT_WEBHOOK_URL',
+  'CLAUDE_MEM_NOTION_TOKEN',
+  'CLAUDE_MEM_HINDSIGHT_API_KEY',
+  // Contact details, not credentials, but this GET answers any localhost page.
+  // The viewer never shows them, and HTTP cannot write them.
+  'CLAUDE_MEM_ONLINE_SIGNUP_EMAIL',
+  'CLAUDE_MEM_ONLINE_SIGNUP_NOTE',
+  'CLAUDE_MEM_PRO_TRIAL_EMAIL',
 ]);
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
@@ -220,7 +247,10 @@ export function isForeignBrowserRead(req: Pick<Request, 'headers'>, isOwnOrigin?
 
 // The worker's Host middleware runs before routes. A TLS terminator can forward
 // over HTTP or change Host, so also recognize the configured public viewer URL.
-function isSettingsViewerOrigin(req: Request, origin: string, publicUrl: string): boolean {
+// Shared by every viewer read that refuses a foreign page (the SSE stream,
+// logs): the viewer's own page (loopback, LAN, or the published
+// URL) passes, any other page does not.
+export function isOwnViewerOrigin(req: Request, origin: string, publicUrl: string): boolean {
   const site = req.get('sec-fetch-site');
   if (site && site !== 'same-origin') return false;
   if (!URL.canParse(origin)) return false;
@@ -263,11 +293,42 @@ export class SettingsRoutes extends BaseRouteHandler {
     app.post('/api/settings', validateBody(updateSettingsSchema), this.handleUpdateSettings.bind(this));
     app.get('/api/settings/dependency-health', this.handleGetDependencyHealth.bind(this));
 
+    app.get('/api/modes', this.handleGetModes.bind(this));
+
     app.get('/api/mcp/status', this.handleGetMcpStatus.bind(this));
     app.post('/api/mcp/toggle', validateBody(toggleMcpSchema), this.handleToggleMcp.bind(this));
   }
 
+  /**
+   * Modes a person can pick, globally (CLAUDE_MEM_MODE) or for one project
+   * (`.claude-mem.json`): id, name, description, and whether it ships with
+   * Claude-Mem or was installed by the user. `active` is the global mode.
+   */
+  private handleGetModes = this.wrapHandler((req: Request, res: Response): void => {
+    res.set('Cache-Control', 'no-store');
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: "Modes are only available to the worker's own viewer" });
+      return;
+    }
+    const modes = ModeManager.getInstance();
+    let active: string | null = null;
+    try {
+      active = modes.getActiveModeId();
+    } catch (error) {
+      logger.warn('HTTP', `No global mode loaded for /api/modes: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    res.json({ active, modes: modes.listModes() });
+  });
+
   private handleGetSettings = this.wrapHandler((req: Request, res: Response): void => {
+    // Read guard, same rule as /api/settings/metadata: a page other than the
+    // viewer's own must not read the settings document, even masked. CORS
+    // admits any http://localhost:* page, so without this a co-resident dev
+    // server (or an npm postinstall's page) reads the worker's config.
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Settings are only available to the worker\'s own viewer' });
+      return;
+    }
     const settingsPath = paths.settings();
     ensureSettingsDocument(settingsPath, SettingsDefaultsManager.defaultsForSettingsPath(settingsPath));
     const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
@@ -276,7 +337,7 @@ export class SettingsRoutes extends BaseRouteHandler {
 
   private handleGetSettingsMetadata = this.wrapHandler((req: Request, res: Response): void => {
     res.set('Cache-Control', 'no-store');
-    if (isForeignBrowserRead(req, origin => isSettingsViewerOrigin(req, origin, this.publicViewerUrl))) {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
       res.status(403).json({ error: "Settings metadata is only available to the worker's own viewer" });
       return;
     }
@@ -289,7 +350,7 @@ export class SettingsRoutes extends BaseRouteHandler {
     const restartRequiredKeys = SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].restart);
     const metadata: SettingsMetadata = {
       defaults: Object.fromEntries(SETTING_KEYS.filter(key => !SETTINGS_SCHEMA[key].secret).map(key => [key, defaults[key]])),
-      envOverriddenKeys: SETTING_KEYS.filter(key => process.env[key] !== undefined),
+      envOverriddenKeys: SETTING_KEYS.filter(key => SettingsDefaultsManager.environmentOverride(key) !== undefined),
       restartRequiredKeys,
       fileOnlyKeys: SETTING_KEYS.filter(key => FILE_ONLY_SETTING_KEYS.has(key)),
       configuredSecretKeys: [],
@@ -302,7 +363,8 @@ export class SettingsRoutes extends BaseRouteHandler {
     };
     const geminiKey = 'CLAUDE_MEM_GEMINI_API_KEY';
     const openRouterKey = 'CLAUDE_MEM_OPENROUTER_API_KEY';
-    const canClear = (key: typeof geminiKey | typeof openRouterKey) => {
+    const drexKey = 'CLAUDE_MEM_DREX_API_KEY';
+    const canClear = (key: typeof geminiKey | typeof openRouterKey | typeof drexKey) => {
       const stored = persisted[key];
       return typeof stored === 'string' && stored.trim() !== '' && !metadata.envOverriddenKeys.includes(key);
     };
@@ -326,6 +388,12 @@ export class SettingsRoutes extends BaseRouteHandler {
     if (remainingOpenRouter.apiKeys.length) metadata.remainingSecretKeys.push(openRouterKey);
 
     if (resolveOpenAICompatConfig(settingsPath, undefined, undefined, effective).apiKeys.length) metadata.configuredSecretKeys.push('CLAUDE_MEM_OPENAI_COMPAT_API_KEY');
+
+    // Drex has one key, from settings.json or the worker environment, so clearing the stored key leaves none.
+    if (typeof effective[drexKey] === 'string' && effective[drexKey].trim()) {
+      metadata.configuredSecretKeys.push(drexKey);
+      (canClear(drexKey) ? metadata.clearableSecretKeys : metadata.remainingSecretKeys).push(drexKey);
+    }
     res.json(metadata);
   });
 
@@ -350,6 +418,7 @@ export class SettingsRoutes extends BaseRouteHandler {
     const defaults = SettingsDefaultsManager.defaultsForSettingsPath(settingsPath);
     const shown = redactSecretSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
     let result;
+    let startupContextChanged = false;
     try {
       result = updateSettingsDocument(settingsPath, {}, defaults, target => {
         const overrides: SettingIssue[] = [];
@@ -357,7 +426,7 @@ export class SettingsRoutes extends BaseRouteHandler {
         for (const [key, value] of Object.entries(req.body)) {
           if ((!isSettingKey(key) && !LEGACY_WRITABLE_SETTINGS.has(key)) || FILE_ONLY_SETTING_KEYS.has(key)) continue;
           if (!isDefaultKey(key, defaults)) continue;
-          if (process.env[key] !== undefined) {
+          if (SettingsDefaultsManager.environmentOverride(key) !== undefined) {
             if (!sameValue(value, shown[key])) overrides.push({ key, code: 'env-overridden', params: {} });
             continue;
           }
@@ -370,6 +439,7 @@ export class SettingsRoutes extends BaseRouteHandler {
         }
         const validation = validateSettings(changes);
         if (!validation.valid) throw new SettingsRefusal(validation.error, validation.issues);
+        startupContextChanged = Object.keys(changes).some(key => isSettingKey(key) && SETTINGS_SCHEMA[key].group === 'next-session');
         Object.assign(target, changes);
 
         // Resolve a legacy file-only path already on disk before spawning Claude.
@@ -391,8 +461,9 @@ export class SettingsRoutes extends BaseRouteHandler {
     clearPortCache();
     // Drop cached settings snapshots first, so the re-render below reads this save.
     noteUserSettingsSaved();
-    // Context settings (counts, columns, welcome hint) shape the SessionStart block.
-    emitContextInvalidation('all', 'settings');
+    // A new session can read a file without contacting the worker. Withdraw
+    // the old block and reject late renders before acknowledging a filter change.
+    emitContextInvalidation('all', 'settings', startupContextChanged ? 'removal' : 'additive');
 
     logger.info('WORKER', 'Settings updated');
     res.json({ success: true, message: 'Settings updated successfully' });

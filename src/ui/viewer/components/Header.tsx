@@ -204,7 +204,7 @@ export function Header({
               </MenuRadioItem>
             ))}
           </MenuGroup>
-          <MenuGroup label={t(APPEARANCE_WORDS.palette)}>
+          <MenuGroup label={t(APPEARANCE_WORDS.palette)} className="menu-group--grid">
             {THEME_PRESETS.map(preset => (
               <MenuRadioItem key={preset} checked={appearance.preset === preset}
                 onSelect={() => {
@@ -217,7 +217,7 @@ export function Header({
               </MenuRadioItem>
             ))}
           </MenuGroup>
-          <MenuGroup label={t('Language')} icon={<GlobeIcon size={14} />}>
+          <MenuGroup label={t('Language')} icon={<GlobeIcon size={14} />} className="menu-group--grid">
             {LOCALES.map(code => (
               <MenuRadioItem key={code} checked={locale === code} lang={code} onSelect={() => setLocale(code)}>
                 {LOCALE_NAMES[code]}

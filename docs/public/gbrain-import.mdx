@@ -1,0 +1,87 @@
+---
+title: "GBrain Import"
+description: "Turn your gbrain pages into claude-mem observations and search them with mem-search."
+---
+
+`claude-mem gbrain import` reads the pages in your [gbrain](https://github.com/garrytan/gbrain) brain and sends each new or changed page to the local claude-mem worker as one observation. The observer reads them in the **gbrain** mode, so the notes are about people, companies, projects, meetings, decisions, ideas and facts, and each one cites the page slug. They land in a `gbrain` project, next to your coding memory, and mem-search finds them.
+
+This is the other direction from [GBrain Export](/gbrain-export), which writes new claude-mem observations into gbrain. The two can run together: the import skips the pages the export wrote (see [Loop guard](#loop-guard)).
+
+## Requirements
+
+- gbrain installed and a brain you already use. `gbrain list` has to work from the account that runs the command.
+- The `gbrain` binary on your `PATH`, or an absolute path in `CLAUDE_MEM_GBRAIN_BIN` (the same setting the export uses).
+- The local claude-mem worker for `--apply`. The command starts the installed worker if it is not running.
+
+## Preview, then apply
+
+Preview first. It lists your pages and counts what is new, changed and unchanged since the last import, and prints up to 10 of the slugs it would send next. It sends nothing to the worker and makes no model calls.
+
+```bash
+npx claude-mem gbrain import
+```
+
+Then send them:
+
+```bash
+npx claude-mem gbrain import --apply              # at most 50 pages
+npx claude-mem gbrain import --apply --limit 200  # at most 200 pages
+npx claude-mem gbrain import --apply --all        # every new or changed page
+```
+
+| Option | Description |
+|--------|-------------|
+| `--apply` | Send pages to the worker. Without it the command only previews |
+| `--limit N` | Send at most `N` pages in this run (default 50). A positive integer |
+| `--all` | Send every new or changed page. Not with `--limit` |
+| `--project NAME` | File the observations under this project (default `gbrain`) |
+| `--type T` | Only pages of this gbrain type (passed to `gbrain list --type`) |
+| `--slug-prefix P` | Only pages whose slug starts with `P` (passed to `gbrain list --slug-prefix`) |
+
+A project listed in `CLAUDE_MEM_EXCLUDED_PROJECTS` is refused before anything is read.
+
+## Cost
+
+Each page sent is one observer call, billed like any other observation by the provider you set up. That is why the default is a preview and why `--apply` stops at 50 pages unless you pass `--limit` or `--all`. Pages with no body are not sent. A page longer than 16,000 characters is cut there, with a visible `[truncated]` line, so one huge page cannot crowd out the rest.
+
+## What is sent
+
+For each page the command runs `gbrain get <slug> --json --source-id <source>` (the source the listing named) and sends a short Markdown document: the title, slug, type, tags, a few frontmatter fields (dates, status, role, company, URL and the like), the compiled truth and the timeline. Nothing else from gbrain is sent, and nothing is written back to gbrain.
+
+Pages go to the worker in sessions of 20, each titled "GBrain import". A session ends without a summary, so the import buys no extra summary calls.
+
+The gbrain mode records only what a page states. It skips empty and stub pages and pages whose knowledge it already recorded, and it does not record private details about other people (health, family, money troubles, home addresses and the like).
+
+## Loop guard
+
+The export writes claude-mem observations into gbrain under `CLAUDE_MEM_GBRAIN_SLUG_PREFIX` (default `claude-mem`). The import never reads a page whose slug is that prefix or under it, in any letter case. Reading them would pay to observe claude-mem's own notes, and with the export on, write them back again. The preview counts these pages as "skipped as Claude-Mem's own export".
+
+## Reruns and the state file
+
+The import keeps one state file per destination project, `~/.claude-mem/gbrain-import/state-<project>-<hash>.json`, with the source, slug and update time (and gbrain revision, when it has one) of every page the worker queued. Importing into a second project with `--project` sends every page there too. Pages with the same slug in two gbrain sources are tracked and sent separately. It is written after each queued page, so a run that stops partway keeps what it sent, and two imports into the same project that overlap merge their records instead of overwriting each other.
+
+- **Run it again to continue.** Pages already sent are skipped unless their update time in gbrain changed. With the 50-page default, each run picks up the next 50, oldest update first.
+- **A page the worker skipped is not recorded.** The worker's answer is final for that run (for example, the project became excluded). The next run you start sends it again.
+- **A provider hold can drop accepted pages.** If your AI provider is out of quota or signed out during a run, the worker can drop pages it already accepted, and the import still records them as sent. Delete the state file to send them again.
+- **Nothing retries on its own.** There is no background import, queue or replay. If the worker cannot be reached, the run stops and says how many pages it did not send.
+- **Pacing.** Before each page the command checks the worker's queue and waits while more than 8 observations are waiting, so it never fills the observer's buffer and nothing it sends sits long enough to expire. If the queue stays full for 10 minutes, the run stops; run it again later.
+- **Start over.** Delete the state file to send every page again on the next run (each one is another observer call).
+
+A state file that cannot be read is moved aside with a `.corrupt-<time>` suffix on the next `--apply`, and the import starts with no pages recorded.
+
+## Search
+
+The observer writes the notes shortly after `--apply` returns. Search them with mem-search and the project set to `gbrain` (or the name you passed to `--project`):
+
+```text
+search(query="who runs Acme", project="gbrain")
+```
+
+Then `timeline` and `get_observations` as usual. Each observation names its page slug, so `gbrain get <slug>` opens the page in gbrain. The bundled `gbrain` skill walks an agent through the preview, the apply and the search.
+
+## Troubleshooting
+
+- **`gbrain is not installed or cannot be started`** — install gbrain from https://github.com/garrytan/gbrain, or set `CLAUDE_MEM_GBRAIN_BIN` to the absolute path from `which gbrain`.
+- **`gbrain list failed: ...`** — the message is gbrain's own. Run `gbrain list --limit 1` in the same terminal to check the brain.
+- **`Stopped: The Claude-Mem worker is not reachable`** — start it with `npx claude-mem start` and run the import again.
+- **Nothing found in search** — the observer may still be working, or it skipped the pages as empty. Check the `gbrain` project in the viewer.

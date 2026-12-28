@@ -40,6 +40,23 @@ function decodedStringList(field: string): string {
     ELSE ${field} END`;
 }
 
+/**
+ * A list as the index stores it: the decoded strings, plus the raw JSON when it
+ * is an object or has an entry that is not a string. Agent searches match the raw
+ * column, so without it a legacy value such as [{"key":"value"}] or
+ * {"key":"value"} would be missing from the candidates.
+ */
+function indexedStringList(field: string): string {
+  return `CASE WHEN json_valid(${field}) AND instr(${field}, char(0)) = 0 AND json_type(${field}) <> 'null'
+    AND (json_type(${field}) = 'object' OR EXISTS (SELECT 1 FROM json_each(${field}) WHERE type <> 'text'))
+    THEN ${decodedStringList(field)} || ' ' || ${field} ELSE ${decodedStringList(field)} END`;
+}
+
+function observationIndexColumns(alias: string): string[] {
+  const lists = new Map(DETAIL_LIST_COLUMNS.map(column => [decodedStringList(`${alias}.${column}`), indexedStringList(`${alias}.${column}`)]));
+  return observationSubstringColumns(alias, true).map(column => lists.get(column) ?? column);
+}
+
 function observationSubstringColumns(alias: string, viewerSearch: boolean): string[] {
   const text = TEXT_COLUMNS.map(column => `${alias}.${column}`);
   const details = DETAIL_LIST_COLUMNS.map(column => `${alias}.${column}`);
@@ -54,26 +71,36 @@ function summarySubstringColumns(alias: string, viewerSearch: boolean): string[]
   return viewerSearch ? [...columns, `${alias}.project`] : columns;
 }
 
-function substringIndex(prefix: string, indexedColumns: string[], columns: typeof observationSubstringColumns) {
+function substringIndex(
+  prefix: string, indexedColumns: string[], columns: typeof observationSubstringColumns,
+  bodyColumns: (alias: string) => string[] = alias => columns(alias, true),
+) {
   return {
     index: `${prefix}_substring_fts`,
     cursor: `${prefix}_substring_cursor`,
-    bodyVersion: createHash('sha256').update(JSON.stringify([body(columns, 'row'), indexedColumns])).digest('hex'),
+    bodyVersion: createHash('sha256').update(JSON.stringify([body(bodyColumns, 'row'), indexedColumns])).digest('hex'),
     triggers: [`${prefix}_substring_ai`, `${prefix}_substring_ad`, `${prefix}_substring_au`],
     indexedColumns: ['id', ...indexedColumns],
     columns,
+    bodyColumns,
   };
 }
 
 const INDEXES = {
-  observations: substringIndex('observation', [...TEXT_COLUMNS, ...DETAIL_LIST_COLUMNS, ...METADATA_COLUMNS, ...FILE_COLUMNS], observationSubstringColumns),
+  observations: substringIndex('observation', [...TEXT_COLUMNS, ...DETAIL_LIST_COLUMNS, ...METADATA_COLUMNS, ...FILE_COLUMNS], observationSubstringColumns, observationIndexColumns),
   session_summaries: substringIndex('summary', [...SUMMARY_COLUMNS, 'project'], summarySubstringColumns),
 };
 type IndexedTable = keyof typeof INDEXES;
 type IndexSchema = (typeof INDEXES)[IndexedTable];
 
-function body(columns: typeof observationSubstringColumns, alias: string): string {
-  return columns(alias, true).map(column => `coalesce(${column}, '')`).join(" || ' ' || ");
+function body(columns: (alias: string) => string[], alias: string): string {
+  const text = columns(alias).map(column => `coalesce(${column}, '')`).join(" || ' ' || ");
+  // Older FTS5 trigram tokenizers stop at NUL, hiding even the following fields.
+  // SQLite replace() cannot match a raw NUL. Protect literal backslashes before
+  // replacing escaped NULs in the index copy. Searches recheck the original row.
+  return String.raw`(SELECT CASE WHEN instr(value, char(0)) THEN
+    json_extract(replace(replace(json_quote(value), '\\', '\u005c'), '\u0000', ' '), '$')
+    ELSE value END FROM (SELECT ${text} AS value))`;
 }
 
 function readIndexCursor(db: Database, { index, cursor, bodyVersion, triggers }: IndexSchema) {
@@ -94,7 +121,7 @@ function indexIsComplete(db: Database, schema: IndexSchema): boolean {
 
 function prepareIndex(db: Database, table: IndexedTable, schema: IndexSchema): void {
   if (readIndexCursor(db, schema)) return;
-  const { index, cursor, bodyVersion, triggers, indexedColumns, columns } = schema;
+  const { index, cursor, bodyVersion, triggers, indexedColumns, bodyColumns } = schema;
   const prepare = db.transaction(() => {
     if (readIndexCursor(db, schema)) return;
     checkAndRaiseSchemaWriterStampInTransaction(db, LATEST_SCHEMA_VERSION);
@@ -107,9 +134,9 @@ function prepareIndex(db: Database, table: IndexedTable, schema: IndexSchema): v
     // next_id is the first unindexed id, or NULL once all rows are covered.
     const indexed = (row: 'old' | 'new') => `(SELECT next_id IS NULL OR ${row}.id < next_id FROM ${cursor})`;
     const insert = `INSERT INTO ${index}(rowid, body)
-      SELECT new.id, ${body(columns, 'new')} WHERE ${indexed('new')};`;
+      SELECT new.id, ${body(bodyColumns, 'new')} WHERE ${indexed('new')};`;
     const remove = `INSERT INTO ${index}(${index}, rowid, body)
-      SELECT 'delete', old.id, ${body(columns, 'old')} WHERE ${indexed('old')};`;
+      SELECT 'delete', old.id, ${body(bodyColumns, 'old')} WHERE ${indexed('old')};`;
     db.run(`
       CREATE TABLE ${cursor}(next_id INTEGER, body_version TEXT NOT NULL);
       CREATE TRIGGER ${triggers[0]} AFTER INSERT ON ${table} BEGIN ${insert} END;
@@ -149,7 +176,7 @@ export async function ensureMemorySubstringIndex(db: Database, table: IndexedTab
     }
     const next = row?.id;
     db.run(`INSERT INTO ${index}(rowid, body)
-      SELECT row.id, ${body(schema.columns, 'row')} FROM ${table} row WHERE row.id >= ? ${next === undefined ? '' : 'AND row.id < ?'}
+      SELECT row.id, ${body(schema.bodyColumns, 'row')} FROM ${table} row WHERE row.id >= ? ${next === undefined ? '' : 'AND row.id < ?'}
       ORDER BY row.id`, next === undefined ? [firstId] : [firstId, next]);
     db.run(`UPDATE ${cursor} SET next_id = ?`, [next ?? null]);
     return next !== undefined;
@@ -182,7 +209,7 @@ const MASKED_LIKE_CHARACTER = /[ik]|(?=[^\x00-\x7f])\p{Cased}/u;
 const SUBSTRING_BREAK = /[\0\u0307]/u;
 const NON_ASCII = /[^\x00-\x7f]/u;
 
-function foldSubstring(value: string): string {
+export function foldSubstring(value: string): string {
   return value.toLowerCase().replace(/ς/gu, 'σ');
 }
 
@@ -190,10 +217,21 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
+const CASED_NON_ASCII = /(?=[^\x00-\x7f])\p{Cased}/u;
+
+/** True when SQLite's ASCII-only LIKE cannot decide the case of a letter in the query. */
+export function hasUnicodeCase(text: string): boolean {
+  return CASED_NON_ASCII.test(text);
+}
+
 export function memorySubstringMatch(query: string, columns: string[], viewerSearch: boolean): MemorySubstringMatch {
-  if (!viewerSearch || viewerRecordIdText(query) !== undefined) {
-    return buildSubstringClause(query, columns, viewerSearch);
-  }
+  // Plain ASCII queries keep the cheap LIKE. A non-ASCII letter needs the
+  // Unicode fold, which LIKE and lower() lack, for viewer and agent searches alike.
+  const plain = viewerSearch ? viewerRecordIdText(query) !== undefined : !hasUnicodeCase(query);
+  return plain ? buildSubstringClause(query, columns, viewerSearch) : foldedSubstringMatch(query, columns);
+}
+
+export function foldedSubstringMatch(query: string, columns: string[]): MemorySubstringMatch {
   const folded = foldSubstring(query);
   const terms = substringTerms(folded);
   if (terms.length === 0) terms.push(folded);
@@ -318,6 +356,24 @@ export function pageMemorySubstringMatches<T>(
 export function indexedMemorySubstringClause(db: Database, table: IndexedTable, alias: string, query: string, viewerSearch = false): MemorySubstringMatch {
   const schema = INDEXES[table];
   const match = memorySubstringMatch(query, schema.columns(alias, viewerSearch), viewerSearch);
+  if (!viewerSearch && table === 'observations') {
+    const anchors = substringTerms(query).filter(term => /^[a-z0-9]{3,}$/i.test(term))
+      .sort((a, b) => b.length - a.length).slice(0, 3);
+    if (anchors.length === 0 || !indexIsComplete(db, schema)) return match;
+    const candidates = anchors.map(term => substringIndexMatch([term.toLowerCase()])).join(' AND ');
+
+    // This search matches the raw facts and concepts. The index holds their
+    // decoded strings, and the raw JSON of a list with any other entry, so no
+    // table read is needed to find candidates. The original clause verifies
+    // every term. A raw match on the letters of a JSON escape alone (`nfoo` in
+    // "\nfoo") is not a word anyone stored and is not a candidate.
+    const { index } = schema;
+    return {
+      ...match,
+      clause: `${alias}.id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?) AND (${match.clause})`,
+      params: [candidates, ...match.params],
+    };
+  }
   const candidates = viewerSearch && substringIndexMatch(match.recheck?.terms ?? substringTerms(foldSubstring(query)));
   if (!candidates || !indexIsComplete(db, schema)) return match;
   const { index } = schema;

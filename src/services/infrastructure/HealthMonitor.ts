@@ -80,14 +80,8 @@ export async function isPortInUse(port: number, timeoutMs: number = HEALTH_PROBE
     // /api/health, so this is the cheapest non-disruptive probe for the
     // common case (worker is running and healthy).
     //
-    // Bounded like every other probe (HEALTH_PROBE_TIMEOUT_MS): a ghost
-    // listener — the dead worker's inherited socket, held open by its chroma
-    // sidecar chain (plan-15 #3603) — completes the TCP handshake and then
-    // never answers. Unbounded, this fetch would hang forever, and with it
-    // ensureWorkerStarted(), which calls this BEFORE it can reach the reclaim:
-    // the very bug the reclaim exists to fix would instead wedge every
-    // launcher. On timeout the flow falls through to the socket probe below,
-    // which still reports a bound port as in use.
+    // A silent HTTP connection must leave time for the socket probe below,
+    // which reports whether the port is bound.
     try {
       const response = await fetch(`http://${formatHostForUrl(getWorkerHost())}:${port}/api/health`, {
         signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),

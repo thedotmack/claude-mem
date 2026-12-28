@@ -53,4 +53,10 @@ test('successful payloads retain their original output shape', () => {
     conversationId: 'success', workspacePaths: [process.cwd()],
     toolCall: { name: 'write_file', args: {} },
   }).toolResponse, { status: 'completed' });
+  assert.equal(antigravityCliAdapter.normalizeInput({
+    conversationId: 'success-with-result', workspacePaths: [process.cwd()],
+    toolCall: { name: 'run_command', args: { CommandLine: 'echo ok' } },
+    error: '',
+    result: 'Command exited with code 0.\n\nCommand output:\nok\n',
+  }).toolResponse, 'Command exited with code 0.\n\nCommand output:\nok\n');
 });

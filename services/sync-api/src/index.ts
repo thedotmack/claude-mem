@@ -14,13 +14,14 @@ import {
 import type { SyncApiEnv } from "./env";
 import { formatHostForUrl, loadEnv } from "./env";
 import { startForwardProxy } from "./forward";
-import { MAX_PUSH_BODY_BYTES } from "./limits";
+import { MAX_PUSH_BODY_BYTES, MAX_REPAIR_BODY_BYTES } from "./limits";
 import {
 	decimalAtLeast,
 	drainProjection,
 	fetchProjectionWithTimeout,
 	REPAIR_DRAIN_MAX_PAGES,
 } from "./projection";
+import { readBoundedTextBody } from "./request-body";
 import { applyMigrations } from "./schema";
 import { AUTH_EXPIRED_CLOSE_CODE, SocketRegistry, type RegisteredSocket } from "./sockets";
 import {
@@ -29,15 +30,18 @@ import {
 	HubStore,
 	INVALID_OPS_PREFIX,
 	PROJECTION_ERROR_PREFIX,
+	TOP_OF_MIND_ONLY,
+	TOP_OF_MIND_OBSERVATIONS_ONLY,
+	topOfMindPullFor,
 	type PushOp,
 	type RepairRequest,
+	type TopOfMindPull,
 } from "./store";
 import { CLIENT_CLOSED_REQUEST_ERROR, SYNC_HUB_BUSY_ERROR } from "./user-queue";
 
 const MAX_OPS_PER_PUSH = 500;
 const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]*)$/;
 const STORE_RETRY_AFTER_SECONDS = "5";
-const encoder = new TextEncoder();
 
 /**
  * Backstops on every pooled Postgres session, so no request can hold a
@@ -168,20 +172,21 @@ interface SocketData {
 	timer: ReturnType<typeof setTimeout> | null;
 }
 
-async function handlePushOps(
+export async function handlePushOps(
 	request: Request,
 	app: { env: SyncApiEnv; store: HubStore },
 	userId: string,
 	deviceId: string,
 	deviceName: string | null,
 ): Promise<Response> {
-	const raw = await request.text();
-	if (encoder.encode(raw).length > MAX_PUSH_BODY_BYTES) {
+	const bodyRead = await readBoundedTextBody(request, MAX_PUSH_BODY_BYTES);
+	if (bodyRead.kind === "too_large") {
 		return errorResponse(
 			413,
 			`request body exceeds ${MAX_PUSH_BODY_BYTES} bytes — split the batch`,
 		);
 	}
+	const raw = bodyRead.text;
 	let body: unknown;
 	try {
 		body = JSON.parse(raw);
@@ -237,10 +242,11 @@ async function handlePushOps(
 }
 
 /** Narrow origin repair protocol. Preview reads never touch cursors/devices. */
-async function handleOriginRepair(request: Request, app: { env: SyncApiEnv; store: HubStore },
+export async function handleOriginRepair(request: Request, app: { env: SyncApiEnv; store: HubStore },
 	userId: string, deviceId: string, deviceName: string | null, preview: boolean): Promise<Response> {
-	const raw = await request.text();
-	if (encoder.encode(raw).length > 520_000) return errorResponse(413, "repair request too large");
+	const bodyRead = await readBoundedTextBody(request, MAX_REPAIR_BODY_BYTES);
+	if (bodyRead.kind === "too_large") return errorResponse(413, "repair request too large");
+	const raw = bodyRead.text;
 	let body: Record<string, unknown>;
 	try { body = JSON.parse(raw); } catch { return errorResponse(400, "invalid repair JSON"); }
 	if (!body || typeof body !== "object" || Array.isArray(body)) return errorResponse(400, "invalid repair request");
@@ -263,6 +269,7 @@ async function handleOriginRepair(request: Request, app: { env: SyncApiEnv; stor
 
 async function handleGetChanges(
 	url: URL,
+	capabilities: string | null,
 	signal: AbortSignal,
 	app: { store: HubStore },
 	userId: string,
@@ -271,8 +278,16 @@ async function handleGetChanges(
 ): Promise<Response> {
 	const sinceRaw = url.searchParams.get("since") ?? "0";
 	const limitRaw = url.searchParams.get("limit");
+	const only = url.searchParams.get("only");
 	if (!CANONICAL_DECIMAL.test(sinceRaw)) {
 		return errorResponse(400, "since must be a canonical unsigned decimal string");
+	}
+	// Top-of-mind rows reach only clients that keep them out of their lists, and
+	// top-of-mind observations only clients that keep them out of search
+	// (docs/architecture/top-of-mind.md): two capabilities, decided apart.
+	const topOfMind: TopOfMindPull | null = topOfMindPullFor(only, capabilities);
+	if (topOfMind === null) {
+		return errorResponse(400, `only must be ${TOP_OF_MIND_ONLY} or ${TOP_OF_MIND_OBSERVATIONS_ONLY}`);
 	}
 	let limit = 500;
 	if (limitRaw !== null) {
@@ -283,7 +298,7 @@ async function handleGetChanges(
 		limit = parsedLimit;
 	}
 	try {
-		const result = await app.store.getChanges(userId, deviceId, sinceRaw, limit, deviceName, signal);
+		const result = await app.store.getChanges(userId, deviceId, sinceRaw, limit, deviceName, signal, topOfMind);
 		if ("refused" in result) return errorResponse(409, result.error);
 		return json(200, result);
 	} catch (e) {
@@ -553,7 +568,7 @@ export async function startSyncApi(
 			if (pathname === "/v1/sync/changes") {
 				if (request.method !== "GET") return errorResponse(405, "use GET");
 				if (!auth.deviceId) return errorResponse(400, "missing X-Device-Id header");
-				return handleGetChanges(url, request.signal, ctx, auth.userId, auth.deviceId, auth.deviceName);
+				return handleGetChanges(url, request.headers.get("X-Sync-Capabilities"), request.signal, ctx, auth.userId, auth.deviceId, auth.deviceName);
 			}
 			if (request.method !== "GET") return errorResponse(405, "use GET");
 			return handleGetStatus(request.signal, ctx, auth.userId, auth.deviceId, auth.deviceName);

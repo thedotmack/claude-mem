@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+base=$(cd "$(dirname "$0")" && pwd)
+python="$base/../../.venv/bin/python"
+if [ ! -x "$python" ]; then
+  for name in python3.15 python3.14 python3.13 python3.12 python3; do
+    interpreter=$(command -v "$name" || true)
+    case "$interpreter" in
+      /*) exec "$interpreter" -I "$base/runtime.py" "$@" ;;
+    esac
+  done
+  echo "The optional repository pilot needs Python 3.12 or later." >&2
+  exit 1
+fi
+exec "$python" -I "$base/main.py" "$@"

@@ -17,9 +17,12 @@ async function schedulingScenario(scenario: string): Promise<void> {
     const childProcess = await import('child_process');
     const { EventEmitter } = await import('events');
     const uploads = [];
+    const launchCommands = [];
+    const bunExecutable = process.execPath;
     let failSpawn = false;
     let attempts = 0;
-    spyOn(childProcess, 'spawn').mockImplementation(() => {
+    spyOn(childProcess, 'spawn').mockImplementation(command => {
+      launchCommands.push(command);
       attempts++;
       if (failSpawn) { failSpawn = false; throw new Error('fixture spawn failure'); }
       const child = new EventEmitter();
@@ -49,6 +52,17 @@ async function schedulingScenario(scenario: string): Promise<void> {
 }
 
 describe('remote upload scheduling', () => {
+  it('launches the Bun-only uploader from a Node-hosted MCP process', async () => {
+    await schedulingScenario(`
+      process.env.BUN = bunExecutable;
+      Object.defineProperty(process, 'execPath', { value: '/fixture/bin/node' });
+      await nudge();
+      await settle();
+      expect(launchCommands).toEqual([bunExecutable]);
+      uploads[0].emit('exit', 0);
+    `);
+  });
+
   it('shares one upload per burst and schedules one follow-up for events arriving during delivery', async () => {
     await schedulingScenario(`
       for (let i = 0; i < 8; i++) void nudge();

@@ -267,6 +267,20 @@ class Rollup(Fixture):
         li = {x["session_ids"][0]: x for x in r["line_items"]}
         self.assertEqual((li["m1"]["cost_status"], li["m2"]["cost_status"]), ("estimated", "extrapolated"))
 
+    def test_project_scope_matches_literal_worktree_prefixes(self):
+        import sqlite3
+        names = ["api_v2%", "api_v2%/fix", "apixv2%/fix", "api_v2extra/fix", "API_v2%/fix"]
+        with closing(sqlite3.connect(self.dbp)) as db:
+            for i, name in enumerate(names):
+                _db.add_session(db, f"cs-project-{i}", f"m-project-{i}", name, ms(1, 8))
+            db.commit()
+        rows = [row(f"cs-project-{i}", ms(1, 9)) for i in range(len(names))]
+        scope = evidence.Scope("project", S=W.start_epoch_ms, E=W.end_epoch_ms, project=names[0])
+        report, _, _ = self.build(rows=rows, scope=scope)
+        self.assertEqual({li["content_session_id"] for li in report["line_items"]},
+                         {"cs-project-0", "cs-project-1"})
+        self.assertEqual(sum(li["agent_calls"] for li in report["line_items"]), 2)
+
     def test_project_scope_metadata_excludes_other_projects(self):
         r, _, _ = self.build(scope=evidence.Scope("project", S=W.start_epoch_ms, E=W.end_epoch_ms, project="claude-mem"))
         self.assertEqual(r["observer"]["rows_in_scope"], dict(observations=5, summaries=2, prompts=1, tool_uses=1))   # m4's "other" project rows stay out

@@ -1,4 +1,5 @@
 import type { FeedItem, UserPrompt } from '../types';
+import { foldCase } from '../../../shared/fold-case.js';
 import { CATEGORY_ORDER, type Category } from './category';
 import { hasEveryWord } from './search';
 import { parseStoredStringList } from './stored-string-list';
@@ -7,7 +8,7 @@ export const feedItemKey = (item: FeedItem): string => `${item.itemType}-${item.
 
 type PromptItem = UserPrompt & { itemType: 'prompt' };
 
-const promptWords = (prompt: UserPrompt) => prompt.prompt_text.trim().replace(/\s+/g, ' ').toLowerCase();
+const promptWords = (prompt: UserPrompt) => foldCase(prompt.prompt_text.trim().replace(/\s+/g, ' '));
 
 /**
  * Fold a prompt typed several times in a row into one row. "In a row" means no
@@ -27,7 +28,9 @@ export function foldPromptRepeats(items: FeedItem[], matches?: (item: FeedItem) 
     if (item.itemType !== 'prompt') { rows.push(item); continue; }
     if (lastPrompt && promptWords(lastPrompt) === promptWords(item)) {
       const key = feedItemKey(lastPrompt);
-      repeats.set(key, [...(repeats.get(key) ?? []), item]);
+      const group = repeats.get(key);
+      if (group) group.push(item);
+      else repeats.set(key, [item]);
       continue;
     }
     lastPrompt = item;
@@ -111,6 +114,11 @@ export function feedEnding({ rowCount, loadedCount = rowCount, isLoading, hasMor
   return filtered && loadedCount > 0 ? 'no-match' : 'empty';
 }
 
+/** The Files section shows forward slashes. Copy text keeps the stored paths. */
+function searchableFiles(raw: string | null): string[] {
+  return parseStoredStringList(raw).flatMap(path => path.includes('\\') ? [path, path.replaceAll('\\', '/')] : path);
+}
+
 /**
  * Every searchable word of a feed row: what its row shows, opened or not, so a word read on a record is found. An
  * observation's facts, concepts and files count, as a summary's sections do, and so does every row's "#id" (shown
@@ -118,8 +126,8 @@ export function feedEnding({ rowCount, loadedCount = rowCount, isLoading, hasMor
  */
 function searchableText(item: FeedItem): string {
   const parts = item.itemType === 'observation'
-    ? [item.title, item.subtitle, item.narrative, ...parseStoredStringList(item.facts), ...parseStoredStringList(item.concepts),
-      ...parseStoredStringList(item.files_read), ...parseStoredStringList(item.files_modified), item.project, item.type]
+    ? [item.title, item.subtitle, item.narrative, item.text, ...parseStoredStringList(item.facts), ...parseStoredStringList(item.concepts),
+      ...searchableFiles(item.files_read), ...searchableFiles(item.files_modified), item.project, item.type]
     : item.itemType === 'summary'
       ? [item.request, item.investigated, item.learned, item.completed, item.next_steps, item.notes, item.project]
       : [item.prompt_text, item.project];

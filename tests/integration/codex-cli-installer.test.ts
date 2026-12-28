@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  hasDeprecatedCodexHooksFlag,
   isStaleLocalMarketplace,
   readAndStripContextTags,
   readRegisteredMarketplace,
@@ -10,6 +11,23 @@ import {
   setTomlFeatureEnabled,
   setTomlPluginEnabled,
 } from '../../src/services/integrations/CodexCliInstaller.js';
+
+describe('Codex hook flag migration notice', () => {
+  it('detects the deprecated feature assignment without rewriting the config', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'codex-old-hooks-flag-'));
+    try {
+      const config = join(directory, 'config.toml');
+      const oldFlag = 'features.codex_hooks = false # kept until migration';
+      writeFileSync(config, oldFlag);
+      expect(hasDeprecatedCodexHooksFlag(config)).toBe(true);
+      expect(readFileSync(config, 'utf8')).toBe(oldFlag);
+      writeFileSync(config, '[features]\n# codex_hooks = true\nhooks = true');
+      expect(hasDeprecatedCodexHooksFlag(config)).toBe(false);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('Codex legacy AGENTS.md context cleanup', () => {
   it('strips only the old block when the user text mentions a closing tag before it', () => {
@@ -220,6 +238,65 @@ describe('Codex CLI installer config repair', () => {
 
     expect(result).not.toContain('mcp-search');
     expect(result).toContain('[features]\nhooks = true');
+  });
+
+  it.each([
+    '[[skills.config]]',
+    '[[ "skills" . config ]] # disabled skills',
+    '[projects."/home/me/app/[slug]"]',
+    "['mcp_servers' . 'mcp-search-2']",
+  ])('keeps the unrelated table %s that follows the stale config', (header) => {
+    const stale = [
+      '[mcp_servers.mcp-search]',
+      'command = "node"',
+      'args = ["/tmp/claude-mem/scripts/mcp-server.cjs"]',
+      '',
+      '[[mcp_servers.mcp-search.tools]]',
+      'name = "search"',
+      '',
+    ].join('\n');
+    const unrelated = [header, 'path = "/tmp/mine"', 'enabled = false', ''].join('\n');
+
+    expect(Bun.TOML.parse(`${stale}\n${unrelated}`)).toHaveProperty(['mcp_servers', 'mcp-search']);
+    expect(removeLegacyCodexMcpSearchConfig(`${stale}\n${unrelated}`)).toBe(unrelated);
+  });
+
+  describe('leaves everything around the stale config as written', () => {
+    const stale = [
+      '[mcp_servers.mcp-search]',
+      'command = "node"',
+      'args = ["/tmp/claude-mem/scripts/mcp-server.cjs"]',
+      '',
+    ].join('\n');
+    const plugins = '[plugins."claude-mem@claude-mem-local"]\nenabled = true\n';
+
+    it('keeps the comment above the next table', () => {
+      const before = '[features]\nhooks = true\n';
+      const after = '\n# Off on purpose: it broke our review flow.\n[mcp_servers.playwright]\nenabled = false\n';
+
+      expect(removeLegacyCodexMcpSearchConfig(`${before}\n${stale}${after}`)).toBe(before + after);
+    });
+
+    it('keeps blank lines inside multi-line instructions and between other tables', () => {
+      const before = 'developer_instructions = """\nBe brief.\n\n\nUse tabs.\n"""\n\n\n[tui]\ntheme = "dark"\n';
+
+      expect(removeLegacyCodexMcpSearchConfig(`${before}\n${stale}\n${plugins}`)).toBe(`${before}\n${plugins}`);
+    });
+
+    it('keeps a CRLF file valid when the stale config is its last table', () => {
+      const input = `${plugins}\n${stale}`.replace(/\n/g, '\r\n');
+
+      const result = removeLegacyCodexMcpSearchConfig(input);
+
+      expect(result).toBe(plugins.replace(/\n/g, '\r\n'));
+      expect(Bun.TOML.parse(result)).toEqual({ plugins: { 'claude-mem@claude-mem-local': { enabled: true } } });
+    });
+
+    it('keeps a server of the same name that only a comment links to claude-mem', () => {
+      const input = `[mcp_servers.mcp-search]\ncommand = "python" # not the claude-mem one\nargs = ["server.py"]\n\n# claude-mem\n${plugins}`;
+
+      expect(removeLegacyCodexMcpSearchConfig(input)).toBe(input);
+    });
   });
 
   it('does not add a leading newline when the stale config starts the file', () => {

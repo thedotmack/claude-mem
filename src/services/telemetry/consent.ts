@@ -19,7 +19,20 @@ export type TelemetryConfig = {
   decidedAt: string;
   /** First-session disclosure only; displaying it is not a consent decision. */
   noticeShownAt?: string;
+  /**
+   * Explicit opt-in (version 2+, default No) allowing this random install ID
+   * to be linked to the user's verified cmem.ai Cloud Sync account in PostHog.
+   * Absent for the unasked default and for plain telemetry consent without linking.
+   */
+  accountLink?: { version: number; at: string };
+  /** Recorded when the user explicitly declined account linking. */
+  linkDeclinedAt?: string;
+  /** Cloud Sync account UUID reserved for this install's one PostHog alias attempt. */
+  linkedCloudSyncUserId?: string;
 };
+
+/** Consent wording version that explicitly asks about linking installId to cmem.ai. */
+export const ACCOUNT_LINK_VERSION = 2;
 
 const TELEMETRY_CONFIG_FILENAME = 'telemetry.json';
 
@@ -128,7 +141,25 @@ export function loadTelemetryConfig(): TelemetryConfig | null {
     ...(typeof raw.anonymousId === 'string' && raw.anonymousId ? { anonymousId: raw.anonymousId } : {}),
     decidedAt: typeof raw.decidedAt === 'string' ? raw.decidedAt : '',
     ...(typeof raw.noticeShownAt === 'string' && raw.noticeShownAt ? { noticeShownAt: raw.noticeShownAt } : {}),
+    ...(raw.accountLink && typeof raw.accountLink === 'object'
+      && Number.isInteger(raw.accountLink.version) && typeof raw.accountLink.at === 'string'
+      ? { accountLink: { version: raw.accountLink.version, at: raw.accountLink.at } }
+      : {}),
+    ...(typeof raw.linkDeclinedAt === 'string' && raw.linkDeclinedAt ? { linkDeclinedAt: raw.linkDeclinedAt } : {}),
+    ...(typeof raw.linkedCloudSyncUserId === 'string' && raw.linkedCloudSyncUserId
+      ? { linkedCloudSyncUserId: raw.linkedCloudSyncUserId }
+      : {}),
   };
+}
+
+/**
+ * Whether `installId` may be linked to a verified cmem.ai Cloud Sync account:
+ * telemetry must be enabled AND the user must have explicitly opted in under
+ * wording version >= ACCOUNT_LINK_VERSION. Missing or older answers count as No.
+ * Pure — no I/O.
+ */
+export function installIdLinkAllowed(env: NodeJS.ProcessEnv, config: TelemetryConfig | null): boolean {
+  return resolveTelemetryConsent(env, config) && (config?.accountLink?.version ?? 0) >= ACCOUNT_LINK_VERSION;
 }
 
 /** Serialize the entire read/modify/write, including explicit consent changes. */
@@ -198,15 +229,24 @@ export function consumeTelemetryNotice(): string | null {
  * Records an explicit opt-in or opt-out and keeps every ID already saved.
  * Enabling creates an install ID when none exists; disabling never does.
  */
-export function recordTelemetryDecision(enabled: boolean): void {
+export function recordTelemetryDecision(enabled: boolean, opts?: { accountLink?: boolean }): void {
   withTelemetryConfigLock(() => {
     const existing = loadTelemetryConfig();
-    writeTelemetryConfig({
+    const now = new Date().toISOString();
+    const next: TelemetryConfig = {
       ...existing,
       enabled,
       installId: existing?.installId || (enabled ? randomUUID() : ''),
-      decidedAt: new Date().toISOString(),
-    });
+      decidedAt: now,
+    };
+    if (!enabled || opts?.accountLink === false) {
+      delete next.accountLink;
+      if (opts?.accountLink === false) next.linkDeclinedAt = now;
+    } else if (opts?.accountLink === true) {
+      next.accountLink = { version: ACCOUNT_LINK_VERSION, at: now };
+      delete next.linkDeclinedAt;
+    }
+    writeTelemetryConfig(next);
   });
 }
 
@@ -241,5 +281,20 @@ export function getOrCreateAnonymousDistinctId(): string {
     const anonymousId = randomUUID();
     writeTelemetryConfig({ ...current, installId: current?.installId || randomUUID(), anonymousId, decidedAt: current?.decidedAt ?? '' });
     return anonymousId;
+  });
+}
+
+/**
+ * Reserve the alias before queueing it. A PostHog alias can belong to only
+ * one account. Two workers can observe the same unlinked install, or consent
+ * can change between the account read and this write.
+ */
+export function claimCloudSyncAlias(installId: string, cloudSyncUserId: string): boolean {
+  return withTelemetryConfigLock(() => {
+    const current = loadTelemetryConfig();
+    if (!current?.installId || current.installId !== installId || current.linkedCloudSyncUserId
+        || !installIdLinkAllowed(process.env, current)) return false;
+    writeTelemetryConfig({ ...current, linkedCloudSyncUserId: cloudSyncUserId });
+    return true;
   });
 }

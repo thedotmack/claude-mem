@@ -9,11 +9,14 @@
 
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
+import { SEARCH_FALLBACK_REASONS } from '../../services/worker/search/types.js';
 import {
   explainTelemetryConsent,
+  installIdLinkAllowed,
   loadTelemetryConfig,
   recordTelemetryDecision,
   getTelemetryConfigPath,
+  type TelemetryConfig,
   type TelemetryConsentSource,
 } from '../../services/telemetry/consent.js';
 
@@ -30,6 +33,7 @@ const COLLECTED_FIELDS = [
   'node_version     Node.js version string',
   'duration_ms      how long an operation took',
   'outcome          ok / error / partial / invalid_output / aborted',
+  '                 top of mind: answered / no_match / timed_out / cancelled / error / skipped_budget',
   'error_category   coarse error bucket (never a message)',
   'locale           language tag (e.g. en-US)',
   'is_ci            whether running in CI',
@@ -37,6 +41,11 @@ const COLLECTED_FIELDS = [
   'ide              installer IDE choice (claude-code / cursor / ...)',
   'provider         LLM provider choice (claude / gemini / openrouter)',
   'runtime_mode     worker or server',
+  'wrapped_layout   single / dual for a displayed invitation',
+  'delivery_version Wrapped delivery measurement revision',
+  'offer_surface    desktop / terminal / text',
+  'Personal AI      invitation delivery result, and which button closed it',
+  'Wrapped          delivery result and, when explicitly enabled, live recap actions for 3 minutes',
   'trigger          start or heartbeat',
   'count            integer volume (e.g. observations stored)',
   'has_summary      whether a compression produced a summary',
@@ -45,7 +54,7 @@ const COLLECTED_FIELDS = [
   'provider_source  how the installer chose the provider (flag / default / persisted / prompt / browser)',
   'phase            installer OAuth pairing phase (login / enrollment)',
   'install_method   npm / bun / pnpm / yarn (launcher of the CLI)',
-  'bun_version / uv_version / claude_code_version',
+  'bun_version / claude_code_version',
   '                 toolchain versions detected during install',
   'mode             active claude-mem mode id',
   'model            model id used for compression',
@@ -65,8 +74,8 @@ const COLLECTED_FIELDS = [
   'install_age_days / days_since_last_obs / obs_count_7d / obs_count_30d',
   '                 install age and recent activity, in days/counts',
   'result_count     how many results a search returned (never the query)',
-  'chroma_available whether vector search was reachable for a search',
-  'fallback_reason  none / chroma_connection / chroma_error / chroma_not_initialized / chroma_zero_results',
+  'vector_available whether the vector leg answered the search',
+  `fallback_reason  ${SEARCH_FALLBACK_REASONS.join(' / ')}`,
   'invalid_output_class   xml / idle / prose (never the output)',
   'consecutive_invalid_outputs   legacy unusable-output counter',
   'respawn_triggered      legacy recovery flag for old invalid-output restarts',
@@ -79,12 +88,15 @@ const COLLECTED_FIELDS = [
   'process_rss_mb / heap_used_mb   worker memory, integer megabytes',
   'hook_type        context / session-init / observation / summarize / session-end / file-context',
   'error_mode       worker_unavailable / blocking_error (never a message)',
+  'worker_failure_reason   observed port, ownership, budget, readiness or spawn outcome (closed list)',
   'consecutive_failures   hook failures in a row (the fail-loud counter)',
   'threshold_tripped      whether the fail-loud threshold was reached',
   'pre_latch_state        the counter was last written by a version older than the fail-loud latch',
   'skill_id         first-party plugin/skills name or other (never a third-party name)',
   'skill_source     first_party / third_party',
   'skill_trigger    tool (Skill tool) / prompt (typed /skill)',
+  'wire_routes_count / wire_requests_relayed_count / wire_capture_events_count / wire_rewrites_applied_count',
+  '                 wire gateway counters (never a body, URL, path or header)',
   'feature          closed id: a CLI command, an MCP tool name (or other), or a worker action',
   'corpus_action    build / list / get / delete / rebuild / prime / query / reprime',
   'question_length  short / medium / long (never the question)',
@@ -92,6 +104,14 @@ const COLLECTED_FIELDS = [
   'setting          observe_on / observe_off / focus / default_focus / contacts / connect',
   'access           ok / missing / no-permission / unreadable / unknown',
   'transport        json / sse',
+  'shown_count      top-of-mind lines shown, summed per day (each prompt shows 0-3)',
+  'track            Cloud Sync panel shown: billing / connect',
+  'runway_bucket    trial days left: le_10d / d11_14 / gt_14d',
+  'memory_bucket    saved memories band: 0 / 1_49 / 50_199 / 200_999 / 1000_plus',
+  'trial_era        pre_pr770 / post_pr770, from the trial end date',
+  'header_arm       panel headline version: H1 / H2',
+  'cta_arm          panel button version: keep_syncing / add_card',
+  'wait_*           prompts per top-of-mind wait band per day: under_1s / 1_to_2s / 2_to_3s / 3_to_5s / 5_to_10s / 10s_plus',
   'counts and flags for corpus size, filter shape, and Messages windows',
   '                 (observation_count, token_estimate, message_count, chat_count, …)',
   '                 never names, numbers, questions, answers, or message text',
@@ -119,7 +139,17 @@ const EVENT_NAMES = [
   'work_state_usage_rollup',
   'search_performed',
   'skill_invoked',
+  'wrapped_2026_delivery',
+  'wrapped_2026_action',
+  'wrapped_2026_popup_shown',
+  'wrapped_2026_started',
+  'wrapped_2026_generated',
+  'wrapped_2026_empty',
+  'wrapped_2026_failed',
+  'personal_ai_invite_delivery',
+  'personal_ai_invite_shown',
   'hook_failed',
+  'wire_gateway_started',
   'work_view_opened',
   'work_view_switched',
   'work_view_hosted_plans_viewed',
@@ -141,6 +171,10 @@ const EVENT_NAMES = [
   'cli_command',
   'mcp_tool_used',
   'feature_used',
+  'top_of_mind_asked',
+  'top_of_mind_corpus',
+  'cloud_sync_panel_delivery',
+  'cloud_sync_panel_action',
   '$exception (redacted error type, message, and stack)',
 ];
 
@@ -159,6 +193,20 @@ function printTelemetryUsage(): void {
   console.error(`Docs: ${DOCS_URL}`);
 }
 
+export function accountLinkStatus(env: NodeJS.ProcessEnv, config: TelemetryConfig | null): string {
+  if (installIdLinkAllowed(env, config)) {
+    return `allowed (opted in ${config?.accountLink?.at ?? ''}); install ID may be linked to your verified cmem.ai account`;
+  }
+  const { enabled, source } = explainTelemetryConsent(env, config);
+  if (!enabled && source === 'DO_NOT_TRACK') {
+    return 'not linked (DO_NOT_TRACK is set; telemetry is off)';
+  }
+  if (!enabled && source === 'env') {
+    return 'not linked (CLAUDE_MEM_TELEMETRY turns telemetry off)';
+  }
+  return 'not linked (default — run `npx claude-mem telemetry enable` to opt in)';
+}
+
 function runTelemetryStatus(): void {
   // Status is read-only: it must never create telemetry.json as a side effect.
   const config = loadTelemetryConfig();
@@ -168,12 +216,16 @@ function runTelemetryStatus(): void {
   console.log(`${styleText('bold', 'Telemetry:')} ${state}`);
   console.log(`${styleText('bold', 'Decided by:')} ${SOURCE_LABELS[source]}`);
   if (config?.installId) {
-    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', '(random UUID, not tied to you)')}`);
+    const idNote = installIdLinkAllowed(process.env, config)
+      ? '(random UUID, opt-in account link enabled)'
+      : '(random UUID, not linked to your account)';
+    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', idNote)}`);
   } else if (config) {
     console.log(`${styleText('bold', 'Install ID:')} ${styleText('dim', 'none recorded')}`);
   } else {
     console.log(`${styleText('bold', 'Install ID:')} ${styleText('dim', 'none (no telemetry config has been written)')}`);
   }
+  console.log(`${styleText('bold', 'Account link:')} ${accountLinkStatus(process.env, config)}`);
   console.log(`${styleText('bold', 'Config file:')} ${getTelemetryConfigPath()}`);
   console.log(`${styleText('bold', 'Docs:')} ${DOCS_URL}`);
 }
@@ -189,7 +241,7 @@ async function runTelemetryEnable(): Promise<void> {
 
   p.note(
     [
-      'Anonymous events only, identified by a random install UUID:',
+      'Usage events identified by a random install UUID (linked to your cmem.ai account only if you opt in below):',
       ...EVENT_NAMES.map((name) => `  ${name}`),
       '',
       'Each event carries ONLY these fields:',
@@ -215,7 +267,7 @@ async function runTelemetryEnable(): Promise<void> {
   }
 
   const shouldEnable = await p.confirm({
-    message: 'Enable anonymous usage telemetry?',
+    message: 'Enable usage telemetry?',
     initialValue: true,
   });
 
@@ -224,9 +276,19 @@ async function runTelemetryEnable(): Promise<void> {
     return;
   }
 
-  recordTelemetryDecision(true);
+  const shouldLink = await p.confirm({
+    message: 'Also link this install ID to your cmem.ai Cloud Sync account? (Optional — default is No)',
+    initialValue: false,
+  });
+  const accountLink = !p.isCancel(shouldLink) && shouldLink === true;
 
-  p.log.success(`Telemetry enabled. Config: ${getTelemetryConfigPath()}`);
+  recordTelemetryDecision(true, { accountLink });
+
+  p.log.success(
+    accountLink
+      ? `Telemetry enabled with account linking. Config: ${getTelemetryConfigPath()}`
+      : `Telemetry enabled (install ID not linked to your account). Config: ${getTelemetryConfigPath()}`
+  );
   p.outro(`Change your mind anytime: ${styleText('cyan', 'npx claude-mem telemetry disable')}`);
 }
 
