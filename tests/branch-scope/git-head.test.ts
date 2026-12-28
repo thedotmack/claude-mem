@@ -43,6 +43,23 @@ describe('readGitHead', () => {
     expect(readGitHead(path.join(repo, 'src', 'deep'))).toEqual({ repoRoot: repo, branch: 'feature/x', commitSha: sha });
   });
 
+  it('distinguishes Unicode whitespace in loose and packed branch names', () => {
+    const repo = path.join(root, 'unicode');
+    mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    commit(repo, 'one');
+    const branch = 'main\u00a0';
+    git(repo, 'checkout', '-q', '-b', branch);
+    const commitSha = commit(repo, 'two');
+    expect(gitHeadFields(repo)).toEqual({ branch, commitSha });
+    git(repo, 'pack-refs', '--all', '--prune');
+    expect(gitHeadFields(repo)).toEqual({ branch, commitSha });
+
+    const topic = 'feature/one\u3000two';
+    git(repo, 'checkout', '-q', '-b', topic);
+    expect(gitHeadFields(repo)).toEqual({ branch: topic, commitSha });
+  });
+
   it('resolves a branch that lives only in packed-refs', () => {
     const repo = path.join(root, 'packed');
     mkdirSync(repo);
