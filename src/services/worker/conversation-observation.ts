@@ -62,6 +62,8 @@ export type ConversationObservationSkip =
 export interface ConversationTurn {
   sessionDbId: number;
   promptNumber: number;
+  /** The same validated checkout as the summary, captured at Stop. */
+  gitHead?: { branch: string | null; commitSha: string } | null;
   /** The reply as the summary path cleaned it; the user's words come from the stored transcript. */
   assistantText: string | null | undefined;
 }
@@ -179,6 +181,8 @@ export async function observeConversationTurn(
         ...observation,
         agent_type: null,
         agent_id: null,
+        branch: turn.gitHead?.branch ?? null,
+        commit_sha: turn.gitHead?.commitSha ?? null,
       })),
       null,
       turn.promptNumber,
