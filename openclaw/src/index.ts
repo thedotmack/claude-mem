@@ -510,6 +510,52 @@ async function workerGetJson(
   }
 }
 
+interface TeamBrainHttpResult {
+  ok: boolean;
+  status: number;
+  text: string;
+  json: Record<string, unknown> | null;
+}
+
+async function workerTeamBrainRequest(
+  port: number,
+  method: "GET" | "POST",
+  path: string,
+  body: Record<string, unknown> | undefined,
+  logger: PluginLogger
+): Promise<TeamBrainHttpResult | null> {
+  if (!circuitAllow(logger)) return null;
+  try {
+    const response = await fetch(`${workerBaseUrl(port)}${path}`, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
+    });
+    const text = await response.text();
+    // Semantic denials (409 unconfigured, 404 not_a_member) and upstream 502/504
+    // mean the local worker itself responded, so do not trip the worker breaker.
+    circuitOnSuccess(logger);
+    let json: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        json = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Plain text response (e.g. /api/teambrain/brief or /api/teambrain/search)
+    }
+    return { ok: response.ok, status: response.status, text, json };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    circuitOnFailure(logger);
+    if (_circuitState !== "OPEN") {
+      logger.warn(`[claude-mem] Worker ${method} ${path} failed: ${message}`);
+    }
+    return null;
+  }
+}
+
 /**
  * How captured observation text is escaped for one channel's Markdown. Only the
  * channels whose renderer honours a backslash escape get one: Telegram's legacy
@@ -855,6 +901,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
   }
 
   const CONTEXT_CACHE_TTL_MS = 60_000;
+  const MAX_PROMPT_CONTEXT_CHARS = 16_000;
   const contextCache = new Map<string, { text: string; fetchedAt: number }>();
 
   async function getContextForPrompt(ctx?: EventContext): Promise<string | null> {
@@ -872,7 +919,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
 
     const contextText = await workerGetText(
       workerPort,
-      `/api/context/inject?projects=${encodeURIComponent(cacheKey)}`,
+      `/api/context/inject?projects=${encodeURIComponent(cacheKey)}&includeTeamBrief=true`,
       api.logger
     );
     if (contextText && contextText.trim().length > 0) {
@@ -958,8 +1005,11 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       shouldInjectContext(ctx) ? getContextForPrompt(ctx) : Promise.resolve(null),
     ]);
     if (contextText) {
+      const boundedContext = contextText.length > MAX_PROMPT_CONTEXT_CHARS
+        ? truncateText(contextText, MAX_PROMPT_CONTEXT_CHARS)
+        : contextText;
       api.logger.info(`[claude-mem] Context injected via system prompt for agent=${ctx.agentId ?? "unknown"}`);
-      return { appendSystemContext: contextText };
+      return { appendSystemContext: boundedContext };
     }
   });
 
@@ -1307,6 +1357,206 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
         return { text: `Claude-Mem worker responded but returned unexpected data` };
       }
     },
+  });
+
+  function formatTeamSetupHint(startUrl?: unknown): string {
+    const urlLine = typeof startUrl === "string" && startUrl.trim() ? `\nSetup: ${startUrl.trim()}` : "";
+    return [
+      "TeamBrain is not configured on this install.",
+      "Join a team: npx claude-mem teambrain join <invite-link>",
+      "Or start a team: npx claude-mem teambrain start",
+    ].join("\n") + urlLine;
+  }
+
+  function formatTeamError(result: TeamBrainHttpResult, fallback: string): string {
+    const err = typeof result.json?.error === "string" ? result.json.error : fallback;
+    const fix = typeof result.json?.fix === "string" ? result.json.fix : "";
+    return fix ? `${err}\n${fix}` : err;
+  }
+
+  function formatTeamBoardText(teamName: string, board: Record<string, unknown>): string {
+    const lists = Array.isArray(board.lists) ? (board.lists as Array<Record<string, unknown>>) : [];
+    const findings = Array.isArray(board.findings) ? (board.findings as Array<Record<string, unknown>>) : [];
+    const lines: string[] = [`TeamBrain Board (${teamName})`];
+    if (findings.length > 0) {
+      lines.push("Alerts:");
+      for (const finding of findings.slice(0, 10)) {
+        const type = typeof finding.type === "string" ? finding.type : "alert";
+        const title = typeof finding.title === "string" ? finding.title : "Alert";
+        const subtitle = typeof finding.subtitle === "string" && finding.subtitle ? ` — ${finding.subtitle}` : "";
+        lines.push(`- [${type}] ${title}${subtitle}`);
+      }
+    }
+    if (lists.length === 0) {
+      if (findings.length === 0) {
+        lines.push("No active teammate tasks on the board right now.");
+      }
+      return lines.join("\n");
+    }
+    for (const list of lists.slice(0, 12)) {
+      const displayName = typeof list.display_name === "string" && list.display_name ? list.display_name : "Teammate";
+      const project = typeof list.project === "string" ? list.project : "";
+      const name = typeof list.name === "string" ? list.name : "Work";
+      const stateLabel = list.closed === true ? "closed" : "open";
+      lines.push(`[${stateLabel}] ${displayName}${project ? ` · ${project}` : ""} · ${name}`);
+      const tasks = Array.isArray(list.tasks) ? (list.tasks as Array<Record<string, unknown>>) : [];
+      for (const task of tasks.slice(0, 5)) {
+        const taskName = typeof task.name === "string" ? task.name : "";
+        if (!taskName) continue;
+        const taskStatus = typeof task.status === "string" && task.status ? ` [${task.status}]` : "";
+        lines.push(`  - ${taskName}${taskStatus}`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  async function runTeamSearch(rawArgs: string): Promise<string> {
+    const raw = rawArgs.trim();
+    if (!raw) {
+      return "Usage: /claude-mem-team-search <query> [limit]";
+    }
+    const pieces = raw.split(/\s+/);
+    const maybeLimit = pieces[pieces.length - 1];
+    const hasTrailingLimit = pieces.length >= 2 && /^\d+$/.test(maybeLimit);
+    const limit = hasTrailingLimit ? parseLimit(maybeLimit, 10) : 10;
+    const query = hasTrailingLimit ? pieces.slice(0, -1).join(" ") : raw;
+
+    const res = await workerTeamBrainRequest(
+      workerPort,
+      "POST",
+      "/api/teambrain/search",
+      { query, limit },
+      api.logger,
+    );
+    if (!res) {
+      return "Claude-Mem TeamBrain search failed (worker unavailable).";
+    }
+    if (!res.ok) {
+      return formatTeamError(res, `TeamBrain search failed (HTTP ${res.status}).`);
+    }
+    const body = res.text.trim() || `TeamBrain found nothing your team shared for "${query}".`;
+    return [`TeamBrain Search: "${query}"`, body].join("\n");
+  }
+
+  async function handleTeamCommand(ctx: PluginCommandContext): Promise<{ text: string }> {
+    const raw = ctx.args?.trim() || "";
+    const firstSpace = raw.search(/\s/);
+    const sub = (firstSpace === -1 ? raw : raw.slice(0, firstSpace)).toLowerCase();
+    const rest = firstSpace === -1 ? "" : raw.slice(firstSpace).trim();
+
+    if (sub === "help") {
+      return {
+        text: [
+          "TeamBrain commands:",
+          "/claude_mem_team [status] — team status and project brief",
+          "/claude_mem_team brief [project] — team brief for a project",
+          "/claude_mem_team board — active teammate tasks and collision alerts",
+          "/claude_mem_team search <query> [limit] — search shared team memories",
+        ].join("\n"),
+      };
+    }
+
+    if (sub === "search") {
+      return { text: await runTeamSearch(rest) };
+    }
+
+    const statusRes = await workerTeamBrainRequest(workerPort, "GET", "/api/teambrain/status", undefined, api.logger);
+    if (!statusRes) {
+      return { text: `Claude-Mem worker unreachable at port ${workerPort}` };
+    }
+    if (!statusRes.ok) {
+      return { text: formatTeamError(statusRes, `TeamBrain status unavailable (HTTP ${statusRes.status}).`) };
+    }
+    if (statusRes.json?.configured !== true) {
+      return { text: formatTeamSetupHint(statusRes.json?.startUrl) };
+    }
+
+    const teams = Array.isArray(statusRes.json?.teams) ? (statusRes.json.teams as Array<Record<string, unknown>>) : [];
+    const selectedId = typeof statusRes.json?.selectedTeamId === "string" ? statusRes.json.selectedTeamId : "";
+    const activeTeam = (selectedId
+      ? teams.find((team) => String(team.id ?? "").toLowerCase() === selectedId.toLowerCase())
+      : undefined) ?? teams[0];
+    if (!activeTeam || typeof activeTeam.id !== "string" || !activeTeam.id) {
+      return { text: formatTeamSetupHint(statusRes.json?.startUrl) };
+    }
+
+    const teamName = typeof activeTeam.name === "string" && activeTeam.name.trim() ? activeTeam.name.trim() : activeTeam.id;
+
+    if (sub === "board") {
+      const boardRes = await workerTeamBrainRequest(
+        workerPort,
+        "GET",
+        `/api/teambrain/board?team_id=${encodeURIComponent(activeTeam.id)}`,
+        undefined,
+        api.logger,
+      );
+      if (!boardRes) {
+        return { text: `Claude-Mem worker unreachable at port ${workerPort}` };
+      }
+      if (!boardRes.ok) {
+        return { text: formatTeamError(boardRes, `TeamBrain board unavailable (HTTP ${boardRes.status}).`) };
+      }
+      return { text: formatTeamBoardText(teamName, boardRes.json ?? {}) };
+    }
+
+    if (sub === "brief") {
+      const project = rest || baseProjectName;
+      const briefRes = await workerTeamBrainRequest(
+        workerPort,
+        "GET",
+        `/api/teambrain/brief?project=${encodeURIComponent(project)}`,
+        undefined,
+        api.logger,
+      );
+      if (!briefRes) {
+        return { text: `Claude-Mem worker unreachable at port ${workerPort}` };
+      }
+      if (!briefRes.ok) {
+        return { text: formatTeamError(briefRes, `TeamBrain brief unavailable (HTTP ${briefRes.status}).`) };
+      }
+      return { text: briefRes.text.trim() || `TeamBrain (${teamName}) has nothing for ${project} right now.` };
+    }
+
+    const lines = [
+      `TeamBrain: ${teamName}`,
+      `Role: ${typeof activeTeam.role === "string" ? activeTeam.role : "member"}`,
+      `Broadcasting: ${activeTeam.broadcasting === true ? "yes" : "no"}`,
+    ];
+    if (typeof activeTeam.seatsUsed === "number" && typeof activeTeam.seatLimit === "number") {
+      lines.push(`Seats: ${activeTeam.seatsUsed}/${activeTeam.seatLimit}`);
+    }
+    const briefRes = await workerTeamBrainRequest(
+      workerPort,
+      "GET",
+      `/api/teambrain/brief?project=${encodeURIComponent(baseProjectName)}`,
+      undefined,
+      api.logger,
+    );
+    if (briefRes?.ok && briefRes.text.trim()) {
+      lines.push("", briefRes.text.trim());
+    }
+    return { text: lines.join("\n") };
+  }
+
+  api.registerCommand({
+    name: "claude_mem_team",
+    description: "Show TeamBrain status, brief, board, or search team memories",
+    acceptsArgs: true,
+    handler: handleTeamCommand,
+  });
+
+  api.registerCommand({
+    name: "claude-mem-team",
+    description: "Show TeamBrain status, brief, board, or search team memories",
+    acceptsArgs: true,
+    handler: handleTeamCommand,
+  });
+
+  api.registerCommand({
+    name: "claude-mem-team-search",
+    description: "Search TeamBrain shared memories across your team",
+    acceptsArgs: true,
+    handler: async (ctx) => runTeamSearch(ctx.args ?? ""),
   });
 
   api.logger.info(`[claude-mem] OpenClaw plugin loaded — v1.0.0 (worker: ${_workerHost}:${workerPort})`);

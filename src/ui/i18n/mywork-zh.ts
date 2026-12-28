@@ -1376,4 +1376,10 @@ export const myworkZh: Record<string, string> = {
   'Personal app · off by default': '个人应用 · 默认关闭',
   'Developer tools': '开发者工具',
   'Personal apps (excluded by default)': '个人应用（默认不共享）',
+  '{count} collision': '{count} 个冲突',
+  '{count} collisions': '{count} 个冲突',
+  'No open tasks': '暂无进行中的任务',
+  '{count} team alert': '{count} 条团队提醒',
+  '{count} team alerts': '{count} 条团队提醒',
+  'Page {page} of {total}': '第 {page} / {total} 页',
 };

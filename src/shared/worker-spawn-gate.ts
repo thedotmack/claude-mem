@@ -243,8 +243,8 @@ export function releaseSpawnLock(): void {
  * dead PID in the file, which the breaker reclaims at once.
  *
  * Returns the release function, or null when the lock stayed taken for
- * `waitMs`. The caller then carries on without it: the lock is a collision
- * guard, never a correctness gate.
+ * `waitMs`. Manual installs can continue with a warning. A prepared
+ * automatic update leaves the running installation alone instead.
  */
 export async function holdSpawnLock(
   waitMs: number,
