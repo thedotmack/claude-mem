@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { registerEndlessMode } from '../../src/mods/endless-mode/register.js';
+import { FOLD_COMMAND_ARGS } from '../../src/mods/endless-mode/fold.js';
 import type { SessionMessage } from '../../src/mods/endless-mode/mod-api.js';
 
 type Hook = ($: any, e: any, next: (e: any) => Promise<any>) => Promise<any>;
@@ -7,9 +8,12 @@ type Hook = ($: any, e: any, next: (e: any) => Promise<any>) => Promise<any>;
 const CONTEXT = 'SessionStart hook additional context: the timeline';
 
 /**
- * registerEndlessMode() against a stand-in for Claude Code: `$.session.compact()`
- * runs the mod's own `session.compact` hook over the conversation and installs
- * what it answers, and `next` there is Claude Code's summarizer.
+ * registerEndlessMode() against a stand-in for Claude Code: a `/compact` runs
+ * the mod's `session.compact` hook over the conversation and installs what it
+ * answers, and `next` there is Claude Code's summarizer. A compaction the mod
+ * asked for with `$.session.compact()` would pass its own hook by, as Claude
+ * Code has it (issue #8349). tests/integration/endless-mode-session.test.ts
+ * holds the same against Claude Code itself.
  */
 function harness(options: {
   env?: Record<string, string>; surfaces?: string[]; version?: string; dropsContext?: boolean; isTurnRunning?: boolean;
@@ -36,11 +40,11 @@ function harness(options: {
     timers: [] as Array<{ ms: number; fn: () => void }>,
   };
   const env: Record<string, string> = { HOME: '/home/ada', CLAUDE_MEM_ENDLESS_MODE_ENABLED: 'true', CLAUDE_MEM_WORKER_PORT: '37700', ...options.env };
-  const compact = async (trigger: string) => {
-    const event = { trigger, messages: state.messages };
+  const compact = async (trigger: string, instructions?: string) => {
+    const event = { trigger, instructions, messages: state.messages };
     const summarize = async () => { state.summaries += 1; return { messages: [{ role: 'user' as const, text: 'a summary', toolUses: [] }] }; };
-    // The mod hears only a plugin's compaction, as its matcher says.
-    const result = trigger === 'plugin' && !options.isHookPassedBy ? await hooks.get('session.compact')!($, event, summarize) : await summarize() as any;
+    // The mod hears only a `/compact`, as its matcher says.
+    const result = trigger === 'manual' && !options.isHookPassedBy ? await hooks.get('session.compact')!($, event, summarize) : await summarize() as any;
     if (!result.skip) {
       state.compactions += 1;
       state.messages = result.messages;
@@ -60,13 +64,17 @@ function harness(options: {
       surfaces: async () => options.surfaces ?? ['terminal'],
       messages: async (form?: { as: 'api' }) => (form
         ? [{ role: 'user', content: [...(state.hasContext ? [{ type: 'text', text: CONTEXT }] : []), { type: 'text', text: 'go' }] },
+          ...state.messages.flatMap(message => message.toolUses.map(call => ({ role: 'assistant', content: [{ type: 'tool_use', id: call.tool_use_id }] }))),
           ...(options.sentPicture ? [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1' }, { type: 'image' }] }] : [])]
         : state.messages),
-      compact: async () => {
-        if (options.isTurnRunning) throw new Error('a turn is running');
-        return compact('plugin');
-      },
+      info: async () => ({ state: { status: options.isTurnRunning ? 'busy' : 'idle' } }),
       append: async (input: any) => { state.appended.push(input.message.content[0].text); },
+    },
+    command: {
+      run: async ({ command, args }: { command: string; args: string }) => {
+        if (command !== 'compact') throw new Error(`unknown command ${command}`);
+        await compact('manual', args);
+      },
     },
     http: {
       fetch: async (url: string, init: any) => {
@@ -165,9 +173,21 @@ describe('Endless Mode hooks', () => {
     await nextTry();
     expect(state.summaries).toBe(1);
     expect(state.warned[0]).toContain('Endless Mode is off until Claude Code restarts');
+    expect(state.warned[0]).toContain('Claude Code compacted this conversation itself');
     state.timers.length = 0;
     await turnEnds();
     expect(state.timers).toEqual([]);
+  });
+
+  it('says the conversation is as it was where another plugin refuses the compaction', async () => {
+    const { state, sessionStart, turnEnds, nextTry, $ } = harness();
+    await sessionStart('startup');
+    state.observations = OBSERVED;
+    $.command.run = async () => {};
+    await turnEnds();
+    await nextTry();
+    expect(state.messages).toHaveLength(4);
+    expect(state.warned).toEqual([expect.stringContaining('Your conversation is as it was.')]);
   });
 
   it('leaves the calls a fork brought from its parent, and a conversation with a picture sent mid-turn', async () => {
@@ -205,15 +225,18 @@ describe('Endless Mode hooks', () => {
     const { state, sessionStart, compact, turnEnds, nextTry } = harness();
     await sessionStart('startup');
     for (const trigger of ['manual', 'auto', 'plugin']) await compact(trigger);
-    expect(state.summaries).toBe(3);
-    expect(state.sessionStartHooksRun).toBe(4);
+    await compact('manual', 'keep the test names');
+    await compact('manual', FOLD_COMMAND_ARGS);
+    expect(state.summaries).toBe(5);
+    expect(state.sessionStartHooksRun).toBe(6);
     state.messages = [{ role: 'user', text: 'go', toolUses: [] }, { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'toolu_1', tool: 'Bash' }] }];
     state.observations = OBSERVED;
     await turnEnds();
     await nextTry();
-    expect(state.sessionStartHooksRun).toBe(4);
+    expect(state.sessionStartHooksRun).toBe(6);
+    expect(state.summaries).toBe(5);
     await compact('manual');
-    expect(state.sessionStartHooksRun).toBe(5);
+    expect(state.sessionStartHooksRun).toBe(7);
   });
 
   it('does nothing when off, in a -p run, for a subagent, or where Claude Code passes its hooks by', async () => {
@@ -232,6 +255,36 @@ describe('Endless Mode hooks', () => {
     expect(await quiet({}, { reason: 'aborted', isAborted: true })).toBe(0);
   });
 
+  it('the person\'s own /compact stays theirs while a fold is under way', async () => {
+    const { state, sessionStart, turnEnds, nextTry, compact, $ } = harness();
+    await sessionStart('startup');
+    state.observations = OBSERVED;
+    const run = $.command.run;
+    $.command.run = async input => {
+      await compact('manual', 'keep the test names');
+      await run(input);
+    };
+    await turnEnds();
+    await nextTry();
+    expect(state.summaries).toBe(1);
+    expect(state.messages.map(message => message.text)).toEqual(['a summary']);
+    expect(state.warned).toEqual([]);
+  });
+
+  it('a turn with no new tool work asks for no compaction', async () => {
+    const { state, sessionStart, turnEnds, nextTry } = harness();
+    await sessionStart('startup');
+    state.observations = OBSERVED;
+    await turnEnds();
+    await nextTry();
+    state.timers.length = 0;
+    await turnEnds();
+    await nextTry();
+    expect(state.compactions).toBe(1);
+    expect(state.lookups).toHaveLength(1);
+    expect(state.timers).toEqual([]);
+  });
+
   it('a running turn or a worker that is down leaves the conversation as it is', async () => {
     const running = harness({ isTurnRunning: true });
     await running.sessionStart('startup');
@@ -239,7 +292,8 @@ describe('Endless Mode hooks', () => {
     await running.turnEnds();
     await running.nextTry();
     expect(running.state.messages).toHaveLength(4);
-    expect(running.state.debug[0]).toContain('a turn is running');
+    expect(running.state.compactions).toBe(0);
+    expect(running.state.timers.map(timer => timer.ms)).toEqual([7_000]);
 
     const down = harness();
     await down.sessionStart('startup');
@@ -255,13 +309,13 @@ describe('Endless Mode hooks', () => {
     await sessionStart('startup');
     state.observations = OBSERVED;
     let answer: unknown;
-    $.session.compact = async () => {
-      answer = await catches.get('session.compact')!($, { trigger: 'plugin', messages: [] }, async () => { state.summaries += 1; return {}; });
-      return answer as any;
+    $.command.run = async ({ args }) => {
+      answer = await catches.get('session.compact')!($, { trigger: 'manual', instructions: args, messages: [] }, async () => { state.summaries += 1; return {}; });
     };
     await turnEnds();
     await nextTry();
     expect(answer).toHaveProperty('skip');
+    expect(state.warned).toEqual([]);
     expect(state.summaries).toBe(0);
   });
 });

@@ -6,7 +6,8 @@
 import { defaultDataDir, joinPath, parseSettingsJson, redirectedDataDir } from '../settings-file.js';
 import { isClaudeCodeAtLeast } from '../claude-code-version.js';
 import { EndlessModeController, type EndlessModeHost } from './controller.js';
-import type { CompactResult, On } from './mod-api.js';
+import type { CompactEvent, CompactResult, On } from './mod-api.js';
+import { FOLD_COMMAND_ARGS } from './fold.js';
 import { ENDLESS_MODE_MINIMUM_VERSION, isEndlessModeEnabled, localWorker } from './settings.js';
 
 /** Every way a turn ends. auto-clear has the event's one hook without a matcher. */
@@ -20,6 +21,9 @@ const NOTHING_TO_FOLD: CompactResult = { skip: 'claude-mem Endless Mode found no
 
 export function registerEndlessMode(on: On): void {
   const controller = new EndlessModeController();
+  // Another plugin may add words to a compaction's instructions on the way here.
+  const isOwnCompaction = (e: CompactEvent) =>
+    controller.isFolding && e.agentId === undefined && (e.instructions ?? '').startsWith(FOLD_COMMAND_ARGS);
 
   on('turn.complete', { reason: TURN_END_REASONS }, async ($, e, next) => {
     const result = await next(e);
@@ -61,7 +65,10 @@ export function registerEndlessMode(on: On): void {
       sessionId: () => $.session.id(),
       messages: () => $.session.messages(),
       apiMessages: () => $.session.messages({ as: 'api' }),
-      compact: () => $.session.compact(),
+      isIdle: async () => ((await $.session.info()).state?.status ?? 'idle') === 'idle',
+      compact: async () => {
+        await $.command.run({ command: 'compact', args: FOLD_COMMAND_ARGS });
+      },
       append: async text => {
         await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } });
       },
@@ -92,12 +99,18 @@ export function registerEndlessMode(on: On): void {
   }).catch(async ($, e, next) => next(e));
 
   // Its own compaction is answered here and goes no further: past this hook, Claude Code would summarize the conversation with a model.
-  // It hears no other compaction, so `/compact` and the automatic one run as if this mod were not there.
-  on('session.compact', { trigger: 'plugin' }, async ($, e, next) => {
-    if (!controller.isFolding || e.agentId !== undefined) return next(e);
-    const fold = controller.answerOwnCompaction(e.messages);
+  // The mod asks for it as the command `/compact`, not with `$.session.compact()`: Claude Code never runs a mod's own hooks
+  // for a `$` call that mod makes, so nothing would answer that one (issue #8349). A command runs on its own, once the
+  // session is idle, and every hook hears it. The words after `/compact` tell it from the person's, which goes on to Claude Code.
+  on('session.compact', { trigger: 'manual' }, async ($, e, next) => {
+    if (!isOwnCompaction(e)) return next(e);
+    const fold = controller.answerOwnCompaction(e.messages, await $.session.messages({ as: 'api' }));
     return fold ? { messages: fold.messages } : NOTHING_TO_FOLD;
-  }).catch(async ($, e, next) => (controller.isFolding ? NOTHING_TO_FOLD : next(e)));
+  }).catch(async ($, e, next) => {
+    if (!isOwnCompaction(e)) return next(e);
+    controller.leaveOwnCompaction();
+    return NOTHING_TO_FOLD;
+  });
 
   // After a compaction Claude Code runs every plugin's SessionStart hooks, which put
   // their context back. A fold took none of it away, so for a fold they are not run:

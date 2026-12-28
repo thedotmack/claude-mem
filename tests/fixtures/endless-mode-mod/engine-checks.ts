@@ -17,20 +17,27 @@ const conversation = [
 function stubs(engine: any, on: any, options: { isOn: boolean }) {
   const clock = mock.clock(on)
   mock.env(on, { HOME: '/home/ada', CLAUDE_MEM_WORKER_PORT: '37700', ...(options.isOn ? { CLAUDE_MEM_ENDLESS_MODE_ENABLED: 'true' } : {}) })
-  const record = { requests: [] as string[], summarized: [] as string[], sessionStarts: [] as string[], logs: [] as string[] }
+  const record = { requests: [] as string[], commands: [] as string[], summarized: [] as string[], sessionStarts: [] as string[], logs: [] as string[] }
   on('fs.exists', () => ({ value: false }))
   on('session.id', () => ({ value: 'session-1' }))
   on('session.surfaces', () => ({ value: ['terminal'] }))
+  on('session.info', () => ({ value: { state: { status: 'idle' } } }))
   on('session.version', () => ({ value: { version: '2.1.358', base: '2.1.358' } }))
-  on('session.messages', ($: any, e: any) => ({ value: e.as === 'api' ? [{ role: 'user', content: 'go' }] : conversation }))
+  on('session.messages', ($: any, e: any) => ({ value: e.as === 'api' ? [{ role: 'user', content: 'go' }, { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} }] }] : conversation }))
   on('http.fetch', ($: any, e: any) => {
     record.requests.push(JSON.stringify(e))
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ captured: ['toolu_1'], observations: [{ toolUseId: 'toolu_1', observationId: 12, row: '#12 ran it' }] }) } }
   })
+  // Claude Code runs a command from its own queue, so the compaction of a `/compact` is Claude Code's and the
+  // mod's hook hears it. A `$.session.compact()` by the mod gets no such help here: Claude Code passes the mod's
+  // own hook by for it (issue #8349), and it ends at the summarizer. A stand-in for that call hid the bug once.
+  // tests/integration/endless-mode-session.test.ts holds this against a real session.
+  on('command.run', async ($: any, e: any) => {
+    record.commands.push(`/${e.command} ${e.args}`)
+    await engine.session.compact({ trigger: 'manual', instructions: e.args, messages: conversation })
+    return { value: {} }
+  })
   on('session.compact', ($: any, e: any) => {
-    // The kit hands a mod's `$.session.compact()` to the hooks as the mod called it. Claude Code
-    // raises it with its trigger and the conversation filled in, so that is raised here in its place.
-    if (e.trigger === undefined) return engine.session.compact({ trigger: 'plugin', messages: conversation })
     record.summarized.push(e.trigger)
     return { messages: [{ role: 'user', text: 'a summary', toolUses: [] }] }
   })
@@ -52,8 +59,8 @@ test('after an answered turn it asks this computer\'s worker, and its compaction
   await clock.advance(3_000)
   await clock.settle()
   // The mod's log says why when it does not fold, so it is compared whole.
-  expect({ requests: record.requests.length, summarized: record.summarized, logs: record.logs }).toEqual({
-    requests: 1, summarized: [], logs: ['claude-mem Endless Mode folded 1 tool calls into 1 timeline rows'],
+  expect({ requests: record.requests.length, commands: record.commands, summarized: record.summarized, logs: record.logs }).toEqual({
+    requests: 1, commands: ['/compact claude-mem Endless Mode: fold finished tool work'], summarized: [], logs: ['claude-mem Endless Mode folded 1 tool calls into 1 timeline rows'],
   })
   expect(record.requests[0]).toContain('http://127.0.0.1:37700/api/wire/tool-observations')
   expect(record.requests[0]).toContain('toolu_1')
@@ -61,6 +68,14 @@ test('after an answered turn it asks this computer\'s worker, and its compaction
   await clock.settle()
   expect(record.requests).toHaveLength(1)
   expect(record.summarized).toEqual([])
+})
+
+test('the person\'s own /compact goes to the summarizer', async ($, on) => {
+  const { record } = stubs($, on, { isOn: true })
+  await $.classic.SessionStart(sessionStart)
+  await $.session.compact({ trigger: 'manual', instructions: 'keep the test names', messages: conversation })
+  await $.session.compact({ trigger: 'manual', messages: conversation })
+  expect(record.summarized).toEqual(['manual', 'manual'])
 })
 
 test('off unless turned on: a turn asks nobody and compacts nothing', async ($, on) => {
