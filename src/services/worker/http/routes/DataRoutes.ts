@@ -575,6 +575,14 @@ export class DataRoutes extends BaseRouteHandler {
    * observations it may read.
    */
   private handleGetTranscriptSegment = this.wrapHandler((req: Request, res: Response): void => {
+    // Worker CORS lets any localhost page read replies, so another browser page
+    // must not read the turn's words. Unlike the archive routes, this one also
+    // answers an MCP server on another computer (remote worker capture), so it
+    // checks for a foreign page rather than for a loopback caller.
+    if (isForeignBrowserRead(req)) {
+      res.status(403).json({ error: 'Reading a transcript from another browser page is not allowed.' });
+      return;
+    }
     const { observation_id, query, project, projects } = req.body as z.infer<typeof transcriptSegmentSchema>;
     const store = this.dbManager.getSessionStore();
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
