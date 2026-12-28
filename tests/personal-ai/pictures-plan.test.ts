@@ -57,6 +57,15 @@ describe('pictures that come with a paid plan', () => {
     expect(t.calls).toEqual([]);
   });
 
+  it('asks for no picture while cmem.ai doesn’t paint yet, and says there is no plan for it', async () => {
+    for (const plan of [() => new Response('<!doctype html><title>404</title>', { status: 404 }), () => new Response('<!doctype html>'), () => new Response('', { status: 307, headers: { location: 'https://cmem.ai/login' } }), () => new Response('', { status: 401 })]) {
+      const t = setup({ plan });
+      expect(await t.left()).toBeNull();
+      expect(await t.draw()).toBeNull();
+      expect(t.sent()).toEqual(['GET']);
+    }
+  });
+
   it('gives nothing on a trial, and asks for no picture', async () => {
     const t = setup({ plan: NONE });
     expect(await t.draw()).toBeNull();

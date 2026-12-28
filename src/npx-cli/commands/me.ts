@@ -141,7 +141,7 @@ export async function runMeCommand(args: string[], io: MeCommandIo = {}): Promis
     if (said.pictures) log(`Pictures: ${menu.pictures.find(({ id }) => id === said.pictures)?.name.replace(/^[A-Z]/, first => first.toLowerCase())}.`);
     if (said.pictures === 'cmem') {
       // Making the folder again changes nothing, and its answer waits for cmem.ai.
-      if ((await ask('start', 'POST', {})).planPaints !== true) log('Those come with a paid cmem.ai plan, and I don’t see one here. Until there is one, matching photos fill in.');
+      if ((await ask('start', 'POST', {})).planPaints !== true) log('Claude-Mem isn’t painting for this account, so matching photos fill in.');
     }
     if (said.showPrivate) {
       const closed = menu.groups.filter(group => !group.bulk).flatMap(group => group.parts).filter(({ name }) => all[name] !== 'yes').map(({ name }) => name.toLowerCase());

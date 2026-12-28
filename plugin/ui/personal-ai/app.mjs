@@ -250,7 +250,7 @@ const switches = (list, on, tap, one) => h('div.picks', one ? { role: 'radiogrou
   h('span.dot', null, icon('check')), h('span', null, h('b', null, p.name), h('small', null, p.what)))));
 /* What a paid cmem.ai plan paints is offered only to somebody who has one, or who chose it already. */
 const pictureChoices = chose => db.menu.pictures.filter(p => p.id !== 'cmem' || typeof db.can.cmem === 'number' || chose === 'cmem');
-const planNote = id => id !== 'cmem' ? null : h('p.lead', null, typeof db.can.cmem !== 'number' ? 'I don’t see a paid cmem.ai plan here, so matching photos fill in.' : db.can.cmem ? `${db.can.cmem} left this month.` : 'This month’s pictures are used up. Matching photos fill in until the next one.');
+const planNote = id => id !== 'cmem' ? null : h('p.lead', null, typeof db.can.cmem !== 'number' ? 'Claude-Mem isn’t painting for this account, so matching photos fill in.' : db.can.cmem ? `${db.can.cmem} left this month.` : 'This month’s pictures are used up. Matching photos fill in until the next one.');
 const NEEDS = { chatgpt: 'Sign in to Codex with your ChatGPT account first.', key: 'Add an image key to Claude-Mem’s settings first.' };
 /* Painting spends the owner's own plan or money, so it says how many and waits for the press. */
 const painter = id => { if (!NEEDS[id]) return null; const n = db.missing, busy = db.painting && !db.painting.error && db.painting.done < db.painting.total;

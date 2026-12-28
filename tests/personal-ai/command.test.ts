@@ -70,7 +70,7 @@ describe('npx claude-mem me', () => {
     expect(asked).toEqual(['GET state']);
     lines = []; made = { ...made, planPaints: false };
     await run(['answer', 'Pictures: painted by Claude-Mem']);
-    expect(said()).toContain('I don’t see one here');
+    expect(said()).toContain('isn’t painting for this account, so matching photos fill in');
   });
 
   it('prints the folder without the worker', async () => {

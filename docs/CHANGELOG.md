@@ -13,7 +13,7 @@ Claude-Mem has always remembered your work. Now it can know you: your stories, t
 - **Open it** with `/me` in Claude Code, `$claude-mem:me` in Codex, or `npx claude-mem me` in a terminal. Your page opens at `http://localhost:<port>/me`. Until you start yours, it shows an example.
 - **Nothing is read until you say so.** There are 35 parts of a life to open, close or lock, and one line answers all of them: "everyday, no family, never money". The private side opens only when you name a part.
 - **It works from what you already have.** With your yes, Claude goes through the old mail, chats, pages and folders you choose, and writes down what it finds with dates. A new taste sits beside the old one instead of replacing it.
-- **Your stories have pictures.** Your own photos come first. For the rest you choose free Unsplash photos, simple drawings, your ChatGPT plan through Codex, or your own image key. A paid cmem.ai plan has 60 painted pictures a month, and they're on by default there. Only a few plain words for each scene leave your computer.
+- **Your stories have pictures.** Your own photos come first. For the rest you choose free Unsplash photos, simple drawings, your ChatGPT plan through Codex, or your own image key. Only a few plain words for each scene leave your computer.
 - **It comes along.** Put `me.md` in top of mind, and asking for dinner in any project brings up what you like. Locked parts stay out.
 - **An invitation** shows in Claude Code and Codex at most four times, a day apart, in place of the Wrapped one. Close it once, or run `npx claude-mem me hide`, and it's gone for good. `/2026` still opens your Wrapped.
 
@@ -27,7 +27,7 @@ Claude-Mem has always remembered your work. Now it can know you: your stories, t
 
 - Subagents: their findings, summaries and replies stay with the right session, branch and turn. (#8241, #8247, #8269, #8270, #8274, #8279, #8289, #8291 by @JennyMa11, #8298 by @LuckVd)
 - Codex: a failed prompt submit no longer files later findings under the wrong prompt. (#8322 by @Puipipi)
-- OpenCode, Pi and DSH keep memory to the Git branch you have checked out. (#8245, #8257, #8264, #8266, #8277 by @JennyMa11, #8271 by @Wrestle7)
+- OpenCode, Pi and DSH keep memory to the Git branch you have checked out, also when its name holds unusual spaces. (#8245, #8257, #8264, #8266, #8277 by @JennyMa11, #8271 by @Wrestle7, #8324 by @Afloat16)
 - A HaryAI preset for the OpenAI-compatible provider, and fewer calls at once to bridges on your own computer. (#8285 by @sunsiyuan, #8226 by @Screddyice)
 - Messages between agents stay out of your own turns. (#8284 by @JennyMa11, #8286 by @LuckVd)
 
@@ -46,7 +46,7 @@ Claude-Mem has always remembered your work. Now it can know you: your stories, t
 - Request titles are whole: from bash, after a list or a code block, and past an abbreviation. (#8307, #8308, #8314 by @Kelpy2004, #8237 by @mihirr-spec)
 - Subagents stay visible, and their work state links to the request that started them. (#8239, #8250, #8254, #8256, #8261 by @JennyMa11)
 - Swiping, typing with an input method, keyboard focus, menus and copying behave. (#8258 by @HEOJUNFO, #8242, #8259, #8268, #8273, #8283 by @liugedragon)
-- Settings search works in Turkish, files with the same short path are told apart, and errors in the log stay visible. (#8243 by @shuhuNB515, #8238, #8246, #8249, #8253 by @liugedragon)
+- Settings search works in Turkish, files with the same short path are told apart, Windows files are found by the path you see, and errors in the log stay visible. (#8243 by @shuhuNB515, #8238, #8246, #8249, #8253, #8323 by @liugedragon)
 - Faster pages. (#8240, #8251, #8318 by @liugedragon, #8252 by @ningy904-debug)
 
 ### Safety
