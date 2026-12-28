@@ -21,7 +21,7 @@ function captureChain(mockApp: any, targetPath: string): (req: Request, res: Res
   };
 }
 
-function reqRes(body: unknown, headers: Record<string, string> = { host: '127.0.0.1:37777' }) {
+function reqRes(body: unknown, headers: Record<string, string> = { host: '127.0.0.1:37777' }, remoteAddress = '127.0.0.1') {
   const json = mock(() => {});
   const status = mock(() => ({ json }));
   return {
@@ -31,7 +31,7 @@ function reqRes(body: unknown, headers: Record<string, string> = { host: '127.0.
       query: {},
       headers,
       protocol: 'http',
-      socket: { remoteAddress: '127.0.0.1' },
+      socket: { remoteAddress },
     } as unknown as Request,
     res: { json, status } as unknown as Response,
     json,
@@ -108,13 +108,24 @@ describe('POST /api/transcript/segment (Layer 3)', () => {
     ['another localhost page', { origin: 'http://localhost:3000', host: '127.0.0.1:37777' }],
     ['a cross-site fetch with no Origin', { 'sec-fetch-site': 'cross-site', host: '127.0.0.1:37777' }],
     ['a foreign Referer', { referer: 'http://localhost:3000/', host: '127.0.0.1:37777' }],
-    ['a forwarded request', { 'x-forwarded-for': '192.0.2.1', host: '127.0.0.1:37777' }],
   ] as Array<[string, Record<string, string>]>) {
     it(`refuses the transcript to ${label}`, () => {
       const { req, res, status, json } = reqRes({ observation_id: observationId }, headers);
       handler(req, res);
       expect(status).toHaveBeenCalledWith(403);
-      expect(json).toHaveBeenCalledWith({ error: 'Local transcript access required.' });
+      expect(json).toHaveBeenCalledWith({ error: 'Reading a transcript from another browser page is not allowed.' });
+    });
+  }
+
+  for (const [label, headers] of [
+    ['over the network', { host: 'worker.example.com:37777' }],
+    ['through an https proxy', { host: 'worker.example.com', 'x-forwarded-for': '192.0.2.1', 'x-forwarded-proto': 'https' }],
+  ] as Array<[string, Record<string, string>]>) {
+    it(`answers an MCP server on another computer ${label}`, () => {
+      const { req, res, json } = reqRes({ observation_id: observationId }, headers, '192.0.2.1');
+      handler(req, res);
+      const body = (json.mock.calls[0] as unknown[])[0] as { available: boolean };
+      expect(body.available).toBe(true);
     });
   }
 
