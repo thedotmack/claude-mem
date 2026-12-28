@@ -54,6 +54,11 @@ function enabledCodexPluginIds(homePath = CODEX_DIR): string[] {
   }
 }
 
+/** Whether a current or legacy claude-mem plugin is enabled in this Codex home. */
+export function hasInstalledCodexPlugin(homePath = CODEX_DIR): boolean {
+  return enabledCodexPluginIds(homePath).length > 0;
+}
+
 /** Versions of the enabled claude-mem plugin copies in this Codex home's plugin cache. */
 export function readInstalledCodexPluginVersions(homePath = CODEX_DIR): string[] {
   const versions = new Set<string>();
@@ -215,6 +220,19 @@ export function resolveCodexCommand(
   if (platform === 'win32') return windowsLookup() ?? 'codex.cmd';
   if (platform === 'darwin') return macOSLookup() ?? 'codex';
   return 'codex';
+}
+
+export function isCodexCommandAvailable(
+  platform: NodeJS.Platform = process.platform,
+  windowsLookup: () => string | null = lookupCodexOnWindows,
+  macOSLookup: () => string | null = lookupCodexOnMacOS,
+  exists: (command: string) => boolean = commandExists,
+): boolean {
+  if (platform === 'win32') {
+    const candidate = windowsLookup();
+    return candidate ? exists(candidate) : exists('codex.cmd');
+  }
+  return exists(resolveCodexCommand(platform, windowsLookup, macOSLookup));
 }
 
 export function resolveCodexSpawnInvocation(
@@ -460,14 +478,26 @@ export function removeLegacyCodexMcpSearchConfig(content: string): string {
   return lines.filter((_, index) => !legacyLines.has(index)).join('').replace(/^(?:\r?\n)+/, '');
 }
 
-function writeCodexPluginConfig(enabled: boolean, configPath = CODEX_CONFIG_PATH): boolean {
+export interface InstallCodexCliOptions {
+  preserveDisabledHooks?: boolean;
+}
+
+export function writeCodexPluginConfig(
+  enabled: boolean,
+  configPath = CODEX_CONFIG_PATH,
+  options: InstallCodexCliOptions = {},
+): boolean {
   if (!enabled && !existsSync(configPath)) return false;
   mkdirSync(path.dirname(configPath), { recursive: true });
   const current = existsSync(configPath) ? readFileSync(configPath, 'utf-8') : '';
   let next = current;
 
   if (enabled) {
-    next = setTomlFeatureEnabled(next, 'hooks', true);
+    const keepHooksDisabled = options.preserveDisabledHooks === true
+      && readTomlBooleanInTable(next, '[features]', 'hooks') === false;
+    if (!keepHooksDisabled) {
+      next = setTomlFeatureEnabled(next, 'hooks', true);
+    }
     next = removeLegacyCodexMcpSearchConfig(next);
   }
   for (const legacyPluginId of LEGACY_CODEX_PLUGIN_IDS) {
@@ -480,8 +510,8 @@ function writeCodexPluginConfig(enabled: boolean, configPath = CODEX_CONFIG_PATH
   return true;
 }
 
-function enableCodexPluginConfig(): void {
-  const changed = writeCodexPluginConfig(true);
+function enableCodexPluginConfig(options: InstallCodexCliOptions = {}): void {
+  const changed = writeCodexPluginConfig(true, CODEX_CONFIG_PATH, options);
   console.log(`  Enabled Codex plugin: ${CODEX_PLUGIN_ID}${changed ? '' : ' (already enabled)'}`);
 }
 
@@ -626,7 +656,10 @@ function registerCodexHooksForHome(
   });
 }
 
-export async function installCodexCli(marketplaceRootOverride?: string): Promise<number> {
+export async function installCodexCli(
+  marketplaceRootOverride?: string,
+  options: InstallCodexCliOptions = {},
+): Promise<number> {
   console.log('\nInstalling Claude-Mem for Codex CLI (native hooks)...\n');
 
   if (!commandExists(resolveCodexCommand())) {
@@ -636,7 +669,7 @@ export async function installCodexCli(marketplaceRootOverride?: string): Promise
   }
 
   try {
-    return performCodexInstall(marketplaceRootOverride);
+    return performCodexInstall(marketplaceRootOverride, options);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`\nInstallation failed: ${message}`);
@@ -670,7 +703,7 @@ export function disableCodexPluginForHome(homePath: string): void {
   removeCodexUserHooks(homePath);
 }
 
-function performCodexInstall(marketplaceRootOverride?: string): number {
+function performCodexInstall(marketplaceRootOverride?: string, options: InstallCodexCliOptions = {}): number {
   assertCodexMarketplaceSupported();
   const marketplaceRoot = resolvePluginMarketplaceRoot(marketplaceRootOverride);
 
@@ -680,7 +713,7 @@ function performCodexInstall(marketplaceRootOverride?: string): number {
   console.log(`  Registering Codex plugin marketplace: ${marketplaceRoot}`);
   repairStaleMarketplaceRegistration();
   registerCodexMarketplace(marketplaceRoot);
-  enableCodexPluginConfig();
+  enableCodexPluginConfig(options);
   // The refreshed plugin copy bundles no hooks, so adding it first means the
   // user-level hooks written next are the only registration.
   runCodex(['plugin', 'add', CODEX_PLUGIN_ID]);
