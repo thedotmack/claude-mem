@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { parseJsonWithBom, physicalPathOf, writeFileAtomic, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { expandHome } from '../../shared/expand-home.js';
+import { EMPTY, type Sharing } from './sharing.js';
 
 const FILE_MODE = 0o600;
 const FOLDER_MODE = 0o700;
@@ -98,6 +99,7 @@ choices.md
 stories.json
 looks.json
 page.json
+sharing.json
 pictures/
 .*.tmp
 `,
@@ -238,6 +240,26 @@ export function patchPage(dir: string, patch: unknown): { ok: true; page: Person
     }
   });
   return done.ok ? { ok: true, page: done.value } : done;
+}
+
+/* ---------- sharing ---------- */
+
+/** What is public, and the key that takes it down. Null when the file is there but can't be read. */
+export function readSharing(dir: string): Sharing | null {
+  try {
+    const raw = readIfThere(join(dir, 'sharing.json'));
+    const found: unknown = raw.trim() ? parseJsonWithBom(raw) : {};
+    if (!isObject(found)) return null;
+    const { key, likes, shared, page } = { ...EMPTY, ...found };
+    if ((key !== null && typeof key !== 'string') || !isObject(likes) || !isObject(shared) || !Array.isArray(page)) return null;
+    return { key, likes, shared, page };
+  } catch {
+    return null;
+  }
+}
+export function writeSharing(dir: string, next: Sharing): void {
+  if (!isStarted(dir)) throw new Error('The folder is gone.');
+  writeJsonFileAtomic(join(dir, 'sharing.json'), next, { mode: FILE_MODE });
 }
 
 /* ---------- pictures ---------- */
