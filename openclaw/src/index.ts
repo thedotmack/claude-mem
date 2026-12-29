@@ -528,7 +528,7 @@ async function workerTeamBrainRequest(
   try {
     const response = await fetch(`${workerBaseUrl(port)}${path}`, {
       method,
-      headers: body ? { "Content-Type": "application/json" } : undefined,
+      headers: body ? { "Content-Type": "application/json", ..._workerAuth } : _workerAuth,
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
