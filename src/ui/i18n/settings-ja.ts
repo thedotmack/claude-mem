@@ -2,7 +2,9 @@ import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../m
 
 export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   "Top of mind": "トップ・オブ・マインド",
-  "Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "各プロンプトの前に、トップ・オブ・マインドとして印を付けたルールとツールを、記憶用モデルへの短い呼び出し1回でプロンプトと照合し、当てはまるものを追加します。印がなければ呼び出しは行いません。オフにすると、毎回のプロンプトでこの確認を省きます。",
+  "Before each prompt, check your how-to graph and the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "各プロンプトの前に、ハウツーグラフと、トップ・オブ・マインドとして印を付けたルールとツールを、記憶用モデルへの短い呼び出し1回でプロンプトと照合し、当てはまるものを追加します。印がなければ呼び出しは行いません。オフにすると、毎回のプロンプトでこの確認を省きます。",
+  "Learn missing how-to steps": "足りない手順を学ぶ",
+  "When a prompt, or an agent's own top-of-mind check or memory search, asks for a job your how-to graph does not cover, your memory observer re-observes that turn and earlier ones after it ends, and the observation it writes is saved as a how-to node. Turn this off to never re-observe.": "プロンプト、またはエージェント自身のトップ・オブ・マインド確認や記憶の検索が、ハウツーグラフにない作業を求めたとき、そのターンが終わってから、記憶のオブザーバーがそのターンと以前のターンを観察し直し、書いた観察をハウツーノードとして保存します。オフにすると観察し直しません。",
   'Pause repository recall': 'リポジトリ検索結果の挿入を一時停止',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': 'モデルのプロンプトへのローカルパスとシンボルの追加を停止します。インデックス作成は続行されます。claude-mem repo-index setup でフォルダーを登録するか、claude-mem repo-index disable でメンテナンスを停止してください。',
   'Search by meaning': '意味で探す',

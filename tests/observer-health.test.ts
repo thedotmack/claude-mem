@@ -1122,6 +1122,32 @@ describe('auth warning for a verdict read from an exit', () => {
     expect(afterFailedRestart).toContain('CLAUDE_CODE_OAUTH_TOKEN');
     expect(afterFailedRestart).not.toContain('npx claude-mem restart');
   });
+
+  it('asks for stop and start, not restart, when the worker lost its connection to macOS (#5250)', () => {
+    const started = 1_754_700_000_000;
+    const state = {
+      ...authState('claude_keychain_connection_lost'),
+      lastErrorProvider: 'claude',
+      failingSinceAt: started,
+      streakStartedAt: started,
+      lastErrorAt: started + 120_000,
+    };
+    const beforeReplacement = renderObserverHealthWarning(state, started + 180_000, started - 60_000);
+    expect(beforeReplacement).toContain('could not access the macOS keychain');
+    expect(beforeReplacement).toContain('  npx claude-mem stop\n  npx claude-mem start');
+    expect(beforeReplacement).toContain('do NOT run `npx claude-mem restart`');
+
+    expect(renderObserverHealthWarning(state, started + 180_000, started + 60_000)).toContain('  npx claude-mem stop\n');
+
+    const afterStartByHand = renderObserverHealthWarning(state, started + 180_000, started + 150_000);
+    expect(afterStartByHand).toContain('already restarted');
+    expect(afterStartByHand).not.toContain('npx claude-mem stop');
+
+    const afterFailedReplacement = renderObserverHealthWarning(
+      { ...state, workerReplacedAt: started + 60_000 }, started + 180_000, started + 60_000);
+    expect(afterFailedReplacement).toContain('keychain lookup is still failing');
+    expect(afterFailedReplacement).not.toContain('npx claude-mem st');
+  });
 });
 
 describe('describeDuration', () => {

@@ -2,7 +2,9 @@ import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../m
 
 export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   "Top of mind": "최우선 항목",
-  "Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "각 프롬프트 전에 최우선 항목으로 표시한 규칙과 도구를 메모리 모델에 한 번 빠르게 호출해 프롬프트와 비교하고, 맞는 항목을 추가합니다. 표시한 항목이 없으면 호출하지 않습니다. 끄면 모든 프롬프트에서 이 확인을 건너뜁니다.",
+  "Before each prompt, check your how-to graph and the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "각 프롬프트 전에 방법 그래프와 최우선 항목으로 표시한 규칙과 도구를 메모리 모델에 한 번 빠르게 호출해 프롬프트와 비교하고, 맞는 항목을 추가합니다. 표시한 항목이 없으면 호출하지 않습니다. 끄면 모든 프롬프트에서 이 확인을 건너뜁니다.",
+  "Learn missing how-to steps": "빠진 방법 단계 배우기",
+  "When a prompt, or an agent's own top-of-mind check or memory search, asks for a job your how-to graph does not cover, your memory observer re-observes that turn and earlier ones after it ends, and the observation it writes is saved as a how-to node. Turn this off to never re-observe.": "프롬프트나 에이전트 자신의 최우선 항목 확인 또는 메모리 검색이 방법 그래프에 없는 작업을 요청하면, 해당 턴이 끝난 뒤 메모리 관찰자가 그 턴과 이전 턴을 다시 관찰하고, 관찰자가 쓴 관찰을 방법 노드로 저장합니다. 끄면 다시 관찰하지 않습니다.",
   'Pause repository recall': '저장소 검색 결과 삽입 일시 중지',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': '모델 프롬프트에 로컬 경로와 기호를 추가하지 않습니다. 색인 생성은 계속됩니다. claude-mem repo-index setup으로 폴더를 등록하거나 claude-mem repo-index disable로 유지 관리를 중지하세요.',
   'never': '없음',

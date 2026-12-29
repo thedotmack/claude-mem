@@ -168,6 +168,7 @@ export function topOfMindItemLink(item: Pick<TopOfMindItem, 'kind' | 'node' | 'k
   return item.key ? topOfMindNodeLink(item.key) : null;
 }
 
+// What an entry shows. A node layer 3 learned shows the same as any other, so who wrote it is not part of it.
 const fingerprintOf = (item: Omit<TopOfMindItem, 'firstMarkedAtEpoch'>): string => JSON.stringify([
   item.kind, item.status, item.text, item.title ?? null, item.skill ?? null, item.node ?? null, item.parent ?? null,
   item.links ?? [], item.observation ?? null, item.sources ?? [], item.narrative ?? null, item.key ?? null,

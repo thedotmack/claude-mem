@@ -834,7 +834,13 @@ NODE
 
   local oc_config="${HOME}/.openclaw/openclaw.json"
   local saved_plugin_config=""
+  local keep_allowlist="false"
   if [[ -f "$oc_config" ]]; then
+    # Read before the cleanup below, which can empty a list that names only claude-mem.
+    keep_allowlist=$(INSTALLER_CONFIG_FILE="$oc_config" node -e "
+      const allow = JSON.parse(require('fs').readFileSync(process.env.INSTALLER_CONFIG_FILE, 'utf8'))?.plugins?.allow;
+      process.stdout.write(String(Array.isArray(allow) && allow.length > 0));
+    " 2>/dev/null) || true
     saved_plugin_config=$(INSTALLER_CONFIG_FILE="$oc_config" node -e "
       const fs = require('fs');
       const configPath = process.env.INSTALLER_CONFIG_FILE;
@@ -884,33 +890,35 @@ NODE
   fi
 
   if [[ -f "$oc_config" ]]; then
-    if ! INSTALLER_CONFIG_FILE="$oc_config" node -e "
+    if ! INSTALLER_CONFIG_FILE="$oc_config" INSTALLER_KEEP_ALLOWLIST="$keep_allowlist" node -e "
       const fs = require('fs');
       const configPath = process.env.INSTALLER_CONFIG_FILE;
       const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      if (!config.plugins) config.plugins = {};
-      if (!Array.isArray(config.plugins.allow)) config.plugins.allow = [];
-      if (!config.plugins.allow.includes('claude-mem')) {
-        config.plugins.allow.push('claude-mem');
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-        console.log('Added claude-mem to plugins.allow');
-      } else {
-        console.log('claude-mem already in plugins.allow');
+      // A non-empty plugins.allow is exclusive, so join a list the user keeps and never start one.
+      const allow = Array.isArray(config.plugins?.allow) ? config.plugins.allow : [];
+      if (allow.length > 0 || process.env.INSTALLER_KEEP_ALLOWLIST === 'true') {
+        if (!allow.includes('claude-mem')) {
+          config.plugins = { ...config.plugins, allow: [...allow, 'claude-mem'] };
+          fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+          console.log('Added claude-mem to plugins.allow');
+        } else {
+          console.log('claude-mem already in plugins.allow');
+        }
       }
     " 2>&1; then
       warn "Failed to write plugins.allow — claude-mem may need manual allowlisting"
     fi
   else
-    info "OpenClaw config not yet materialized; will ensure allowlist in post-install"
+    info "OpenClaw config not yet materialized; will check the allowlist in post-install"
     if run_openclaw status --json >/dev/null 2>&1 && [[ -f "$oc_config" ]]; then
       if ! INSTALLER_CONFIG_FILE="$oc_config" node -e "
         const fs = require('fs');
         const configPath = process.env.INSTALLER_CONFIG_FILE;
         const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        if (!config.plugins) config.plugins = {};
-        if (!Array.isArray(config.plugins.allow)) config.plugins.allow = [];
-        if (!config.plugins.allow.includes('claude-mem')) {
-          config.plugins.allow.push('claude-mem');
+        // As above: only join a list that already restricts plugins.
+        const allow = config.plugins?.allow;
+        if (Array.isArray(allow) && allow.length > 0 && !allow.includes('claude-mem')) {
+          allow.push('claude-mem');
           fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
           console.log('Added claude-mem to plugins.allow (post-materialization)');
         }

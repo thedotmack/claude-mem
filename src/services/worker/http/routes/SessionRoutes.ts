@@ -927,6 +927,7 @@ export class SessionRoutes extends BaseRouteHandler {
     const platformSource = this.getPlatformSourceFromRequest(req);
 
     const result = await ingestObservation({
+      unconfirmedCodexPromptId: req.body.unconfirmedCodexPromptId,
       contentSessionId,
       toolName: tool_name,
       observerClaudeConfigDir: SessionRoutes.observerClaudeConfigDirFromBody(req.body),
@@ -967,6 +968,7 @@ export class SessionRoutes extends BaseRouteHandler {
   private handleSummarizeByClaudeId = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const { contentSessionId, last_assistant_message, agentId, observedModel, observedBilling, cwd } = req.body;
     const outcome = await ingestSummarize({
+      unconfirmedCodexPromptId: req.body.unconfirmedCodexPromptId,
       contentSessionId,
       platformSource: this.getPlatformSourceFromRequest(req),
       lastAssistantMessage: last_assistant_message,

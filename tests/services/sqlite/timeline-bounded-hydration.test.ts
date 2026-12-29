@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
@@ -66,6 +66,27 @@ describe('timeline row hydration', () => {
 
     const rows = store.getTimelineAroundObservation(anchor, EPOCH + 200, 2, 2, PROJECT);
     expect(rows.observations.map(row => row.id)).toEqual([...before.slice(-2), anchor, ...after.slice(0, 2)]);
+  });
+
+  it.each(['timestamp', 'observation'])('reads each kind once around a tied %s anchor, apart from ID bounds', kind => {
+    const earlier = observation(100);
+    const tied = Array.from({ length: 3 }, (_, i) => observation(200, `Tied${i}`));
+    const later = observation(300);
+    const first = summary(0);
+    store.saveUserPrompt('bounded-content', 1, 'Last prompt', sessionId, undefined, undefined, EPOCH + 400);
+
+    const prepare = spyOn(store.db, 'prepare');
+    try {
+      const rows = kind === 'timestamp'
+        ? store.getTimelineAroundTimestamp(EPOCH + 200, 1, 1, PROJECT)
+        : store.getTimelineAroundObservation(tied[1], EPOCH + 200, 1, 1, PROJECT);
+      expect(rows.observations.map(row => row.id)).toEqual([earlier, ...tied, later]);
+      expect(rows.sessions.map(row => row.id)).toEqual([first]);
+      expect(rows.prompts.map(row => row.prompt_text)).toEqual(['Last prompt']);
+      expect(prepare.mock.calls.length).toBeLessThanOrEqual(kind === 'timestamp' ? 3 : 5);
+    } finally {
+      prepare.mockRestore();
+    }
   });
 
   it('retains the complete anchor epoch group with zero depth', async () => {

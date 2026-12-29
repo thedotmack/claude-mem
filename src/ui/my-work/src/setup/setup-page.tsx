@@ -7,7 +7,7 @@ import { LOCALES, LOCALE_NAMES, useI18n, type Locale } from '@/lib/i18n'
 import { EMPTY_SETUP_DATA, connectionFailureAbove, localSetupSource, setupToolsForInstall, toSetupFailure, uploadTooLarge, type SetupChoice, type SetupData, type SetupFailure, type SetupSource } from './setup-data'
 import { backWaitsFor, choiceLocked, guardStep, hydrateSetupChoice, initialFlowState, nextAfterChoice, previousStep, scanMovesOn, type RoutedSetupStep, type SetupFlowState, type SetupStep } from './setup-flow'
 import type { SampleFailure, SampleScanStop } from './setup-sample'
-import { CheckoutScreen } from './screens/checkout-screen'
+import { CheckoutScreen, TRIAL_DEVICE_APPROVED } from './screens/checkout-screen'
 import { ChoiceScreen } from './screens/choice-screen'
 import { FinishSetupScreen } from './screens/finish-setup-screen'
 import { useHandoffDraft } from './screens/handoff-note'
@@ -22,6 +22,7 @@ import { prefersReducedMotion } from './format'
 import { WorkspaceScreen } from './screens/workspace-screen'
 import { connectSetupTelemetry, createSetupTracker, sendSetupEvent } from './setup-telemetry'
 import { DEFAULT_CLOUD_SYNC_OFFER, historyImportRunning, setupCloudSyncOffer, type SetupError as SetupErrorCode } from '../../../../shared/setup-funnel.ts'
+import { fetchNoCardWording } from '../../../../shared/trial-offer.ts'
 import './setup.css'
 
 const PARAMS = new URLSearchParams(window.location.search)
@@ -66,6 +67,9 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     window.addEventListener('pagehide', leaving)
     return () => { disconnect(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('pagehide', leaving) }
   }, [source, telemetry])
+  // Answered long before the first screen that shows the trial, so its words don't change under the reader.
+  const [noCardWording, setNoCardWording] = useState(false)
+  useEffect(() => { if (source?.kind === 'local') void fetchNoCardWording().then(setNoCardWording) }, [source])
   const [data, setData] = useState<SetupData>(EMPTY_SETUP_DATA)
   useEffect(() => source?.subscribe(setData), [source])
 
@@ -367,17 +371,19 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       onSkip={() => { if (!retryPending.current) update({ scanSkipped: true }, 'reveal') }}
       onContinueScan={() => void continueScan()} continueError={continueError} continuing={continuing}
       onContinue={() => update({ scanReview: false }, 'reveal')} />,
-    reveal: () => <RevealScreen agents={data.scan.agents} reveal={data.reveal} extraction={data.extraction} uploadedAgents={data.scan.uploadedAgents} recentPrompts={data.recentPrompts} hostedNotice={data.scan.hostedNotice}
+    reveal: () => <RevealScreen noCardWording={noCardWording} agents={data.scan.agents} reveal={data.reveal} extraction={data.extraction} uploadedAgents={data.scan.uploadedAgents} recentPrompts={data.recentPrompts} hostedNotice={data.scan.hostedNotice}
       scanComplete={scanComplete} installedAgentCount={data.install?.status === 'ready' ? data.install.selection?.agents.length : undefined}
       skipped={flow.scanSkipped && !scanComplete} back={savingChoice ? null : back} busy={savingChoice}
       onStartTrial={!flow.alreadyPro && !data.choice ? () => void submitChoice('go', DEFAULT_CLOUD_SYNC_OFFER) : undefined}
       onContinue={() => update({ revealContinued: true }, 'choice')} />,
-    choice: () => <ChoiceScreen branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} saving={savingChoice} back={back} onChoose={(branch, offer) => void submitChoice(branch, offer)} />,
+    choice: () => <ChoiceScreen noCardWording={noCardWording} branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} saving={savingChoice} back={back} onChoose={(branch, offer) => void submitChoice(branch, offer)} />,
     // A paid checkout reached by Back goes on to Finish Setup without asking for checkout again.
-    checkout: () => <CheckoutScreen checkout={data.checkout} cloudSyncOffer={flow.cloudSyncOffer} legacyHosted={flow.memoryBilling === 'hosted'} setupFlowId={setupFlowId} asked={checkoutAsked} installerStopped={installerFailed} back={back}
+    checkout: () => <CheckoutScreen noCardWording={noCardWording} checkout={data.checkout} cloudSyncOffer={flow.cloudSyncOffer} legacyHosted={flow.memoryBilling === 'hosted'} setupFlowId={setupFlowId} asked={checkoutAsked} installerStopped={installerFailed} back={back}
       onOpen={() => void openCheckout()} onContinue={() => setRequested('finish-setup')} />,
     'finish-setup': () => (
-      <FinishSetupScreen branch={flow.branch} tools={tools} selected={flow.finishTools} onSelect={(finishTools) => update({ finishTools })}
+      <FinishSetupScreen branch={flow.branch}
+        approvalMessage={data.checkout?.state === 'paid' && setupCloudSyncOffer(flow) === 'cloud_sync_monthly' ? t(TRIAL_DEVICE_APPROVED) : undefined}
+        tools={tools} selected={flow.finishTools} onSelect={(finishTools) => update({ finishTools })}
         history={flow.branch === 'go' && historyAvailable ? data.history : null} importStatus={flow.importStatus}
         importResult={data.historyImport} back={back}
         stoppingImport={stoppingImport} onStopImport={() => void stopImport()}

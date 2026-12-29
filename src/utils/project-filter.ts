@@ -4,19 +4,26 @@ import { basename, isAbsolute } from 'path';
 import { expandHome } from '../shared/expand-home.js';
 import { logger } from './logger.js';
 
+function normalizePath(path: string): string {
+  const forward = path.replace(/\\/g, '/');
+  if (/^\/+$/.test(forward)) return '/';
+  if (/^[A-Za-z]:\/+$/.test(forward)) return `${forward.slice(0, 2)}/`;
+  return forward.replace(/\/+$/, '');
+}
+
 function expandPattern(pattern: string): string {
   // Separators first, then home expansion. A pattern written on Windows as `~\projects\secret`
   // is home-relative, but `expandHome` only recognises `~` and `~/` on POSIX — resolving
   // another user's home is deliberately out of its scope. Expanding before normalising left
   // that pattern as a literal `~/projects/secret`, which matches no absolute path, so a
   // configured exclusion silently stopped excluding.
-  return expandHome(pattern.replace(/\\/g, '/')).replace(/\\/g, '/');
+  return normalizePath(expandHome(pattern.replace(/\\/g, '/')));
 }
 
 function realpathOrSelf(path: string): string {
   try {
     // Windows returns backslashes; patterns and paths are compared with forward slashes.
-    return realpathSync(path).replace(/\\/g, '/');
+    return normalizePath(realpathSync(path));
   } catch {
     return path;
   }
@@ -70,16 +77,15 @@ function matchesPattern(pattern: string, normalizedPath: string, pathBasename: s
   const ignoreCase = /^[A-Za-z]:(?:\/|$)/.test(normalizedPath);
   const regex = globToRegex(pattern, ignoreCase);
   if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
-  if (pattern.replace(/\\/g, '/').endsWith('/**')) {
-    return globToRegex(pattern.slice(0, -3), ignoreCase).test(normalizedPath.replace(/\/+$/, ''));
+  if (pattern.endsWith('/**')) {
+    return globToRegex(pattern.slice(0, -3), ignoreCase).test(normalizedPath);
   }
   return false;
 }
 
 function matchesGlobPattern(rawPattern: string, normalizedPath: string, pathBasename: string): boolean {
-  // A folder pattern written with a trailing slash (`~/work/client/`) names the
-  // same folder; kept, it required a slash no checkout path ends with.
-  const pattern = rawPattern.replace(/[\\/]+$/, '') || rawPattern;
+  // Normalize pattern separators and trailing slashes the same way as incoming paths.
+  const pattern = normalizePath(rawPattern);
   if (matchesPattern(pattern, normalizedPath, pathBasename)) return true;
 
   // A path and its realpath name the same checkout. Try the symlink-resolved
@@ -100,7 +106,7 @@ function matchesGlobPattern(rawPattern: string, normalizedPath: string, pathBase
  */
 export function matchesAnyGlob(folderPath: string, patterns: string[]): boolean {
   if (!patterns.length) return false;
-  const normalizedPath = folderPath.replace(/\\/g, '/');
+  const normalizedPath = normalizePath(folderPath);
   const pathBasename = basename(normalizedPath);
   for (const rawPattern of patterns) {
     const pattern = rawPattern.trim();
@@ -122,7 +128,7 @@ export function isProjectExcluded(projectPath: string, exclusionPatterns: string
     return false;
   }
 
-  const normalizedProjectPath = projectPath.replace(/\\/g, '/');
+  const normalizedProjectPath = normalizePath(projectPath);
   const projectBasename = basename(normalizedProjectPath);
 
   const patternList = exclusionPatterns

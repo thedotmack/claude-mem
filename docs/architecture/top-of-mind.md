@@ -32,13 +32,13 @@ shared contract it copies) first and tell the other side.
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | `1` | |
-| `event` | `mark`, `repeat`, `correction`, `miss` | `repeat` and `correction` also carry the whole item state, so one row per write |
+| `event` | `mark`, `repeat`, `correction`, `miss`, `layer3` | `repeat` and `correction` also carry the whole item state, so one row per write. `layer3` is one layer 3 run's record; it adds no item |
 | `event_id` | string (uuid) | Also the write's `sourceEventKey` |
 | `at_epoch` | number | ms |
 | `item_id` | string | See item ids |
 | `kind` | `rule`, `tool`, `how` | `how` is new; older readers skip it |
 | `status` | `on`, `off` | |
-| `set_by` | `owner`, `agent`, `my-rules` | |
+| `set_by` | `owner`, `agent`, `my-rules`, `layer3` | `layer3`: a how node written from the memory observer's observation after a miss (see Layer 3). Callers of the mark route cannot set it. Older readers skip it |
 | `text` | string | One line, ≤ 280 chars |
 | `title` | string or null | A how node's name, e.g. "publish a blog post" |
 | `skill` | string or null | As in version 1 |
@@ -52,6 +52,7 @@ shared contract it copies) first and tell the other side.
 | `import` | `{graph, version, hash}` or null | Set by the import |
 | `job` | string | Miss only: the job in a few words, ≤ 200 chars |
 | `content_session_id`, `prompt_number`, `source_project`, `platform_source` | | Miss only |
+| `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`reobserved`, `learned`, `nothing_found`, `failed`, `turned_off_cap`, `turned_off_sources`), `miss_event_ids`, `tool_use_id` (the re-observation in the observer's queue), `learned_item_id`; a `reobserved` record also has `content_session_id`, `platform_source`, `source_event_ids` and `source_turns`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `tool_use_id` |
 
 ### Item ids
 
@@ -138,8 +139,7 @@ observer project alone.
 | Provider path | Layout |
 |---|---|
 | `claude` | A primed session (`maxTurns: 1`, persisted) forked per prompt: `resume: <head>, forkSession: true, persistSession: false`, the tail as the prompt. Prime, extend and fork share config folder, `cwd`, system text, model, thinking and `promptCacheTtl: '1h'`. No head yet: the short layout as one one-shot, and a prime is scheduled |
-| `openrouter`, `openai-compatible` | Fixed prefix: system message = corpus system text + corpus, user message = tail. OpenRouter also gets body `session_id` = a hash of the corpus head |
-| `cmem` | The short layout (one-line rules, tools and how nodes; no bodies) until the claude-mem-pro follow-up confirms the gateway passes caching |
+| `openrouter`, `openai-compatible`, `cmem` | Fixed prefix: system message = corpus system text + corpus, user message = tail. OpenRouter and the cmem.ai gateway (OpenRouter-shaped; it passes `session_id` through) also get body `session_id` = a hash of the corpus head |
 | `gemini`, `codex` | Nothing per prompt |
 
 ## The answer and the note
@@ -174,6 +174,81 @@ Top of mind for this prompt:
 
 Children are listed by key. "ok thanks", answer `{"matches":[],"miss":""}`:
 `''`, outcome `no_match`, no events.
+
+## Layer 3: re-observe a real miss and write what it finds
+
+When a prompt asked for a job no how node covers, the ask writes one `miss`
+(above). An agent's own `top_of_mind` call that misses, and an agent's own
+memory search (the MCP `search` tool) that finds nothing, write one too. Claude-Mem is an observer: layer 3 hands the missed work to the memory
+observer that is already running, and the observer re-observes it and writes the
+observation. That observation becomes a how node the next question can match.
+Layer 3 makes no model call of its own.
+
+- **Which turn.** The prompt hook's ask names its turn. An agent's miss (its
+  `top_of_mind` call, or a memory search whose answer and transcript archive
+  were both empty, first page only) is filed under the turn in progress in its
+  project: the active session whose user prompt was recorded last, at its
+  current prompt number (`findCurrentTurnSession`). The search's job is the
+  agent's query, private tags stripped and secrets redacted, at most 200
+  characters; never the user's prompt. With no such session (an MCP client
+  without Claude-Mem's hooks) the miss is recorded with no turn and counted as
+  `skipped_no_turn`: there is no archived turn to re-observe.
+- **When.** The summarize ingest calls `onTurnArchived` right after the turn's
+  reply is archived, never awaited (`shared.ts`). The run waits 30 seconds (and
+  again, up to three times, while the session still has observer work), then
+  looks up every miss this device wrote with the turn's session and prompt
+  number, oldest first. "Nothing applies", a timeout and a pulled miss start
+  nothing.
+- **What it hands over.** One page of the work: the missed turn's archived
+  assistant replies and tool events first, then earlier archived turns that
+  match the job's words (each read from just before the event the search
+  matched), at most 16 events and 12,000 characters. Never the user's prompt
+  (it only restates the job) and never an earlier re-observation.
+- **How.** One tool event, `TopOfMindReobserve`, through the observer's own
+  ingest and queue (`ingestObservation`, the path every PostToolUse event
+  takes), filed under the missed turn by its prompt number (never by time, so
+  a late Stop or a later prompt cannot take it). Its tool use id is
+  `top-of-mind-layer3:<job key>:<miss event id>`, so one miss is handed over at
+  most once: the queue's dedupe, the committed-tool-use record and the
+  observation link all refuse it a second time. The observer applies its own
+  rules: the provider the user chose, its quota cooldown, the capture off
+  switch, `<private>` prompts and tags, excluded projects and tools. The event
+  is not archived again and its page is not copied into the `tool_uses`
+  backup; that row keeps only the job, so the observer's observation links back
+  to it. A `reobserved` run record lists the miss.
+- **What it writes.** Once the observer has stored observations for that tool
+  use, a learned how node: `kind: how`, `set_by: layer3`, node
+  `learned-<words>-<6 hex>` from the job's words (the same on every device),
+  `text`/`title` the job, the narrative the observer's own title, narrative and
+  facts (memory and host control tags stripped as the mark route does, secrets
+  redacted), `sources` the observer's observations. Plus a `learned` run
+  record. An answer with no observation closes as `nothing_found`; one still
+  unanswered after a day was lost with the queue (a worker restart) and closes
+  as `failed`. All are ordinary `__top_of_mind__` observations, so they sync
+  like every other top-of-mind row and the corpus appends the node. The answer
+  is looked for once the session's observer work is done, before every run,
+  and at most hourly after any turn's Stop.
+- **Once per miss, no loop.** Every real miss is handed over once; there is no
+  wait between misses of the same job, and a new miss re-learns into the same
+  node. A miss already listed by a run record (a repeated Stop, or the same job
+  earlier in its turn) is never handed over again. A hand-over lists only its
+  own turn's misses, so another turn's miss of the same job is its own.
+  The observer's observation is not a prompt, so it writes no miss. The words
+  never decide that a job is covered: the model's miss does. A node the owner
+  turned off is never re-learned.
+- **Bounded.** At most 30 learned nodes are on; the 31st turns off the one
+  shown longest ago (never an owner node). A learned node whose archived
+  sources are all deleted on the device that learned it is turned off by a
+  check (no observer work) that runs before every run and, at most hourly,
+  after any turn's Stop, even with layer 3 off. An off keeps the row; it does
+  not erase it. Both offs sync. One run at a time, at most 8 turns with a miss queued and 64 waiting;
+  nothing is persisted for replay and nothing runs at startup.
+- **Trusted like any observation.** The node's steps are the memory
+  observer's own observation, so it reads like every other how node, with no
+  label. `status: off` takes a wrong one out.
+- **Telemetry.** `top_of_mind_layer3`: outcome and evidence size. Never the
+  job, the prompt, the steps, an id, a project or a model. The observer's own
+  request is counted where every observer request is.
 
 ## cmem.ai follow-up (claude-mem-pro): "Top of mind reads observation marks"
 

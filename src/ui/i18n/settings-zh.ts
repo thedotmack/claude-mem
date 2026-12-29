@@ -2,7 +2,9 @@ import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../m
 
 export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   "Top of mind": "优先事项",
-  "Before each prompt, check the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "每次提示前，用记忆模型快速调用一次，把你标记为优先事项的规则和工具与提示比对，并加入适用的条目。没有标记任何条目时，不会发起调用。关闭后，每次提示都跳过此检查。",
+  "Before each prompt, check your how-to graph and the rules and tools you marked as top of mind against it with one quick call to your memory model, and add the ones that fit. Nothing is marked, nothing is asked. Turn this off to skip the check on every prompt.": "每次提示前，用记忆模型快速调用一次，把你的操作图以及你标记为优先事项的规则和工具与提示比对，并加入适用的条目。没有标记任何条目时，不会发起调用。关闭后，每次提示都跳过此检查。",
+  "Learn missing how-to steps": "学习缺失的步骤",
+  "When a prompt, or an agent's own top-of-mind check or memory search, asks for a job your how-to graph does not cover, your memory observer re-observes that turn and earlier ones after it ends, and the observation it writes is saved as a how-to node. Turn this off to never re-observe.": "当提示，或智能体自己的优先事项检查或记忆搜索，要求做一件你的操作图没有覆盖的工作时，在该轮结束后由你的记忆观察者重新观察这一轮和之前的轮次，并把它写下的观察保存为操作节点。关闭后不再重新观察。",
   'Pause repository recall': '暂停代码仓库召回',
   'Stop adding local paths and symbols to model prompts. Indexing continues. Enroll folders with claude-mem repo-index setup or stop maintenance with claude-mem repo-index disable.': '停止向模型提示中添加本地路径和符号。索引仍会继续。使用 claude-mem repo-index setup 添加文件夹，或使用 claude-mem repo-index disable 停止维护。',
   'never': '从未',

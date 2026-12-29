@@ -45,6 +45,7 @@ export type SpooledSessionInitPayload = Pick<SessionInitPayload,
   'contentSessionId' | 'platformSource' | 'prompt' | 'nativePromptId' | 'project' | 'projectKeySource' | 'customTitle' | 'cwd'>;
 
 export interface SpooledObservationPayload {
+  unconfirmedCodexPromptId?: string;
   contentSessionId: string;
   platformSource: string;
   /** Preserve missing host attribution separately from the legacy DB default. */
@@ -72,6 +73,7 @@ export interface SpooledObservationPayload {
 }
 
 export interface SpooledSummarizePayload {
+  unconfirmedCodexPromptId?: string;
   transcriptTurn?: import('./archived-turn.js').TranscriptTurn;
   contentSessionId: string;
   platformSource: string;

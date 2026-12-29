@@ -392,6 +392,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Create a key under Settings > API Keys at console.gmicloud.ai. Use the exact model ID, including the vendor prefix and capitalization.',
   },
   {
+    id: 'wafer',
+    label: 'Wafer (wafer.ai)',
+    baseUrl: 'https://pass.wafer.ai/v1',
+    defaultModel: 'DeepSeek-V4.1-Flash',
+    requiresApiKey: true,
+    hint: 'Create a key at app.wafer.ai. GET https://pass.wafer.ai/v1/models lists the model IDs and needs no key. Observer inputs are sent to a hosted service.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',

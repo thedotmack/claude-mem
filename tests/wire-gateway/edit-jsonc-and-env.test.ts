@@ -280,6 +280,29 @@ describe('.env editor', () => {
     expect(patchEnv('N="open\nB=2\n', { delete: ['B'] })).toBe('N="open\n');
   });
 
+  it('unquotes backtick-quoted values and quotes values containing backticks', () => {
+    expect(readEnvValue(encoder.encode('GOOGLE_GEMINI_BASE_URL=`http://127.0.0.1:37677/r/gemini`\n'), 'GOOGLE_GEMINI_BASE_URL'))
+      .toBe('http://127.0.0.1:37677/r/gemini');
+    expect(readEnvValue(encoder.encode('NOTE=`hello # world` # comment\n'), 'NOTE')).toBe('hello # world');
+    expect(readEnvValue(encoder.encode('NOTE=`first # line\nsecond line` # comment\n'), 'NOTE')).toBe('first # line\nsecond line');
+    expect(readEnvValue(encoder.encode('NOTE=`a\\b`\n'), 'NOTE')).toBe('a\\b');
+    expect(readEnvValue(encoder.encode('NOTE=`open\n'), 'NOTE')).toBe('open');
+    const written = patchEnv('', { set: [{ key: 'A', value: '`foo' }, { key: 'B', value: "`it's`" }] });
+    expect(written).toBe("A='`foo'\nB=\"`it's`\"\n");
+    expect(readEnvValue(encoder.encode(written), 'A')).toBe('`foo');
+    expect(readEnvValue(encoder.encode(written), 'B')).toBe("`it's`");
+  });
+
+  it('unescapes double-quoted values containing literal newlines or tabs', () => {
+    expect(readEnvValue(encoder.encode('NOTE="say \\"hi\\"\\\\ok\nline2"\n'), 'NOTE')).toBe('say "hi"\\ok\nline2');
+    expect(readEnvValue(encoder.encode('NOTE="literal \\\\n and\nreal newline"\n'), 'NOTE')).toBe('literal \\n and\nreal newline');
+    expect(readEnvValue(encoder.encode('NOTE="escaped \\n and\nreal newline"\n'), 'NOTE')).toBe('escaped \n and\nreal newline');
+    expect(readEnvValue(encoder.encode('NOTE="a\t\\"b\\""\n'), 'NOTE')).toBe('a\t"b"');
+    expect(readEnvValue(encoder.encode('NOTE="path\\\\to\\\\file"\n'), 'NOTE')).toBe('path\\to\\file');
+    expect(readEnvValue(encoder.encode('NOTE="bad \\q escape"\n'), 'NOTE')).toBe('bad \\q escape');
+    expect(readEnvValue(encoder.encode('NOTE="a\\\nb"\n'), 'NOTE')).toBe('a\\\nb');
+  });
+
   it('deleting every key leaves an empty document (disconnect removes the file only when connect created it)', () => {
     // The removal itself is the wiring engine's (file.createdByConnect && isEmptyConfigDocument), covered by
     // the gemini-cli "No .env yet" round trip in wiring-descriptors.test.ts.

@@ -22,7 +22,7 @@ export function proTrialUrl(source: ProPromoSource): string {
   return `${PRO_TRIAL_URL}?from=${source}`;
 }
 
-export const PRO_TRIAL_PITCH = `${PRO_TRIAL_LABEL}. No card required. $12/month if you choose to continue.`;
+export const PRO_TRIAL_PITCH = `${PRO_TRIAL_LABEL}, then $12/month. Cancel anytime.`;
 
 /**
  * One-line pitch + link, for plain-text surfaces (hook banners, welcome hint).

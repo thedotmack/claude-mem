@@ -247,7 +247,7 @@ describe('standalone Cloud Sync installer contract', () => {
       const output = decoder.decode(run.stdout) + decoder.decode(run.stderr);
       expect(run.exitCode, output).toBe(0);
       expect(output).toContain('__ENROLLMENT__={"plan":"pro","memory":null}');
-      expect(output).toContain('Cloud Sync connected through your CMEM Pro plan.');
+      expect(output).toContain('Device approved for Cloud Sync through your CMEM Pro plan.');
       expect(output).not.toMatch(/CMEM Pro .*active\./);
       expect(output).not.toContain('HOSTED_MEMORY_KEY_MUST_NOT_BE_WRITTEN');
       const settings = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf-8'));

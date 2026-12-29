@@ -102,18 +102,32 @@ describe('what a fold may not lose', () => {
       'Another Claude session sent a message while you were working:', 'UserPromptSubmit hook additional context:', 'Contents of /work/api/CLAUDE.md:',
     ]) {
       const beside = `<system-reminder>\n${wrapper}\nuse tabs\n</system-reminder>`;
-      expect(textsLost([said(text(context), text('go')), said(result, text(beside))], [said(text('go'))])).toEqual([context, beside]);
+      expect(textsLost([said(text(context), text('go')), said(result, text(beside))], [said(text('go'))], [])).toEqual([context, beside]);
     }
   });
 
+  it('finds the words Claude Code wrote into a tool result, and not what the tool printed', () => {
+    const steer = '<system-reminder>\nThe user sent a new message while you were working:\nuse tabs\n</system-reminder>';
+    const printed = 'line 1\n<system-reminder>from a file</system-reminder>';
+    const withResult = (content: unknown) => [said({ ...result, content })];
+    const listed = (output: string) => [{ ...results(['a']), toolResults: [{ tool_use_id: 'a', text: output }] }];
+    expect(textsLost(withResult(`${printed}\n\n${steer}`), [], listed(printed))).toEqual([steer]);
+    expect(textsLost(withResult([{ type: 'text', text: printed }, { type: 'text', text: steer }]), [], listed(printed))).toEqual([steer]);
+    expect(textsLost(withResult(`(no output)\n\n${steer}`), [], listed(''))).toEqual([steer]);
+    expect(textsLost(withResult(printed), [], listed(printed))).toEqual([]);
+    const picture = { type: 'image', source: {} };
+    expect(holdsMediaBesideToolResults(withResult([picture, { type: 'text', text: steer }]), listed(''))).toBe(true);
+    expect(holdsMediaBesideToolResults(withResult([picture]), listed(''))).toBe(false);
+  });
+
   it('finds nothing when all of it is still there, joined or not', () => {
-    expect(textsLost([said(text(context), text('go'))], [{ role: 'user', content: `${context}\ngo` }])).toEqual([]);
-    expect(textsLost([said(result), { role: 'assistant', content: 'words' }], [])).toEqual([]);
+    expect(textsLost([said(text(context), text('go'))], [{ role: 'user', content: `${context}\ngo` }], [])).toEqual([]);
+    expect(textsLost([said(result), { role: 'assistant', content: 'words' }], [], [])).toEqual([]);
   });
 
   it('knows a picture sent while Claude worked, which a mod cannot put back', () => {
     const picture = { type: 'image', source: {} };
-    expect(holdsMediaBesideToolResults([said(result, text('like this'), picture)])).toBe(true);
-    expect(holdsMediaBesideToolResults([said(text('like this'), picture), said({ ...result, content: [picture] })])).toBe(false);
+    expect(holdsMediaBesideToolResults([said(result, text('like this'), picture)], [])).toBe(true);
+    expect(holdsMediaBesideToolResults([said(text('like this'), picture), said({ ...result, content: [picture] })], [])).toBe(false);
   });
 });

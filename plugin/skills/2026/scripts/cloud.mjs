@@ -10,8 +10,8 @@ import { join } from 'node:path';
 export const JOURNEYS = Object.freeze({
   none: null,
   offer: ['cloud', 'Bring your memory <span>everywhere.</span>', 'Start my free 30-day trial',
-    'No credit card required. No automatic charges.',
-    '$12/month if you opt in. Already on a trial? Sign in to connect.'],
+    '30 days free, then $12/month. Cancel anytime.',
+    'Already on a trial? Sign in to connect.'],
   options: ['cloud', 'One memory. <span>Across your agents.</span>', 'Explore Cloud Sync',
     'Sign in to check your free trial eligibility or connect an existing plan.'],
   connect: ['laptop', 'Pick up where you left off.', 'Connect another agent',

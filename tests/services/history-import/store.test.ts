@@ -49,6 +49,22 @@ describe('historical observation storage', () => {
     expect(sessions.db.query('SELECT count(*) AS n FROM observations').get()).toEqual({ n: 0 });
   });
 
+  it('opens the turn\'s own session for its observer request, and none for a turn before a deletion', () => {
+    const anchor = replay.anchor(source(1000))!;
+    expect(sessions.db.query('SELECT id, status, started_at_epoch, completed_at_epoch FROM sdk_sessions').all())
+      .toEqual([{ id: anchor, status: 'completed', started_at_epoch: 1000, completed_at_epoch: 1000 }]);
+    // The commit saves into the same row.
+    const saved = replay.commit(source(1000), [result], 'observer-model');
+    expect(sessions.db.query('SELECT s.id FROM observations o JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id WHERE o.id = ?')
+      .get(saved.ids[0])).toEqual({ id: anchor });
+    const session = sessions.db.query<{ platform_source: string; content_session_id: string; memory_session_id: string }, []>(
+      'SELECT platform_source, content_session_id, memory_session_id FROM sdk_sessions').get()!;
+    sessions.markSessionDeleted(session.platform_source, session.content_session_id, session.memory_session_id);
+    sessions.db.run('DELETE FROM sdk_sessions');
+    expect(replay.anchor(source(2000))).toBeNull();
+    expect(sessions.db.query('SELECT count(*) AS n FROM sdk_sessions').get()).toEqual({ n: 0 });
+  });
+
   it('rolls back rows and receipts together when the final receipt cannot be committed', () => {
     sessions.db.run(`CREATE TRIGGER fail_receipt BEFORE INSERT ON history_replay_receipts
       BEGIN SELECT RAISE(ABORT, 'rejected'); END`);
@@ -96,7 +112,7 @@ describe('historical observation storage', () => {
         const sessions = new SessionStore(path);
         try { new HistoryReplayStore(sessions).commit(JSON.parse(unit), [JSON.parse(observation)], 'local-model'); }
         finally { sessions.close(); }
-      `, path, JSON.stringify(source(1000)), JSON.stringify(result)]);
+      `, path, JSON.stringify(source(1000)), JSON.stringify(result)], { env: process.env });
       expect(child.exitCode).toBe(0);
       expect(indexer.progress()).toMatchObject({ indexed: 0, total: 1 });
       const deadline = performance.now() + 1_000;

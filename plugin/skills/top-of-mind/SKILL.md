@@ -46,7 +46,14 @@ A how node needs no observation: it is its own record. Every step that is on is 
 
 ## The note on a prompt
 
-When a prompt asks for a job in the graph, the note names the job, its first step, and the choices under it, each with an `Open: top-of-mind:<node>` link. Pass that link to `get_observations` to read the full steps. When a prompt asks for a job the graph does not cover, nothing is shown and Claude-Mem records a miss, so the gap shows up in the list without a mark.
+When a prompt asks for a job in the graph, the note names the job, its first step, and the choices under it, each with an `Open: top-of-mind:<node>` link. Pass that link to `get_observations` to read the full steps. When a prompt asks for a job the graph does not cover, nothing is shown and Claude-Mem records a miss.
+
+## Learned steps
+
+A miss is a prompt that asked for a job the graph does not cover, a `top_of_mind` call of yours that found no step for its job, or a memory search of yours that found nothing. After the turn it happened in, Claude-Mem's memory observer re-observes that turn and earlier ones in the background, through its normal queue, and the observation it writes is saved as a how node. The next prompt for that job can be answered from it.
+
+- **Turn it off** when the steps are wrong: mark it with `status: "off"`. It is never learned again unless they turn it back on.
+- Marking it again with `top_of_mind_mark` (`kind: "how"`, its `node`) records a repeat, as for any node.
 
 ## Importing a graph
 

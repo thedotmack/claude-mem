@@ -27,6 +27,15 @@ describe('syncStatusLine', () => {
     expect(syncStatusLine('teambrain_seat', false, null, now)).toBeNull();
   });
 
+  it('does not present prompt or workspace traffic as a saved memory', () => {
+    const line = syncStatusLine('cloud_sync', true, bar(account({ memories: 0, devices: 1 }), { lastSyncAt: now }), now);
+    expect(line).toContain('Waiting for a saved memory');
+    expect(line).not.toContain('synced just now');
+    expect(line).toContain(addCard);
+    const unknown = syncStatusLine('cloud_sync', true, bar(account({ memories: null })), now);
+    expect(unknown).not.toContain('Waiting for a saved memory');
+  });
+
   it('shows a card-free trial its days, counts and the add-a-card link', () => {
     expect(syncStatusLine('cloud_sync', true, bar(account()), now))
       .toBe(`☁ Cloud Sync trial: 9 days left · 4,210 memories · 2 computers · synced 2 min ago · Add a card, $0 today: ${addCard}`);
@@ -35,7 +44,7 @@ describe('syncStatusLine', () => {
   it('a trial with a card saved asks for nothing but more agents when there is one computer', () => {
     const saved = account({ trial: { endsAt: '2026-12-28T12:00:00Z', cardSaved: true, addCardUrl: null }, devices: 1, actionUrl: null });
     expect(syncStatusLine('cloud_sync', true, bar(saved), now))
-      .toBe(`☁ Cloud Sync trial: 9 days left · 4,210 memories · 1 computer · synced 2 min ago · card saved · Connect your agents: ${CONNECT_AGENTS_URL}`);
+      .toBe(`☁ Cloud Sync trial: 9 days left · 4,210 memories · 1 computer · synced 2 min ago · Connect your agents: ${CONNECT_AGENTS_URL}`);
   });
 
   it('a paid plan on two computers is one quiet line', () => {

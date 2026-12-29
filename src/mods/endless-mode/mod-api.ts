@@ -17,7 +17,7 @@ export interface SessionMessage {
   /** Its text blocks joined; '' when it has none. */
   text: string;
   toolUses: readonly SessionToolUse[];
-  toolResults?: ReadonlyArray<{ tool_use_id: string; [field: string]: unknown }>;
+  toolResults?: ReadonlyArray<{ tool_use_id: string; /** What the tool printed. */ text?: unknown; [field: string]: unknown }>;
   /**
    * Claude Code's own token for the message, there on the messages a
    * `session.compact` hook gets. A message handed back with it stands as
@@ -35,6 +35,8 @@ export interface ApiMessage {
 export interface CompactEvent {
   trigger: string;
   agentId?: string;
+  /** The words after `/compact`. */
+  instructions?: string;
   messages: readonly SessionMessage[];
 }
 
@@ -60,9 +62,12 @@ export interface ModApi {
     surfaces(): Promise<readonly string[]>;
     messages(): Promise<readonly SessionMessage[]>;
     messages(form: { as: 'api' }): Promise<readonly ApiMessage[]>;
-    /** Compacts the conversation between turns; rejects while a turn runs. */
-    compact(): Promise<CompactResult>;
+    info(): Promise<{ state?: { status: string } }>;
     append(input: { message: { type: 'user'; content: Array<{ type: 'text'; text: string }> } }): Promise<unknown>;
+  };
+  command: {
+    /** Runs `/command args` as if the person typed it, once the session is idle; resolves when it is done. */
+    run(input: { command: string; args: string }): Promise<unknown>;
   };
   http: {
     fetch(url: string, init: { method: string; headers: Record<string, string>; body: string; timeoutMs: number }): Promise<HttpAnswer>;
@@ -93,7 +98,7 @@ export interface Registration<E, R> {
 
 export interface On {
   (event: 'turn.complete', matcher: { reason: readonly string[] }, hook: Hook<TurnCompleteEvent, unknown>): Registration<TurnCompleteEvent, unknown>;
-  (event: 'session.compact', matcher: { trigger: 'plugin' }, hook: Hook<CompactEvent, CompactResult>): Registration<CompactEvent, CompactResult>;
+  (event: 'session.compact', matcher: { trigger: 'manual' }, hook: Hook<CompactEvent, CompactResult>): Registration<CompactEvent, CompactResult>;
   (
     event: 'classic.SessionStart',
     matcher: { source: readonly string[] },

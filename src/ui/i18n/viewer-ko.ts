@@ -1,6 +1,6 @@
 export const viewerKo: Record<string, string> = {
   'A gift for Claude-Mem users': 'Claude-Mem 사용자를 위한 선물',
-  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.': '휴대폰에서 Claude가 최근에 수정한 내용을 확인하세요. Cloud Sync와 원격 작업 뷰어를 30일 동안 무료로 사용해 보세요. 신용카드는 필요하지 않습니다.',
+  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer.': '휴대폰에서 Claude가 최근에 수정한 내용을 확인하세요. Cloud Sync와 원격 작업 뷰어를 30일 동안 무료로 사용해 보세요.',
   'Dismiss the Cloud Sync offer': 'Cloud Sync 혜택 닫기',
   'Language': '언어',
   'Could not load sessions: {error}': '세션을 불러오지 못했습니다: {error}',
@@ -21,7 +21,7 @@ export const viewerKo: Record<string, string> = {
   'Show welcome card': '시작 안내 카드 표시',
   'Settings': '설정',
   'Try Cloud Sync free for 30 days': 'Cloud Sync 30일 무료 체험',
-  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': 'Cloud Sync 30일 무료 체험. 카드가 필요 없습니다. 계속 이용하려면 월 12달러입니다.',
+  'Try Cloud Sync free for 30 days, then $12/month. Cancel anytime.': 'Cloud Sync 30일 무료 체험, 이후 월 12달러입니다. 언제든지 취소할 수 있습니다.',
   'TeamBrain: see who on your team is working on what, inside every session': 'TeamBrain: 모든 세션 안에서 팀원 각자가 무엇을 작업 중인지 확인하세요',
   'Memory timeline': '메모리 타임라인',
   'Wire gateway': '와이어 게이트웨이',

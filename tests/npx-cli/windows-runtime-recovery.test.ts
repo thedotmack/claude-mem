@@ -137,3 +137,72 @@ describe('runtime downloads and diagnosis', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+// The published CLI runs on Node, whereas Bun's own fetch already uses the
+// proxy environment. Run the bundle outside the checkout with only loopback
+// servers. No configured proxy or network service is needed on the test host.
+it('routes Node runtime downloads through the configured proxy and honors NO_PROXY', () => {
+  const root = mkdtempSync(join(tmpdir(), 'runtime proxy '));
+  try {
+    const runner = join(root, 'download.mjs');
+    buildSync({
+      stdin: {
+        resolveDir: process.cwd(),
+        contents: `
+          import assert from 'node:assert/strict';
+          import { createServer } from 'node:http';
+          import { once } from 'node:events';
+          import { downloadRuntimeAsset } from './src/npx-cli/install/setup-runtime.ts';
+          const listen = async server => {
+            server.listen(0, '127.0.0.1');
+            await once(server, 'listening');
+            return 'http://127.0.0.1:' + server.address().port;
+          };
+          const origin = createServer((req, res) => res.end('direct'));
+          const proxy = createServer();
+          const destinations = [];
+          proxy.on('connect', (req, socket) => {
+            destinations.push(req.url);
+            socket.end('HTTP/1.1 407 Proxy Authentication Required\\r\\nContent-Length: 0\\r\\n\\r\\n');
+          });
+          try {
+            const endpoint = await listen(origin);
+            const proxyURL = await listen(proxy);
+            const download = () => downloadRuntimeAsset('https://127.0.0.1:' + origin.address().port + '/bun.zip', 3000);
+            for (const variable of ['HTTPS_PROXY', 'http_proxy']) {
+              process.env[variable] = proxyURL;
+              await assert.rejects(download());
+              assert.equal(destinations.pop(), '127.0.0.1:' + origin.address().port);
+              delete process.env[variable];
+            }
+            process.env.HTTP_PROXY = proxyURL;
+            process.env.NO_PROXY = '127.0.0.1';
+            assert.equal((await downloadRuntimeAsset(endpoint, 3000)).toString(), 'direct');
+            assert.equal(destinations.length, 0);
+            delete process.env.NO_PROXY;
+            process.env.HTTP_PROXY = 'http://user:private-value@invalid:bad-port';
+            await assert.rejects(downloadRuntimeAsset(endpoint, 3000), error => {
+              assert.match(error.message, /proxy/i);
+              return !String(error.stack).includes('private-value');
+            });
+            assert.equal((await (await fetch(endpoint)).text()), 'direct');
+          } finally {
+            origin.closeAllConnections();
+            origin.close();
+            proxy.close();
+          }
+        `,
+      },
+      platform: 'node', format: 'esm', bundle: true, minify: true, external: ['bun:sqlite'], outfile: runner,
+      banner: { js: 'import { createRequire as makeRequire } from "node:module"; const require = makeRequire(import.meta.url);' },
+    });
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/^(?:https?_proxy|all_proxy|no_proxy|node_use_env_proxy|node_options)$/i.test(key)));
+    const result = spawnSync('node', [runner], { cwd: root, env, encoding: 'utf8', timeout: 15000 });
+    expect({ status: result.status, error: result.error, stderr: result.stderr }).toEqual({
+      status: 0, error: undefined, stderr: '',
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);

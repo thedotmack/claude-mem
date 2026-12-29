@@ -42,6 +42,8 @@ const DAILY_ROLLUP_EVENTS = new Set([
   'top_of_mind_asked',
   // A corpus sync follows marks; summed per action and outcome per day.
   'top_of_mind_corpus',
+  // One per layer 3 decision after a miss; summed per outcome per day.
+  'top_of_mind_layer3',
 ]);
 
 /**
@@ -57,6 +59,7 @@ const ROLLUP_SPLIT: Record<string, readonly string[]> = {
   // Per path and provider too, so each path's tokens and cache reads keep their own daily sums.
   top_of_mind_asked: ['outcome', 'ask_path', 'provider'],
   top_of_mind_corpus: ['corpus_action', 'outcome'],
+  top_of_mind_layer3: ['outcome'],
 };
 
 const DAILY_LIFECYCLE_EVENTS = new Set(['worker_started', 'worker_stopped']);

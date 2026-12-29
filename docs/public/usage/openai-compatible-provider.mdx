@@ -150,6 +150,7 @@ endpoint or model you pinned yourself.
 | `haryai` | `https://api.haryai.com/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `gmicloud` | `https://api.gmi-serving.com/v1` | yes |
+| `wafer` | `https://pass.wafer.ai/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `qwencloud` | `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
@@ -1288,6 +1289,56 @@ discards inputs after categorization unless you opt into prompt logging.
 Upstream model providers may retain inputs or use them for training. Review
 the [privacy policy](https://www.gmicloud.ai/en/legal/privacy) and the selected
 model's terms before sending sensitive data.
+
+## Wafer
+
+This preset sends observer inputs, which may include code and tool results,
+to [Wafer](https://docs.wafer.ai/serverless) at `https://pass.wafer.ai/v1`.
+The [terms](https://www.wafer.ai/terms) name Wafer, Inc. as the company
+offering the service and specify the laws of the State of Delaware, USA.
+
+Wafer's [Zero Data Retention page](https://docs.wafer.ai/serverless/zero-data-retention)
+says:
+
+- Every Wafer Serverless request uses Zero Data Retention (ZDR) by default,
+  with no header required. No header or account setting is needed to get ZDR,
+  and no setting turns it off.
+- ZDR applies to the content of requests and responses: messages, system
+  prompts, tool definitions and tool results, images, video, audio and the
+  model's output.
+- Requests to `https://pass.wafer.ai` pass through a Cloudflare Worker that
+  inspects and buffers the request body in memory for model routing and
+  retries, and never logs or persists request or response content to disk.
+- Wafer keeps request metadata, such as the model, token counts, cost,
+  latency, status and routing details, together with account and network
+  details such as the API key's ID and the IP address.
+- Wafer's inference servers and request routers keep recent prompt prefixes
+  in caches held in GPU and server memory. These caches aren't saved to files
+  or databases, and an entry can remain in memory for a time after its
+  request completes.
+- Serverless requests are served only by Wafer-run model deployments. Wafer
+  doesn't send them to another inference provider.
+
+Review that page and the [security page](https://www.wafer.ai/security)
+before the first request if your project requires it.
+
+Sign in at [app.wafer.ai](https://app.wafer.ai) to add credits and create an
+API key. Keep it in your local settings. Observer requests can incur charges.
+The preset uses `DeepSeek-V4.1-Flash` unless you specify another model.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "wafer",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Wafer API key>"
+}
+```
+
+When switching from another preset, clear any previous explicit base URL
+and model override. To choose a different model, open
+`https://pass.wafer.ai/v1/models`, which is public and needs no key, and set
+`CLAUDE_MEM_OPENAI_COMPAT_MODEL` to a model's `id`. Every model in the list
+supports `/v1/chat/completions`.
 
 ## QwenCloud
 

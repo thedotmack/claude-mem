@@ -28,12 +28,13 @@ import { telemetryBuffer } from '../../telemetry/buffer.js';
 import { observerUsageLogFields } from '../observer-usage.js';
 import {
   AMBIGUOUS_QUOTA_MESSAGE,
+  CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE,
   CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
   CLAUDE_LOGIN_UNREADABLE_CODE,
   recordObserverFailure,
   type ObserverQuotaReason,
 } from '../../../shared/observer-health.js';
-import { MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX } from '../../../shared/oauth-token.js';
+import { MACOS_CONNECTION_LOST_REASON, MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX } from '../../../shared/oauth-token.js';
 import { explainQuotaAbort, globalRateLimitStore } from '../RateLimitStore.js';
 import {
   CODEX_CLI_SETUP_REMEDIATION,
@@ -567,12 +568,13 @@ export async function startGeneratorWithProvider(
       // help a user whose terminal is already signed in to another profile.
       const unreadableLoginReason = session.unusableClaudeLoginReason ?? null;
       const isMacOsKeychainFailure = unreadableLoginReason?.includes(MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX) ?? false;
+      const isMacOsConnectionLost = unreadableLoginReason?.includes(MACOS_CONNECTION_LOST_REASON) ?? false;
       if (reason === 'auth:observer_text' && provider === 'claude' && !failureBooked) {
         recordObserverFailure(provider, unreadableLoginReason ? (isMacOsKeychainFailure ? {
           message: `claude-mem could not read your Claude Code login: ${unreadableLoginReason}`,
           kind: 'auth_invalid',
-          code: CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
-          action: 'If `claude auth status` says you are logged in, run `npx claude-mem restart` so the worker regains macOS keychain access. If you are logged out, run /login',
+          code: isMacOsConnectionLost ? CLAUDE_KEYCHAIN_CONNECTION_LOST_CODE : CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
+          action: isMacOsConnectionLost ? 'Run `npx claude-mem stop`, then `npx claude-mem start`' : 'If `claude auth status` says you are logged in, run `npx claude-mem restart` so the worker regains macOS keychain access. If you are logged out, run /login',
         } : {
           message: `claude-mem could not read your Claude Code login: ${unreadableLoginReason}`,
           kind: 'auth_invalid',

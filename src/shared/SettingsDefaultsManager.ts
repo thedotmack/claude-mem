@@ -436,6 +436,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_RULES_INJECT_MODE: string;
   CLAUDE_MEM_RULES_STATIC_MAX_CHARS: string;
   CLAUDE_MEM_TOP_OF_MIND: string;
+  CLAUDE_MEM_TOP_OF_MIND_LAYER3: string;
   CLAUDE_MEM_TIER_ROUTING_ENABLED: string;
   CLAUDE_MEM_TIER_SIMPLE_MODEL: string;
   CLAUDE_MEM_TIER_SUMMARY_MODEL: string;
@@ -578,6 +579,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_GBRAIN_ENABLED: string;
   CLAUDE_MEM_GBRAIN_BIN: string;
   CLAUDE_MEM_GBRAIN_SLUG_PREFIX: string;
+  CLAUDE_MEM_PERSONAL_AI_DIR: string;
   CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: string;
   CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS: string;
   CLAUDE_MEM_GROK_BOT_INJECT_TIER: string;
@@ -858,7 +860,8 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: '',
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: '',
     CLAUDE_MEM_RULES_INJECT_MODE: 'file',            // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
-    CLAUDE_MEM_TOP_OF_MIND: 'true',                  // Each prompt: one model call checks the marked rules and tools (top of mind) against it; 'false' = no hook step, no call. Nothing marked = no call either way
+    CLAUDE_MEM_TOP_OF_MIND: 'true',                  // Each prompt: one model call checks the how-to graph and the marked rules and tools (top of mind) against it; 'false' = no hook step, no call. Nothing marked = no call either way
+    CLAUDE_MEM_TOP_OF_MIND_LAYER3: 'true',           // After a turn with a miss (its prompt, an agent's own top_of_mind call or an agent's empty memory search asked for a job no how-to node covers): the memory observer re-observes the turn and earlier archived turns through its own queue, and its observation is saved as a how-to node. 'false' = never
     CLAUDE_MEM_RULES_STATIC_MAX_CHARS: '',           // 'smart' only: the person's own cap on the session-start rules. Empty = only the 10,000-character block limit
     CLAUDE_MEM_TIER_ROUTING_ENABLED: 'true',         // Route observations to models by complexity
     CLAUDE_MEM_TIER_SIMPLE_MODEL: 'haiku', // Portable tier alias — works across Direct API, Bedrock, Vertex, Azure (see #1463)
@@ -1003,6 +1006,10 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_GBRAIN_ENABLED: 'false',
     CLAUDE_MEM_GBRAIN_BIN: 'gbrain',
     CLAUDE_MEM_GBRAIN_SLUG_PREFIX: 'claude-mem',
+    // The owner's personal AI folder (src/services/personal-ai/folder.ts).
+    // Empty means ~/personal-ai. File/env only: it decides where files about
+    // the owner's life are written and read.
+    CLAUDE_MEM_PERSONAL_AI_DIR: '',
     // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
     // observations land. Default on; no-op when no Grok Bot seats exist.
     CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'true',

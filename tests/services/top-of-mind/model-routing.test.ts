@@ -132,7 +132,7 @@ describe('the API path with a corpus', () => {
     expect(bodies[0].response_format.json_schema.schema.properties.miss).toEqual({ type: 'string' });
   });
 
-  it('keeps the cmem gateway on the short layout: it is OpenRouter at a cmem.ai URL', () => {
+  it('names the cmem gateway: it is OpenRouter at a cmem.ai URL, asked the same corpus layout', () => {
     expect(isTopOfMindGatewayTarget('openrouter', { provider: 'openrouter', url: 'https://cmem.ai/api/inference/v1/chat/completions' })).toBe(true);
     expect(isTopOfMindGatewayTarget('cmem', { provider: 'openrouter', url: 'https://openrouter.ai/api/v1/chat/completions' })).toBe(true);
     expect(isTopOfMindGatewayTarget('openrouter', { provider: 'openrouter', url: 'https://openrouter.ai/api/v1/chat/completions' })).toBe(false);

@@ -361,6 +361,11 @@ function serializedByteLength(value: unknown): number {
 function clipOversizedValue(value: unknown, depth = 0): unknown {
   if (depth > MAX_WALK_DEPTH) return value;
   if (typeof value === 'string' && Buffer.byteLength(value) > OVERSIZE_STRING_BYTES) {
+    // A multibyte string can exceed the byte bound while fitting inside the
+    // head+tail character budget; slicing it would overlap and duplicate
+    // content instead of eliding any. Leave it whole: the final field clip
+    // in boundObservationDispatch still guarantees the event cap.
+    if (value.length <= 2 * OVERSIZE_STRING_KEPT_CHARS) return value;
     return value.slice(0, OVERSIZE_STRING_KEPT_CHARS) + OVERSIZE_MARKER + value.slice(-OVERSIZE_STRING_KEPT_CHARS);
   }
   if (Array.isArray(value)) return value.slice(0, OVERSIZE_MAX_ENTRIES).map(entry => clipOversizedValue(entry, depth + 1));
@@ -370,8 +375,15 @@ function clipOversizedValue(value: unknown, depth = 0): unknown {
   return value;
 }
 
-function clipSerializedField(value: unknown): string {
+function clipSerializedField(value: unknown): unknown {
   const text = JSON.stringify(value) ?? '';
+  // Only clip a field that actually exceeds the head+tail budget. A smaller
+  // field (the usual small tool_input beside a huge tool_response) would
+  // otherwise be duplicated whole around a false elision marker, and a
+  // field between the kept size and twice it would grow from the overlap.
+  // Returning it unchanged still bounds the event: each field is then at
+  // most twice OVERSIZE_FIELD_KEPT_CHARS of JSON, far under the cap.
+  if (text.length <= 2 * OVERSIZE_FIELD_KEPT_CHARS) return value;
   return text.slice(0, OVERSIZE_FIELD_KEPT_CHARS) + OVERSIZE_MARKER + text.slice(-OVERSIZE_FIELD_KEPT_CHARS);
 }
 

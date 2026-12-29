@@ -458,7 +458,7 @@ async function run(dir) {
     assert.equal(await thread.isVisible(), true);
     await page.setViewportSize({ width: 1440, height: 900 });
     await visibility(context, popup, readFileSync(join(dir, 'replica.html'), 'utf8'));
-    console.log('PASS popup recap links to the attributed no-card trial');
+    console.log('PASS popup recap links to the attributed trial');
     let reference;
     for (const name of ['free', 'titles', 'trial', 'waiting', 'connected', 'replica']) {
       await page.goto(file(dir, name));
@@ -479,8 +479,8 @@ async function run(dir) {
         assert.match(await page.locator('.score').innerText(), /240 memories/);
         assert.doesNotMatch(text, /across computers/i);
         assert.match(text, /Start my free 30-day trial/);
-        assert.match(text, /No credit card required\. No automatic charges\./);
-        assert.match(text, /\$12\/month if you opt in/);
+        assert.match(text, /30 days free, then \$12\/month\. Cancel anytime\./);
+        assert.doesNotMatch(text, /credit card|opt in/i);
         assert.match(text, /Already on a trial/);
         assert.equal(await page.locator('#story .primary').getAttribute('data-action'), 'cloud');
         assert.equal(await page.locator('[data-action=export].secondary').count(), 1);
@@ -499,7 +499,7 @@ async function run(dir) {
       if (name === 'trial') assert.match(text, /Connect another agent/);
       if (name === 'waiting') assert.match(text, /Sign in to check your plan and device sync status/);
       if (name === 'trial' || name === 'connected' || name === 'waiting') {
-        assert.doesNotMatch(text, /Start my free 30-day trial|No automatic charges|Bring your memory everywhere/);
+        assert.doesNotMatch(text, /Start my free 30-day trial|30 days free|Bring your memory everywhere/);
         assert.equal(await page.locator('[data-action=export].primary').count(), 1);
       }
       const link = page.locator('[data-action=cloud][data-cloud=handoff]');

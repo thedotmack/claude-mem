@@ -95,5 +95,6 @@ The parent supplies stable output-protocol fields that remain domain-neutral, in
 - `email-investigation`: entities, relationships, evidence, anomalies, and conclusions.
 - `group-chat`: what a group chat decided, promised, asked for and shared, with who said it.
 - `gbrain`: people, companies, projects, meetings, decisions, ideas and facts from GBrain pages, each citing its slug.
+- `personal-ai`: one person's preferences, people, moments and stories, each with the date it was true and how it is known.
 
 Remix a close mode instead of duplicating it. Never overwrite a bundled ID.

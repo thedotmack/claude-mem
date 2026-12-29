@@ -11,6 +11,7 @@
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import {
   TOP_OF_MIND_MISS_JOB_MAX_CHARS, topOfMindLine, topOfMindNodeLink, topOfMindNodeTitle, type RankedTopOfMindItem, type TopOfMindKind,
+  type TopOfMindSetBy,
 } from './top-of-mind.js';
 
 export const TOP_OF_MIND_SYSTEM_PROMPT = "You check a short list of the user's standing rules and tools against their new prompt. Reply with JSON only, in this shape: {\"matches\":[{\"id\":\"<item id>\",\"fit\":<0-100>}]}. Include an item only if it clearly applies to this prompt. For a rule, fit is how sure you are it applies. For a tool, fit is how sure you are it is the right tool for this job. If nothing applies, reply {\"matches\":[]}. Items marked [how] are jobs and steps of the user's how-to graph: for one, fit is how sure you are the prompt asks for that job. When the prompt asks for a job and no [how] item covers it, also add \"miss\":\"<the job in a few words>\"; a question, a thank-you or chat is not a job.";
@@ -116,7 +117,7 @@ export const TOP_OF_MIND_NOTE_MAX_CHILDREN = 7;
 /** One how block keeps to about this many characters before the whole-note cap. */
 export const TOP_OF_MIND_NOTE_BLOCK_MAX_CHARS = 1_500;
 
-type GraphItem = Pick<RankedTopOfMindItem, 'itemId' | 'kind' | 'text' | 'skill' | 'title' | 'node' | 'parent' | 'links'>;
+type GraphItem = Pick<RankedTopOfMindItem, 'itemId' | 'kind' | 'text' | 'skill' | 'title' | 'node' | 'parent' | 'links'> & { setBy?: TopOfMindSetBy };
 
 export interface TopOfMindCorpusMatch<T> {
   item: T;

@@ -34,9 +34,17 @@ export class IncompleteObserverOutputError extends Error {
   override name = 'IncompleteObserverOutputError';
 }
 
+/** A chat import message that is safe to show: it holds no transcript or provider text. */
+export class ChatImportError extends Error {
+  override name = 'ChatImportError';
+}
+
+/** Token counts one answer reported, when the runner reports them. */
+export interface ChatObserverUsage { inputTokens?: number; outputTokens?: number }
+
 export interface ChatObserver {
   model: string;
-  observe(system: string, evidence: string, format?: object): Promise<string>;
+  observe(system: string, evidence: string, format?: object, onUsage?: (usage: ChatObserverUsage) => void): Promise<string>;
 }
 
 export function conversationKey(chat: Pick<HistoricalChat, 'source' | 'id'>): string {
@@ -89,9 +97,14 @@ const QUOTE_BLOCK = /<source_quote\s*>([\s\S]*?)<\/source_quote\s*>/gi;
 const ID_BLOCK = /<source_id\s*>([\s\S]*?)<\/source_id\s*>/gi;
 const TYPE_BLOCK = /<type\s*>([\s\S]*?)<\/type\s*>/gi;
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+// Prompt budget for one observer request: the system text (about 1,500 characters), 4 previous
+// turns of 1,200, the current turn of 8,000, its passages (which repeat at most that turn's text)
+// and 8 remembered titles total about 23,000 characters, about 5,800 tokens at the repository's
+// 4-characters-per-token estimate.
+//
 // What an excerpt is: a quote of a few sentences, not a copy of the message. 320 graphemes
 // (2 KiB of UTF-8) is about three sentences, and it bounds each passage's share of the
-// prompt budget stated at NUM_CTX in local-observer.ts.
+// prompt budget.
 const MAX_EXCERPT_GRAPHEMES = 320;
 const MAX_EXCERPT_BYTES = 2048;
 // A title is a one-line label; the whole excerpt is saved in facts, and a shortened title ends
@@ -100,11 +113,11 @@ const MAX_EXCERPT_BYTES = 2048;
 const MAX_TITLE_EXCERPT_GRAPHEMES = 76;
 
 const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
-// Prompt budget (see NUM_CTX in local-observer.ts): 32 choices of at most 320 graphemes, and the
+// Prompt budget (above): 32 choices of at most 320 graphemes, and the
 // passages only repeat the current turn's own text. A longer turn offers its first and last 16;
 // its full text is still current.text, and a <source_quote> can cite any of it.
 const MAX_PASSAGES = 32;
-// Prompt budget, stated at NUM_CTX in local-observer.ts. Older context only resolves references.
+// Prompt budget (above). Older context only resolves references.
 const CURRENT_TURN_CHARS = 8_000;
 const PREVIOUS_TURN_CHARS = 1_200;
 const PREVIOUS_TURNS = 4;
@@ -205,12 +218,15 @@ function replayUnit(chat: HistoricalChat, project: string, message: HistoricalMe
   };
 }
 
-/** Per-conversation reconstruction boundary: preceding turns and completed memories, then the one new event. */
+/**
+ * Per-conversation reconstruction boundary: preceding turns and completed memories, then the one new event.
+ * observerFor gives the observer for one turn that needs a model call (the person's own Claude-Mem
+ * observer, see import-apply.ts), or null when nothing from that turn could be saved, so nothing is sent.
+ */
 export async function replayHistoricalChats(chats: HistoricalChat[], store: ReplayStore,
-  observerForRun: () => Promise<ChatObserver>, mode: ModeConfig, limit: number,
+  observerFor: (unit: ReplayUnit) => Promise<ChatObserver | null>, mode: ModeConfig, limit: number,
   report: (unit: ReplayUnit, receipt: ReplayReceipt) => void, excludedProjects = '') {
   const system = historicalObserverInstructions(mode);
-  let observer: ChatObserver | undefined;
   let turnNumber = 0;
   let calls = 0, stored = 0, existing = 0, skipped = 0, unverified = 0;
   const projects = new Map<HistoricalChat, string>();
@@ -235,7 +251,7 @@ export async function replayHistoricalChats(chats: HistoricalChat[], store: Repl
       if (project !== chat.project && isProjectExcluded(project, excludedProjects)) { skipped++; continue; }
       // The digest covers the turn as recorded, so one imported before is still recognized.
       const unit = replayUnit(chat, project, message, recorded);
-      // Prompt budget (see NUM_CTX in local-observer.ts): 8,000 characters of the current turn, 1,200 of each
+      // Prompt budget (above): 8,000 characters of the current turn, 1,200 of each
       // of the 4 previous turns, and the 8 latest remembered titles. truncatePromptText marks what it elides.
       const event = { role: message.role, at: new Date(unit.at).toISOString(), text: truncatePromptText(text, CURRENT_TURN_CHARS) };
       let receipt = store.lookup(unit.key, unit.sourceDigest);
@@ -243,9 +259,12 @@ export async function replayHistoricalChats(chats: HistoricalChat[], store: Repl
         existing++;
       } else {
         let observations: ParsedObservation[] | null = [];
+        let observer: ChatObserver | null = null;
         if (!isFlowOnlyMessage(text)) {
           if (calls >= limit) return {calls, stored, existing, skipped, unverified, limited: true};
-          observer ??= await observerForRun();
+          observer = await observerFor(unit);
+        }
+        if (observer) {
           calls++;
           const passages = sourcePassages(text, event.text, turnNumber);
           let raw: string | null;

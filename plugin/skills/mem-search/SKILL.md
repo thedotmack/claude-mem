@@ -203,7 +203,7 @@ missing and which permitted sources could establish it. A turn can be useful
 even when no observation was written for it.
 
 After a miss or weak recall, use `reobserve_transcript` only when the user
-explicitly asks for local re-observation. It reads archived **text**. A project
+explicitly asks for re-observation. It reads archived **text**. A project
 page can include evidence even if nobody used the exact words in the question.
 For a known series, add `sessionDbId` and `from`, with an optional inclusive
 `to` spanning at most 16 prompts. This tool has no platform or date filter and
@@ -218,7 +218,9 @@ reobserve_transcript(project="my-project", sessionDbId=42, from=3, to=9,
 
 1. Preview the chosen scope. The default makes zero model calls. Check `events`,
    `next` and `maxCalls`. If authorized, repeat that request with `apply=true`
-   to run **one page** through the installed local Ollama model. This can take minutes.
+   to run **one page** through the user's own Claude-Mem observer, the provider
+   and model in their settings. Each model call is one observer request, up to
+   `maxCalls`. This can take minutes.
 2. The worker plans from saved notes, extracts missing facts with event quotes,
    then searches the combined findings. `retrieval` reports `vector`
    for local embeddings or `fts` for an in-memory full-text search. These
@@ -239,7 +241,7 @@ reobserve_transcript(project="my-project", sessionDbId=42, from=3, to=9,
 5. On explicit request to retain the results, save only supported new findings
    via `save_meta_observation` as above. Later searches can then reuse them.
 
-For a manual pass without invoking a local model, use `get_transcript_segment`
+For a manual pass without invoking the observer, use `get_transcript_segment`
 for the selected turns and page through the events. Keep temporary rows with
 the requested attribute, identity, action, exact quote and event ID. Filter
 those rows against the question again, check conflicting evidence, deduplicate

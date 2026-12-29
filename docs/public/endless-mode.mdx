@@ -1,5 +1,6 @@
 ---
-title: "Endless Mode"
+title: "Endless Mode: Keep Long Claude Code Sessions Small"
+sidebarTitle: "Endless Mode"
 description: "Keep long sessions small: finished tool work leaves the conversation and one timeline line per observation stands in its place"
 ---
 
@@ -13,12 +14,35 @@ agent can open it by its id.
 
 Endless Mode is off until you turn it on.
 
-| Your agent | How it runs | How to turn it on |
-|---|---|---|
-| Claude Code | inside Claude Code, as part of the claude-mem plugin; nothing sits between Claude Code and its provider | `CLAUDE_MEM_ENDLESS_MODE_ENABLED` (this page) |
-| Codex, and other agents | in the Wire Gateway, a local relay the agent sends its requests through | [Wire Gateway: Endless Mode](/wire-gateway#endless-mode) |
+## Turn it on with the Wire Gateway
 
-## Turn it on in Claude Code
+The [Wire Gateway](/wire-gateway) is a small relay on your computer. It works
+with Claude Code, Codex and other agents:
+
+```bash
+claude-mem wire preview claude-code            # what connecting would change; nothing is written
+claude-mem wire connect claude-code            # or codex, or another agent
+claude-mem wire routes list                    # shows the route's name
+claude-mem wire routes endless <route> on      # Endless Mode on for that route
+claude-mem wire status --endless               # what it saved
+```
+
+`claude-mem wire disconnect <agent>` puts everything back. An agent signed in
+with a subscription is refused unless you allow it: see
+[Wire Gateway](/wire-gateway) first, and
+[how the gateway folds a conversation](/wire-gateway#endless-mode).
+
+## Built into Claude Code
+
+<Warning>
+**Update claude-mem before you turn this on.** It needs a version newer than
+18.0.1. On 17.21.0 to 18.0.1 nothing folds: Claude Code replaces the whole
+conversation with a summary of its own
+([issue #8349](https://github.com/thedotmack/claude-mem/issues/8349)).
+</Warning>
+
+It runs inside Claude Code as part of the claude-mem plugin, with nothing
+between Claude Code and its provider.
 
 In `~/.claude-mem/settings.json`:
 
@@ -52,6 +76,10 @@ conversation as it is.
 
 Your messages and Claude's words stay word for word. If you send your next
 message first, the fold waits until that turn ends.
+
+In the transcript a fold reads as a command that claude-mem ran:
+`/compact claude-mem Endless Mode: fold finished tool work`. A turn without new
+tool work has none.
 
 ## The rules
 

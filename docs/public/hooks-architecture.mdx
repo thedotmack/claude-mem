@@ -1,3 +1,9 @@
+---
+title: "Hooks Architecture: How Claude-Mem Watches Claude Code"
+sidebarTitle: "Hooks Architecture"
+description: "How Claude-Mem uses Claude Code lifecycle hooks to observe a session, process it in the background and give the next session its context."
+---
+
 # How Claude-Mem Uses Hooks: A Lifecycle-Driven Architecture
 
 ## Core Principle
@@ -851,7 +857,7 @@ LIMIT 20
 
 **Privacy guarantees:**
 - All data stored locally in `~/.claude-mem/claude-mem.db`
-- No cloud uploads (API calls only for AI compression). Local installs send cmem.ai only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup.
+- No cloud uploads (API calls only for AI compression). Local installs send cmem.ai only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; setup also checks the current trial offer there, which sends nothing about you; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup.
 - SQLite file permissions: user-only read/write
 - Product telemetry is opt-out and never carries prompts, code, or paths — see [Telemetry](/telemetry)
 

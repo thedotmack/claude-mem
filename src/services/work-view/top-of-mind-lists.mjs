@@ -18,8 +18,11 @@ export const isTopOfMindList = (name) => name === TOP_OF_MIND_ITEMS_LIST || name
 export const TOP_OF_MIND_KINDS = ['rule', 'tool', 'how'];
 /** `off` takes an item out of top of mind; its observation stays searchable. */
 export const TOP_OF_MIND_STATUSES = ['on', 'off'];
-/** Who wrote a marker. */
-export const TOP_OF_MIND_SET_BY = ['owner', 'agent', 'my-rules'];
+/**
+ * Who wrote a marker. `layer3` is a how node written from the memory observer's own observation after a miss
+ * (top-of-mind/layer3.ts). The mark route refuses it from callers.
+ */
+export const TOP_OF_MIND_SET_BY = ['owner', 'agent', 'my-rules', 'layer3'];
 /** The timeline's events. `miss` is a prompt that asked for a job no how-to node covers; it moves no score. */
 export const TOP_OF_MIND_EVENTS = ['open', 'repeat', 'correction', 'shown', 'miss'];
 /** The events a mark can add for an item already marked. */
@@ -30,5 +33,8 @@ export const TOP_OF_MIND_MARK_EVENTS = ['repeat', 'correction'];
 // `open` stay work_state events. Readers fold both stores.
 export const TOP_OF_MIND_OBSERVATION_TYPE = 'top_of_mind';
 export const TOP_OF_MIND_METADATA_KEY = 'cmem_tom_v1';
-/** What one top-of-mind observation records. Every write is a new observation; none is ever edited. */
-export const TOP_OF_MIND_OBSERVATION_EVENTS = ['mark', 'repeat', 'correction', 'miss'];
+/**
+ * What one top-of-mind observation records. Every write is a new observation; none is ever edited. `layer3` is the
+ * record of one layer 3 run after a miss (what it found, which runner, which misses); it adds no item and no score.
+ */
+export const TOP_OF_MIND_OBSERVATION_EVENTS = ['mark', 'repeat', 'correction', 'miss', 'layer3'];

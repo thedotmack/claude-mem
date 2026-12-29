@@ -4,7 +4,77 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [18.0.1] - 2026-12-28
+
+### Memory comes back by itself on macOS
+
+A worker that has been running for a long time on a Mac can lose its connection to the keychain. From then on it can't read your Claude login, and nothing is saved, even though you are still signed in.
+
+- **The next prompt in Claude Code now replaces that worker**, and saving resumes. This happens at most once per outage, and only when macOS confirms the connection is gone. Work from the outage is not sent again.
+- **The notice gives the right steps.** In this case `npx claude-mem restart` doesn't help, because the old worker starts the new one. The notice now says to run `npx claude-mem stop`, then `npx claude-mem start`.
+- In Codex, the worker is replaced when a file is read, not on the prompt.
+- If you set `CLAUDE_MEM_WORKER_AUTOSTART=false`, your worker is left alone and the notice tells you what to do.
+
+Thanks to @TheGuyDangerous for finding the cause and fixing it, and to @kibumpark300-hue and @balaliss for the reports. (#8325, for #5250)
+
+## [18.0.0] - 2026-12-28
+
+### Personal AI: type `/me`
+
+Claude-Mem has always remembered your work. Now it can know you: your stories, the people who matter to you, and what you like and how that changed. It lives in a folder of plain files on your own computer, and you decide what it may look at. (#8320)
+
+- **Open it** with `/me` in Claude Code, `$claude-mem:me` in Codex, or `npx claude-mem me` in a terminal. Your page opens at `http://localhost:<port>/me`. Until you start yours, it shows an example, and its first story has the film.
+- **Nothing is read until you say so.** There are 35 parts of a life to open, close or lock, and one line answers all of them: "everyday, no family, never money". The private side opens only when you name a part.
+- **It works from what you already have.** With your yes, Claude goes through the old mail, chats, pages and folders you choose, and writes down what it finds with dates. A new taste sits beside the old one instead of replacing it.
+- **Your stories have pictures.** Your own photos come first. For the rest you choose free Unsplash photos, simple drawings, your ChatGPT plan through Codex, or your own image key. Only a few plain words for each scene leave your computer.
+- **It comes along.** Put `me.md` in top of mind, and asking for dinner in any project brings up what you like. Locked parts stay out.
+- **An invitation** shows in Claude Code and Codex at most four times, a day apart, in place of the Wrapped one. **Watch** plays the film right there. Close it once, or run `npx claude-mem me hide`, and it's gone for good. `/2026` still opens your Wrapped.
+
+[How it works](https://docs.claude-mem.ai/usage/personal-ai)
+
+### Top of mind
+
+- The rules and tools you keep coming back to are kept as observations, and what fits a prompt is picked from one cached list. (#8225)
+
+### Codex, OpenCode and other agents
+
+- Subagents: their findings, summaries and replies stay with the right session, branch and turn. (#8241, #8247, #8269, #8270, #8274, #8279, #8289, #8291 by @JennyMa11, #8298 by @LuckVd)
+- Codex: a failed prompt submit no longer files later findings under the wrong prompt. (#8322 by @Puipipi)
+- OpenCode, Pi and DSH keep memory to the Git branch you have checked out, also when its name holds unusual spaces. (#8245, #8257, #8264, #8266, #8277 by @JennyMa11, #8271 by @Wrestle7, #8324 by @Afloat16)
+- A HaryAI preset for the OpenAI-compatible provider, and fewer calls at once to bridges on your own computer. (#8285 by @sunsiyuan, #8226 by @Screddyice)
+- Messages between agents stay out of your own turns. (#8284 by @JennyMa11, #8286 by @LuckVd)
+
+### Search and memory
+
+- Chinese, Japanese and Korean words are found in archived conversations, and so are file names with accents saved in another form. (#8310, #8316 by @Elifanny)
+- Exact paths and file names come before partial matches, Greek prefixes match, and searches by date keep their keyword scores. (#8287, #8309, #8272 by @liugedragon)
+- A date limit given as a month or a year covers all of it. (#8319 by @Elifanny)
+- Substring search and neighbor lookups read less. (#8313 by @vieGPT, #8304 by @liugedragon)
+- Replies from memory tools stay within their size and keep the answer. (#8275, #8288 by @hyofeng, #8262, #8282 by @JennyMa11, #8280 by @liuyinchu)
+- Changing a filter refreshes the memory a new session starts with, and a retry keeps the main agent's findings. (#8263, #8265 by @JennyMa11)
+- Imported memories keep their branch, commit and thread. (#8267 by @liugedragon, #8299 by @praffulomg)
+
+### My Work and the viewer
+
+- Request titles are whole: from bash, after a list or a code block, and past an abbreviation. (#8307, #8308, #8314 by @Kelpy2004, #8237 by @mihirr-spec)
+- Subagents stay visible, and their work state links to the request that started them. (#8239, #8250, #8254, #8256, #8261 by @JennyMa11)
+- Swiping, typing with an input method, keyboard focus, menus and copying behave. (#8258 by @HEOJUNFO, #8242, #8259, #8268, #8273, #8283 by @liugedragon)
+- Settings search works in Turkish, files with the same short path are told apart, Windows files are found by the path you see, and errors in the log stay visible. (#8243 by @shuhuNB515, #8238, #8246, #8249, #8253, #8323 by @liugedragon)
+- Faster pages. (#8240, #8251, #8318 by @liugedragon, #8252 by @ningy904-debug)
+
+### Safety
+
+- Other websites can't read the context preview, the hosted viewer blocks recovery reads, and Windows agent detection ignores the current folder. (#8292, #8293, #8297 by @DeryFerd)
+- The sync service checks sizes, addresses and media before it uses them. (#8296, #8300, #8301 by @DeryFerd)
+- A live lock in the Wire Gateway is never taken for an abandoned one. (#8248)
+
+### Everything else
+
+- Exports keep sessions in order. (#8321 by @liugedragon)
+- Command line: top-of-mind files with a byte order mark, project filters in exports, extra backup arguments and Codex listing times are handled. (#8255, #8260, #8312, #8315 by @liugedragon)
+- Edits to `CLAUDE.md` on Windows land in the right folder across letter case. (#8302 by @liugedragon)
+- Setup and the installer follow cmem.ai's wording about cards. (#8311, #8317)
+- Cleaner internals and steadier tests. (#8294, #8295 by @DeryFerd, #8278 by @hyofeng, #8276)
 
 ### Already in 17.21.0, credited here
 

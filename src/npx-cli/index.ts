@@ -70,6 +70,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem connection <platform>')}  Check recent local capture receipts in the current project
   ${styleText('cyan', 'npx claude-mem telemetry status|enable|disable')}   Manage anonymous telemetry (on by default, opt-out)
   ${styleText('cyan', 'npx claude-mem top-of-mind import <path> [--off]')}   Import a how-to graph file into top of mind (--off turns it off)
+  ${styleText('cyan', 'npx claude-mem me')}                   Open your personal AI page, a private memory of you on this computer; ${styleText('cyan', 'npx claude-mem me --help')} lists the rest
   ${styleText('cyan', 'npx claude-mem server start')}         Start server service
   ${styleText('cyan', 'npx claude-mem server stop')}          Stop server service
   ${styleText('cyan', 'npx claude-mem server restart')}       Restart server service
@@ -90,8 +91,8 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem work-state recover --from opencode [--apply]')}   Preview or recover lost work_state_write entries from a host SQLite DB
   ${styleText('cyan', 'npx claude-mem import --from mem0 --source-account <label> --user <id> --project <name>')}   Import Mem0 memories (MEM0_API_KEY)
   ${styleText('cyan', 'npx claude-mem import --from supermemory --source-account <label> --namespace <id> --project <name>')}   Import Supermemory memories (SUPERMEMORY_API_KEY); add --documents for source text, --platform <host> for a host other than Claude Code, or --dry-run to preview
-  ${styleText('cyan', 'npx claude-mem observer backfill-titans [--apply]')}   Preview or fill historical conversation memories across projects. See --help for model and cost controls
-  ${styleText('cyan', 'npx claude-mem observer dream --project NAME --question TEXT [--dynamic] [--apply]')}   Preview matching transcript events or re-observe locally with Ollama. See --help for turn ranges and saving
+  ${styleText('cyan', 'npx claude-mem observer backfill-titans [--apply]')}   Preview or fill historical conversation memories across projects on your Claude-Mem observer. See --help for limits
+  ${styleText('cyan', 'npx claude-mem observer dream --project NAME --question TEXT [--dynamic] [--apply]')}   Preview matching transcript events or re-observe them with your Claude-Mem observer. See --help for turn ranges and saving
   ${styleText('cyan', 'npx claude-mem transcript watch [--config <path>]')}     Start transcript watcher
   ${styleText('cyan', 'npx claude-mem memory ingest [--source <dir> | --all] [--dry-run] [--require-cwd]')}   Import Claude Code auto-memory notes as observations
   ${styleText('cyan', 'npx claude-mem antigravity-cli install|status|uninstall')}   Manage Antigravity CLI hooks + MCP config
@@ -385,6 +386,12 @@ async function runCommand(): Promise<void> {
     case 'top-of-mind': {
       const { runTopOfMindCommand } = await import('./commands/top-of-mind.js');
       process.exitCode = await runTopOfMindCommand(args.slice(1));
+      break;
+    }
+
+    case 'me': {
+      const { runMeCommand } = await import('./commands/me.js');
+      process.exitCode = await runMeCommand(args.slice(1));
       break;
     }
 

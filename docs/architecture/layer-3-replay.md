@@ -47,26 +47,27 @@ The new tables stay local. Returning evidence to a connected agent makes that ev
 
 TITANS reads what the user and assistant said. For example, a tool observation might record a deployment while missing the user's correction to deploy only after the archive is ready. The historical pass can recover that correction on the original project's timeline.
 
-After Layer 3 storage is ready, the local worker records the highest existing prompt ID once. This startup step runs no model and reads no transcript bodies. The first session completion gives the worker an opportunity to run one background pass over that fixed history across projects. New live turns never enlarge the automatic pass. The worker uses an installed, loopback Ollama completion model only. If none is available, history stays pending. A later worker can continue after a session ends. There is no timer or automatic switch to a paid provider.
+After Layer 3 storage is ready, the local worker records the highest existing prompt ID once. This startup step runs no model and reads no transcript bodies. At the first session completion the worker counts that fixed history across projects, once, and sends nothing to any model. If turns are waiting, it writes one line to the worker log with the number of turns, the estimated observer requests and the command that observes them, `npx claude-mem observer backfill-titans --apply`. New live turns never enlarge that count. Saved source data must not trigger automatic paid backfill, and a later session end, restart, login or quota reset never starts one (`observer-lifecycle.md`, `AGENTS.md`). The person decides when to spend.
+
+`--apply` runs on the person's own Claude-Mem observer, the same one that writes their other observations: the provider and model in their settings, through the one-request path live TITANS uses. Ollama answers only when someone chose it as their observer. Each window is one observer request with no retry and is billed like any other observer call. The observer's off switch, an unhealthy observer and a quota cooldown stop the run before its first request and between requests. There is no timer or retry queue.
 
 With the local worker running, use these commands to check coverage or process history on demand. An explicit run considers all current local prompts, including imports made after the upgrade.
 
 ```sh
-# Preview counts and estimated model requests. No generation or writes.
+# Preview counts and estimated observer requests. No generation or writes.
 claude-mem observer backfill-titans
 
-# Process all eligible turns locally. Add --model NAME to select an installed model.
+# Process all eligible turns on your Claude-Mem observer.
 claude-mem observer backfill-titans --apply
 
-# Process up to ten new turns locally. Repeat to continue.
+# Process up to ten new turns. Repeat to continue.
 claude-mem observer backfill-titans --apply --limit 10
 
-# Explicitly share historical conversation text with the configured observer.
-# This can incur charges. Stop after at most five provider requests.
+# Stop after at most five observer requests.
 claude-mem observer backfill-titans --apply --max-paid-sends 5
 ```
 
-The configured-provider option accepts 1–50 sends per command. Long turns need multiple requests. A turn that cannot fit the remaining budget is left for a larger budget or a local run. The worker stops on an unhealthy observer, quota cooldown or provider failure. No paid run resumes automatically. The CLI streams progress to stderr and prints aggregate JSON to stdout.
+`--max-paid-sends` accepts 1–50 requests per command. Long turns need multiple requests. A turn that cannot fit the remaining limit is left for the next run. The worker stops on an unhealthy observer, quota cooldown or provider failure. The CLI streams progress to stderr and prints aggregate JSON to stdout.
 
 ### Coverage and privacy
 
@@ -97,11 +98,13 @@ flowchart TD
 
 1. An eligible local `search` with a named project and zero ordinary hits can return up to five archived excerpts. For weak hits, repeat with `includeTranscripts=true`. Use `false` to skip this step. Exports, viewer feeds, incompatible filters and active branch scopes skip it. This does not change ordinary vector ranks.
 2. A hit includes a session, prompt number, sequence, event ID and any same-turn observation IDs. `get_transcript_segment` can open that turn three fragments at a time. Pass the question and use `cursor=sequence-1` to start at the match. A calling agent can reread and cite the material directly.
-3. For a different observation task, preview `reobserve_transcript`. A selected range or project page can contain relevant events even if **no word in the question appears in the archive**. With explicit `apply=true`, a local Ollama model proposes an observation rule, then extracts findings with exact, checked event quotes. Each analysis window contains at most four fragments from one session. The service rejects unknown source IDs and unrelated observation citations.
+3. For a different observation task, preview `reobserve_transcript`. A selected range or project page can contain relevant events even if **no word in the question appears in the archive**. With explicit `apply=true`, the user's own Claude-Mem observer proposes an observation rule, then extracts findings with exact, checked event quotes. It is the same observer that writes their other observations: the provider and model in their settings, through the request path TITANS uses. Each analysis window contains at most four fragments from one session. The service rejects unknown source IDs and unrelated observation citations.
 4. MemSearch embeds the question and combined findings when its local embedding model is ready and idle. It ranks them by similarity. If unavailable it uses a temporary SQLite FTS5 index. The CLI uses this lexical path. No transcript text or temporary finding enters the persistent vector index. The synthesis step sees the full bounded candidate set including contradictory evidence.
 5. A model selects supporting finding indices. For distinct counts, it groups evidence by identity. The code normalizes labels and counts unique groups. Evidence checks establish that quoted text exists. Identity resolution and whether the evidence supports the claim still require judgment. A similarity score cannot establish an interaction.
 
-A page covers up to 16 archived fragments. **Coverage is relative to the selected archive**, never a guarantee that every real-world event was recorded. Prefer an explicit session and turn range when the series is known. A partial, resumed, oversized or unfinished page yields findings without a whole-series answer. Inspect the remaining pages, combine cited findings and reconcile repeated identities before reporting totals. A preview costs zero model calls. Dynamic analysis costs at most one call per window plus planning and synthesis, up to 18 local generation calls per page. There is no automatic continuation, restart replay or paid recovery queue.
+Top of mind's layer 3 is the one automatic use of this archive that saves ([top-of-mind.md](top-of-mind.md#layer-3-re-observe-a-real-miss-and-write-what-it-finds)). It runs only after a prompt that asked for a job no how node covers, because the owner asked for exactly that: "if it doesn't find an answer it re-observes and writes an observation". It reads one page of the work (assistant replies and tool events, never the user's prompt) and hands it to the memory observer that is already running, as one tool event through the observer's own ingest and queue. The observer writes the observation under its own rules (provider, quota cooldown, off switches, `<private>`); layer 3 makes no model call of its own. The page is not copied into the `tool_uses` backup or archived again, the observer's observation becomes a learned how node that syncs like other top-of-mind rows, and its sources' deletion turns it off. One miss is handed over at most once, with no retries, backfill or startup sweep.
+
+A page covers up to 16 archived fragments. **Coverage is relative to the selected archive**, never a guarantee that every real-world event was recorded. Prefer an explicit session and turn range when the series is known. A partial, resumed, oversized or unfinished page yields findings without a whole-series answer. Inspect the remaining pages, combine cited findings and reconcile repeated identities before reporting totals. A preview costs zero model calls. Dynamic analysis costs at most one call per window plus planning and synthesis, up to 18 observer requests per page; the preview's `maxCalls` says how many. Each request is one send with no retry. The observer's off switch, an unhealthy observer and a quota cooldown stop a run before its first request and between requests. Archived events are stored without `<private>` blocks, so those never reach the observer. There is no automatic continuation, restart replay or paid recovery queue.
 
 ## Reusing evidence after a clarification
 
@@ -109,7 +112,7 @@ If the original notes answer the revised question, cite them directly. For
 example, a deployment summary and an earlier note about a timeout might
 together identify the successful retry. A question about the timeout duration
 may still require the tool result. Use the clarified question and keep the
-same scope when requesting a local pass.
+same scope when requesting another pass.
 
 The worker reads the bounded archive page locally to validate access and
 coverage. Up to eight ordinary observation titles and their short, redacted
@@ -147,14 +150,14 @@ local full-text index. When using MCP, request saves separately.
 # Preview ranked passages from the project. No inference.
 claude-mem observer dream --project orchard --question "What caused the rollout to stall?"
 
-# Preview a series irrespective of literal matches, then re-observe locally.
+# Preview a series irrespective of literal matches, then re-observe it with your observer.
 claude-mem observer dream --project orchard --session-db-id 42 --from 3 --to 5 \
   --question "Which retries hid a timeout?" --dynamic
 claude-mem observer dream --project orchard --session-db-id 42 --from 3 --to 5 \
   --question "Which retries hid a timeout?" --dynamic --apply
 ```
 
-Use a locally installed Ollama completion model. An optional `--model` chooses one. Use `next.from` and `next.cursor` for a session range, or `next.cursor` alone for a dynamic project scan. A project cursor is an event ID. A session cursor is a sequence number. An explicit `--apply --save` stores verified findings with links. The MCP re-observation call is read-only. Its separate `save_meta_observation` tool accepts a finding and cited IDs on explicit request.
+`--apply` runs in the local worker on your Claude-Mem observer, so the worker must be running. The observer's model comes from your settings. Use `next.from` and `next.cursor` for a session range, or `next.cursor` alone for a dynamic project scan. A project cursor is an event ID. A session cursor is a sequence number. An explicit `--apply --save` stores verified findings with links. The MCP re-observation call is read-only. Its separate `save_meta_observation` tool accepts a finding and cited IDs on explicit request.
 
 ## How to trace a finding
 

@@ -11,6 +11,7 @@ import {
   messagesWindowProperties,
   TOP_OF_MIND_WAIT_BAND_KEYS,
   topOfMindAskProperties,
+  topOfMindLayer3Properties,
   workerFeature,
 } from '../../src/services/telemetry/usage.js';
 import { postHogCaptureCalls } from '../preload';
@@ -106,6 +107,23 @@ describe('usage-shape properties', () => {
     // Anything outside the closed sets never leaves as itself.
     expect(topOfMindAskProperties('error', 10, 0, { path: 'secret-path', provider: 'my-model-name', reason: 'the prompt text' }))
       .toMatchObject({ ask_path: 'none', provider: 'other', error_reason: 'none' });
+  });
+
+  it('says how a layer 3 decision ended, in closed values and counts only', () => {
+    const reobserved = scrubProperties(topOfMindLayer3Properties({ outcome: 'reobserved', durationMs: 4200.4, evidenceEvents: 9, evidenceChars: 8_100 }));
+    expect(reobserved).toEqual({ outcome: 'reobserved', duration_ms: 4200, evidence_events: 9, evidence_chars: 8_100 });
+    expect(topOfMindLayer3Properties({ outcome: 'skipped_no_turn' })).toEqual({
+      outcome: 'skipped_no_turn', duration_ms: 0, evidence_events: 0, evidence_chars: 0,
+    });
+    // Layer 3 makes no model call of its own: no runner, call count, tokens or cost to report.
+    for (const outcome of ['learned', 'nothing_found', 'skipped_observer'] as const) {
+      expect(Object.keys(scrubProperties(topOfMindLayer3Properties({ outcome }))).sort())
+        .toEqual(['duration_ms', 'evidence_chars', 'evidence_events', 'outcome']);
+    }
+    // A job or a value outside the closed set never leaves as itself.
+    const odd = topOfMindLayer3Properties({ outcome: 'rotate the signing key' as never });
+    expect(odd).toMatchObject({ outcome: 'failed' });
+    expect(JSON.stringify(odd)).not.toContain('signing');
   });
 
   it('classifies corpus failures without keeping the error text', () => {

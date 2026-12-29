@@ -20,8 +20,9 @@ import { sanitizeToolErrorMetadataForExport } from '../../shared/tool-error-qual
 import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import { KEYWORD_FALLBACK_NOTICE, type MeaningSearchCoverage, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { epochMs } from '../../shared/epoch-ms.js';
+import { isCalendarDatePrefix } from '../../shared/date-bounds.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
-import { formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens, parseJsonArray } from '../../shared/timeline-formatting.js';
+import { createTimelineDateFormatters, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens, parseJsonArray } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
 import {
@@ -46,6 +47,24 @@ import { paths } from '../../shared/paths.js';
  * (`progressive-search.ts`); the direct route keeps a wider but finite window.
  */
 const TIMELINE_MAX_DEPTH = 50;
+
+// A heading can recur in ranked results. Merging nonadjacent rows under its
+// first occurrence would move a lower-ranked match ahead of a better one.
+function groupAdjacent<T>(rows: T[], keyOf: (row: T) => string): [string, T[]][] {
+  const groups: [string, T[]][] = [];
+  for (const row of rows) {
+    const key = keyOf(row);
+    const last = groups.at(-1);
+    if (last && last[0] === key) last[1].push(row);
+    else groups.push([key, [row]]);
+  }
+  return groups;
+}
+
+function adjacentSearchDays<T extends { created_at: string }>(rows: T[]) {
+  const { formatDate } = createTimelineDateFormatters();
+  return groupAdjacent(rows, row => formatDate(row.created_at));
+}
 
 /** The saved fields in full: no other tool opens a summary, so text cut here could not be read. */
 function summaryAnchorDetails(summary: SessionSummarySearchResult): string[] {
@@ -214,7 +233,7 @@ export class SearchManager {
           }
 
           const sess = item.data as SessionSummarySearchResult;
-          const title = sess.request || 'Session summary';
+          const title = singleLineTitle(sess.request || 'Session summary');
           const marker = isAnchor ? ' <- **ANCHOR**' : '';
 
           lines.push(`**🎯 #S${sess.id}** ${title}${branchTag(sess.branch)} (${formatDateTime(item.epoch)})${marker}`);
@@ -229,7 +248,8 @@ export class SearchManager {
           }
 
           const prompt = item.data as UserPromptSearchResult;
-          const truncated = prompt.prompt_text.length > 100 ? retainTextHeadTail(prompt.prompt_text, 100, 0).head + '...' : prompt.prompt_text;
+          const text = singleLineTitle(prompt.prompt_text);
+          const truncated = text.length > 100 ? retainTextHeadTail(text, 100, 0).head + '...' : text;
 
           lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(item.epoch)})`);
           lines.push(`> ${truncated}`);
@@ -754,7 +774,7 @@ export class SearchManager {
         }), observations);
       }
       if (searchSessions) {
-        sessions = pageWithExact(this.sessionSearch.searchSessions(undefined, exactOptions), sessions);
+        sessions = pageWithExact(this.sessionSearch.searchSessions(undefined, { ...exactOptions, files }), sessions);
       }
       if (searchPrompts) {
         prompts = pageWithExact(this.sessionSearch.searchUserPrompts(undefined, exactOptions), prompts);
@@ -891,13 +911,9 @@ export class SearchManager {
     }
 
     const cwd = process.cwd();
-    const resultsByDate = groupByDate(
-      limitedResults,
-      item => item.created_at,
-      // Date orders render their day groups in that order; relevance-ordered results keep the
-      // order in which each day's first (most relevant) result appears.
-      { order: options.orderBy === 'date_desc' ? 'desc' : options.orderBy === 'date_asc' ? 'asc' : 'first-seen' }
-    );
+    const resultsByDate = dateOrdered
+      ? groupByDate(limitedResults, item => item.created_at, { order: options.orderBy === 'date_desc' ? 'desc' : 'asc' })
+      : adjacentSearchDays(limitedResults);
 
     const lines: string[] = [];
     const observationCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'observation').length : observations.length;
@@ -912,25 +928,11 @@ export class SearchManager {
       lines.push(`### ${day}`);
       lines.push('');
 
-      const fileGroups: Array<{ file: string; rows: CombinedResult[] }> = [];
-      const groupsByFile = new Map<string, (typeof fileGroups)[number]>();
-      for (const result of dayResults) {
-        let file = 'General';
-        if (result.type === 'observation') {
-          file = extractFirstFile(result.data.files_modified, cwd, result.data.files_read);
-        }
-        // A date-ordered result can revisit a file. Only combine adjacent rows
-        // in that case, or the file heading would pull a later row out of order.
-        let group = dateOrdered ? fileGroups.at(-1) : groupsByFile.get(file);
-        if (group?.file !== file) {
-          group = { file, rows: [] };
-          fileGroups.push(group);
-          if (!dateOrdered) groupsByFile.set(file, group);
-        }
-        group.rows.push(result);
-      }
+      const fileGroups = groupAdjacent(dayResults, result => result.type === 'observation'
+        ? extractFirstFile(result.data.files_modified, cwd, result.data.files_read)
+        : 'General');
 
-      for (const { file, rows: fileResults } of fileGroups) {
+      for (const [file, fileResults] of fileGroups) {
         lines.push(`**${file}**`);
         lines.push(this.formatter.formatSearchTableHeader());
 
@@ -1092,7 +1094,7 @@ export class SearchManager {
         timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project), branchScope);
       } else {
         const date = new Date(anchor);
-        if (isNaN(date.getTime())) {
+        if (isNaN(date.getTime()) || !isCalendarDatePrefix(anchor.trim())) {
           return {
             content: [{
               type: 'text' as const,
@@ -1142,7 +1144,7 @@ export class SearchManager {
       const anchorObs = filteredItems.find(item => item.type === 'observation' && item.data.id === anchorId);
       const anchorTitle = anchorObs && anchorObs.type === 'observation' ? ((anchorObs.data as ObservationSearchResult).title || 'Untitled') : 'Unknown';
       lines.push(`# Timeline for query: "${query}"`);
-      lines.push(`**Anchor:** Observation #${anchorId} - ${anchorTitle}`);
+      lines.push(`**Anchor:** Observation #${anchorId} - ${singleLineTitle(anchorTitle)}`);
     } else {
       lines.push(`# Timeline around anchor: ${anchorId}`);
     }
@@ -1197,10 +1199,7 @@ export class SearchManager {
       };
     }
 
-    // Relevance-ordered results: only add day headers, never
-    // reorder into chronological groups, or the most relevant match could
-    // print below a less relevant but more recent one.
-    const resultsByDate = groupByDate(results, obs => obs.created_at, { order: 'first-seen' });
+    const resultsByDate = adjacentSearchDays(results);
 
     const lines: string[] = [];
     if (keywordFallback) lines.push(KEYWORD_FALLBACK_NOTICE);

@@ -12,7 +12,7 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { DATE_ONLY_PATTERN } from '../../../../shared/local-date-bound.js';
-import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { resolveDateBound, wholePeriodDay } from '../../../../shared/date-bounds.js';
 import { epochMs } from '../../../../shared/epoch-ms.js';
 import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
@@ -26,6 +26,7 @@ import { otherBranchesOutsideHistory } from '../../../git/branch-visibility.js';
 import { formatTranscriptMatches } from '../../../../shared/transcript-archive-format.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
+import { AGENT_SEARCH_HEADER, readAgentSearchHeader } from '../../../../shared/agent-search-caller.js';
 import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import { HOOK_TIMEOUTS } from '../../../../shared/hook-constants.js';
 import { createTimelineDateFormatters } from '../../../../shared/timeline-formatting.js';
@@ -58,6 +59,7 @@ import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
 interface ContextInjectRequest {
   projects: string[];
+  checkoutProjects?: string[];
   platformSource: string | undefined;
   forHuman: boolean;
   full: boolean;
@@ -111,6 +113,9 @@ import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsMana
 import { RUNTIME_SKILLS } from '../../../../shared/runtime-skills.js';
 import { getViewerBaseUrl } from '../../../../shared/worker-utils.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
+import { readObserverHealth } from '../../../../shared/observer-health.js';
+import { replayObserver } from '../../../history-import/observer-replay.js';
+import type { ConversationObserverCall } from '../../conversation-observation.js';
 import { currentUserSettingsSaveCount } from '../../../../shared/context-invalidation.js';
 import { getProjectContext, getProjectContextWithRoot } from '../../../../utils/project-name.js';
 import { isProjectExcluded } from '../../../../utils/project-filter.js';
@@ -119,7 +124,8 @@ import { captureEvent } from '../../../telemetry/telemetry.js';
 import { telemetryBuffer } from '../../../telemetry/buffer.js';
 import { proTrialLine } from '../../../../shared/pro-promo.js';
 import { CONTEXT_OUTPUT_LIMIT } from '../../../context/ContextBudget.js';
-import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
+import { fetchTeamBrief, formatTeamBrief, teamBrainConnection, teamBriefReserveChars } from '../../../../shared/teambrain.js';
+import { teamBriefOn } from '../../../../shared/folder-context.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
@@ -195,6 +201,7 @@ const SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS = 500;
 // Drex retrieval's budget when the caller names none. The prompt hook always
 // sends budgetMs; this keeps another caller inside the hook's default 10 s.
 const DREX_RETRIEVAL_DEFAULT_BUDGET_MS = 8_000;
+const CONTEXT_INJECT_TEAM_BRIEF_TIMEOUT_MS = 2_000;
 
 const archiveTurnSchema = z.object({
   project: z.string().trim().min(1).max(512),
@@ -215,6 +222,13 @@ const reobserveSchema = archiveTurnSchema.omit({ promptNumber: true, platformSou
   from: archiveTurnSchema.shape.promptNumber.optional(),
   to: archiveTurnSchema.shape.promptNumber.optional(),
   apply: z.boolean().optional(),
+}).strict();
+
+// `claude-mem observer dream --apply`: the CLI's own arguments, checked again by
+// dreamFromArchive's parser, so the worker applies them with the configured observer.
+const dreamSchema = z.object({
+  args: z.array(z.string().max(1_024)).min(1).max(24),
+  checkoutPath: z.string().min(1).max(4_096).optional(),
 }).strict();
 
 // Fail closed for observation-only filters and new filters until the archive
@@ -333,6 +347,10 @@ export function contextModeOptions(projectModeId: string | undefined, platformSo
 
 export class SearchRoutes extends BaseRouteHandler {
   private progressiveSearch?: ProgressiveMemorySearch;
+  /** The worker's configured observer (SessionManager.getConversationObserver). An applied replay uses it and nothing else. */
+  private configuredObserver: () => ConversationObserverCall | null | undefined = () => null;
+  /** Set by the worker: an agent's memory search that found nothing is a top-of-mind miss (TopOfMindRoutes.recordAgentMiss). */
+  private emptyAgentSearch: (query: string, project: string | undefined) => void = () => {};
   private cachedSettings: ReturnType<typeof SettingsDefaultsManager.loadFromFile> | null = null;
   private cachedSettingsAt = 0;
   private cachedSettingsSaveCount = -1;
@@ -409,10 +427,10 @@ export class SearchRoutes extends BaseRouteHandler {
     return false;
   }
 
-  private async readWorkStateEntries(projects: string[]): Promise<WorkStateEntry[]> {
+  private async readWorkStateEntries({ projects, checkoutProjects }: ContextInjectRequest): Promise<WorkStateEntry[]> {
     const store = this.searchManager.getSessionStore();
-    if (this.contextReader) return this.contextReader.workState(projects, store.getLocalSyncDeviceId());
-    return store.getWorkStateEntries(projects);
+    if (this.contextReader) return this.contextReader.workState(projects, store.getLocalSyncDeviceId(), checkoutProjects);
+    return store.getWorkStateEntries(projects, undefined, checkoutProjects);
   }
 
   getMeaningSearchStatus() {
@@ -466,6 +484,7 @@ export class SearchRoutes extends BaseRouteHandler {
 
     app.get('/api/search', this.handleUnifiedSearch.bind(this));
     app.post('/api/transcript/reobserve', requireLocalhost, validateBody(reobserveSchema), this.handleReobserve.bind(this));
+    app.post('/api/transcript/dream', requireLocalhost, validateBody(dreamSchema), this.handleDream.bind(this));
     app.post('/api/transcript/turn', requireLocalhost, validateBody(archiveTurnSchema), this.handleArchivedTurn.bind(this));
     app.post('/api/dumb-search', this.handleDumbSearch.bind(this));
     app.get('/api/timeline', this.handleUnifiedTimeline.bind(this));
@@ -532,6 +551,7 @@ export class SearchRoutes extends BaseRouteHandler {
       ? [{ ...first, text: `${notice}\n${first.text}` }, ...remaining]
       : result.content;
     const transcriptEvents = result.isError ? [] : await this.archiveMatches(req, args, searchTelemetry.result_count);
+    if (!result.isError && searchTelemetry.result_count === 0 && transcriptEvents.length === 0) this.noteEmptyAgentSearch(req, args);
     if (transcriptEvents.length) {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ ...result, meaningSearch, transcriptEvents,
@@ -582,7 +602,70 @@ export class SearchRoutes extends BaseRouteHandler {
     }
   }
 
-  // An explicitly requested pass uses the local model. Never queue or save.
+  /** Set by the worker once top of mind's routes exist: an agent's empty memory search is recorded as a miss. */
+  setEmptyAgentSearchListener(listener: (query: string, project: string | undefined) => void): void {
+    this.emptyAgentSearch = listener;
+  }
+
+  /**
+   * An agent's own memory search (the MCP search tool sends AGENT_SEARCH_HEADER
+   * with its checkout project) that found nothing, not even in the transcript
+   * archive: a miss for top of mind, after the reply is on its way. A later
+   * page that is empty is not a miss, and neither is a hook's lookup or the viewer.
+   */
+  private noteEmptyAgentSearch(req: Request, args: Record<string, any>): void {
+    const agent = readAgentSearchHeader(req.get?.(AGENT_SEARCH_HEADER));
+    if (!agent) return;
+    if (typeof args.query !== 'string' || !args.query.trim() || Number(args.offset ?? 0) > 0 || args.deep === 'true') return;
+    const query = args.query;
+    const project = agent.project ?? (typeof args.project === 'string' && args.project.trim() ? args.project.trim() : undefined);
+    setImmediate(() => {
+      try { this.emptyAgentSearch(query, project); }
+      catch (error) { logger.debug('SEARCH', 'An empty agent search could not be recorded for top of mind', { error: error instanceof Error ? error.message : String(error) }); }
+    });
+  }
+
+  /** Set by the worker once its session routes exist: applying a replay sends through this observer. */
+  setConfiguredObserver(configured: () => ConversationObserverCall | null | undefined): void {
+    this.configuredObserver = configured;
+  }
+
+  private replayObserverFor() {
+    return replayObserver({
+      db: () => this.searchManager.getSessionStore().db,
+      configured: () => this.configuredObserver(),
+      settings: () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH),
+      readHealth: () => readObserverHealth(),
+    });
+  }
+
+  /** One applied replay at a time; a preview never calls a model. */
+  private async runReplay(res: Response, args: string[], apply: boolean, extra: { embeddings?: boolean; checkoutPath?: string } = {}) {
+    const { dreamFromArchive, DreamError } = await import('../../../../cli/observer-dream.js');
+    if (apply && this.reobserving) {
+      res.status(409).json({ error: 'A replay is already running on your observer.' });
+      return;
+    }
+    if (apply) this.reobserving = true;
+    try {
+      const result = await dreamFromArchive(args, {
+        dbPath: this.searchManager.getSessionStore().db.filename,
+        settingsPath: USER_SETTINGS_PATH,
+        checkoutPath: extra.checkoutPath,
+        embeddings: apply && extra.embeddings ? this.searchManager.getReplayEmbeddings() : undefined,
+        observer: this.replayObserverFor(),
+        isCancelled: () => res.destroyed,
+      });
+      res.json(result);
+    } catch (error) {
+      if (error instanceof DreamError) return this.badRequest(res, error.message);
+      res.status(503).json({ error: 'Re-observation unavailable. Check the archive and your Claude-Mem observer.' });
+    } finally {
+      if (apply) this.reobserving = false;
+    }
+  }
+
+  // An explicitly requested pass runs on the person's configured observer. Never queue or save.
   private reobserving = false;
   private handleReobserve = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     res.setHeader('Cache-Control', 'no-store');
@@ -598,26 +681,20 @@ export class SearchRoutes extends BaseRouteHandler {
     if (to != null) args.push('--to=' + to);
     if (cursor != null) args.push('--cursor=' + cursor);
     if (apply) args.push('--apply');
-    const { dreamFromArchive, DreamError } = await import('../../../../cli/observer-dream.js');
-    if (apply && this.reobserving) {
-      res.status(409).json({ error: 'A local observation is already running.' });
-      return;
+    await this.runReplay(res, args, apply === true, { embeddings: true });
+  });
+
+  // The CLI's `observer dream --apply`, with its --save. The CLI previews in its own process.
+  private handleDream = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    // The archive routes' loopback boundary: the real socket, no forwarded headers, a loopback Host.
+    if (!req.is('application/json') || Object.keys(req.query).length || isForeignLoopbackBrowserWrite(req) ||
+        !req.socket || !isTrustedMediaRead(req)) {
+      return this.badRequest(res, 'Send the dream arguments from the Claude-Mem CLI.');
     }
-    if (apply) this.reobserving = true;
-    try {
-      const result = await dreamFromArchive(args, {
-        dbPath: this.searchManager.getSessionStore().db.filename,
-        settingsPath: USER_SETTINGS_PATH,
-        embeddings: apply ? this.searchManager.getReplayEmbeddings() : undefined,
-        isCancelled: () => res.destroyed,
-      });
-      res.json(result);
-    } catch (error) {
-      if (error instanceof DreamError) return this.badRequest(res, error.message);
-      res.status(503).json({ error: 'Local re-observation unavailable. Check the archive and installed Ollama model.' });
-    } finally {
-      if (apply) this.reobserving = false;
-    }
+    const { args, checkoutPath } = req.body as z.infer<typeof dreamSchema>;
+    if (!args.includes('--apply')) return this.badRequest(res, 'Preview a replay with the CLI; the worker only applies one.');
+    await this.runReplay(res, args, true, { checkoutPath });
   });
 
   private handleArchivedTurn = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -684,6 +761,9 @@ export class SearchRoutes extends BaseRouteHandler {
       : (query.filePath === undefined && typeof rawFilePath === 'string' && rawFilePath.includes(','))
         ? rawFilePath.split(',')[0].trim()
         : rawFilePath;
+    if (typeof filePath !== 'string' || filePath.trim() === '') {
+      return this.badRequest(res, 'A non-empty filePath or files parameter is required.');
+    }
 
     const { observations, sessions, usedVector, keywordFallback } = await orchestrator.findByFile(filePath, query);
     const totalResults = observations.length + sessions.length;
@@ -885,6 +965,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }
     const forHuman = req.query.colors === 'true';
     const full = req.query.full === 'true';
+    const includeTeamBrief = !forHuman && req.query.includeTeamBrief === 'true';
     // Per-session hook notices are not part of the reusable cached body.
     const rawReserve = Number(req.query.reserveChars ?? 0);
     const reserveChars = Number.isFinite(rawReserve)
@@ -923,20 +1004,23 @@ export class SearchRoutes extends BaseRouteHandler {
     const invalidationGenerationAtStart = this.contextCache?.invalidationGenerationNow?.();
     // A queued re-render that starts after this one must win, even if it finishes first.
     const renderSequenceAtStart = this.contextCache?.beginRenderSequence?.();
+    const checkoutProjects = req.query.checkoutProject === undefined ? undefined : parseProjectList(req.query.checkoutProject);
     const standingRules = forHuman || req.query.omitSavedRules === 'true' ? null : this.offerStandingRules({
       cwd: hostCwd,
       // The timeline's projects can span every repository, so they only count
       // as this checkout's keys when they are: resolved from its cwd, or one.
-      checkoutKeys: req.query.checkoutProject !== undefined ? parseProjectList(req.query.checkoutProject)
-        : projectsComeFromCwd || projects.length === 1 ? projects : [],
+      checkoutKeys: checkoutProjects ?? (projectsComeFromCwd || projects.length === 1 ? projects : []),
       sessionId: SearchRoutes.firstString(req.query.sessionId)?.trim() || undefined,
       contextRestarted: req.query.contextRestarted === 'true',
     });
     // The project's own mode picks the renderer's types and keys the cached variant.
     const projectMode = requestProjectModeId(hostCwd || undefined, typeof req.query.projectMode === 'string' ? req.query.projectMode : undefined);
+    const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode, checkoutProjects);
     let rendered: ContextInjectRender;
     try {
-      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
+      const request: ContextInjectRequest = { projects, checkoutProjects: keys.checkoutProjects, platformSource, forHuman, full,
+        cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage,
+        reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
@@ -979,7 +1063,6 @@ export class SearchRoutes extends BaseRouteHandler {
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
-        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode);
         if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys, renderSequenceAtStart);
         } else {
@@ -1002,6 +1085,29 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     }
 
+    let responseBody = fillContextPlaceholders(rendered.body, respondedAtEpochMs);
+    if (includeTeamBrief) {
+      const settings = this.getCachedSettings();
+      const teamSettings = {
+        CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
+        CLAUDE_MEM_TEAMBRAIN_TEAM_ID: process.env.CLAUDE_MEM_TEAMBRAIN_TEAM_ID ?? settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID,
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: process.env.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN,
+        CLAUDE_MEM_CLOUD_SYNC_USER_ID: process.env.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
+        CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE: process.env.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE ?? settings.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE,
+      };
+      const teamBrain = teamBrainConnection(teamSettings);
+      const briefProject = projects[projects.length - 1];
+      if (teamBrain && briefProject && teamBriefOn(teamSettings, briefProject)) {
+        const briefResult = await fetchTeamBrief(teamBrain, briefProject, CONTEXT_INJECT_TEAM_BRIEF_TIMEOUT_MS, teamBrain.teamId || undefined);
+        const briefSection = briefResult.ok
+          ? formatTeamBrief(briefResult.value)
+          : `[claude-mem] TeamBrain brief unavailable: ${briefResult.reason}`;
+        if (briefSection) {
+          responseBody = responseBody ? `${responseBody}\n\n${briefSection}` : briefSection;
+        }
+      }
+    }
+
     if (standingRules?.sessionId) {
       const { sessionId, rules } = standingRules;
       const shownRules = (rendered.shownStandingRuleIndexes ?? []).map(index => rules[index]);
@@ -1009,7 +1115,7 @@ export class SearchRoutes extends BaseRouteHandler {
       res.once('finish', () => this.sessionRules.recordSessionStart(sessionId, shownRules));
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.send(fillContextPlaceholders(rendered.body, respondedAtEpochMs));
+    res.send(responseBody);
   }
 
   /**
@@ -1020,6 +1126,7 @@ export class SearchRoutes extends BaseRouteHandler {
   async renderContextVariant(keys: ContextCacheKeys): Promise<ContextVariantRender> {
     const rendered = await this.renderContextInjectBody({
       projects: keys.projects,
+      checkoutProjects: keys.checkoutProjects,
       cwd: keys.cwd,
       projectMode: keys.mode,
       platformSource: keys.platformSource === ALL_PLATFORM_SOURCES_CACHE_KEY ? undefined : keys.platformSource,
@@ -1057,7 +1164,7 @@ export class SearchRoutes extends BaseRouteHandler {
     );
     const workStateSection = request.compactionNote ? request.compactionNote.text : forHuman || !workStateEnabled
       ? ''
-      : buildWorkStateContextSection(await this.readWorkStateEntries(projects), 'placeholders');
+      : buildWorkStateContextSection(await this.readWorkStateEntries(request), 'placeholders');
     const withWorkState = (text: string): string =>
       workStateSection && text ? `${workStateSection}\n\n${text}` : workStateSection || text;
 
@@ -1142,7 +1249,7 @@ export class SearchRoutes extends BaseRouteHandler {
       if (!history || history.prompts.length === 0) return ordinary;
       const settings = this.getCachedSettings();
       const workStateEntries = isWorkStateEnabled(process.env.CLAUDE_MEM_WORK_STATE_ENABLED ?? settings.CLAUDE_MEM_WORK_STATE_ENABLED)
-        ? await this.readWorkStateEntries(request.projects)
+        ? await this.readWorkStateEntries(request)
         : [];
       const now = Date.now();
       const maxBodyChars = fillContextPlaceholders(ordinary.body, now).length;
@@ -1193,6 +1300,13 @@ export class SearchRoutes extends BaseRouteHandler {
     // Resolve the same checkout keys as /api/context/inject when none were named.
     const hostCwd = typeof req.body?.cwd === 'string' ? req.body.cwd.trim() : '';
     if (hostCwd) {
+      // Resolving the checkout runs `git` in that folder (findGitRepoRoot), so
+      // another browser page must not choose it, even with a no-cors fetch that
+      // sends no Origin. A page that names a project itself still gets its read.
+      if (!project && projects.length === 0 && isForeignBrowserRead(req)) {
+        res.status(403).json({ error: 'Resolving a project from a folder from another browser page is not allowed.' });
+        return;
+      }
       const excludedProjects = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS
         ?? this.getCachedSettings().CLAUDE_MEM_EXCLUDED_PROJECTS;
       if (isProjectExcluded(hostCwd, excludedProjects)) {
@@ -1572,7 +1686,7 @@ export class SearchRoutes extends BaseRouteHandler {
           throw new AppError(`${key} must be a single date string`, 400, 'INVALID_DATE');
         }
         // Only assume a shared calendar on direct loopback requests.
-        const localDay = DATE_ONLY_PATTERN.test(value.trim()) && req.socket && isLocalhost(req)
+        const localDay = DATE_ONLY_PATTERN.test(wholePeriodDay(value.trim(), boundary)) && req.socket && isLocalhost(req)
           && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req);
         const epoch = resolveDateBound(value, boundary, localDay ? 'local' : 'utc');
         // Pass the same explicit timestamps as the viewer to every search path.

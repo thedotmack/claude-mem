@@ -159,8 +159,9 @@ function HistoryPanel({ history, status, result, stopping, onImport, onStop }: {
  * Step 6 (PROTO #route-finish-setup). Tools the install step connected are listed as connected; the others can be
  * added with a tick (E8). Detected tools come pre-ticked; the import panel shows only when there is history to import.
  */
-export function FinishSetupScreen({ branch, tools, selected, onSelect, history, importStatus, importResult, stoppingImport, onImport, onStopImport, back, onContinue }: {
+export function FinishSetupScreen({ branch, approvalMessage, tools, selected, onSelect, history, importStatus, importResult, stoppingImport, onImport, onStopImport, back, onContinue }: {
   branch: MemoryBranch
+  approvalMessage?: string
   tools: SetupTool[]
   selected: string[]
   onSelect: (selected: string[]) => void
@@ -197,7 +198,7 @@ export function FinishSetupScreen({ branch, tools, selected, onSelect, history, 
   const picked = addable.filter((tool) => selected.includes(tool.id))
   return (
     <section aria-labelledby="finish-setup-title">
-      <PageHeading id="finish-setup-title" title={t('Connect your tools')} />
+      <PageHeading id="finish-setup-title" title={t('Connect your tools')} lead={approvalMessage} />
       {branch === 'go' && <PrivateWorkViewLink />}
       <form onSubmit={submit} noValidate>
         <div className={history ? 'finish-grid has-history' : 'finish-grid'}>

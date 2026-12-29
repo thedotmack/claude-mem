@@ -15,6 +15,9 @@ import { FormattingService } from '../../../../src/services/worker/FormattingSer
 import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
 import { formatWorkerMcpResponse } from '../../../../src/servers/mcp-text-format.js';
 import { resetBranchScopeCacheForTests } from '../../../../src/services/git/branch-visibility.js';
+import { OBSERVER_HEALTH_FILENAME } from '../../../../src/shared/observer-health.js';
+import { paths } from '../../../../src/shared/paths.js';
+import type { ConversationObserverInput } from '../../../../src/services/worker/conversation-observation.js';
 
 const settings = ['CLAUDE_MEM_OBSERVER_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED', 'CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED'];
 const options = { project: 'orchard', platformSource: 'claude', promptNumber: 1, question: 'Why did we stop?' };
@@ -28,10 +31,13 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
   let store: SessionStore;
   let sessionDbId: number;
   let env: Array<string | undefined>;
+  let routes: SearchRoutes;
 
   beforeEach(async () => {
     env = settings.map(key => process.env[key]);
     for (const key of settings) delete process.env[key];
+    // Test files share one data folder, and a failure another one recorded there stops a replay.
+    rmSync(join(paths.dataDir(), OBSERVER_HEALTH_FILENAME), { force: true });
     // Re-observation opens its own read-only connection.
     directory = mkdtempSync(join(tmpdir(), 'cm-archive-search-'));
     store = new SessionStore(join(directory, 'memory.db'));
@@ -55,7 +61,8 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
       new FormattingService(), new TimelineService());
     const app = express();
     app.use(express.json());
-    new SearchRoutes(manager).setupRoutes(app);
+    routes = new SearchRoutes(manager);
+    routes.setupRoutes(app);
     new DataRoutes({} as any, { getSessionStore: () => store } as any, {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => server.once('listening', resolve));
@@ -154,46 +161,87 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
     const { eventId } = (await search()).transcriptEvents[0];
     const text = 'The apricot job returned exit code 27';
     const prompts: string[] = [];
-    const ollama = express();
-    ollama.use(express.json());
-    ollama.get('/api/tags', (_, res) => res.json({ models: [{ name: 'fixture' }] }));
-    ollama.post('/api/show', (_, res) => res.json({ model_info: { 'general.architecture': 'fixture' } }));
-    ollama.post('/api/generate', (req, res) => {
-      prompts.push(req.body.prompt);
-      const { prior, events } = JSON.parse(req.body.prompt);
+    const sent: ConversationObserverInput[] = [];
+    // The person's configured observer: the only thing an applied replay may call.
+    routes.setConfiguredObserver(() => async input => {
+      sent.push(input);
+      prompts.push(input.prompt);
+      const { prior, events } = JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('\n\n') + 2));
       const output = prior
         ? { lens: 'Check the exit code', terms: ['exit'], revisitEventIds: prior.length ? [] : [eventId] }
         : events ? [{ text, evidence: [{ eventId, quote: 'exit 27' }], sourceObservationIds: [] }]
           : { answer: text, matched: [0] };
-      res.json({ done: true, response: JSON.stringify(output) });
+      // Hosted observers can wrap their JSON; the replay reads it all the same.
+      return { text: 'Here it is:\n```json\n' + JSON.stringify(output) + '\n```', model: 'configured-fixture' };
     });
+    const scope = { sessionDbId, from: 1, question: 'What exit code did the job return?' };
+    expect(await (await preview(scope)).json()).toMatchObject({ calls: 0 });
+    expect(sent).toHaveLength(0);
+    const first = await (await preview({ ...scope, apply: true })).json() as any;
+    expect(first).toMatchObject({ calls: 3, answer: text, model: 'configured-fixture', revisitedEventIds: [eventId], newFindingIndexes: [0] });
+    expect(prompts).toHaveLength(3);
+    expect(sent.every(input => input.purpose === 'history_replay' && input.sessionDbId === sessionDbId && input.project === options.project)).toBe(true);
+    expect((await search({ query: 'code' })).transcriptEvents).toBeUndefined();
+    const { sourceEventIds, sourceObservationIds } = first.findings[0];
+    const saved = await fetch(base + '/api/transcript/meta', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ project: options.project, text: first.findings[0].text, sourceEventIds, sourceObservationIds }),
+    });
+    expect(saved.status).toBe(200);
+    const note = await saved.json() as { id: number };
+    expect((await search({ query: 'code' })).transcriptEvents[0].metaObservation).toEqual(note);
+    prompts.length = 0;
+    const second = await preview({ ...scope, question: 'Which status did apricot report?', apply: true });
+    expect(await second.json()).toMatchObject({
+      answer: text, calls: 2, reusedIds: [note.id], revisitedEventIds: [], newFindingIndexes: [],
+    });
+    expect(prompts).toHaveLength(2);
+    expect(prompts.join('')).not.toContain('apricot failed');
+    expect(store.db.query('SELECT COUNT(*) AS n FROM transcript_meta').get()).toEqual({ n: 1 });
+  });
+
+  it('applies a replay through the configured observer with no Ollama, and never calls Ollama', async () => {
+    saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
+      { role: 'user', text: 'Inspect logs <private>the vault code is 4471</private>' },
+      { role: 'tool_result', toolName: 'Read', toolUseId: 'x', text: 'apricot failed (exit 27)' },
+    ] });
+    const { eventId } = (await search()).transcriptEvents[0];
+    // A local Ollama daemon that must stay untouched: any request to it fails the test.
+    const ollamaHits: string[] = [];
+    const ollama = express();
+    ollama.use((req, res) => { ollamaHits.push(req.path); res.status(500).end(); });
     const listener = ollama.listen(0, '127.0.0.1');
     await new Promise<void>(resolve => listener.once('listening', resolve));
     const previous = process.env.OLLAMA_HOST;
+    const prompts: string[] = [];
+    const reply = (output: unknown) => ({ text: JSON.stringify(output), model: 'configured-fixture' });
     try {
       process.env.OLLAMA_HOST = 'http://127.0.0.1:' + (listener.address() as { port: number }).port;
       const scope = { sessionDbId, from: 1, question: 'What exit code did the job return?' };
-      expect(await (await preview(scope)).json()).toMatchObject({ calls: 0 });
-      const first = await (await preview({ ...scope, apply: true })).json() as any;
-      expect(first).toMatchObject({ calls: 3, answer: text, revisitedEventIds: [eventId], newFindingIndexes: [0] });
-      expect(prompts).toHaveLength(3);
-      expect((await search({ query: 'code' })).transcriptEvents).toBeUndefined();
-      const { sourceEventIds, sourceObservationIds } = first.findings[0];
-      const saved = await fetch(base + '/api/transcript/meta', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ project: options.project, text: first.findings[0].text, sourceEventIds, sourceObservationIds }),
+      // No observer yet: refused before any model call.
+      const early = await preview({ ...scope, apply: true });
+      expect(early.status).toBe(400);
+      expect((await early.json() as any).error).toContain('Claude-Mem observer');
+      routes.setConfiguredObserver(() => async input => {
+        prompts.push(input.prompt);
+        const { prior, events } = JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('\n\n') + 2));
+        if (prior) return reply({ lens: 'Check the exit code', terms: ['exit'], revisitEventIds: [eventId] });
+        if (events) return reply({ findings: [{ text: 'The job returned exit 27', evidence: [{ eventId, quote: 'exit 27' }], sourceObservationIds: [] }] });
+        return reply({ answer: 'The job returned exit 27', matched: [0] });
       });
-      expect(saved.status).toBe(200);
-      const note = await saved.json() as { id: number };
-      expect((await search({ query: 'code' })).transcriptEvents[0].metaObservation).toEqual(note);
+      const applied = await (await preview({ ...scope, apply: true })).json() as any;
+      expect(applied).toMatchObject({ preview: false, model: 'configured-fixture', answer: 'The job returned exit 27' });
+      expect(applied.calls).toBe(prompts.length);
+      expect(prompts.length).toBeGreaterThan(0);
+      expect(prompts.join('')).not.toContain('vault code');
+      expect(ollamaHits).toEqual([]);
+      // The observer's off switch closes the archive too: nothing is read or sent.
       prompts.length = 0;
-      const second = await preview({ ...scope, question: 'Which status did apricot report?', apply: true });
-      expect(await second.json()).toMatchObject({
-        answer: text, calls: 2, reusedIds: [note.id], revisitedEventIds: [], newFindingIndexes: [],
-      });
-      expect(prompts).toHaveLength(2);
-      expect(prompts.join('')).not.toContain('apricot failed');
-      expect(store.db.query('SELECT COUNT(*) AS n FROM transcript_meta').get()).toEqual({ n: 1 });
+      process.env.CLAUDE_MEM_OBSERVER_ENABLED = 'false';
+      const off = await preview({ ...scope, apply: true });
+      expect(off.ok).toBe(false);
+      expect(prompts).toEqual([]);
+      expect(ollamaHits).toEqual([]);
     } finally {
       if (previous === undefined) delete process.env.OLLAMA_HOST;
       else process.env.OLLAMA_HOST = previous;

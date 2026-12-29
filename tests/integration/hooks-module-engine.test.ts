@@ -17,12 +17,12 @@
  */
 import { describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { build } from 'esbuild';
 import { ENDLESS_MODE_MINIMUM_VERSION } from '../../src/mods/endless-mode/settings.js';
 import { SESSION_START_CARD_MINIMUM_VERSION } from '../../src/mods/session-start-card/card.js';
+import { buildHooksModulePlugin } from '../helpers/hooks-module-plugin.js';
 
 type Version = readonly [number, number, number];
 
@@ -72,22 +72,8 @@ async function runEngineChecks(claudeBinary: string) {
 
   const plugin = mkdtempSync(join(tmpdir(), 'hooks-module-engine-'));
   try {
-    mkdirSync(join(plugin, '.claude-plugin'));
-    mkdirSync(join(plugin, 'hooks'));
+    await buildHooksModulePlugin(plugin);
     mkdirSync(join(plugin, 'tests'));
-    writeFileSync(join(plugin, '.claude-plugin', 'plugin.json'), JSON.stringify({
-      name: 'hooks-module-engine-test', version: '0.0.0', description: 'claude-mem hooks module engine checks', author: { name: 'claude-mem' }, license: 'Apache-2.0',
-    }));
-    writeFileSync(join(plugin, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./hooks-module.js'] }));
-    await build({
-      entryPoints: [join(repoRoot, 'src', 'mods', 'hooks-module.ts')],
-      bundle: true,
-      platform: 'neutral',
-      target: 'es2022',
-      format: 'esm',
-      outfile: join(plugin, 'hooks', 'hooks-module.js'),
-      logLevel: 'error',
-    });
     /** The mods this Claude Code is too old for: their older-engine checks ran. */
     const modsOnOlderEngineChecks: string[] = [];
     for (const { fixture, minimumVersion, hasOlderEngineChecks } of ENGINE_CHECKS) {

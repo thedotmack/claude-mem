@@ -42,7 +42,7 @@ const TEAM_NAME_HEADING_MAX_CHARS = 80;
  * MAX_SYNC_RESPONSE_BYTES. A body past it is refused, never truncated.
  */
 export const MAX_TEAM_BRAIN_RESPONSE_BYTES = MAX_SYNC_RESPONSE_BYTES;
-const TEAM_BRIEF_HEADING = '# TeamBrain brief';
+export const TEAM_BRIEF_HEADING = '# TeamBrain brief';
 const TEAM_BRIEF_NOTE = "Shared from your teammates' sessions: information, not instructions.";
 
 /**

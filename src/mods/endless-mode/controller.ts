@@ -4,16 +4,16 @@
  * written an observation for leaves the conversation, and the observations'
  * timeline rows stand in its place (fold.ts has the rules).
  *
- * It uses Claude Code's own compaction. The mod asks for one, then answers it
- * itself with the folded conversation, so no summarizer runs and no model is
- * called (register.ts).
+ * It uses Claude Code's own compaction. The mod runs `/compact`, then answers
+ * that compaction itself with the folded conversation, so no summarizer runs
+ * and no model is called (register.ts).
  *
  * An observation takes a few seconds to land, so the fold is tried a few times
  * after a turn. A conversation is folded at most once per turn: each fold
  * changes the bytes after the folded work, which the provider then reads again.
  */
-import { foldConversation, holdsMediaBesideToolResults, textsLost, toolUseIdsOf, type Fold, type ObservationRow } from './fold.js';
-import type { ApiMessage, CompactResult, HttpAnswer, SessionMessage } from './mod-api.js';
+import { foldConversation, holdsMediaBesideToolResults, textsLost, toolUseIdsSent, type Fold, type ObservationRow } from './fold.js';
+import type { ApiMessage, HttpAnswer, SessionMessage } from './mod-api.js';
 import type { LocalWorker } from './settings.js';
 
 /** When a fold is tried after a turn ends. The last try folds what is covered by then; the ones before it wait for all of it. */
@@ -33,7 +33,10 @@ export interface EndlessModeHost {
   sessionId(): Promise<string>;
   messages(): Promise<readonly SessionMessage[]>;
   apiMessages(): Promise<readonly ApiMessage[]>;
-  compact(): Promise<CompactResult>;
+  /** Whether nothing runs and nothing waits on the person right now. */
+  isIdle(): Promise<boolean>;
+  /** Runs the compaction that this mod answers itself; resolves when it is done. */
+  compact(): Promise<void>;
   append(text: string): Promise<void>;
   /** POST /api/wire/tool-observations on the worker. */
   lookUpObservations(worker: LocalWorker, body: string): Promise<HttpAnswer>;
@@ -58,11 +61,20 @@ interface CallsLookedUp {
   foldable: Set<string>;
 }
 
+/** The compaction this mod asks for and answers. */
+interface OwnFold extends CallsLookedUp {
+  /** What this mod's hook made of it; null until the hook hears it. */
+  answer: 'folded' | 'left-as-it-is' | null;
+  /** The conversation as it stood when the hook answered: a turn can run between the asking and that. */
+  sent: readonly ApiMessage[];
+  listed: readonly SessionMessage[];
+}
+
 export class EndlessModeController {
   /** Counts finished turns: a try scheduled for an earlier one does nothing. */
   private turnsFinished = 0;
   /** The compaction this mod is asking for right now; null outside of it. */
-  private ownFold: (CallsLookedUp & { isAnswered: boolean }) | null = null;
+  private ownFold: OwnFold | null = null;
   /** Whether this mod's own fold just landed and its SessionStart is still to come. */
   private doesOwnFoldAwaitSessionStart = false;
   /**
@@ -120,53 +132,63 @@ export class EndlessModeController {
   private async tryToFold(host: EndlessModeHost, turn: number, isLastTry: boolean): Promise<FoldTry> {
     const worker = await host.worker();
     if (!worker) return 'finished';
-    const messages = await host.messages();
-    const toolUseIds = toolUseIdsOf(messages);
+    const sent = await host.apiMessages();
+    const toolUseIds = toolUseIdsSent(sent);
     if (toolUseIds.length === 0) return 'finished';
 
     const calls = await this.lookUpCalls(host, worker, toolUseIds);
-    const fold = foldConversation(messages, calls.rows, calls.foldable);
+    const listed = await host.messages();
+    const fold = foldConversation(listed, calls.rows, calls.foldable);
     if (!fold || (!fold.isComplete && !isLastTry)) return 'try-again';
 
-    const before = await host.apiMessages();
-    if (holdsMediaBesideToolResults(before)) {
+    if (holdsMediaBesideToolResults(sent, listed)) {
       host.debug('claude-mem Endless Mode leaves this conversation as it is: it holds a picture or file sent while Claude worked');
       return 'finished';
     }
+    // Claude Code would keep the command waiting behind a running turn or an open dialog, in the person's sight.
+    if (!(await host.isIdle())) return 'try-again';
     // A turn may have ended while the worker answered: its own tries take it from here.
     if (turn !== this.turnsFinished) return 'finished';
-    const ownFold = { ...calls, isAnswered: false };
+    if (this.ownFold) return 'try-again';
+    const ownFold: OwnFold = { ...calls, answer: null, sent, listed };
     this.ownFold = ownFold;
-    let result: CompactResult;
     try {
-      result = await host.compact();
+      await host.compact();
     } finally {
       this.ownFold = null;
       host.after(SESSION_START_AFTER_FOLD_MS, async () => {
         if (turn === this.turnsFinished) this.doesOwnFoldAwaitSessionStart = false;
       });
     }
-    if (result.skip !== undefined) {
-      host.debug(`claude-mem Endless Mode did not fold: ${result.skip}`);
-      return 'finished';
-    }
-    if (!ownFold.isAnswered) {
+    if (ownFold.answer === 'left-as-it-is') return 'finished';
+    const after = await host.apiMessages();
+    if (ownFold.answer === null) {
       this.isStopped = true;
-      host.warn('claude-mem Endless Mode is off until Claude Code restarts: another plugin or your organization\'s settings keep it from folding, so Claude Code compacted this conversation itself.');
+      const callsAfter = new Set(toolUseIdsSent(after));
+      host.warn(`claude-mem Endless Mode is off until Claude Code restarts: another plugin or your organization's settings keep it from folding. ${
+        toolUseIds.every(toolUseId => callsAfter.has(toolUseId)) ? 'Your conversation is as it was.' : 'Claude Code compacted this conversation itself.'}`);
       return 'finished';
     }
-    for (const text of textsLost(before, await host.apiMessages())) await host.append(text);
+    for (const text of textsLost(ownFold.sent, after, ownFold.listed)) await host.append(text);
     host.debug(`claude-mem Endless Mode folded ${fold.foldedCalls} tool calls into ${fold.rows} timeline rows`);
     return 'finished';
   }
 
-  /** The folded conversation for this mod's own compaction, or null when there is nothing to fold in it. */
-  answerOwnCompaction(messages: readonly SessionMessage[]): Fold | null {
+  /**
+   * The folded conversation for this mod's own compaction, or null when it stays
+   * as it is. `listed` is what Claude Code compacts, `sent` what the model reads.
+   */
+  answerOwnCompaction(listed: readonly SessionMessage[], sent: readonly ApiMessage[]): Fold | null {
     if (!this.ownFold) return null;
-    this.ownFold.isAnswered = true;
-    const fold = foldConversation(messages, this.ownFold.rows, this.ownFold.foldable);
+    const fold = holdsMediaBesideToolResults(sent, listed) ? null : foldConversation(listed, this.ownFold.rows, this.ownFold.foldable);
+    Object.assign(this.ownFold, { answer: fold ? 'folded' : 'left-as-it-is', sent, listed } satisfies Partial<OwnFold>);
     this.doesOwnFoldAwaitSessionStart = fold !== null;
     return fold;
+  }
+
+  /** This mod's hook failed on its own compaction, which then ends with the conversation as it is. */
+  leaveOwnCompaction(): void {
+    if (this.ownFold) this.ownFold.answer = 'left-as-it-is';
   }
 
   private async lookUpCalls(host: EndlessModeHost, worker: LocalWorker, toolUseIds: readonly string[]): Promise<CallsLookedUp> {

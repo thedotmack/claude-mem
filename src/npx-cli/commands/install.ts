@@ -8,6 +8,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from
 import { applyConfiguredSkillSelection, readDisabledSkills, skillSelectionFailureMessage } from '../../shared/skill-selection.js';
 import { RUNTIME_REQUIRED_SKILLS } from '../../shared/runtime-skills.js';
 import type { SetupInstallCatalog, SetupInstallSelection, SetupMode } from '../../shared/setup-install.js';
+import { fetchNoCardWording } from '../../shared/trial-offer.js';
 import { readProjectAttribution, replaceOwnedFiles } from '../../shared/owned-file-install.js';
 import { homedir, hostname } from 'os';
 import { dirname, join } from 'path';
@@ -22,6 +23,7 @@ import {
   ensureBun,
   runtimeFailureStage,
   installPluginDependencies,
+  verifyCriticalModules,
   provisionTreeSitterCli,
   writeInstallMarker,
   isInstallCurrent,
@@ -65,7 +67,7 @@ import { relayedLine } from '../../shared/relayed-text.js';
 import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
 import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCheckoutFailure, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
-import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
+import { reportWorkerSyncConnection, restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
 import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
 
 function getSetting<K extends keyof SettingsDefaults>(key: K): SettingsDefaults[K] {
@@ -182,6 +184,7 @@ import { holdSpawnLock, SPAWN_LOCK_STALE_MS } from '../../shared/worker-spawn-ga
 import { readOwnedWorkerPidInfo, type PidInfo } from '../../supervisor/process-registry.js';
 import { isWorkerAutostartDisabled } from '../../shared/worker-autostart.js';
 import { isInstallRunByAutoUpdate } from '../../shared/auto-update-install-run.js';
+import { prepareAutoUpdateCache } from '../install/auto-update-cache.js';
 import { stripLegacyClaudeMemAliasUnlessSkipped } from './uninstall.js';
 import { detectInstalledIDEs } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
@@ -1042,8 +1045,7 @@ async function applyLegacyBrowserEmail(selection: SetupInstallSelection, version
   }
 }
 
-export function copyPluginToMarketplace(): void {
-  const marketplaceDir = marketplaceDirectory();
+export function copyPluginToMarketplace(marketplaceDir = marketplaceDirectory()): void {
   const packageRoot = npmPackageRootDirectory();
 
   const attribution = readProjectAttribution(packageRoot);
@@ -1173,7 +1175,10 @@ export async function copyPluginToCache(version: string): Promise<void> {
   ensureDirectoryExists(cachePath);
   cpSync(sourcePluginDirectory, cachePath, { recursive: true, force: true });
   applyInstalledSkillSelection(cachePath);
+  await pruneAfterCaching(version);
+}
 
+async function pruneAfterCaching(version: string, previousVersion?: string | null): Promise<void> {
   // Prune superseded versions now that the new one has landed. Without this the
   // cache grew one directory per release forever, and every retained directory
   // stayed a runnable old-version worker source (#4105). The safe prune keeps
@@ -1185,7 +1190,7 @@ export async function copyPluginToCache(version: string): Promise<void> {
   // Pruning is housekeeping: it runs inside runTasks, before the sign-in/trial
   // step, so any failure (a corrupt installed_plugins.json, say) only warns.
   try {
-    const pruned = await prunePluginCacheSafely({ additionalProtectedVersions: [version] });
+    const pruned = await prunePluginCacheSafely({ additionalProtectedVersions: previousVersion ? [version, previousVersion] : [version] });
     if (pruned.retainedForLiveWorker) {
       log.info('Skipped cache prune: a worker is running but its version could not be read; retaining all versions.');
     } else if (pruned.removed.length > 0) {
@@ -1224,8 +1229,11 @@ function writeMarketplaceInstallMarkers(
  * confirmed ERESOLVE token, announced loudly. `--ignore-scripts` is the default
  * (v12.6.2 lesson: a transitive postinstall can hang the install).
  */
-async function runNpmInstallInMarketplace(summary: InstallSummary): Promise<void> {
-  const marketplaceDir = marketplaceDirectory();
+async function runNpmInstallInMarketplace(
+  summary: InstallSummary,
+  marketplaceDir = marketplaceDirectory(),
+  assertStage?: () => void,
+): Promise<void> {
   const packageJsonPath = join(marketplaceDir, 'package.json');
 
   if (!existsSync(packageJsonPath)) return;
@@ -1259,6 +1267,7 @@ async function runNpmInstallInMarketplace(summary: InstallSummary): Promise<void
   log.warn('npm reported an ERESOLVE peer-dependency conflict in marketplace deps; retrying once with --legacy-peer-deps.');
   log.warn(extractEresolveBlock(strictResult.stderr));
 
+  assertStage?.();
   const legacyResult = await runNpmStrict(marketplaceDir, [...baseFlags, '--legacy-peer-deps']);
   if (legacyResult.code === 0) {
     summary.warnings.push({
@@ -2696,12 +2705,12 @@ export async function completeCmemTrialPairing(
     log.success(`CMEM Pro connected.`);
     await captureCliEvent('trial_activated', { version });
   } else if (accepted.plan === 'cloud_sync') {
-    log.success('Cloud Sync connected. Memory keeps your existing provider.');
+    log.success('Device approved for Cloud Sync. Memory keeps your existing provider.');
     log.info(`Open your private Work View: ${PRIVATE_WORK_VIEW_URL}`);
   } else if (pairing.cloudSyncOffer && (accepted.plan === 'pro' || accepted.plan === 'trial')) {
-    log.success('Cloud Sync connected through your CMEM Pro plan. Memory keeps your existing provider.');
+    log.success('Device approved for Cloud Sync through your CMEM Pro plan. Memory keeps your existing provider.');
   } else if (pairing.cloudSyncOffer && accepted.plan === 'teambrain_seat') {
-    log.success('Cloud Sync connected through your TeamBrain seat. Memory keeps your existing provider.');
+    log.success('Device approved for Cloud Sync through your TeamBrain seat. Memory keeps your existing provider.');
   }
   return accepted;
 }
@@ -2998,6 +3007,8 @@ export interface WorkerStopDeps {
   readOwnedWorker?: () => PidInfo | null;
   /** How long to wait for the spawn lock; defaults to the lock's staleness window. */
   spawnLockWaitMs?: number;
+  /** A prepared automatic update must still own the switch before stopping a worker. */
+  assertInstallUnchanged?: () => void;
 }
 
 /**
@@ -3026,6 +3037,7 @@ export async function overwriteWithWorkerStopped(
     releaseSpawnLock = await holdSpawnLock(deps.spawnLockWaitMs ?? INSTALL_SPAWN_LOCK_WAIT_MS);
   }
   if (!releaseSpawnLock) {
+    if (deps.assertInstallUnchanged) throw new Error('Another launcher holds the spawn lock. Leaving the installation alone.');
     // Only a holder that keeps refreshing the lock (another install running
     // now) gets here. Aborting is not an option before sign-in, so overwrite
     // and say how to recover if a worker started from the half-copied files.
@@ -3037,6 +3049,7 @@ export async function overwriteWithWorkerStopped(
     }, summary);
   }
   try {
+    deps.assertInstallUnchanged?.();
     await requireWorkerStopped(port, 'pre-overwrite', summary, deps);
     await overwrite();
   } finally {
@@ -3454,8 +3467,11 @@ export function shouldSkipWorkerAutostart(input: {
 
 export async function runInstallCommand(options: InstallOptions = {}): Promise<void> {
   const summary = createInstallSummary();
+  // The installer can write the manifest before aborting. Both outcomes must
+  // classify the machine as it was before this run, even on a plain reinstall.
+  const alreadyInstalled = existsSync(join(marketplaceDirectory(), 'plugin', '.claude-plugin', 'plugin.json'));
   try {
-    await runInstallCommandInner(options, summary);
+    await runInstallCommandInner(options, summary, alreadyInstalled);
     clearLastInstallError();
   } catch (error: unknown) {
     const err = error instanceof Error ? error : new Error(String(error));
@@ -3464,6 +3480,7 @@ export async function runInstallCommand(options: InstallOptions = {}): Promise<v
       const stage = runtimeFailureStage(err);
       await captureInstallFailed({
         error_category: err.category.id,
+        is_update: alreadyInstalled,
         ...(stage ? { stage } : {}),
         ...(err.phase ? { phase: err.phase } : {}),
         interactive: isInteractive,
@@ -3490,7 +3507,7 @@ export async function runInstallCommand(options: InstallOptions = {}): Promise<v
   }
 }
 
-async function runInstallCommandInner(options: InstallOptions, summary: InstallSummary): Promise<void> {
+async function runInstallCommandInner(options: InstallOptions, summary: InstallSummary, alreadyInstalled: boolean): Promise<void> {
   // Explicit host/runtime incompatibility must refuse before provider getters,
   // runtime settings persistence, or server API-key bootstrap.
   if (options.ide && options.runtime !== undefined) {
@@ -3506,8 +3523,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   if (options.update && !options.provider) {
     const persisted = readPersistedInstallerSettings();
     const provider = persisted.CLAUDE_MEM_PROVIDER;
-    const legacyDefault = provider === undefined && !savedSetup.install
-      && existsSync(join(marketplaceDirectory(), 'plugin', '.claude-plugin', 'plugin.json'));
+    const legacyDefault = provider === undefined && !savedSetup.install && alreadyInstalled;
     if ((isInteractive && isPersistedProvider(provider)) || legacyDefault) {
       options.provider = isPersistedProvider(provider) ? provider : 'claude';
       options.providerSource = 'persisted';
@@ -3529,7 +3545,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     console.log(options.update ? 'claude-mem update' : 'claude-mem install');
   }
   const marketplaceDir = marketplaceDirectory();
-  const alreadyInstalled = existsSync(join(marketplaceDir, 'plugin', '.claude-plugin', 'plugin.json'));
 
   let existingVersion: string | undefined;
   if (alreadyInstalled) {
@@ -3653,12 +3668,25 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   const needsMarketplace = browserSetup || selectedIDEs.length > 0;
 
   if (!resumeSetup) {
+    const prepared = needsMarketplace && !browserSetup && options.update && isInstallRunByAutoUpdate()
+      ? await prepareAutoUpdateCache(version, summary, log, copyPluginToMarketplace, async (directory, bunVersion, assertStage) => {
+          await runNpmInstallInMarketplace(summary, directory, assertStage);
+          verifyCriticalModules(directory, { staged: true, assertStage });
+          assertStage();
+          writeMarketplaceInstallMarkers(directory, version, bunVersion, 'not-required');
+        })
+      : null;
     const tasks: TaskDescriptor[] = [
       {
         title: 'Caching plugin version',
         task: async (message) => {
           message(`Caching v${version}...`);
-          await copyPluginToCache(version);
+          if (prepared) {
+            applyInstalledSkillSelection(pluginCacheDirectory(version));
+            await pruneAfterCaching(version, prepared.previousVersion);
+          } else {
+            await copyPluginToCache(version);
+          }
           return `Plugin cached (v${version}) ${styleText('green', 'OK')}`;
         },
       },
@@ -3666,13 +3694,13 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         title: 'Setting up runtime (first install can take ~30s)',
         task: async (message) => {
           message('Checking Bun…');
-          const { version: bunVersion } = await ensureBun(summary);
+          const bunVersion = prepared?.bunVersion ?? (await ensureBun(summary)).version;
           // Since v17.5 the built-in vector index no longer launches Chroma/uvx.
           // Optional Python skills can install uv themselves; never gate core onboarding on it.
           const uvVersion = 'not-required';
           installedBunVersion = bunVersion;
           const cacheDir = pluginCacheDirectory(version);
-          if (!isInstallCurrent(cacheDir, version)) {
+          if (!prepared && !isInstallCurrent(cacheDir, version)) {
             const { bunPath } = await ensureBun();
             const stopHeartbeat = startHeartbeat(message, 'Installing plugin dependencies (bun install)…');
             try {
@@ -3693,7 +3721,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
           } finally {
             stopTreeSitterHeartbeat();
           }
-          writeInstallMarker(join(marketplaceDirectory(), 'plugin'), version, bunVersion, uvVersion);
+          if (!prepared) writeInstallMarker(join(marketplaceDirectory(), 'plugin'), version, bunVersion, uvVersion);
           message('Placing the claude-mem hook launcher on PATH…');
           const launcherStatus = placeHookLauncherOnPath(cacheDir, summary);
           return `Runtime ready (Bun ${bunVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
@@ -3705,14 +3733,14 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       {
         title: 'Registering marketplace',
         task: async () => {
-          registerMarketplace();
+          if (!prepared) registerMarketplace();
           return `Marketplace registered ${styleText('green', 'OK')}`;
         },
       },
       {
         title: 'Registering plugin',
         task: async () => {
-          registerPlugin(version);
+          if (!prepared) registerPlugin(version);
           return `Plugin registered ${styleText('green', 'OK')}`;
         },
       },
@@ -3731,11 +3759,15 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         title: 'Copying plugin files to marketplace',
         task: async (message) => {
           message('Copying to marketplace directory...');
-          copyPluginToMarketplace();
+          if (prepared) {
+            prepared.publish(registerMarketplace, () => registerPlugin(version));
+          } else {
+            copyPluginToMarketplace();
+          }
           return `Plugin files copied ${styleText('green', 'OK')}`;
         },
       });
-      tasks.push({
+      if (!prepared) tasks.push({
         title: 'Installing marketplace dependencies',
         task: async (message) => {
           // runNpmInstallInMarketplace throws InstallAbortError on a real
@@ -3760,7 +3792,13 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
 
     if (needsMarketplace) {
-      await overwriteWithWorkerStopped(getSetting('CLAUDE_MEM_WORKER_PORT'), summary, () => runTasks(tasks));
+      try {
+        await overwriteWithWorkerStopped(getSetting('CLAUDE_MEM_WORKER_PORT'), summary, () => runTasks(tasks), {
+          assertInstallUnchanged: prepared?.assertUnchanged,
+        });
+      } finally {
+        prepared?.dispose();
+      }
     } else {
       await runTasks(tasks);
     }
@@ -4104,8 +4142,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // persisted account-backed provider skips login and must not claim it. A
   // persisted claude/host provider holds no claude-mem account at all, so it
   // reports "not required" rather than a kept account.
+  // Approval saves credentials before we can check the worker. Never infer a connection from settings alone.
+  const cloudSyncApproved = Boolean(browserOutcome?.checkoutPaid && browserCloudSyncOffer);
   const browserAccountStatus = browserOutcome?.checkoutPaid
-    ? browserCloudSyncOffer ? 'Cloud Sync connected' : `CMEM Pro connected`
+    ? cloudSyncApproved ? 'Device approved for Cloud Sync' : `CMEM Pro connected`
     : browserOutcome?.stage === 'go-awaiting-checkout'
     ? `${browserCloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro'} sign-in started (device setup incomplete)`
     : browserOutcome?.stage === 'go-kept-existing-pro'
@@ -4130,7 +4170,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     `Agents:      ${styleText('cyan', selectedIDEs.join(', '))}`,
   ];
   summaryLines.push(`Account:     ${styleText('cyan', browserAccountStatus ?? accountStatus)}`);
-  summaryLines.push(`Cloud sync:  ${styleText('cyan', cloudSyncConfigured ? 'ON' : 'OFF (local)')}`);
+  const syncSummary = cloudSyncConfigured ? (cloudSyncApproved ? 'Settings saved' : 'ON') : 'OFF (local)';
+  summaryLines.push(`Cloud sync:  ${styleText('cyan', syncSummary)}`);
   if (autoMemoryStatus === 'disabled') {
     summaryLines.push(`Auto-memory: ${styleText('cyan', 'disabled')} (CLAUDE_CODE_DISABLE_AUTO_MEMORY=1)`);
   } else if (autoMemoryStatus === 'already-disabled') {
@@ -4202,7 +4243,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       clearPortCache();
       const sync = await workerSyncStatus();
       if (sync?.configured === false) await restartWorkerToPickUpCloudSync({ log, managedExternally: workerManagedExternally });
-      else if (sync) log.success('Cloud sync: configured — the worker is reporting sync status.');
+      else if (sync || cloudSyncApproved) reportWorkerSyncConnection(sync, log);
     }
   }
 
@@ -4236,6 +4277,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // they have not seen yet), the uninstall warning (uninstall trivia on the
   // install screen), and the A/B "two paths" framing that dressed up "just
   // start working" as a decision the user has to make.
+  const noCardWording = !process.env.CI && !options.update && !cloudSyncConfigured && await fetchNoCardWording();
   const nextSteps = options.update ? [nextStepsHeadline] : [
     nextStepsHeadline,
     ``,
@@ -4244,9 +4286,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     ``,
     `Memory injection starts on your second session in a project.`,
     cloudSyncConfigured
-      ? 'Saved memories sync across your connected agents and devices.'
-      : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).`,
-    ...(cloudSyncConfigured ? [] : [`Try Cloud Sync and private Work View free for 30 days. No card needed for your first trial. ${styleText('underline', 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal')}`]),
+      ? cloudSyncApproved
+        ? 'Save a memory with your agent, then check your Cloud Sync page for its arrival.'
+        : 'Saved memories sync across your connected agents and devices.'
+      : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; setup also checks the current trial offer there, which sends nothing about you; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).`,
+    ...(cloudSyncConfigured ? [] : [`Try Cloud Sync and private Work View free for 30 days. ${noCardWording ? 'No card needed for your first trial. ' : ''}${styleText('underline', 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal')}`]),
     ``,
     `${styleText('dim', `Optional: ${'/learn-codebase'} ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works`)}`,
   ];

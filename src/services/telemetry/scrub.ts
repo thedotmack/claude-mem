@@ -1,3 +1,4 @@
+import { isInstallerStep } from '../../shared/auto-update-install-run.js';
 import { redactText } from './error-scrub.js';
 
 /**
@@ -274,6 +275,8 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'to_version',
   'failure_stage',
   'restore_result',
+  'installer_step',
+  'restore_step',
   // corpus_used / feature_used / mcp_tool_used / cli_command / messages_*.
   // Closed enums, counts and booleans. Never a corpus name, question, answer,
   // project, path, phone number, contact name or message.
@@ -350,6 +353,11 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'note_chars',
   'corpus_action',
   'corpus_entries',
+  // top_of_mind_layer3: one layer 3 decision after a miss, and how much
+  // archived work went to the observer. Counts and closed values only; never
+  // the job, the prompt, the steps, an id or a project.
+  'evidence_events',
+  'evidence_chars',
 ]);
 
 const MAX_STRING_LENGTH = 200;
@@ -370,6 +378,7 @@ function copyAllowedProperties(
       && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)) continue;
     if (key === 'worker_failure_reason'
       && !(WORKER_FAILURE_REASONS as readonly unknown[]).includes(value)) continue;
+    if ((key === 'installer_step' || key === 'restore_step') && !isInstallerStep(value)) continue;
     if (key === 'hostname' && typeof value === 'string' && /^[a-z0-9.-]{1,253}$/i.test(value)) {
       // The viewer host is the field. The error redactor would turn a loopback
       // address into [REDACTED], which is the opposite of what this field is for.
