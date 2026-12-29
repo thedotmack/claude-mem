@@ -1,13 +1,13 @@
 {
   "$schema": "https://mintlify.com/schema.json",
   "name": "Claude-Mem",
-  "description": "Persistent memory compression system that preserves context across Claude Code sessions",
+  "description": "Persistent memory for Claude Code and other coding agents. Claude-Mem records the work and gives the next session what it needs.",
   "theme": "mint",
   "favicon": "/claude-mem-logomark.webp",
   "logo": {
     "light": "/claude-mem-logo-for-light-mode.webp",
     "dark": "/claude-mem-logo-for-dark-mode.webp",
-    "href": "https://github.com/thedotmack/claude-mem"
+    "href": "https://cmem.ai"
   },
   "colors": {
     "primary": "#3B82F6",
@@ -16,6 +16,10 @@
   },
   "navbar": {
     "links": [
+      {
+        "label": "cmem.ai",
+        "href": "https://cmem.ai"
+      },
       {
         "label": "GitHub",
         "href": "https://github.com/thedotmack/claude-mem"
@@ -225,7 +229,15 @@
         "header": "Resources",
         "items": [
           {
-            "label": "Documentation",
+            "label": "Claude Code memory",
+            "href": "https://cmem.ai/for/claude-code"
+          },
+          {
+            "label": "Cloud Sync",
+            "href": "https://cmem.ai/cloud-sync"
+          },
+          {
+            "label": "GitHub",
             "href": "https://github.com/thedotmack/claude-mem"
           },
           {
@@ -249,8 +261,7 @@
     "indexing": "all",
     "metatags": {
       "og:type": "website",
-      "og:site_name": "Claude-Mem Documentation",
-      "og:description": "Persistent memory compression system that preserves context across Claude Code sessions"
+      "og:site_name": "Claude-Mem Documentation"
     }
   },
   "contextual": {
