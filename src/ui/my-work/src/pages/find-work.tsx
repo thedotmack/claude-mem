@@ -87,17 +87,17 @@ function Results({ words, results, mark }: { words: string; results: FindResults
       )}
       {results.requests.length > 0 && (
         <CommandGroup heading={<GroupHeading group="requests" count={results.requests.length} />} className={cn(GROUP_CLASS_NAME, '**:[[cmdk-group-items]]:border-t **:[[cmdk-group-items]]:border-border')}>
-          {results.requests.slice(0, requests.shown).map((request) => (
+          {/* Keep the next request's key on Show more so cmdk won't reset to the first result when the button goes away. */}
+          {results.requests.slice(0, requests.shown + 1).map((request, index) => index === requests.shown ? (
+            <CommandItem key={request.id} value="requests:more" onMouseDown={(event) => event.preventDefault()}
+              onSelect={() => { requests.showMore(); mark(requestValue(request.id)) }} className={cn(ROW_CLASS_NAME, 'text-muted-foreground')}>
+              {interpolate(t('Show {count} more · {left} left'), { count: Math.min(LINE_ROWS_PER_PAGE, requests.left), left: requests.left })}
+            </CommandItem>
+          ) : (
             <CommandItem key={request.id} value={requestValue(request.id)} onSelect={() => openRequestPage(request)} data-find-result="requests" className={ROW_CLASS_NAME}>
               <ResultRow title={requestTitle(request, t)} meta={focusAreaPlaceWords(request.focusAreaId, focusAreas, t)} end={<StateWords state={request.state} />} />
             </CommandItem>
           ))}
-          {/* Long lists 50 at a time (live/card-groups.ts LINE_ROWS_PER_PAGE), the next page one arrow press away. */}
-          {requests.left > 0 && (
-            <CommandItem value="requests:more" onSelect={() => { const firstAdded = results.requests[requests.shown]; requests.showMore(); mark(requestValue(firstAdded.id)) }} className={cn(ROW_CLASS_NAME, 'text-muted-foreground')}>
-              {interpolate(t('Show {count} more · {left} left'), { count: Math.min(LINE_ROWS_PER_PAGE, requests.left), left: requests.left })}
-            </CommandItem>
-          )}
         </CommandGroup>
       )}
       {results.rules.length > 0 && (

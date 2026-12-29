@@ -44,7 +44,7 @@ failOnCiWithoutChrome('CI requires Chrome for the My Work shell regressions.');
 const KEYS = {
   Tab: { code: 'Tab', keyCode: 9, text: undefined }, Enter: { code: 'Enter', keyCode: 13, text: '\r' },
   Escape: { code: 'Escape', keyCode: 27, text: undefined }, ArrowDown: { code: 'ArrowDown', keyCode: 40, text: undefined },
-  ArrowUp: { code: 'ArrowUp', keyCode: 38, text: undefined },
+  ArrowUp: { code: 'ArrowUp', keyCode: 38, text: undefined }, End: { code: 'End', keyCode: 35, text: undefined },
 } as const;
 /** A name the test machine's resolver sends to the fixture server, so the page counts as served by the cloud viewer. */
 const CLOUD_HOSTNAME = 'cloud-viewer.test';
@@ -1056,15 +1056,22 @@ const FIND_RESULTS = `(() => {
     const more = `document.querySelector('main [role="option"][data-value="requests:more"]')`;
     await waitFor(more, 'Show more');
     expect(await page!.evaluate(`[document.querySelectorAll('main [role="option"][data-find-result="requests"]').length, ${more}.textContent.trim()]`)).toEqual([50, 'Show 10 more · 10 left']);
-    await page!.evaluate(`${more}.click()`);
+    // End marks Memory, just below Show more. Select Show more before activating it.
+    await press('End');
+    await press('ArrowUp');
+    expect((await page!.evaluate(FIND_RESULTS)).selected).toBe('requests:more');
+    await press('Enter');
     await waitFor(`document.querySelectorAll('main [role="option"][data-find-result="requests"]').length === 60`, 'the ten added requests');
     await page!.settle();
-    const marked = `document.querySelector('main [role="option"][aria-selected="true"]')?.dataset.value ?? null`;
-    expect(await page!.evaluate(marked)).toBe('request:zebracopy-51');
+    const added = await page!.evaluate(FIND_RESULTS);
+    expect(added.selected).toBe('request:zebracopy-51');
+    expect(added.activedescendant).toBe(added.selectedId);
     // The cursor stays in the box, and the arrows go on from the first added request.
     expect(await page!.evaluate(`document.activeElement?.hasAttribute('data-find-work-input')`)).toBe(true);
     await press('ArrowDown');
-    expect(await page!.evaluate(marked)).toBe('request:zebracopy-52');
+    expect((await page!.evaluate(FIND_RESULTS)).selected).toBe('request:zebracopy-52');
+    await press('Enter');
+    expect(await page!.evaluate(`new URLSearchParams(location.search).get('request')`)).toBe('zebracopy-52');
     expect(fixtureErrors).toEqual([]);
   } finally { await closeShell(); }
   // 1.5–1.6s here (2026-11-28, three runs); 30s for a slow CI runner.
