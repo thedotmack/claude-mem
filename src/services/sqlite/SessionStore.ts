@@ -3791,10 +3791,11 @@ export class SessionStore {
     );
   }
 
-  getRecentSessionsWithStatus(project: string, limit: number = 3, platformSource?: string): RecentSessionStatusRow[] {
+  getRecentSessionsWithStatus(
+    project: string, limit: number = 3, platformSource?: string, readKeys = this.getProjectReadKeys([project])
+  ): RecentSessionStatusRow[] {
     // Adoption retains the session's original project. Use the same complete
     // merge chains as search, without promoting a partially adopted source.
-    const readKeys = this.getProjectReadKeys([project]);
     const scope = projectScopeSql('s', readKeys.length ? readKeys : [project], { includeMerged: false });
     const params: any[] = [...scope.params];
     let platformClause = '';
@@ -3838,7 +3839,7 @@ export class SessionStore {
     return (stmt.all(...params) as RecentSessionStatusRow[]).reverse();
   }
 
-  getObservationsForSession(memorySessionId: string, platformSource?: string): SessionObservationRow[] {
+  getObservationsForSession(memorySessionId: string, platformSource?: string, projects?: string[]): SessionObservationRow[] {
     const params: any[] = [memorySessionId];
     let platformClause = '';
     if (platformSource) {
@@ -3853,11 +3854,14 @@ export class SessionStore {
       params.push(normalizePlatformSource(platformSource));
     }
 
+    const scope = projects ? projectScopeSql('observations', projects, { includeMerged: true }) : null;
+    if (scope) params.push(...scope.params);
     const stmt = this.db.prepare(`
       SELECT title, subtitle, type, prompt_number
       FROM observations
       WHERE memory_session_id = ?
       ${platformClause}
+      ${scope ? `AND ${scope.sql}` : ''}
       ORDER BY ${asMs('created_at_epoch')} ASC, id ASC
     `);
 
@@ -4127,7 +4131,7 @@ export class SessionStore {
     return limit ? ordered.slice(0, limit) : ordered;
   }
 
-  getSummaryForSession(memorySessionId: string, platformSource?: string): SummaryDetailRow | null {
+  getSummaryForSession(memorySessionId: string, platformSource?: string, projects?: string[]): SummaryDetailRow | null {
     const params: any[] = [memorySessionId];
     let platformClause = '';
     if (platformSource) {
@@ -4142,6 +4146,8 @@ export class SessionStore {
       params.push(normalizePlatformSource(platformSource));
     }
 
+    const scope = projects ? projectScopeSql('session_summaries', projects, { includeMerged: true }) : null;
+    if (scope) params.push(...scope.params);
     const stmt = this.db.prepare(`
       SELECT
         request, investigated, learned, completed, next_steps,
@@ -4150,6 +4156,7 @@ export class SessionStore {
       FROM session_summaries
       WHERE memory_session_id = ?
       ${platformClause}
+      ${scope ? `AND ${scope.sql}` : ''}
       ORDER BY ${asMs('created_at_epoch')} DESC, id DESC
       LIMIT 1
     `);
