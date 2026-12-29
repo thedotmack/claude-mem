@@ -449,6 +449,23 @@ class SenderShutdownTest(unittest.TestCase):
             client.close(timeout=0.05)
             client._thread.join(1.0)
 
+    def test_full_queue_skips_tool_and_note_snapshots(self):
+        client = client_module.ClaudeMemClient(client_module.Config("http://localhost"), queue_size=1)
+        started, release = threading.Event(), threading.Event()
+        try:
+            client._enqueue(lambda: (started.set(), release.wait(3.0)))
+            self.assertTrue(started.wait(1.0))
+            client._enqueue(lambda: None)
+            with mock.patch.object(client_module, "text_of") as encode, \
+                    mock.patch.object(client_module.copy, "deepcopy") as snapshot:
+                client.record_tool("session", REPO, "terminal", {}, {"large": "result"})
+                client.save_note("session", REPO, "text", "title", {"large": "metadata"})
+                encode.assert_not_called()
+                snapshot.assert_not_called()
+        finally:
+            release.set()
+            client.close()
+
     def test_capture_after_completed_shutdown_is_not_accepted(self):
         fake = FakeClaudeMem()
         self.addCleanup(fake.close)
