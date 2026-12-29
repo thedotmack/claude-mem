@@ -144,9 +144,11 @@ describe('the /me skill', () => {
     expect(skill).toMatch(/^---\nname: me\ndescription: .+\nallowed-tools: (.+)\n---\n/);
     // It reads other people's mail, so what changes the owner's choices or spends money keeps its permission prompt.
     expect(skill.match(/^allowed-tools: (.+)$/m)![1].split(', ')).toEqual(['', ' start', ' where', ' paint'].map(command => `Bash(npx claude-mem me${command})`));
-    for (const file of ['SKILL.md', 'investigate.md', 'onboarding.md']) {
+    // Running a film is running a program, so that keeps its prompt too.
+    expect(skill.match(/^allowed-tools: (.+)$/m)![1]).not.toContain('film');
+    for (const file of ['SKILL.md', 'investigate.md', 'onboarding.md', 'film.md']) {
       const text = read('skills', 'me', file);
-      expect(text).not.toContain('.mjs');
+      if (file !== 'film.md') expect(text).not.toContain('.mjs');
       expect(text).not.toContain('\u2014');
       expect(text).not.toMatch(/utm_|[?&]from=/);
     }

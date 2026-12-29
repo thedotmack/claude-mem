@@ -16,7 +16,7 @@ export const pictureUrl = src => src.startsWith('blob:') ? src : db.example ? `$
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 const subs = new Set(), files = { me: { text: '', rev: '' }, choices: { text: '', rev: '' } };
-export const db = { menu: null, stories: [], page: { seen: {}, notes: {}, photos: {}, hidden: {} }, looks: { words: {}, found: {}, painted: {} }, example: false, canStart: false, state: 'loading', can: {}, painting: null, missing: 0, broken: [], exposed: false, locked: false };
+export const db = { menu: null, stories: [], films: {}, page: { seen: {}, notes: {}, photos: {}, hidden: {} }, looks: { words: {}, found: {}, painted: {} }, example: false, canStart: false, state: 'loading', can: {}, painting: null, missing: 0, broken: [], exposed: false, locked: false };
 export const onChange = f => subs.add(f);
 const tell = () => subs.forEach(f => f());
 const ask = async (path, method = 'GET', body, type = 'application/json') => {
@@ -33,7 +33,7 @@ const api = async (path, method, body) => {
 };
 const take = s => {
   if (s.exists === false) return location.reload(); // the folder was taken away
-  files.me = s.me; files.choices = s.choices; db.stories = s.stories.filter(x => x?.id && Array.isArray(x.cards)); db.broken = s.broken || []; Object.assign(db.page, s.page); Object.assign(db.looks, s.looks); db.can = s.can || {}; db.painting = s.painting || null; db.missing = s.missing || 0;
+  files.me = s.me; files.choices = s.choices; db.stories = s.stories.filter(x => x?.id && Array.isArray(x.cards)); db.films = s.films || {}; db.broken = s.broken || []; Object.assign(db.page, s.page); Object.assign(db.looks, s.looks); db.can = s.can || {}; db.painting = s.painting || null; db.missing = s.missing || 0;
 };
 
 export async function open() {
@@ -49,7 +49,7 @@ export async function open() {
 /** Makes the owner's folder, then opens it. */
 export async function begin() {
   db.exposed = (await api('start', 'POST', {})).hidesPasswords === false;
-  db.stories = []; db.page = { seen: {}, notes: {}, photos: {}, hidden: {} }; db.looks = { words: {}, found: {}, painted: {} };
+  db.stories = []; db.films = {}; db.page = { seen: {}, notes: {}, photos: {}, hidden: {} }; db.looks = { words: {}, found: {}, painted: {} };
   await open();
 }
 function watch() {
@@ -131,6 +131,9 @@ export function find(look) {
 
 /** Sharing on my-space.ai: with nothing, what's up and what's switched on. Else 'ready', 'like' or 'take-down'. */
 export const sharing = (act, body) => api('sharing' + (act ? '/' + act : ''), act ? 'POST' : 'GET', body).then(r => 'ok' in r ? r.ok : r);
+
+/** The owner's page on my-space.ai, like my-space.ai/name. Empty until something of theirs is up there. */
+export const myPage = () => db.example ? Promise.resolve('') : sharing().then(({ live }) => /^[\w-]+$/.test(live?.name || '') && (live.stories.some(s => !s.hidden) || live.shelves.length) ? `my-space.ai/${live.name}` : '').catch(() => '');
 
 /** Paints what's missing, the way the owner chose. */
 export const paint = () => api('paint', 'POST', {}).then(s => { db.painting = s.painting; tell(); return true; }, () => false);

@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -153,5 +153,20 @@ describe('pictures and top of mind', () => {
     writeFileSync(join(dir, 'me.md'), '# Me\n\nby hand\n');
     expect(await read()).toContain('changed');
     stop.abort();
+  });
+});
+
+describe('a story’s film', () => {
+  it('plays on our page in stretches, and is given to nobody else', async () => {
+    expect((await call('/api/me/films/one-show')).status).toBe(404);
+    await call('/api/me/start', 'POST', {});
+    mkdirSync(join(dir, 'films')); writeFileSync(join(dir, 'films/one-show.mp4'), '0123456789');
+    const film = await call('/api/me/films/one-show');
+    expect([film.status, film.headers.get('content-type'), film.headers.get('x-content-type-options')]).toEqual([200, 'video/mp4', 'nosniff']);
+    const piece = await call('/api/me/films/one-show', 'GET', undefined, { range: 'bytes=2-4' });
+    expect([piece.status, new TextDecoder().decode(piece.bytes)]).toEqual([206, '234']);
+    expect((await call('/api/me/state')).body.films).toEqual({ 'one-show': 'ready' });
+    expect((await call('/api/me/films/one-show', 'GET', undefined, { origin: 'https://example.com' })).status).toBe(403);
+    for (const id of ['gone', '..%2Fme.md', 'ONE-SHOW', 'one-show.mp4']) expect((await call(`/api/me/films/${id}`)).status).toBe(404);
   });
 });
