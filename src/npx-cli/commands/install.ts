@@ -4277,7 +4277,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // they have not seen yet), the uninstall warning (uninstall trivia on the
   // install screen), and the A/B "two paths" framing that dressed up "just
   // start working" as a decision the user has to make.
-  const noCardWording = !!process.env.CI || options.update || cloudSyncConfigured || await fetchNoCardWording();
+  const noCardWording = !process.env.CI && !options.update && !cloudSyncConfigured && await fetchNoCardWording();
   const nextSteps = options.update ? [nextStepsHeadline] : [
     nextStepsHeadline,
     ``,

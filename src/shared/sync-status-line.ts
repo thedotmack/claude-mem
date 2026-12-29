@@ -169,11 +169,8 @@ export function syncStatusLine(plan: string, syncConfigured: boolean, bar: SyncB
   if (account?.plan === 'trial' && account.memories === 0 && !stateWord && stuck === 0) {
     parts.push('Waiting for a saved memory');
   } else if (lastSync !== null && !stateWord && stuck === 0) parts.push(`synced ${syncedAgo(lastSync, now)}`);
-  if (account?.plan === 'trial' && account.trial) {
-    if (!account.trial.cardSaved && account.trial.addCardUrl) parts.push(`Add a card, $0 today: ${account.trial.addCardUrl}`);
-    else if (account.trial.cardSaved) parts.push('card saved');
-  }
   const asksForCard = account?.plan === 'trial' && account.trial && !account.trial.cardSaved && account.trial.addCardUrl;
+  if (asksForCard) parts.push(`Add a card, $0 today: ${account.trial!.addCardUrl}`);
   if (!asksForCard && account && (account.devices ?? 0) <= 1) parts.push(`Connect your agents: ${CONNECT_AGENTS_URL}`);
   return parts.join(' · ');
 }

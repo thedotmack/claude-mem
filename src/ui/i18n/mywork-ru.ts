@@ -1059,7 +1059,7 @@ export const myworkRu: Record<string, string> = {
   "Plans start at $30/month in addition to Cloud Sync.": "Тарифы от $30/месяц сверх Cloud Sync.",
   "See plans and pricing": "Посмотреть тарифы и цены",
   "Try Cloud Sync free for {days} days": "Попробуйте Cloud Sync бесплатно {days} дней",
-  "No card needed for your first trial.": "Для первого пробного периода карта не нужна.",
+  "Then $12/month. Cancel anytime.": "Затем 12 $ в месяц. Отменить можно в любой момент.",
   "Run this in a terminal on this computer. Setup opens in your browser, where you can choose Cloud Sync.": "Выполните это в терминале на этом компьютере. Настройка откроется в браузере, где можно выбрать Cloud Sync.",
   "Memory": "Память",
   "Focus areas": "Фокусные области",

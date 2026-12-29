@@ -183,7 +183,7 @@ function FocusAreaRows({ reveal, loading, workLoading, incomplete, emptyMessage,
 }
 
 /** The first payoff is the same saved focus areas as My Work. Areas and their work land independently. */
-export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recentPrompts, hostedNotice, scanComplete = false, installedAgentCount = 0, skipped = false, back, onContinue, onStartTrial, busy, noCardWording = true }: {
+export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recentPrompts, hostedNotice, scanComplete = false, installedAgentCount = 0, skipped = false, back, onContinue, onStartTrial, busy, noCardWording = false }: {
   agents: SetupScanAgent[]; reveal: RevealSets; extraction: SetupExtraction | null; uploadedAgents: string[] | null; recentPrompts: SetupRecentPrompt[]; hostedNotice?: string | null
   scanComplete?: boolean
   installedAgentCount?: number

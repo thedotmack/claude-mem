@@ -1,6 +1,6 @@
 export const viewerPtBr: Record<string, string> = {
   'A gift for Claude-Mem users': 'Um presente para quem usa Claude-Mem',
-  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.': 'Veja a última correção do Claude no celular. Experimente o Cloud Sync e o visualizador remoto de trabalho grátis por 30 dias. Não é preciso cartão de crédito.',
+  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer.': 'Veja a última correção do Claude no celular. Experimente o Cloud Sync e o visualizador remoto de trabalho grátis por 30 dias.',
   'Dismiss the Cloud Sync offer': 'Dispensar a oferta do Cloud Sync',
   'Language': 'Idioma',
   'Could not load sessions: {error}': 'Não foi possível carregar as sessões: {error}',
@@ -21,7 +21,7 @@ export const viewerPtBr: Record<string, string> = {
   'Show welcome card': 'Mostrar cartão de boas-vindas',
   'Settings': 'Configurações',
   'Try Cloud Sync free for 30 days': 'Experimentar o Cloud Sync grátis por 30 dias',
-  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': 'Experimente o Cloud Sync grátis por 30 dias. Sem cartão. US$ 12/mês se decidir continuar.',
+  'Try Cloud Sync free for 30 days, then $12/month. Cancel anytime.': 'Experimente o Cloud Sync grátis por 30 dias, depois US$ 12/mês. Cancele quando quiser.',
   'TeamBrain: see who on your team is working on what, inside every session': 'TeamBrain: veja em cada sessão quem da equipe está trabalhando em quê',
   'Memory timeline': 'Linha do tempo das memórias',
   'Wire gateway': 'Gateway Wire',

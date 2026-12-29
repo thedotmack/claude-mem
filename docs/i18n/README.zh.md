@@ -148,7 +148,7 @@ Grok Bot 没有宿主钩子,因此我们改为监控聊天日志文件。默认�
 npx claude-mem install
 ```
 
-安装器会先完成所有设置,然后引导你在浏览器中登录 claude-mem(邮箱魔法链接——无需绑卡)。登录会为你的账户开通记忆密钥,并解锁附带 **30 天免费试用**的 **claude-mem 观察器**:记忆在套餐之外运行,你的套餐用量最多可提升 100%。免费试用结束后,记忆会自动回退到你的 Anthropic 套餐,除非你另行订阅。登录后你可以选择记忆提供商——claude-mem 观察器、你自己的 OpenRouter 或 Gemini 密钥,或你的 Anthropic 套餐。
+安装器会先完成所有设置,然后引导你在浏览器中登录 claude-mem(邮箱魔法链接)。你也可以开启 **Cloud Sync**,在多台电脑之间使用同一份记忆:免费 30 天,之后每月 12 美元,可随时取消。随后选择记忆提供商:你的 Anthropic 套餐,或你自己的 OpenRouter 或 Gemini 密钥。
 
 想跳过登录?传入显式的 `--provider` 标志、设置 `CLAUDE_MEM_ONLINE_OPTIN=false`,或在 CI/非交互 shell 中运行——安装器无需任何账户交互即可完成。
 

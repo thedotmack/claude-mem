@@ -34,7 +34,7 @@ const OFFER_CONTENT: Record<WorkViewOffer, (t: Translate, actions: OfferActions)
     // The first trial's length, from the one definition checkout uses.
     title: interpolate(t('Try Cloud Sync free for {days} days'), { days: CLOUD_SYNC_OFFER_TERMS.cloud_sync_monthly.trialDays }),
     text: t('Run this in a terminal on this computer. Setup opens in your browser, where you can choose Cloud Sync.'),
-    note: t('No card needed for your first trial.'),
+    note: t('Then $12/month. Cancel anytime.'),
     action: (
       <CopyText text={CLOUD_SYNC_COMMAND} label={t('Copy command')} copiedStatus={t('Command copied.')} notCopiedStatus={t('Could not copy the command.')}
         className="flex min-w-0 flex-wrap items-center gap-1.5" valueClassName="rounded border border-control-edge bg-background px-2 py-1.5 font-mono text-xs"
