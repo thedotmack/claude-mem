@@ -44,7 +44,7 @@ describe('syncStatusLine', () => {
   it('a trial with a card saved asks for nothing but more agents when there is one computer', () => {
     const saved = account({ trial: { endsAt: '2026-12-28T12:00:00Z', cardSaved: true, addCardUrl: null }, devices: 1, actionUrl: null });
     expect(syncStatusLine('cloud_sync', true, bar(saved), now))
-      .toBe(`☁ Cloud Sync trial: 9 days left · 4,210 memories · 1 computer · synced 2 min ago · card saved · Connect your agents: ${CONNECT_AGENTS_URL}`);
+      .toBe(`☁ Cloud Sync trial: 9 days left · 4,210 memories · 1 computer · synced 2 min ago · Connect your agents: ${CONNECT_AGENTS_URL}`);
   });
 
   it('a paid plan on two computers is one quiet line', () => {

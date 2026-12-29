@@ -1,6 +1,6 @@
 export const viewerJa: Record<string, string> = {
   'A gift for Claude-Mem users': 'claude-mem をお使いの方へ',
-  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.': 'スマートフォンから Claude の最新の修正を確認できます。Cloud Sync とリモートの Work Viewer を30日間無料でお試しいただけます。クレジットカードは不要です。',
+  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer.': 'スマートフォンから Claude の最新の修正を確認できます。Cloud Sync とリモートの Work Viewer を30日間無料でお試しいただけます。',
   'Dismiss the Cloud Sync offer': 'Cloud Sync の案内を閉じる',
   'Language': '言語',
   'Could not load sessions: {error}': 'セッションを読み込めませんでした（{error}）。',

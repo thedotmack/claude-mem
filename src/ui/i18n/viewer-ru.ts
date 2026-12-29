@@ -1,6 +1,6 @@
 export const viewerRu: Record<string, string> = {
   'A gift for Claude-Mem users': 'Подарок для пользователей Claude-Mem',
-  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.': 'Проверяйте последнее исправление Claude со своего телефона. 30 бесплатных дней Cloud Sync и удалённого Work Viewer. Без кредитной карты.',
+  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer.': 'Проверяйте последнее исправление Claude со своего телефона. 30 бесплатных дней Cloud Sync и удалённого Work Viewer.',
   'Dismiss the Cloud Sync offer': 'Отклонить предложение Cloud Sync',
   'Language': 'Язык',
   'Could not load sessions: {error}': 'Не удалось загрузить сессии: {error}',

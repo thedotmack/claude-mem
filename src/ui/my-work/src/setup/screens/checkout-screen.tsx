@@ -160,7 +160,6 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
             <CollapsibleFoldTrigger>{t('Trial and billing details')}</CollapsibleFoldTrigger>
             <CollapsibleContent forceMount>
               <ul>
-                <li>{t('A card is required. Prepaid cards are not eligible for the trial.')}</li>
                 <li>{t('Other AI charges still apply. Cancel in your account.')}</li>
               </ul>
             </CollapsibleContent>
@@ -177,7 +176,7 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
               <CollapsibleFoldTrigger>{t('Billing details')}</CollapsibleFoldTrigger>
               <CollapsibleContent forceMount>
                 <ul>
-                  <li>{t(monthlyTrial ? noCardWording ? 'Your first charge is due when the trial ends only if you choose to renew.' : 'Your first charge is due when the trial ends. Cancel before then to pay nothing.' : 'A card is required. Review the amount and renewal date in Stripe before confirming.')}</li>
+                  <li>{t(monthlyTrial ? noCardWording ? 'Your first charge is due when the trial ends only if you choose to renew.' : 'Your first charge is due when the trial ends. Cancel before then to pay nothing.' : 'Review the amount and renewal date in Stripe before confirming.')}</li>
                   <li>{t('Manage or cancel Cloud Sync in your account.')}</li>
                 </ul>
               </CollapsibleContent>

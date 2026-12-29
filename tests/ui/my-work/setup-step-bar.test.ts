@@ -245,14 +245,14 @@ describe('setup checkout', () => {
     expect(annual).toContain('Due today</dt><dd>$99');
     expect(annual).toContain('$99 / year');
     expect(annual).toContain('No trial.');
-    expect(annual).toContain('A card is required.');
+    expect(annual).toContain('Review the amount and renewal date in Stripe before confirming.');
+    expect(annual).not.toMatch(/card/i);
     expect(annual).toContain('Secure checkout with Stripe');
     expect(annual).not.toContain('30 days');
     expect(annual).not.toContain('$12');
     const legacy = app.renderCheckout(null, false, { legacyHosted: true });
     expect(legacy).toContain('CMEM Pro · Cloud Sync included');
     expect(legacy).toContain('$30 / month');
-    expect(legacy).toContain('A card is required.');
     expect(legacy).toContain('Billing starts on your renewal date unless you cancel.');
     expect(legacy).toContain('hosted generation pauses');
     expect(legacy).toContain('your configured backup provider');
