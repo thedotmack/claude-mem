@@ -171,12 +171,21 @@ function codexTurn(lines: string[], options: TurnOptions, offset: number): Scan 
   // The general rollout reader tolerates broken lines. A skipped row could
   // hide a prompt boundary, so do not archive a malformed tail.
   let sessionMatched = false;
+  let forkThread: string | undefined;
   for (const line of lines) {
     if (!line.trim()) continue;
     const row = JSON.parse(line);
+    if (forkThread) {
+      if (row?.type === 'event_msg' && row.payload?.type === 'thread_settings_applied'
+        && row.payload.thread_id === forkThread) {
+        forkThread = undefined;
+      }
+      continue;
+    }
     if (row?.type === 'session_meta') {
-      if (row.payload?.id !== options.sessionId) return;
+      if (row.payload?.id !== options.sessionId) return offset ? MORE : undefined;
       sessionMatched = true;
+      if (row.payload.forked_from_id) forkThread = options.sessionId;
     }
   }
   if (!sessionMatched && !options.turnId) return;
