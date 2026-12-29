@@ -1,5 +1,6 @@
 import type { FeedItem, UserPrompt } from '../types';
 import { foldCase } from '../../../shared/fold-case.js';
+import { viewerRecordIdText } from '../../../shared/viewer-record-id.js';
 import { CATEGORY_ORDER, type Category } from './category';
 import { hasEveryWord } from './search';
 import { parseStoredStringList } from './stored-string-list';
@@ -134,9 +135,12 @@ function searchableText(item: FeedItem): string {
   return [...parts, `#${item.id}`].filter(Boolean).join('\n');
 }
 
-/** True when every word of the query appears somewhere in the row, in any case (the viewer's one search rule). */
+/** A copied #id matches a complete ID. Other queries match every word anywhere in the row. */
 export function matchesSearch(item: FeedItem, query: string): boolean {
-  return hasEveryWord(searchableText(item), query);
+  const text = searchableText(item);
+  const id = viewerRecordIdText(query);
+  if (id !== undefined) return new RegExp(`#${id}(?![0-9])`, 'u').test(text);
+  return hasEveryWord(text, query);
 }
 
 /** Kinds that have rows, most rows first (UI UX Pro Max content-priority); ties keep the fixed order. */

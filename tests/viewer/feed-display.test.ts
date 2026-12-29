@@ -121,6 +121,18 @@ describe('timeline search and kinds', () => {
     expect(matchesSearch(prompt(1, 'use the plan'), '')).toBe(true);
   });
 
+  it('finds a copied #id on a row or in a reference without matching longer IDs', () => {
+    const items = [
+      observation(6809),
+      observation(68090),
+      prompt(3, 'See #68090.'),
+      prompt(4, 'Compare #68090 with #6809.'),
+    ];
+    expect(items.filter(item => matchesSearch(item, ' #6809 ')).map(item => item.id)).toEqual([6809, 4]);
+    expect(matchesSearch(items[1], '6809')).toBe(true);
+    expect(matchesSearch(items[2], 'see #6809')).toBe(true);
+  });
+
   // G3 (PR #6229 review): what the card shows in its Facts view and footer is found too.
   it('finds an observation by its files read and modified, its concepts and its #id', () => {
     const card = { ...observation(4242), concepts: '["concept-zeta"]', files_read: '["src/read-only-file.ts"]', files_modified: '["src/modified-only-file.ts"]' };
