@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeObserverGapLines } from '../../src/npx-cli/install/claude-observer-sign-in.js';
+import { claudeObserverGapLines, signedOutObserverDetail, type ClaudeObserverGap } from '../../src/npx-cli/install/claude-observer-sign-in.js';
 
 // The check reads HOME, the data dir and PATH the way the worker does, so each
 // case runs it in a fresh process against a stand-in `claude` that answers
@@ -34,11 +34,11 @@ process.exit(loggedIn ? 0 : 1);
   chmodSync(file, 0o755);
 }
 
-function findGap(env: Record<string, string> = {}): string | null {
+function readGap(env: Record<string, string> = {}, options: { ignoreEnvFile?: boolean } = {}): ClaudeObserverGap | null {
   const child = Bun.spawnSync({
     cmd: [process.execPath, '-e', `
       const { findClaudeObserverGap } = await import(${JSON.stringify(join(import.meta.dir, '../../src/npx-cli/install/claude-observer-sign-in.ts'))});
-      console.log('GAP=' + JSON.stringify(await findClaudeObserverGap()));
+      console.log('GAP=' + JSON.stringify(await findClaudeObserverGap(${JSON.stringify(options)})));
     `],
     env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, CLAUDE_MEM_DATA_DIR: data, ...env },
     stdout: 'pipe', stderr: 'pipe',
@@ -47,6 +47,9 @@ function findGap(env: Record<string, string> = {}): string | null {
   if (!answer) throw new Error(child.stderr.toString() || child.stdout.toString());
   return JSON.parse(answer[1]);
 }
+
+const findGap = (env?: Record<string, string>) => readGap(env)?.kind ?? null;
+const LOGIN = JSON.stringify({ claudeAiOauth: { accessToken: 'fake-login', refreshToken: 'fake', expiresAt: 4_102_444_800_000 } });
 
 function filesUnder(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true, recursive: true })
@@ -81,19 +84,57 @@ describe.skipIf(windows)('findClaudeObserverGap', () => {
   });
 
   it('is satisfied by a Claude Code login, also when transcripts are kept in another directory', () => {
-    writeFileSync(join(home, '.claude', '.credentials.json'), '{}');
+    writeFileSync(join(home, '.claude', '.credentials.json'), LOGIN);
     expect(findGap()).toBeNull();
     writeFileSync(join(data, 'settings.json'), JSON.stringify({ CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: join(root, 'transcripts') }));
     expect(findGap()).toBeNull();
   });
 
-  it('does not ask when a gateway, a setup token or a headless token is configured', () => {
+  it('counts a login only the worker can hand over, which Claude Code itself did not count', () => {
+    writeFileSync(join(data, 'settings.json'), JSON.stringify({ CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: join(root, 'transcripts') }));
+    expect(findGap({ CLAUDE_CODE_OAUTH_TOKEN: 'opaque-headless-token' })).toBeNull();
+    expect(findGap()).toBe('signed-out');
+  });
+
+  it('does not judge what the worker may have and this terminal does not', () => {
+    writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: '1' } }));
+    expect(findGap()).toBeNull();
+    writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ env: { ANTHROPIC_API_KEY: SHELL_KEY } }));
+    expect(findGap()).toBe('signed-out');
+    writeFileSync(join(data, 'settings.json'), JSON.stringify({ CLAUDE_MEM_OBSERVER_ACCOUNT: 'session' }));
+    expect(findGap()).toBeNull();
+  });
+
+  it('only reads: no settings file is created or migrated', () => {
+    findGap();
+    expect(existsSync(join(data, 'settings.json'))).toBe(false);
+    const legacy = JSON.stringify({ env: { CLAUDE_MEM_PROVIDER: 'claude' } });
+    writeFileSync(join(data, 'settings.json'), legacy);
+    findGap();
+    expect(readFileSync(join(data, 'settings.json'), 'utf8')).toBe(legacy);
+  });
+
+  it('can ask what is left without the env file, before a switch to the plan clears it', () => {
+    writeFileSync(join(data, '.env'), 'ANTHROPIC_API_KEY=sk-ant-from-env-file\n');
+    expect(readGap({}, { ignoreEnvFile: true })?.kind).toBe('signed-out');
+    writeFileSync(join(home, '.claude', '.credentials.json'), LOGIN);
+    expect(readGap({}, { ignoreEnvFile: true })).toBeNull();
+  });
+
+  it('names the profile the observer uses and a gateway when there is one', () => {
+    const profile = join(root, 'work-profile');
+    writeFileSync(join(data, 'settings.json'), JSON.stringify({ CLAUDE_MEM_CLAUDE_CONFIG_DIR: profile }));
+    writeFileSync(join(home, '.claude', '.credentials.json'), LOGIN);
+    expect(readGap({ ANTHROPIC_BASE_URL: 'https://gateway.example.test' })).toEqual({
+      kind: 'signed-out', loginCommand: `CLAUDE_CONFIG_DIR="${profile}" claude auth login`, usesGateway: true,
+    });
+  });
+
+  it('does not ask when a gateway or a setup token is configured', () => {
     writeFileSync(join(data, '.env'), 'ANTHROPIC_BASE_URL=http://127.0.0.1:4000\n');
     expect(findGap()).toBeNull();
     writeFileSync(join(data, '.env'), 'CLAUDE_CODE_OAUTH_TOKEN=opaque-setup-token\n');
     expect(findGap()).toBeNull();
-    rmSync(join(data, '.env'));
-    expect(findGap({ CLAUDE_CODE_OAUTH_TOKEN: 'opaque-headless-token' })).toBeNull();
     expect(existsSync(askedLog)).toBe(false);
   });
 
@@ -106,20 +147,31 @@ describe.skipIf(windows)('findClaudeObserverGap', () => {
   it('says when Claude Code is missing', () => {
     rmSync(join(bin, 'claude'));
     expect(findGap()).toBe('no-claude-code');
+    installFakeClaude();
+    writeFileSync(join(data, 'settings.json'), JSON.stringify({ CLAUDE_CODE_PATH: join(bin, 'gone') }));
+    expect(findGap()).toBe('claude-path-missing');
   });
 });
 
 describe('claudeObserverGapLines', () => {
+  const gap = (kind: ClaudeObserverGap['kind'], usesGateway = false): ClaudeObserverGap => ({ kind, loginCommand: 'claude auth login', usesGateway });
   const settingsUrl = 'http://127.0.0.1:37777/viewer#/settings';
 
   it('names every way out and how to check it', () => {
-    const text = claudeObserverGapLines('signed-out', settingsUrl).join('\n');
+    const text = claudeObserverGapLines(gap('signed-out'), settingsUrl).join('\n');
     for (const part of ['claude auth login', 'ANTHROPIC_API_KEY=<your key>', settingsUrl, 'npx claude-mem restart', 'npx claude-mem doctor']) {
       expect(text).toContain(part);
     }
   });
 
   it('points at installing Claude Code when it is missing', () => {
-    expect(claudeObserverGapLines('no-claude-code', settingsUrl).join('\n')).toContain('npm install -g @anthropic-ai/claude-code');
+    expect(claudeObserverGapLines(gap('no-claude-code'), settingsUrl).join('\n')).toContain('npm install -g @anthropic-ai/claude-code');
+  });
+
+  it('never sends a gateway key to Anthropic', () => {
+    for (const text of [claudeObserverGapLines(gap('signed-out', true), settingsUrl).join('\n'), signedOutObserverDetail(gap('signed-out', true))]) {
+      expect(text).toContain('ANTHROPIC_BASE_URL');
+      expect(text).not.toContain('ANTHROPIC_API_KEY=');
+    }
   });
 });

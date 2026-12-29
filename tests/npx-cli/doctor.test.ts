@@ -953,7 +953,7 @@ describe('npx doctor observerProviderCheck (#5359)', () => {
     },
     {
       name: 'warns when Claude CLI is detected but the observer has no login',
-      input: { provider: 'claude', claudeDetected: true, claudeSignedOut: true, detectedClaudeVersion: '2.1.316' }, status: 'warn',
+      input: { provider: 'claude', claudeDetected: true, claudeSignedOut: { kind: 'signed-out', loginCommand: 'claude auth login', usesGateway: false }, detectedClaudeVersion: '2.1.316' }, status: 'warn',
       fragments: ["can't sign in to Claude, so no notes are saved", 'claude auth login', 'ANTHROPIC_API_KEY=<your key>', 'npx claude-mem restart'],
     },
     {

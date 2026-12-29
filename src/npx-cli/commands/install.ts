@@ -1544,11 +1544,24 @@ export async function promptProvider(
   const initialProvider = (getSetting('CLAUDE_MEM_PROVIDER') as ProviderId) || 'claude';
   const persistedSettings = readPersistedInstallerSettings();
 
-  const useSubscriptionAuth = () => {
-    const wrote = mergeSettings(buildAnthropicMaxLocalSettings(persistedSettings));
+  const useSubscriptionAuth = async () => {
+    // The key or gateway in ~/.claude-mem/.env is cleared so the plan bills.
+    // With no plan login to switch to, clearing it would leave no way to write
+    // notes, and that file is where people are told to put their key.
+    const envFile = loadClaudeMemEnv();
+    const keepsEnvFile = Boolean(envFile.ANTHROPIC_API_KEY || envFile.ANTHROPIC_BASE_URL || envFile.ANTHROPIC_AUTH_TOKEN)
+      && (await findClaudeObserverGap({ ignoreEnvFile: true }))?.kind === 'signed-out';
+    const wrote = mergeSettings({
+      ...buildAnthropicMaxLocalSettings(persistedSettings),
+      ...(keepsEnvFile ? { CLAUDE_MEM_CLAUDE_AUTH_METHOD: envFile.ANTHROPIC_BASE_URL ? 'gateway' : 'api-key' } : {}),
+    });
     if (!wrote) {
       p.cancel('Could not save the local Anthropic Max configuration.');
       process.exit(1);
+    }
+    if (keepsEnvFile) {
+      log.info('Disabled cloud sync. Claude Code has no plan login here, so claude-mem keeps using the Anthropic credentials in ~/.claude-mem/.env.');
+      return;
     }
     saveClaudeMemEnv({
       ANTHROPIC_API_KEY: '',
@@ -1662,7 +1675,7 @@ export async function promptProvider(
   }
 
   if (selectedProvider === 'claude') {
-    useSubscriptionAuth();
+    await useSubscriptionAuth();
     return 'claude';
   }
 
@@ -3826,6 +3839,15 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
     log.info(`Installed. Setup is waiting at http://127.0.0.1:${getSetting('CLAUDE_MEM_WORKER_PORT')}/?setup=1`);
     log.info('AGENT: If the user is available, run npx claude-mem install --setup browser. Otherwise leave setup pending for their first visit.');
+    // Notes start before setup is finished, on whatever provider is set now.
+    if ((getSetting('CLAUDE_MEM_PROVIDER') || 'claude') === 'claude') {
+      const observerGap = await findClaudeObserverGap();
+      if (observerGap) {
+        const settingsUrl = `http://127.0.0.1:${getSetting('CLAUDE_MEM_WORKER_PORT')}${MEMORY_SETTINGS_ADDRESS}`;
+        for (const line of claudeObserverGapLines(observerGap, settingsUrl)) log.info(line);
+        log.info(CLAUDE_OBSERVER_GAP_AGENT_NOTE);
+      }
+    }
     return;
   }
 

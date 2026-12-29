@@ -92,7 +92,7 @@ import {
   detectClaudeCodeVersion,
   MINIMUM_CLAUDE_CODE_VERSION_FOR_EXEC_FORM_HOOKS,
 } from '../install/claude-code-version.js';
-import { findClaudeObserverGap, signedOutObserverDetail } from '../install/claude-observer-sign-in.js';
+import { findClaudeObserverGap, signedOutObserverDetail, type ClaudeObserverGap } from '../install/claude-observer-sign-in.js';
 import {
   currentLauncherHostEnvironment,
   findExecutableOnPath,
@@ -170,14 +170,17 @@ async function probeWorkerHealth(workerUrl: string): Promise<{
   status: CheckStatus;
   detail: string;
   workerUrl: string;
+  /** The observer's last request was answered, so it has a login. */
+  observerLastAnswered: boolean;
 }> {
   const res = await fetch(`${workerUrl}/api/health`, {
     signal: AbortSignal.timeout(3000),
   });
   if (res.ok) {
-    return { status: 'ok', detail: `healthy at ${workerUrl}`, workerUrl };
+    const health = await res.json().catch(() => null) as { ai?: { lastInteraction?: { success?: unknown } | null } } | null;
+    return { status: 'ok', detail: `healthy at ${workerUrl}`, workerUrl, observerLastAnswered: health?.ai?.lastInteraction?.success === true };
   }
-  return { status: 'warn', detail: `reachable but unhealthy (HTTP ${res.status}) at ${workerUrl}`, workerUrl };
+  return { status: 'warn', detail: `reachable but unhealthy (HTTP ${res.status}) at ${workerUrl}`, workerUrl, observerLastAnswered: false };
 }
 
 /** The `health` block of the worker's loopback-only /api/admin/doctor. */
@@ -1048,8 +1051,8 @@ export function resolveDoctorOpenAICompatKeys(
 export interface ObserverProviderCheckOptions {
   provider?: string;
   claudeDetected: boolean;
-  /** Claude Code says the observer has no login (isClaudeObserverSignedOut). */
-  claudeSignedOut?: boolean;
+  /** Set when the observer has no login to run on (findClaudeObserverGap). */
+  claudeSignedOut?: ClaudeObserverGap;
   detectedClaudeVersion?: string;
   configuredClaudePath?: string;
   codexDetected: boolean;
@@ -1075,7 +1078,7 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
 
   if (provider === 'claude') {
     if (options.claudeDetected && options.claudeSignedOut) {
-      return { name, status: 'warn', detail: signedOutObserverDetail(), required: false };
+      return { name, status: 'warn', detail: signedOutObserverDetail(options.claudeSignedOut), required: false };
     }
 
     if (options.claudeDetected) {
@@ -1668,12 +1671,14 @@ export async function runDoctorCommand(): Promise<void> {
   let workerDetail = '';
   let searchChecks: CheckResult[] = [];
   let dependencyChecks: CheckResult[] = [];
+  let observerLastAnswered = false;
   try {
     const workerUrl = getWorkerBaseUrl({ readOnly: true });
     workerDetail = `no response at ${workerUrl} — start with \`npx claude-mem start\``;
     const worker = await probeWorkerHealth(workerUrl);
     workerStatus = worker.status;
     workerDetail = worker.detail;
+    observerLastAnswered = worker.observerLastAnswered;
     // One read of /api/admin/doctor feeds both blocks, so a worker that answers
     // /api/health but stalls on /api/admin/doctor costs one 3 s timeout, not two.
     const doctorChecks = await workerDoctorHealthChecks(worker.workerUrl, codexAvailable, codexOnPath, codexPath);
@@ -1713,11 +1718,15 @@ export async function runDoctorCommand(): Promise<void> {
     : compatPool;
   const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
+  // A worker whose observer last answered is signed in, whatever this terminal can see.
   const observerRunsOnClaude = (doctorSettings.CLAUDE_MEM_PROVIDER?.trim() || 'claude').toLowerCase() === 'claude';
+  const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !observerLastAnswered
+    ? await findClaudeObserverGap()
+    : null;
   checks.push(observerProviderCheck({
     provider: doctorSettings.CLAUDE_MEM_PROVIDER,
     claudeDetected: Boolean(detectedClaudeCode),
-    claudeSignedOut: Boolean(detectedClaudeCode) && observerRunsOnClaude && await findClaudeObserverGap() === 'signed-out',
+    claudeSignedOut: claudeObserverGap?.kind === 'signed-out' ? claudeObserverGap : undefined,
     detectedClaudeVersion: detectedClaudeCode,
     configuredClaudePath,
     codexDetected: codexAvailable,

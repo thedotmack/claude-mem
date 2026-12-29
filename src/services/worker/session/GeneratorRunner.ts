@@ -579,7 +579,7 @@ export async function startGeneratorWithProvider(
           message: `claude-mem could not read your Claude Code login: ${unreadableLoginReason}`,
           kind: 'auth_invalid',
           code: CLAUDE_LOGIN_UNREADABLE_CODE,
-          action: 'If you use an API key, put it in ~/.claude-mem/.env as ANTHROPIC_API_KEY: the observer never uses the one in your shell or Claude Code settings. If you use a Claude plan and `claude auth status` says you are logged out, run /login. If it says you are logged in, your terminal uses another credential profile (CLAUDE_CONFIG_DIR / CLAUDE_SECURESTORAGE_CONFIG_DIR): run `claude setup-token` and put the token in ~/.claude-mem/.env as CLAUDE_CODE_OAUTH_TOKEN',
+          action: 'For an API key, set ANTHROPIC_API_KEY in ~/.claude-mem/.env. If `claude auth status` says logged out, run /login. If logged in, your terminal uses another profile (CLAUDE_CONFIG_DIR, CLAUDE_SECURESTORAGE_CONFIG_DIR): run `claude setup-token`, save it in ~/.claude-mem/.env as CLAUDE_CODE_OAUTH_TOKEN',
         }) : {
           message: 'Claude Code could not authenticate the observer',
           kind: 'auth_invalid',

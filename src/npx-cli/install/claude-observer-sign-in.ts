@@ -12,54 +12,56 @@
 
 import { spawnSync } from 'child_process';
 import { homedir } from 'os';
-import { sep } from 'path';
+import { join, sep } from 'path';
 import {
   buildIsolatedEnv,
   envFilePath,
   hasConfiguredClaudeOAuthToken,
 } from '../../shared/EnvManager.js';
 import { findClaudeExecutable, hasClaudeExecutableCandidate } from '../../shared/find-claude-executable.js';
-import { resolveClaudeCredentialProfile } from '../../shared/oauth-token.js';
+import { readClaudeOAuthToken, resolveClaudeCredentialProfile } from '../../shared/oauth-token.js';
+import { claudeCloudBackendOf } from '../../shared/observed-billing.js';
+import { observerUsesSessionAccount } from '../../shared/observer-account.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { buildSpawnSyncInvocation } from '../../shared/spawn.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { readJsonSafe } from '../../utils/json-utils.js';
 
 const AUTH_STATUS_TIMEOUT_MS = 10_000;
 
 /** Why the Claude observer cannot write notes on this computer. */
-export type ClaudeObserverGap = 'signed-out' | 'no-claude-code';
+export type ClaudeObserverGapKind = 'signed-out' | 'no-claude-code' | 'claude-path-missing';
 
-/**
- * The environment the observer's own Claude Code runs in, minus the login
- * token the worker injects: the CLI reads the stored login itself here, so
- * install and doctor never open the keychain.
- */
-function observerSignInEnv(claudeConfigDirSetting: string): NodeJS.ProcessEnv {
-  const env = sanitizeEnv(buildIsolatedEnv());
-  // A transcript-only config dir (#4689) holds no login: the worker reads the
-  // default profile and injects its token, so ask about the default profile.
-  if (!resolveClaudeCredentialProfile(claudeConfigDirSetting).explicitConfigDir) delete env.CLAUDE_CONFIG_DIR;
-  return env;
+export interface ClaudeObserverGap {
+  kind: ClaudeObserverGapKind;
+  /** Signs in to the profile the observer uses, which a setting can point away from the default one. */
+  loginCommand: string;
+  /** Claude Code itself goes through a gateway, whose key is no good at Anthropic. */
+  usesGateway: boolean;
+}
+
+/** The `env` block of Claude Code's own settings: its hooks, and a worker they start, inherit it. */
+function claudeCodeSettingsEnv(claudeConfigDir: string): NodeJS.ProcessEnv {
+  try {
+    return readJsonSafe<{ env?: NodeJS.ProcessEnv } | null>(join(claudeConfigDir, 'settings.json'), null)?.env ?? {};
+  } catch {
+    // [ANTI-PATTERN IGNORED]: Claude Code reports its own unreadable settings; here they just add nothing.
+    return {};
+  }
 }
 
 /**
- * `claude auth status` without the user's settings, which is what the observer
- * sees. True only when Claude Code plainly says it is signed out: a timeout, an
- * older CLI without the command or unreadable output says nothing, and a false
- * alarm would send a working install off to fix a login it already has.
+ * Ask Claude Code without the user's settings, which is what the observer sees.
+ * True only when it plainly says it is signed out: a timeout, an older CLI
+ * without the command or unreadable output says nothing, and a false alarm
+ * would send a working install off to fix a login it already has.
  */
-export function isClaudeObserverSignedOut(claudePath: string): boolean {
-  // Both are used by the worker and invisible to this check's environment.
-  if (hasConfiguredClaudeOAuthToken() || process.env.CLAUDE_CODE_OAUTH_TOKEN) return false;
-  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
-  const env = observerSignInEnv(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
-  // A gateway may need no key at all.
-  if (env.ANTHROPIC_BASE_URL) return false;
+function claudeCodeSaysSignedOut(claudePath: string, env: NodeJS.ProcessEnv): boolean {
   const invocation = buildSpawnSyncInvocation(claudePath, ['--setting-sources=', 'auth', 'status', '--json'], {
     timeout: AUTH_STATUS_TIMEOUT_MS,
     encoding: 'utf-8',
-    env,
+    env: sanitizeEnv(env),
   });
   const result = spawnSync(invocation.command, invocation.args, invocation.options);
   try {
@@ -70,10 +72,37 @@ export function isClaudeObserverSignedOut(claudePath: string): boolean {
   }
 }
 
-/** The gap to tell the person about at the end of an install, or null. */
-export async function findClaudeObserverGap(): Promise<ClaudeObserverGap | null> {
-  const configuredPath = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }).CLAUDE_CODE_PATH ?? '';
-  if (!hasClaudeExecutableCandidate(configuredPath)) return 'no-claude-code';
+/**
+ * What keeps the Claude observer from writing notes, or null when nothing does
+ * or it cannot be told. `ignoreEnvFile` asks whether it could sign in without
+ * the credentials in ~/.claude-mem/.env. Reads only: no settings file is
+ * created or migrated, so doctor can call it.
+ */
+export async function findClaudeObserverGap(options: { ignoreEnvFile?: boolean } = {}): Promise<ClaudeObserverGap | null> {
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
+  // Each session brings its own login, so there is no one answer.
+  if (observerUsesSessionAccount(settings)) return null;
+
+  const profile = resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
+  const settingsEnv = claudeCodeSettingsEnv(profile.configDir);
+  const gap = (kind: ClaudeObserverGapKind): ClaudeObserverGap => ({
+    kind,
+    loginCommand: settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR?.trim()
+      ? `CLAUDE_CONFIG_DIR="${profile.configDir}" claude auth login`
+      : 'claude auth login',
+    usesGateway: Boolean(process.env.ANTHROPIC_BASE_URL || settingsEnv.ANTHROPIC_BASE_URL),
+  });
+
+  const configuredPath = settings.CLAUDE_CODE_PATH ?? '';
+  if (!hasClaudeExecutableCandidate(configuredPath)) return gap(configuredPath ? 'claude-path-missing' : 'no-claude-code');
+  // A worker started by a Claude Code hook gets these from its settings, and this terminal does not.
+  if (claudeCloudBackendOf(settingsEnv) || settingsEnv.CLAUDE_CODE_OAUTH_TOKEN) return null;
+
+  const env = buildIsolatedEnv(!options.ignoreEnvFile, { readOnlySettings: true });
+  // A gateway may need no key at all.
+  if (env.ANTHROPIC_BASE_URL) return null;
+  if (!options.ignoreEnvFile && hasConfiguredClaudeOAuthToken()) return null;
+
   let claudePath: string;
   try {
     claudePath = await findClaudeExecutable('SYSTEM');
@@ -81,7 +110,11 @@ export async function findClaudeObserverGap(): Promise<ClaudeObserverGap | null>
     // [ANTI-PATTERN IGNORED]: a CLI that is present but too old or broken is reported by the worker and doctor in their own words.
     return null;
   }
-  return isClaudeObserverSignedOut(claudePath) ? 'signed-out' : null;
+  if (!claudeCodeSaysSignedOut(claudePath, env)) return null;
+  // The worker also hands the observer a stored or headless token Claude Code
+  // did not count here. Read last, so a signed-in Mac never opens its keychain.
+  const token = await readClaudeOAuthToken(undefined, profile);
+  return token.kind === 'present' ? null : gap('signed-out');
 }
 
 function envFileForPeople(): string {
@@ -90,35 +123,46 @@ function envFileForPeople(): string {
   return file.startsWith(home + sep) ? `~${file.slice(home.length)}` : file;
 }
 
-/** Doctor's one line for a signed-out observer. */
-export function signedOutObserverDetail(): string {
-  return `Claude-Mem can't sign in to Claude, so no notes are saved. It never uses an API key from your shell or from Claude Code's settings. `
-    + `Run \`claude auth login\`, or add ANTHROPIC_API_KEY=<your key> to ${envFileForPeople()}, then \`npx claude-mem restart\``;
+function keyInstruction(usesGateway: boolean): string {
+  return usesGateway
+    ? `add the ANTHROPIC_BASE_URL and the key or token your gateway uses to ${envFileForPeople()}`
+    : `add ANTHROPIC_API_KEY=<your key> to ${envFileForPeople()}`;
 }
 
-const GAP_HEADLINES: Record<ClaudeObserverGap, string> = {
+/** Doctor's one line for a signed-out observer. */
+export function signedOutObserverDetail(gap: ClaudeObserverGap): string {
+  return `Claude-Mem can't sign in to Claude, so no notes are saved. It never uses an API key from your shell or from Claude Code's settings. `
+    + `Run \`${gap.loginCommand}\`, or ${keyInstruction(gap.usesGateway)}, then \`npx claude-mem restart\``;
+}
+
+const GAP_HEADLINES: Record<ClaudeObserverGapKind, string> = {
   'signed-out': "One thing left: Claude-Mem can't sign in to Claude yet, so it isn't saving notes.",
   'no-claude-code': "One thing left: Claude Code isn't on this computer, and Claude-Mem writes its notes with it.",
+  'claude-path-missing': "One thing left: Claude-Mem can't find Claude Code, and it writes its notes with it.",
 };
 
-const GAP_STEPS: Record<ClaudeObserverGap, (envFile: string) => string[]> = {
-  'signed-out': envFile => [
-    'It never uses an API key from your shell or from Claude Code\'s settings, so give it its own way in. Pick one:',
-    '  - Claude plan: run claude auth login',
-    `  - API key: open ${envFile} (make it if it isn't there) and add this line: ANTHROPIC_API_KEY=<your key>`,
+const GAP_STEPS: Record<ClaudeObserverGapKind, (gap: ClaudeObserverGap) => string[]> = {
+  'signed-out': gap => [
+    "It never uses an API key from your shell or from Claude Code's settings, so give it its own way in. Pick one:",
+    `  - Claude plan: run ${gap.loginCommand}`,
+    `  - ${gap.usesGateway ? 'Gateway' : 'API key'}: ${keyInstruction(gap.usesGateway)} (make the file if it isn't there, one per line)`,
   ],
-  'no-claude-code': () => [
+  'no-claude-code': gap => [
     'Pick one:',
-    '  - Install Claude Code (npm install -g @anthropic-ai/claude-code), then sign in with claude auth login',
+    `  - Install Claude Code (npm install -g @anthropic-ai/claude-code), then sign in with ${gap.loginCommand}`,
+  ],
+  'claude-path-missing': () => [
+    'Pick one:',
+    "  - CLAUDE_CODE_PATH names a file that isn't there: correct it or clear it in ~/.claude-mem/settings.json",
   ],
 };
 
 /** The closing lines of an install whose observer cannot write notes yet. */
 export function claudeObserverGapLines(gap: ClaudeObserverGap, settingsUrl: string): string[] {
   return [
-    GAP_HEADLINES[gap],
-    ...GAP_STEPS[gap](envFileForPeople()),
-    `  - Another model: choose OpenRouter or Gemini in Claude-Mem's settings at ${settingsUrl}`,
+    GAP_HEADLINES[gap.kind],
+    ...GAP_STEPS[gap.kind](gap),
+    `  - Another model: choose Codex, OpenRouter or Gemini in Claude-Mem's settings at ${settingsUrl}`,
     'Then run npx claude-mem restart, and npx claude-mem doctor to check it.',
   ];
 }

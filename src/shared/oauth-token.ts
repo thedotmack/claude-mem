@@ -887,9 +887,8 @@ export async function readClaudeOAuthToken(
   // platform; only the macOS keychain also derives a service name from it.
   // A per-session observer account supplies its own profile, so one worker can
   // bill each session to the login its host actually exported.
-  const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
   const credentialProfile = profileOverride
-    ?? resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
+    ?? resolveClaudeCredentialProfile(SettingsDefaultsManager.loadFromFile(paths.settings()).CLAUDE_MEM_CLAUDE_CONFIG_DIR);
 
   const storedResult = await readStoredClaudeCredential(credentialProfile, execImpl);
   if (storedResult.kind === 'present') return storedResult;
