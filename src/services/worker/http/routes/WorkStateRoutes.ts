@@ -24,7 +24,7 @@ import {
 import { isSharedWorkList } from '../../../work-view/shared-records.mjs';
 import { isClosedWorkStateStatus } from '../../../work-view/work-state-status.mjs';
 import { buildWorkStateGuardContext, checkWorkStateWrite } from '../work-state-write-guard.js';
-import { resolveWorkStateClose, WORK_STATE_CLOSE_TASK_ID_FIELD } from '../work-state-close.js';
+import { resolveWorkStateClose, workStateWriteKeys, WORK_STATE_CLOSE_TASK_ID_FIELD } from '../work-state-close.js';
 import {
   foldWorkStateList,
   fitWorkStateLines,
@@ -54,7 +54,8 @@ const workStateWriteSchema = z.object({
 /**
  * Surface for `work_state_entries`, the agent's canonical to-do lists and
  * working state, called by the work_state_write / work_state_read MCP tools with
- * the session's cwd. A write lands under the checkout's primary project key; a
+ * the session's cwd. A write lands under the checkout's primary project key,
+ * except that a worktree's close of its parent's item lands under the parent; a
  * read covers every key the checkout reads (worktree parent included), the same
  * scope SessionStart shows. Both answer in plain text for the agent.
  */
@@ -121,13 +122,16 @@ export class WorkStateRoutes extends BaseRouteHandler {
     const mayTargetAnItem = fields[WORK_STATE_CLOSE_TASK_ID_FIELD] !== undefined
       || (fields.task !== undefined && fields.task !== null && fields.task !== '' && isClosedWorkStateStatus(fields.status));
     let effectiveFields = fields;
+    let writeKeys = [checkout.primary];
     if (mayTargetAnItem) {
-      const resolution = resolveWorkStateClose(store.getWorkStateEntries(checkout.allProjects, list), checkout.primary, list, fields);
+      const entries = store.getWorkStateEntries(checkout.allProjects, list);
+      const resolution = resolveWorkStateClose(entries, checkout.primary, list, fields);
       if (resolution.kind === 'refusal') {
         res.status(resolution.status).send(`Not saved: ${resolution.reason}`);
         return;
       }
       effectiveFields = resolution.fields;
+      writeKeys = workStateWriteKeys(entries, checkout, effectiveFields);
       // Resolution swaps the directive for the target item's full task string and may add a
       // closing status, so the effective map can outgrow the size the incoming map passed;
       // hold resolved writes to the same saved-fields bound the schema enforces.
@@ -160,14 +164,17 @@ export class WorkStateRoutes extends BaseRouteHandler {
       res.status(409).send('Not saved: the task changed during its write check. Read its current state and retry.');
       return;
     }
-    store.appendWorkStateEntry({ project: checkout.primary, listName: list, fields: effectiveFields });
-    logger.debug('WORKER', 'Work state entry saved', { project: checkout.primary, list });
+    // Together or not at all: half a close would leave the checkouts disagreeing.
+    store.db.transaction(() => {
+      for (const project of writeKeys) store.appendWorkStateEntry({ project, listName: list, fields: effectiveFields });
+    })();
+    logger.debug('WORKER', 'Work state entry saved', { projects: writeKeys, list });
     // The row is a `work_state` sync op: nudge the push drain (null when sync is off).
     this.dbManager.getCloudSync()?.notify();
     // Only what is still open, cut like the SessionStart section, so a long-kept
     // list does not repeat its closed items on every write.
     const openLines = renderWorkStateLines(store.getWorkStateEntries(checkout.allProjects, list), Date.now());
-    const saved = `Saved to "${list}" in ${checkout.primary}.`;
+    const saved = `Saved to "${list}" in ${writeKeys.join(' and ')}.`;
     res.send(openLines.length > 0
       ? fitWorkStateLines(`${saved} Still open in it:`, openLines, WORK_STATE_SECTION_CHARACTER_LIMIT)
       : `${saved} Nothing in it is open now.`);
