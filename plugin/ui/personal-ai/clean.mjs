@@ -66,6 +66,7 @@ function spans(t, ctx) {
   each(/\bhttps?:\/\/\S+|\bwww\.\S+/gi, (m, a, b) => put(a, b, 'a link', 'contact'));
   each(/(?<![\w.])@[A-Za-z0-9_][\w.-]*\w/g, (m, a, b) => put(a, b, 'a friend', 'person'));
   each(/(?<![\d-])(?:\+?\d{1,3}[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b/g, (m, a, b) => put(a, b, 'a phone number', 'contact'));
+  each(/(?<![\w+])\+\d(?:(?:[ .-]|\) ?| ?\()?\d){7,14}\b/g, (m, a, b) => put(a, b, 'a phone number', 'contact'));
   each(/\b\d{1,6} (?:[NSEW]\.? )?(?:[A-Z][a-z]+|\d+(?:st|nd|rd|th)) (?:[A-Z][a-z]+ )?(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Place|Pl|Way|Terrace|Parkway|Pkwy)\b\.?(?:,? (?:Apt|Unit|#) ?\w+)?/g, (m, a, b) => put(a, b, 'an address', 'contact'));
   each(/#?\b\d{5,}\b/g, (m, a, b) => put(a, b, 'a number', 'contact'));
   // Exact days and times
