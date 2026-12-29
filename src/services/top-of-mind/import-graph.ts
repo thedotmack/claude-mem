@@ -9,6 +9,7 @@
  * never opens a path.
  */
 import { createHash } from 'node:crypto';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import {
   TOP_OF_MIND_NARRATIVE_MAX_CHARS, isObservationDocId, isTopOfMindNodeKey, markTopOfMind, readTopOfMindItems,
   sameTopOfMindState, topOfMindHowItemId, topOfMindItemId, topOfMindKeyedItemId, topOfMindLine,
@@ -171,11 +172,15 @@ export function importTopOfMindGraph(
   };
 
   for (const node of parentsFirst(graph.nodes)) {
-    const title = node.title?.trim().slice(0, 120) || null;
-    const text = topOfMindLine(node.text?.trim() || title || node.key);
+    // Saved, synced and put in later questions, so private text and secrets come out
+    // before the cuts and the hash. A redaction marker can be longer than what it
+    // replaces, so the narrative is cut here as the store would cut it.
+    // A title that was all private becomes the key: with none, the mark would keep an older title, private words and all.
+    const title = stripMemoryTags(node.title ?? '').slice(0, 120).trimEnd() || (node.title?.trim() ? node.key : null);
+    const text = topOfMindLine(stripMemoryTags(node.text ?? '') || title || node.key).trimEnd();
     const next = {
       text, status: 'on' as const, title, node: node.key, parent: node.parent ?? null,
-      links: node.links ?? [], sources: node.sources ?? [], narrative: node.narrative?.trim() || null, observation: null,
+      links: node.links ?? [], sources: node.sources ?? [], narrative: stripMemoryTags(node.narrative ?? '').slice(0, TOP_OF_MIND_NARRATIVE_MAX_CHARS).trim() || null, observation: null,
     };
     const hash = entryHash(['how', next]);
     const existing = current().get(topOfMindHowItemId(node.key));
@@ -191,7 +196,7 @@ export function importTopOfMindGraph(
   }
 
   for (const rule of graph.rules) {
-    const text = topOfMindLine(rule.text);
+    const text = topOfMindLine(stripMemoryTags(rule.text)).trimEnd();
     const target = rule.target ?? null;
     // A hand-marked rule on the same target is this rule: write to it rather than a second item.
     const items = current();

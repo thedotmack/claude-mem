@@ -1,8 +1,10 @@
 // POST /api/work-state/entries appends one entry under the checkout's primary
-// project key and answers with what is still open in the list; GET /api/work-state
-// reads every key the checkout reads. These are what the work_state_write and
-// work_state_read MCP tools call with the session's cwd.
+// project key (a worktree's close of its parent's item: under the parent) and answers
+// with what is still open in the list; GET /api/work-state reads every key the
+// checkout reads. These are what the work_state_write and work_state_read MCP
+// tools call with the session's cwd.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -344,6 +346,87 @@ describe('native work-state write guard', () => {
     expect(seenInput.closing).toBe(true);
     expect(seenInput.fields).toEqual({ task: 'finish', status: 'done' });
     expect(store.getWorkStateEntries([project], 'guarded')).toHaveLength(1);
+  });
+});
+
+describe('closing an item from a linked worktree', () => {
+  let linked: string;
+  let linkedProject: string;
+
+  beforeEach(() => {
+    const git = (...args: string[]) => execFileSync('git', ['-C', checkout, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'pipe' });
+    linked = join(checkout, 'feature');
+    git('init', '-q');
+    git('commit', '-q', '--allow-empty', '-m', 'init');
+    git('worktree', 'add', '-q', linked);
+    linkedProject = getProjectContext(linked).primary;
+    expect(getProjectContext(linked).allProjects).toEqual([project, linkedProject]);
+  });
+
+  const release = (cwd: string, fields: Record<string, unknown>) => write({ cwd, list: 'release', fields });
+  const stored = () => store.getWorkStateEntries([project, linkedProject], 'release').map(entry => [entry.project, entry.fields.status]);
+  const sessionStart = async (cwd: string) => (await fetch(`http://127.0.0.1:${port}/api/context/inject?${new URLSearchParams({
+    projects: getProjectContext(cwd).allProjects.join(','), cwd,
+  })}`)).text();
+  /** What the adoption sweep leaves behind once the worktree is gone: every memory row stamped with the parent. */
+  const adopt = () => {
+    const session = store.createSDKSession('adopted-host', linkedProject, 'prompt');
+    store.updateMemorySessionId(session, 'adopted-observer');
+    store.storeObservation('adopted-observer', linkedProject, {
+      type: 'discovery', title: 'Adopted finding', subtitle: null, narrative: null,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    });
+    store.db.prepare('UPDATE observations SET merged_into_project = ? WHERE project = ?').run(project, linkedProject);
+  };
+
+  for (const [how, close] of [['id', { close_task_id: 1 }], ['exact name', { task: 'ship', status: 'done' }]] as const) {
+    it(`closes a parent's task for the parent when a worktree closes it by ${how}`, async () => {
+      await release(checkout, { task: 'ship', status: 'todo' });
+      const response = await release(linked, close);
+
+      expect(await response.text()).toBe(`Saved to "release" in ${project}. Nothing in it is open now.`);
+      expect(stored()).toEqual([[project, 'todo'], [project, 'done']]);
+      expect(await sessionStart(checkout)).not.toContain('] ship');
+      expect(await sessionStart(linked)).not.toContain('] ship');
+    });
+  }
+
+  for (const first of ['parent', 'worktree'] as const) {
+    it(`closes a task held by both keys under both, when the ${first} wrote it first`, async () => {
+      const [opener, updater] = first === 'parent' ? [checkout, linked] : [linked, checkout];
+      await release(opener, { task: 'ship', status: 'todo' });
+      await release(updater, { task: 'ship', status: 'doing' });
+
+      expect((await release(linked, { task: 'ship', status: 'done' })).status).toBe(200);
+      expect(await sessionStart(checkout)).not.toContain('] ship');
+      expect(await sessionStart(linked)).not.toContain('] ship');
+      // Once adopted, the worktree's rows list apart from the parent's: neither may still show it.
+      adopt();
+      expect(await sessionStart(checkout)).not.toContain('] ship');
+    });
+  }
+
+  it('saves no part of a close that cannot be saved under every key', async () => {
+    await release(checkout, { task: 'ship', status: 'todo' });
+    await release(linked, { task: 'ship', status: 'doing' });
+    store.db.run(`CREATE TRIGGER refuse BEFORE INSERT ON work_state_entries
+      WHEN NEW.project = '${linkedProject}' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+
+    expect((await release(linked, { task: 'ship', status: 'done' })).status).toBe(500);
+    expect(stored()).toEqual([[project, 'todo'], [linkedProject, 'doing']]);
+  });
+
+  it('keeps updates and new items from a worktree under the worktree key', async () => {
+    await release(checkout, { task: 'ship', status: 'todo' });
+    await release(linked, { task: 'ship', status: 'doing' });
+    await release(linked, { close_task_id: 1, status: 'blocked' });
+    await release(linked, { task: 'new item', status: 'todo' });
+    await release(linked, { task: 'recorded finished', status: 'doing' });
+
+    expect(stored()).toEqual([
+      [project, 'todo'], [linkedProject, 'doing'], [linkedProject, 'blocked'],
+      [linkedProject, 'todo'], [linkedProject, 'doing'],
+    ]);
   });
 });
 
