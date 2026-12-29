@@ -897,6 +897,19 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive('GOCSPX-your-client-secret', cfg).redacted).toBe('GOCSPX-your-client-secret');
   });
 
+  it('redacts Gemini auth keys, and leaves short text alone', () => {
+    const key = 'AQ' + '.Ab8RN6' + 'Kx9_mP-2'.repeat(5) + 'aB3d';
+    const marker = "<redacted type='google_api_key'/>";
+    for (const [input, expected] of [
+      [`GEMINI_API_KEY=${key} tail`, `GEMINI_API_KEY=${marker} tail`],
+      [`curl -H "x-goog-api-key: ${key}" https://generativelanguage.googleapis.com/v1beta/models`, `curl -H "x-goog-api-key: ${marker}" https://generativelanguage.googleapis.com/v1beta/models`],
+      [`new GoogleGenAI({ apiKey: '${key}' })`, `new GoogleGenAI({ apiKey: '${marker}' })`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['AQ.Abstract', 'FAQ.About_the_project']) expect(redactSensitive(text, cfg).redacted).toBe(text);
+  });
+
   it('redacts Duffel API tokens, and leaves key names and placeholders alone', () => {
     const token = 'duf' + 'fel_test_' + 'aBcDeFgHiJkLmNoPqRsTuV' + 'wXyZ0123456789_-aBcDe';
     const marker = "<redacted type='duffel_token'/>";
