@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Claude path forks each question from the primed corpus session: the exact
 // options, the same config folder, cwd, system text, model, thinking and cache
-// lifetime for prime and fork, the short one-shot before a head exists, and a
+// lifetime for prime and fork, the whole corpus as one one-shot before a head exists, and a
 // stale head on a resume error. No SDK process, OAuth refresh or paid request runs.
 import { afterAll, afterEach, beforeEach, expect, it, mock } from 'bun:test';
 
@@ -81,13 +81,16 @@ const corpusQuestion = () => {
   return { prefix: snapshot.prefix, entryCount: snapshot.entryCount, prefixHash: 'hash', tail: 'TAIL', service };
 };
 
-it('asks the short layout before a head exists, primes off the prompt path, then forks with the same options', async () => {
+it('asks the whole corpus before a head exists, primes off the prompt path, then forks with the same options', async () => {
   await service.runNow();
   reply = call => call.options.resume ? answer('{"matches":[],"miss":""}', 'fork-x') : answer(call.prompt.endsWith('Reply OK.') ? 'OK' : '{"matches":[]}', 'head-1');
 
   const first = await askTopOfMindModel('SHORT', 5_000, { platformSource: 'claude' }, undefined, corpusQuestion());
   expect(first).toMatchObject({ path: 'one_shot', reason: 'no_head', answer: '{"matches":[]}', provider: 'claude_plan' });
-  expect(calls.some(call => call.prompt === 'SHORT' && !call.options.resume && call.options.persistSession === false)).toBe(true);
+  // Never the short list: the corpus of full observations is the one-shot's system text, the tail its prompt.
+  expect(calls.some(call => call.prompt === 'SHORT')).toBe(false);
+  expect(calls.some(call => call.prompt === 'TAIL' && !call.options.resume && call.options.persistSession === false
+    && call.options.systemPrompt === `${TOP_OF_MIND_CORPUS_SYSTEM_PROMPT}\n\n${service.snapshot().prefix}`)).toBe(true);
   for (let i = 0; i < 400 && Object.keys(service.current().heads).length === 0; i++) await Bun.sleep(5);
   const prime = calls.find(call => call.prompt.endsWith('Reply OK.'))!;
   expect(prime.options).toMatchObject({ maxTurns: 1, persistSession: true, systemPrompt: TOP_OF_MIND_CORPUS_SYSTEM_PROMPT });

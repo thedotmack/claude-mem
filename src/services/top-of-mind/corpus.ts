@@ -36,9 +36,9 @@ import {
 export const TOP_OF_MIND_CORPUS_SYSTEM_PROMPT = [
   "You check the user's top of mind against their new prompt. Top of mind is the corpus below: their how-to graph (kind how: a job, its steps, and the steps under it), their standing rules and the tools for their jobs, each with the observation it came from in full.",
   'Each entry starts with a header line: entry number, item id, kind, node, parent, links and the link that opens it. When an item id appears in more than one entry, its last entry is current.',
-  'After the corpus comes the question: the item ids in top of mind now, with scores, highest first; the working project; and the prompt. An id that is not listed there is out of top of mind: never return it.',
+  'After the corpus comes the question: every item id that is on now, with scores, highest first; the working project; and the prompt. The score is only an order: a low one still counts when the item applies. An id that is not listed there was turned off: never return it.',
   'Reply with JSON only, in this shape: {"matches":[{"id":"<item id>","fit":<0-100>,"next":"<child node key, optional>"}],"miss":"<the job in a few words, or empty>"}.',
-  'Include an item only if it clearly applies to this prompt. For a rule, fit is how sure you are it applies. For a tool, how sure you are it is the right tool for this job. For a how node, how sure you are the prompt asks for that job.',
+  'Include every item that clearly applies to this prompt, however many, and nothing that only might. For a rule, fit is how sure you are it applies. For a tool, how sure you are it is the right tool for this job. For a how node, how sure you are the prompt asks for that job.',
   'For a matched how node, set next to the one child the agent should open one more step of, when one child clearly fits the prompt; otherwise leave it out.',
   'Set miss only when the prompt asks for a job and no how node covers it. A question, a thank-you or chat is not a job.',
   'If nothing applies, reply {"matches":[],"miss":""}.',
@@ -63,8 +63,6 @@ export const TOP_OF_MIND_CORPUS_ANSWER_SCHEMA: Record<string, unknown> = {
 
 /** One observation body in the corpus is cut to about 2,000 tokens. */
 const BODY_MAX_CHARS = 8_000;
-/** The short layout (cmem, and Claude before a prime) stays near 2,000 tokens. */
-export const TOP_OF_MIND_SHORT_LAYOUT_MAX_CHARS = 8_000;
 /** Re-prime once dead entries pass this share of the corpus's tokens. */
 export const TOP_OF_MIND_CORPUS_DEAD_SHARE = 0.3;
 /** Re-prime once the corpus passes this many estimated tokens and holds dead entries. */
@@ -320,7 +318,7 @@ export function corpusPrefixHash(state: TopOfMindCorpusState): string {
 }
 
 /**
- * The question after the cached part: the item ids in top of mind now with
+ * The question after the cached part: every item id that is on now, with
  * scores (rules and tools highest first, then every on how node), the working
  * project, and the prompt.
  */
@@ -344,25 +342,18 @@ export function renderCorpusTail(input: {
 }
 
 /**
- * The short layout, for the cmem gateway and for Claude before a prime: one
- * line per rule and tool, then one per how node with its parent, no bodies,
- * capped near 2,000 tokens. With no how nodes it is exactly the version-1
- * question.
+ * The short layout, only for when no corpus can be read at all (the corpus
+ * file could not be built, or nothing has synced into it yet): one line per
+ * rule and tool, then one per how node with its parent, no bodies. Every item
+ * that is on is in it; no size cuts one out. With no how nodes it is exactly
+ * the version-1 question.
  */
 export function renderShortLayout(prompt: string, ranked: readonly RankedTopOfMindItem[], howNodes: readonly RankedTopOfMindItem[]): string {
   const lines = [
     ...ranked.map(item => `- ${item.itemId} [${item.kind}] ${item.text}`),
     ...howNodes.map(item => `- ${item.itemId} [how] ${topOfMindNodeTitle(item)}${item.text === topOfMindNodeTitle(item) ? '' : `: ${item.text}`}${item.parent ? ` (under ${item.parent})` : ''}`),
   ];
-  const head = `Prompt:\n${retainTextHeadTail(prompt, TOP_OF_MIND_PROMPT_MAX_CHARS, 0).head}\n\nTop of mind:\n`;
-  const kept: string[] = [];
-  let size = head.length;
-  for (const line of lines) {
-    if (size + line.length + 1 > TOP_OF_MIND_SHORT_LAYOUT_MAX_CHARS + TOP_OF_MIND_PROMPT_MAX_CHARS) break;
-    kept.push(line);
-    size += line.length + 1;
-  }
-  return head + kept.join('\n');
+  return `Prompt:\n${retainTextHeadTail(prompt, TOP_OF_MIND_PROMPT_MAX_CHARS, 0).head}\n\nTop of mind:\n${lines.join('\n')}`;
 }
 
 export function corpusTokens(state: TopOfMindCorpusState): { total: number; dead: number } {

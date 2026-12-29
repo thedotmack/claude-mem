@@ -2,7 +2,7 @@
 // What an agent gets from the how-to graph (docs/architecture/top-of-mind.md,
 // "The answer and the note"), built from the made-up CI graph imported into a
 // temp database, with the model's answer recorded here. CI proves the file,
-// import, corpus, render, cap and events give exactly these outputs for these
+// import, corpus, render, host bound and events give exactly these outputs for these
 // answers; whether a real model gives these answers is checked after release.
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import express from 'express';
@@ -14,7 +14,6 @@ import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { TopOfMindRoutes } from '../../../../src/services/worker/http/routes/TopOfMindRoutes.js';
 import { TopOfMindCorpusService } from '../../../../src/services/top-of-mind/corpus-session.js';
 import { importTopOfMindGraph, validateTopOfMindGraph } from '../../../../src/services/top-of-mind/import-graph.js';
-import { TOP_OF_MIND_NOTE_MAX_CHARS } from '../../../../src/services/top-of-mind/ask.js';
 import {
   TOP_OF_MIND_PROJECT, markTopOfMind, readTopOfMind, topOfMindHowItemId, topOfMindKeyedItemId,
 } from '../../../../src/services/top-of-mind/top-of-mind.js';
@@ -93,6 +92,75 @@ describe('what an agent gets from the how-to graph', () => {
     expect(result).toMatchObject({ context: '', asked: true, checked: true, shown: [] });
     expect(shownEvents()).toEqual([]);
     expect(observationCount()).toBe(before);
+    expect(readTopOfMind(store.db, 'device-a').misses).toEqual([]);
+  });
+
+  it('"ok thanks" with 30 rules on and the whole graph: still nothing, and no miss', async () => {
+    for (let n = 0; n < 30; n++) markTopOfMind(store, { kind: 'rule', key: `rule/extra-${n}`, text: `Extra rule ${n}` }, Date.now() - (n + 1) * 86_400_000);
+    const before = observationCount();
+    const result = await ask('ok thanks');
+    expect(result).toMatchObject({ context: '', asked: true, checked: true, shown: [] });
+    expect(shownEvents()).toEqual([]);
+    expect(observationCount()).toBe(before);
+    // Every rule that is on was in the question: 30 extra and the graph's 4.
+    expect(asked[0].corpus!.tail.split('\n').filter(line => / rule /.test(line))).toHaveLength(34);
+  });
+
+  it('"publish a blog post in the Claude-Mem project": the how-to, both blogs, and the next step under the project blog', async () => {
+    markTopOfMind(store, { kind: 'how', node: 'publish-a-blog-post/project-blog/write-the-post', parent: 'publish-a-blog-post/project-blog', title: 'write the post', text: 'copy the newest post, then write' });
+    markTopOfMind(store, { kind: 'how', node: 'publish-a-blog-post/project-blog/ship-the-post', parent: 'publish-a-blog-post/project-blog', title: 'ship the post', text: 'open a pull request with the post' });
+    answer = JSON.stringify({ matches: [{ id: topOfMindHowItemId('publish-a-blog-post'), fit: 90, next: 'publish-a-blog-post/project-blog' }], miss: '' });
+    const result = await ask('publish a blog post in the Claude-Mem project', { project: 'claude-mem' });
+    expect(result.context).toBe([
+      'Top of mind for this prompt:',
+      '- How to publish a blog post (90% fit): A choice comes first, because there are two blogs: Open: top-of-mind:publish-a-blog-post',
+      '  - newsletter: a separate site with its own RSS feed. Open: top-of-mind:publish-a-blog-post/newsletter',
+      '  - project blog: a markdown file in `docs/blog/`, with the newest post as the template. Open: top-of-mind:publish-a-blog-post/project-blog',
+      '    - ship the post: open a pull request with the post Open: top-of-mind:publish-a-blog-post/project-blog/ship-the-post',
+      '    - write the post: copy the newest post, then write Open: top-of-mind:publish-a-blog-post/project-blog/write-the-post',
+    ].join('\n'));
+    expect(asked[0].corpus!.tail).toContain('Working project: claude-mem');
+  });
+
+  it('a rule that would be #21 or later (30 rules on) still comes up when it fits', async () => {
+    // 30 rules, the target the oldest of all, so it ranks last.
+    for (let n = 0; n < 30; n++) markTopOfMind(store, { kind: 'rule', key: `rule/extra-${n}`, text: `Extra rule ${n}` }, Date.now() - (n + 1) * 86_400_000);
+    const last = markTopOfMind(store, { kind: 'rule', key: 'rule/never-pin-models', text: 'Always use the latest model alias, never a dated pin' }, Date.now() - 400 * 86_400_000);
+    if (!last.ok) throw new Error(last.error);
+    answer = JSON.stringify({ matches: [{ id: last.item.itemId, fit: 84 }], miss: '' });
+    const result = await ask('switch the observer model');
+    expect(result.context).toBe('Top of mind for this prompt:\n- Rule: Always use the latest model alias, never a dated pin');
+    const ranked = asked[0].corpus!.tail.split('\n').filter(line => / rule /.test(line));
+    expect(ranked.length).toBeGreaterThanOrEqual(31);
+    expect(ranked.findIndex(line => line.includes(last.item.itemId))).toBeGreaterThanOrEqual(20);
+    expect(shownEvents().map(event => event.itemId)).toEqual([last.item.itemId]);
+  });
+
+  it('a corrected rule still appears, ranked lower', async () => {
+    const searchFirst = topOfMindKeyedItemId('rule', 'rule/search-first');
+    for (let n = 0; n < 3; n++) markTopOfMind(store, { kind: 'rule', key: 'rule/search-first', text: 'Search memory before answering or guessing', event: 'correction' });
+    answer = JSON.stringify({ matches: [{ id: searchFirst, fit: 72 }], miss: '' });
+    const result = await ask('what did we decide about the sync cap?');
+    expect(result.context).toBe('Top of mind for this prompt:\n- Rule: Search memory before answering or guessing');
+    const ranked = asked[0].corpus!.tail.split('\n').filter(line => / rule /.test(line));
+    // Listed, last of the rules, with a score below zero.
+    expect(ranked.at(-1)).toContain(searchFirst);
+    expect(Number(ranked.at(-1)!.split(' ').at(-1))).toBeLessThan(0);
+  });
+
+  it('shows every match the ask judges fits, not three, and none under the relevance bar', async () => {
+    const rules = ['rule/reversible-just-do-it', 'rule/only-what-was-asked', 'rule/search-first', 'rule/one-full-total'];
+    answer = JSON.stringify({ matches: [
+      ...rules.map((key, n) => ({ id: topOfMindKeyedItemId('rule', key), fit: 90 - n })),
+      { id: topOfMindHowItemId('answer-a-question'), fit: 80 },
+      { id: topOfMindHowItemId('build'), fit: 30 },
+    ], miss: '' });
+    const result = await ask('answer the question about the totals and just do it');
+    const lines = result.context.split('\n');
+    expect(lines.filter(line => line.startsWith('- Rule:'))).toHaveLength(4);
+    expect(lines).toContain('- How to Answer a question (80% fit) Open: top-of-mind:answer-a-question');
+    expect(result.context).not.toContain('top-of-mind:build');
+    expect(result.shown).toHaveLength(5);
   });
 
   it('records a job no node covers as one miss observation, and shows nothing', async () => {
@@ -132,13 +200,13 @@ describe('what an agent gets from the how-to graph', () => {
     expect(result.context).toContain('  - a fresh idea: /make-plan Open: top-of-mind:plan/a-fresh-idea\n    - write the goal: one user-visible outcome Open: top-of-mind:plan/a-fresh-idea/write-the-goal');
   });
 
-  it('keeps three large matches under 3,000 characters, dropping the deepest lines first and never cutting one', async () => {
+  const bigGraph = () => {
     const long = (n: number) => `${'step '.repeat(50)}${n}`.trim();
     for (const top of ['big-a', 'big-b', 'big-c']) {
       markTopOfMind(store, { kind: 'how', node: top, text: `${top} job` });
-      for (let child = 0; child < 7; child++) {
+      for (let child = 0; child < 10; child++) {
         markTopOfMind(store, { kind: 'how', node: `${top}/c${child}`, parent: top, text: long(child) });
-        for (let grand = 0; grand < 7; grand++) markTopOfMind(store, { kind: 'how', node: `${top}/c${child}/g${grand}`, parent: `${top}/c${child}`, text: long(grand) });
+        for (let grand = 0; grand < 10; grand++) markTopOfMind(store, { kind: 'how', node: `${top}/c${child}/g${grand}`, parent: `${top}/c${child}`, text: long(grand) });
       }
     }
     answer = JSON.stringify({ matches: [
@@ -146,8 +214,24 @@ describe('what an agent gets from the how-to graph', () => {
       { id: topOfMindHowItemId('big-b'), fit: 85, next: 'big-b/c0' },
       { id: topOfMindHowItemId('big-c'), fit: 75, next: 'big-c/c0' },
     ], miss: '' });
+  };
+
+  it('with no host limit (an agent\'s own call), shows every child of each match and every child of its next step', async () => {
+    bigGraph();
     const result = await ask('do the big jobs');
-    expect(result.context.length).toBeLessThanOrEqual(TOP_OF_MIND_NOTE_MAX_CHARS);
+    const lines = result.context.split('\n');
+    for (const top of ['big-a', 'big-b', 'big-c']) {
+      // 10 children, not 7, and the 10 steps under the next child.
+      expect(lines.filter(line => line.startsWith('  - ') && line.includes(`Open: top-of-mind:${top}/c`))).toHaveLength(10);
+      expect(lines.filter(line => line.startsWith('    - ') && line.includes(`Open: top-of-mind:${top}/c0/g`))).toHaveLength(10);
+    }
+    expect(result.context.length).toBeGreaterThan(10_000);
+  });
+
+  it('fits the room the prompt hook leaves under Claude Code\'s limit, dropping the deepest lines first and never cutting one', async () => {
+    bigGraph();
+    const result = await ask('do the big jobs', { noteMaxChars: 3_000 });
+    expect(result.context.length).toBeLessThanOrEqual(3_000);
     const lines = result.context.split('\n');
     expect(lines[0]).toBe('Top of mind for this prompt:');
     // No grandchild survives while a child was dropped, and every line is whole.

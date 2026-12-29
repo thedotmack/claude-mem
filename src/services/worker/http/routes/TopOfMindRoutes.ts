@@ -60,6 +60,12 @@ const askSchema = z.object({
   budgetMs: z.number().int().positive().max(MAX_ASK_BUDGET_MS).optional(),
   /** The prompt's number in its session: a miss records it. */
   promptNumber: z.number().int().positive().max(1_000_000_000).optional(),
+  /**
+   * The room the host leaves for the note, when it has a limit: the prompt
+   * hook sends what Claude Code's 10,000-character context limit leaves after
+   * the lines it already holds. An agent's own call sends none and gets every line.
+   */
+  noteMaxChars: z.number().int().nonnegative().max(1_000_000).optional(),
   format: z.enum(['json', 'text']).optional(),
 }).passthrough();
 
@@ -76,8 +82,8 @@ const markSchema = z.object({
   text: z.string().trim().max(2_000).default(''),
   node: nodeKey.nullable().optional(),
   parent: nodeKey.nullable().optional(),
-  links: z.array(nodeKey).max(20).optional(),
-  sources: z.array(z.string().trim().max(60)).max(20).optional(),
+  links: z.array(nodeKey).optional(),
+  sources: z.array(z.string().trim().max(60)).optional(),
   title: z.string().trim().max(200).nullable().optional(),
   narrative: z.string().max(TOP_OF_MIND_NARRATIVE_MAX_CHARS).nullable().optional(),
   skill: z.string().max(2_000).nullable().optional(),
@@ -358,7 +364,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       }
     }
     if (parsed.matches.length === 0) return { result: { ...nothing, asked: true }, outcome: missed ? 'missed' : 'no_match', trace };
-    const note = formatTopOfMindNote(parsed.matches, howNodes);
+    const note = formatTopOfMindNote(parsed.matches, howNodes, body.noteMaxChars);
+    if (!note.text) return { result: { ...nothing, asked: true }, outcome: 'no_match', trace };
     try {
       const readId = randomUUID();
       // Optional rows: never wait for another process's lock past the prompt's budget.
@@ -375,7 +382,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
         context: note.text,
         asked: true,
         checked: true,
-        shown: parsed.matches.map(match => ({ itemId: match.item.itemId, kind: match.item.kind, fit: match.fit })),
+        shown: parsed.matches.filter(match => note.shown.includes(match.item.itemId))
+          .map(match => ({ itemId: match.item.itemId, kind: match.item.kind, fit: match.fit })),
       },
       outcome: 'answered',
       trace: { ...trace, noteChars: note.text.length },

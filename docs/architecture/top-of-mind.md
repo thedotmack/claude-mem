@@ -39,7 +39,7 @@ shared contract it copies) first and tell the other side.
 | `kind` | `rule`, `tool`, `how` | `how` is new; older readers skip it |
 | `status` | `on`, `off` | |
 | `set_by` | `owner`, `agent`, `my-rules`, `layer3` | `layer3`: a how node written from the memory observer's observation after a miss (see Layer 3). Callers of the mark route cannot set it. Older readers skip it |
-| `text` | string | One line, ≤ 280 chars |
+| `text` | string | One line (a storage bound of 2,000 chars, the most a mark or import request takes; never cut when shown) |
 | `title` | string or null | A how node's name, e.g. "publish a blog post" |
 | `skill` | string or null | As in version 1 |
 | `rule_id` | string or null | As in version 1 |
@@ -52,7 +52,7 @@ shared contract it copies) first and tell the other side.
 | `import` | `{graph, version, hash}` or null | Set by the import |
 | `job` | string | Miss only: the job in a few words, ≤ 200 chars |
 | `content_session_id`, `prompt_number`, `source_project`, `platform_source` | | Miss only |
-| `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`reobserved`, `learned`, `nothing_found`, `failed`, `turned_off_cap`, `turned_off_sources`), `miss_event_ids`, `tool_use_id` (the re-observation in the observer's queue), `learned_item_id`; a `reobserved` record also has `content_session_id`, `platform_source`, `source_event_ids` and `source_turns`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `tool_use_id` |
+| `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`reobserved`, `learned`, `nothing_found`, `failed`, `turned_off_sources`; `turned_off_cap` is only read, from builds before the learned-node cap was removed), `miss_event_ids`, `tool_use_id` (the re-observation in the observer's queue), `learned_item_id`; a `reobserved` record also has `content_session_id`, `platform_source`, `source_event_ids` and `source_turns`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `tool_use_id` |
 
 ### Item ids
 
@@ -98,7 +98,9 @@ observer project alone.
 
 - A how node is an item of kind `how` with a `node` key. Every how node that is
   `on` is always in top of mind ("the top nodes are always in top of mind"),
-  whatever its score. Rules and tools keep the score > 0 filter and the 20 cut.
+  whatever its score. So is every rule and tool that is `on`: the score only
+  orders them. A correction or age sinks an item; no count and no score
+  takes one out. Only `status: off` does.
 - Link: `top-of-mind:<node>` opens the node's current mark observation through
   `get_observations` (local worker and MCP; hosted in the follow-up) and records
   an `open`. `observation:<43>` ids open through the same route. A doc id is
@@ -124,9 +126,9 @@ observer project alone.
 - "Last entry wins": an id that appears twice is current at its last entry.
   An appended entry is the item's folded state (its latest write by date), so
   a late write with an older date adds nothing.
-- Scores travel in the tail, after the cached part: the item ids in top of mind
-  now with scores (at most 20 rules and tools, plus every `on` how node), the
-  working project, and the prompt (≤ 4,000 chars). An id that isn't listed is out.
+- Scores travel in the tail, after the cached part: every `on` item id with its
+  score (rules and tools highest first, then every `on` how node), the working
+  project, and the prompt (≤ 4,000 chars). An id that isn't listed was turned off.
 - Re-prime when dead entries pass 30% of the estimated tokens, the corpus passes
   25,000 estimated tokens while it holds dead entries, or the model, system
   text, thinking or cache lifetime changes. A corpus of only live entries is
@@ -138,9 +140,15 @@ observer project alone.
 
 | Provider path | Layout |
 |---|---|
-| `claude` | A primed session (`maxTurns: 1`, persisted) forked per prompt: `resume: <head>, forkSession: true, persistSession: false`, the tail as the prompt. Prime, extend and fork share config folder, `cwd`, system text, model, thinking and `promptCacheTtl: '1h'`. No head yet: the short layout as one one-shot, and a prime is scheduled |
+| `claude` | A primed session (`maxTurns: 1`, persisted) forked per prompt: `resume: <head>, forkSession: true, persistSession: false`, the tail as the prompt. Prime, extend and fork share config folder, `cwd`, system text, model, thinking and `promptCacheTtl: '1h'`. No head yet: the whole corpus as one one-shot (system text = corpus system text + corpus, prompt = tail), and a prime is scheduled |
 | `openrouter`, `openai-compatible`, `cmem` | Fixed prefix: system message = corpus system text + corpus, user message = tail. OpenRouter and the cmem.ai gateway (OpenRouter-shaped; it passes `session_id` through) also get body `session_id` = a hash of the corpus head |
-| `gemini`, `codex` | Nothing per prompt |
+| `gemini` | `generateContent` with the user's first Gemini key and model: `systemInstruction` = corpus system text + corpus (the same bytes every prompt, for Gemini's implicit cache), user turn = tail, `responseMimeType: application/json`. No `maxOutputTokens` (Gemini counts thinking against it); the deadline bounds the call |
+| `codex` | One turn on top of mind's own Codex app-server (never the observer's pool, so it doesn't wait behind a batch), with the user's Codex path, model and effort. The app-server takes no system text or cache setting from us, so corpus system text + corpus + tail are the turn's input every prompt |
+
+Every path asks the corpus of full observations once it has an entry. The
+short layout (one line per item, every `on` item, no size cut) is used only
+when no corpus can be read at all. The answer may run to 2,000 output tokens,
+room for about 80 matches.
 
 ## The answer and the note
 
@@ -156,9 +164,17 @@ observer project alone.
     `  - <title> → Open: top-of-mind:<target>` for a child that only points elsewhere
   - only the `next` child expands one more level
   - rules and tools as in version 1
-- Caps: 7 children per level, 3 matches, and **3,000 characters for the whole
-  note**. Over the cap, lines go deepest first, then the lowest-fit match's
-  children, then the lowest-fit match. A line is never cut.
+- What's shown is every match the ask judges fits, at fit 50 or above (the
+  relevance bar: the model includes only what clearly applies, and under 50
+  it calls an item more likely not to apply). No count of matches, no count of
+  children: every child of a match and every child of its `next` child.
+- The one size bound is the host's: Claude Code drops a prompt hook's whole
+  context past 10,000 characters, so the prompt hook sends `noteMaxChars`, the
+  room its block has left, and the note fits it. Only then, lines go deepest
+  first, then the lowest-fit match's children, then the lowest-fit match; a
+  line is never cut, and every line left keeps the `Open:` link of the node a
+  dropped child sits under. An agent's own `top_of_mind` call sends none and
+  gets every line.
 
 ### Test vector (the made-up CI graph, `tests/fixtures/top-of-mind/example-how-to.json`)
 
@@ -236,8 +252,9 @@ Layer 3 makes no model call of its own.
   The observer's observation is not a prompt, so it writes no miss. The words
   never decide that a job is covered: the model's miss does. A node the owner
   turned off is never re-learned.
-- **Bounded.** At most 30 learned nodes are on; the 31st turns off the one
-  shown longest ago (never an owner node). A learned node whose archived
+- **Bounded only by work, never by nodes.** Every learned node stays on; none
+  is turned off to make room. Its notes are every observation the observer
+  wrote for the re-observation, each a source. A learned node whose archived
   sources are all deleted on the device that learned it is turned off by a
   check (no observer work) that runs before every run and, at most hourly,
   after any turn's Stop, even with layer 3 off. An off keeps the row; it does

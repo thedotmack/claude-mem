@@ -14,11 +14,8 @@ import type { TopOfMindGraph, TopOfMindGraphNode } from '../top-of-mind/import-g
 export const PERSONAL_AI_GRAPH = 'personal-ai';
 /** An entry's node is this and its id, so its count follows it through any rewording or move. */
 export const ENTRY_NODE_PREFIX = 'me/';
-/** Top of mind shows at most this many children of a node. */
-export const MAX_PER_JOB = 7;
-export const MAX_NODES = 500;
 export const MAX_TITLE_CHARS = 120;
-export const MAX_TEXT_CHARS = 280;
+export const MAX_TEXT_CHARS = 2_000;
 export const MAX_NARRATIVE_CHARS = 8_000;
 const MAX_KEY_CHARS = 120;
 /** How many names the top of mind block in me.md holds. */
@@ -89,10 +86,10 @@ const importantFirst = (a: MeEntry, b: MeEntry): number => Number(b.important) -
 const isNodeKey = (key: string): boolean => key.length <= MAX_KEY_CHARS && /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/.test(key);
 
 /**
- * The graph `importTopOfMindGraph` takes: one job per section, its entries
- * under it, and further jobs of the same section when there are more than
- * seven. `leftOut` has the ids that aren't in it: a part answered never, an id
- * that is there twice, or no room.
+ * The graph `importTopOfMindGraph` takes: one job per section, every entry of
+ * it under it, important entries first. `leftOut` has the ids that aren't in
+ * it: a part answered never, or an id that is there twice. No count leaves an
+ * entry out.
  */
 export function buildTopOfMindGraph(meText: string, answers?: OwnerAnswers): { graph: TopOfMindGraph; leftOut: string[] } {
   const locked = lockedBy(answers), me = readMe(meText), leftOut: string[] = [];
@@ -117,31 +114,22 @@ export function buildTopOfMindGraph(meText: string, answers?: OwnerAnswers): { g
     }
   }
 
-  // Important entries get their place first, then the order of the file.
+  // Important entries first, then the order of the file.
   const placed = new Set<string>();
-  const jobCount = (entries: number) => Math.ceil(entries / MAX_PER_JOB);
-  let total = 0;
   for (const { entry, title } of fits.sort((a, b) => importantFirst(a.entry, b.entry))) {
-    const job = jobs.get(title)!, count = job.entries.length;
-    const more = 1 + jobCount(count + 1) - jobCount(count);
-    if (placed.has(entry.id) || total + more > MAX_NODES) { leftOut.push(entry.id); continue; }
+    if (placed.has(entry.id)) { leftOut.push(entry.id); continue; }
     placed.add(entry.id);
-    job.entries.push(entry);
-    total += more;
+    jobs.get(title)!.entries.push(entry);
   }
 
   const nodes: TopOfMindGraphNode[] = [];
   for (const job of jobs.values()) {
-    for (let page = 0; page < jobCount(job.entries.length); page++) {
-      // A page of its own, not a child of the first: top of mind opens one level at a time.
-      const key = page === 0 ? job.key : `${job.key}/more${page === 1 ? '' : `-${page}`}`;
-      // It's read after "How to".
-      const title = `go by my notes: ${job.title.slice(0, MAX_TITLE_CHARS - 30)}${page === 0 ? '' : `, more${page === 1 ? '' : ` ${page}`}`}`;
-      nodes.push({ key, title, parent: null });
-      for (const entry of job.entries.slice(page * MAX_PER_JOB, (page + 1) * MAX_PER_JOB)) {
-        const name = words(entry.name).slice(0, MAX_TITLE_CHARS) || entry.id;
-        nodes.push({ key: ENTRY_NODE_PREFIX + entry.id, title: name, parent: key, text: words(entry.now).slice(0, MAX_TEXT_CHARS).trim() || name, narrative: story(entry) });
-      }
+    if (job.entries.length === 0) continue;
+    // It's read after "How to".
+    nodes.push({ key: job.key, title: `go by my notes: ${job.title.slice(0, MAX_TITLE_CHARS - 30)}`, parent: null });
+    for (const entry of job.entries) {
+      const name = words(entry.name).slice(0, MAX_TITLE_CHARS) || entry.id;
+      nodes.push({ key: ENTRY_NODE_PREFIX + entry.id, title: name, parent: job.key, text: words(entry.now).slice(0, MAX_TEXT_CHARS).trim() || name, narrative: story(entry) });
     }
   }
   return { graph: { graph: PERSONAL_AI_GRAPH, version: 1, nodes, rules: [] }, leftOut };

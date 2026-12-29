@@ -25,7 +25,7 @@ One strong reaction is not a repeat. When they were angry once about something u
 
 - `observation`: the observation where they said it. A local id from search works, as does an `observation:<43 characters>` id.
 - `kind`: `rule`, `tool` or `how`.
-- `text`: one line, at most 280 characters. For a rule, their own words. For a tool, what it is for.
+- `text`: one line. For a rule, their own words. For a tool, what it is for.
 - `skill`: where the steps are, for a tool: a skill name, an `observation:<43>` id or an https link.
 - `status: "off"` takes an item out of top of mind when they say it no longer applies.
 - `event: "correction"` records that they corrected a reach for an item already marked. Marking an item again without it records a repeat.
