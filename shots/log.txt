@@ -1,0 +1,95 @@
+::endgroup::
+
+3 tests skipped:
+(skip) Windows builds this look in both sizes, with room for its words, and routes clicks and keys
+(skip) AppKit builds this look at startup and routes clicks and keys
+(skip) AppKit builds this look compact and routes clicks and keys
+
+ 496 pass
+ 3 skip
+ 0 fail
+ 1954 expect() calls
+Ran 499 tests across 19 files. [12.42s]
+[SETTINGS] Created settings file with defaults: /home/runner/work/_temp/look/data/settings.json
+Getting what the film is drawn with. This happens once.
+bun install v1.4.4 (38afee6c8)
+
++ @napi-rs/canvas@1.2.1
++ @napi-rs/webcodecs@1.5.0
+
+4 packages installed [401.00ms]
+Write the film here: /home/runner/work/_temp/look/me/films/missing-sock/film.mjs (there is one already)
+How: /home/runner/work/claude-mem/claude-mem/plugin/skills/me/film.md
+What you can draw, and how: the top of /home/runner/work/claude-mem/claude-mem/plugin/skills/me/film/parts.mjs, draw.mjs, words.mjs and sound.mjs beside it
+The story: "missing-sock" in /home/runner/work/_temp/look/me/stories.json. Its photos, if it has any, are in /home/runner/work/_temp/look/me/pictures
+start said 0
+The missing sock: 57.3 seconds with the ending. hook 0.0, sundays 3.4, hook1 6.0, sundays1 9.4, hook2 12.0, sundays2 15.4, hook3 18.0, sundays3 21.4, hook4 24.0, sundays4 27.4, hook5 30.0, sundays5 33.4, hook6 36.0, sundays6 39.4, hook7 42.0, sundays7 45.4, hook8 48.0, sundays8 51.4.
+Picture: /home/runner/work/_temp/look/me/films/missing-sock/look.png
+look said 0
+me.md
+page.json
+films/
+total 32
+drwxr-xr-x 3 runner runner 4096 Dec 29 01:58 .
+drwx------ 8 runner runner 4096 Dec 29 01:58 ..
+-rw-r--r-- 1 runner runner 6205 Dec 29 01:58 bun.lock
+drwxr-xr-x 3 runner runner 4096 Dec 29 01:58 node_modules
+-rw-r--r-- 1 runner runner  277 Dec 29 01:58 package.json
+-rw-r--r-- 1 runner runner 6205 Dec 29 01:58 ready.lock
+ready after 1s
+chrome 1280 version 158.0.8127.88
+chrome 1280 while it is made: The missing sock | Watch again | Share | Fix something | Claude is making a film of this one. | Next story | Tomorrow, I promise
+Drawing it: 10%
+Drawing it: 20%
+Drawing it: 30%
+Drawing it: 40%
+Drawing it: 50%
+Drawing it: 60%
+Drawing it: 70%
+Drawing it: 80%
+Drawing it: 90%
+Saved missing-sock.mp4: 57 seconds, drawn in 24.
+It’s on their page, on the first and last card of the story.
+chrome 1280 make said 0 after 24 s
+chrome 1280 toasts: ["The film of “The missing sock” is ready."]
+chrome 1280 playing {"at":3.74,"box":[379,674],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":104255,"spill":-15,"view":[1280,717]}
+chrome 1280 after a jump to 40 {"at":42.39,"box":[379,674],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":183433,"spill":-15,"view":[1280,717]}
+chrome 1280 back on the card: true
+chrome 1280 the last screen: Watch again | Watch it as a film | Share | Fix something spill -15
+chrome 500 version 158.0.8127.88
+chrome 500 playing {"at":3.85,"box":[394,701],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":107114,"spill":-15,"view":[500,701]}
+chrome 500 after a jump to 40 {"at":42.37,"box":[394,701],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":185918,"spill":-15,"view":[500,701]}
+chrome 500 back on the card: true
+chrome 500 the last screen: Watch again | Watch it as a film | Share | Fix something spill -15
+chrome 1280 version 158.0.8127.88
+chrome 1280 playing {"at":3.84,"box":[268,477],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":107114,"spill":-15,"view":[1280,477]}
+chrome 1280 after a jump to 40 {"at":42.37,"box":[268,477],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":184912,"spill":-15,"view":[1280,477]}
+chrome 1280 back on the card: true
+chrome 1280 the last screen: Watch again | Watch it as a film | Share | Fix something spill -15
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■| 100% of 2.2 MiB
+FFmpeg (playwright ffmpeg v1013) downloaded to /home/runner/.cache/ms-playwright/ffmpeg-1013
+webkit 27.2
+webkit {"at":2.695661583,"paused":false,"length":57.323,"w":1080,"state":4}
+webkit {"at":5.989461382,"paused":false,"length":57.323,"w":1080,"state":4}
+webkit {"at":9.250489604,"paused":false,"length":57.323,"w":1080,"state":4}
+total 42972
+drwxr-xr-x 3 runner runner     4096 Dec 29 01:59 .
+drwxr-xr-x 4 runner runner     4096 Dec 29 02:18 ..
+drwxr-xr-x 2 runner runner     4096 Dec 29 01:59 missing-sock
+-rw-r--r-- 1 runner runner 43988909 Dec 29 01:59 missing-sock.mp4
+npm notice 7.2kB plugin/skills/me/film.md
+npm notice 422B plugin/skills/me/film/canvas.mjs
+npm notice 23.2kB plugin/skills/me/film/draw.mjs
+npm notice 82.8kB plugin/skills/me/film/logo.webp
+npm notice 3.6kB plugin/skills/me/film/mp4.mjs
+npm notice 92.7kB plugin/skills/me/film/parts.mjs
+npm notice 13.5kB plugin/skills/me/film/run.mjs
+npm notice 51.9kB plugin/skills/me/film/sound.mjs
+npm notice 6.2kB plugin/skills/me/film/tools/bun.lock
+npm notice 277B plugin/skills/me/film/tools/package.json
+npm notice 7.5kB plugin/skills/me/film/words.mjs
+npm notice 6.0kB plugin/skills/me/investigate.md
+npm notice 38B plugin/skills/me/launch.json
+npm notice 5.7kB plugin/skills/me/onboarding.md
+npm notice 18.2kB plugin/skills/me/SKILL.md
+npm notice package size: 16.8 MB
