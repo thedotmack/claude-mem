@@ -378,7 +378,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'anthropic_key',   regex: /\bsk-ant-[A-Za-z0-9_-]{20,}(?!\w)/g },
   // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
   // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
-  { name: 'slack_token',     regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
+  { name: 'slack_token',     regex: /\b(?:xox[abceprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)|\bxoxd-[A-Za-z0-9%+\/=_-]{10,}/g },
   // Sourcegraph access tokens (`sgp_` + 40 hex, optionally with a 16-hex or
   // `local` instance part) and Cody Gateway keys (`slk_` + 64 hex), per Gitleaks
   // and TruffleHog, which SRC_ACCESS_TOKEN lines and `Authorization: token`
