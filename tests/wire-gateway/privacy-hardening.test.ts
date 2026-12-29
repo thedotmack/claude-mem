@@ -42,6 +42,7 @@ const hostileTexts: Record<string, string> = {
   'one long run of secret words': repeatedTo('token', MEBIBYTE),
   'secret JSON fields with no value': repeatedTo('"api_key": "', MEBIBYTE),
   'URL schemes with user:password runs': repeatedTo('a://b:c', MEBIBYTE),
+  'URL authority with repeated : and @': `a://${repeatedTo(':b@', MEBIBYTE - 4)}`,
 };
 
 describe('secret detectors stay linear on 1 MiB hostile text', () => {
