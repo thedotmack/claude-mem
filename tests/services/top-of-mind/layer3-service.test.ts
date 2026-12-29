@@ -126,20 +126,6 @@ describe('TopOfMindLayer3Service', () => {
     expect(wrote).toBe(2);
   });
 
-  it('hands two misses for one job over once: the record lists both, so the second turn adds nothing', async () => {
-    archivedTurn(1);
-    archivedTurn(2);
-    miss(1, 'rotate the signing key');
-    miss(2, 'Rotate the signing key');
-    const layer3 = service();
-    layer3.onTurnArchived(turn(1));
-    layer3.onTurnArchived(turn(2));
-    await layer3.runNow();
-    expect(handed).toHaveLength(1);
-    expect(outcomes()).toEqual(['reobserved']);
-    layer3.stop();
-  });
-
   it('never hands the same turn over twice, even once the observer answered with nothing', async () => {
     archivedTurn(1);
     miss(1);
@@ -254,6 +240,20 @@ describe('TopOfMindLayer3Service', () => {
     await layer3.runNow();
     expect(outcomes()).toEqual(['reobserved']);
     expect(handed).toHaveLength(1);
+    layer3.stop();
+  });
+
+  it('hands a later turn\'s miss of the same job over too, even when it was written before the first hand-over', async () => {
+    archivedTurn(1);
+    archivedTurn(2);
+    miss(1);
+    miss(2);
+    const layer3 = service();
+    layer3.onTurnArchived(turn(1));
+    layer3.onTurnArchived(turn(2));
+    await layer3.runNow();
+    expect(handed.map(input => input.promptNumber)).toEqual([1, 2]);
+    expect(outcomes()).toEqual(['reobserved', 'reobserved']);
     layer3.stop();
   });
 

@@ -16,8 +16,6 @@ import {
 
 /** The learned node's key stays well under the 120-character node limit. */
 const LEARNED_SLUG_MAX_CHARS = 40;
-/** A run record lists at most this many misses. */
-const MAX_LISTED_MISSES = 50;
 
 /** The job's words: lower-case, filler dropped, each once, sorted. "Publish the blog post" and "publish a blog post" match. */
 export function topOfMindJobWords(job: string): string[] {
@@ -116,24 +114,6 @@ export function findCurrentTurnSession(db: Database, project: string | undefined
     ORDER BY u.id DESC LIMIT 1
   `).get(name) as { id: number; content_session_id: string; platform_source: string | null } | null;
   return row && row.content_session_id ? { sessionDbId: row.id, contentSessionId: row.content_session_id, platformSource: row.platform_source } : null;
-}
-
-/** Every miss event on this device, its own and pulled ones, whose job has this key; newest first, at most 50. */
-export function missEventIdsWithKey(db: Database, key: string): string[] {
-  const rows = db.prepare(`
-    SELECT metadata FROM observations
-    WHERE project = ? AND type = ? AND ${eventIs('miss')}
-    ORDER BY id DESC
-  `).all(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE) as Array<{ metadata: string | null }>;
-  const ids: string[] = [];
-  for (const row of rows) {
-    const record = readTopOfMindRecord(row.metadata);
-    if (typeof record?.job !== 'string' || typeof record.event_id !== 'string') continue;
-    if (topOfMindJobKey(record.job) !== key || ids.includes(record.event_id)) continue;
-    ids.push(record.event_id);
-    if (ids.length >= MAX_LISTED_MISSES) break;
-  }
-  return ids;
 }
 
 export interface Layer3RunRecord { atEpoch: number; local: boolean; layer3: TopOfMindLayer3Record }

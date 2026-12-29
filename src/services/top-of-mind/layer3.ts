@@ -32,7 +32,7 @@ import {
   type TopOfMindItem, type TopOfMindLayer3Record, type TopOfMindMiss, type TopOfMindStore,
 } from './top-of-mind.js';
 import {
-  findTurnMiss, findTurnMisses, layer3RunListsMiss, learnedNodeKey, missEventIdsWithKey, openReobservations, topOfMindJobKey,
+  findTurnMiss, findTurnMisses, layer3RunListsMiss, learnedNodeKey, openReobservations, topOfMindJobKey,
 } from './layer3-store.js';
 import { isTopOfMindEnabled } from './ask.js';
 import { isTranscriptArchiveEnabled } from '../../shared/archived-turn.js';
@@ -286,7 +286,7 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
 
   const job = topOfMindLine(redactSecrets(stripMemoryTags(miss.job)));
   const key = topOfMindJobKey(miss.job);
-  // One miss, one hand-over: a miss a run record already lists (this one, or the same job still with the observer) is never handed over again.
+  // One miss, one hand-over: a miss a run record already lists (this one, or the same job earlier in its turn) is never handed over again.
   if (layer3RunListsMiss(db, miss.eventId)) return result('skipped_handed_over');
   if ('ownerOff' in learnedTarget(readTopOfMindItems(db, deviceId), miss.job)) return result('skipped_owner_off');
 
@@ -319,7 +319,9 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
     .map(event => [turnKey(event.sessionDbId, event.promptNumber), { session_db_id: event.sessionDbId, prompt_number: event.promptNumber }])).values()];
   writeRunRecord(store, {
     job, key, outcome: 'reobserved', tool_use_id: toolUseId, content_session_id: turn.contentSessionId, platform_source: platformSource,
-    miss_event_ids: [...new Set([miss.eventId, ...missEventIdsWithKey(db, key)])].slice(0, 50),
+    // This miss and the turn's other misses of the same job: one hand-over covers them. Another turn's miss is its own.
+    miss_event_ids: [...new Set([miss.eventId, ...findTurnMisses(db, turn.contentSessionId, turn.promptNumber)
+      .filter(other => topOfMindJobKey(other.job) === key).map(other => other.eventId)])].slice(0, 50),
     source_event_ids: [...new Set(page.events.map(event => event.eventId))].sort((a, b) => a - b),
     source_turns: sourceTurns,
   }, (deps.now ?? Date.now)());
@@ -477,7 +479,7 @@ export interface Layer3ServiceDeps {
  * hands nothing to the observer and never takes a queue place. Each miss of
  * the turn (the prompt's own, an agent's top_of_mind call, an agent's empty
  * memory search) is handed over once. One run at a
- * time; at most 64 turns waiting and 8 misses queued; no retries, no startup
+ * time; at most 64 turns waiting and 8 turns with a miss queued; no retries, no startup
  * sweep. After a hand-over, the observer's answer is looked for once the
  * session is idle; an answer missed then is found at a later Stop.
  */
