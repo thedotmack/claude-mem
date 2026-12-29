@@ -41,6 +41,23 @@ for (const query of ['C:/repo/src/feature', 'C:\\repo\\src\\feature', 'src/featu
   });
 }
 
+test('a UNC path on either side identifies Windows folder evidence', async () => {
+  store = new SessionStore(':memory:');
+  const read = seed('\\\\Server\\Share\\RÉSUMÉ\\main.ts', 'read');
+  const edited = seed('RÉSUMÉ/edit.ts', 'edited', true);
+  seed('\\\\Server\\Share\\RÉSUMÉ\\nested\\deep.ts', 'nested');
+  seed('\\\\Server\\Other\\RÉSUMÉ\\main.ts', 'other-share');
+  const search = new SearchOrchestrator(new SessionSearch(store.db), store, null);
+
+  const absolute = await search.findByFile('\\\\server\\share\\résumé', { project: 'project', isFolder: true });
+  expect(absolute.observations.map(row => row.id).sort()).toEqual([read.observation, edited.observation].sort());
+  expect(absolute.sessions.map(row => row.id).sort()).toEqual([read.summary, edited.summary].sort());
+
+  const relative = await search.findByFile('share/résumé', { project: 'project', isFolder: true });
+  expect(relative.observations.map(row => row.id)).toEqual([read.observation]);
+  expect(relative.sessions.map(row => row.id)).toEqual([read.summary]);
+});
+
 test('folder candidates keep percent, underscore, quotes and backslashes literal', async () => {
   store = new SessionStore(':memory:');
   const wanted = seed('src\\a_10%"quoted\\main.ts', 'wanted', true);
