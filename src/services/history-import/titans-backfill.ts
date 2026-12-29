@@ -115,6 +115,9 @@ export class TitansBackfill {
       void this.execute({ apply: false }, this.through, this.deps.shutdown, true).then(result => {
         // An interrupted count is shown at a later worker start. Counting sends nothing.
         if (result.stopped || this.deps.shutdown()) return;
+        // A busy session's turns are not counted yet. Count again at a later session end, so the
+        // one notice covers them. This is only a count: it never sends.
+        if (result.busy) { this.attempted = false; return; }
         this.deps.store.db.run('UPDATE titans_history SET finished=1 WHERE id=1');
         this.through = 0;
         if (!result.eligible) return;
