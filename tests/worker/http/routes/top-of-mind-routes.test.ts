@@ -159,7 +159,8 @@ describe('POST /api/top-of-mind/ask', () => {
     ]);
     expect(new Set(events.map(e => e.readId)).size).toBe(1);
     expect(notified).toBeGreaterThan(0);
-    expect(TOP_OF_MIND_SYSTEM_PROMPT.startsWith("You check a short list of the user's standing rules and tools")).toBe(true);
+    expect(TOP_OF_MIND_SYSTEM_PROMPT.startsWith("You check a list of the user's standing rules and tools")).toBe(true);
+    expect(TOP_OF_MIND_SYSTEM_PROMPT).toContain('Include every item that clearly applies to this prompt, however many');
   });
 
   it('shows nothing when the answer is late, broken, or below the fit line', async () => {
