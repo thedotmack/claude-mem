@@ -706,6 +706,23 @@ describe('#2827 — git-remote project names', () => {
     expect(ctx.allProjects).toEqual(['scratchpad', 'scratchpad/scratchpad-wt']);
   });
 
+  it('refreshes the checkout and linked worktree when origin changes in a running worker', async () => {
+    const { execFileSync } = await import('child_process');
+    const remote = (...args: string[]) => execFileSync('git', ['-C', noRemoteRepo, 'remote', ...args], { stdio: 'ignore' });
+    const names = () => [getProjectName(noRemoteRepo), getProjectContext(noRemoteWorktree).primary];
+    const pathNames = ['scratchpad', 'scratchpad/scratchpad-wt'];
+    expect(names()).toEqual(pathNames);
+    remote('add', 'origin', 'https://example.com/acme/one.git');
+    try {
+      expect(names()).toEqual(['acme/one', 'acme/one']);
+      remote('set-url', 'origin', 'https://example.com/acme/two.git');
+      expect(names()).toEqual(['acme/two', 'acme/two']);
+    } finally {
+      remote('remove', 'origin');
+    }
+    expect(names()).toEqual(pathNames);
+  });
+
   // #3641's collapse (`<repo>/<repo>` → `<repo>`) is a path-mode rule: a slug
   // whose org and repository share a name is a real identity and stays whole.
   it('never collapses a slug whose org and repository share a name', () => {
