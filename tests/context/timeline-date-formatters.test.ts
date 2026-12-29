@@ -4,6 +4,7 @@ import {
 } from '../../src/shared/timeline-formatting.js';
 import { buildHumanTimelineEntries, renderAgentTimeline } from '../../src/services/context/sections/TimelineRenderer.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
+import { formatTimelineForClaudeMd } from '../../src/utils/claude-md-utils.js';
 import type { ContextConfig, TimelineItem } from '../../src/services/context/types.js';
 
 const dates = [
@@ -146,6 +147,25 @@ describe('timeline locale formatting', () => {
       expect(entries.flatMap(entry => entry.lines).join('\n')).toContain('Session summary');
     } finally { Intl.DateTimeFormat = Native; }
   });
+
+  for (const zone of ['America/New_York', 'Asia/Shanghai']) {
+    it(`keeps the by-file UTC fallback days in folder activity in ${zone}`, () => inZone(zone, () => {
+      const input = [
+        '### 2024-02-29',
+        '| #1 | 12:05 AM | 🔵 | Leap day | ~10 | - |',
+        '### 2025-01-01',
+        '| #3 | 11:55 PM | 🔵 | Late | ~10 | - |',
+        '| #2 | 12:05 AM | 🔵 | Early | ~10 | - |',
+      ].join('\n');
+      const readDays = () => Array.from(formatTimelineForClaudeMd(input).matchAll(/^### .+|^\| #\d+/gm), m => m[0]);
+      const expected = ['### 2025-01-01', '| #3', '| #2', '### 2024-02-29', '| #1'];
+      const Native = Intl.DateTimeFormat;
+      Intl.DateTimeFormat = new Proxy(Native, { construct() { throw new TypeError('failed to initialize DateTimeFormat'); } });
+      try { expect(readDays()).toEqual(expected); }
+      finally { Intl.DateTimeFormat = Native; }
+      expect(readDays()).toEqual(expected);
+    }));
+  }
 
   it('recovers after a transient formatter initialization failure', () => inZone('America/New_York', () => {
     const expected = formatDate(timestamp);
