@@ -81,6 +81,26 @@ const startTurn = (turn_id: string) => line('event_msg', { type: 'task_started',
 const completeTurn = (turn_id: string) => line('event_msg', { type: 'task_complete', turn_id });
 const importedPrefix = startTurn(imported) + line('turn_context', { cwd: '/old' }) + prompt('copied') + call('old');
 
+it.each([
+  ['event_msg', 'task_complete'],
+  ['event', 'turn_completed'],
+])('keeps a pending call across a restart and a late %s %s from the previous turn', async (kind, type) => {
+  await start(header + settings(child) + startTurn('current') + line('turn_context', { turn_id: 'current' })
+    + prompt('new') + call('after'));
+  watcher.stop();
+  await start();
+  await drain(line(kind, { type, turn_id: 'previous' }) + result('after') + completeTurn('current'));
+  expect(events).toEqual(childEvents);
+});
+
+it('uses task_started before the new turn context arrives, even if the last turn aborts late', async () => {
+  await start(native + line('turn_context', { turn_id: 'previous' })
+    + startTurn('current') + prompt('new') + call('after'));
+  await drain(line('event_msg', { type: 'turn_aborted', turn_id: 'previous' })
+    + result('after') + completeTurn('current'));
+  expect(events).toEqual(childEvents);
+});
+
 it('keeps a Codex Desktop import out of capture across a restart, including its workspace and tools', async () => {
   await start(native + importedPrefix);
   expect(events).toEqual([]);
