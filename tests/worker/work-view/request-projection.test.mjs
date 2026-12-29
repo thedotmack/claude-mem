@@ -172,6 +172,25 @@ test('punctuation inside inline code does not end the title of an ask', () => {
   assert.equal(copiesOpeningAsk('Fix git add .; git commit handling in work-product.mjs.', ask), true);
 });
 
+test('request titles keep operators and calls inside inline code while unwrapping surrounding Markdown', () => {
+  for (const [ask, expected] of [
+    ['Fix `x**2 + y**2` in the formula. Then test.', 'Fix x**2 + y**2 in the formula.'],
+    ['Compare `x**2` and `y**2` in **math**.', 'Compare x**2 and y**2 in math.'],
+    ['Check [`items[index](value)`](https://example.com) now.', 'Check items[index](value) now.'],
+    ['Fix **``use `a; b` in items[i](x)``**. Then test.', 'Fix use `a; b` in items[i](x).'],
+    ['Check [the guide](example/`ref) and `a[i](v)`.', 'Check the guide and a[i](v).'],
+    ['Explain \u{0}0\u{0} then `a[i](x)`.', 'Explain \u{0}0\u{0} then a[i](x).'],
+  ]) assert.equal(humanRequestTitle(ask), expected, ask);
+});
+
+test('a recorded request keeps the call and recognizes its previous placeholder', () => {
+  const ask = 'Explain `items[index](value)` in the dispatcher. Then test.';
+  const title = 'Explain items[index](value) in the dispatcher.';
+  assert.equal(placeholderTitleFromAsk(ask), title);
+  assert.equal(copiesOpeningAsk(title, ask), true);
+  assert.equal(copiesOpeningAsk('Explain itemsindex in the dispatcher.', ask), true);
+});
+
 test('sentence boundaries after inline code and unclosed or empty backticks still split', () => {
   for (const [ask, expected] of [
     ['Use `a; b`. Then test.', 'Use a; b.'],

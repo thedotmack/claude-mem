@@ -66,26 +66,37 @@ const ENGLISH_WORDS = /\b(?:the|a|an|this|that|it|is|are|to|of|and|for|with|in|o
 
 const CLAUSE_BREAK = /(?<=[.!?])(?<!\b(?:e\.g|i\.e|vs|cf|St|Dr|Mrs?|Ms)\.)\s|(?<=[。！？])(?![。！？"'\p{Final_Punctuation}\p{Close_Punctuation}]|$)|;\s/gu;
 
-// Find the first clause boundary outside inline code spans, then unwrap their backticks.
+function firstPlainClause(line) {
+  if (line.includes('](')) line = line.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+  if (line.includes('**')) line = line.replace(/\*\*([^*]+)\*\*/g, '$1');
+  const text = line.replace(/^#{1,6}\s*/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
+  const end = text.search(CLAUSE_BREAK);
+  return end < 0 ? text : text.slice(0, end);
+}
+
+// Hide matched code spans from both Markdown cleanup and sentence splitting.
 function firstClauseFromLine(line) {
-  if (!line.includes('`')) return line.split(CLAUSE_BREAK)[0];
-  const runs = [...line.matchAll(/`+/g)], spans = [];
+  if (!line.includes('`')) return firstPlainClause(line);
+  const runs = [...line.matchAll(/`+/g)], literals = [];
+  const keep = text => `\0${literals.push(text) - 1}\0`;
+  // Save literal NULs too, so the ask itself cannot look like a slot.
+  const prose = text => text.includes('\0') ? text.replace(/\0/g, keep) : text;
+  const hasLinks = line.includes('](');
+  let masked = '', at = 0;
   for (let i = 0; i < runs.length; i++) {
-    const len = runs[i][0].length;
-    const close = runs.findIndex((run, idx) => idx > i && run[0].length === len);
-    if (close < 0) continue;
-    spans.push([runs[i].index, runs[close].index + len, len]);
+    const start = runs[i].index, len = runs[i][0].length;
+    // A backtick in a link destination cannot open a code span in the following text.
+    const target = hasLinks ? line.lastIndexOf('](', start) : -1;
+    if (target >= at && line.indexOf(')', target) > start && line.lastIndexOf('[', target) >= 0) continue;
+    let close = i + 1;
+    while (close < runs.length && runs[close][0].length !== len) close++;
+    if (close === runs.length) continue;
+    masked += prose(line.slice(at, start)) + keep(line.slice(start + len, runs[close].index).trim());
+    at = runs[close].index + len;
     i = close;
   }
-  let end = line.length;
-  for (const m of line.matchAll(CLAUSE_BREAK)) if (!spans.some(([start, stop]) => m.index >= start && m.index < stop)) { end = m.index; break; }
-  let out = '', at = 0;
-  for (const [start, stop, len] of spans) {
-    if (start >= end) break;
-    out += line.slice(at, start) + line.slice(start + len, stop - len).replace(/^ | $/g, '');
-    at = stop;
-  }
-  return (out + line.slice(at, end)).replace(/\s+/g, ' ').trim();
+  return firstPlainClause(masked + prose(line.slice(at)))
+    .replace(/\0(\d+)\0/g, (_, index) => literals[index]).replace(/\s+/g, ' ').trim();
 }
 
 export function humanRequestTitle(original) {
@@ -98,11 +109,7 @@ export function humanRequestTitle(original) {
   const lines = outsideCode.length ? outsideCode : wordLines(text);
   const first = goal?.[1] ?? lines[0] ?? '';
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? '') ? ` ${lines[1]}` : '';
-  const line = `${first}${nextQuotedLine}`
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/^#{1,6}\s*/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
-  const clause = firstClauseFromLine(line);
+  const clause = firstClauseFromLine(`${first}${nextQuotedLine}`);
   if (clause.length <= 100) return clause;
   const cut = retainTextHeadTail(clause, 99, 0).head, boundary = cut.lastIndexOf(' ');
   return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}…`;
