@@ -258,6 +258,12 @@ const SESSIONS_FIND = '.mem-sessions .mem-search input';
     expect(span.label).toBe(span.full);
     expect((await read(first + 30 * 60_000, second)).shown.replace(/\s/g, ' ')).toBe('Nov 1, 1:45 am GMT-4 to 1:15 am GMT-5');
     expect((await read(first, first + 10_000)).shown.replace(/\s/g, ' ')).toBe('Nov 1, 1:15 am');
+
+    // Lord Howe turns the clock back by half an hour. A legacy session can start in seconds and end in milliseconds.
+    await page.send('Emulation.setTimezoneOverride', { timezoneId: 'Australia/Lord_Howe' });
+    const halfHour = await read(Date.UTC(2026, 3, 4, 14, 45) / 1000, Date.UTC(2026, 3, 4, 15, 15));
+    expect(halfHour.shown.replace(/\s/g, ' ')).toBe('Apr 5, 1:45 am GMT+11 to 1:45 am GMT+10:30');
+    expect(halfHour.label).toMatch(/GMT\+11.*GMT\+10:30/);
   });
 }, 60_000);
 
