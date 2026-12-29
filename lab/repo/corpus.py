@@ -208,9 +208,10 @@ def _list_repo_files(root, patterns=()):
                 },
             )
             names = [n for n in raw.decode(errors="replace").split("\0") if n]
+            # A conflicted path appears once per merge stage in the Git index.
             return [
                 n
-                for n in names
+                for n in dict.fromkeys(names)
                 if eligible(Path(n))
                 and not (patterns and denied(folder / n, patterns))
                 and (folder / n).is_file()
