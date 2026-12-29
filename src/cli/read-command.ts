@@ -27,6 +27,7 @@ function bashSearchOperands(tokens: string[]): { pattern?: string; files: string
     const token = tokens[i];
     if (!optionsEnded && token === '--') { optionsEnded = true; continue; }
     if (!optionsEnded && token.startsWith('--')) {
+      if (command === 'rg' && ['--column', '--no-column', '--vimgrep'].includes(token)) continue;
       const equals = token.indexOf('=');
       const flag = equals < 0 ? token : token.slice(0, equals);
       // Unknown options can consume a path-shaped value. Avoid guessing.
