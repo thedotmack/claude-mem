@@ -172,6 +172,45 @@ runtime.main()
         with closing(indexer.db()) as c:
             self.assertNotIn(str(skipped), main.roots(c))
 
+    def test_recall_fills_result_cap_with_paths_not_already_in_context(self):
+        repo = self.root / "work" / "widget-recall"
+        paths = [f"src/{letter}.py" for letter in "abcdefghijk"]
+        init_git(
+            repo,
+            {
+                **{path: "def computeWidget(): return 1\n" for path in paths},
+                "src/unrelated.py": "def somethingElse(): return 0\n",
+            },
+        )
+        workspace.cli(["enable", str(repo), "--recall", "--no-watch"])
+        request = {"cwd": str(repo), "prompt": "Where is computeWidget?"}
+
+        def recall_paths(seen):
+            # The same stdin JSON command used by repositoryRecall in the hook.
+            result = subprocess.run(
+                [sys.executable, str(Path(main.__file__)), "repo-index", "recall"],
+                input=json.dumps({**request, "seen": seen}),
+                text=True,
+                capture_output=True,
+                check=True,
+            ).stdout.strip()
+            if not result:
+                return []
+            self.assertTrue(result.startswith(context.PREFIX))
+            self.assertLessEqual(len(result), 800)
+            return list(json.loads(result[len(context.PREFIX):])["."])
+
+        self.assertEqual(recall_paths([]), paths[:5])
+        for count in (2, 5, 9, 11):
+            with self.subTest(seen=count):
+                # Existing context can contain either full checkout-relative
+                # paths or just their basenames. Preserve both filters.
+                seen = [
+                    context.path_hash(p if i % 2 == 0 else Path(p).name)
+                    for i, p in enumerate(paths[:count])
+                ]
+                self.assertEqual(recall_paths(seen), paths[count : count + 5])
+
     def test_index_recall_seen_dedup_privacy_and_refresh_cleanup(self):
         repo = self.root / "work" / "demo"
         init_git(

@@ -32,12 +32,13 @@ def candidates(index, q, *, seen=()):
     if not usable(q):
         return []
     skip = set(seen or ())
-    rows = index.rank(q)
-    return [
-        (p, loc)
-        for p, loc in rows
-        if path_hash(p) not in skip and path_hash(Path(p).name) not in skip
-    ][:5]
+    # Filter already-offered paths before rank() applies its five-result cap.
+    return index.rank(
+        q,
+        allowed=lambda p: (
+            path_hash(p) not in skip and path_hash(Path(p).name) not in skip
+        ),
+    )
 
 
 def _render_if_fits(proposal, limit):
