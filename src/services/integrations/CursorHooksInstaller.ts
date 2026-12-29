@@ -11,7 +11,7 @@ import { DATA_DIR, USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
-import { publishContextRefresh } from './context-refresh.js';
+import { publishContextRefresh, workspaceBranchQuery } from './context-refresh.js';
 import {
   readCursorRegistry as readCursorRegistryFromFile,
   registerCursorProject as registerCursorProjectInFile,
@@ -57,7 +57,7 @@ export async function updateCursorContextForProject(projectName: string): Promis
       path.join(entry.workspacePath, '.cursor', 'rules', 'claude-mem-context.mdc'),
       async () => {
         const response = await workerHttpRequest(
-          `/api/context/inject?project=${encodeURIComponent(projectName)}`
+          `/api/context/inject?project=${encodeURIComponent(projectName)}${workspaceBranchQuery(entry.workspacePath)}`
         );
         return response.ok ? await response.text() : '';
       },
@@ -474,7 +474,7 @@ async function fetchInitialContextFromWorker(
   if (!healthResponse.ok) return false;
 
   const contextResponse = await workerHttpRequest(
-    `/api/context/inject?project=${encodeURIComponent(projectName)}`,
+    `/api/context/inject?project=${encodeURIComponent(projectName)}${workspaceBranchQuery(workspaceRoot)}`,
   );
   if (!contextResponse.ok) return false;
 

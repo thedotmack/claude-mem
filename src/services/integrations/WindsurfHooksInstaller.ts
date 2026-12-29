@@ -14,7 +14,7 @@ import { DATA_DIR, USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { TEAM_BRIEF_HEADING, TEAM_BRIEF_RESERVE_CHARS, teamBrainConnection } from '../../shared/teambrain.js';
 import { getBunAbsolutePath as findBunPath, getWorkerServiceAbsolutePath as findWorkerServicePath } from './install-paths.js';
-import { publishContextRefresh } from './context-refresh.js';
+import { publishContextRefresh, workspaceBranchQuery } from './context-refresh.js';
 
 interface WindsurfHookEntry {
   command: string;
@@ -143,13 +143,14 @@ async function requestWindsurfContext(workspacePath: string, timeoutMs?: number)
   if (teamBrainConnection(settings) && await keepRulesFileOutOfGit(workspacePath, timeoutMs ?? GIT_TIMEOUT_MS)) {
     query.set('includeTeamBrief', 'true');
   }
+  const branch = workspaceBranchQuery(workspacePath, settings);
   let requestOptions = {};
   if (timeoutMs !== undefined) {
     const remainingMs = timeoutMs - (Date.now() - startedAt);
     if (remainingMs <= 0) return '';
     requestOptions = { timeoutMs: remainingMs };
   }
-  const response = await workerHttpRequest(`/api/context/inject?${query}`, requestOptions);
+  const response = await workerHttpRequest(`/api/context/inject?${query}${branch}`, requestOptions);
   return response.ok ? await response.text() : '';
 }
 

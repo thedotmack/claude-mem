@@ -397,6 +397,20 @@ describe('resolveBranchScope with a head from the asking hook', () => {
 });
 
 describe('refs fingerprint for cached startup memory', () => {
+  it('updates visibility when another branch moves within a single burst of reads', async () => {
+    const r = repo();
+    const now = Date.now();
+    expect((await resolveBranchScope(r.dir, { now }))?.hiddenCommitShas).toEqual([r.feature]);
+
+    git(r.dir, 'checkout', '-q', 'feature');
+    const later = commit(r.dir, 'later');
+    git(r.dir, 'checkout', '-q', 'main');
+    expect((await resolveBranchScope(r.dir, { now }))?.hiddenCommitShas).toContain(later);
+
+    git(r.dir, 'branch', '-D', 'feature');
+    expect(await resolveBranchScope(r.dir, { now })).toBeNull();
+  });
+
   it('changes when another branch is deleted or moves, and not otherwise', () => {
     const r = repo();
     const first = readBranchHead(r.dir)!.refsDigest;

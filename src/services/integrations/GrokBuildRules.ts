@@ -11,7 +11,7 @@ import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
-import { publishContextRefresh } from './context-refresh.js';
+import { publishContextRefresh, workspaceBranchQuery } from './context-refresh.js';
 
 /**
  * Grok Build does not inject SessionStart or UserPromptSubmit hook output into
@@ -134,7 +134,9 @@ export function clearExcludedGrokNotes(): void {
 /** Context text for a workspace; '' when the worker is down, errors, or excludes the project. */
 async function fetchContext(workspaceRoot: string): Promise<string> {
   try {
-    const response = await workerHttpRequest(`/api/context/inject?cwd=${encodeURIComponent(workspaceRoot)}`);
+    const response = await workerHttpRequest(
+      `/api/context/inject?cwd=${encodeURIComponent(workspaceRoot)}${workspaceBranchQuery(workspaceRoot)}`,
+    );
     return response.ok ? await response.text() : '';
   } catch (error) {
     logger.debug('GROK_BUILD', 'Context fetch failed', { workspaceRoot }, error instanceof Error ? error : new Error(String(error)));

@@ -12,12 +12,14 @@ const workspace = path.join(root, 'project');
 mkdirSync(workspace, { recursive: true });
 
 const responses: ServerResponse[] = [];
+const queries: Record<string, string>[] = [];
 const arrivals: Array<() => void> = [];
 const server = createServer((request, response) => {
   if (!request.url?.startsWith('/api/context/inject?')) {
     response.writeHead(404).end();
     return;
   }
+  queries.push(Object.fromEntries(new URL(request.url, 'http://localhost').searchParams));
   responses.push(response);
   arrivals.shift()?.();
 });
@@ -59,6 +61,14 @@ if (integration === 'cursor') {
 }
 
 try {
+  const gitDir = path.join(workspace, '.git');
+  if (scenario === 'branch-switch') {
+    process.env.CLAUDE_MEM_BRANCH_SCOPED_MEMORY = 'true';
+    mkdirSync(path.join(gitDir, 'refs', 'heads'), { recursive: true });
+    writeFileSync(path.join(gitDir, 'refs', 'heads', 'work+notes'), 'a'.repeat(40));
+    writeFileSync(path.join(gitDir, 'refs', 'heads', 'main'), 'b'.repeat(40));
+    writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/work+notes');
+  }
   install(workspace);
   mkdirSync(path.dirname(file(workspace)), { recursive: true });
   writeFileSync(file(workspace), 'initial context');
@@ -70,6 +80,7 @@ try {
     mkdirSync(other, { recursive: true });
     install(other);
   }
+  if (scenario === 'branch-switch') writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main');
   const newer = refresh(other);
   await waitForRequest(2);
 
@@ -106,11 +117,12 @@ try {
   const otherContext = other === workspace ? null : readFileSync(file(other), 'utf-8');
   // Finishing all in-flight requests must not block a later normal refresh.
   const count = responses.length;
+  if (scenario === 'branch-switch') process.env.CLAUDE_MEM_BRANCH_SCOPED_MEMORY = 'false';
   const subsequent = refresh(workspace);
   await waitForRequest(count + 1);
   respond(count, 'subsequent snapshot');
   await subsequent;
-  console.log(JSON.stringify({ afterOverlap, otherContext, afterSubsequent: readFileSync(file(workspace), 'utf-8') }));
+  console.log(JSON.stringify({ queries, afterOverlap, otherContext, afterSubsequent: readFileSync(file(workspace), 'utf-8') }));
 } finally {
   server.closeAllConnections();
   await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -1,4 +1,15 @@
 import path from 'path';
+import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { branchHeadQuery, readBranchHead } from '../../utils/git-head.js';
+
+/** Each rules file belongs to its own checkout, which can switch branches between refreshes. */
+export function workspaceBranchQuery(
+  workspace: string,
+  settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }),
+): string {
+  return settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false' ? '' : branchHeadQuery(readBranchHead(workspace));
+}
 
 const activeRefreshes = new Map<string, { started: number; published: number; pending: number }>();
 
