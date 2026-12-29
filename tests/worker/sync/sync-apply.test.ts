@@ -300,6 +300,36 @@ describe('SyncApply', () => {
     expect(prompt.synced_at).toBe(FIXED_NOW);
   });
 
+  for (const [unit, epoch] of [['seconds', REMOTE_EPOCH / 1000], ['milliseconds', REMOTE_EPOCH]] as const) {
+    it(`derives ISO dates from ${unit} without rewriting the remote epoch`, () => {
+      const time = { created_at: undefined, created_at_epoch: epoch };
+      const result = makeApply().applyOps([
+        op(1, 'observation', '11', obsBody(time)),
+        op(2, 'summary', '21', sumBody(time)),
+        op(3, 'prompt', '31', promptBody(time)),
+        op(4, 'work_state', '41', { project: 'proj-remote', list_name: 'tasks', fields: '{"title":"Task"}', ...time }),
+      ]);
+
+      expect(result.applied).toBe(4);
+      for (const table of ['observations', 'session_summaries', 'user_prompts', 'work_state_entries']) {
+        expect(db.prepare(`SELECT created_at, created_at_epoch FROM ${table}`).get())
+          .toEqual({ created_at: REMOTE_ISO, created_at_epoch: epoch });
+      }
+      expect(db.prepare("SELECT started_at, started_at_epoch FROM sdk_sessions WHERE memory_session_id = 'mem-remote-1'").get())
+        .toEqual({ started_at: REMOTE_ISO, started_at_epoch: epoch });
+    });
+  }
+
+  it('keeps a supplied row timestamp and derives the session start from its seconds epoch', () => {
+    const createdAt = '2025-07-01T00:00:00Z';
+    const observation = obsBody({ created_at: createdAt, created_at_epoch: REMOTE_EPOCH / 1000 });
+    expect(makeApply().applyOps([op(1, 'observation', '11', observation)]).applied).toBe(1);
+
+    expect(db.prepare('SELECT created_at FROM observations').get()).toEqual({ created_at: createdAt });
+    expect(db.prepare("SELECT started_at FROM sdk_sessions WHERE memory_session_id = 'mem-remote-1'").get())
+      .toEqual({ started_at: REMOTE_ISO });
+  });
+
   it('uses the memory_session_id as stub content id when only observations arrive, and later prompts adopt the stub', () => {
     const apply = makeApply();
     apply.applyOps([op(1, 'observation', '11', obsBody())]);

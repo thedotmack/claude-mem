@@ -171,6 +171,7 @@ import { emitContextInvalidation } from '../../shared/context-invalidation.js';
 import { syncReplicaMediaLinks } from '../media/replica.js';
 import type { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { replaceObservationFileIndex } from '../sqlite/observations/files.js';
 import { hasTranscriptArchive } from '../sqlite/transcript-archive.js';
@@ -423,6 +424,11 @@ function fieldNumber(op: SyncOp, obj: Record<string, unknown>, key: string): num
   if (v === undefined || v === null) return null;
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   throw invalidOp(op, `field ${key} must be a finite number, got ${typeof v}`);
+}
+
+// Legacy rows can store seconds. Keep the synced epoch in its original units.
+function isoFromEpoch(epoch: number): string {
+  return new Date(epochMs(epoch)).toISOString();
 }
 
 export class SyncApply {
@@ -1262,7 +1268,7 @@ export class SyncApply {
     if (parsedFields === null || typeof parsedFields !== 'object' || Array.isArray(parsedFields)) {
       throw invalidOp(op, 'work_state fields must be a JSON object');
     }
-    const createdAt = fieldString(op, body, 'created_at') ?? new Date(createdAtEpoch).toISOString();
+    const createdAt = fieldString(op, body, 'created_at') ?? isoFromEpoch(createdAtEpoch);
 
     const existing = this.findByOrigin('work_state_entries', op.origin_device, op.origin_id);
     if (existing) {
@@ -1349,7 +1355,7 @@ export class SyncApply {
         END
       RETURNING id
     `).all(
-      contentSessionId, memorySessionId, project, platform, new Date(createdAtEpoch).toISOString(), createdAtEpoch
+      contentSessionId, memorySessionId, project, platform, isoFromEpoch(createdAtEpoch), createdAtEpoch
     )[0] as { id: number };
     return row.id;
   }
@@ -1496,7 +1502,7 @@ export class SyncApply {
     if (!memorySessionId || !project || !type || createdAtEpoch === null) {
       throw invalidOp(op, 'observation body requires memory_session_id, project, type, created_at_epoch');
     }
-    const createdAt = fieldString(op, body, 'created_at') ?? new Date(createdAtEpoch).toISOString();
+    const createdAt = fieldString(op, body, 'created_at') ?? isoFromEpoch(createdAtEpoch);
 
     const existing = nativeId === undefined
       ? this.findByOrigin('observations', op.origin_device, op.origin_id)
@@ -1574,7 +1580,7 @@ export class SyncApply {
     if (!memorySessionId || !project || createdAtEpoch === null) {
       throw invalidOp(op, 'summary body requires memory_session_id, project, created_at_epoch');
     }
-    const createdAt = fieldString(op, body, 'created_at') ?? new Date(createdAtEpoch).toISOString();
+    const createdAt = fieldString(op, body, 'created_at') ?? isoFromEpoch(createdAtEpoch);
 
     const existing = nativeId === undefined
       ? this.findByOrigin('session_summaries', op.origin_device, op.origin_id)
@@ -1660,7 +1666,7 @@ export class SyncApply {
     if (!contentSessionId || promptNumber === null || promptText === null || createdAtEpoch === null) {
       throw invalidOp(op, 'prompt body requires content_session_id, prompt_number, prompt_text, created_at_epoch');
     }
-    const createdAt = fieldString(op, body, 'created_at') ?? new Date(createdAtEpoch).toISOString();
+    const createdAt = fieldString(op, body, 'created_at') ?? isoFromEpoch(createdAtEpoch);
 
     const existing = nativeId === undefined
       ? this.findByOrigin('user_prompts', op.origin_device, op.origin_id)
