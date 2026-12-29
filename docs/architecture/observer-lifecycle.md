@@ -56,7 +56,8 @@ Both writers move the last loss point only forward in time.
 
 The common hook handoff sends observations, file edits, and summaries directly
 to the existing worker endpoints, with a transport deadline
-(`CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS`, 250 ms by default, at most 14000 ms) and no
+(`CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS`, 250 ms by default on POSIX and 1000 ms on
+Windows, at most 14000 ms) and no
 disk outbox or transport retry. A missed deadline skips the event, logs it at
 WARN, and increments `skippedHandoffObserverInputsTotal`; the event is never
 replayed. Remote delivery uses the authenticated endpoint and
