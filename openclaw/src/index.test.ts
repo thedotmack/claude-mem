@@ -515,6 +515,42 @@ describe("Observation I/O event handlers", () => {
     assert.ok(!completeRequest, "should not send complete (worker self-completes)");
   });
 
+  it("agent_end never attaches a previous reply to a blocked turn", async () => {
+    const { api, fireEvent } = createMockApi({ workerPort });
+    claudeMemPlugin(api);
+    const ctx = { sessionKey: "blocked-turn" };
+    const history = [
+      { role: "user", content: "Review this change" },
+      { role: "assistant", content: "The tests pass" },
+    ];
+    await fireEvent("before_prompt_build", { currentUserMessage: "Review this change" }, ctx);
+    await fireEvent("agent_end", { messages: history, success: true }, ctx);
+    await fireEvent("before_prompt_build", { currentUserMessage: "Publish it" }, ctx);
+    await fireEvent("agent_end", {
+      success: false,
+      messages: [...history, { role: "user", content: [{ type: "text", text: "Run blocked" }] }],
+    }, ctx);
+
+    const summaries = receivedRequests.filter((r) => r.url === "/api/sessions/summarize");
+    assert.deepEqual(summaries.map((r) => r.body.last_assistant_message), ["The tests pass", ""]);
+  });
+
+  it("agent_end keeps the current reply even if the run later fails", async () => {
+    const { api, fireEvent } = createMockApi({ workerPort });
+    claudeMemPlugin(api);
+    await fireEvent("agent_end", {
+      success: false,
+      messages: [
+        { role: "user", content: "Check the build" },
+        { role: "assistant", content: "Checking the build logs" },
+        { role: "toolResult", content: "Build failed" },
+      ],
+    }, { sessionKey: "failed-turn" });
+
+    const summary = receivedRequests.find((r) => r.url === "/api/sessions/summarize");
+    assert.equal(summary?.body.last_assistant_message, "Checking the build logs");
+  });
+
   it("agent_end extracts text from array content", async () => {
     const { api, fireEvent } = createMockApi({ workerPort });
     claudeMemPlugin(api);
