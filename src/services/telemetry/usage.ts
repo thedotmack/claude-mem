@@ -239,7 +239,7 @@ export function topOfMindAskProperties(
  * - skipped_observer: the observer's own ingest did not take it (capture off, private, excluded, already observed)
  * - skipped_handed_over: a run record already lists this miss (a repeated Stop, or the same job earlier in its turn)
  * - skipped_owner_off: the owner turned this job's node off
- * - skipped_busy: 64 turns were already waiting, or 8 turns with a miss already queued
+ * - skipped_busy: only read: builds before every miss was queued wrote it when the queue was full; nothing writes it now
  * - turned_off_sources: a learned node's archived sources are all deleted
  */
 export const TOP_OF_MIND_LAYER3_DECISIONS = [

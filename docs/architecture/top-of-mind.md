@@ -258,7 +258,8 @@ Layer 3 makes no model call of its own.
   sources are all deleted on the device that learned it is turned off by a
   check (no observer work) that runs before every run and, at most hourly,
   after any turn's Stop, even with layer 3 off. An off keeps the row; it does
-  not erase it. Both offs sync. One run at a time, at most 8 turns with a miss queued and 64 waiting;
+  not erase it. Both offs sync. One run at a time. At most 64 turns wait out their delay; past that a
+  turn with a miss is queued at once. No miss is dropped for a full queue;
   nothing is persisted for replay and nothing runs at startup.
 - **Trusted like any observation.** The node's steps are the memory
   observer's own observation, so it reads like every other how node, with no

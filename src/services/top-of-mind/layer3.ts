@@ -417,10 +417,12 @@ export const LAYER3_DELAY_MS = 30_000;
 export const LAYER3_MAX_WAITS = 3;
 /** After a hand-over, the observer's answer is looked for this many times, each after the delay and once the session is idle. */
 export const LAYER3_MAX_ANSWER_CHECKS = 10;
-/** At most this many turns wait out their delay at once (their miss is not known yet); a new one past that is dropped. */
+/**
+ * At most this many turns wait out their delay at once (their miss is not
+ * known yet). Past it a turn skips the wait: one with a real miss is queued at
+ * once, never dropped; one with none has nothing to run.
+ */
 export const LAYER3_MAX_WAITING = 64;
-/** At most this many turns with a real miss queue to run; a new one past that is dropped. Turns with no miss never queue. */
-export const LAYER3_MAX_PENDING = 8;
 /** The deleted-sources check and the look for the observer's answers run from a turn's Stop at most this often (and around every run). */
 export const LAYER3_SOURCES_CHECK_MS = 3_600_000;
 
@@ -455,7 +457,7 @@ export interface Layer3ServiceDeps {
  * hands nothing to the observer and never takes a queue place. Each miss of
  * the turn (the prompt's own, an agent's top_of_mind call, an agent's empty
  * memory search) is handed over once. One run at a
- * time; at most 64 turns waiting and 8 turns with a miss queued; no retries, no startup
+ * time; at most 64 turns waiting (past that a turn with a miss queues at once); no miss is dropped; no retries, no startup
  * sweep. After a hand-over, the observer's answer is looked for once the
  * session is idle; an answer missed then is found at a later Stop.
  */
@@ -548,7 +550,8 @@ export class TopOfMindLayer3Service {
         return;
       }
       if (this.waiting.size >= LAYER3_MAX_WAITING) {
-        if (this.missNow(turn)) this.capture({ outcome: 'skipped_busy' });
+        // No room to wait: a turn with a real miss goes straight to the queue, never dropped. One with none has nothing to run.
+        if (this.missNow(turn)) { this.queue.push(turn); this.pump(); }
         return;
       }
       this.arm(key, turn, 0);
@@ -595,10 +598,7 @@ export class TopOfMindLayer3Service {
     }
     // Only a turn with a real miss queues; an ordinary turn ends here at the cost of one indexed read.
     if (!this.missNow(entry.turn)) return;
-    if (this.queue.length >= LAYER3_MAX_PENDING) {
-      this.capture({ outcome: 'skipped_busy' });
-      return;
-    }
+    // Every turn with a real miss queues: the queue holds only those, one small entry each, run one at a time.
     this.queue.push(entry.turn);
     this.pump();
   }
