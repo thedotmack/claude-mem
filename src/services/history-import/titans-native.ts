@@ -58,6 +58,7 @@ async function exchanges(path: string, platform: string, session: string, allowe
 
   const seenReplies = new Map<string, Set<string>>();
   const rollout: string[] = [];
+  let forkThread: string | undefined;
   let cwd = '';
   for await (const line of readLines(path, MAX_BYTES)) {
     await pace();
@@ -65,9 +66,18 @@ async function exchanges(path: string, platform: string, session: string, allowe
     // A malformed line might be a private prompt boundary. Never bridge it.
     const row = JSON.parse(line);
     if (platform === 'codex') {
+      if (forkThread) {
+        if (row.type === 'event_msg' && row.payload?.type === 'thread_settings_applied'
+          && row.payload.thread_id === forkThread) {
+          forkThread = undefined;
+        } else {
+          continue;
+        }
+      }
       if (row.type === 'session_meta') {
-        if (rollout.length || row.payload.id !== session) return [];
+        if (rollout.length || row.payload?.id !== session) return [];
         cwd = directory(row.payload.cwd);
+        if (row.payload.forked_from_id) forkThread = session;
       }
       // Reuse Stop's fork, import, abort, prompt echo and turn-id handling.
       if (row.type === 'response_item' && row.payload?.type !== 'message') continue;
