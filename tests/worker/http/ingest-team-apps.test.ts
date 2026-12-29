@@ -88,6 +88,19 @@ describe('connected apps in folders shared with a TeamBrain', () => {
     expect(listMcpToolUses(store.db).map(row => row.toolName)).toEqual(['mcp__linear__get']);
   });
 
+  it('checks both the OpenClaw agent project and its working folder before saving an app result', async () => {
+    const contentSessionId = `session-${path.basename(shared)}`;
+    store.createSDKSession(contentSessionId, 'openclaw-alice', 'prompt', undefined, 'openclaw');
+    for (const project of [getProjectContext(shared).primary, 'openclaw-alice']) {
+      writeTeamApps(apps({ projects: [project] }));
+      expect(await use('mcp__slack__read', shared, 'openclaw')).toEqual({
+        ok: true, status: 'skipped', reason: 'team_app_left_out',
+      });
+    }
+    expect(store.queryToolUses({ contentSessionId })).toEqual([]);
+    expect(queued).toEqual([]);
+  });
+
   it('holds a left-out app in an initialized shared project even with a blank cwd', async () => {
     writeTeamApps(apps());
     const contentSessionId = 'shared-no-checkout';

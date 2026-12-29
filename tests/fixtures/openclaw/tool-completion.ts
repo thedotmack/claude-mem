@@ -3,10 +3,11 @@ import { spyOn } from 'bun:test';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { withLinkedToolUses } from '../../../src/services/sqlite/tool-uses.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SessionManager } from '../../../src/services/worker/SessionManager.js';
 import { GeminiProvider } from '../../../src/services/worker/GeminiProvider.js';
-import { ingestObservation, setIngestContext } from '../../../src/services/worker/http/shared.js';
+import { ingestObservation, ingestSessionInit, setIngestContext } from '../../../src/services/worker/http/shared.js';
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 // OpenClaw PluginHookAfterToolCallEvent carries toolName, params and result.
@@ -32,13 +33,14 @@ try {
  cleanup.push(()=>{mode.activeMode=priorMode;mode.activeModeId=priorId});mode.loadMode('code');
  const store = new SessionStore(':memory:');cleanup.push(()=>store.close());
  const db:any={getSessionStore:()=>store,getSessionById:(id:number)=>store.getSessionById(id),getCloudSync:()=>null};
- const manager = new SessionManager(db);setIngestContext({dbManager:db,sessionManager:manager,eventBroadcaster:{broadcastObservationQueued(){}} as any,ensureGeneratorRunning:async()=>{}});
+ const manager = new SessionManager(db);setIngestContext({dbManager:db,sessionManager:manager,eventBroadcaster:{broadcastObservationQueued(){},broadcastNewPrompt(){},broadcastSessionStarted(){}} as any,ensureGeneratorRunning:async()=>{}});
  let captured:any;
  // Resolves once the worker has ingested the fire-and-forget POST, so the checks below wait for ingestion itself rather than a guessed delay.
  let markIngested=()=>{};const ingested=new Promise<void>(resolve=>{markIngested=resolve;});
  const realFetch=globalThis.fetch;
  const server = Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
   const url=new URL(req.url);const body:any=await req.json();
+  if(url.pathname==='/api/sessions/init') return Response.json(await ingestSessionInit(body));
   if(url.pathname==='/api/sessions/observations'){
    captured=body;const result=await ingestObservation({contentSessionId:body.contentSessionId,cwd:body.cwd,platformSource:body.platformSource,
     toolName:body.tool_name,toolInput:body.tool_input,toolResponse:body.tool_response,toolUseId:body.tool_use_id});markIngested();return Response.json(result);
@@ -55,6 +57,9 @@ try {
  const event={toolName:tool,params,result,toolCallId:'owned-call',
   ...(failed && !kind.includes('-mcp-') ? {error:'Permission denied'} : {})};
  const originalCwd=process.cwd();cleanup.push(()=>process.chdir(originalCwd));process.chdir(cwd);
+ if(kind === 'read-after-prompt'){
+  await hooks.get('before_prompt_build')!({currentUserMessage:'Read the file'},{sessionKey:'owned-session',agentId:'owned'});
+ }
  await hooks.get('after_tool_call')?.(event,{sessionKey:'owned-session',agentId:'owned',toolName:tool,toolCallId:'owned-call'});
   let ingestTimer:ReturnType<typeof setTimeout>|undefined;
   const ingestedInTime=await Promise.race([ingested.then(()=>true),new Promise<boolean>(resolve=>{ingestTimer=setTimeout(()=>resolve(false),5000);})]);
@@ -70,9 +75,11 @@ try {
  assert.deepEqual(JSON.parse(toolUses[0].tool_input!),captured.tool_input);
  const sid=(store.db.query('SELECT id FROM sdk_sessions').get() as any).id;
  const session=manager.initializeSession(sid);cleanup.push(()=>{session.abortController.abort();manager.removeSessionImmediate(sid)});
+ // A later prompt may change the active project before the queued tool is observed.
+ if(kind === 'read-after-prompt') manager.initializeSession(sid,undefined,undefined,'openclaw-later');
  const fetchSpy=spyOn(globalThis,'fetch').mockImplementation((url,init)=>realFetch(String(url).startsWith('http://127.0.0.1:')?url:`http://127.0.0.1:${port}/generate`,init));cleanup.push(()=>fetchSpy.mockRestore());
  const broadcasts:any[]=[];await new GeminiProvider(db,manager).startSession(session,{sseBroadcaster:{broadcast(event:any){broadcasts.push(event)}} as any,broadcastProcessingStatus(){if(manager.getTotalQueueDepth()===0)session.abortController.abort()}});
- const rows:any[]=store.db.query('SELECT id,files_read,files_modified FROM observations').all();
+ const rows:any[]=store.db.query('SELECT id,project,files_read,files_modified FROM observations').all();
  const readExpected=!failed && operation==='read'?[filePath]:[];
  const writeExpected=!failed && ['write','edit'].includes(operation)?[filePath]:[];
  const lookup=new SessionSearch(store.db).findByFile(relative).observations;
@@ -81,6 +88,16 @@ try {
  assert.deepEqual(lookup.map(row=>row.id),failed?[]:[rows[0].id]);
  assert.equal(store.queryToolUses({contentSessionId:captured.contentSessionId})[0].observation_id,rows[0].id,
   'the generated observation must link back to its native tool call');
+ if(kind === 'read-after-prompt'){
+  const project = 'openclaw-owned';
+  assert.equal(store.getSessionById(sid)?.project,project);
+  assert.equal(rows[0].project,project);
+  assert.equal(toolUses[0].cwd,captured.cwd);
+  const [linked] = withLinkedToolUses(store.db,rows,[project]);
+  assert.deepEqual(linked.tool_use_refs,[{id:toolUses[0].id,tool_name:'Read'}]);
+  assert.equal(withLinkedToolUses(store.db,rows,['openclaw-other'])[0].tool_use_refs,undefined);
+  assert.equal(toolUses[0].project,project);
+ }
  const live=broadcasts.find(event=>event.type==='new_observation').observation;assert.deepEqual(JSON.parse(live.files_read),readExpected);assert.deepEqual(JSON.parse(live.files_modified),writeExpected);
  assert.equal(JSON.stringify(params),originalParams);
  if(failed){assert.equal(captured.tool_response.is_error,true);assert.match(captured.tool_response.error,/Permission denied/);assert.ok(!captured.tool_response.error.includes('secret'));}

@@ -835,6 +835,21 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: 'codex_prompt_unavailable' };
   }
 
+  // OpenClaw names the session for the agent, but reports the tool's working
+  // folder as cwd. Keep the receipt and its observation in the same project,
+  // even if another prompt changes the active project while the tool is queued.
+  let captureProject = project;
+  if (platformSource === 'openclaw') {
+    const activeProject = sessionManager.getSession?.(sessionDbId)?.project;
+    captureProject = activeProject && activeProject !== 'unknown'
+      ? activeProject
+      : store.getSessionById(sessionDbId)?.project || project;
+    if (captureProject !== project) {
+      const hold = await teamAppGate(payload.mcpToolName ?? payload.toolName, platformSource, captureProject, settings);
+      if (hold) return { ok: true, status: 'skipped', reason: `team_app_${hold}` };
+    }
+  }
+
   if (!trackedTool && privacy.prompt.trim() && isPublicWorkStateTurn(store.db, telemetryAttribution)) {
     recordWorkStateTool(store.db, telemetryAttribution, payload.toolUseId, payload.toolName, payload.toolResponse);
   }
@@ -894,7 +909,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
         toolUseId: payload.toolUseId,
         contentSessionId: payload.contentSessionId,
         sessionDbId,
-        project,
+        project: captureProject,
         platformSource,
         toolName: payload.toolName,
         toolInput: cleanedToolInput,
@@ -1001,7 +1016,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     });
   }
   const queuedMessageId = sessionManager.queueObservation(sessionDbId, {
-    ...(platformSource === 'codex' && projectContext?.primary ? { captureProject: project } : {}),
+    ...(platformSource === 'openclaw' || (platformSource === 'codex' && projectContext?.primary) ? { captureProject } : {}),
     tool_name: payload.toolName,
     tool_input: cleanedToolInput,
     tool_response: cleanedToolResponse,
