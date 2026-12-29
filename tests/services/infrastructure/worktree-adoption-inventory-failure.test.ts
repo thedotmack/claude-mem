@@ -138,6 +138,7 @@ function buildRepositories(): Omit<Fixture, 'dataDirectory' | 'dbPath' | 'observ
   git(submodule, 'config', 'user.name', 'Test');
   addSubmodule(submodule, nestedOrigin, 'nested');
   const nestedSubmodule = path.join(submodule, 'nested');
+  git(submodule, 'worktree', 'add', '-q', '-b', 'peer-topic', path.join(root, 'peer-topic'));
 
   return { root, repo, worktree, submodule, nestedSubmodule };
 }
@@ -198,6 +199,8 @@ describe.skipIf(process.platform === 'win32')('worktree adoption when a git inve
   const failedInventories: Array<{ name: string; failingArguments: (fx: Fixture) => string }> = [
     { name: 'both forms of `worktree list`', failingArguments: () => '*" worktree list "*' },
     { name: 'the submodule listing', failingArguments: fx => `*"-C ${fx.repo} ls-files "*` },
+    { name: 'the registered submodule paths', failingArguments: fx => `*"-C ${fx.repo} config --blob :.gitmodules "*` },
+    { name: 'a submodule worktree listing', failingArguments: fx => `*"-C ${fx.submodule} worktree list "*` },
     { name: 'a nested submodule listing', failingArguments: fx => `*"-C ${fx.submodule} ls-files "*` },
   ];
 
