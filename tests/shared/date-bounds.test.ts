@@ -7,8 +7,11 @@ describe('resolveDateBound', () => {
     expect(resolveDateBound(1735689600000, 'end')).toBe(1735689600000);
   });
 
-  it('trims whitespace from digit-string epochs', () => {
-    expect(resolveDateBound(' 1735689600000 ', 'end')).toBe(1735689600000);
+  it('reads digit-string epochs as milliseconds, even below four digits', () => {
+    for (const value of ['0', '42', '100', ' 1735689600000 ']) {
+      expect(resolveDateBound(value, 'start')).toBe(Number(value));
+      expect(resolveDateBound(value, 'end')).toBe(Number(value));
+    }
   });
 
   it('rejects non-dates', () => {
