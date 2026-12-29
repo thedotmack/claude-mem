@@ -92,23 +92,19 @@ function scanEnvAssignments(lines: string[]): EnvAssignmentSpan[] {
 /** A leading quoted value, unquoted (anything after it, such as a comment, dropped); null when it is not quoted. */
 function unquoteEnvValue(rawValue: string): string | null {
   const quote = rawValue[0];
-  if (quote !== '"' && quote !== "'") return null;
-  for (let index = 1; index < rawValue.length; index++) {
-    if (quote === '"' && rawValue[index] === '\\') {
-      index++;
-      continue;
-    }
-    if (rawValue[index] === quote) {
-      const inner = rawValue.slice(1, index);
-      if (quote === "'") return inner;
-      try {
-        return JSON.parse(`"${inner}"`) as string;
-      } catch {
-        return inner;
-      }
-    }
+  if (!ENV_QUOTES.includes(quote)) return null;
+  const closeEnd = closingQuoteEnd(rawValue, 1, quote);
+  if (closeEnd === -1) return rawValue.slice(1);
+  const inner = rawValue.slice(1, closeEnd - 1);
+  if (quote !== '"') return inner;
+  const jsonSafe = inner.replace(/\\[\s\S]|[\u0000-\u001f]/g, (token) =>
+    token.length === 1 ? `\\u${token.charCodeAt(0).toString(16).padStart(4, '0')}` : token,
+  );
+  try {
+    return JSON.parse(`"${jsonSafe}"`) as string;
+  } catch {
+    return inner;
   }
-  return rawValue.slice(1);
 }
 
 /** The value a dotenv reader sees for `key` (the last assignment wins), or undefined. */
@@ -128,7 +124,7 @@ export function readEnvValue(configBytes: Uint8Array, key: string): string | und
 /** A value as dotenv text: bare when safe, else single- or double-quoted (Gemini CLI keeps backslashes literal in single quotes). */
 function renderEnvValue(key: string, value: string): string {
   if (value.includes('\n') || value.includes('\r')) throw new Error(`${key}: a .env value cannot hold a line break here`);
-  if (![' ', '#', '"', "'", '$', '\t'].some((special) => value.includes(special))) return value;
+  if (![' ', '#', '"', "'", '`', '$', '\t'].some((special) => value.includes(special))) return value;
   if (!value.includes("'")) return `'${value}'`;
   return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
 }
