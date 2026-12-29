@@ -254,13 +254,13 @@ test('one session can produce many memories without changing which tool has the 
   expect(JSON.stringify(views)).not.toMatch(/private-codex|do-not-leak|__proto__|Qoder|Devin/);
 });
 
-test('eligible activity from six tools shares one recap with no platform gate', () => {
+test('eligible activity from seven tools shares one recap with no platform gate', () => {
   const { views } = build((add) => {
-    for (const platform of ['claude', 'codex', 'cursor', 'grok-build', 'devin', 'opencode'])
+    for (const platform of ['claude', 'codex', 'cursor', 'grok-build', 'devin', 'opencode', 'goose'])
       for (let i = 0; i < 40; i++) add({ platform });
   });
-  expect(views.standard.total).toBe(240);
-  expect(views.standard.tools.map(t => t.name)).toEqual(['Claude Code', 'Codex', 'Cursor', 'Devin', 'Grok Build', 'OpenCode']);
+  expect(views.standard.total).toBe(280);
+  expect(views.standard.tools.map(t => t.name)).toEqual(['Claude Code', 'Codex', 'Cursor', 'Devin', 'Goose', 'Grok Build', 'OpenCode']);
   expect(views.standard.tools.every(t => t.sessions === 40 && t.memories === 40)).toBe(true);
 });
 
