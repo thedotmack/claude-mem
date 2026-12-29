@@ -765,6 +765,10 @@ export class SearchRoutes extends BaseRouteHandler {
       return this.badRequest(res, 'A non-empty filePath or files parameter is required.');
     }
 
+    // Like search, accept only a checkout head. The worker decides which commits to hide.
+    const head = parseBranchHead(query.headRepo, query.headBranch, query.headSha, query.headRefs);
+    SearchRoutes.dropBranchHead(query);
+    if (head) query.branchScope = await this.searchManager.branchScopeFor(head);
     const { observations, sessions, usedVector, keywordFallback } = await orchestrator.findByFile(filePath, query);
     const totalResults = observations.length + sessions.length;
 

@@ -34,7 +34,7 @@ import {
   LATEST_SCHEMA_VERSION,
   SchemaNewerThanBinaryError,
 } from './connection.js';
-import { projectScopeSql, scopedProjects } from './project-read-keys.js';
+import { scopedProjects } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
 import { pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
@@ -1618,36 +1618,11 @@ export class SessionSearch {
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
     const sessionParams: any[] = [];
 
-    const baseConditions: string[] = [];
-    // Gate P2-16 — summaries merged into the project (an adopted worktree's)
-    // count, as they do for observations above and on every other read path.
-    const sessionProjects = scopedProjects(options);
-    if (sessionProjects.length > 0) {
-      const scope = projectScopeSql('s', sessionProjects, { includeMerged: true });
-      baseConditions.push(scope.sql);
-      sessionParams.push(...scope.params);
-    }
-
-    if (options.platformSource) {
-      baseConditions.push(
-        `COALESCE(NULLIF((SELECT s2.platform_source FROM sdk_sessions s2 WHERE s2.memory_session_id = s.memory_session_id), ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`
-      );
-      sessionParams.push(normalizePlatformSource(options.platformSource));
-    }
-
-    if (options.dateRange) {
-      const { start, end } = options.dateRange;
-      if (start != null && start !== '') {
-        baseConditions.push(`${asMs('s.created_at_epoch')} >= ?`);
-        sessionParams.push(resolveDateBound(start, 'start'));
-      }
-      if (end != null && end !== '') {
-        baseConditions.push(`${asMs('s.created_at_epoch')} <= ?`);
-        sessionParams.push(resolveDateBound(end, 'end'));
-      }
-    }
-
-    baseConditions.push(SessionSearch.jsonArrayLikeClause(['s.files_read', 's.files_edited'], pathPatterns.length));
+    const { project, projects, platformSource, dateRange, branchScope } = options;
+    const baseConditions = [
+      this.buildFilterClause({ project, projects, platformSource, dateRange, branchScope }, sessionParams, 's'),
+      SessionSearch.jsonArrayLikeClause(['s.files_read', 's.files_edited'], pathPatterns.length),
+    ].filter(Boolean);
     sessionParams.push(...pathPatterns, ...pathPatterns);
 
     const sessionsSql = `
