@@ -42,6 +42,7 @@ jobs:
           for i in $(seq 1 60); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "ready after ${i}s"
           bun .look/film.mjs shots chrome 1280 860 making
           bun .look/film.mjs shots chrome 500 844
+          bun .look/film.mjs shots chrome 1280 620
           if [ "$RUNNER_OS" = macOS ]; then sudo safaridriver --enable; bun .look/film.mjs shots safari; bun .look/film.mjs shots firefox; elif [ "$RUNNER_OS" = Windows ]; then bun .look/film.mjs shots edge; bun .look/film.mjs shots firefox; fi
           if [ "$RUNNER_OS" != Windows ]; then npm install --no-save --no-audit --no-fund playwright@latest >/dev/null 2>&1; npx playwright install --with-deps webkit 2>&1 | tail -2; timeout 480 node .look/webkit.mjs shots; fi
           ls -la "$T/me/films"; cp "$T/me/films/missing-sock.mp4" shots/

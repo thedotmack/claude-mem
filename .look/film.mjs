@@ -30,7 +30,7 @@ try {
     const t0 = Date.now(), child = spawn(process.execPath, ['dist/npx-cli/index.js', 'me', 'film', 'make', 'missing-sock'], { stdio: 'inherit' });
     say('make said', await new Promise(r => child.on('close', r)), 'after', Math.round((Date.now() - t0) / 1000), 's'); await nap(900); await shot('ready'); await nap(1500); say('toasts:', JSON.stringify(await js('return toasts')));
   }
-  await js(`const real = fetch; window.fetch = (u, o) => String(u).endsWith('/sharing') && !o?.method?.match(/post/i) ? Promise.resolve(new Response(JSON.stringify({ key: 'x', likes: {}, refs: {}, live: { name: 'june', stories: [{ hidden: false }], shelves: [] } }), { headers: { 'content-type': 'application/json' } })) : real(u, o)`);
+  await js(`const real = fetch; window.fetch = (u, o) => String(u).endsWith('/sharing') && !o?.method?.match(/post/i) ? Promise.resolve(new Response(JSON.stringify({ key: 'x', likes: {}, refs: {}, live: { name: 'thegreenbikelady', stories: [{ hidden: false }], shelves: [] } }), { headers: { 'content-type': 'application/json' } })) : real(u, o)`);
   await press('[data-f="s-missing-sock"]'); await nap(1500); await shot('card');
   await press('[data-v="own-film"]'); await nap(4000);
   const where = () => js(`const v = document.querySelector('.screen video'); return v ? { at: +v.currentTime.toFixed(2), paused: v.paused, length: v.duration, size: [v.videoWidth, v.videoHeight], sound: v.webkitAudioDecodedByteCount ?? v.mozHasAudio, box: [v.clientWidth, v.clientHeight], view: [innerWidth, innerHeight], links: [...document.querySelectorAll('.with a:not([hidden])')].map(a => a.textContent + ' ' + a.href + ' ' + a.download), spill: document.documentElement.scrollWidth - innerWidth } : document.querySelector('.stage').innerText`);
