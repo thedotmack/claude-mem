@@ -487,6 +487,8 @@ export class TopOfMindLayer3Service {
   private readonly waiting = new Map<string, { turn: Layer3Turn; timer: ReturnType<typeof setTimeout> }>();
   private readonly answerChecks = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly queue: Layer3Turn[] = [];
+  /** Turns whose Stop was looked at, latest last, at most LAYER3_MAX_WAITING: an agent's miss that comes after it re-arms the turn. */
+  private readonly looked = new Map<string, Layer3Turn>();
   private running = false;
   private drained: Promise<void> = Promise.resolve();
   private sourcesCheckedAt = -Infinity;
@@ -582,6 +584,29 @@ export class TopOfMindLayer3Service {
     }
   }
 
+  /** A turn whose Stop was looked at; the oldest is forgotten past LAYER3_MAX_WAITING (bounds memory). */
+  private remember(key: string, turn: Layer3Turn): void {
+    this.looked.delete(key);
+    this.looked.set(key, turn);
+    if (this.looked.size > LAYER3_MAX_WAITING) this.looked.delete(this.looked.keys().next().value!);
+  }
+
+  /**
+   * An agent's miss was filed under a turn (its own top_of_mind call or an
+   * empty memory search). A turn whose Stop this worker already looked at is
+   * looked at again, so a miss written after that look is handed over too; a
+   * turn still in progress is looked at by its own Stop. Never throws.
+   */
+  onAgentMiss(missTurn: { contentSessionId: string; promptNumber: number }): void {
+    try {
+      const turn = [...this.looked.values()].find(entry =>
+        entry.contentSessionId === missTurn.contentSessionId && entry.promptNumber === missTurn.promptNumber);
+      if (turn) this.onTurnArchived(turn);
+    } catch (error) {
+      logger.debug('WORKER', 'top of mind layer 3: could not schedule a late miss', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   private arm(key: string, turn: Layer3Turn, waits: number): void {
     const timer = setTimeout(() => this.fire(key, waits), this.deps.delayMs ?? LAYER3_DELAY_MS);
     (timer as { unref?: () => void }).unref?.();
@@ -602,6 +627,7 @@ export class TopOfMindLayer3Service {
       this.arm(key, entry.turn, waits + 1);
       return;
     }
+    this.remember(key, entry.turn);
     // Only a turn with a real miss queues; an ordinary turn ends here at the cost of one indexed read.
     if (!this.missNow(entry.turn)) return;
     if (this.queue.length >= LAYER3_MAX_PENDING) {
@@ -675,6 +701,7 @@ export class TopOfMindLayer3Service {
     for (const [key, entry] of [...this.waiting]) {
       clearTimeout(entry.timer);
       this.waiting.delete(key);
+      this.remember(key, entry.turn);
       this.queue.push(entry.turn);
     }
     this.pump();
@@ -700,5 +727,6 @@ export class TopOfMindLayer3Service {
     for (const timer of this.answerChecks.values()) clearTimeout(timer);
     this.answerChecks.clear();
     this.queue.length = 0;
+    this.looked.clear();
   }
 }

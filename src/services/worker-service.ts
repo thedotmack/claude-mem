@@ -1193,6 +1193,8 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
     const topOfMindRoutes = new TopOfMindRoutes(this.dbManager);
     this.topOfMindRoutes = topOfMindRoutes;
+    // An agent's miss that arrives after its turn's Stop was looked at gets that turn looked at again.
+    topOfMindRoutes.setAgentMissListener(turn => this.topOfMindLayer3?.onAgentMiss(turn));
     this.server.registerRoutes(topOfMindRoutes);
     this.personalAiRoutes = new PersonalAiRoutes({
       store: () => this.dbManager.getSessionStore(),

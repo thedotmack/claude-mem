@@ -87,6 +87,7 @@ beforeEach(async () => {
     // A long wait: the test reads the observer's answer itself, with checkAnswersNow.
     capture: () => {}, delayMs: 60_000,
   });
+  routes.setAgentMissListener(missTurn => layer3.onAgentMiss(missTurn));
   setIngestContext({
     sessionManager: {
       queueSummarize: mock(() => 1), getSession: () => undefined, getConversationObserver: () => null,
@@ -269,6 +270,37 @@ describe('layer 3, end to end', () => {
     } as any);
     await layer3.runNow();
     expect(observed()).toBe(1);
+  });
+
+  it('re-observes an agent\'s miss that comes after its turn\'s Stop was already looked at', async () => {
+    store.saveUserPrompt(CONTENT, 1, 'Ship the release', sessionDbId);
+    await ingestSummarize({
+      contentSessionId: CONTENT, platformSource: 'claude', lastAssistantMessage: 'Done.',
+      transcriptTurn: { partial: false, events: [
+        { role: 'tool_use', toolName: 'Bash', toolUseId: 'a1', text: 'scripts/rotate-key.sh --env prod' },
+        { role: 'assistant', text: 'Done.' },
+      ] },
+    } as any);
+    // The Stop's look: no miss yet, nothing handed over.
+    await layer3.runNow();
+    expect(observed()).toBe(0);
+    // Another client in the project searches memory while the session sits idle.
+    routes.recordAgentMiss(JOB, 'proj');
+    await layer3.runNow();
+    expect(observed()).toBe(1);
+    expect(queued[0].data.prompt_number).toBe(1);
+  });
+
+  it('keeps a hook ask\'s own session when it has no prompt number, and only counts it', async () => {
+    const other = store.createSDKSession('content-other', 'proj', 'other', undefined, 'claude');
+    store.saveUserPrompt('content-other', 1, 'A later prompt elsewhere', other);
+    answers.push(`{"matches":[],"miss":"${JOB}"}`);
+    const res = await post('/api/top-of-mind/ask', { prompt: 'rotate the signing key', contentSessionId: CONTENT, project: 'proj', platformSource: 'claude', budgetMs: 5_000 });
+    expect(res.status).toBe(200);
+    await res.text();
+    const miss = store.db.prepare(`SELECT json_extract(metadata, '$.cmem_tom_v1.prompt_number') AS prompt_number,
+      json_extract(metadata, '$.cmem_tom_v1.content_session_id') AS session FROM observations WHERE json_extract(metadata, '$.cmem_tom_v1.event') = 'miss'`).all();
+    expect(miss).toEqual([{ prompt_number: null, session: CONTENT }]);
   });
 
   it('stores nothing for an agent\'s miss in a turn whose whole prompt was private, even when another session has a public prompt', async () => {
