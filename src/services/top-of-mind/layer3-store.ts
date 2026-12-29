@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
 import { FILLER } from '../sqlite/transcript-archive.js';
+import { asMs } from '../telemetry/common.js';
 import {
   TOP_OF_MIND_MISS_JOB_MAX_CHARS, TOP_OF_MIND_OBSERVATION_TYPE, TOP_OF_MIND_PROJECT, readTopOfMindRecord, topOfMindRecordSql,
   type TopOfMindLayer3Record, type TopOfMindMiss,
@@ -98,22 +99,30 @@ export interface TopOfMindCurrentTurn {
 }
 
 /**
- * The session in this project whose user prompt was recorded last, among
- * active sessions: the turn an agent's own top_of_mind call or memory search
- * runs in. Its prompt number comes from the session store (private turns
- * included). Null when no active session in the project has a recorded prompt
- * (an MCP client with no Claude-Mem hooks, or no project).
+ * The session in this project whose latest turn began last, among active
+ * sessions: the turn an agent's own top_of_mind call or memory search runs in.
+ * A turn begins with its recorded user prompt, or with its anchor when the
+ * whole prompt was private (private_prompt_turns), so a private turn in
+ * progress is found as itself and never hands its agent's words to another
+ * session's turn. Its prompt number comes from the session store (private turns
+ * included). Null when no active session in the project has begun a turn (an
+ * MCP client with no Claude-Mem hooks, or no project).
  */
 export function findCurrentTurnSession(db: Database, project: string | undefined): TopOfMindCurrentTurn | null {
   const name = project?.trim();
   if (!name) return null;
   const row = db.prepare(`
-    SELECT s.id, s.content_session_id, s.platform_source FROM sdk_sessions s
-    JOIN user_prompts u ON u.session_db_id = s.id
+    SELECT id, content_session_id, platform_source, MAX(
+      COALESCE((SELECT MAX(${asMs('u.created_at_epoch')}) FROM user_prompts u WHERE u.session_db_id = s.id), 0),
+      COALESCE((SELECT MAX(${asMs('p.created_at_epoch')}) FROM private_prompt_turns p WHERE p.session_db_id = s.id), 0)
+    ) AS began_at
+    FROM sdk_sessions s
     WHERE s.project = ? AND s.status = 'active'
-    ORDER BY u.id DESC LIMIT 1
-  `).get(name) as { id: number; content_session_id: string; platform_source: string | null } | null;
-  return row && row.content_session_id ? { sessionDbId: row.id, contentSessionId: row.content_session_id, platformSource: row.platform_source } : null;
+    ORDER BY began_at DESC, s.id DESC LIMIT 1
+  `).get(name) as { id: number; content_session_id: string; platform_source: string | null; began_at: number } | null;
+  return row && row.began_at > 0 && row.content_session_id
+    ? { sessionDbId: row.id, contentSessionId: row.content_session_id, platformSource: row.platform_source }
+    : null;
 }
 
 export interface Layer3RunRecord { atEpoch: number; local: boolean; layer3: TopOfMindLayer3Record }

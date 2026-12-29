@@ -271,6 +271,21 @@ describe('layer 3, end to end', () => {
     expect(observed()).toBe(1);
   });
 
+  it('stores nothing for an agent\'s miss in a turn whose whole prompt was private, even when another session has a public prompt', async () => {
+    const other = store.createSDKSession('content-other', 'proj', 'other', undefined, 'claude');
+    store.saveUserPrompt('content-other', 1, 'An earlier public prompt', other);
+    store.db.prepare('UPDATE user_prompts SET created_at_epoch = ? WHERE session_db_id = ?').run(Date.now() - 60_000, other);
+    // The turn in progress is this session's private one, begun after the other session's prompt.
+    expect(store.savePrivatePromptTurn(CONTENT, sessionDbId, Date.now())).toBe(1);
+    routes.recordAgentMiss(JOB, 'proj');
+    answers.push(`{"matches":[],"miss":"${JOB}"}`);
+    const res = await post('/api/top-of-mind/ask', { prompt: 'rotate the signing key', project: 'proj', format: 'text' });
+    expect(res.status).toBe(200);
+    await res.text();
+    const rows = store.db.prepare(`SELECT COUNT(*) AS n FROM observations WHERE json_extract(metadata, '$.cmem_tom_v1.event') = 'miss'`).get() as { n: number };
+    expect(rows.n).toBe(0);
+  });
+
   it('records an agent\'s miss with no turn when no session in its project has a prompt, and hands nothing over', async () => {
     answers.push(`{"matches":[],"miss":"${JOB}"}`);
     const res = await post('/api/top-of-mind/ask', { prompt: 'rotate the signing key', project: 'other-project', format: 'text' });

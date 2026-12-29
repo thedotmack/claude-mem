@@ -234,7 +234,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
    * as for a prompt's own miss. With no such session (an MCP client without
    * Claude-Mem's hooks) the miss is still recorded, with no turn, and counted
    * as `skipped_no_turn`. The job is the agent's words, private parts stripped
-   * and secrets redacted, never the user's prompt. Nothing when top of mind is off.
+   * and secrets redacted, never the user's prompt. Nothing when top of mind is
+   * off, and nothing for a turn whose whole prompt was private.
    */
   recordAgentMiss(job: string, project: string | undefined): void {
     try {
@@ -245,6 +246,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       const session = findCurrentTurnSession(store.db, project);
       const promptNumber = session ? store.getPromptNumberFromUserPrompts(session.contentSessionId, session.sessionDbId) : 0;
       const turn = session && promptNumber > 0 ? session : null;
+      // A whole-private turn stores nothing, as the observer stores nothing of it: not even the agent's words.
+      if (turn && store.getUserPrompt(turn.contentSessionId, promptNumber, turn.sessionDbId)?.trim() === '') return;
       const wrote = this.writeMiss({
         job: words, sourceProject: project,
         ...(turn ? { contentSessionId: turn.contentSessionId, promptNumber, platformSource: turn.platformSource ?? undefined } : {}),
