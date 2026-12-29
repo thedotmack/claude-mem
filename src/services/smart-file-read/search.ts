@@ -333,16 +333,20 @@ export async function searchCodebase(
   // higher score than the named file.
   const queryName = foldCase(query);
   const queryPath = normalize(queryName);
-  const nameParts = queryParts.map(foldCase);
-  const matchingFiles: FileMatch[] = queryParts.length === 0 ? [] : [...parsedFiles.values()]
-    .filter(file => !relevantFiles.has(file.filePath) && queryParts.every(part => pathIncludes(file.filePath, part)))
+  // Treat backslashes as separators for path hits only. On POSIX a literal
+  // backslash can also be part of a file name, so prefer the native spelling.
+  const portableQueryPath = normalize(queryName.replaceAll("\\", "/"));
+  const pathParts = queryParts.flatMap(part => part.split("\\")).filter(Boolean);
+  const nameParts = pathParts.map(foldCase);
+  const matchingFiles: FileMatch[] = pathParts.length === 0 ? [] : [...parsedFiles.values()]
+    .filter(file => !relevantFiles.has(file.filePath) && pathParts.every(part => pathIncludes(file.filePath, part)))
     .map(file => {
       const path = foldCase(file.filePath);
       const name = basename(path);
       const stem = basename(path, extname(path));
-      const exact = path === queryPath ? 3 : name === queryName ? 2 : stem === queryName ? 1 : 0;
+      const exact = path === queryPath ? 4 : path === portableQueryPath ? 3 : name === queryName ? 2 : stem === queryName ? 1 : 0;
       const storedStem = basename(file.filePath, extname(file.filePath)).toLowerCase();
-      return { file, exact, nameScore: Math.max(matchScore(stem, nameParts), matchScore(storedStem, queryParts)) };
+      return { file, exact, nameScore: Math.max(matchScore(stem, nameParts), matchScore(storedStem, pathParts)) };
     })
     .sort((a, b) => b.exact - a.exact || b.nameScore - a.nameScore)
     .slice(0, maxResults)

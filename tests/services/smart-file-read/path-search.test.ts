@@ -168,6 +168,20 @@ describe('skipSymbolExtraction (broken tree-sitter CLI, #4758)', () => {
   }, 120000);
 });
 
+test('finds a Windows path pasted into the query before limiting path matches', async () => {
+  const files = { 'src-index-results.ts': '// partial', 'src/index.ts': '// exact' };
+  for (const query of ['src\\index.ts', '.\\src/index.ts']) {
+    const result = await searchFiles(files, query, { skipSymbolExtraction: true, maxResults: 1 });
+    expect(result.matchingFiles.map(file => file.filePath)).toEqual([join('src', 'index.ts')]);
+  }
+});
+
+test.skipIf(sep !== '/')('prefers a literal backslash in an existing POSIX file name', async () => {
+  const files = { 'src\\index.ts': '// literal', 'src/index.ts': '// nested' };
+  const result = await searchFiles(files, 'src\\index.ts', { skipSymbolExtraction: true, maxResults: 1 });
+  expect(result.matchingFiles.map(file => file.filePath)).toEqual(['src\\index.ts']);
+});
+
 test('file filters copied across platforms select the same relative paths', async () => {
   const files = { 'src/library/needle.ts': 'export const value = 1;', 'src/other/needle.ts': 'export const value = 2;' };
   for (const filePattern of ['src/library', 'src\\library']) {
