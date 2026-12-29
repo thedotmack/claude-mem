@@ -19,6 +19,9 @@ import type { ObserverRecoveryRunner } from '../../observer-recovery.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { gapsQuerySchema } from '../../observer-gaps-query.js';
 import { backfillOptions, type TitansBackfill } from '../../../history-import/titans-backfill.js';
+import { applyHistoricalChatImport, ChatImportError } from '../../../history-import/import-apply.js';
+import { DreamError } from '../../../history-import/dynamic-observation.js';
+import { readObserverHealth } from '../../../../shared/observer-health.js';
 import { requireRecoveryLocal } from './SyncRecoveryRoutes.js';
 
 // Request fields are length-bounded so a malformed body cannot allocate
@@ -37,6 +40,13 @@ const recoveryStartSchema = recoveryPreviewSchema.extend({
 
 const recoveryRunIdSchema = z.string().min(1).max(128);
 
+// `claude-mem import chats --apply`: the CLI's own arguments and working directory,
+// checked again by import-apply.ts, so the worker applies them with the configured observer.
+const importChatsSchema = z.object({
+  args: z.array(z.string().max(4_096)).min(1).max(16),
+  cwd: z.string().min(1).max(4_096),
+}).strict();
+
 export class ObserverCoverageRoutes extends BaseRouteHandler {
   constructor(
     private readonly dbManager: DatabaseManager,
@@ -50,6 +60,7 @@ export class ObserverCoverageRoutes extends BaseRouteHandler {
   setupRoutes(app: express.Application): void {
     // Register static routes BEFORE parameterized /:id route.
     app.post('/api/observer/backfill-titans', requireRecoveryLocal, this.wrapHandler(this.handleTitans.bind(this)));
+    app.post('/api/observer/import-chats', requireRecoveryLocal, this.wrapHandler(this.handleImportChats.bind(this)));
     app.get('/api/observer/gaps', requireRecoveryLocal, this.wrapHandler(this.handleGetGaps.bind(this)));
     app.post('/api/observer/recovery/preview', requireRecoveryLocal, this.wrapHandler(this.handleRecoveryPreview.bind(this)));
     app.post('/api/observer/recovery/start', requireRecoveryLocal, this.wrapHandler(this.handleRecoveryStart.bind(this)));
@@ -70,6 +81,35 @@ export class ObserverCoverageRoutes extends BaseRouteHandler {
     } catch {
       // Provider errors can contain transcript text. Do not echo them.
       res.end(JSON.stringify({ error: 'TITANS stopped. Check capture settings, concurrent runs and model availability.' }) + '\n');
+    }
+  }
+
+  /** One applied chat import at a time. It runs on the person's own configured observer. */
+  private importingChats = false;
+  private async handleImportChats(req: Request, res: Response): Promise<void> {
+    const parsed = importChatsSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid chat import request.' }); return; }
+    if (this.importingChats) { res.status(409).json({ error: 'A chat import is already running on your observer.' }); return; }
+    this.importingChats = true;
+    res.type('application/x-ndjson');
+    res.flushHeaders();
+    try {
+      const exitCode = await applyHistoricalChatImport(parsed.data, {
+        store: this.dbManager.getSessionStore(),
+        settings: () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH),
+        configured: () => this.sessionManager?.getConversationObserver() ?? null,
+        readHealth: () => readObserverHealth(),
+        emit: line => { if (!res.destroyed) res.write(JSON.stringify({ line }) + '\n'); },
+        cancelled: () => res.destroyed,
+      });
+      res.end(JSON.stringify({ result: { exitCode } }) + '\n');
+    } catch (error) {
+      // Our own messages hold no transcript or provider text; anything else might.
+      const message = error instanceof ChatImportError || error instanceof DreamError ? error.message
+        : 'Chat import stopped. Completed turns are kept. Check the chats, capture settings and your Claude-Mem observer.';
+      res.end(JSON.stringify({ error: message }) + '\n');
+    } finally {
+      this.importingChats = false;
     }
   }
 

@@ -66,24 +66,25 @@ test('previews by default over one POST and separates streamed progress from the
   expect(requests).toEqual([['POST', '/api/observer/backfill-titans', 'application/json', { apply: false }, null]]);
 });
 
-test('distinguishes local execution from an explicit bounded configured-provider request', async () => {
+test('applies on the configured observer, with or without a per-run request limit, and never names a local model', async () => {
   expect((await run(['--apply'])).code).toBe(0);
-  expect((await run(['--apply', '--model', 'local', '--limit=4'])).code).toBe(0);
+  expect((await run(['--apply', '--limit=4'])).code).toBe(0);
   expect((await run(['--apply', '--max-paid-sends', String(HARD_CAP_RECOVERY_MAX_PAID_SENDS)])).code).toBe(0);
   expect(requests.map(r => r[3])).toEqual([
-    { apply: true }, { apply: true, model: 'local', limit: 4 }, { apply: true, maxPaidSends: HARD_CAP_RECOVERY_MAX_PAID_SENDS },
+    { apply: true }, { apply: true, limit: 4 }, { apply: true, maxPaidSends: HARD_CAP_RECOVERY_MAX_PAID_SENDS },
   ]);
 });
 
 test('help and invalid or ambiguous spend options never contact the worker', async () => {
   const help = await run(['--help']);
   expect(help.code).toBe(0);
-  expect(help.out).toContain('may incur charges');
+  expect(help.out).toContain('Claude-Mem observer');
+  expect(help.out).not.toContain('Ollama');
   expect(help.out).toContain('Cloud Sync');
   for (const args of [
     ['--apply', '--max-paid-sends', String(HARD_CAP_RECOVERY_MAX_PAID_SENDS + 1)],
     ['--max-paid-sends=5'], ['--model=local'], ['--limit=5'], ['--apply', '--limit', '0'],
-    ['--apply', '--model=x', '--max-paid-sends=1'], ['--apply', '--apply'],
+    ['--apply', '--model=x'], ['--apply', '--apply'],
     ['--apply', '--max-paid-sends=1.5'], ['--apply', '--max-paid-sends=0'], ['--apply', '--other'],
   ]) expect((await run(args)).code).toBe(1);
   expect(requests).toHaveLength(0);

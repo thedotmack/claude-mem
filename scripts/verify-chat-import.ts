@@ -1,13 +1,17 @@
-/** Replay selected real transcripts locally, reopen SQLite and check source dates through the timeline. */
+/**
+ * Check a finished `import chats --apply` against its sources: dates, speakers, quoted passages and
+ * the project timeline, then repeat the import on a copy and check it makes no observer request.
+ * The import itself runs in the local worker on the person's Claude-Mem observer; this script
+ * makes no model call and never writes to the database it reads.
+ */
 import { Database } from 'bun:sqlite';
-import { createReadStream, lstatSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { ModeManager } from '../src/services/domain/ModeManager.js';
-import { localChatObserver } from '../src/services/history-import/local-observer.js';
-import { conversationKey, replayHistoricalChats } from '../src/services/history-import/replay.js';
+import {
+  conversationKey, IncompleteObserverOutputError, replayHistoricalChats,
+} from '../src/services/history-import/replay.js';
 import { readChatExports, type HistoricalChat } from '../src/services/history-import/sources.js';
 import { HistoryReplayStore } from '../src/services/history-import/store.js';
 import { SessionStore } from '../src/services/sqlite/SessionStore.js';
@@ -16,16 +20,15 @@ const { values, positionals } = parseArgs({
   args: process.argv.slice(2),
   allowPositionals: true,
   options: {
-    model: { type: 'string' },
+    db: { type: 'string' },
     'per-file': { type: 'string', default: '4' },
     'as-of': { type: 'string' },
-    'checkpoint-dir': { type: 'string' },
   },
 });
 const perFile = Number(values['per-file']);
 const windowEnd = values['as-of'] ? Date.parse(values['as-of']) : Date.now();
-if (!positionals.length || !Number.isSafeInteger(perFile) || perFile < 1 || !Number.isFinite(windowEnd)) {
-  throw new Error('Usage: bun scripts/verify-chat-import.ts <file-or-folder> [...] [--model NAME] [--per-file TURNS] [--as-of ISO_DATE] [--checkpoint-dir PRIVATE_DIRECTORY]');
+if (!positionals.length || !values.db || !Number.isSafeInteger(perFile) || perFile < 1 || !Number.isFinite(windowEnd)) {
+  throw new Error('Usage: bun scripts/verify-chat-import.ts <file-or-folder> [...] --db CLAUDE_MEM_DB [--per-file TURNS] [--as-of ISO_DATE]');
 }
 
 function sourceKey(provider: string, chatId: string, messageId: string): string {
@@ -89,44 +92,50 @@ for (const path of positionals) {
 }
 if (!selection.length) throw new Error('No selected dated messages in the 30-day window.');
 
-const checkpoint = values['checkpoint-dir'];
-const dir = checkpoint || mkdtempSync(join(tmpdir(), 'cmem-dated-chat-proof-'));
-if (checkpoint) {
-  const stat = lstatSync(dir);
-  if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) {
-    throw new Error('Use a dedicated private checkpoint directory (mode 0700 on POSIX).');
-  }
-}
-const open = () => new SessionStore(new Database(join(dir, 'proof.db')));
+// A private in-memory copy: the checks below never write to the database the worker uses.
+const source = new Database(values.db, { readonly: true });
+const snapshot = source.serialize();
+source.close();
 type Row = {
   id: number; project: string; created_at: string; created_at_epoch: number; metadata: string;
   title: string; facts: string; subtitle: string | null; narrative: string | null;
 };
-let sessions = open();
+const sessions = new SessionStore(Database.deserialize(snapshot));
 try {
   const mode = ModeManager.getInstance().loadMode('code');
   const receiptIds = new Set<number>();
   const completed = new Set<string>();
   let turnsWithoutObservation = 0;
-  const first = await replayHistoricalChats(selection, new HistoryReplayStore(sessions),
-    () => localChatObserver(values.model), mode, Infinity, (unit, receipt) => {
+  // Imported turns come back from their receipts. A turn not imported yet is left unverified, never sent anywhere.
+  const notImported = { model: 'not-imported', async observe(): Promise<string> {
+    throw new IncompleteObserverOutputError('This turn has not been imported yet.');
+  } };
+  // A turn with no receipt was not imported, also one that needs no observer request (a flow-only
+  // "thanks"): this pass reads receipts and never writes one.
+  const replayStore = new HistoryReplayStore(sessions);
+  const missingReceipts = new Set<string>();
+  const readReceipts = {
+    exportProject: replayStore.exportProject.bind(replayStore),
+    lookup: replayStore.lookup.bind(replayStore),
+    commit(unit: { key: string }) { missingReceipts.add(unit.key); return { ids: [], titles: [] }; },
+  };
+  const first = await replayHistoricalChats(selection, readReceipts,
+    async () => notImported, mode, Infinity, (unit, receipt) => {
+      if (missingReceipts.has(unit.key)) return;
       completed.add(sourceKey(unit.source, unit.conversationId, unit.messageId));
       if (!receipt.ids.length) turnsWithoutObservation++;
       for (const id of receipt.ids) {
         if (receiptIds.has(id)) throw new Error('An observation ID occurred more than once in the replay proof.');
         receiptIds.add(id);
       }
-      if (checkpoint) process.stderr.write(`Processed a dated turn (${receipt.ids.length} observations).\n`);
     });
 
-  sessions.close();
-  sessions = open();
   const saved = () => sessions.db.query<Row, []>(
     'SELECT id, project, created_at, created_at_epoch, metadata, title, facts, subtitle, narrative FROM observations ORDER BY created_at_epoch, id'
-  ).all();
+  ).all().filter(row => receiptIds.has(row.id));
   const rows = saved();
-  if (rows.length !== receiptIds.size || rows.some(row => !receiptIds.has(row.id))) {
-    throw new Error('The saved observations differ from the selected turns. Use a dedicated checkpoint for each selection.');
+  if (rows.length !== receiptIds.size) {
+    throw new Error('Some observations named by the import receipts are missing from the database.');
   }
   const byDay = new Map<string, number>();
   let rawDateMatches = 0;
@@ -188,7 +197,7 @@ try {
     selectedProjects: new Set(selection.map(chat => chat.projectId || chat.project)).size,
     turnsWithoutObservation,
     previousReceipts: first.existing,
-    newModelCalls: first.calls,
+    notYetImportedTurns: first.unverified + missingReceipts.size,
     confirmedTimelineObservations: rows.length,
     exactTimestampMatches: rows.length,
     matchedSourcePassages: rows.length,
@@ -203,5 +212,4 @@ try {
   if (pending || !rows.length) process.exitCode = 2;
 } finally {
   sessions.close();
-  if (!checkpoint) rmSync(dir, { recursive: true, force: true });
 }

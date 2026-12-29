@@ -13,11 +13,11 @@ import { HARD_CAP_RECOVERY_MAX_PAID_SENDS } from '../services/sqlite/observer-co
 import { backfillOptions, titansBackfillEnabled } from '../services/history-import/titans-backfill.js';
 import type { ObserverCommandDeps } from './observer-gaps.js';
 
-const HELP = `Usage: claude-mem observer backfill-titans [--apply [--model NAME | --max-paid-sends N] [--limit N]]
+const HELP = `Usage: claude-mem observer backfill-titans [--apply [--max-paid-sends N] [--limit N]]
 Preview counts for historical user and assistant exchanges across all local projects without inference.
---apply saves TITANS observations using a locally installed Ollama model. Use --model to select one.
---apply --max-paid-sends N sends historical user and assistant words to your configured observer
-provider and may incur charges. The cap is 1 to ${HARD_CAP_RECOVERY_MAX_PAID_SENDS} sends per run. Long turns can use several sends.
+--apply saves TITANS observations through your Claude-Mem observer (the provider and model in your
+settings). Each window is one observer request and is billed like any other observer call.
+--max-paid-sends N stops after N requests (1 to ${HARD_CAP_RECOVERY_MAX_PAID_SENDS}). Long turns can use several.
 --limit N stops after N completed turns. Saved observations follow your Cloud Sync settings.
 Requires a running local worker. Progress goes to stderr and the final JSON report goes to stdout.`;
 
@@ -26,13 +26,13 @@ class CliError extends Error {}
 function options(args: string[]) {
   try {
     const { values, tokens } = parseArgs({ args, tokens: true, options: {
-      apply: { type: 'boolean' }, model: { type: 'string' }, 'max-paid-sends': { type: 'string' }, limit: { type: 'string' },
+      apply: { type: 'boolean' }, 'max-paid-sends': { type: 'string' }, limit: { type: 'string' },
     } });
     const names = tokens.filter(t => t.kind === 'option').map(t => t.name);
     if (names.length !== new Set(names).size) throw new Error();
     const integer = (s?: string) => s === undefined ? undefined : /^\d+$/.test(s) ? Number(s) : NaN;
     return backfillOptions.parse({
-      apply: values.apply ?? false, model: values.model,
+      apply: values.apply ?? false,
       maxPaidSends: integer(values['max-paid-sends']), limit: integer(values.limit),
     });
   } catch {

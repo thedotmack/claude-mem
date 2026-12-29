@@ -1676,7 +1676,8 @@ export class WorkerService implements WorkerRef {
         },
       });
       // SessionStore has finished its Layer 3 migrations. Freeze only the
-      // prompt boundary here. Fresh live turns are outside the automatic pass.
+      // prompt boundary here. Fresh live turns are outside the automatic count,
+      // which only shows how many turns wait and never sends them.
       this.titansBackfill = new TitansBackfill({
         store: this.dbManager.getSessionStore(),
         configured: () => this.sessionManager.getConversationObserver(),
