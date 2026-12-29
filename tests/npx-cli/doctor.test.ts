@@ -1291,11 +1291,11 @@ describe('npx doctor single /api/admin/doctor read', () => {
   });
 
   it('passes on whether the observer was last answered, and an older worker says no', async () => {
-    const health: Record<string, unknown> = { observerLastAnswered: true };
+    const health: Record<string, unknown> = { claudeLastAnswered: true };
     fetchSpy?.mockImplementation(async () => new Response(JSON.stringify({ health }), { status: 200 }));
-    expect((await workerDoctorHealthChecks(WORKER_URL)).observerLastAnswered).toBe(true);
-    delete health.observerLastAnswered;
-    expect((await workerDoctorHealthChecks(WORKER_URL)).observerLastAnswered).toBe(false);
+    expect((await workerDoctorHealthChecks(WORKER_URL)).claudeLastAnswered).toBe(true);
+    delete health.claudeLastAnswered;
+    expect((await workerDoctorHealthChecks(WORKER_URL)).claudeLastAnswered).toBe(false);
   });
 
   it('keeps the search status when the dependencies block is malformed', async () => {

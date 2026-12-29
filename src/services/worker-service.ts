@@ -466,6 +466,7 @@ export class WorkerService implements WorkerRef {
   private initializationComplete: Promise<void>;
   private resolveInitialization!: () => void;
 
+  private claudeLastAnswered = false;
   private lastAiInteraction: {
     timestamp: number;
     success: boolean;
@@ -565,10 +566,10 @@ export class WorkerService implements WorkerRef {
             ? {
                 timestamp: this.lastAiInteraction.timestamp,
                 success: this.lastAiInteraction.success,
-                provider: this.lastAiInteraction.provider,
                 ...(this.lastAiInteraction.error && { error: this.lastAiInteraction.error }),
               }
             : null,
+          claudeLastAnswered: this.claudeLastAnswered,
         };
       },
       preBodyParserRoutes: [
@@ -2159,6 +2160,7 @@ export class WorkerService implements WorkerRef {
       provider: result.provider,
       ...(result.error ? { error: result.error } : {}),
     };
+    if (result.provider === 'claude') this.claudeLastAnswered = result.success;
   }
 }
 

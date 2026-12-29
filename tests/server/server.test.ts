@@ -259,23 +259,20 @@ describe('Server', () => {
       expect(doctor.health.queue.lanes[0].unavailableReason).toBe('connect ECONNREFUSED valkey.internal:6379');
     });
 
-    it('says on the doctor route only whether the observer was last answered', async () => {
-      let success = true;
-      let answeredBy = 'claude';
+    it('says on the doctor route only whether Claude last answered', async () => {
+      let claudeLastAnswered = true;
       server = new Server({
         ...mockOptions,
-        getAiStatus: () => ({ provider: 'claude', authMethod: 'cli', lastInteraction: { timestamp: 1, success, provider: answeredBy } }),
+        // Another provider is standing in for Claude, and failing.
+        getAiStatus: () => ({ provider: 'codex', authMethod: 'cli', lastInteraction: { timestamp: 1, success: false }, claudeLastAnswered }),
       });
       const testPort = await listenOnEphemeralPort(server);
       const read = async (path: string) => (await fetch(`http://127.0.0.1:${testPort}${path}`)).json();
 
-      expect((await read('/api/admin/doctor')).health.observerLastAnswered).toBe(true);
-      expect((await read('/api/health')).ai).toEqual({ provider: 'claude' });
-      answeredBy = 'codex';
-      expect((await read('/api/admin/doctor')).health.observerLastAnswered).toBe(false);
-      answeredBy = 'claude';
-      success = false;
-      expect((await read('/api/admin/doctor')).health.observerLastAnswered).toBe(false);
+      expect((await read('/api/admin/doctor')).health.claudeLastAnswered).toBe(true);
+      expect((await read('/api/health')).ai).toEqual({ provider: 'codex' });
+      claudeLastAnswered = false;
+      expect((await read('/api/admin/doctor')).health.claudeLastAnswered).toBe(false);
     });
 
     it('publishes the dependency label, not a recorded message that quotes a path', async () => {

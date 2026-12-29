@@ -184,8 +184,8 @@ async function probeWorkerHealth(workerUrl: string): Promise<{
 export interface WorkerDoctorHealth {
   meaningSearch?: Partial<MeaningSearchStatus>;
   dependencies?: WorkerDependencyHealthPayload;
-  /** The observer's last request was answered, so it has a login. */
-  observerLastAnswered?: boolean;
+  /** Claude answered the observer's last request to it, so it has a login. */
+  claudeLastAnswered?: boolean;
 }
 
 export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<WorkerDoctorHealth | null> {
@@ -261,12 +261,12 @@ export async function workerDoctorHealthChecks(
   codexDetected: boolean = false,
   codexOnPath: boolean = false,
   codexPath?: string | null,
-): Promise<{ search: CheckResult[]; dependencies: CheckResult[]; observerLastAnswered: boolean }> {
+): Promise<{ search: CheckResult[]; dependencies: CheckResult[]; claudeLastAnswered: boolean }> {
   const health = await fetchWorkerDoctorHealth(workerUrl);
   return {
     search: meaningSearchChecks(health?.meaningSearch),
     dependencies: dependencyChecksFromDoctorHealth(health, codexDetected, codexOnPath, codexPath),
-    observerLastAnswered: health?.observerLastAnswered === true,
+    claudeLastAnswered: health?.claudeLastAnswered === true,
   };
 }
 
@@ -1671,7 +1671,7 @@ export async function runDoctorCommand(): Promise<void> {
   let workerDetail = '';
   let searchChecks: CheckResult[] = [];
   let dependencyChecks: CheckResult[] = [];
-  let observerLastAnswered = false;
+  let claudeLastAnswered = false;
   try {
     const workerUrl = getWorkerBaseUrl({ readOnly: true });
     workerDetail = `no response at ${workerUrl} — start with \`npx claude-mem start\``;
@@ -1681,7 +1681,7 @@ export async function runDoctorCommand(): Promise<void> {
     // One read of /api/admin/doctor feeds both blocks, so a worker that answers
     // /api/health but stalls on /api/admin/doctor costs one 3 s timeout, not two.
     const doctorChecks = await workerDoctorHealthChecks(worker.workerUrl, codexAvailable, codexOnPath, codexPath);
-    observerLastAnswered = doctorChecks.observerLastAnswered;
+    claudeLastAnswered = doctorChecks.claudeLastAnswered;
     searchChecks = doctorChecks.search;
     dependencyChecks = doctorChecks.dependencies;
   } catch (error: unknown) {
@@ -1718,9 +1718,9 @@ export async function runDoctorCommand(): Promise<void> {
     : compatPool;
   const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
-  // A worker whose observer last answered is signed in, whatever this terminal can see.
+  // A worker that Claude last answered is signed in, whatever this terminal can see.
   const observerRunsOnClaude = (doctorSettings.CLAUDE_MEM_PROVIDER?.trim() || 'claude').toLowerCase() === 'claude';
-  const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !observerLastAnswered
+  const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !claudeLastAnswered
     ? await findClaudeObserverGap()
     : null;
   checks.push(observerProviderCheck({

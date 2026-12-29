@@ -112,10 +112,10 @@ export interface AiStatus {
   lastInteraction: {
     timestamp: number;
     success: boolean;
-    /** The provider that produced it, which a later settings change can leave behind. */
-    provider?: string;
     error?: string;
   } | null;
+  /** Claude's own latest result, kept apart because another provider can stand in for it. */
+  claudeLastAnswered?: boolean;
 }
 
 export interface ServerOptions {
@@ -682,7 +682,6 @@ export class Server {
       const queueHealth = this.options.getQueueHealth
         ? await this.options.getQueueHealth()
         : null;
-      const ai = this.options.getAiStatus();
 
       res.json({
         supervisor: {
@@ -697,9 +696,8 @@ export class Server {
           dependencies: this.options.getDependencyHealth
             ? this.options.getDependencyHealth()
             : snapshotDependencyHealth(),
-          // `claude-mem doctor`: an observer whose last request was answered has a
-          // login. Another provider's answer says nothing about the one in use now.
-          observerLastAnswered: ai.lastInteraction?.success === true && (ai.lastInteraction.provider ?? ai.provider) === ai.provider,
+          // `claude-mem doctor`: an observer that Claude last answered has a login.
+          claudeLastAnswered: this.options.getAiStatus().claudeLastAnswered === true,
           // The detail /api/health deliberately leaves off its unauthenticated
           // answer. This route is loopback-only, so `worker status` can read it
           // here without publishing it to every peer on the network.
