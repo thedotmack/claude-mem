@@ -91,7 +91,8 @@ For each unified system in the proposal, write a ready-to-run `/make-plan` promp
 1. State the target unified component and its single entry point
 2. List the exact call sites to rewrite (from Phase 2 evidence)
 3. Cite the relevant flowchart file from `01-flowcharts/`
-4. Include anti-pattern guards specific to this system
+4. Open with what the user asked for, quoted word for word with dates, leaving out any password or key. `/make-plan` counts only quoted words as the user's
+5. Give the source of every limit it sets: the user's words, quoted; the line in their instructions that says it, with the file; or what fails without it
 
 Format each as a fenced code block the user can copy directly into `/make-plan`.
 

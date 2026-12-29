@@ -3467,8 +3467,11 @@ export function shouldSkipWorkerAutostart(input: {
 
 export async function runInstallCommand(options: InstallOptions = {}): Promise<void> {
   const summary = createInstallSummary();
+  // The installer can write the manifest before aborting. Both outcomes must
+  // classify the machine as it was before this run, even on a plain reinstall.
+  const alreadyInstalled = existsSync(join(marketplaceDirectory(), 'plugin', '.claude-plugin', 'plugin.json'));
   try {
-    await runInstallCommandInner(options, summary);
+    await runInstallCommandInner(options, summary, alreadyInstalled);
     clearLastInstallError();
   } catch (error: unknown) {
     const err = error instanceof Error ? error : new Error(String(error));
@@ -3477,6 +3480,7 @@ export async function runInstallCommand(options: InstallOptions = {}): Promise<v
       const stage = runtimeFailureStage(err);
       await captureInstallFailed({
         error_category: err.category.id,
+        is_update: alreadyInstalled,
         ...(stage ? { stage } : {}),
         ...(err.phase ? { phase: err.phase } : {}),
         interactive: isInteractive,
@@ -3503,7 +3507,7 @@ export async function runInstallCommand(options: InstallOptions = {}): Promise<v
   }
 }
 
-async function runInstallCommandInner(options: InstallOptions, summary: InstallSummary): Promise<void> {
+async function runInstallCommandInner(options: InstallOptions, summary: InstallSummary, alreadyInstalled: boolean): Promise<void> {
   // Explicit host/runtime incompatibility must refuse before provider getters,
   // runtime settings persistence, or server API-key bootstrap.
   if (options.ide && options.runtime !== undefined) {
@@ -3519,8 +3523,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   if (options.update && !options.provider) {
     const persisted = readPersistedInstallerSettings();
     const provider = persisted.CLAUDE_MEM_PROVIDER;
-    const legacyDefault = provider === undefined && !savedSetup.install
-      && existsSync(join(marketplaceDirectory(), 'plugin', '.claude-plugin', 'plugin.json'));
+    const legacyDefault = provider === undefined && !savedSetup.install && alreadyInstalled;
     if ((isInteractive && isPersistedProvider(provider)) || legacyDefault) {
       options.provider = isPersistedProvider(provider) ? provider : 'claude';
       options.providerSource = 'persisted';
@@ -3542,7 +3545,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     console.log(options.update ? 'claude-mem update' : 'claude-mem install');
   }
   const marketplaceDir = marketplaceDirectory();
-  const alreadyInstalled = existsSync(join(marketplaceDir, 'plugin', '.claude-plugin', 'plugin.json'));
 
   let existingVersion: string | undefined;
   if (alreadyInstalled) {
