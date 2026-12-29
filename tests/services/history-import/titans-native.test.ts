@@ -226,3 +226,69 @@ test('a Claude reply the user interrupted is not a finished exchange', async () 
   write(file, [message('user', 'ask'), message('assistant', 'answer'), message('user', 'next')]);
   expect(await scan()).toHaveLength(1);
 });
+
+test('Codex skips copied parent session_meta in single and nested forks without leaking or loosening guards', async () => {
+  const { promptId } = prepare('codex');
+  const file = join(codex, 'rollout.jsonl');
+  const parentCwd = join(home, 'parent-app');
+  const meta = (id: string, dir: string, forked_from_id?: string) => ({
+    type: 'session_meta',
+    payload: { source: 'cli', id, cwd: dir, ...(forked_from_id ? { forked_from_id } : {}) },
+  });
+  const event = (type: string, fields = {}) => ({ type: 'event_msg', timestamp, payload: { type, ...fields } });
+  const prompt = { type: 'response_item', timestamp, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'ask' }] } };
+  const answer = (text: string) => ({
+    type: 'response_item', timestamp,
+    payload: { type: 'message', role: 'assistant', channel: 'final', content: [{ type: 'output_text', text }] },
+  });
+  const parentTurn = (dir: string, turnId: string, reply: string) => [
+    { type: 'turn_context', timestamp, payload: { cwd: dir, turn_id: turnId } },
+    event('task_started', { turn_id: turnId }), prompt, answer(reply),
+    event('task_complete', { turn_id: turnId, last_agent_message: reply }),
+  ];
+  const childTurn = (reply: string, midSettings = false) => [
+    event('task_started', { turn_id: 'now' }), prompt,
+    ...(midSettings ? [event('thread_settings_applied', { thread_id: 'session' })] : []),
+    answer(reply), event('task_complete', { turn_id: 'now', last_agent_message: reply }),
+  ];
+
+  // Single fork: line-2 copied parent session_meta and parent cwd must not reject or overwrite child cwd.
+  write(file, [
+    meta('session', cwd, 'parent'), meta('parent', parentCwd), ...parentTurn(parentCwd, 'old', 'parent answer'),
+    event('thread_settings_applied', { thread_id: 'session' }), ...childTurn('child answer'),
+  ]);
+  expect(await scan()).toMatchObject([{ promptId, userText: 'ask', assistantText: 'child answer' }]);
+
+  // Nested 2-level fork: parent's thread_settings_applied and resumed header cannot clear child's boundary;
+  // a later mid-session child thread_settings_applied stays a no-op.
+  write(file, [
+    meta('session', cwd, 'parent'), meta('parent', parentCwd, 'ancestor'), meta('ancestor', cwd),
+    ...parentTurn(cwd, 'anc', 'ancestor answer'),
+    event('thread_settings_applied', { thread_id: 'parent' }), meta('parent', parentCwd),
+    ...parentTurn(parentCwd, 'old', 'parent answer'),
+    event('thread_settings_applied', { thread_id: 'session' }), ...childTurn('nested answer', true),
+  ]);
+  expect(await scan()).toMatchObject([{ promptId, userText: 'ask', assistantText: 'nested answer' }]);
+
+  // Unstarted fork (no child settings boundary) must not leak parent turns even in the same cwd.
+  write(file, [
+    meta('session', cwd, 'parent'), meta('parent', cwd),
+    event('thread_settings_applied', { thread_id: 'parent' }), ...parentTurn(cwd, 'old', 'parent answer'),
+  ]);
+  expect(await scan()).toHaveLength(0);
+
+  // Wrong-session line 1, post-boundary session_meta, non-fork 2nd session_meta, and malformed copied prefix all reject.
+  write(file, [meta('other', cwd, 'parent'), meta('parent', parentCwd), event('thread_settings_applied', { thread_id: 'other' }), ...childTurn('x')]);
+  expect(await scan()).toHaveLength(0);
+  write(file, [meta('session', cwd, 'parent'), meta('parent', parentCwd), ...parentTurn(parentCwd, 'old', 'p'), event('thread_settings_applied', { thread_id: 'session' }), meta('other', cwd), ...childTurn('x')]);
+  expect(await scan()).toHaveLength(0);
+  write(file, [meta('session', cwd), meta('session', cwd), ...childTurn('x')]);
+  expect(await scan()).toHaveLength(0);
+  write(file, [meta('session', cwd), meta('parent', cwd), ...childTurn('x')]);
+  expect(await scan()).toHaveLength(0);
+  writeFileSync(file, [
+    JSON.stringify(meta('session', cwd, 'parent')), '{bad',
+    JSON.stringify(event('thread_settings_applied', { thread_id: 'session' })), ...childTurn('x').map(r => JSON.stringify(r)),
+  ].join('\n'));
+  expect(await scan()).toHaveLength(0);
+});
