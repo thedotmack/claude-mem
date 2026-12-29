@@ -231,7 +231,7 @@ const codex: AgentDescriptor = {
 // Gemini CLI
 
 function geminiDirectory(environment: AgentEnvironment): string {
-  return join(environment.home, '.gemini');
+  return join(directoryFromEnv(environment, 'GEMINI_CLI_HOME') ?? environment.home, '.gemini');
 }
 
 const GEMINI_ENV_FILE_NOTE = 'Gemini CLI reads ~/.gemini/.env only in folders it trusts, and only when the project has no .env of its own; elsewhere it uses its built-in endpoint and bypasses the gateway.';
