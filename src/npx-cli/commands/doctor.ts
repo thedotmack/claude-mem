@@ -1048,12 +1048,6 @@ export function resolveDoctorOpenAICompatKeys(
   };
 }
 
-/** The observer's newest result is a saved note, so it has a login, whatever this terminal can see. */
-export function observerSavedLast(dataDir: string): boolean {
-  const state = readObserverHealth(join(dataDir, OBSERVER_HEALTH_FILENAME));
-  return Boolean(state?.lastSuccessAt) && (state!.lastErrorAt ?? 0) < state!.lastSuccessAt!;
-}
-
 export interface ObserverProviderCheckOptions {
   provider?: string;
   claudeDetected: boolean;
@@ -1677,6 +1671,7 @@ export async function runDoctorCommand(): Promise<void> {
   let workerDetail = '';
   let searchChecks: CheckResult[] = [];
   let dependencyChecks: CheckResult[] = [];
+  let observerLastAnswered = false;
   try {
     const workerUrl = getWorkerBaseUrl({ readOnly: true });
     workerDetail = `no response at ${workerUrl} — start with \`npx claude-mem start\``;
@@ -1723,8 +1718,9 @@ export async function runDoctorCommand(): Promise<void> {
     : compatPool;
   const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
+  // A worker whose observer last answered is signed in, whatever this terminal can see.
   const observerRunsOnClaude = (doctorSettings.CLAUDE_MEM_PROVIDER?.trim() || 'claude').toLowerCase() === 'claude';
-  const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !observerSavedLast(dataDir)
+  const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !observerLastAnswered
     ? await findClaudeObserverGap()
     : null;
   checks.push(observerProviderCheck({
