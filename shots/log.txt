@@ -1,0 +1,65 @@
+ 487 pass
+ 0 fail
+[SETTINGS] Created settings file with defaults: /home/runner/work/_temp/look/data/settings.json
+Getting what the film is drawn with. This happens once.
+bun install v1.4.4 (38afee6c8)
+
++ @napi-rs/canvas@1.2.1
++ @napi-rs/webcodecs@1.5.0
+
+4 packages installed [407.00ms]
+Write the film here: /home/runner/work/_temp/look/me/films/missing-sock/film.mjs (there is one already)
+How: /home/runner/work/claude-mem/claude-mem/plugin/skills/me/film.md
+What you can draw, and how: the top of /home/runner/work/claude-mem/claude-mem/plugin/skills/me/film/parts.mjs, draw.mjs, words.mjs and sound.mjs beside it
+The story: "missing-sock" in /home/runner/work/_temp/look/me/stories.json. Its photos, if it has any, are in /home/runner/work/_temp/look/me/pictures
+Drawing it: 10%
+Drawing it: 20%
+Drawing it: 30%
+Drawing it: 40%
+Drawing it: 50%
+Drawing it: 60%
+Drawing it: 70%
+Drawing it: 80%
+Drawing it: 90%
+Saved missing-sock.mp4: 87 seconds, drawn in 27.
+It’s on their page, on the first and last card of the story.
+make said 0
+total 44968
+drwxr-xr-x 3 runner runner     4096 Dec 29 23:46 .
+drwxr-xr-x 4 runner runner     4096 Dec 29 23:45 ..
+drwxr-xr-x 2 runner runner     4096 Dec 29 23:46 missing-sock
+-rw-r--r-- 1 runner runner 46034047 Dec 29 23:46 missing-sock.mp4
+127.0.0.1 cmem.ai my-space.ai
+ready after 1s
+chrome 1280 version 158.0.8127.88
+chrome 1280 ok   the film shows {"d":87.338667,"s":4,"spill":-15,"w":1080}
+chrome 1280 ok   as it is starts on {"focus":false,"on":"true","text":"Send the film too | It plays on the story’s page, for anyone to see."}
+chrome 1280 ok   nothing went out before the press 
+chrome 1280 ok   the whole film goes along {"type":"my-space:story","keys":["film","key","pictures","ref","story","type","v"],"story":["cards","deep","pop","title","when"],"pictures":2,"film":{"size":46034047,"kind":"video/mp4","sha":"cb2b43d7884f4a200d13324dc47435cd3528b37d26c86ae287b5f1fabe1dd410"}}
+chrome 1280 ok   the switch itself is not sent 
+chrome 1280 ok   it switches off and keeps its place {"focus":true,"on":"false","text":"Send the film too | It plays on the story’s page, for anyone to see."}
+chrome 1280 ok   and then no film goes {"type":"my-space:story","keys":["key","pictures","ref","story","type","v"],"story":["cards","deep","pop","title","when"],"pictures":2,"film":null}
+chrome 1280 ok   cleaned starts off {"focus":false,"on":"false","text":"Send the film too | The film isn’t cleaned. Watch it first for names and places."}
+chrome 1280 ok   no film with cleaned {"type":"my-space:story","keys":["key","pictures","ref","story","type","v"],"story":["cards","deep","pop","title","when"],"pictures":2,"film":null}
+chrome 1280 ok   unless they turn it on 
+chrome 1280 ok   a film too big is explained This film is over 50 MB, too big for my-space.ai. Ask Claude to make it again, or turn the film off.
+chrome 1280 ok   and its tab is closed 
+chrome 1280 ok   no film, no switch 
+chrome 1280 ok   a story with no film still goes {"type":"my-space:story","keys":["key","pictures","ref","story","type","v"],"story":["cards","deep","pop","title","when"],"pictures":11,"film":null}
+EXIT 0
+chrome 500 version 158.0.8127.88
+chrome 500 ok   the film shows {"d":87.338667,"s":4,"spill":-15,"w":1080}
+chrome 500 ok   as it is starts on {"focus":false,"on":"true","text":"Send the film too | It plays on the story’s page, for anyone to see."}
+chrome 500 ok   nothing went out before the press 
+chrome 500 ok   the whole film goes along {"type":"my-space:story","keys":["film","key","pictures","ref","story","type","v"],"story":["cards","deep","pop","title","when"],"pictures":2,"film":{"size":46034047,"kind":"video/mp4","sha":"cb2b43d7884f4a200d13324dc47435cd3528b37d26c86ae287b5f1fabe1dd410"}}
+chrome 500 ok   the switch itself is not sent 
+chrome 500 ok   it switches off and keeps its place {"focus":true,"on":"false","text":"Send the film too | It plays on the story’s page, for anyone to see."}
+chrome 500 ok   and then no film goes {"type":"my-space:story","keys":["key","pictures","ref","story","type","v"],"story":["cards","deep","pop","title","when"],"pictures":2,"film":null}
+chrome 500 ok   cleaned starts off {"focus":false,"on":"false","text":"Send the film too | The film isn’t cleaned. Watch it first for names and places."}
+chrome 500 ok   no film with cleaned {"type":"my-space:story","keys":["key","pictures","ref","story","type","v"],"story":["cards","deep","pop","title","when"],"pictures":2,"film":null}
+chrome 500 ok   unless they turn it on 
+chrome 500 ok   a film too big is explained This film is over 50 MB, too big for my-space.ai. Ask Claude to make it again, or turn the film off.
+chrome 500 ok   and its tab is closed 
+chrome 500 ok   no film, no switch 
+chrome 500 ok   a story with no film still goes {"type":"my-space:story","keys":["key","pictures","ref","story","type","v"],"story":["cards","deep","pop","title","when"],"pictures":11,"film":null}
+EXIT 0
