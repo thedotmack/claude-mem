@@ -166,15 +166,17 @@ export function buildWorkStateContextSection(
 /** `heading`, then as many of `lines` as fit in `characterLimit`, then how many were left out. */
 export function fitWorkStateLines(heading: string, lines: string[], characterLimit: number): string {
   let text = heading;
+  let truncated = '';
   for (let index = 0; index < lines.length; index++) {
     const remaining = lines.length - index;
     const overflowLine = `\n- ...${remaining} more line${remaining === 1 ? '' : 's'}; read them with work_state_read`;
-    const candidate = `${text}\n${lines[index]}`;
-    const needsOverflowRoom = index < lines.length - 1;
-    if (candidate.length + (needsOverflowRoom ? overflowLine.length : 0) > characterLimit) {
-      return text + overflowLine;
+    // Compaction measures the minimum with a zero budget. Keep the longest prefix
+    // that fits its notice, but the remaining lines may be shorter than the notice.
+    if (index === 0 || text.length + overflowLine.length <= characterLimit) {
+      truncated = text + overflowLine;
     }
-    text = candidate;
+    text += `\n${lines[index]}`;
+    if (text.length > characterLimit) return truncated;
   }
   return text;
 }

@@ -155,6 +155,27 @@ describe('buildWorkStateContextSection', () => {
     expect(buildWorkStateContextSection(closed, NOW_EPOCH)).toBe('');
   });
 
+  it('keeps all tasks when the last one is shorter than the omission notice', () => {
+    const entries = [
+      entry('release', { task: 'Check packages', note: 'Run tests\nReview changes' }, MINUTE_MS),
+      entry('release', { task: '发布 🚀' }, MINUTE_MS),
+    ];
+    const full = buildWorkStateContextSection(entries, NOW_EPOCH);
+
+    expect(buildWorkStateContextSection(entries, NOW_EPOCH, full.length)).toBe(full);
+  });
+
+  it.each([1, 9])('keeps the list name when the omitted count drops to %i', count => {
+    const entries = Array.from({ length: count }, (_, i) =>
+      entry('release', { task: `Check the release notes for package ${i}` }, MINUTE_MS));
+    const expected = `${WORK_STATE_SECTION_HEADING}\n- release\n- ...${count} more line${count === 1 ? '' : 's'}; read them with work_state_read`;
+    const minimum = `${WORK_STATE_SECTION_HEADING}\n- ...${count + 1} more lines; read them with work_state_read`;
+
+    expect(buildWorkStateContextSection(entries, NOW_EPOCH, expected.length)).toBe(expected);
+    expect(buildWorkStateContextSection(entries, NOW_EPOCH, expected.length - 1)).toBe(minimum);
+    expect(buildWorkStateContextSection(entries, NOW_EPOCH, 0)).toBe(minimum);
+  });
+
   it('stays within its character limit and says how many lines it left out', () => {
     const entries = releaseEntries();
     const fullSection = buildWorkStateContextSection(entries, NOW_EPOCH);
