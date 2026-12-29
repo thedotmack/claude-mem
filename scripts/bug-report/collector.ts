@@ -1,12 +1,13 @@
 import * as fs from "fs/promises";
 import * as path from "path";
-import { execFile } from "child_process";
+import { exec, execFile } from "child_process";
 import { promisify } from "util";
 import * as os from "os";
 import { SettingsDefaultsManager } from "../../src/shared/SettingsDefaultsManager.js";
 import { DATA_DIR, USER_SETTINGS_PATH } from "../../src/shared/paths.js";
 import { formatHostForUrl } from "../../src/shared/worker-url.js";
 
+const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 export interface SystemDiagnostics {
