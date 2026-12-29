@@ -620,10 +620,11 @@ export class SearchManager {
       options.limit = pageOffset + pageLimit;
     }
     const dateOrdered = options.orderBy === 'date_desc' || options.orderBy === 'date_asc';
-    const mixedTextIndex = format !== 'json' && format !== 'export' && !exactId
+    const textIndex = format !== 'json' && format !== 'export' && !exactId;
+    // Even for one kind, growing the pool can move new matches ahead of a page already shown.
+    const fixedDateWindow = textIndex && dateOrdered && textSearch;
+    const pagesMergedIndex = textIndex && pageOffset > 0
       && [searchObservations, searchSessions, searchPrompts].filter(Boolean).length > 1;
-    const fixedDateWindow = mixedTextIndex && dateOrdered && textSearch;
-    const pagesMergedIndex = mixedTextIndex && pageOffset > 0;
     const sqliteOptions = pagesMergedIndex ? { ...options, offset: 0, limit: pageOffset + pageLimit } : options;
 
     if (!textSearch) {
