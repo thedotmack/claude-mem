@@ -339,7 +339,11 @@ export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[
       for (const note of searchMetaObservations(db, {...options, match, limit:2})) {
         const row = db.prepare(`SELECT ${COLUMNS} FROM ${FROM} WHERE e.id=? AND ${where.sql}`)
           .get(note.sourceEventIds[0], ...args) as Row|null;
-        if (row && (hits.size < limit || hits.has(row.id))) include(row, note);
+        if (!row) continue;
+        // Notes arrive in rank order. A direct event hit can take the first one that cites it.
+        const hit = hits.get(row.id);
+        if (hit) hit.metaObservation ??= note;
+        else if (hits.size < limit) include(row, note);
       }
       return Array.from(hits.values());
     } finally {
