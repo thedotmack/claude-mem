@@ -15,11 +15,25 @@ it('preserves text and finds literal case-insensitive and Japanese matches', () 
   expect(matches.filter(part => part.match).map(part => part.text)).toEqual(['BUILD', '記憶']);
 });
 
+it.each([
+  ['部署+配置', '自动部署需要正确配置', ['部署', '配置']],
+  ['SQLite索引', '建立索引时使用 SQLite 工具', ['索引', 'SQLite']],
+  ['C++数据库', '用 C++ 连接数据库', ['C++', '数据库']],
+] as const)('shows the matching section for the keyword runs in %s', (query, text, terms) => {
+  const item: FeedItem = {
+    itemType: 'summary', id: 7, project: 'notes', session_id: 'a', platform_source: 'claude', created_at_epoch: 0,
+    learned: 'Unrelated context', completed: text,
+  };
+  const excerpt = searchExcerpt(item, query);
+  expect(excerpt).toBe(text);
+  expect(highlightMatches(excerpt, query).filter(part => part.match).map(part => part.text)).toEqual([...terms]);
+});
+
 it('keeps a long matching path intact so it can still be highlighted', () => {
   const path = `src/${'components/'.repeat(13)}東京/📁/index.tsx`;
   const item: FeedItem = {
     itemType: 'summary', id: 8, project: 'alpha', session_id: 'a', platform_source: 'claude', created_at_epoch: 0,
-    request: 'Build report', learned: 'Tests passed', completed: `${'📁'.repeat(80)} ${path} ${'more '.repeat(40)}`,
+    request: 'Build report', learned: 'Tests passed for 東京', completed: `${'📁'.repeat(80)} ${path} ${'more '.repeat(40)}`,
   };
   const excerpt = searchExcerpt(item, path);
   expect(highlightMatches(excerpt, path).filter(part => part.match).map(part => part.text)).toEqual([path]);
