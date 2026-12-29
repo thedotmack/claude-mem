@@ -140,11 +140,11 @@ export function useSettingsDraft(
   useEffect(() => { if (isDirty) setSavedAt(null); }, [isDirty]);
   // Edited back to no changes after a refused save: "Could not save settings." no longer describes the form.
   useEffect(() => { if (!isDirty && saveStatus.outcome === 'failed') setSetAsideFailure(saveStatus); }, [isDirty, saveStatus]);
-  useEffect(() => {
-    if (onSettingsPages) return;
-    setSavedAt(null);
-    setLeaveQuestion(null);
-  }, [onSettingsPages]);
+  useEffect(() => { if (!onSettingsPages) setSavedAt(null); }, [onSettingsPages]);
+  // The fields stay editable while the question is open. Clear it before "0 unsaved changes" can flash.
+  useLayoutEffect(() => {
+    if (!onSettingsPages || !isDirty) setLeaveQuestion(null);
+  }, [onSettingsPages, isDirty]);
   // Came to the settings pages from elsewhere: an old failed save stays behind (before paint, so it never flashes).
   useLayoutEffect(() => {
     if (onSettingsPages) setSetAsideFailure(saveStatus);
