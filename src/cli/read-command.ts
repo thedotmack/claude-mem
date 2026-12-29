@@ -212,6 +212,14 @@ function flagsWithValues(command: string): Set<string> {
   return FLAGS_WITH_VALUES_BY_COMMAND[command] ?? NO_FLAGS_WITH_VALUES;
 }
 
+function isPlusOption(command: string, token: string): boolean {
+  if (!token.startsWith('+')) return false;
+  // Pagers accept +commands. Only legacy offsets like +2 or +2lf have
+  // that meaning for tail, so tail +page.svelte still reads the file.
+  if (command === 'tail') return /^\+\d*[bcl]?[fFr]?$/.test(token);
+  return command === 'less' || command === 'more' || command === 'view';
+}
+
 // A shell expands `~/` before `cat` sees it, so a command that reads
 // `~/notes/x.md` reads a file under the home directory. Resolving the literal
 // token against cwd would point at `<cwd>/~/notes/x.md`, which never exists.
@@ -332,8 +340,7 @@ export function shellReads(raw: unknown, homeDirectory = homedir()): { files: st
         const token = args[index];
         if (!optionsEnded && token === '--') { optionsEnded = true; continue; }
         if (!optionsEnded && (token === '--help' || token === '--version')) { files = []; break; }
-        // cat accepts +name as a filename; other readers can use + for positioning.
-        if (!optionsEnded && (token.startsWith('-') || (name !== 'cat' && token.startsWith('+')))) {
+        if (!optionsEnded && (token.startsWith('-') || isPlusOption(name, token))) {
           if (flagsWithValues(name).has(token)) index++;
           continue;
         }
