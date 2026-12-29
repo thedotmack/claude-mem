@@ -154,6 +154,27 @@ describe('Layer 3 local recall on an ordinary search miss', () => {
     expect(page.metaObservations).toEqual([note]);
   });
 
+  it('keeps the highest-ranked saved finding when two notes cite the same event', async () => {
+    const { eventId } = (await search()).transcriptEvents[0];
+    const save = async (text: string) => {
+      const response = await fetch(base + '/api/transcript/meta', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ project: options.project, text, sourceEventIds: [eventId] }),
+      });
+      expect(response.status).toBe(200);
+      return await response.json() as { id: number; text: string };
+    };
+    const earlier = await save('apricot canary rollout blocked at 09:00');
+    const latest = await save('apricot canary rollout resumed at 09:05');
+
+    for (const [query, expected] of [['canary', latest], ['canary blocked', earlier], ['apricot', latest]] as const) {
+      const result = await search({ query });
+      expect(result.transcriptEvents).toHaveLength(1);
+      expect(result.transcriptEvents[0]).toMatchObject({ eventId, metaObservation: expected });
+      expect(formatWorkerMcpResponse('search', result).content[0].text).toContain(expected.text);
+    }
+  });
+
   it('reuses a separately saved finding through MemSearch without sending event text again', async () => {
     saveArchivedTurn(store.db, { sessionDbId, promptNumber: 1, events: [
       { role: 'tool_result', toolName: 'Read', toolUseId: 'x', text: 'apricot failed (exit 27)' },
