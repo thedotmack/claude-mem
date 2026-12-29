@@ -68,12 +68,15 @@ WORKER_PORT="${CLAUDE_MEM_WORKER_PORT:-$(node -e '
 Same worktree-detection pattern as `timeline-report`. In a worktree, the data source is the **parent project**:
 
 ```bash
-git_dir=$(git rev-parse --git-dir 2>/dev/null)
-git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null)
+# Compare at the repository root: from a subdirectory git prints one path absolute and the other relative.
+repo_root=$(git rev-parse --show-toplevel 2>/dev/null)
+repo_root=${repo_root:-$PWD}
+git_dir=$(git -C "$repo_root" rev-parse --git-dir 2>/dev/null)
+git_common_dir=$(git -C "$repo_root" rev-parse --git-common-dir 2>/dev/null)
 if [ "$git_dir" != "$git_common_dir" ]; then
   parent_project=$(basename "$(dirname "$git_common_dir")")
 else
-  parent_project=$(basename "$PWD")
+  parent_project=$(basename "$repo_root")
 fi
 echo "$parent_project"
 ```

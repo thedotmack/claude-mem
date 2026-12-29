@@ -77,19 +77,22 @@ The worker port comes from `CLAUDE_MEM_WORKER_PORT`, then `settings.json` in `CL
 
 ### Step 1: Determine the Project Name
 
-Ask the user which project to analyze if not obvious from context. The project name is typically the directory name of the project (e.g., "tokyo", "my-app"). If the user says "this project", use the current working directory's basename.
+Ask the user which project to analyze if not obvious from context. The project name is typically the directory name of the project (e.g., "tokyo", "my-app"). If the user says "this project", use the name of the repository's root directory, or the current working directory's basename outside a git repository.
 
 **Worktree Detection:** Before using the directory basename, check if the current directory is a git worktree. In a worktree, the data source is the **parent project**, not the worktree directory itself. Run:
 
 ```bash
-git_dir=$(git rev-parse --git-dir 2>/dev/null)
-git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null)
+# Compare at the repository root: from a subdirectory git prints one path absolute and the other relative.
+repo_root=$(git rev-parse --show-toplevel 2>/dev/null)
+repo_root=${repo_root:-$PWD}
+git_dir=$(git -C "$repo_root" rev-parse --git-dir 2>/dev/null)
+git_common_dir=$(git -C "$repo_root" rev-parse --git-common-dir 2>/dev/null)
 if [ "$git_dir" != "$git_common_dir" ]; then
   # We're in a worktree — resolve the parent project name
   parent_project=$(basename "$(dirname "$git_common_dir")")
   echo "Worktree detected. Parent project: $parent_project"
 else
-  parent_project=$(basename "$PWD")
+  parent_project=$(basename "$repo_root")
 fi
 echo "$parent_project"
 ```
