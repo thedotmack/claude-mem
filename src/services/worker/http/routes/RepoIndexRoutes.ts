@@ -529,7 +529,7 @@ export class RepoIndexRoutes extends BaseRouteHandler {
         const projectCwds = db.prepare(`
           SELECT cwd FROM sdk_sessions
           WHERE project = ? AND cwd IS NOT NULL AND TRIM(cwd) != ''
-          ORDER BY started_at_epoch DESC
+          ORDER BY ${asMs('started_at_epoch')} DESC, id DESC
           LIMIT 5
         `).all(row.project) as Array<{ cwd: string }>;
         for (const entry of projectCwds) {
