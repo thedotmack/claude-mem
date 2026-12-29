@@ -35,6 +35,7 @@ describe('npx claude-mem me film', () => {
     exit = 1;
     expect(await film(['start', 'one-show'])).toBe(1);
     expect(wrong.join()).toContain('Check the connection');
+    expect(existsSync(join(folder, 'films'))).toBe(false); // so the page doesn't say that one is being made
     exit = 0;
     expect(await film(['start', 'one-show'])).toBe(0);
     expect(ran).toHaveLength(2);

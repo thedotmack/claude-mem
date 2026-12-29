@@ -38,11 +38,12 @@ export interface MeFilmIo {
 
 /** Only what a program needs to start and to find a temporary folder. No keys, no tokens. */
 const PLAIN_ENV = ['PATH', 'Path', 'PATHEXT', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'TMPDIR', 'SystemRoot', 'SYSTEMROOT', 'windir', 'LANG', 'LC_ALL'];
-function runBun(args: string[], { cwd, tools }: { cwd: string; tools: string }, env?: NodeJS.ProcessEnv): Promise<number> {
+const plainEnv = (): NodeJS.ProcessEnv => Object.fromEntries(PLAIN_ENV.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
+function runBun(args: string[], { cwd, tools }: { cwd: string; tools: string }, { network = false } = {}): Promise<number> {
   const bun = findBunExecutablePath();
   if (!bun) return Promise.reject(new Error('Bun is missing. Run npx claude-mem install, then try again.'));
   return new Promise((done, failed) => {
-    const child = spawn(bun, args, { cwd, stdio: 'inherit', windowsHide: true, env: { ...(env ?? Object.fromEntries(PLAIN_ENV.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]]))), FILM_TOOLS: tools } });
+    const child = spawn(bun, args, { cwd, stdio: 'inherit', windowsHide: true, env: sanitizeEnv({ ...(network ? process.env : plainEnv()), FILM_TOOLS: tools }) });
     child.on('error', failed);
     child.on('exit', code => done(code ?? 1));
   });
@@ -60,7 +61,7 @@ async function getTools(kit: string, tools: string, log: (line: string) => void,
   for (const name of ['package.json', 'bun.lock']) copyFileSync(join(from, name), join(tools, name));
   const args = ['--no-env-file', 'install', '--frozen-lockfile', '--ignore-scripts'];
   // The download may need the owner's proxy, so this one gets the ordinary environment.
-  const code = await (run ? run(args, { cwd: tools, tools }) : runBun(args, { cwd: tools, tools }, sanitizeEnv(process.env)));
+  const code = await (run ? run(args, { cwd: tools, tools }) : runBun(args, { cwd: tools, tools }, { network: true }));
   if (code !== 0) throw new Error('What the film is drawn with couldn’t be downloaded. Check the connection, then try again.');
   writeFileSync(stamp, wanted);
 }
@@ -86,9 +87,9 @@ export async function runMeFilm(args: string[], io: MeFilmIo): Promise<number> {
   try {
     const kit = io.kit ?? kitFolder();
     if (verb !== 'start' && !existsSync(film)) { error(`There is no ${film} yet. Start with: npx claude-mem me film start ${id}`); return 1; }
-    mkdirSync(here, { recursive: true, mode: 0o700 });
-    ignoreInGit(folder, `${FILMS}/`);
     await getTools(kit, tools, log, io.run);
+    ignoreInGit(folder, `${FILMS}/`);
+    mkdirSync(here, { recursive: true, mode: 0o700 }); // from here on the page says it's being made
     if (verb === 'start') {
       log(`Write the film here: ${film}${existsSync(film) ? ' (there is one already)' : ''}`);
       log(`How: ${join(kit, '..', 'film.md')}`);

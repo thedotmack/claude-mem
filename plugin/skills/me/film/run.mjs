@@ -79,7 +79,7 @@ function check(film) {
     if (up < need - .15) notes.push(`${l.scene}: “${words.plainWords(l.text)}” is up for ${up.toFixed(1)} seconds. ${n} words need about ${need.toFixed(1)}.`);
   }
   if (!lines.length) notes.push('No words come up on screen at all.');
-  return { problems, notes };
+  return { problems: [...new Set(problems)], notes };
 }
 const report = (film, { problems, notes }) => { if (notes.length) console.log(`Worth a look:\n${notes.map(n => `- ${n}`).join('\n')}`); if (problems.length) fail(`To fix:\n${problems.map(p => `- ${p}`).join('\n')}`); };
 
@@ -124,6 +124,7 @@ if (verb === 'part') {
     while (encoder.encodeQueueSize > 3) await new Promise(r => setTimeout(r, 2));
     if ((f - from) % 15 === 14) console.log('drawn 15');
   }
+  const { problems } = check(film); if (problems.length) fail(`To fix:\n${problems.map(p => `- ${p}`).join('\n')}`); // every picture has been drawn, so no card was too quick to be seen
   await encoder.flush(); if (out.failed) throw out.failed;
   save(path, out.chunks, out.desc); process.exit(0);
 }
