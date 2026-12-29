@@ -137,57 +137,123 @@ function classifyAndGuardYamlLines(lines: YamlLine[]): number | null {
   let blockScalarParentIndent = -1;
   let sawContent = false;
   let documentEndLineIndex: number | null = null;
+  let flowDepth = 0;
+  let quote: '"' | "'" | null = null;
+  let afterJsonKey = false;
   for (const [index, line] of lines.entries()) {
     if (blockScalarParentIndent !== -1 && (line.kind === 'blank' || line.indent > blockScalarParentIndent)) {
       line.insideBlockScalar = true;
       continue;
     }
     blockScalarParentIndent = -1;
-    if (line.kind !== 'content') continue;
-    const trimmed = line.text.trimEnd();
-    if (documentEndLineIndex !== null) refuseYaml(`line ${index + 1} follows the end of the YAML document`);
-    if (line.indent === 0 && (trimmed === '...' || trimmed.startsWith('... ') || trimmed.startsWith('...\t'))) {
-      if (trimmed !== '...' && !trimmed.slice(3).trimStart().startsWith('#')) refuseYaml(`line ${index + 1} puts a value on the document end marker`);
-      // The end of the only document: structurally a no-op line, before which new entries go.
-      line.kind = 'comment';
-      documentEndLineIndex = index;
+    if (quote === null) {
+      if (line.kind !== 'content') continue;
+      const trimmed = line.text.trimEnd();
+      if (documentEndLineIndex !== null) refuseYaml(`line ${index + 1} follows the end of the YAML document`);
+      if (line.indent === 0 && (trimmed === '...' || trimmed.startsWith('... ') || trimmed.startsWith('...\t'))) {
+        if (trimmed !== '...' && !trimmed.slice(3).trimStart().startsWith('#')) refuseYaml(`line ${index + 1} puts a value on the document end marker`);
+        // The end of the only document: structurally a no-op line, before which new entries go.
+        line.kind = 'comment';
+        documentEndLineIndex = index;
+        continue;
+      }
+      if (line.indent === 0 && (trimmed === '---' || trimmed.startsWith('--- ') || trimmed.startsWith('---\t'))) {
+        if (sawContent) refuseYaml(`line ${index + 1} starts a second YAML document`);
+        if (trimmed !== '---' && !trimmed.slice(3).trimStart().startsWith('#')) refuseYaml(`line ${index + 1} puts a value on the document marker`);
+        // One leading `---` opens the only document: structurally a no-op line.
+        line.kind = 'comment';
+        continue;
+      }
+      if (line.indent === 0 && trimmed.startsWith('%')) refuseYaml(`line ${index + 1} is a YAML directive`);
+      sawContent = true;
+    } else if (line.kind === 'blank') {
       continue;
     }
-    if (line.indent === 0 && (trimmed === '---' || trimmed.startsWith('--- ') || trimmed.startsWith('---\t'))) {
-      if (sawContent) refuseYaml(`line ${index + 1} starts a second YAML document`);
-      if (trimmed !== '---' && !trimmed.slice(3).trimStart().startsWith('#')) refuseYaml(`line ${index + 1} puts a value on the document marker`);
-      // One leading `---` opens the only document: structurally a no-op line.
-      line.kind = 'comment';
-      continue;
-    }
-    if (line.indent === 0 && trimmed.startsWith('%')) refuseYaml(`line ${index + 1} is a YAML directive`);
-    sawContent = true;
-    const commentStart = commentStartIn(line.text, line.indent);
-    let quote: '"' | "'" | null = null;
-    for (let position = line.indent; position < commentStart; position++) {
+    let atNodeStart = quote === null;
+    if (flowDepth === 0) afterJsonKey = false;
+    for (let position = line.indent; position < line.text.length; position++) {
       const character = line.text[position];
       if (quote === '"') {
         if (character === '\\') position++;
-        else if (character === '"') quote = null;
+        else if (character === '"') {
+          quote = null;
+          afterJsonKey = true;
+        }
         continue;
       }
       if (quote === "'") {
-        if (character === "'") quote = null;
+        if (character === "'" && line.text[position + 1] === "'") position++;
+        else if (character === "'") {
+          quote = null;
+          afterJsonKey = true;
+        }
         continue;
       }
       const previous = position === line.indent ? ' ' : line.text[position - 1];
-      const atTokenStart = previous === ' ' || previous === '\t' || previous === '[' || previous === '{' || previous === ',';
-      if ((character === '"' || character === "'") && atTokenStart) {
+      if (character === '#' && (position === line.indent || previous === ' ' || previous === '\t')) break;
+      if (character === ' ' || character === '\t') continue;
+      const wasAfterJsonKey = afterJsonKey;
+      afterJsonKey = false;
+      if ((character === '"' || character === "'") && atNodeStart) {
         quote = character;
+        atNodeStart = false;
         continue;
       }
       const nextCharacter = line.text[position + 1];
-      if ((character === '&' || character === '*') && atTokenStart && nextCharacter !== undefined && nextCharacter !== ' ' && nextCharacter !== '\t') {
+      if ((character === '&' || character === '*') && atNodeStart && nextCharacter !== undefined && nextCharacter !== ' ' && nextCharacter !== '\t') {
         refuseYaml(`line ${index + 1} uses a YAML ${character === '&' ? 'anchor' : 'alias'}`);
       }
-      if (character === '<' && line.text.startsWith('<<:', position) && position === line.indent) refuseYaml(`line ${index + 1} uses a YAML merge key`);
+      if (character === '<' && atNodeStart && nextCharacter === '<') {
+        let colon = position + 2;
+        while (line.text[colon] === ' ' || line.text[colon] === '\t') colon++;
+        const afterColon = line.text[colon + 1];
+        if (line.text[colon] === ':' && (afterColon === undefined || afterColon === ' ' || afterColon === '\t' || (flowDepth > 0 && (afterColon === '{' || afterColon === '[')))) {
+          refuseYaml(`line ${index + 1} uses a YAML merge key`);
+        }
+      }
+      if (character === '!' && atNodeStart) {
+        if (nextCharacter === '<') {
+          position += 2;
+          while (position < line.text.length && line.text[position] !== '>' && line.text[position] !== ' ' && line.text[position] !== '\t') position++;
+        } else {
+          while (position + 1 < line.text.length && !' \t[]{},"\''.includes(line.text[position + 1])) position++;
+        }
+        continue;
+      }
+      if ((character === '-' || character === '?') && atNodeStart && (nextCharacter === undefined || nextCharacter === ' ' || nextCharacter === '\t')) {
+        continue;
+      }
+      if ((character === '[' || character === '{') && (atNodeStart || flowDepth > 0)) {
+        flowDepth++;
+        atNodeStart = true;
+        continue;
+      }
+      if (flowDepth > 0 && character === ',') {
+        atNodeStart = true;
+        continue;
+      }
+      if (flowDepth > 0 && (character === ']' || character === '}')) {
+        flowDepth--;
+        atNodeStart = false;
+        afterJsonKey = true;
+        continue;
+      }
+      if (
+        character === ':'
+        && (
+          wasAfterJsonKey
+          || nextCharacter === undefined
+          || nextCharacter === ' '
+          || nextCharacter === '\t'
+          || (flowDepth > 0 && (nextCharacter === ',' || nextCharacter === ']' || nextCharacter === '}'))
+        )
+      ) {
+        atNodeStart = true;
+        continue;
+      }
+      atNodeStart = false;
     }
-    if (opensBlockScalar(line)) blockScalarParentIndent = line.indent;
+    if (quote === null && opensBlockScalar(line)) blockScalarParentIndent = line.indent;
   }
   return documentEndLineIndex;
 }
@@ -412,6 +478,10 @@ function replaceYamlEntryValue(text: string, document: ScannedYamlDocument, entr
   if (!hasChildLines && entry.inlineValue !== '') {
     // Only the value text changes; the spacing and a trailing comment stay.
     return spliceYamlText(text, entry.inlineValueStart, entry.inlineValueEnd, rendered);
+  }
+  if (!hasChildLines && entry.inlineValueEnd < lines[entry.lineIndex].end) {
+    // Empty value with a trailing comment: insert before the existing spacing and `# comment`.
+    return spliceYamlText(text, entry.colonEnd, entry.colonEnd, ` ${rendered}`);
   }
   const replaceEnd = hasChildLines ? endOfBlockText(lines, entry) : entry.inlineValueEnd;
   return spliceYamlText(text, entry.colonEnd, Math.max(replaceEnd, entry.colonEnd), ` ${rendered}`);
