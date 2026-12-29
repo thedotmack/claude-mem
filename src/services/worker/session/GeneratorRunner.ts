@@ -449,6 +449,12 @@ export async function startGeneratorWithProvider(
           ...observerUsageLogFields(session),
         }, describeProviderError(classified));
         scheduledResume = bookClassifiedFailure(session, provider, classified, disableResume);
+        // A refusal thrown here never reaches ResponseProcessor, which records
+        // the ones the model answers in prose. Without this, doctor keeps
+        // trusting the last good answer after the login stops working.
+        if (classified.kind === 'auth_invalid') {
+          workerService.recordAiInteraction?.({ success: false, error: 'unauthenticated', provider });
+        }
       } else {
         if (disableResume) session.recoveryFailureReason = errorMsg || 'provider_error';
         logger.error('SESSION', 'Generator failed', {

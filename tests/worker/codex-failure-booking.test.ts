@@ -138,6 +138,7 @@ async function runCodex(error: unknown) {
   const session = makeSession();
   const finalizeSession = mock(() => Promise.resolve());
   const discardBufferedWork = mock(() => 1);
+  const recordAiInteraction = mock(() => {});
   const routes = new SessionRoutes(
     {
       getSession: () => session,
@@ -152,7 +153,7 @@ async function runCodex(error: unknown) {
     {} as never,
     {} as never,
     {} as never,
-    {} as never,
+    { recordAiInteraction } as never,
     { finalizeSession } as unknown as SessionCompletionHandler,
     new FailingCodex(error) as never,
   );
@@ -160,7 +161,7 @@ async function runCodex(error: unknown) {
     startGeneratorWithProvider(s: ActiveSession, p: string, src: string, q: null, g: null): Promise<void>;
   }).startGeneratorWithProvider(session, 'codex', 'observation', null, null);
   await session.generatorPromise;
-  return { session, finalizeSession, discardBufferedWork };
+  return { session, finalizeSession, discardBufferedWork, recordAiInteraction };
 }
 
 describe('a Codex setup failure reaches observer-health', () => {
@@ -188,6 +189,18 @@ describe('a Codex setup failure reaches observer-health', () => {
     await runCodex(classifyCodexError(Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' })));
 
     expect(readObserverHealth(healthPath)?.lastErrorAction).toContain('codex login');
+  });
+});
+
+describe('a login refused with an error, not in prose', () => {
+  it('is recorded as that provider being signed out, so doctor checks its login again', async () => {
+    const { recordAiInteraction } = await runCodex(new ClassifiedProviderError('unauthorized', { kind: 'auth_invalid', cause: null }));
+    expect(recordAiInteraction).toHaveBeenCalledWith({ success: false, error: 'unauthenticated', provider: 'codex' });
+  });
+
+  it('leaves the last result alone when something else failed', async () => {
+    const { recordAiInteraction } = await runCodex(new ClassifiedProviderError('spent', { kind: 'quota_exhausted', cause: null }));
+    expect(recordAiInteraction).not.toHaveBeenCalled();
   });
 });
 
