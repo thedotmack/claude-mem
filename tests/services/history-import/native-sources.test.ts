@@ -86,6 +86,24 @@ describe('a turn whose prompt is entirely private', () => {
     expect(imported(claude(...rows))).toEqual(['Fix the letter.', 'Fixed.']);
     expect(imported(codex(rows[0], rows[2])).map(text => text.trim())).toEqual(['Fix the letter.', 'Fixed.']);
   });
+
+  test('keeps a Codex user prompt paired with leading or trailing injected blocks and drops only the injected blocks', () => {
+    const agentsBlock = '# AGENTS.md instructions for /app';
+    const envBlock = '<environment_context>\n  <cwd>/app</cwd>\n</environment_context>';
+    expect(imported(codex(
+      ['user', [{ type: 'input_text', text: agentsBlock }, { type: 'input_text', text: 'Fix the login test.' }]],
+      ['assistant', 'Fixed.'],
+    ))).toEqual(['Fix the login test.', 'Fixed.']);
+    expect(imported(codex(
+      ['user', [{ type: 'input_text', text: 'Fix the login test.' }, { type: 'input_text', text: envBlock }]],
+      ['assistant', 'Fixed.'],
+    ))).toEqual(['Fix the login test.', 'Fixed.']);
+    // Purely injected user messages remain excluded.
+    expect(imported(codex(
+      ['user', [{ type: 'input_text', text: agentsBlock }, { type: 'input_text', text: envBlock }]],
+      ['assistant', 'Ignored setup.'],
+    ))).toEqual(['Ignored setup.']);
+  });
 });
 
 test('only the typed words of a VS Code prompt are evidence, and a turn imported with the open file is still recognized', async () => {

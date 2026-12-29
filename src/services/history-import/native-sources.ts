@@ -131,22 +131,24 @@ export function nativeChats(value: unknown, fallback: string, excluded: string, 
         .filter((b) => b.type === (role === 'user' ? 'input_text' : 'output_text'))
         .map((b) => string(b.text))
         .join('\n');
+      let content = visible;
       if (role === 'user') {
         // Codex can put its own instructions and the prompt in blocks of one message.
-        const typed = blocks
+        const nonInjected = blocks
           .filter((b) => b.type === 'input_text' && !isCodexInjected(string(b.text)))
           .map((b) => string(b.text))
-          .join('\n')
-          .trim();
+          .join('\n');
+        const typed = nonInjected.trim();
         if (typed || blocks.some((b) => b.type === 'input_image')) privateTurn = isPrivatePrompt(typed);
-        if (isCodexInjected(visible)) continue;
+        if (!typed && isCodexInjected(visible)) continue;
+        content = nonInjected;
       }
       if (acceptCwd && !acceptCwd(cwd)) continue;
       if (privateTurn) {
         skipped++;
         continue;
       }
-      const text = stripMemoryTags(stripSystemReminderBlocks(visible));
+      const text = stripMemoryTags(stripSystemReminderBlocks(content));
       const timestampMs = messageTime(row.timestamp);
       // Some native rollouts have no message ID. The dated, role-qualified full native message has a stable digest.
       const messageId =
