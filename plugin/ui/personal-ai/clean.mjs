@@ -74,9 +74,13 @@ function spans(t, ctx) {
   each(new RegExp(`\\b${D} (?:of )?${M}(?:,? ${Y})?\\b`, 'g'), (m, a, b) => put(a, b, m[2] ? `${full(m[1])} ${m[2]}` : full(m[1]), 'date'));
   each(/\b(?:(\d{1,2})[/.-]\d{1,2}[/.-]((?:19|20)?\d\d)|((?:19|20)\d\d)-(\d\d)-\d\d)\b/g, (m, a, b) => put(a, b, m[3] || (m[2].length === 4 ? m[2] : (+m[2] > 60 ? '19' : '20') + m[2]), 'date'));
   for (const [h, month] of Object.entries(HOLIDAYS)) each(new RegExp(`\\b${esc(h)}(?: (?:night|morning|day|eve))?,? ${Y}\\b`, 'gi'), (m, a, b) => put(a, b, `${month} ${m[1]}`, 'date'));
-  const T = '\\d{1,2}:\\d\\d(?: ?[AP]\\.?M\\.?)?|\\d{1,2} ?[AP]\\.?M\\b\\.?', part = x => { const h = parseInt(x) % 12 + (/p/i.test(x) ? 12 : 0); return h < 5 ? 'the middle of the night' : h < 12 ? 'the morning' : h < 17 ? 'the afternoon' : h < 21 ? 'the evening' : 'late evening'; };
-  each(new RegExp(`\\bbetween (?:${T}) and (${T})`, 'gi'), (m, a, b) => put(a, b, /p/i.test(m[1]) ? 'in one evening' : 'in one morning', 'date'));
-  each(new RegExp(`\\b((?:just )?(?:at|by|before|after|about|around) )?(${T})`, 'gi'), (m, a, b) => put(a, /\.$/.test(m[0]) && /^(?:$| [A-Z“])/.test(t.slice(b)) ? b - 1 : b, (m[1] ? 'in ' : '') + part(m[2]), 'date')); // a stop at the end of a sentence isn't part of "p.m."
+  const T = '\\d{1,2}:\\d\\d(?: ?[AP]\\.?M\\.?)?|\\d{1,2} ?[AP]\\.?M\\b\\.?';
+  const hour = x => { const n = parseInt(x, 10); return /[ap]/i.test(x) ? n % 12 + (/p/i.test(x) ? 12 : 0) : n % 24; };
+  const part = x => { const h = hour(x); return h < 5 ? 'the middle of the night' : h < 12 ? 'the morning' : h < 17 ? 'the afternoon' : h < 21 ? 'the evening' : 'late evening'; };
+  const range = x => { const h = hour(x); return h < 5 ? 'in the middle of the night' : h < 12 ? 'in one morning' : h < 17 ? 'in one afternoon' : 'in one evening'; };
+  const end = (m, b) => /\.$/.test(m[0]) && /^(?:$| [A-Z“])/.test(t.slice(b)) ? b - 1 : b; // a stop at the end of a sentence isn't part of "p.m."
+  each(new RegExp(`\\bbetween (?:${T}) and (${T})`, 'gi'), (m, a, b) => put(a, end(m, b), range(m[1]), 'date'));
+  each(new RegExp(`\\b((?:just )?(?:at|by|before|after|about|around) )?(${T})`, 'gi'), (m, a, b) => put(a, end(m, b), (m[1] ? 'in ' : '') + part(m[2]), 'date'));
   each(/\b(?:Mr|Mrs|Ms|Miss|Dr|Sir|Lady|Coach|Professor|Prof|Officer|Judge|Father|Sister|Rabbi|Pastor|Captain)\b\.? [A-ZÀ-Þ][\wÀ-ÿ-]+(?: [A-ZÀ-Þ][\wÀ-ÿ-]+)?/g, (m, a, b) => { const pet = ctx.cast.find(p => p.pet && m[0].split(' ').some(w => w.startsWith(p.find))); put(a, b, pet || 'someone', 'person'); });
   // People the owner has in me.md, then where someone works, then places
   const shout = t === t.toUpperCase() && /[A-Z]{3}/.test(t);
