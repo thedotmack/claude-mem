@@ -102,8 +102,8 @@ async function until(page: DevToolsPage, expression: string, what: string): Prom
   }
 }
 
-async function key(page: DevToolsPage, name: 'Enter' | ' ' | 'Escape' | 'ArrowDown') {
-  const codes = { Enter: ['Enter', 13], ' ': ['Space', 32], Escape: ['Escape', 27], ArrowDown: ['ArrowDown', 40] } as const;
+async function key(page: DevToolsPage, name: 'Enter' | ' ' | 'Escape' | 'ArrowDown' | 'End') {
+  const codes = { Enter: ['Enter', 13], ' ': ['Space', 32], Escape: ['Escape', 27], ArrowDown: ['ArrowDown', 40], End: ['End', 35] } as const;
   const [code, keyCode] = codes[name];
   await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: name, code, windowsVirtualKeyCode: keyCode, text: name === 'Enter' ? '\r' : name === ' ' ? ' ' : undefined });
   await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code, windowsVirtualKeyCode: keyCode });
@@ -219,6 +219,47 @@ const openRows = `[...document.querySelectorAll('.mem-record-row[aria-expanded="
       .toEqual({ words: 'All projects', name: 'Project All projects', label: 'absolute' });
   } finally { await close(opened); }
   // About 1s here (2026-11-29; the file's 5 tests take 5.0–5.3s); 90s for a slow CI runner.
+}, 90_000);
+
+(chromeExecutablePath ? it : it.skip)('the project picker lets a phone user find and tap a project', async () => {
+  let opened: Opened | undefined;
+  try {
+    opened = await openApp({ width: 390, height: 820 }, 'claude-mem-project-phone-');
+    const { page } = opened;
+    await page.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    // A DOM click would also select an option below the viewport.
+    const tap = async (selector: string) => {
+      const { x, y, reachable } = await page.evaluate(`(() => {
+        const target = document.querySelector(${JSON.stringify(selector)});
+        const rect = target.getBoundingClientRect();
+        const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+        return { x, y, reachable: target.contains(document.elementFromPoint(x, y)) };
+      })()`);
+      expect(reachable).toBe(true);
+      await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    const openPicker = async () => {
+      await tap('.project-picker-trigger');
+      await until(page, `document.activeElement === document.querySelector('.project-picker [role="combobox"]')`, 'the project search field');
+    };
+    await openPicker();
+    await page.send('Input.insertText', { text: 'acme' });
+    await until(page, `document.querySelector('.project-picker-option.active')?.dataset.value === '${PROJECT}'`, 'the matching project');
+    await tap('.project-picker-option.active');
+    await until(page, `document.querySelector('.project-picker-trigger').textContent === '${PROJECT}'`, 'the chosen project');
+
+    // In landscape the list must scroll far enough to expose the whole last option.
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 568, height: 320, deviceScaleFactor: 1, mobile: true });
+    opened.refreshProjects([PROJECT, ...Array.from({ length: 12 }, (_, i) => `other-${i}`)]);
+    const last = `document.querySelector('.project-picker-option[data-value="other-11"]')`;
+    await until(page, `!!${last}`, 'the longer project list');
+    await openPicker();
+    await key(page, 'End');
+    expect(await page.evaluate(`${last}.getBoundingClientRect().bottom`)).toBeLessThanOrEqual(320);
+    await tap('.project-picker-option.active');
+    await until(page, `document.querySelector('.project-picker-trigger').textContent === 'other-11'`, 'the last project');
+  } finally { await close(opened); }
 }, 90_000);
 
 (chromeExecutablePath ? it : it.skip)('the project picker keeps the highlighted project when the list reorders and shrinks', async () => {
