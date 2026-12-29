@@ -9,6 +9,7 @@ import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsMan
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { saveTranscriptText } from '../../../src/services/sqlite/transcript-segments.js';
 import { saveArchivedTurn } from '../../../src/services/sqlite/transcript-archive.js';
+import { listSourceObservationIds } from '../../../src/services/sqlite/transcript-meta.js';
 import { TitansBackfill, titansHistoryNotice } from '../../../src/services/history-import/titans-backfill.js';
 import { ObserverCoverageRoutes } from '../../../src/services/worker/http/routes/ObserverCoverageRoutes.js';
 import { SessionCompletionHandler } from '../../../src/services/worker/session/SessionCompletionHandler.js';
@@ -114,6 +115,49 @@ test('reads the entire archive across pages and preserves the middle of a long r
   expect(text).toBe('intermediate\n' + 'x'.repeat(13500) + 'CENTRE' + 'y'.repeat(13000) + 'end');
   expect(prompts.join('')).not.toContain('DO_NOT_SEND');
   expect(receipts()).toHaveLength(1);
+});
+
+// #8430: the count after the first finished session kept the worker from answering health checks.
+test('the count lets waiting requests in before a page of slow turns is done', async () => {
+  const turns = 40;
+  for (let n = 1; n <= turns; n++) add(n);
+  let read = 0;
+  const original = store.isBeforeSessionDeletion.bind(store);
+  store.isBeforeSessionDeletion = (...args) => {
+    read++;
+    const until = performance.now() + 10;
+    while (performance.now() < until) { /* a turn with a large archive */ }
+    return original(...args);
+  };
+  let readWhenRequestRan = 0;
+  setTimeout(() => { readWhenRequestRan = read; }, 1);
+  expect(await runner.run({ apply: false }, no)).toMatchObject({ scanned: turns, eligible: turns });
+  expect(readWhenRequestRan).toBeGreaterThan(0);
+  expect(readWhenRequestRan).toBeLessThan(turns);
+});
+
+test('the count never looks up observations a turn came from', async () => {
+  store.saveUserPrompt('host', 1, 'ask', sdk);
+  saveArchivedTurn(store.db, { sessionDbId: sdk, promptNumber: 1, events: [
+    { role: 'user', text: 'ask' }, { role: 'assistant', text: 'Understood' },
+  ] });
+  const queries: string[] = [];
+  const original = store.db.query.bind(store.db);
+  store.db.query = ((sql: string) => { queries.push(sql); return original(sql); }) as typeof store.db.query;
+  expect(await runner.run({ apply: false }, no)).toMatchObject({ eligible: 1 });
+  expect(queries.length).toBeGreaterThan(0);
+  expect(queries.filter(sql => /JOIN observations|transcript_meta/.test(sql))).toEqual([]);
+});
+
+test('observations of an archived turn are found by session, not by walking the project', () => {
+  saveArchivedTurn(store.db, { sessionDbId: sdk, promptNumber: 1, events: [{ role: 'user', text: 'ask' }] });
+  store.storeObservations('mem', 'Orchard', parseTitansReply(answer)!, null, 1);
+  let lookup = '';
+  const original = store.db.query.bind(store.db);
+  store.db.query = ((sql: string) => { if (sql.includes('JOIN observations')) lookup = sql; return original(sql); }) as typeof store.db.query;
+  expect(listSourceObservationIds(store.db, sdk, 1)).toEqual([1]); // The project still matches in any case.
+  const plan = original<{ detail: string }, [number, number]>('EXPLAIN QUERY PLAN ' + lookup).all(sdk, 1).map(row => row.detail).join('\n');
+  expect(plan).toContain('idx_observations_sdk_session');
 });
 
 test('a prompt recorded with the file open in VS Code gets its native reply, and only the typed words are observed', async () => {
