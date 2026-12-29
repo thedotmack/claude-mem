@@ -242,6 +242,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   google_oauth_token: (t) => t.includes('ya29.'),
   google_oauth_secret: (t) => t.includes('GOCSPX-'),
   duffel_token: (t) => t.includes('duffel_'),
+  mapbox_token: (t) => t.includes('sk.eyJ') || t.includes('tk.eyJ'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
   apify_token: (t) => t.includes('apify_api_'),
@@ -430,6 +431,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // in Gitleaks `duffel-api-token`), which DUFFEL_ACCESS_TOKEN lines and
   // `Authorization: Bearer` headers print.
   { name: 'duffel_token', regex: /\bduffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g },
+  // Mapbox secret (`sk.`) and temporary (`tk.`) access tokens: a base64url JSON
+  // payload starting `eyJ`, a `.`, and a signature. MAPBOX_ACCESS_TOKEN lines,
+  // `mapboxgl.accessToken` and `?access_token=` URLs print them. Public `pk.`
+  // tokens are meant to ship in browser code, so they stay readable.
+  { name: 'mapbox_token',    regex: /\b(?:sk|tk)\.eyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}(?![\w.-])/g },
   // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
   // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
   // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
