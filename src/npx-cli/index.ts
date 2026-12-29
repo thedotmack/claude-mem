@@ -159,8 +159,8 @@ function parseInstallOptions(argv: string[]): InstallOptions {
   const flag = (name: string): string | undefined =>
     typeof values[name] === 'string' ? (values[name] as string) : undefined;
   const provider = flag('provider');
-  if (provider !== undefined && provider !== 'claude' && provider !== 'codex' && provider !== 'gemini' && provider !== 'openrouter' && provider !== 'host') {
-    console.error(`Unknown --provider: ${provider}. Allowed: claude, codex, gemini, openrouter, host`);
+  if (provider !== undefined && provider !== 'claude' && provider !== 'codex' && provider !== 'agy-cli' && provider !== 'gemini' && provider !== 'openrouter' && provider !== 'host') {
+    console.error(`Unknown --provider: ${provider}. Allowed: claude, codex, agy-cli, gemini, openrouter, host`);
     process.exit(1);
   }
   const runtime = flag('runtime');

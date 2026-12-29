@@ -2,7 +2,7 @@ import type { SettingsDefaults } from './SettingsDefaultsManager.js';
 import { parseContextCountValue } from './context-count.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs } from './search-settings.js';
 import {
-  CLAUDE_EFFORTS, CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
+  AGY_CLI_EFFORTS, CLAUDE_EFFORTS, CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
   CLAUDE_AUTH_METHODS, QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type ClaudeAuthMethod, type SelectableProvider,
 } from '../ui/provider-options.js';
 import { WORK_VIEW_AGENT_OPTIONS } from './work-view-agent-options.js';
@@ -46,6 +46,7 @@ export const PROVIDER_LABELS: Record<SelectableProvider, string> = {
   openrouter: 'OpenRouter / claude-mem observer',
   codex: 'Codex (uses your ChatGPT subscription)',
   'openai-compatible': 'OpenAI-compatible endpoint',
+  'agy-cli': 'Antigravity CLI (local agy login)',
 };
 
 const claudeAuthLabels: Record<ClaudeAuthMethod, string> = {
@@ -118,7 +119,7 @@ export const SETTINGS_SCHEMA = {
   CLAUDE_MEM_OBSERVER_ENABLED: field('record-and-summarize', 'Memory capture',
     'Generate new observations and session summaries with the selected AI provider. Turn this off to stop those capture calls; existing memories, search, and SessionStart context remain available.', boolean),
   CLAUDE_MEM_PROVIDER: field('record-and-summarize', 'AI Provider',
-    'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint', { kind: 'select', options: SELECTABLE_PROVIDERS.map(value => ({ value, label: PROVIDER_LABELS[value] })) }),
+    'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), Antigravity CLI (local agy login), or any OpenAI-compatible endpoint', { kind: 'select', options: SELECTABLE_PROVIDERS.map(value => ({ value, label: PROVIDER_LABELS[value] })) }),
   CLAUDE_MEM_PROVIDER_BY_SOURCE: field('record-and-summarize', "Provider by source",
     "Map session sources to providers in JSON. Leave blank to use the selected provider for every source.", text),
   CLAUDE_MEM_MODEL: field('record-and-summarize', 'Claude Model',
@@ -131,6 +132,10 @@ export const SETTINGS_SCHEMA = {
     'Optional model available through your Codex subscription; leave empty for the Codex default. Run codex login before starting the worker.', text, { visibleFor: ['codex'] }),
   CLAUDE_MEM_CODEX_REASONING_EFFORT: field('record-and-summarize', "Codex reasoning effort",
     "Choose how much reasoning Codex uses. Leave blank for its default.", { kind: 'select', options: efforts(CODEX_REASONING_EFFORTS, 'Default') }, { visibleFor: ['codex'] }),
+  CLAUDE_MEM_AGY_CLI_MODEL: field('record-and-summarize', 'Antigravity CLI Model',
+    'Optional model available through your Antigravity CLI login; leave empty for the agy CLI default. Run agy login before starting the worker.', text, { visibleFor: ['agy-cli'] }),
+  CLAUDE_MEM_AGY_CLI_REASONING_EFFORT: field('record-and-summarize', 'Antigravity CLI effort',
+    'Choose how much reasoning Antigravity CLI uses (--effort). Leave blank for its default.', { kind: 'select', options: efforts(AGY_CLI_EFFORTS, 'Default') }, { visibleFor: ['agy-cli'] }),
   CLAUDE_MEM_GEMINI_API_KEY: field('record-and-summarize', "Gemini API Key",
     "Your Google AI Studio API key (or set GEMINI_API_KEY env var)", secret, { visibleFor: ['gemini'], secret: true }),
   CLAUDE_MEM_GEMINI_MODEL: field('record-and-summarize', 'Gemini Model',
@@ -235,6 +240,8 @@ export const SETTINGS_SCHEMA = {
     "Path to the Claude Code executable.", readonly, operational),
   CLAUDE_MEM_CODEX_PATH: field('advanced', "Codex executable",
     "Path to the Codex executable.", readonly, operational),
+  CLAUDE_MEM_AGY_CLI_PATH: field('advanced', "Antigravity CLI executable",
+    "Path to the Antigravity CLI (agy) executable.", readonly, operational),
 } satisfies Partial<Record<keyof SettingsDefaults, SettingDefinition>>;
 
 export type SettingKey = keyof typeof SETTINGS_SCHEMA;

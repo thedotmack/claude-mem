@@ -45,8 +45,15 @@ import { isOpenRouterAvailable, isOpenRouterSelected, resolveOpenRouterConfig } 
 import { isOpenAICompatAvailable, isOpenAICompatSelected, resolveScopeOpenAICompatConfig } from './OpenAICompatProvider.js';
 import { buildFailoverScopeFingerprint } from './openai-compat-failover.js';
 import { hasCodexChatGptLogin } from './CodexAppServerClient.js';
-import { CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS, getDependencyStatus, isDependencyStatusInCooldown } from '../../shared/dependency-health.js';
+import {
+  AGY_CLI_SETUP_RECHECK_COOLDOWN_MS,
+  CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS,
+  getDependencyStatus,
+  isDependencyStatusInCooldown,
+} from '../../shared/dependency-health.js';
 import { isCodexSelected } from './CodexProvider.js';
+import { isAgyCliSelected } from './AgyCliProvider.js';
+import { isAgyCliExecutableAvailable } from './agy-executable.js';
 import { isClassified, type ClassifiedProviderError } from './provider-errors.js';
 import { canClaudeServeAsFallback, claudeQuotaStandIn } from '../../shared/claude-fallback-readiness.js';
 import {
@@ -179,6 +186,12 @@ function isFallbackAvailable(provider: QuotaFallbackProvider, sessionModel?: str
       const setup = getDependencyStatus('codex_cli');
       return (!setup || !isDependencyStatusInCooldown(setup, CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS))
         && hasCodexChatGptLogin();
+    }
+    case 'agy-cli': {
+      const setup = getDependencyStatus('agy_cli');
+      const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
+      return (!setup || !isDependencyStatusInCooldown(setup, AGY_CLI_SETUP_RECHECK_COOLDOWN_MS))
+        && isAgyCliExecutableAvailable(settings.CLAUDE_MEM_AGY_CLI_PATH);
     }
     case 'gemini': return isGeminiAvailable();
     case 'openai-compatible': return isOpenAICompatAvailable(paths.settings(), sessionModel);
@@ -476,6 +489,7 @@ function quotaProviderDisplayName(provider: string, settings: SettingsDefaults, 
     case 'openrouter': return isCmemGatewayUrl(resolveOpenRouterConfig().apiUrl) ? 'cmem.ai' : 'OpenRouter';
     case 'gemini': return 'Gemini';
     case 'codex': return 'Codex (your ChatGPT subscription)';
+    case 'agy-cli': return 'Antigravity CLI';
     case 'openai-compatible': {
       const preset = resolveOpenAICompatPreset(settings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
       return preset.id === 'custom' ? 'your OpenAI-compatible endpoint' : preset.label;
@@ -507,7 +521,7 @@ const quotaNoticeResolution: QuotaFallbackResolver = (held, nowMs, activeHolds) 
   if (primaries.size > 1) return quotaServingProvider(held, nowMs);
   const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
   const selected = settings.CLAUDE_MEM_PROVIDER;
-  const main = (['claude', 'gemini', 'openrouter', 'codex', 'openai-compatible'] as string[]).includes(selected)
+  const main = (SELECTABLE_PROVIDERS as readonly string[]).includes(selected)
     ? selected : 'claude';
   const backup = readQuotaFallbackProvider();
   // Where main's runs actually go: Claude while cmem.ai's trial-expiry
@@ -632,12 +646,13 @@ export function selectProviderForGenerator(
 function globalPrimary(sessionModel?: string): SelectableProvider {
   if (isCodexSelected()) return 'codex';
   if (isOpenRouterSelected() && isOpenRouterAvailable()) return 'openrouter';
+  if (isAgyCliSelected()) return 'agy-cli';
   if (isGeminiSelected() && isGeminiAvailable()) return 'gemini';
   if (isOpenAICompatSelected() && isOpenAICompatAvailable(paths.settings(), sessionModel)) return 'openai-compatible';
   return 'claude';
 }
 
-/** Whether `provider` has what it needs to be a primary (claude and codex have no key to check). */
+/** Whether `provider` has what it needs to be a primary (claude, codex, and agy-cli have no key to check). */
 function isProviderConfigured(provider: SelectableProvider, sessionModel?: string): boolean {
   switch (provider) {
     case 'openrouter': return isOpenRouterAvailable();
@@ -645,6 +660,7 @@ function isProviderConfigured(provider: SelectableProvider, sessionModel?: strin
     case 'openai-compatible': return isOpenAICompatAvailable(paths.settings(), sessionModel);
     case 'claude':
     case 'codex':
+    case 'agy-cli':
       return true;
   }
 }

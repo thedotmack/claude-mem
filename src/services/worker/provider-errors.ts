@@ -33,6 +33,12 @@ export const CODEX_COOLDOWN_REFUSAL_CODE = 'codex_cooldown_active';
 /** Local login missing. Keep the Codex setup recheck, but never replay its inputs. */
 export const CODEX_LOGIN_REQUIRED_CODE = 'codex_login_required';
 
+/** Antigravity CLI request withheld because the agy-cli breaker or agy_cli setup gate is armed. */
+export const AGY_COOLDOWN_REFUSAL_CODE = 'agy_cooldown_active';
+
+/** Local Antigravity CLI login missing. Keep the setup recheck, but discard pending inputs. */
+export const AGY_LOGIN_REQUIRED_CODE = 'agy_login_required';
+
 /**
  * `code` on an auth_invalid read from an app-server exit's stderr rather than a
  * provider reply. observer-health compares the literal to soften its warning.

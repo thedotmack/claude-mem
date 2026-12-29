@@ -7,6 +7,7 @@ import type { GeminiProvider } from '../GeminiProvider.js';
 import type { OpenRouterProvider } from '../OpenRouterProvider.js';
 import { getLastSessionHostCwd, type OpenAICompatProvider } from '../OpenAICompatProvider.js';
 import type { CodexProvider } from '../CodexProvider.js';
+import type { AgyCliProvider } from '../AgyCliProvider.js';
 import type { SessionCompletionHandler } from './SessionCompletionHandler.js';
 import {
   recordCmemFallbackIfEligible,
@@ -37,7 +38,9 @@ import {
 import { MACOS_CONNECTION_LOST_REASON, MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX } from '../../../shared/oauth-token.js';
 import { explainQuotaAbort, globalRateLimitStore } from '../RateLimitStore.js';
 import {
+  AGY_CLI_SETUP_REMEDIATION,
   CODEX_CLI_SETUP_REMEDIATION,
+  recordAgyCliSetupRequired,
   recordClaudeSetupRequired,
   recordCodexCliSetupRequired,
 } from '../../../shared/dependency-health.js';
@@ -65,6 +68,8 @@ function scopeContextOf(session: ActiveSession): ProviderScopeContext {
   };
 }
 import {
+  AGY_COOLDOWN_REFUSAL_CODE,
+  AGY_LOGIN_REQUIRED_CODE,
   CmemAllowanceExhaustedError,
   CODEX_COOLDOWN_REFUSAL_CODE,
   CODEX_LOGIN_REQUIRED_CODE,
@@ -84,6 +89,8 @@ export interface GeneratorRunnerDependencies {
   codexAgent?: CodexProvider;
   /** Absent only in harnesses that never select openai-compatible. */
   openAICompatAgent?: OpenAICompatProvider;
+  /** Absent only in harnesses that never select Antigravity CLI. */
+  agyCliAgent?: AgyCliProvider;
   workerService: WorkerService;
   completionHandler: SessionCompletionHandler;
   ensureGeneratorRunning: (sessionDbId: number, source: string) => Promise<void>;
@@ -173,7 +180,7 @@ export async function startGeneratorWithProvider(
   deps: GeneratorRunnerDependencies,
   options?: { disableResume?: boolean },
 ): Promise<void> {
-  const { sessionManager, sdkAgent, geminiAgent, openRouterAgent, codexAgent, openAICompatAgent, workerService,
+  const { sessionManager, sdkAgent, geminiAgent, openRouterAgent, codexAgent, openAICompatAgent, agyCliAgent, workerService,
     completionHandler, ensureGeneratorRunning, maybeSelfHealStaleClaudeSpawn } = deps;
   if (!session) return;
   const disableResume = Boolean(options?.disableResume || session.isTransientRecovery);
@@ -205,22 +212,26 @@ export async function startGeneratorWithProvider(
 
   const agent = provider === 'codex'
     ? codexAgent
-    : provider === 'openrouter'
-      ? openRouterAgent
-      : provider === 'gemini'
-        ? geminiAgent
-        : provider === 'openai-compatible'
-          ? openAICompatAgent
-          : sdkAgent;
+    : provider === 'agy-cli'
+      ? agyCliAgent
+      : provider === 'openrouter'
+        ? openRouterAgent
+        : provider === 'gemini'
+          ? geminiAgent
+          : provider === 'openai-compatible'
+            ? openAICompatAgent
+            : sdkAgent;
   const agentName = provider === 'codex'
     ? 'Codex'
-    : provider === 'openrouter'
-      ? 'OpenRouter'
-      : provider === 'gemini'
-        ? 'Gemini'
-        : provider === 'openai-compatible'
-          ? 'OpenAI-compatible'
-          : 'Claude SDK';
+    : provider === 'agy-cli'
+      ? 'Antigravity CLI'
+      : provider === 'openrouter'
+        ? 'OpenRouter'
+        : provider === 'gemini'
+          ? 'Gemini'
+          : provider === 'openai-compatible'
+            ? 'OpenAI-compatible'
+            : 'Claude SDK';
   if (!agent) throw new Error(`${agentName} provider is not configured`);
 
   const actualQueueDepth = session.transientMessageSource
@@ -316,6 +327,32 @@ export async function startGeneratorWithProvider(
           });
         }
         logger.warn('SESSION', 'Codex generator requires setup; future Codex starts will be skipped until repaired', {
+          sessionId: session.sessionDbId,
+          provider,
+          error: error.message,
+        });
+        return;
+      }
+      if (provider === 'agy-cli' && isClassified(error) && error.kind === 'setup_required') {
+        const loginRequired = error.code === AGY_LOGIN_REQUIRED_CODE;
+        if (loginRequired) {
+          session.abortReason = `auth:${AGY_LOGIN_REQUIRED_CODE}`;
+        } else {
+          skipGeneratorExitFinalization = true;
+          session.pausedReason = 'setup_required';
+        }
+        if (disableResume) session.recoveryFailureReason = 'setup_required';
+        if (error.code !== AGY_COOLDOWN_REFUSAL_CODE) {
+          if (!loginRequired) recordSetupFailure();
+          recordAgyCliSetupRequired(error.message, error.action, loginRequired);
+          recordObserverFailure(provider, {
+            message: error.message,
+            kind: error.kind,
+            code: error.code,
+            action: error.action ?? AGY_CLI_SETUP_REMEDIATION,
+          });
+        }
+        logger.warn('SESSION', 'Antigravity CLI generator requires setup; future agy-cli starts will be skipped until repaired', {
           sessionId: session.sessionDbId,
           provider,
           error: error.message,

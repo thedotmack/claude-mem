@@ -2,7 +2,7 @@ import { executableFingerprint } from './executable-fingerprint.js';
 
 export type DependencyStatusKind = 'setup_required';
 
-export type DependencyName = 'claude_cli' | 'codex_cli' | 'observer_dir';
+export type DependencyName = 'claude_cli' | 'codex_cli' | 'agy_cli' | 'observer_dir';
 
 /**
  * The one kind of status each dependency reports, and the words a person reads
@@ -17,6 +17,7 @@ export const DEPENDENCY_STATUS_LABELS: Record<DependencyName, {
 }> = {
   claude_cli: { kind: 'setup_required', statusCommandHint: 'Claude CLI setup required', doctorCheckName: 'Claude CLI setup' },
   codex_cli: { kind: 'setup_required', statusCommandHint: 'Codex CLI setup required', doctorCheckName: 'Codex CLI setup' },
+  agy_cli: { kind: 'setup_required', statusCommandHint: 'Antigravity CLI setup required', doctorCheckName: 'Antigravity CLI setup' },
   observer_dir: { kind: 'setup_required', statusCommandHint: 'Observer data directory setup required', doctorCheckName: 'Observer data directory' },
 };
 
@@ -78,6 +79,12 @@ export const CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS = 5 * 60_000;
 export const CODEX_CLI_SETUP_REMEDIATION =
   'Install the Codex CLI and run `codex login` with your ChatGPT account as the user running claude-mem, ' +
   'or set CLAUDE_MEM_CODEX_PATH in ~/.claude-mem/settings.json. Codex starts check again every 5 minutes.';
+
+export const AGY_CLI_SETUP_RECHECK_COOLDOWN_MS = 5 * 60_000;
+
+export const AGY_CLI_SETUP_REMEDIATION =
+  'Install the Antigravity CLI (`agy`) and run `agy login` as the user running claude-mem, ' +
+  'or set CLAUDE_MEM_AGY_CLI_PATH in ~/.claude-mem/settings.json. Antigravity CLI starts check again every 5 minutes.';
 
 export const OBSERVER_DIR_SETUP_REMEDIATION =
   'Make the claude-mem data directory (CLAUDE_MEM_DATA_DIR, ~/.claude-mem by default) a writable directory: ' +
@@ -157,6 +164,16 @@ export function recordCodexCliSetupRequired(
   loginRequired = false,
 ): DependencyStatus {
   const status = recordDependencyStatus('codex_cli', 'setup_required', message, remediation);
+  if (loginRequired) status.loginRequired = true;
+  return status;
+}
+
+export function recordAgyCliSetupRequired(
+  message: string,
+  remediation: string = AGY_CLI_SETUP_REMEDIATION,
+  loginRequired = false,
+): DependencyStatus {
+  const status = recordDependencyStatus('agy_cli', 'setup_required', message, remediation);
   if (loginRequired) status.loginRequired = true;
   return status;
 }

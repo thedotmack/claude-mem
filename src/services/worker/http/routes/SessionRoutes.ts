@@ -13,6 +13,7 @@ import { GeminiProvider } from '../../GeminiProvider.js';
 import { OpenRouterProvider } from '../../OpenRouterProvider.js';
 import { OpenAICompatProvider, getLastSessionHostCwd } from '../../OpenAICompatProvider.js';
 import type { CodexProvider } from '../../CodexProvider.js';
+import type { AgyCliProvider } from '../../AgyCliProvider.js';
 import { claudeQuotaStandIn } from '../../../../shared/claude-fallback-readiness.js';
 import { getSelectedProvider, recordCmemFallbackIfEligible, releaseCmemGatewayProbe, selectProviderForGenerator, type SelectableProvider } from '../../provider-dispatch.js';
 import type { WorkerService } from '../../../worker-service.js';
@@ -30,6 +31,7 @@ import { isSimpleTierMessage, namesSameClaudeModel } from '../../session/tier-ro
 import { resolveTierAlias } from '../../model-aliases.js';
 import { runThenExitWorkerProcess } from '../../../server/exitWorkerProcess.js';
 import {
+  AGY_CLI_SETUP_RECHECK_COOLDOWN_MS,
   CLAUDE_CLI_SETUP_RECHECK_COOLDOWN_MS,
   CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS,
   clearDependencyStatus,
@@ -111,6 +113,7 @@ export class SessionRoutes extends BaseRouteHandler {
     private codexAgent?: CodexProvider,
     // After codexAgent, so every existing positional caller keeps its argument order.
     private openAICompatAgent?: OpenAICompatProvider,
+    private agyCliAgent?: AgyCliProvider,
   ) {
     super();
     this.sessionManager.setTelegramWrapupFormatter?.(this.formatTelegramWrapup);
@@ -199,6 +202,11 @@ export class SessionRoutes extends BaseRouteHandler {
           return await this.codexAgent.observeConversation(
             input, activeModelId === 'codex-default' ? undefined : activeModelId,
           );
+        case 'agy-cli':
+          if (!this.agyCliAgent) throw new Error('Antigravity CLI provider is not available');
+          return await this.agyCliAgent.observeConversation(
+            input, activeModelId === 'agy-default' ? undefined : activeModelId,
+          );
         case 'gemini':
           return await this.geminiAgent.observeConversation(input, activeModelId);
         case 'openrouter':
@@ -228,6 +236,11 @@ export class SessionRoutes extends BaseRouteHandler {
           if (!this.codexAgent) throw new Error('Codex provider is not available');
           return await this.codexAgent.formatTelegramWrapup(
             input, activeModelId === 'codex-default' ? undefined : activeModelId,
+          );
+        case 'agy-cli':
+          if (!this.agyCliAgent) throw new Error('Antigravity CLI provider is not available');
+          return await this.agyCliAgent.formatTelegramWrapup(
+            input, activeModelId === 'agy-default' ? undefined : activeModelId,
           );
         case 'gemini':
           return await this.geminiAgent.formatTelegramWrapup(input, activeModelId);
@@ -637,6 +650,23 @@ export class SessionRoutes extends BaseRouteHandler {
         if (codexStatus) clearDependencyStatus('codex_cli');
       }
 
+      if (selectedProvider === 'agy-cli') {
+        const agyStatus = getDependencyStatus('agy_cli');
+        if (agyStatus && isDependencyStatusInCooldown(agyStatus, AGY_CLI_SETUP_RECHECK_COOLDOWN_MS)) {
+          releaseCmemGatewayProbe(gatewayProbeClaimId);
+          if (agyStatus.loginRequired) {
+            this.discardOnProviderHold(session, 'auth');
+          }
+          logger.warn('SESSION', 'Skipping Antigravity CLI generator start until setup is repaired', {
+            sessionId: sessionDbId,
+            source,
+            message: agyStatus.message,
+          });
+          return;
+        }
+        if (agyStatus) clearDependencyStatus('agy_cli');
+      }
+
       // Quota breaker (#3634). Without this, an exhausted allowance produced one
       // doomed request per captured tool call for the rest of the billing cycle:
       // the generator exits on the refusal, and the next observation starts a
@@ -731,6 +761,7 @@ export class SessionRoutes extends BaseRouteHandler {
       openRouterAgent: this.openRouterAgent,
       codexAgent: this.codexAgent,
       openAICompatAgent: this.openAICompatAgent,
+      agyCliAgent: this.agyCliAgent,
       workerService: this.workerService,
       completionHandler: this.completionHandler,
       ensureGeneratorRunning: (id, trigger) => this.ensureGeneratorRunning(id, trigger),

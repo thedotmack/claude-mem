@@ -1,0 +1,76 @@
+---
+title: "Antigravity CLI Provider (agy-cli)"
+description: "Run observation extraction through your local authenticated Antigravity CLI (`agy`) without an API key"
+---
+
+# Antigravity CLI Provider (`agy-cli`)
+
+Claude-mem can run observation extraction and session summarization through a
+locally installed, authenticated [Antigravity CLI](https://antigravity.google/docs/cli/reference)
+(`agy`) using headless NDJSON streaming (`--input-format stream-json --output-format stream-json`).
+
+No API key is required — authentication stays inside your existing `agy login`
+session.
+
+## Quick start
+
+<Steps>
+<Step title="Install and sign in to Antigravity CLI">
+Verify that `agy` is installed and authenticated as the user running the
+claude-mem worker:
+
+```bash
+agy login --status
+```
+
+If you are not signed in yet, run `agy login`.
+</Step>
+
+<Step title="Select the agy-cli provider">
+Set `CLAUDE_MEM_PROVIDER` to `agy-cli` in `~/.claude-mem/settings.json`:
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "agy-cli",
+  "CLAUDE_MEM_AGY_CLI_MODEL": "",
+  "CLAUDE_MEM_AGY_CLI_REASONING_EFFORT": ""
+}
+```
+
+Or run the installer with `--provider agy-cli`:
+
+```bash
+npx claude-mem install --provider agy-cli
+```
+</Step>
+
+<Step title="Restart the worker">
+```bash
+npx claude-mem restart
+```
+</Step>
+</Steps>
+
+## Settings
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `CLAUDE_MEM_PROVIDER` | `claude` | Set to `agy-cli` to use the local Antigravity CLI. |
+| `CLAUDE_MEM_AGY_CLI_MODEL` | `""` | Optional model ID passed via `--model` (e.g., `gemini-helium-low`). Leave empty for the `agy` CLI default. |
+| `CLAUDE_MEM_AGY_CLI_REASONING_EFFORT` | `""` | Optional effort level passed via `--effort` (`none`, `low`, `medium`, `high`, `xhigh`, `max`). Leave empty for the CLI default. |
+| `CLAUDE_MEM_AGY_CLI_PATH` | `"agy"` | Path to the `agy` executable. **File or environment only** (never writable via the HTTP settings API or viewer). On POSIX, bare `agy` searches `PATH` plus `~/.local/bin/agy`, `/opt/homebrew/bin/agy`, `/usr/local/bin/agy`, and `/home/linuxbrew/.linuxbrew/bin/agy`. |
+| `CLAUDE_MEM_AGY_CLI_MAX_CONCURRENT_AGENTS` | `"2"` | Maximum concurrent `agy` observer subprocesses (1–8). |
+
+## Isolation and safety
+
+Each observer turn spawns `agy` inside a fresh empty temporary directory under
+`~/.claude-mem/observer-sessions/agy-cli/` with:
+
+- Prompt delivered strictly via **stdin** NDJSON (`{"event":"user",...}`), never on the command line.
+- `--disable-slash-commands --no-server` and a temporary `0600` `--settings` file setting `"toolPermission": "strict"`, `"disableSlashCommands": true`, and explicit tool denials.
+- Sanitized environment (`sanitizeEnv`) with `CLAUDE_MEM_DISABLE_TOOL_HOOKS=1`, `CLAUDE_MEM_DISABLE_OBSERVATION=1`, and `CLAUDE_MEM_DISABLE_SUMMARY=1` so recursive hooks never fire.
+- Bounded per-turn deadline (`CLAUDE_MEM_LLM_TIMEOUT_MS`) and clean process-tree teardown on timeout or abort.
+
+When `CLAUDE_MEM_PROVIDER` is set to `agy-cli` and `agy` is missing or logged
+out, claude-mem pauses `agy-cli` starts behind the `agy_cli` setup gate rather
+than silently falling through to Claude.

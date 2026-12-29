@@ -319,6 +319,10 @@ export interface SettingsDefaults {
   CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: string;
   CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE: string;
   CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: string;
+  CLAUDE_MEM_AGY_CLI_MODEL: string;
+  CLAUDE_MEM_AGY_CLI_PATH: string;
+  CLAUDE_MEM_AGY_CLI_REASONING_EFFORT: string;
+  CLAUDE_MEM_AGY_CLI_MAX_CONCURRENT_AGENTS: string;
   CLAUDE_MEM_CLAUDE_AUTH_METHOD: string;  
   CLAUDE_MEM_GEMINI_API_KEY: string;
   CLAUDE_MEM_GEMINI_API_KEYS: string;
@@ -732,6 +736,10 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: '0',  // 0 keeps field compression unchanged at every queue depth.
     CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: '8',
     CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: '32000',
+    CLAUDE_MEM_AGY_CLI_MODEL: '', // Empty uses the Antigravity CLI default model.
+    CLAUDE_MEM_AGY_CLI_PATH: 'agy',
+    CLAUDE_MEM_AGY_CLI_REASONING_EFFORT: '',
+    CLAUDE_MEM_AGY_CLI_MAX_CONCURRENT_AGENTS: '2',
     CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per Claude observer prompt (1-32). 1 = one event per prompt.
     CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription',  // Default to logged-in Claude SDK auth (not API key)
     CLAUDE_MEM_GEMINI_API_KEY: '',  // Empty by default, can be set via UI or env

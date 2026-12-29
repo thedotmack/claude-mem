@@ -5,6 +5,7 @@ import type { PaidSendBudget } from './worker/paid-send-budget.js';
 import type { TransientRecoveryMessageSource } from './worker/session/TransientRecoveryQueue.js';
 import type { ClaudeCredential } from '../shared/quota-cooldown.js';
 import type { MediaAttachmentRef, MediaFailureDescriptor } from '../shared/media-contract.js';
+import type { SelectableProvider } from '../ui/provider-options.js';
 
 export interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -35,7 +36,7 @@ export interface ActiveSession {
   earliestPendingTimestamp: number | null;  
   claimedMessageIds: number[];
   conversationHistory: ConversationMessage[];  
-  currentProvider: 'claude' | 'gemini' | 'openrouter' | 'codex' | 'openai-compatible' | null;
+  currentProvider: SelectableProvider | null;
   /**
    * Claude account (config-dir profile key) the latest Claude generator was
    * spawned under. Its env, and so its billing account, is fixed at spawn, so
@@ -65,7 +66,7 @@ export interface ActiveSession {
    * (the provider fallback), else null/undefined. A stand-in that is refused
    * must not strand the work: the primary takes it back once it recovers.
    */
-  fallbackFrom?: 'claude' | 'gemini' | 'openrouter' | 'codex' | 'openai-compatible' | null;
+  fallbackFrom?: SelectableProvider | null;
   consecutiveRestarts: number;
   /**
    * Rejected replies (neither observation/summary XML nor the

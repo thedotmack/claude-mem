@@ -1,4 +1,4 @@
-export const SELECTABLE_PROVIDERS = ['claude', 'gemini', 'openrouter', 'codex', 'openai-compatible'] as const;
+export const SELECTABLE_PROVIDERS = ['claude', 'gemini', 'openrouter', 'codex', 'openai-compatible', 'agy-cli'] as const;
 export type SelectableProvider = typeof SELECTABLE_PROVIDERS[number];
 
 /** Valid values of CLAUDE_MEM_CLAUDE_AUTH_METHOD. */
@@ -28,6 +28,14 @@ export const CODEX_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'hig
 
 export function isCodexReasoningEffort(value: string): boolean {
   return (CODEX_REASONING_EFFORTS as readonly string[]).includes(value);
+}
+
+/** Effort levels Antigravity CLI's `--effort` flag accepts. */
+export const AGY_CLI_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type AgyCliEffort = typeof AGY_CLI_EFFORTS[number];
+
+export function isAgyCliEffort(value: string): boolean {
+  return (AGY_CLI_EFFORTS as readonly string[]).includes(value);
 }
 
 /** Effort levels Claude Code's --effort takes (the Agent SDK's EffortLevel). A model may serve fewer. */
