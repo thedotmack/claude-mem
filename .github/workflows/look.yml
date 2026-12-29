@@ -1,7 +1,7 @@
-name: Install 18.1.0 from npm on clean machines
+name: An 18.0.1 install moves itself to 18.1.0
 on:
   push:
-    branches: ['tmp/install-18.1.0']
+    branches: ['tmp/update-18.1.0']
 permissions:
   contents: write
 jobs:
@@ -12,42 +12,39 @@ jobs:
       matrix:
         os: [macos-15, windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       CLAUDE_MEM_TELEMETRY: '0'
       DO_NOT_TRACK: '1'
-      CLAUDE_MEM_WORKER_PORT: '39777'
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
       - run: |
-          mkdir -p shots; set +e; go() {
-          W="$PWD"; mkdir -p "$HOME/empty"; cd "$HOME/empty"
-          T="${RUNNER_TEMP//\\//}/look"; export CLAUDE_MEM_PERSONAL_AI_DIR="$T/me"; mkdir -p "$T"
-          C="npx --yes claude-mem@18.1.0"
-          echo "LATEST $(npm view claude-mem@latest version)"
-          $C install --ide claude-code --provider claude < /dev/null 2>&1 | tail -25; echo "INSTALL EXIT ${PIPESTATUS[0]}"
-          export PATH="$HOME/.bun/bin:$PATH"; which bun || echo "bun not on PATH"
-          echo "VERSION $($C --version < /dev/null)"
-          (cd "$W" && bun .look/folder.mjs)
-          $C me film start missing-sock < /dev/null; echo "FILM START $?"
-          $C me film look missing-sock hook,sundays < /dev/null; echo "FILM LOOK $?"
-          cp "$T/me/films/missing-sock/look.png" "$W/shots/look.png"
-          $C start < /dev/null 2>&1 | tail -3
-          for i in $(seq 1 60); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "READY after ${i}s"
-          for p in api/health me api/me/state; do echo "$p $(curl -s -o o.txt -w '%{http_code}' http://localhost:39777/$p) $(head -c 200 o.txt | tr '\n' ' ')"; done
-          cd "$W"; export F="npx --yes claude-mem@18.1.0"
-          time $F me film make missing-sock < /dev/null; echo "FILM MAKE $?"
-          bun .look/film.mjs shots chrome 1280 860
-          ls -la "$T/me/films"; curl -s -o /dev/null -w 'FILM ROUTE %{http_code} %{size_download} %{content_type}\n' http://localhost:39777/api/me/films/missing-sock
-          find "$HOME/.claude" -maxdepth 9 -path '*skills/me/film.md' 2>/dev/null
-          }; go 2>&1 | tee shots/log.txt; exit 0
+          mkdir -p "$HOME/empty" "$HOME/out/shots"; cd "$HOME/empty"; set +e; go() {
+          D="$HOME/.claude-mem"
+          for i in $(seq 1 20); do curl -s https://raw.githubusercontent.com/thedotmack/claude-mem/main/releases/promoted-release.json | tr -d '\n ' | tee sw.txt; echo; grep -q 18.1.0 sw.txt && break; sleep 20; done
+          npx --yes claude-mem@18.0.1 install --ide claude-code --provider claude < /dev/null 2>&1 | grep -E "Version|successfully|rror"; echo "INSTALL EXIT ${PIPESTATUS[0]}"
+          npx --yes claude-mem@18.0.1 start < /dev/null 2>&1 | tail -2; sleep 5
+          port() { node -e "try{console.log(JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.claude-mem/worker.pid','utf8')).port)}catch{console.log(37777)}"; }
+          ver() { curl -s -m 5 "http://127.0.0.1:$(port)/api/health" | grep -o '"version":"[^"]*"'; }
+          echo "BEFORE $(ver)"; ls "$D"
+          for i in $(seq 1 48); do sleep 15; v=$(ver); [ "$v" != "$last" ] && echo "after $((i*15))s: ${v:-no worker}"; last="$v"; echo "$v" | grep -q 18.1.0 && break; done
+          sleep 20
+          echo "AFTER $(ver)"
+          for p in me api/me/state api/readiness; do echo "$p $(curl -s -o o.txt -w '%{http_code}' "http://127.0.0.1:$(port)/$p")"; done
+          ls "$HOME/.claude/plugins/cache/thedotmack/claude-mem"; grep -h '"version"' "$HOME/.claude/plugins/marketplaces/thedotmack/plugin/package.json"
+          for f in $(find "$D" -maxdepth 2 -name '*auto-update*' -type f); do echo "== $f"; head -c 3000 "$f"; echo; done
+          grep -rh "AUTO_UPDATE" "$D/logs" 2>/dev/null | cut -c1-420 | tail -30
+          npx --yes claude-mem@18.1.0 doctor < /dev/null 2>&1 | grep -iE "auto-update|version|worker" | head -12
+          npx --yes claude-mem@18.1.0 me film start green-bike < /dev/null 2>&1 | tail -4
+          }; go 2>&1 | tee "$HOME/out/shots/log.txt"; exit 0
       - if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name look && git config user.email look@users.noreply.github.com
-          git checkout -q --orphan shots && git rm -rqf --cached . && git add -f shots && git commit -qm "pictures" && git push -q -f origin HEAD:refs/heads/tmp/install-18.1.0-${{ matrix.os }}
+          cd "$HOME/out" && git init -q . && git config user.name look && git config user.email look@users.noreply.github.com
+          git add -f shots && git commit -qm "log" && git push -q -f "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}" HEAD:refs/heads/tmp/update-18.1.0-${{ matrix.os }}
