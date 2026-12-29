@@ -5,7 +5,7 @@ import path from 'path';
 import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync, readdirSync } from 'fs';
 import { cleanSingleFile } from '../src/cli/claude-md-commands.js';
 import { findContextBlockRange } from '../src/utils/context-injection.js';
-import { execSync } from 'child_process';
+import { listGitFolders } from '../src/cli/claude-md-folders.js';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { parseContextCountValue } from '../src/shared/context-count.js';
 import { epochMs } from '../src/shared/epoch-ms.js';
@@ -70,24 +70,7 @@ function getTrackedFolders(workingDir: string): Set<string> {
   folders.add(workingDir);
 
   try {
-    const output = execSync('git ls-files -z', {
-      cwd: workingDir,
-      encoding: 'utf-8',
-      maxBuffer: 50 * 1024 * 1024 
-    });
-
-    const files = output.split('\0').filter(f => f);
-
-    for (const file of files) {
-      const absPath = path.join(workingDir, file);
-      let dir = path.dirname(absPath);
-
-      while (dir.length >= workingDir.length && dir.startsWith(workingDir)) {
-        folders.add(dir);
-        if (dir === workingDir) break;
-        dir = path.dirname(dir);
-      }
-    }
+    for (const folder of listGitFolders(workingDir).checkedOut) folders.add(folder);
   } catch (error) {
     console.error('Warning: git ls-files failed, falling back to directory walk');
     walkDirectoriesWithIgnore(workingDir, folders);

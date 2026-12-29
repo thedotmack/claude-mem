@@ -10,7 +10,7 @@ import {
   readdirSync,
   realpathSync
 } from 'fs';
-import { execSync } from 'child_process';
+import { listGitFolders } from './claude-md-folders.js';
 import { randomUUID } from 'crypto';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { formatTime, groupByDate, parseJsonArray } from '../shared/timeline-formatting.js';
@@ -79,36 +79,16 @@ function estimateTokens(obs: ObservationRow): number {
   return Math.ceil(size / 4);
 }
 
-function getTrackedFolders(workingDir: string): Set<string> {
-  const folders = new Set<string>();
-
-  let output: string;
+function getTrackedFolders(workingDir: string) {
   try {
-    output = execSync('git ls-files -z', {
-      cwd: workingDir,
-      encoding: 'utf-8',
-      maxBuffer: 50 * 1024 * 1024
-    });
+    return listGitFolders(workingDir);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     logger.warn('CLAUDE_MD', 'git ls-files failed, falling back to directory walk', { error: errorMessage });
+    const folders = new Set<string>();
     walkDirectoriesWithIgnore(workingDir, folders);
-    return folders;
+    return { tracked: folders, checkedOut: folders };
   }
-
-  const files = output.split('\0').filter(f => f);
-
-  for (const file of files) {
-    const absPath = path.join(workingDir, file);
-    let dir = path.dirname(absPath);
-
-    while (dir.length > workingDir.length && dir.startsWith(workingDir)) {
-      folders.add(dir);
-      dir = path.dirname(dir);
-    }
-  }
-
-  return folders;
 }
 
 function walkDirectoriesWithIgnore(dir: string, folders: Set<string>, depth: number = 0): void {
@@ -485,14 +465,14 @@ function regenerateFolder(
 }
 
 function processAllFoldersForGeneration(
-  trackedFolders: Set<string>,
+  folders: ReturnType<typeof getTrackedFolders>,
   workingDir: string,
   project: string,
   dryRun: boolean,
   observationLimit: number,
   excludePaths: string[]
 ): number {
-  const foldersArray = Array.from(trackedFolders).sort();
+  const foldersArray = Array.from(folders.tracked).sort();
   const relativeFolders = foldersArray.map(folder => path.relative(workingDir, folder));
 
   const db = new Database(DB_PATH, { readonly: true, create: false });
@@ -509,7 +489,8 @@ function processAllFoldersForGeneration(
 
     // Skipped here, not before the scan: without its folder in the scan, an
     // excluded src/auth edit from another checkout would be filed under auth.
-    if (isExcludedUnsafeDirectory(absoluteFolder, workingDir) || isExcludedFolder(absoluteFolder, excludePaths)) {
+    if (!folders.checkedOut.has(absoluteFolder) ||
+        isExcludedUnsafeDirectory(absoluteFolder, workingDir) || isExcludedFolder(absoluteFolder, excludePaths)) {
       logger.debug('CLAUDE_MD', `Skipping excluded folder: ${relativeFolder}`);
       excludedCount++;
       continue;
@@ -565,12 +546,12 @@ export async function generateClaudeMd(dryRun: boolean): Promise<number> {
   const project = getProjectContext(workingDir).primary;
   const trackedFolders = getTrackedFolders(workingDir);
 
-  if (trackedFolders.size === 0) {
+  if (trackedFolders.checkedOut.size === 0) {
     logger.info('CLAUDE_MD', 'No folders found in project');
     return 0;
   }
 
-  logger.info('CLAUDE_MD', `Found ${trackedFolders.size} folders in project`);
+  logger.info('CLAUDE_MD', `Found ${trackedFolders.tracked.size} folders in project`);
 
   if (!existsSync(DB_PATH)) {
     logger.info('CLAUDE_MD', 'Database not found, no observations to process');
@@ -655,7 +636,7 @@ export async function cleanClaudeMd(dryRun: boolean): Promise<number> {
 
   const filesToProcess: string[] = [];
   // `generate` writes to every tracked folder, a committed `.vscode` or `dist` too.
-  const trackedFolders = getTrackedFolders(workingDir);
+  const trackedFolders = getTrackedFolders(workingDir).tracked;
 
   function walkForClaudeMd(dir: string): void {
     const ignorePatterns = [
