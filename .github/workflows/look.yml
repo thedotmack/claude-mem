@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025, ubuntu-24.04]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -34,8 +34,6 @@ jobs:
           export CLAUDE_MEM_DATA_DIR="$T/data" CLAUDE_MEM_PERSONAL_AI_DIR="$T/me"
           set +e; go() {
           bun .look/folder.mjs
-          npx tsc --noEmit 2>&1 | tail -5
-          bun test tests/personal-ai 2>&1 | grep -E "^\(fail\)|pass$|fail$"
           F="node dist/npx-cli/index.js me film"
           $F start missing-sock; $F make missing-sock; echo "make said $?"; ls -la "$T/me/films"
           # The real site is out of reach from here on.
@@ -43,9 +41,7 @@ jobs:
           node -e "const f='plugin/ui/personal-ai/share.mjs',s=require('fs').readFileSync(f,'utf8'),o=s.replace('https://cmem.ai/space/post','http://127.0.0.1:4999/space/post');if(o===s)throw 1;require('fs').writeFileSync(f,o)"
           (bun plugin/scripts/worker-service.cjs --daemon > "$T/worker.log" 2>&1 &)
           for i in $(seq 1 60); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "ready after ${i}s"
-          node .look/share.mjs shots chrome 1280 860; echo "EXIT $?"
-          node .look/share.mjs shots chrome 500 844; echo "EXIT $?"
-          if [ "$RUNNER_OS" = macOS ]; then sudo safaridriver --enable; node .look/share.mjs shots safari; echo "EXIT $?"; elif [ "$RUNNER_OS" = Windows ]; then node .look/share.mjs shots edge; echo "EXIT $?"; node .look/share.mjs shots firefox; echo "EXIT $?"; fi
+          if [ "$RUNNER_OS" = macOS ]; then sudo safaridriver --enable; VARIANTS=1 node .look/share.mjs shots safari; echo "EXIT $?"; elif [ "$RUNNER_OS" = Windows ]; then node .look/share.mjs shots edge; echo "EXIT $?"; node .look/share.mjs shots firefox; echo "EXIT $?"; fi
           tail -3 "$T/worker.log"
           }; go 2>&1 | tee "shots/log.txt"; exit 0
       - if: always()
