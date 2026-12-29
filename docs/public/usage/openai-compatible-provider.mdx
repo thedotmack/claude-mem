@@ -1134,13 +1134,14 @@ the dashboard. `DeepSeek-V4.1-Flash` is served by hosted providers either way.
 
 ## Flatkey
 
-[Flatkey](https://flatkey.ai) is an AI gateway: one OpenAI-compatible API key
-for more than 100 models, including DeepSeek, Kimi, GLM, Qwen and Gemini, at
+[Flatkey](https://flatkey.ai) is an AI infrastructure platform with one API key
+for image (Nano Banana 3, GPT Image), video (Seedance, Kling, Wan) and text
+models. claude-mem uses the text models, through the OpenAI-compatible endpoint
 `https://router.flatkey.ai/v1`. Model ids are unprefixed, such as
 `deepseek-v4-1-flash-1214` (the preset's default) or `glm-5.4`, and are passed
 verbatim. The list with prices is at
 [flatkey.ai/models](https://flatkey.ai/models), no account needed. Billing is
-per token from a prepaid balance. Keys (`sk-fk-...`) come from
+per token from a prepaid balance. Keys (`sk-...`) come from
 [API Keys](https://console.flatkey.ai/keys) in the console; setup notes are in
 [the Flatkey docs](https://docs.flatkey.ai/guides/api-access).
 
