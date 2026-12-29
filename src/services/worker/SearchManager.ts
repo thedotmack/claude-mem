@@ -61,11 +61,6 @@ function groupAdjacent<T>(rows: T[], keyOf: (row: T) => string): [string, T[]][]
   return groups;
 }
 
-function adjacentSearchDays<T extends { created_at: string }>(rows: T[]) {
-  const { formatDate } = createTimelineDateFormatters();
-  return groupAdjacent(rows, row => formatDate(row.created_at));
-}
-
 /** The saved fields in full: no other tool opens a summary, so text cut here could not be read. */
 function summaryAnchorDetails(summary: SessionSummarySearchResult): string[] {
   const lines: string[] = [];
@@ -912,9 +907,10 @@ export class SearchManager {
     }
 
     const cwd = process.cwd();
+    const { formatDate, formatTime: clock } = createTimelineDateFormatters();
     const resultsByDate = dateOrdered
-      ? groupByDate(limitedResults, item => item.created_at, { order: options.orderBy === 'date_desc' ? 'desc' : 'asc' })
-      : adjacentSearchDays(limitedResults);
+      ? groupByDate(limitedResults, item => item.created_at, { formatDate, order: options.orderBy === 'date_desc' ? 'desc' : 'asc' })
+      : groupAdjacent(limitedResults, item => formatDate(item.created_at));
 
     const lines: string[] = [];
     const observationCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'observation').length : observations.length;
@@ -940,15 +936,15 @@ export class SearchManager {
         let lastTime = '';
         for (const result of fileResults) {
           if (result.type === 'observation') {
-            const formatted = this.formatter.formatObservationSearchRow(result.data as ObservationSearchResult, lastTime);
+            const formatted = this.formatter.formatObservationSearchRow(result.data as ObservationSearchResult, lastTime, clock);
             lines.push(formatted.row);
             lastTime = formatted.time;
           } else if (result.type === 'session') {
-            const formatted = this.formatter.formatSessionSearchRow(result.data as SessionSummarySearchResult, lastTime);
+            const formatted = this.formatter.formatSessionSearchRow(result.data as SessionSummarySearchResult, lastTime, clock);
             lines.push(formatted.row);
             lastTime = formatted.time;
           } else {
-            const formatted = this.formatter.formatUserPromptSearchRow(result.data as UserPromptSearchResult, lastTime);
+            const formatted = this.formatter.formatUserPromptSearchRow(result.data as UserPromptSearchResult, lastTime, clock);
             lines.push(formatted.row);
             lastTime = formatted.time;
           }
@@ -1204,7 +1200,8 @@ export class SearchManager {
       };
     }
 
-    const resultsByDate = adjacentSearchDays(results);
+    const { formatDate, formatTime: clock } = createTimelineDateFormatters();
+    const resultsByDate = groupAdjacent(results, obs => formatDate(obs.created_at));
 
     const lines: string[] = [];
     if (keywordFallback) lines.push(KEYWORD_FALLBACK_NOTICE);
@@ -1216,7 +1213,7 @@ export class SearchManager {
       lines.push('');
       lines.push(this.formatter.formatTableHeader());
       for (const obs of dayResults) {
-        lines.push(this.formatter.formatObservationIndex(obs, 0));
+        lines.push(this.formatter.formatObservationIndex(obs, 0, clock));
       }
       lines.push('');
     }

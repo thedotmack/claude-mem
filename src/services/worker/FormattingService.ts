@@ -46,9 +46,9 @@ Tips:
     return Math.ceil(size / CHARS_PER_TOKEN_ESTIMATE);
   }
 
-  formatObservationIndex(obs: ObservationSearchResult, _index: number): string {
+  formatObservationIndex(obs: ObservationSearchResult, _index: number, clock = formatTime): string {
     const id = `#${obs.id}`;
-    const time = formatTime(epochMs(obs.created_at_epoch));
+    const time = clock(epochMs(obs.created_at_epoch));
     const icon = ModeManager.getInstance().getTypeIcon(obs.type);
     const title = tableCellText(obs.title || 'Untitled');
     const readTokens = this.estimateReadTokens(obs);
@@ -59,9 +59,9 @@ Tips:
     return `| ${id} | ${time} | ${icon} | ${title}${branchTag(obs.branch)} | ~${readTokens} | ${workDisplay} |`;
   }
 
-  formatSessionIndex(session: SessionSummarySearchResult, _index: number): string {
+  formatSessionIndex(session: SessionSummarySearchResult, _index: number, clock = formatTime): string {
     const id = `#S${session.id}`;
-    const time = formatTime(epochMs(session.created_at_epoch));
+    const time = clock(epochMs(session.created_at_epoch));
     const icon = '🎯';
     const title = tableCellText(session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`);
 
@@ -90,9 +90,9 @@ Tips:
 |----|------|---|-------|------|`;
   }
 
-  formatObservationSearchRow(obs: ObservationSearchResult, lastTime: string): { row: string; time: string } {
+  formatObservationSearchRow(obs: ObservationSearchResult, lastTime: string, clock = formatTime): { row: string; time: string } {
     const id = `#${obs.id}`;
-    const time = formatTime(epochMs(obs.created_at_epoch));
+    const time = clock(epochMs(obs.created_at_epoch));
     const icon = ModeManager.getInstance().getTypeIcon(obs.type);
     const title = tableCellText(obs.title || 'Untitled');
     const readTokens = this.estimateReadTokens(obs);
@@ -105,9 +105,9 @@ Tips:
     };
   }
 
-  formatSessionSearchRow(session: SessionSummarySearchResult, lastTime: string): { row: string; time: string } {
+  formatSessionSearchRow(session: SessionSummarySearchResult, lastTime: string, clock = formatTime): { row: string; time: string } {
     const id = `#S${session.id}`;
-    const time = formatTime(epochMs(session.created_at_epoch));
+    const time = clock(epochMs(session.created_at_epoch));
     const icon = '🎯';
     const title = tableCellText(session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`);
 
@@ -119,9 +119,9 @@ Tips:
     };
   }
 
-  formatUserPromptSearchRow(prompt: UserPromptSearchResult, lastTime: string): { row: string; time: string } {
+  formatUserPromptSearchRow(prompt: UserPromptSearchResult, lastTime: string, clock = formatTime): { row: string; time: string } {
     const id = `#P${prompt.id}`;
-    const time = formatTime(epochMs(prompt.created_at_epoch));
+    const time = clock(epochMs(prompt.created_at_epoch));
     const icon = '💬';
     const text = singleLineTitle(prompt.prompt_text);
     const title = tableCellText(text.length > 60

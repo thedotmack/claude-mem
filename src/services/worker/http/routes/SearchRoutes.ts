@@ -813,7 +813,7 @@ export class SearchRoutes extends BaseRouteHandler {
     lines.push(`Found ${totalResults} result(s) for file "${filePath}"`);
     lines.push('');
 
-    const { formatDate } = createTimelineDateFormatters();
+    const { formatDate, formatTime: clock } = createTimelineDateFormatters();
     let previousDay: string | undefined;
     for (const result of combined) {
       const day = formatDate(result.created_at);
@@ -823,9 +823,9 @@ export class SearchRoutes extends BaseRouteHandler {
         previousDay = day;
       }
       if (result.type === 'observation') {
-        lines.push(formatter.formatObservationIndex(result.data as ObservationSearchResult, 0));
+        lines.push(formatter.formatObservationIndex(result.data as ObservationSearchResult, 0, clock));
       } else {
-        lines.push(formatter.formatSessionIndex(result.data as SessionSummarySearchResult, 0));
+        lines.push(formatter.formatSessionIndex(result.data as SessionSummarySearchResult, 0, clock));
       }
     }
     lines.push('');
