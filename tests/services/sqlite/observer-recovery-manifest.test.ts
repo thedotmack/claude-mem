@@ -100,6 +100,42 @@ describe('observer-recovery manifest', () => {
     }
   });
 
+  it('keeps recovery available on another platform with the same session ID', () => {
+    const { store, nowMs, alpha, beta } = seedSharedSessions();
+    try {
+      store.saveUserPrompt('shared', 1, 'alpha-request', alpha);
+      store.saveUserPrompt('shared', 1, 'beta-request', beta);
+      const preview = (platformSource: string) => buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), {
+        platformSource, contentSessionId: 'shared', nowMs,
+      });
+      const before = preview('codex');
+      expect(before.candidateCount).toBe(1);
+      store.markSessionDeleted('claude', 'shared');
+      expect(preview('claude-code').candidateCount).toBe(0);
+      expect(preview('codex')).toEqual(before);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('does not assign an unlinked request to the last remaining platform after a deletion', () => {
+    const { store, nowMs, alpha, beta } = seedSharedSessions();
+    try {
+      const legacy = store.saveUserPrompt('shared', 1, 'beta-request', beta);
+      store.db.prepare('UPDATE user_prompts SET session_db_id = NULL WHERE id = ?').run(legacy);
+      store.markSessionDeleted('codex', 'shared');
+      store.db.prepare('DELETE FROM sdk_sessions WHERE id = ?').run(beta);
+      const preview = () => buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), {
+        platformSource: 'claude-code', contentSessionId: 'shared', nowMs,
+      });
+      expect(preview()).toMatchObject({ candidateCount: 0, counts: { boundary_missing: 1 } });
+      store.saveUserPrompt('shared', 1, 'alpha-request', alpha);
+      expect(loadRecoveryReconstructionContext(store.db, preview()).turns.map(turn => turn.promptText)).toEqual(['alpha-request']);
+    } finally {
+      store.close();
+    }
+  });
+
   it('accepts unlinked legacy prompts only while the target is the sole possible owner', () => {
     const { store, nowMs, settings } = seedRecoveryStore();
     try {
