@@ -1,0 +1,54 @@
+name: Share a story with its film
+on:
+  push:
+    branches: ['tmp/film-share-look']
+permissions:
+  contents: write
+jobs:
+  look:
+    if: github.event.head_commit.author.name == 'Claude'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CLAUDE_MEM_TELEMETRY: '0'
+      DO_NOT_TRACK: '1'
+      CLAUDE_MEM_WORKER_PORT: '39777'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: npm install --ignore-scripts --no-audit --no-fund && npm run build || (mkdir -p shots; echo build failed > shots/log.txt; exit 1)
+      - run: |
+          T="${RUNNER_TEMP//\\//}/look"; mkdir -p "$T/data" shots
+          export CLAUDE_MEM_DATA_DIR="$T/data" CLAUDE_MEM_PERSONAL_AI_DIR="$T/me"
+          set +e; go() {
+          bun .look/folder.mjs
+          npx tsc --noEmit 2>&1 | tail -5
+          bun test tests/personal-ai 2>&1 | tail -6
+          F="node dist/npx-cli/index.js me film"
+          $F start missing-sock; $F make missing-sock; echo "make said $?"; ls -la "$T/me/films"
+          # The real site is out of reach from here on.
+          if [ "$RUNNER_OS" = Windows ]; then echo "127.0.0.1 cmem.ai my-space.ai" >> /c/Windows/System32/drivers/etc/hosts; else echo "127.0.0.1 cmem.ai my-space.ai" | sudo tee -a /etc/hosts; fi
+          node -e "const f='plugin/ui/personal-ai/share.mjs',s=require('fs').readFileSync(f,'utf8'),o=s.replace('https://cmem.ai/space/post','http://127.0.0.1:4999/space/post');if(o===s)throw 1;require('fs').writeFileSync(f,o)"
+          (bun plugin/scripts/worker-service.cjs --daemon > "$T/worker.log" 2>&1 &)
+          for i in $(seq 1 60); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "ready after ${i}s"
+          node .look/share.mjs shots chrome 1280 860; echo "EXIT $?"
+          node .look/share.mjs shots chrome 500 844; echo "EXIT $?"
+          if [ "$RUNNER_OS" = macOS ]; then sudo safaridriver --enable; node .look/share.mjs shots safari; echo "EXIT $?"; elif [ "$RUNNER_OS" = Windows ]; then node .look/share.mjs shots edge; echo "EXIT $?"; node .look/share.mjs shots firefox; echo "EXIT $?"; fi
+          tail -3 "$T/worker.log"
+          }; go 2>&1 | tee "shots/log.txt"; exit 0
+      - if: always()
+        run: |
+          git config user.name look && git config user.email look@users.noreply.github.com
+          git checkout -q --orphan shots && git rm -rqf --cached . && git add -f shots && git commit -qm "pictures" && git push -q -f origin HEAD:refs/heads/tmp/film-share-look-${{ matrix.os }}
