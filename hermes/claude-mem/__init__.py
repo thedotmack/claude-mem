@@ -167,6 +167,10 @@ class ClaudeMemMemoryProvider(MemoryProvider):
                   **kwargs: Any) -> None:
         if self._client is None or not self._writes:
             return
+        # Background sync can arrive after on_session_switch has moved this
+        # provider to another conversation. Ignore the retired turn entirely.
+        if session_id and session_id != self._session_id:
+            return
         # A Hermes without on_turn_start still records the prompt, after its
         # tools. Once on_turn_start has been seen, it alone records prompts:
         # sync_turn runs later on Hermes's background thread, possibly after

@@ -295,6 +295,16 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(self.fake.requests[1]["body"]["last_assistant_message"], "first answer")
         self.assertEqual(self.fake.requests[2]["body"]["contentSessionId"], "sess-2")
 
+    def test_delayed_sync_after_switch_cannot_replace_the_current_answer(self):
+        self.provider.on_session_switch("sess-2")
+        self.provider.sync_turn("current prompt", "current answer", session_id="sess-2")
+        self.provider.sync_turn("late prompt", "late answer", session_id="sess-1")
+        self.provider.on_session_end([])
+        self.drain()
+        self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/summarize"])
+        self.assertEqual(self.fake.requests[0]["body"]["prompt"], "current prompt")
+        self.assertEqual(self.fake.requests[1]["body"]["last_assistant_message"], "current answer")
+
     def test_a_session_is_closed_once(self):
         self.provider.on_turn_start(1, "a prompt")
         self.provider.on_session_end([])
