@@ -36,6 +36,7 @@ import { corpusPrefixHash, renderCorpusTail, renderShortLayout, topOfMindCorpusP
 import { DATA_DIR } from '../../../../shared/paths.js';
 import { importTopOfMindGraph, validateTopOfMindGraph } from '../../../top-of-mind/import-graph.js';
 import { findCurrentTurnSession } from '../../../top-of-mind/layer3-store.js';
+import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { redactSecrets } from '../../../telemetry/error-scrub.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
 import { topOfMindAskProperties, topOfMindLayer3Properties, type TopOfMindAskOutcome } from '../../../telemetry/usage.js';
@@ -116,6 +117,9 @@ interface TopOfMindDatabaseManager {
   getSessionStore(): SessionStore;
   getCloudSync?(): { notify(): void } | null;
 }
+
+/** The turn an agent's miss was filed under, as layer 3 takes it. */
+export interface AgentMissTurn { sessionDbId: number; contentSessionId: string; promptNumber: number; platformSource: string }
 
 export class TopOfMindRoutes extends BaseRouteHandler {
   private corpusService: TopOfMindCorpusService | null;
@@ -214,9 +218,9 @@ export class TopOfMindRoutes extends BaseRouteHandler {
   }
 
   /** Set by the worker: an agent's miss filed under a turn is handed to layer 3, which re-runs a turn whose Stop it already looked at. */
-  private agentMissListener: (turn: { contentSessionId: string; promptNumber: number }) => void = () => {};
+  private agentMissListener: (turn: AgentMissTurn) => void = () => {};
 
-  setAgentMissListener(listener: (turn: { contentSessionId: string; promptNumber: number }) => void): void {
+  setAgentMissListener(listener: (turn: AgentMissTurn) => void): void {
     this.agentMissListener = listener;
   }
 
@@ -261,7 +265,12 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       });
       if (wrote && !turn) setImmediate(() => captureEvent('top_of_mind_layer3', topOfMindLayer3Properties({ outcome: 'skipped_no_turn' })));
       // A miss that comes after its turn's Stop was looked at (another client in the project while the session is idle) is not left behind.
-      if (wrote && turn) this.agentMissListener({ contentSessionId: turn.contentSessionId, promptNumber });
+      if (wrote && turn) {
+        this.agentMissListener({
+          sessionDbId: turn.sessionDbId, contentSessionId: turn.contentSessionId, promptNumber,
+          platformSource: normalizePlatformSource(turn.platformSource ?? undefined),
+        });
+      }
     } catch (error) {
       logger.debug('HTTP', 'top of mind: could not record an agent\'s miss', { error: error instanceof Error ? error.message : String(error) });
     }

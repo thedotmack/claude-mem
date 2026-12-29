@@ -8,7 +8,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
-import { FILLER } from '../sqlite/transcript-archive.js';
+import { FILLER, hasTranscriptArchive } from '../sqlite/transcript-archive.js';
 import { asMs } from '../telemetry/common.js';
 import {
   TOP_OF_MIND_MISS_JOB_MAX_CHARS, TOP_OF_MIND_OBSERVATION_TYPE, TOP_OF_MIND_PROJECT, readTopOfMindRecord, topOfMindRecordSql,
@@ -123,6 +123,17 @@ export function findCurrentTurnSession(db: Database, project: string | undefined
   return row && row.began_at > 0 && row.content_session_id
     ? { sessionDbId: row.id, contentSessionId: row.content_session_id, platformSource: row.platform_source }
     : null;
+}
+
+/**
+ * Whether the turn's Stop already archived its reply: only the Stop writes the
+ * archive's 'turn' and 'reply' slots (archive-capture.ts archiveReply), right
+ * before it hands the turn to layer 3.
+ */
+export function turnStopArchived(db: Database, sessionDbId: number, promptNumber: number): boolean {
+  if (!hasTranscriptArchive(db)) return false;
+  return !!db.prepare(`SELECT 1 FROM transcript_events WHERE session_db_id = ? AND prompt_number = ? AND slot IN ('turn', 'reply') LIMIT 1`)
+    .get(sessionDbId, promptNumber);
 }
 
 export interface Layer3RunRecord { atEpoch: number; local: boolean; layer3: TopOfMindLayer3Record }
