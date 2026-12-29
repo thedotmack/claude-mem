@@ -14,7 +14,7 @@ import { spooledEntries, useTempHookSpoolDataDir } from '../helpers/temp-hook-sp
 // Native Kimi records: loopService writes one content.part per content block;
 // replayBuilder/fold.ts attaches those parts to the step.begin with stepUuid.
 // turnId and the numeric step can repeat after resuming a session.
-const loop = (event: Record<string, unknown>) => ({ type: 'context.append_loop_event', event });
+const loop = (event: Record<string, unknown>) => ({ type: 'context.append_loop_event', agentId: 'main', event });
 const begin = (uuid: string) => loop({ type: 'step.begin', uuid, turnId: '0', step: 1 });
 const part = (stepUuid: string, block: number, text: string) => loop({
   type: 'content.part', uuid: `${stepUuid}-part-${block}`, stepUuid, turnId: '0', step: 1, block,
@@ -99,5 +99,59 @@ describe('Kimi multipart assistant summaries', () => {
       contentSessionId: 'session_multipart', platformSource: 'kimi',
       lastAssistantMessage: 'Implemented the redirect.\nVerified the regression.',
     });
+  });
+
+  // Kimi compacts before the first model call of a prompt that no longer fits,
+  // and PreCompact runs the same summarize hook as Stop. It also writes its
+  // reminders as user messages, told apart from prompts only by `origin`.
+  const message = (kind: string, text: string) => ({
+    type: 'context.append_message', agentId: 'main', message: { role: 'user', content: [{ type: 'text', text }], origin: { kind } },
+  });
+  const firstTurn = [
+    message('user', 'Test login'), message('injection', '<system-reminder>Auto mode</system-reminder>'),
+    begin('first'), part('first', 0, 'Login tests passed.'), end('first'),
+  ];
+  async function summarizedAtCompaction(records: unknown[]) {
+    writeFileSync(wirePath, jsonl(records));
+    const input = kimiAdapter.normalizeInput({
+      hook_event_name: 'PreCompact', session_id: 'session_multipart', cwd: root, trigger: 'auto',
+    });
+    await summarizeHandler.execute({ ...input, platform: 'kimi' });
+    return (await spooledEntries('summarize')).map(entry => entry.payload.lastAssistantMessage);
+  }
+
+  it('does not send the previous answer when a new prompt is compacted before its answer', async () => {
+    expect(await summarizedAtCompaction([...firstTurn, message('user', 'Now test checkout')])).toEqual([]);
+  });
+
+  it('does not send the previous answer when a schedule opened the new turn', async () => {
+    const origin = { kind: 'cron_job' };
+    expect(await summarizedAtCompaction([
+      ...firstTurn, { type: 'turn.prompt', agentId: 'main', origin, trigger: 'notify' }, message('cron_job', 'Check the build'),
+    ])).toEqual([]);
+  });
+
+  it('does not send the previous answer when the new prompt is only an image', async () => {
+    const image = { type: 'context.append_message', agentId: 'main', message: {
+      role: 'user', content: [{ type: 'image_url', imageUrl: { url: 'data:image/png;base64,AA==' } }], origin: { kind: 'user' },
+    } };
+    expect(await summarizedAtCompaction([...firstTurn, image])).toEqual([]);
+  });
+
+  it('keeps text of the current turn that is followed by a reminder', async () => {
+    expect(await summarizedAtCompaction([
+      ...firstTurn, message('user', 'Now test checkout'),
+      begin('second'), part('second', 0, 'Running '), part('second', 1, 'checkout tests.'), end('second'),
+      message('injection', '<system-reminder>The date changed</system-reminder>'),
+    ])).toEqual(['Running checkout tests.']);
+  });
+
+  it('ends an unfinished step at the prompt when the file starts in an older chunk', () => {
+    writeFileSync(wirePath, jsonl([
+      begin('first'), part('first', 0, 'Login tests passed. '.repeat(200)), end('first'),
+      message('user', 'Now test checkout'), part('second', 0, 'Running '), part('second', 1, 'checkout tests.'),
+    ]));
+    expect(extractLastAssistantTurn(wirePath, true, { currentTurnOnly: true, initialBytes: 1024 }).text)
+      .toBe('Running checkout tests.');
   });
 });

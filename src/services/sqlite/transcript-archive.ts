@@ -204,22 +204,33 @@ function scope(options: Scope) {
   return filter;
 }
 
-export function readArchivedTurn(db: Database, input: Scope & Turn & { cursor?: number }): Page {
-  const none: Page = { events: [], nextCursor: null, partial: true, sourceObservationIds: [], metaObservations: [] };
+/** One page of a turn's events, without the observations and notes readArchivedTurn adds. */
+export function readArchivedTurnEvents(db: Database, input: Scope & Turn & { cursor?: number }):
+  Pick<Page, 'events' | 'nextCursor' | 'partial'> {
+  const none = { events: [], nextCursor: null, partial: true };
   if (!input.projects.length || !hasTranscriptArchive(db)) return none;
   const where = scope(input);
   const limit = Math.min(64, Math.max(1, Math.floor(input.limit ?? 16)));
+  const rows = db.prepare(`SELECT ${COLUMNS} FROM ${FROM}
+    WHERE e.session_db_id=? AND e.prompt_number=? AND e.sequence>? AND ${where.sql}
+    ORDER BY e.sequence LIMIT ?`)
+    .all(input.sessionDbId, input.promptNumber, input.cursor ?? 0, ...where.params, limit + 1) as Row[];
+  if (!rows.length) return none;
+  const more = rows.length > limit;
+  const events = rows.slice(0, limit).map(unpack);
+  return {
+    events, nextCursor: more ? events[events.length - 1].sequence : null,
+    partial: rows.some(row => !!row.partial),
+  };
+}
+
+export function readArchivedTurn(db: Database, input: Scope & Turn & { cursor?: number }): Page {
   const { sessionDbId, promptNumber } = input;
   return db.transaction(() => {
-    const rows = db.prepare(`SELECT ${COLUMNS} FROM ${FROM}
-      WHERE e.session_db_id=? AND e.prompt_number=? AND e.sequence>? AND ${where.sql}
-      ORDER BY e.sequence LIMIT ?`).all(sessionDbId, promptNumber, input.cursor ?? 0, ...where.params, limit + 1) as Row[];
-    if (!rows.length) return none;
-    const more = rows.length > limit;
-    const events = rows.slice(0, limit).map(unpack);
+    const page = readArchivedTurnEvents(db, input);
+    if (!page.events.length) return { ...page, sourceObservationIds: [], metaObservations: [] };
     return {
-      events, nextCursor: more ? events[events.length - 1].sequence : null,
-      partial: rows.some(row => !!row.partial),
+      ...page,
       sourceObservationIds: listSourceObservationIds(db, sessionDbId, promptNumber),
       metaObservations: metaForTurn(db, sessionDbId, promptNumber),
     };

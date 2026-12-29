@@ -1,12 +1,16 @@
 import { createHash } from 'node:crypto';
 import type { SessionStore } from '../sqlite/SessionStore.js';
-import { readArchivedTurn } from '../sqlite/transcript-archive.js';
+import { readArchivedTurnEvents } from '../sqlite/transcript-archive.js';
 import { getTranscriptChunks } from '../sqlite/transcript-segments.js';
 import { MEDIA_PROMPT_PLACEHOLDER, normalizeStoredPromptText } from '../sqlite/prompt-storage.js';
 import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../shared/conversation-observation-types.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { nativeTitansTurns } from './titans-native.js';
+
+/** The scan runs on the worker's main thread, so it lets waiting requests in this often.
+ * Half of the 100 ms in which a reply still feels immediate, leaving the rest for the request. */
+const MAX_SCAN_SLICE_MS = 50;
 
 export interface Candidate {
   promptId: number;
@@ -31,12 +35,19 @@ export async function* candidates(store: SessionStore, through: number, excluded
   let cursor = 0;
   const page = store.db.query<{ id: number }, [number, number]>(
     'SELECT id FROM user_prompts WHERE id > ? AND id <= ? ORDER BY id LIMIT 128');
+  let sliceStartedAt = performance.now();
   while (cursor < through && !stop()) {
     const rows = page.all(cursor, through);
     if (!rows.length) break;
-    for (const { id } of rows) yield { promptId: id, missing };
+    for (const { id } of rows) {
+      // Turns differ a lot in size, so this goes by time and not by a number of turns.
+      if (performance.now() - sliceStartedAt >= MAX_SCAN_SLICE_MS) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        sliceStartedAt = performance.now();
+      }
+      yield { promptId: id, missing };
+    }
     cursor = rows[rows.length - 1].id;
-    await new Promise<void>(resolve => setImmediate(resolve));
   }
   if (missing.size && !stop()) {
     for await (const native of nativeTitansTurns(store, excluded, home, missing, stop)) {
@@ -55,7 +66,7 @@ function words(store: SessionStore, a: Anchor, candidate: Candidate) {
   let userText = '', assistantText = '', cursor = 0;
   let previous = 0, parts = 0;
   do {
-    const page = readArchivedTurn(store.db, { projects: [project], sessionDbId, promptNumber, cursor, limit: 64 });
+    const page = readArchivedTurnEvents(store.db, { projects: [project], sessionDbId, promptNumber, cursor, limit: 64 });
     for (const e of page.events) {
       if (e.part !== previous || (e.part && e.parts !== parts)) return;
       parts = e.parts;

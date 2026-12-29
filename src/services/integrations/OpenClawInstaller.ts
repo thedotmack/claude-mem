@@ -25,6 +25,7 @@ import { homedir } from 'os';
  * SOFTWARE.
  */
 import JSON5 from 'json5';
+import { spawnSync } from 'child_process';
 import {
   existsSync,
   readFileSync,
@@ -35,6 +36,7 @@ import {
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { logger } from '../../utils/logger.js';
 import { getWorkerPort } from '../../shared/worker-utils.js';
+import { buildSpawnSyncInvocation, lookupWindowsCommand } from '../../shared/spawn.js';
 
 function openClawHome(): string {
   const override = process.env.OPENCLAW_HOME?.trim();
@@ -184,7 +186,9 @@ function unregisterPluginFromOpenClawConfig(): boolean {
   if (!existsSync(configFilePath)) return false;
 
   const config = readOpenClawConfig();
-  if (!config.plugins?.entries?.['claude-mem'] && config.plugins?.slots?.memory !== 'claude-mem') return false;
+  const allow = config.plugins?.allow;
+  const isAllowed = Array.isArray(allow) && allow.includes('claude-mem');
+  if (!config.plugins?.entries?.['claude-mem'] && config.plugins?.slots?.memory !== 'claude-mem' && !isAllowed) return false;
   const previousMemorySlot = config.plugins?.entries?.['claude-mem']?.config?.previousMemorySlot;
 
   if (config.plugins?.entries?.['claude-mem']) {
@@ -198,6 +202,9 @@ function unregisterPluginFromOpenClawConfig(): boolean {
       delete config.plugins.slots.memory;
     }
   }
+
+  // A list left naming only claude-mem shuts out every other plugin. Emptied, it restricts nothing; install.sh keeps the key too.
+  if (isAllowed) config.plugins.allow = allow.filter((id: string) => id !== 'claude-mem');
 
   writeOpenClawConfig(config);
   return true;
@@ -298,12 +305,42 @@ export function uninstallOpenClawPlugin(): number {
   return hasErrors ? 1 : 0;
 }
 
+// Newer OpenClaw blocks before_prompt_build and agent_end unless the plugin's
+// entry allows conversation access, and older OpenClaw rejects the key. So the
+// host's own config validation decides, as in openclaw/install.sh.
+function allowConversationHooks(): number {
+  const grantKey = 'plugins.entries.claude-mem.hooks.allowConversationAccess';
+  const command = process.platform === 'win32' ? lookupWindowsCommand('openclaw') ?? 'openclaw.cmd' : 'openclaw';
+  const invocation = buildSpawnSyncInvocation(command, ['config', 'set', grantKey, 'true'], {
+    encoding: 'utf-8', timeout: 120_000,
+  });
+  const result = spawnSync(invocation.command, invocation.args, invocation.options);
+  if (result.status === 0) {
+    console.log("  Allowed claude-mem's conversation hooks");
+    return 0;
+  }
+
+  const output = result.error?.message ?? `${result.stdout}${result.stderr}`.trim();
+  if (output.includes('plugins.entries.claude-mem: Unrecognized key: "hooks"')) return 0;
+
+  console.error(output);
+  console.error('The plugin was copied, but its conversation hooks could not be allowed.');
+  console.error('Without this, OpenClaw blocks prompt capture, context injection and session summaries.');
+  console.error(`Run: openclaw config set ${grantKey} true`);
+  return 1;
+}
+
 export async function installOpenClawIntegration(): Promise<number> {
   console.log('\nInstalling Claude-Mem for OpenClaw...\n');
 
   const pluginResult = installOpenClawPlugin();
   if (pluginResult !== 0) {
     return pluginResult;
+  }
+
+  const grantResult = allowConversationHooks();
+  if (grantResult !== 0) {
+    return grantResult;
   }
 
   const extensionDirectory = getOpenClawClaudeMemExtensionDirectory();
