@@ -19,11 +19,12 @@ export const TOP_OF_MIND_SYSTEM_PROMPT = "You check a list of the user's standin
 /** The prompt goes in up to this many characters. */
 export const TOP_OF_MIND_PROMPT_MAX_CHARS = 4_000;
 /**
- * The relevance bar, not a count: the model includes only what clearly
- * applies, and a match it scores under 50 is one it calls more likely not to
- * apply. Every match at or above it is shown, however many.
+ * The relevance bar is the model's own: it is asked to include every item that
+ * clearly applies and nothing that only might, so every match it names with a
+ * fit above 0 is shown, however many; a fit of 0 is the model saying it does
+ * not apply. No fixed floor is added on top, the same as cmem.ai
+ * (claude-mem-pro src/lib/top-of-mind/note.ts).
  */
-export const TOP_OF_MIND_MIN_FIT = 50;
 export const TOP_OF_MIND_NOTHING_FITS = 'Nothing in top of mind fits this prompt.';
 /** No answer is not "nothing fits": an agent that asked before briefing a helper has to know the difference. */
 export const TOP_OF_MIND_NOT_CHECKED = 'Top of mind was not checked: it is off, or the model gave no usable answer in time. Call top_of_mind without a prompt to read the whole list.';
@@ -65,7 +66,7 @@ export interface TopOfMindMatch<T> {
 }
 
 /**
- * The matches worth showing: known ids only, fit at least 50, highest fit
+ * The matches worth showing: known ids only, fit above 0, highest fit
  * first, every one of them. Null when the answer is not the JSON asked for:
  * that is no answer, not "nothing fits".
  * A model may wrap the JSON in a code fence or a sentence, so the outermost
@@ -87,7 +88,7 @@ export function parseTopOfMindAnswer<T extends { itemId: string }>(answer: strin
     const raw = typeof match?.fit === 'number' ? match.fit : typeof match?.fit === 'string' ? Number(match.fit) : NaN;
     if (!byId.has(id) || !Number.isFinite(raw)) continue;
     const fit = Math.round(Math.min(100, Math.max(0, raw)));
-    if (fit >= TOP_OF_MIND_MIN_FIT && fit > (best.get(id) ?? -1)) best.set(id, fit);
+    if (fit > 0 && fit > (best.get(id) ?? -1)) best.set(id, fit);
   }
   return [...best.entries()]
     .map(([id, fit]) => ({ item: byId.get(id)!, fit }))
@@ -121,7 +122,7 @@ export interface TopOfMindCorpusMatch<T> {
 }
 
 /**
- * The corpus answer: matches (known ids, fit at least 50, highest first, every
+ * The corpus answer: matches (known ids, fit above 0, highest first, every
  * one), each how match with an optional `next` that must be one of its
  * children, and the miss. A miss counts only when no how node matched: a fixed
  * check here, not the model's word. Null when the answer is not the JSON asked for.
