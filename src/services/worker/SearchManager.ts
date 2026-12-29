@@ -970,11 +970,15 @@ export class SearchManager {
 
   private parseNumericAnchor(anchor: unknown): number | null {
     if (typeof anchor === 'number') return anchor;
+    if (typeof anchor !== 'string') return null;
     // Search output names observations "#123" (sessions "#S5", accepted below).
-    if (typeof anchor === 'string' && /^#?\d+$/.test(anchor.trim())) {
-      return Number(anchor.trim().replace(/^#/, ''));
-    }
-    return null;
+    const value = anchor.trim();
+    const id = value.replace(/^#/, '');
+    if (/^\d+$/.test(id)) return Number(id);
+    // A signed six-digit year is an ISO timestamp. Other numeric spellings
+    // like "-1" and "1.5" must reach ID validation before Date reads them as 2001.
+    if (/^[+-]\d{6}$/.test(value)) return null;
+    return id !== '' && Number.isFinite(Number(id)) ? NaN : null;
   }
 
   async timeline(args: any): Promise<any> {
