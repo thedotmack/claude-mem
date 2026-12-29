@@ -57,17 +57,17 @@ A limit with no source comes out of the plan. It doesn't stay as a sensible defa
 
 #### Whose a rule in an instructions file is
 
-CLAUDE.md, AGENTS.md and files like them hold rules the user gave and rules agents wrote, often under the same heading. Check each one the plan leans on. A dated quote from the user beside it settles it, and so does My Rules (`MY-RULES.md`), which holds only what the user set or approved. Otherwise:
+CLAUDE.md, AGENTS.md and files like them hold rules the user gave and rules agents wrote, often under the same heading. Check each one the plan leans on. One in My Rules (`MY-RULES.md`) is theirs, since that file holds only what the user set or approved. A dated quote from the user beside the rule counts as their words, so hold it against the table below. Otherwise:
 
 1. **Find who put it there, and when.** `git blame -w -L <line>,<line> -- <file>` gives the commit, and `git show -s <commit>` its date, its author and any agent that signed it. If that commit only moved or reworded the line, `git log --follow -S"<a few words from the line>" -- <file>` goes further back, oldest at the bottom. A signature means an agent made the commit, which can hold lines a person typed, and a squash merge signs everyone's lines at once. No signature proves nothing, since many agents don't sign.
-2. **Find what the user said about it up to then, in any session.** Search claude-mem for the edit to that file and for the rule's subject, with `type="prompts"` for what they typed (on cmem.ai, the `prompt` rows in the timeline). Search and timeline show only the start of a prompt; `get_transcript_segment` has the rest. A commit that links its session leads straight to those prompts. Only words they typed count. A memory, a commit or a heading saying the owner asked for it is a retelling.
+2. **Find what the user said about it up to then, in any session.** Search claude-mem for the edit to that file and for the rule's subject, with `type="prompts"` for what they typed (on cmem.ai, the `prompt` rows in the timeline). Search and timeline show only the start of a prompt. To read it whole, take an observation from the same turn in the timeline and call `get_transcript_segment` with its `observation_id`; a prompt you can't read whole is cut short. A commit that links its session leads straight to those prompts. Only words they typed count. A memory, a commit or a heading saying the owner asked for it is a retelling.
 
 Their words decide it, not who typed the line:
 
 | Whose | When | In the plan |
 |---|---|---|
 | The user's | They asked for this rule in their own words, or agreed to it when it was proposed | Quote them, with the date |
-| A teammate's or the organization's | Another person committed it and no agent signed it, or the organization manages the file | It stays, with their name |
+| Someone else's | A teammate committed it, or the organization manages the file. This user's prompts can't show what those people asked for | It stays, as the rule of whoever committed it or manages the file. Name them, and don't call it the user's |
 | An agent's | The record shows an agent writing it, the prompts leading up to it are there to read, and none asks for it or agrees to it | It needs a fact that makes it necessary, like any other limit; a script that rejects everything else is one. Without one, it comes out |
 | Unknown | Anything else, such as when the prompts that could settle it are missing or cut short | It stays and still counts as a source. Mark it "author unknown", and don't call it the user's |
 

@@ -33,6 +33,8 @@ describe('every limit in planned work has a source', () => {
     expect(text).toContain('Their words decide it, not who typed the line');
     expect(text).toContain('A yes to one change is not a rule');
     expect(text).toContain('No signature proves nothing');
+    // A prompt hit can't be opened by its own id; an observation from the same turn can.
+    expect(text).toContain('call `get_transcript_segment` with its `observation_id`');
     // Unknown is shown as unknown: neither credited to the user nor thrown away.
     expect(text).toMatch(/\| Unknown \| .*It stays and still counts as a source\. Mark it "author unknown", and don't call it the user's \|/);
     // The user can agree to a rule an agent proposed, and hears about any that is left out.
