@@ -112,9 +112,21 @@ describe('memory ingest CLI', () => {
     ]);
   });
 
-  // The projects directory is fixed when the module loads, so a populated
-  // checkout is dry-run in a child process pointed at a scratch config dir,
-  // started somewhere else: the notes can only be found through --cwd.
+  // The projects directory is fixed when the module loads.
+  function dryRun(configDir: string, args: string[]): string {
+    const cliModule = join(import.meta.dir, '../../src/services/memory/cli.ts');
+    const script =
+      `import(${JSON.stringify(cliModule)}).then(async ({ runMemoryCommand }) => {` +
+      ` process.exitCode = await runMemoryCommand('ingest', ${JSON.stringify(['--dry-run', ...args])}); });`;
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, '-e', script],
+      cwd: configDir,
+      env: { ...process.env, CLAUDE_CONFIG_DIR: configDir, DO_NOT_TRACK: '1', CLAUDE_MEM_TELEMETRY: '0' },
+    });
+    expect({ exitCode: child.exitCode, stderr: child.stderr.toString() }).toMatchObject({ exitCode: 0 });
+    return child.stdout.toString();
+  }
+
   it("dry-runs the notes in the caller's checkout (R5-5)", () => {
     const configDir = mkdtempSync(join(tmpdir(), 'claude-mem-r55-config-'));
     try {
@@ -122,19 +134,28 @@ describe('memory ingest CLI', () => {
       const memoryDir = join(configDir, 'projects', cwdToDashed(checkout), 'memory');
       mkdirSync(memoryDir, { recursive: true });
       writeFileSync(join(memoryDir, 'decisions.md'), '# Decisions\n\nTests run under bun.\n');
-      const cliModule = join(import.meta.dir, '../../src/services/memory/cli.ts');
-      const script =
-        `import(${JSON.stringify(cliModule)}).then(async ({ runMemoryCommand }) => {` +
-        ` process.exitCode = await runMemoryCommand('ingest', ['--dry-run', '--cwd', ${JSON.stringify(checkout)}]); });`;
+      expect(dryRun(configDir, ['--cwd', checkout])).toContain('TOTAL: 1 memory dirs → 1 files');
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
 
-      const child = Bun.spawnSync({
-        cmd: [process.execPath, '-e', script],
-        cwd: configDir,
-        env: { ...process.env, CLAUDE_CONFIG_DIR: configDir, DO_NOT_TRACK: '1', CLAUDE_MEM_TELEMETRY: '0' },
-      });
+  it('only counts orphaned notes toward the preview when --require-cwd is off', () => {
+    const configDir = mkdtempSync(join(tmpdir(), 'claude-mem-preview-'));
+    try {
+      const known = join(configDir, 'projects', '-known');
+      const orphan = join(configDir, 'projects', '-orphan');
+      for (const dir of [known, orphan]) mkdirSync(join(dir, 'memory'), { recursive: true });
+      writeFileSync(join(known, 'session.jsonl'), JSON.stringify({ cwd: known }) + '\n');
+      writeFileSync(join(known, 'memory', 'cache.md'), '缓存');
+      writeFileSync(join(orphan, 'memory', 'pending.md'), 'Pending');
 
-      expect({ exitCode: child.exitCode, stderr: child.stderr.toString() }).toMatchObject({ exitCode: 0 });
-      expect(child.stdout.toString()).toContain('TOTAL: 1 memory dirs → 1 files');
+      const preview = dryRun(configDir, ['--all', '--require-cwd']);
+      expect(preview).toContain('orphan (cwd UNRESOLVED): 1 files → 0 obs, 0 B');
+      expect(preview).toContain('2 files = ~1 observations (6 B prose)');
+      expect(preview).toContain('skipped by --require-cwd');
+      expect(preview).not.toContain('best-effort guess');
+      expect(dryRun(configDir, ['--all'])).toContain('2 files = ~2 observations (13 B prose)');
     } finally {
       rmSync(configDir, { recursive: true, force: true });
     }

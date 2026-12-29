@@ -121,11 +121,12 @@ export async function runMemoryCommand(subcommand: string | undefined, args: str
         return 1;
       }
       const { source, all } = resolved;
+      const requireCwd = hasFlag(args, '--require-cwd');
 
       // Dry-run is pure parse + count — no worker, no spend — so run it here.
       if (hasFlag(args, '--dry-run')) {
         try {
-          console.log(formatMemoryDryRunReport(await dryRunMemorySource(source, { all })));
+          console.log(formatMemoryDryRunReport(await dryRunMemorySource(source, { all, requireCwd })));
           return 0;
         } catch (error) {
           console.error(error instanceof Error ? error.message : String(error));
@@ -143,7 +144,7 @@ export async function runMemoryCommand(subcommand: string | undefined, args: str
       const response = await workerHttpRequest('/api/memory/ingest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source, all, requireCwd: hasFlag(args, '--require-cwd') }),
+        body: JSON.stringify({ source, all, requireCwd }),
         timeoutMs: 0, // bulk import can be long; do not time out
       });
       if (!response.ok) {
