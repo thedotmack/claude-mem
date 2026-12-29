@@ -31,7 +31,7 @@ beforeEach(() => {
     store.ensureMemorySessionIdRegistered(sessionDbId, `mem-${n}`);
     store.storeObservation(`mem-${n}`, 'page-project', {
       type: 'discovery', title: `zebrafish-${n}`, subtitle: null, facts: [], narrative: `zebrafish narrative ${n}`,
-      concepts: [], files_read: [], files_modified: [],
+      concepts: [], files_read: ['src/page.ts'], files_modified: [],
     }, 1);
   }
   const formatter = new FormattingService();
@@ -122,6 +122,30 @@ describe('invalid date bounds on the search routes', () => {
 });
 
 const hits = (body: any): number => ((body?.content?.[0]?.text ?? '') as string).match(/zebrafish-\d/g)?.length ?? 0;
+
+it.each(['/api/search', '/api/search/observations', '/api/search/by-file'])('shares one clock formatter per nonempty response from %s', async path => {
+  const query = path.endsWith('/by-file') ? { filePath: 'src/page.ts' } : { project: 'page-project' };
+  const Native = Intl.DateTimeFormat;
+  let clocks = 0;
+  Intl.DateTimeFormat = new Proxy(Native, {
+    construct(target, args) {
+      if (args[1]?.hour && !args[1]?.month) clocks++;
+      return Reflect.construct(target, args);
+    },
+  });
+  try {
+    for (const n of [1, 2]) {
+      const { status, body } = await request(path, query);
+      expect(status).toBe(200);
+      expect(hits(body)).toBe(4);
+      expect(clocks).toBe(n);
+    }
+    const empty = await request(path, { ...query, project: 'missing' });
+    expect(empty.status).toBe(200);
+    expect(hits(empty.body)).toBe(0);
+    expect(clocks).toBe(2);
+  } finally { Intl.DateTimeFormat = Native; }
+});
 
 describe('limit and offset on the search routes', () => {
   for (const [key, value] of [
