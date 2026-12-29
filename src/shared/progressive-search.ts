@@ -131,16 +131,28 @@ const STOP_WORDS = new Set("a an and are as at be been by can did do for from ha
 // Match complete terms within scripts that do not separate every word with
 // spaces. Their shared first five characters are not an English word stem.
 const UNSEGMENTED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Myanmar}\p{Script=Khmer}\p{Script=Bopomofo}]/u;
+const WORD = /[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu;
+const LIKE_METACHARACTER = /[%_\\]/u;
+// Mirror the script boundaries in search-terms.ts without importing it here.
+// They include kana extenders such as the final ー in ユーザー+画面_id.
+const QUERY_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Myanmar}\p{Script=Bopomofo}\u31F0-\u31FF\uFF66-\uFF9F\u0E00-\u0EFF\u1000-\u109F\u1780-\u17FF\u3040-\u30FF\u3100-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/u;
+const SCRIPT_PLUS = new RegExp(`(?<=${QUERY_SCRIPT.source})\\+(?=${QUERY_SCRIPT.source})`, 'gu');
 function terms(query: string): string[] {
-  return [...new Set(query.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [])].filter(word => !STOP_WORDS.has(word));
+  const normalized = query.normalize('NFC').toLowerCase();
+  // Keep 50% literal in a mixed query such as "折扣 50%".
+  const words = LIKE_METACHARACTER.test(normalized) && QUERY_SCRIPT.test(normalized)
+    ? normalized.replace(SCRIPT_PLUS, ' ').split(/\s+/u)
+        .flatMap(part => LIKE_METACHARACTER.test(part) ? [part] : part.match(WORD) ?? [])
+    : normalized.match(WORD) ?? [];
+  return [...new Set(words)].filter(word => !STOP_WORDS.has(word));
 }
 function relevance(row: MemoryIndexRow, words: string[]): { score: number; exact: number } {
   const title = row.title.normalize('NFC').toLowerCase();
-  const tokens: string[] = title.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
+  const tokens: string[] = title.match(WORD) ?? [];
   let exact = 0;
   let prefixes = 0;
   for (const word of words) {
-    if (UNSEGMENTED_SCRIPT.test(word)) {
+    if (UNSEGMENTED_SCRIPT.test(word) || LIKE_METACHARACTER.test(word)) {
       if (title.includes(word)) exact++;
     } else if (tokens.includes(word)) {
       exact++;

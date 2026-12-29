@@ -92,4 +92,28 @@ describe('Dumb search title evidence in unsegmented scripts', () => {
       expect(result.content[0].text).not.toContain('is a different outcome.');
     } finally { db.close(); }
   });
+
+  for (const [query, neighbor, title = query] of [
+    ['折扣 50%', '折扣 50 元'],
+    ['订单_id', '订单 id'],
+    ['ユーザー+画面_id', 'ユーザー 画面 id', 'ユーザー 画面_id'],
+  ]) it(`keeps the literal match for ${query} ahead of a timeline neighbor`, async () => {
+    const db = new Database(':memory:');
+    try {
+      const store = new SessionStore(db);
+      const manager = new SearchManager(new SessionSearch(db), store, null, new FormattingService(), new TimelineService());
+      const project = 'literal-title';
+      const memory = store.getOrCreateManualSession(project);
+      const seed = (title: string, epoch: number) => store.storeObservation(memory, project, {
+        type: 'decision', title, subtitle: null, narrative: title, facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1, 0, epoch).id;
+      seed(neighbor, 1700000000000);
+      const hit = seed(title, 1700000001000);
+      const raw = await manager.search({ query, project, format: 'json' });
+      expect(raw.observations).toHaveLength(1);
+      expect(raw.observations[0].id).toBe(hit);
+      const result = await new ProgressiveMemorySearch(manager, store).run({ query, project, maxDetails: 1 });
+      expect(result.observations.map(row => row.id)).toEqual([String(hit)]);
+    } finally { db.close(); }
+  });
 });
