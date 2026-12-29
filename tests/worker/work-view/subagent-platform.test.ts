@@ -102,6 +102,13 @@ for (const replica of [false, true]) {
     const result = view(fixture(true, 'codex', false), replica);
     expect(result.agents.some((agent: any) => agent.isSubagent)).toBe(false);
   });
+  test(`${location}: a work-state write recorded in seconds still credits the child that wrote it`, () => {
+    const source = fixture(true);
+    source.db.run("UPDATE tool_uses SET created_at_epoch = ? WHERE tool_name = 'work_state_write' AND platform_source = 'claude'", [NOW / 1000]);
+    const child = view(source, replica).agents.find((agent: any) => agent.platformSource === 'claude' && agent.agentId === AGENT);
+    expect(child.work).toMatchObject([{ title: 'claude task', attribution: { meaning: 'update-author' } }]);
+  });
+
   test(`${location}: a tool call recorded in seconds resumes a subagent after a millisecond return`, () => {
     const source = fixture(false, 'claude');
     source.db.run("UPDATE tool_uses SET created_at_epoch = ? WHERE tool_name = 'Read'", [NOW / 1000]);
