@@ -1,0 +1,31 @@
+
+ 48 pass
+ 0 fail
+ 201 expect() calls
+Ran 48 tests across 3 files. [5.08s]
+[SETTINGS] Created settings file with defaults: /Users/runner/work/_temp/look/data/settings.json
+Good. “The missing sock” runs 18 seconds in 7 scenes. It’s on your page, at the end of the story.
+check said 0
+me.md
+page.json
+*.film
+ready after 5s
+safari 1280 version 27.2
+2d | 51 plain reads 255,136,0,255
+film-720 | 282 planned
+    BROKE null
+safari 1280 playing {"length":17.96,"box":[427,760],"view":[1280,808],"says":"null","at":0,"playing":false,"spill":-15,"clock":17.65297052154195,"audio":"running"}
+safari 1280 later {"length":17.96,"box":[427,760],"view":[1280,808],"says":"null","at":0,"playing":false,"spill":-15,"clock":20.67156462585034,"audio":"running"}
+safari 1280 DID NOT PLAY
+safari 1280 seen [] widths, ours and the system font: [639,786,856,928]
+safari 1280 did not save: null
+safari 1280 back on the card: true
+safari 1280 spill at the end: -15 Watch again | Watch it as a film | Share | Fix something
+chrome 1280 version 159.0.8154.59
+chrome 1280 playing {"at":0,"audio":"running","box":[349,620],"clock":0,"length":17.96,"playing":false,"says":"This browser has no WebGL 2, so the films can’t be painted here.","spill":-15,"view":[1280,660]}
+chrome 1280 later {"at":0,"audio":"running","box":[349,620],"clock":0,"length":17.96,"playing":false,"says":"This browser has no WebGL 2, so the films can’t be painted here.","spill":-15,"view":[1280,660]}
+chrome 1280 DID NOT PLAY
+chrome 1280 seen [] widths, ours and the system font: [639,739,856,928]
+chrome 1280 did not save: This browser has no WebGL 2, so the films can’t be painted here.
+chrome 1280 back on the card: true
+chrome 1280 spill at the end: -15 Watch again | Watch it as a film | Share | Fix something
