@@ -19,8 +19,9 @@ import { parseTitansReply, titansPrompts } from './titans-inference.js';
 
 /**
  * Applying sends each window to the person's own Claude-Mem observer, the same
- * one-request path live TITANS uses. maxPaidSends is an optional per-run limit
- * someone can pass from the CLI; without it a run covers all history.
+ * one-request path live TITANS uses. Only a person running the command applies.
+ * maxPaidSends is an optional per-run limit someone can pass from the CLI;
+ * without it a run covers all history.
  */
 export const backfillOptions = z.object({
   apply: z.boolean(),
@@ -39,6 +40,17 @@ interface Dependencies {
   mode?: () => ModeConfig;
   health?: typeof readObserverHealth;
   home?: string;
+  /** Where the automatic pass shows its count. Defaults to the worker log. */
+  notify?: (message: string) => void;
+}
+
+/** What the automatic pass shows: how many past turns wait and the command that observes them. */
+export const TITANS_BACKFILL_COMMAND = 'npx claude-mem observer backfill-titans --apply';
+export function titansHistoryNotice(turns: number, requests: number): string {
+  return `TITANS history: ${turns} past ${turns === 1 ? 'turn is' : 'turns are'} not observed yet `
+    + `(about ${requests} observer ${requests === 1 ? 'request' : 'requests'}). Nothing was sent. `
+    + `To observe them on your Claude-Mem observer, run: ${TITANS_BACKFILL_COMMAND} `
+    + '(add --max-paid-sends N to cap the requests).';
 }
 
 function settings() {
@@ -61,13 +73,17 @@ type Counts = ReturnType<typeof counts>;
  * Historical TITANS is stateless across turns. A reconstruction boundary is
  * one exact exchange, including every window. Only terminal results survive.
  *
- * Every window goes to the person's own Claude-Mem observer (the provider and
- * model in settings) through the same one-request path live TITANS uses: one
- * paid send per request, no retry. Ollama answers only when someone chose it as
- * their observer. The observer's off switch, an unhealthy observer and a quota
- * cooldown stop a run before the first request and between requests. There is
- * no observer queue, timer or quota reset hook: a paused automatic pass tries
- * again at a later session end.
+ * A run someone starts with --apply sends every window to their own Claude-Mem
+ * observer (the provider and model in settings) through the same one-request
+ * path live TITANS uses: one paid send per request, no retry. Ollama answers
+ * only when someone chose it as their observer. The observer's off switch, an
+ * unhealthy observer and a quota cooldown stop a run before the first request
+ * and between requests.
+ *
+ * The automatic pass never sends anything. Saved source data must not trigger
+ * automatic paid backfill, and nothing resumes paused work later
+ * (docs/architecture/observer-lifecycle.md, AGENTS.md). It counts the waiting
+ * turns once and shows that count with the command to run them.
  */
 export class TitansBackfill {
   private running = false;
@@ -88,24 +104,24 @@ export class TitansBackfill {
     }).immediate();
   }
 
-  /** Session completion is an opportunity to process the fixed upgrade
-   * snapshot. The live request never waits for a scan or a model. */
+  /** Session completion is when the worker counts the fixed upgrade snapshot,
+   * once. It only previews: no observer is selected and no request is sent.
+   * The live request never waits for the scan. */
   onSessionCompleted(): void {
     if (!this.through || this.attempted || this.running || this.deps.shutdown()) return;
     this.attempted = true;
     setImmediate(() => {
       if (this.deps.shutdown() || this.running) return;
-      void this.execute({ apply: true }, this.through, this.deps.shutdown, true).then(result => {
-        if (!result.stopped && !result.failed && !result.busy && !result.changed && !this.deps.shutdown()) {
-          this.deps.store.db.run('UPDATE titans_history SET finished=1 WHERE id=1');
-          this.through = 0;
-        } else if (result.stopped && !this.deps.shutdown()) {
-          // Paused by the observer (off, unhealthy, quota cooldown) or a settings change: a later session end resumes.
-          this.attempted = false;
-        }
-        logger.info('WORKER', 'TITANS history pass ended', { ...result });
+      void this.execute({ apply: false }, this.through, this.deps.shutdown, true).then(result => {
+        // An interrupted count is shown at a later worker start. Counting sends nothing.
+        if (result.stopped || this.deps.shutdown()) return;
+        this.deps.store.db.run('UPDATE titans_history SET finished=1 WHERE id=1');
+        this.through = 0;
+        if (!result.eligible) return;
+        const notify = this.deps.notify ?? ((message: string) => logger.info('WORKER', message));
+        notify(titansHistoryNotice(result.eligible, result.windows));
       }).catch(() => {
-        logger.warn('WORKER', 'TITANS history pending. Check capture settings and your Claude-Mem observer.');
+        logger.debug('WORKER', 'TITANS history not counted. Check capture and archive settings.');
       });
     });
   }
@@ -146,7 +162,7 @@ export class TitansBackfill {
       const state = (this.deps.health ?? readObserverHealth)();
       return isObserverUnhealthy(state) || isObserverQuotaCooldownActive(state);
     };
-    // Checked before the scan too, so a paused automatic pass costs no archive reads.
+    // Checked before the scan too, so a paused run costs no archive reads.
     if (!allowed() || (configured && paused())) return { ...result, stopped: true };
 
     // Avoid inflating megabytes of archive data before every window.

@@ -9,7 +9,7 @@ import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsMan
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { saveTranscriptText } from '../../../src/services/sqlite/transcript-segments.js';
 import { saveArchivedTurn } from '../../../src/services/sqlite/transcript-archive.js';
-import { TitansBackfill } from '../../../src/services/history-import/titans-backfill.js';
+import { TitansBackfill, titansHistoryNotice } from '../../../src/services/history-import/titans-backfill.js';
 import { ObserverCoverageRoutes } from '../../../src/services/worker/http/routes/ObserverCoverageRoutes.js';
 import { SessionCompletionHandler } from '../../../src/services/worker/session/SessionCompletionHandler.js';
 import { parseTitansReply } from '../../../src/services/history-import/titans-inference.js';
@@ -24,6 +24,7 @@ let settings = SettingsDefaultsManager.getAllDefaults();
 let sdk: number;
 let prompts: string[];
 let notified: number[];
+let notices: string[];
 let paid: number;
 let reply: (prompt: string) => Promise<string>;
 let runner: TitansBackfill;
@@ -32,6 +33,7 @@ let health: any = null;
 function make(extra: Partial<ConstructorParameters<typeof TitansBackfill>[0]> = {}) {
   return new TitansBackfill({
     store, home, shutdown: no, active: no, mode: () => mode, settings: () => settings, health: () => health,
+    notify: message => { notices.push(message); },
     configured: () => async input => {
       paid++;
       prompts.push(input.prompt);
@@ -43,7 +45,7 @@ function make(extra: Partial<ConstructorParameters<typeof TitansBackfill>[0]> = 
 const settle = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'titans-backfill-'));
-  prompts = []; notified = []; paid = 0; health = null;
+  prompts = []; notified = []; notices = []; paid = 0; health = null;
   settings = { ...SettingsDefaultsManager.getAllDefaults() };
   reply = async () => answer;
   store = new SessionStore(':memory:', { onSearchDocumentSaved: (kind, id) => {
@@ -214,34 +216,34 @@ test('an optional request limit reserves complete windows; cooldown, ill health 
   expect(receipts()).toHaveLength(1);
 });
 
-test('upgrade only freezes a boundary. Session end runs history once on the observer without waiting for it', async () => {
+test('upgrade only freezes a boundary. Session end counts that history once, sends nothing and shows the command', async () => {
   add(1);
   runner.onSessionCompleted();
   runner.prepare();
   add(2, 'live turn');
   runner = make();
   runner.prepare(); // restart before first completion
-  expect(prompts).toEqual([]);
-  let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  reply = async () => { await gate; return answer; };
   const handler = new SessionCompletionHandler({} as never, { broadcastSessionCompleted() {} } as never,
     { getSessionStore: () => store } as never, () => runner.onSessionCompleted());
   await handler.finalizeSession(sdk);
   runner.onSessionCompleted();
-  await new Promise<void>(resolve => setImmediate(resolve));
-  expect(prompts).toHaveLength(1);
+  await settle();
+  expect(paid).toBe(0);
   expect(rows()).toEqual([]);
-  await expect(runner.run({ apply: true, maxPaidSends: 1 }, no)).rejects.toThrow('already running');
-  release();
-  for (let i = 0; i < 5; i++) await new Promise<void>(resolve => setImmediate(resolve));
-  expect(rows()).toHaveLength(1);
+  expect(receipts()).toEqual([]);
+  // Only the frozen turn is counted. A live turn after the upgrade never enlarges it.
+  expect(notices).toEqual([titansHistoryNotice(1, 1)]);
+  expect(notices[0]).toContain('Nothing was sent');
+  expect(notices[0]).toContain('npx claude-mem observer backfill-titans --apply');
   expect(store.db.query('SELECT through_prompt,finished FROM titans_history').get()).toEqual({ through_prompt: 1, finished: 1 });
   const another = make();
   another.prepare();
   another.onSessionCompleted();
-  await new Promise<void>(resolve => setImmediate(resolve));
-  expect(prompts).toHaveLength(1);
+  await settle();
+  expect(notices).toHaveLength(1);
+  expect(paid).toBe(0);
+  // The person running the command is what sends.
+  expect(await another.run({ apply: true, maxPaidSends: 1 }, no)).toMatchObject({ calls: 1, stored: 1 });
   expect(paid).toBe(1);
 });
 
@@ -276,7 +278,7 @@ test('loopback endpoint authorizes only JSON and streams counts, never transcrip
   }
 });
 
-test('automatic pass runs on the configured observer for all history, never calls Ollama, and skips ungranted setup prompts and another account', async () => {
+test('automatic pass never sends, not to the configured observer and not to Ollama, and counts by the automatic rules', async () => {
   // Any request to a local Ollama daemon would land here.
   const ollama: string[] = [];
   const daemon = createServer((req, res) => { ollama.push(req.url ?? ''); res.end('{}'); });
@@ -289,22 +291,16 @@ test('automatic pass runs on the configured observer for all history, never call
     store.db.exec("UPDATE user_prompts SET native_prompt_id='transcript:' || id");
     store.db.exec("UPDATE user_prompts SET workspace_sync_account='other' WHERE id=2");
     store.db.exec("UPDATE user_prompts SET workspace_sync_account='mine' WHERE id=3");
-    const account = { workspaceAccount: () => 'mine' };
-    const unready = make({ ...account, configured: () => null });
-    unready.prepare();
-    unready.onSessionCompleted();
-    await settle();
-    expect(rows()).toEqual([]);
-    expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 0 });
-    const automatic = make(account);
+    let selected = 0;
+    const automatic = make({ workspaceAccount: () => 'mine', configured: () => { selected++; return null; } });
     automatic.prepare();
     automatic.onSessionCompleted();
     await settle();
-    expect(rows()).toEqual([expect.objectContaining({ prompt_number: 3, generated_by_model: 'configured' })]);
-    expect(paid).toBe(1);
-    expect(await automatic.run({ apply: true }, no)).toMatchObject({ stored: 1 });
-    expect(rows().map((r: any) => r.prompt_number)).toEqual([3, 1]);
-    expect(paid).toBe(2);
+    // Ungranted setup prompts and another account's turns are not counted.
+    expect(notices).toEqual([titansHistoryNotice(1, 1)]);
+    expect(selected).toBe(0);
+    expect(paid).toBe(0);
+    expect(rows()).toEqual([]);
     expect(ollama).toEqual([]);
   } finally {
     if (saved === undefined) delete process.env.OLLAMA_HOST; else process.env.OLLAMA_HOST = saved;
@@ -312,20 +308,29 @@ test('automatic pass runs on the configured observer for all history, never call
   }
 });
 
-test('a paused automatic pass sends nothing, stays pending and resumes at a later session end', async () => {
+test('the automatic pass never resumes: no later session end, healthy observer or quota reset sends anything', async () => {
   add(1); add(2);
-  health = { quotaCooldown: { until: Date.now() + 60000 } };
+  settings.CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED = 'false';
   runner.prepare();
   runner.onSessionCompleted();
   await settle();
-  expect(paid).toBe(0);
+  expect(notices).toEqual([]);
   expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 0 });
-  health = null;
+  settings.CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED = 'true';
+  health = { quotaCooldown: { until: Date.now() - 1 } };
   runner.onSessionCompleted();
   await settle(10);
-  expect(paid).toBe(2);
-  expect(rows()).toHaveLength(2);
-  expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 1 });
+  expect(notices).toEqual([]);
+  // A later worker start counts again. Counting is free, and still nothing is sent.
+  const restarted = make();
+  restarted.prepare();
+  restarted.onSessionCompleted();
+  restarted.onSessionCompleted();
+  await settle(10);
+  expect(notices).toEqual([titansHistoryNotice(2, 2)]);
+  expect(paid).toBe(0);
+  expect(rows()).toEqual([]);
+  expect(receipts()).toEqual([]);
 });
 
 test('a full page of missing or private turns does not hide later history', async () => {
