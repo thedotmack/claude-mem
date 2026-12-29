@@ -43,6 +43,13 @@ import { expandHome } from '../../shared/expand-home.js';
 import { cwdToDashed } from '../context/ObservationCompiler.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
+
+function cleanOptional(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const cleaned = stripMemoryTags(value);
+  return cleaned.length ? cleaned : undefined;
+}
 
 const MD_EXT = '.md';
 const JSONL_EXT = '.jsonl';
@@ -395,7 +402,18 @@ async function readMemoryDir(memoryDir: string): Promise<MemoryDirRef> {
       }
 
       const raw = readFileSync(fd, 'utf-8');
-      const { frontmatter, body } = parseMemoryFrontmatter(raw);
+      const parsed = parseMemoryFrontmatter(raw);
+      // Imported notes bypass the hook/observer capture path and can be synced,
+      // so private blocks and redacted secrets come out before deriving titles,
+      // dry-run counts, empty-body skips, and truncation.
+      const frontmatter: MemoryFrontmatter = {
+        ...parsed.frontmatter,
+        name: cleanOptional(parsed.frontmatter.name),
+        description: cleanOptional(parsed.frontmatter.description),
+        type: cleanOptional(parsed.frontmatter.type),
+        originSessionId: cleanOptional(parsed.frontmatter.originSessionId),
+      };
+      const body = stripMemoryTags(parsed.body);
       const isIndex = name === INDEX_FILE;
       const fileRef: MemoryFileRef = {
         filePath,
@@ -671,12 +689,15 @@ export interface MemoryIngestReport {
  * a couple of lightweight `concepts` tags make imported memory searchable.
  */
 export function buildMemoryObservation(ref: MemoryDirRef, file: MemoryFileRef): MemoryObservationToStore {
-  const memoryType = file.frontmatter.type ?? 'topic';
+  const memoryType = cleanOptional(file.frontmatter.type) ?? 'topic';
   const concepts = ['memory-import', `memory-type:${memoryType}`];
-  const description = file.frontmatter.description?.trim();
-  const subtitle = description && description.length
+  const description = cleanOptional(file.frontmatter.description);
+  const subtitle = description
     ? retainTextHeadTail(description, 300, 0).head
     : `Imported memory (${memoryType})`;
+  const originSessionId = cleanOptional(file.frontmatter.originSessionId);
+  const titleSource = cleanOptional(file.title) ?? basename(file.fileName, MD_EXT);
+  const narrative = stripMemoryTags(file.body);
 
   const metadata: Record<string, unknown> = {
     source: 'memory-import',
@@ -684,20 +705,20 @@ export function buildMemoryObservation(ref: MemoryDirRef, file: MemoryFileRef): 
     memoryType,
     encodedDir: ref.encodedName,
   };
-  if (file.frontmatter.originSessionId) metadata.originSessionId = file.frontmatter.originSessionId;
+  if (originSessionId) metadata.originSessionId = originSessionId;
   if (ref.cwd) metadata.cwd = ref.cwd;
 
   return {
     project: ref.project,
     type: 'discovery',
-    title: retainTextHeadTail(file.title, 200, 0).head,
+    title: retainTextHeadTail(titleSource, 200, 0).head,
     subtitle,
-    narrative: file.body,
+    narrative,
     concepts,
     metadata,
     createdAtEpoch: file.mtimeEpoch,
     sourceFile: file.fileName,
-    originSessionId: file.frontmatter.originSessionId,
+    originSessionId,
   };
 }
 
