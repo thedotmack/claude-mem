@@ -13,6 +13,11 @@ export function escapeMarkdownV2(value: string): string {
   return value.replace(MARKDOWN_V2_RESERVED, '\\$&');
 }
 
+// Per Telegram Bot API MarkdownV2 rules, only `\` and `` ` `` are escaped inside `code`/`pre` entities.
+export function escapeMarkdownV2Code(value: string): string {
+  return value.replace(/[\\`]/g, '\\$&');
+}
+
 export async function postTelegramMessage(
   botToken: string,
   chatId: string,

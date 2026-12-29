@@ -83,4 +83,31 @@ describe('Telegram observation alerts', () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(expectedCalls);
     });
+
+  it('uses MarkdownV2 code-span escaping for project names inside inline backticks', async () => {
+    const texts: string[] = [];
+    global.fetch = (async (_url, init) => {
+      texts.push(JSON.parse(String(init?.body)).text);
+      return new Response('', { status: 200 });
+    }) as typeof fetch;
+    spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue(settings({
+      CLAUDE_MEM_TELEGRAM_OBSERVATION_ALERTS_ENABLED: 'true',
+    }));
+
+    await notifyTelegram({
+      observations: [matchingObservation()],
+      observationIds: [42],
+      project: 'claude-mem_v1.0',
+      memorySessionId: 'memory-a',
+    });
+    await notifyTelegram({
+      observations: [matchingObservation()],
+      observationIds: [43],
+      project: 'foo`bar\\baz',
+      memorySessionId: 'memory-a',
+    });
+
+    expect(texts[0]).toContain('Project: `claude-mem_v1.0` · obs \\#42');
+    expect(texts[1]).toContain('Project: `foo\\`bar\\\\baz` · obs \\#43');
+  });
 });
