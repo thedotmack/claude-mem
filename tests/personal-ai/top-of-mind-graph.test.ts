@@ -2,10 +2,9 @@
 import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
-  MAX_NARRATIVE_CHARS, MAX_NODES, MAX_PER_JOB, MAX_TEXT_CHARS, buildTopOfMindGraph, orderMe,
+  MAX_NARRATIVE_CHARS, MAX_TEXT_CHARS, buildTopOfMindGraph, orderMe,
 } from '../../src/services/personal-ai/top-of-mind-graph.js';
 import { validateTopOfMindGraph } from '../../src/services/top-of-mind/import-graph.js';
-import { TOP_OF_MIND_NOTE_MAX_CHILDREN } from '../../src/services/top-of-mind/ask.js';
 import { TOP_OF_MIND_NARRATIVE_MAX_CHARS, TOP_OF_MIND_TEXT_MAX_CHARS } from '../../src/services/top-of-mind/top-of-mind.js';
 import { readMe, setImportant, slug, writeChoices, type Menu } from '../../plugin/ui/personal-ai/core.mjs';
 
@@ -57,11 +56,10 @@ const under = (nodes: ReturnType<typeof nodesOf>, parent: string) => nodes.filte
 const order = (text: string) => readMe(text).sections.flatMap(section => section.entries.map(entry => entry.id));
 
 describe('me.md as a how-to graph', () => {
-  it('uses the limits top of mind has', () => {
-    expect([MAX_PER_JOB, MAX_TEXT_CHARS, MAX_NARRATIVE_CHARS]).toEqual([TOP_OF_MIND_NOTE_MAX_CHILDREN, TOP_OF_MIND_TEXT_MAX_CHARS, TOP_OF_MIND_NARRATIVE_MAX_CHARS]);
-    const full = { graph: 'x', version: 1, nodes: Array.from({ length: MAX_NODES + 1 }, (_, i) => ({ key: `n-${i}`, title: 'x' })), rules: [] };
-    expect(validateTopOfMindGraph(full).ok).toBe(false);
-    expect(validateTopOfMindGraph({ ...full, nodes: full.nodes.slice(1) }).ok).toBe(true);
+  it('uses the limits top of mind has, and no count of nodes', () => {
+    expect([MAX_TEXT_CHARS, MAX_NARRATIVE_CHARS]).toEqual([TOP_OF_MIND_TEXT_MAX_CHARS, TOP_OF_MIND_NARRATIVE_MAX_CHARS]);
+    const full = { graph: 'x', version: 1, nodes: Array.from({ length: 1_200 }, (_, i) => ({ key: `n-${i}`, title: 'x' })), rules: [] };
+    expect(validateTopOfMindGraph(full).ok).toBe(true);
   });
 
   it('makes one job per section with its entries under it', () => {
@@ -79,20 +77,21 @@ describe('me.md as a how-to graph', () => {
     expect(JSON.stringify(nodes)).not.toMatch(/https?:|mail\.example|<!--/);
   });
 
-  it('gives a long section more jobs of seven, important entries first', () => {
+  it('keeps a long section as one job with every entry under it, important entries first', () => {
     const nodes = nodesOf(setImportant(many(16), 'dish-16', true, day));
-    expect(nodes.filter(node => node.parent === null).map(node => node.key)).toEqual(['me/food', 'me/food/more', 'me/food/more-2']);
-    expect(['me/food', 'me/food/more', 'me/food/more-2'].map(key => under(nodes, key).length)).toEqual([7, 7, 2]);
+    expect(nodes.filter(node => node.parent === null).map(node => node.key)).toEqual(['me/food']);
+    expect(under(nodes, 'me/food')).toHaveLength(16);
     expect(under(nodes, 'me/food')[0]).toBe('me/dish-16');
     expect(JSON.stringify(nodes)).not.toContain('marked this important');
   });
 
-  it('stays within what one graph may hold, and says what was left out', () => {
+  it('leaves no entry out for a count: 600 entries are 600 nodes', () => {
     const text = `${many(300)}\n${many(300, 'Games').replaceAll('Dish', 'Game')}`;
     const { graph, leftOut } = buildTopOfMindGraph(setImportant(text, 'game-300', true, day));
     expect(validateTopOfMindGraph(graph).ok).toBe(true);
     expect(graph.nodes.some(node => node.key === 'me/game-300')).toBe(true);
-    expect(graph.nodes.filter(node => node.parent !== null).length + leftOut.length).toBe(600);
+    expect(leftOut).toEqual([]);
+    expect(graph.nodes.filter(node => node.parent !== null)).toHaveLength(600);
   });
 
   it('keeps out an entry that only says inside what it is about', () => {

@@ -49,7 +49,6 @@ export interface TopOfMindImportCounts {
   turnedOff: number;
 }
 
-const MAX_ENTRIES = 500;
 const MAX_TEXT_CHARS = 2_000;
 
 type Check = { ok: true; graph: TopOfMindGraph } | { ok: false; error: string };
@@ -58,7 +57,7 @@ const optionalString = (value: unknown, max: number): boolean =>
   value === undefined || value === null || (typeof value === 'string' && value.length <= max);
 
 const keyList = (value: unknown, valid: (entry: unknown) => boolean): boolean =>
-  value === undefined || value === null || (Array.isArray(value) && value.length <= 20 && value.every(valid));
+  value === undefined || value === null || (Array.isArray(value) && value.every(valid));
 
 /**
  * The graph file's shape, checked before anything is written: a name, a
@@ -74,7 +73,6 @@ export function validateTopOfMindGraph(input: unknown): Check {
   const nodes = raw.nodes ?? [];
   const rules = raw.rules ?? [];
   if (!Array.isArray(nodes) || !Array.isArray(rules)) return { ok: false, error: 'nodes and rules must be lists.' };
-  if (nodes.length + rules.length > MAX_ENTRIES) return { ok: false, error: `A graph holds at most ${MAX_ENTRIES} nodes and rules.` };
   const keys = new Set<string>();
   for (const [index, node] of nodes.entries()) {
     const entry = node as Record<string, unknown> | null;
@@ -87,7 +85,7 @@ export function validateTopOfMindGraph(input: unknown): Check {
     }
     if (entry.parent !== undefined && entry.parent !== null && !isTopOfMindNodeKey(entry.parent)) return { ok: false, error: `${where}.parent must be a node key.` };
     if (!keyList(entry.links, isTopOfMindNodeKey) || !keyList(entry.sources, isObservationDocId)) {
-      return { ok: false, error: `${where}.links must be node keys and sources observation:<43> ids, at most 20 each.` };
+      return { ok: false, error: `${where}.links must be node keys and sources observation:<43> ids.` };
     }
     if (!(typeof entry.text === 'string' && entry.text.trim()) && !(typeof entry.title === 'string' && entry.title.trim())) {
       return { ok: false, error: `${where} needs a text or a title.` };
@@ -102,7 +100,7 @@ export function validateTopOfMindGraph(input: unknown): Check {
     if (typeof entry.text !== 'string' || !entry.text.trim() || entry.text.length > MAX_TEXT_CHARS) return { ok: false, error: `${where}.text must be one line of text.` };
     if (entry.node !== undefined && entry.node !== null && !isTopOfMindNodeKey(entry.node)) return { ok: false, error: `${where}.node must be a node key.` };
     if (entry.target !== undefined && entry.target !== null && !isObservationDocId(entry.target)) return { ok: false, error: `${where}.target must be an observation:<43> id.` };
-    if (!keyList(entry.sources, isObservationDocId)) return { ok: false, error: `${where}.sources must be observation:<43> ids, at most 20.` };
+    if (!keyList(entry.sources, isObservationDocId)) return { ok: false, error: `${where}.sources must be observation:<43> ids.` };
   }
   // A file whose parents loop would write the nodes before the loop and refuse the one that
   // closes it, so a loop refuses the whole file and nothing is written.

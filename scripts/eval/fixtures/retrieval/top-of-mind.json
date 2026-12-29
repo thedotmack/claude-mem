@@ -13,9 +13,9 @@
     {"key":"staging","kind":"tool","text":"Show new features to people outside the team on the staging site","history":["17 mark","12 off","5 on"]},
     {"key":"no-names","kind":"rule","text":"Passenger names never go into logs or examples","history":["30 mark","4 shown","3 shown","2 shown","1 shown"]},
     {"key":"same-day","kind":"rule","text":"A customer's question gets an answer the same day","history":["90 mark"]},
+    {"key":"hand-changelog","kind":"tool","text":"Write the changelog by hand in docs/changes.md","history":["6 mark","5 correction"]},
+    {"key":"monday-report","kind":"rule","text":"Post a report every Monday","history":["10 mark","9 repeat","1 correction"]},
 
-    {"key":"hand-changelog","kind":"tool","text":"Write the changelog by hand in docs/changes.md","gone":"corrected the day after","history":["6 mark","5 correction"]},
-    {"key":"monday-report","kind":"rule","text":"Post a report every Monday","gone":"corrected yesterday","history":["10 mark","9 repeat","1 correction"]},
     {"key":"freeze","kind":"rule","text":"No deploys while the launch is running","gone":"turned off after the launch","history":["8 mark","6 repeat","3 off"]}
   ],
   "prompts": [

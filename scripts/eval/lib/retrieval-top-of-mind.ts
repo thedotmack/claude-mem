@@ -95,8 +95,8 @@ export interface SavedAnswer {
 export interface ModelPrice { prompt: number; completion: number; request: number }
 
 const MODELS_URL = 'https://openrouter.ai/api/v1/models';
-/** The output cap that src/services/top-of-mind/model.ts sends. A test holds the two together. */
-export const ANSWER_MAX_TOKENS = 600;
+/** The output cap that src/services/top-of-mind/model.ts sends (room for about 80 matches). A test holds the two together. */
+export const ANSWER_MAX_TOKENS = 2_000;
 
 export async function fetchModelPrices(models: readonly string[]): Promise<Map<string, ModelPrice>> {
   const response = await fetch(MODELS_URL);
@@ -140,17 +140,30 @@ const answerKey = (model: string, prompt: string, question: string) => `${model}
 const usable = (plan: AskPlan) => new Map(plan.saved.filter(entry => !plan.live || !entry.refused)
   .map(entry => [answerKey(entry.model, entry.prompt, entry.question), entry]));
 
+const promptKey = (model: string, prompt: string) => `${model}\n${prompt}`;
+
+/**
+ * The newest paid answer each model gave each prompt, whatever version of the
+ * question it answered. A prompt a model has already answered is never paid
+ * for again: when the question has changed since (a rule, the system text, the
+ * answer cap), that answer is replayed and reported as an answer to an earlier
+ * version, never re-asked. To ask a prompt again, drop its answer from the file.
+ */
+const paidByPrompt = (plan: AskPlan) => new Map(plan.saved.filter(entry => !entry.refused)
+  .map(entry => [promptKey(entry.model, entry.prompt), entry]));
+
 /** The most the questions still to ask can cost. */
 export function planCost(fixture: TopOfMindFixture, plan: AskPlan): { questions: number; usd: number } {
   if (!plan.live) return { questions: 0, usd: 0 };
   const have = usable(plan);
+  const paid = paidByPrompt(plan);
   const ranked = readRanked(fixture, Date.now());
   let questions = 0;
   let usd = 0;
   for (const model of plan.models) {
     for (const { key, text } of TOP_OF_MIND_PROMPTS) {
       const question = topOfMindQuestion(text, ranked);
-      if (have.has(answerKey(model, key, questionId(question)))) continue;
+      if (have.has(answerKey(model, key, questionId(question))) || paid.has(promptKey(model, key))) continue;
       questions += 1;
       usd += maximumUsd(question, plan.live.prices.get(model)!);
     }
@@ -213,17 +226,24 @@ async function askLive(question: string, budgetMs: number, signal: AbortSignal |
 export async function scoreTopOfMindQuestion(fixture: TopOfMindFixture, plan: AskPlan) {
   const { TopOfMindRoutes } = await import('../../../src/services/worker/http/routes/TopOfMindRoutes.js');
   const have = usable(plan);
+  const paid = paidByPrompt(plan);
   const answers = [...plan.saved];
   let spent = 0;
   const models = [];
   for (const model of plan.models) {
     const cases: Array<CaseResult & { answered: SavedAnswer }> = [];
     const notSaved: string[] = [];
+    /** Prompts scored from a paid answer to an earlier version of the question. */
+    const earlier: string[] = [];
     for (const { key, text, fits, also = [] } of TOP_OF_MIND_PROMPTS) {
       const asked: { answered?: SavedAnswer; failure?: unknown; settled?: Promise<void> } = {};
       const routes = new TopOfMindRoutes({ getSessionStore: () => fixture.store }, (question, budgetMs, _source, signal) => {
         const id = questionId(question);
         asked.answered = have.get(answerKey(model, key, id));
+        if (!asked.answered) {
+          asked.answered = paid.get(promptKey(model, key));
+          if (asked.answered) earlier.push(key);
+        }
         const { live } = plan;
         if (asked.answered || !live) return Promise.resolve(asked.answered && !asked.answered.late ? asked.answered.answer : null);
         if (spent + maximumUsd(question, live.prices.get(model)!) > live.maxUsd) {
@@ -259,7 +279,7 @@ export async function scoreTopOfMindQuestion(fixture: TopOfMindFixture, plan: As
         detail: { prompt: text, fits, shown },
       });
     }
-    models.push({ model, cases, notSaved });
+    models.push({ model, cases, notSaved, earlier });
   }
   return { models, answers, spent };
 }

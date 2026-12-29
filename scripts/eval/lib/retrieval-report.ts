@@ -86,11 +86,11 @@ export function summarizeSearch(results: readonly CaseResult[]) {
 }
 
 /** A model's answers in counts. */
-export function summarizeQuestion({ cases, notSaved, model }: QuestionResult['models'][number]) {
+export function summarizeQuestion({ cases, notSaved, earlier, model }: QuestionResult['models'][number]) {
   const fits = cases.filter(result => result.group === 'fits');
   const nothing = cases.filter(result => result.group === 'nothing');
   return {
-    model, prompts: cases.length, notSaved: notSaved.length,
+    model, prompts: cases.length, notSaved: notSaved.length, earlier: earlier.length,
     rightShown: right(fits, 'right'), fits: fits.length, silent: right(nothing, 'right'), nothingFits: nothing.length,
     wrongShown: cases.length - right(cases, 'nothingWrong'), noAnswer: cases.length - right(cases, 'answered'),
     ...speed(cases), usd: cases.reduce((sum, { answered }) => sum + answered.usd, 0),
@@ -125,6 +125,7 @@ export function formatReport(mode: Mode, results: readonly CaseResult[], questio
       lines.push(`  ${summary.model}: ${summary.rightShown} of ${summary.fits} right rule shown, ${summary.silent} of ${summary.nothingFits} silent when nothing fits, `
         + `${summary.wrongShown} wrong rule shown, ${summary.noAnswer} no usable answer, ${time(summary.p50)}, ${dollars(summary.usd)}`
         + (summary.usdIsMaximumFor > 0 ? ` (at most: ${summary.usdIsMaximumFor} sent no bill)` : ''));
+      if (summary.earlier > 0) lines.push(`    ${summary.earlier} prompts scored from a paid answer to an earlier version of the question (never asked again)`);
       if (summary.notSaved > 0) lines.push(`    ${summary.notSaved} prompts have no saved answer to the question as it is now, and are not counted`);
     }
     lines.push(`  Spent in this run: ${dollars(question.spent)}`);

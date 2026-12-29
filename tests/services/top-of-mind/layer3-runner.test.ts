@@ -189,18 +189,28 @@ describe('harvestReobservations: the observer\'s answer', () => {
     expect(node.narrative).not.toContain('outside host');
   });
 
-  it('keeps 30 learned nodes on: the 31st turns off the one shown longest ago, never an owner node', async () => {
+  it('turns no learned node off to make room: the 31st learned node joins the 30 already on', async () => {
     markTopOfMind(store, { kind: 'how', node: 'owner-job', text: 'an owner job', setBy: 'owner' }, NOW - 90 * DAY);
     for (let n = 0; n < 30; n++) {
       markTopOfMind(store, { kind: 'how', node: `learned-job-${n}`, text: `job ${n}`, setBy: 'layer3', event: 'mark' }, NOW - (60 - n) * DAY);
     }
     await runLayer3(deps(), turn(), miss('rotate the signing key'));
     observerWrites(handed[0], [ROTATE]);
-    expect(harvestReobservations(store, NOW + 60_000)).toMatchObject({ outcomes: ['learned'], turnedOff: ['turned_off_cap'] });
+    expect(harvestReobservations(store, NOW + 60_000)).toEqual({ outcomes: ['learned'], wrote: true });
     const items = readTopOfMindItems(store.db, 'device-a');
-    expect(items.find(item => item.node === 'learned-job-0')?.status).toBe('off');
+    expect(items.find(item => item.node === 'learned-job-0')?.status).toBe('on');
     expect(items.find(item => item.node === 'owner-job')?.status).toBe('on');
-    expect(items.filter(item => item.setBy === 'layer3' && item.status === 'on')).toHaveLength(30);
+    expect(items.filter(item => item.setBy === 'layer3' && item.status === 'on')).toHaveLength(31);
+  });
+
+  it('makes a learned node of every observation the observer wrote, with every one as a source', async () => {
+    await runLayer3(deps(), turn(), miss('rotate the signing key'));
+    const notes = Array.from({ length: 5 }, (_, n) => ({ title: `Step ${n + 1}`, narrative: `Ran step ${n + 1} of the key rotation.` }));
+    observerWrites(handed[0], notes);
+    harvestReobservations(store, NOW + 60_000);
+    const [node] = learnedItems();
+    for (let n = 1; n <= 5; n++) expect(node.narrative).toContain(`Ran step ${n} of the key rotation.`);
+    expect(node.sources).toHaveLength(5);
   });
 
   it('closes as failed when the learned node cannot be saved', async () => {

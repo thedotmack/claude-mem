@@ -37,6 +37,7 @@ import { isServerClientError } from '../../services/hooks/server-client.js';
 import { readProjectModeId } from '../../utils/project-mode-file.js';
 import { branchHeadBody, readBranchHead } from '../../utils/git-head.js';
 import { isTopOfMindEnabled } from '../../services/top-of-mind/ask.js';
+import { CONTEXT_OUTPUT_LIMIT } from '../../services/context/ContextBudget.js';
 import { refreshWindsurfWorkspaceContext } from '../../services/integrations/WindsurfHooksInstaller.js';
 
 interface SessionInitResponse {
@@ -206,6 +207,8 @@ interface TopOfMindQuery {
   observerClaudeConfigDir?: string | null;
   /** The prompt's number in its session, so a miss can name the prompt without storing it. */
   promptNumber?: number;
+  /** What Claude Code's 10,000-character context limit leaves for the note after the lines already in the block. */
+  noteMaxChars: number;
 }
 
 /**
@@ -561,6 +564,8 @@ const sessionInit = {
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
         ...(Number.isSafeInteger(promptNumber) && promptNumber > 0 ? { promptNumber } : {}),
+        // Past the limit Claude Code drops the whole block, so the note gets only the room the block has left.
+        noteMaxChars: Math.max(0, CONTEXT_OUTPUT_LIMIT - (additionalContext ? additionalContext.length + '\n\n'.length : 0)),
       }, sessionInitStartedAt, sessionInitTimeoutMs);
       if (topOfMind) additionalContext = [additionalContext, topOfMind].filter(Boolean).join('\n\n');
     }

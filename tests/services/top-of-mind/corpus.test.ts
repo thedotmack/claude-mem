@@ -163,7 +163,7 @@ describe('the top-of-mind corpus', () => {
     expect(state.entries.at(-1)!.text).toContain('Newer words');
   });
 
-  it('carries the scores in the tail: rules and tools highest first, at most 20, every on node, no off item', () => {
+  it('carries the scores in the tail: every rule and tool that is on, highest first, every on node, no off item', () => {
     for (let n = 0; n < 25; n++) markTopOfMind(store, { kind: 'rule', key: `rule/extra-${n}`, text: `Extra ${n}` }, NOW - (n + 1) * DAY);
     markTopOfMind(store, { kind: 'rule', key: 'rule/one-full-total', text: 'Give one full total, not pieces', status: 'off' }, NOW);
     const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
@@ -173,7 +173,8 @@ describe('the top-of-mind corpus', () => {
     const lines = tail.split('\n');
     expect(lines[0]).toBe('Top of mind now (item id, kind, score), highest first:');
     const listed = lines.slice(1, lines.indexOf(''));
-    expect(listed.filter(line => / rule /.test(line))).toHaveLength(20);
+    // 25 extra rules and the 3 of the graph's 4 that are still on: no count cuts the list.
+    expect(listed.filter(line => / rule /.test(line))).toHaveLength(28);
     expect(listed.filter(line => / how /.test(line))).toHaveLength(10);
     const scores = listed.filter(line => / rule /.test(line)).map(line => Number(line.split(' ').at(-1)));
     expect([...scores].sort((a, b) => b - a)).toEqual(scores);
@@ -182,12 +183,18 @@ describe('the top-of-mind corpus', () => {
     expect(tail).toEndWith('Working project: proj\n\nPrompt:\npublish a blog post about 17.20');
   });
 
-  it('keeps the short layout to one line per item, how nodes after rules and tools, with no bodies', () => {
+  it('keeps the short layout to one line per item, how nodes after rules and tools, with no bodies and no size cut', () => {
     const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
     const short = renderShortLayout('ok thanks', rankTopOfMind(items, events, NOW), rankTopOfMindHowNodes(items, events, NOW));
     expect(short).toStartWith('Prompt:\nok thanks\n\nTop of mind:\n- tom_');
     expect(short).toContain('[how] a fresh idea: /make-plan (under plan)');
     expect(short).not.toContain('2. Build it in phases');
     expect(renderShortLayout('ok', [], [])).toBe('Prompt:\nok\n\nTop of mind:\n');
+    // Past the old 8,000-character cut, every item is still in.
+    for (let n = 0; n < 60; n++) markTopOfMind(store, { kind: 'rule', key: `rule/long-${n}`, text: `Long rule ${n}: ${'words '.repeat(40)}` }, NOW - DAY);
+    const all = readTopOfMindForRanking(store.db, 'device-a');
+    const long = renderShortLayout('ok', rankTopOfMind(all.items, all.events, NOW), rankTopOfMindHowNodes(all.items, all.events, NOW));
+    expect(long.length).toBeGreaterThan(12_000);
+    for (let n = 0; n < 60; n++) expect(long).toContain(`Long rule ${n}:`);
   });
 });
