@@ -21,7 +21,7 @@ const script = `
     store.storeObservation('preview-memory', 'preview-test', {
       type: 'discovery', title: 'RECORD_' + String(i).padStart(3, '0') + ' ' + 'x'.repeat(Number(process.env.PREVIEW_TITLE_LENGTH)),
       subtitle: null, narrative: process.env.PREVIEW_NARRATIVE === 'true'
-        ? 'DETAIL_' + String(i).padStart(3, '0') + '_START\\n#123 looks like a row\\nDETAIL_' + String(i).padStart(3, '0') + '_END'
+        ? 'DETAIL_' + String(i).padStart(3, '0') + '_START\\n  #123  looks like a row\\nDETAIL_' + String(i).padStart(3, '0') + '_END'
         : 'narrative', facts: [], concepts: ['how-it-works'],
       files_read: [], files_modified: ['src/record-' + i + '.ts'],
     }, 1, 100, 1_700_000_000_000 + (process.env.PREVIEW_SAME_MINUTE === 'true' ? 0 : i * 60_000));
@@ -115,6 +115,7 @@ describe('terminal preview shares the model selection (#4252)', () => {
     const facts = previewFacts(preview.text);
     expect(facts.shortened).toBe('observations');
     expect(facts.plainText).not.toContain('Terminal preview truncated');
+    expect(previewFacts(facts.plainText).observations).toBe(visible.length);
     expect(previewFacts(fullPreview.text).shortened).toBeNull();
   }, 15_000);
 
@@ -156,8 +157,8 @@ describe('terminal preview shares the model selection (#4252)', () => {
     }
   }, 30_000);
 
-  it('keeps full rows when a narrative line looks like an observation ID', () => {
-    const { model, preview } = generate(50, { narrative: true, titleLength: 60 });
+  it('keeps full rows without counting issue references in narratives as observations', () => {
+    const { model, preview, fullPreview } = generate(50, { narrative: true, titleLength: 60 });
     const visible = records(preview.text);
     expect(preview.text).toContain('Terminal preview truncated');
     expect(visible.length).toBeGreaterThan(0);
@@ -167,8 +168,10 @@ describe('terminal preview shares the model selection (#4252)', () => {
       expect(preview.text).toContain(`DETAIL_${id}_START`);
       expect(preview.text).toContain(`DETAIL_${id}_END`);
     }
-    expect(preview.text.indexOf('#123 looks like a row'))
+    expect(preview.text.indexOf('  #123  looks like a row'))
       .toBeGreaterThan(preview.text.indexOf(visible[0]));
+    expect(previewFacts(preview.text).observations).toBe(visible.length);
+    expect(previewFacts(fullPreview.text).observations).toBe(records(fullPreview.text).length);
     expect(preview.text.length).toBeLessThanOrEqual(10_000);
   }, 15_000);
 
