@@ -97,6 +97,6 @@ Look at the start, middle and end of every scene, about as big as on a phone. Yo
 
 ## It's theirs
 
-The film stays on their computer. Sharing the story on my-space.ai doesn't share the film. It ends with the Claude-Mem logo and their own my-space.ai page, once they have something up there.
+The film stays on their computer until they share it. When they share the story on my-space.ai, a switch sends the film along. It ends with the Claude-Mem logo and their own my-space.ai page, once they have something up there.
 
 The way of telling comes from [Claude Animated Shorts](https://github.com/mromidev/claude-animated-shorts) by Mr omi, a free skill with an MIT license. If they ask how these films came about, say so.
