@@ -5,6 +5,7 @@
  * visible marker, so a huge page cannot crowd out the rest of the batch.
  */
 import { OBS_PROMPT_FIELD_MAX_CHARS } from '../../sdk/prompts.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import type { GbrainPage } from './types.js';
 
 export const PAGE_TEXT_MAX_CHARS = OBS_PROMPT_FIELD_MAX_CHARS;
@@ -16,17 +17,22 @@ const MAX_FRONTMATTER_VALUE_CHARS = 300;
 const MAX_TAGS = 30;
 
 function oneLine(value: string, max: number): string {
+  // Strip private blocks and configured secrets before cutting, so a field cap
+  // cannot sever a <private> block from its closing tag or split a secret.
   // Whole code points only: a slice at a UTF-16 code unit can keep half of an
   // emoji, and a lone surrogate makes the provider reject the observation.
-  return cutCodePoints(value.replace(/[\r\n]+/g, ' ').trim(), max);
+  return cutCodePoints(stripMemoryTags(value).replace(/[\r\n]+/g, ' ').trim(), max);
 }
 
 function frontmatterValue(value: unknown): string | null {
   if (typeof value === 'string') return oneLine(value, MAX_FRONTMATTER_VALUE_CHARS) || null;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (Array.isArray(value)) {
-    const parts = value.filter((item): item is string | number => typeof item === 'string' || typeof item === 'number').map(String);
-    return parts.length > 0 ? oneLine(parts.join(', '), MAX_FRONTMATTER_VALUE_CHARS) : null;
+    const parts = value
+      .filter((item): item is string | number => typeof item === 'string' || typeof item === 'number')
+      .map(item => (typeof item === 'string' ? stripMemoryTags(item).replace(/[\r\n]+/g, ' ').trim() : String(item)))
+      .filter(Boolean);
+    return parts.length > 0 ? oneLine(parts.join(', '), MAX_FRONTMATTER_VALUE_CHARS) || null : null;
   }
   return null;
 }
@@ -51,23 +57,24 @@ function cutCodePoints(value: string, max: number, marker = ''): string {
 export function formatPageText(page: GbrainPage, maxChars = PAGE_TEXT_MAX_CHARS): string {
   const title = oneLine(page.title, 300) || page.slug;
   const lines = [`# ${title}`, '', `Slug: ${page.slug}`];
-  if (page.type) lines.push(`Type: ${oneLine(page.type, 80)}`);
+  const type = page.type ? oneLine(page.type, 80) : '';
+  if (type) lines.push(`Type: ${type}`);
   const tags = page.tags.map(tag => oneLine(tag, 80)).filter(Boolean).slice(0, MAX_TAGS);
   if (tags.length > 0) lines.push(`Tags: ${tags.join(', ')}`);
   for (const field of FRONTMATTER_FIELDS) {
     const value = frontmatterValue(page.frontmatter[field]);
     if (value) lines.push(`${field}: ${value}`);
   }
-  const truth = page.compiledTruth.trim();
-  const timeline = page.timeline.trim();
+  const truth = stripMemoryTags(page.compiledTruth);
+  const timeline = stripMemoryTags(page.timeline);
   if (truth) lines.push('', '## Compiled truth', '', truth);
   if (timeline) lines.push('', '## Timeline', '', timeline);
   if (!truth && !timeline) lines.push('', '(This page has no body.)');
-  const text = lines.join('\n');
+  const text = stripMemoryTags(lines.join('\n'));
   return cutCodePoints(text, maxChars, TRUNCATED_MARKER);
 }
 
 /** True when the page has nothing for the observer to read: no compiled truth and no timeline. */
 export function isEmptyPage(page: GbrainPage): boolean {
-  return !page.compiledTruth.trim() && !page.timeline.trim();
+  return !stripMemoryTags(page.compiledTruth) && !stripMemoryTags(page.timeline);
 }

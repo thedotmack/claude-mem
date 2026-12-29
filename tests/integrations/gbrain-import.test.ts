@@ -14,7 +14,8 @@ import {
   parsePage,
 } from '../../src/integrations/gbrain-import/gbrain-source.js';
 import { planImport, runImport } from '../../src/integrations/gbrain-import/importer.js';
-import { PAGE_TEXT_MAX_CHARS, TRUNCATED_MARKER, formatPageText } from '../../src/integrations/gbrain-import/page-text.js';
+import { PAGE_TEXT_MAX_CHARS, TRUNCATED_MARKER, formatPageText, isEmptyPage } from '../../src/integrations/gbrain-import/page-text.js';
+import { _resetRedactionConfigCache } from '../../src/utils/redaction.js';
 import { emptyImportState, gbrainImportStatePath, isNewOrChanged, readImportState, writeImportState } from '../../src/integrations/gbrain-import/state.js';
 import { GbrainWorkerSink, PLATFORM_SOURCE, TOOL_NAME, type GbrainWorkerSinkOptions } from '../../src/integrations/gbrain-import/worker-sink.js';
 import { WorkerUnavailableError, type GbrainListedPage, type GbrainPage } from '../../src/integrations/gbrain-import/types.js';
@@ -323,6 +324,57 @@ describe('page text', () => {
     expect(text).toContain(`# ${'a'.repeat(299)}😀\n`);
     expect(text).toContain(`Tags: ${'t'.repeat(79)}😀`);
     expect(text).toContain(`company: ${'c'.repeat(299)}😀`);
+  });
+
+  it('strips private blocks and secrets before cutting field and page limits, and treats all-private pages as empty', () => {
+    const prevGeneric = process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED;
+    process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED = 'true';
+    _resetRedactionConfigCache();
+    try {
+      const token = `ghp_${'a1B2c3D4e5F6'.repeat(3)}`;
+      const password = 'plumjam-Nine9jars';
+      const crossingPrivate = `<private>TOP_SECRET_TERMS ${'x'.repeat(260)}</private>`;
+      const full = formatPageText(
+        page('deals/acme', {
+          title: `${'T'.repeat(280)} ${crossingPrivate}`,
+          type: '<private>secret-type</private>',
+          tags: ['<private>secret-tag</private>', `${'g'.repeat(70)} <private>tag-secret ${'y'.repeat(40)}</private>`],
+          frontmatter: {
+            company: `${'C'.repeat(280)} ${crossingPrivate}`,
+            aliases: ['<private>hidden-alias</private>', `public-alias password: ${password}`],
+          },
+          compiledTruth: `Visible summary ${token} ${crossingPrivate}`,
+          timeline: `- 2026-12-29: key=${token} <private>private-entry</private>`,
+        }),
+      );
+      const cutAcrossBody = formatPageText(
+        page('deals/cut', {
+          title: 'Short',
+          compiledTruth: `${'a'.repeat(120)} <private>BODY_SECRET_CROSSING_LIMIT ${'z'.repeat(200)}</private> ${'b'.repeat(200)}`,
+        }),
+        220,
+      );
+
+      for (const secret of ['TOP_SECRET_TERMS', 'secret-type', 'secret-tag', 'tag-secret', 'hidden-alias', 'private-entry', token, password, '<private>']) {
+        expect(full).not.toContain(secret);
+      }
+      expect(full).not.toContain('Type:');
+      expect(full).toContain('aliases: public-alias');
+      expect(full).not.toContain('aliases: ,');
+      expect(full).toContain('generic_password');
+      expect(cutAcrossBody).not.toContain('BODY_SECRET_CROSSING_LIMIT');
+      expect(cutAcrossBody).not.toContain('<private>');
+      expect(cutAcrossBody).toEndWith(TRUNCATED_MARKER);
+
+      expect(isEmptyPage(page('deals/private-only', {
+        compiledTruth: '<private>only private truth</private>',
+        timeline: '<private>only private timeline</private>',
+      }))).toBe(true);
+    } finally {
+      if (prevGeneric === undefined) delete process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED;
+      else process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED = prevGeneric;
+      _resetRedactionConfigCache();
+    }
   });
 });
 
