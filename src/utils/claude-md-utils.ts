@@ -225,8 +225,7 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
       const dateStr = dateMatch[1].trim();
       const parsedDate = new Date(dateStr);
       if (!isNaN(parsedDate.getTime())) {
-        // The by-file fallback prints both the ISO day and the clock in UTC.
-        // Keep that day even if local formatting is available again here.
+        // The by-file date fallback prints a UTC day, even if the clock still works locally.
         const utcDay = DATE_ONLY_PATTERN.test(dateStr) && parsedDate.toISOString().startsWith(dateStr);
         currentDate = utcDay ? dateStr : parsedDate.getTime();
       }
@@ -282,10 +281,12 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
     return '';
   }
 
-  // Same newest-first day order the by-file route renders; rows inside a day keep the route's order.
+  // When ICU recovers mid-response, UTC day keys and local timestamps aren't
+  // comparable. Keep the by-file route's newest-first order in that case.
+  const mixedDays = observations.some(obs => typeof obs.date !== typeof observations[0].date);
   const { formatDate } = createTimelineDateFormatters();
   const byDate = groupByDate(observations, obs => obs.date, {
-    order: 'desc',
+    order: mixedDays ? 'first-seen' : 'desc',
     formatDate: date => typeof date === 'string' ? date : formatDate(date),
   });
 
