@@ -134,6 +134,103 @@ test('malformed diagnostic text and bounded nested JSON cannot retain secrets', 
   assertPrivate(f.db);
 });
 
+test('ancestor credential keys still apply after inner-key partial redaction', () => {
+  const cookieSecret = 'sid=secret_cookie_value_999';
+  const bearerSecret = 'superSecretBearerToken999';
+  const secretTail = 'z'.repeat(20);
+  const embeddedAwsSecret = `${SECRET}${secretTail}`; // 40 chars containing AKIA...
+  const embeddedSessionToken = `${'a'.repeat(60)}${SECRET}${'b'.repeat(60)}`;
+  const defaultConfig = { enabled: true, disabledBuiltinPatterns: [], customPatterns: [], logMatches: false, genericEnabled: false };
+  const genericConfig = { ...defaultConfig, genericEnabled: true };
+
+  // Nested and JSON-wrapped Cookie containing an inline vendor secret must not stop at inner key redaction.
+  const nestedCookie = redactSyncDiagnostic({ Cookie: { raw: `token=${SECRET}; ${cookieSecret}` } }, defaultConfig);
+  expect(JSON.stringify(nestedCookie)).not.toContain(cookieSecret);
+  expect(JSON.stringify(nestedCookie)).not.toContain(SECRET);
+  expect(nestedCookie.Cookie.raw).toBe("<redacted type='cookie_header'/>");
+
+  const jsonWrappedCookie = redactSyncDiagnostic(
+    { Cookie: JSON.stringify({ raw: `token=${SECRET}; ${cookieSecret}` }) },
+    defaultConfig,
+  );
+  expect(jsonWrappedCookie.Cookie).not.toContain(cookieSecret);
+  expect(jsonWrappedCookie.Cookie).not.toContain(SECRET);
+
+  // Direct, innermost, and wrapped Authorization headers with inline vendor secrets must redact both tokens.
+  for (const input of [
+    { Authorization: `Bearer ${bearerSecret} ${SECRET}` },
+    { headers: { Authorization: `Bearer ${bearerSecret} ${SECRET}` } },
+    { raw: { Authorization: { raw: `Bearer ${bearerSecret} ${SECRET}` } } },
+    { Authorization: { raw: `Bearer ${bearerSecret} ${SECRET}` } },
+  ]) {
+    const out = JSON.stringify(redactSyncDiagnostic(input, genericConfig));
+    expect(out).not.toContain(bearerSecret);
+    expect(out).not.toContain(SECRET);
+    expect(out).toContain("<redacted type='bearer_token'/>");
+    expect(out).toContain(MARKER);
+  }
+
+  // Whole-value keyed credentials containing an inline vendor match must redact the full secret, not leave the tail.
+  expect(redactSyncDiagnostic({ SecretAccessKey: embeddedAwsSecret }, defaultConfig).SecretAccessKey)
+    .toBe("<redacted type='aws_secret_key'/>");
+  expect(redactSyncDiagnostic({ SecretAccessKey: { raw: embeddedAwsSecret } }, defaultConfig).SecretAccessKey.raw)
+    .toBe("<redacted type='aws_secret_key'/>");
+  expect(redactSyncDiagnostic({ SessionToken: { raw: embeddedSessionToken } }, defaultConfig).SessionToken.raw)
+    .toBe("<redacted type='aws_session_token'/>");
+  expect(redactSyncDiagnostic({ password: `myRealPassword_${SECRET}` }, genericConfig).password)
+    .toBe("<redacted type='generic_password'/>");
+  // Ordinary prose containing an inline vendor secret under a sensitive key stays partially redacted (not wiped).
+  expect(redactSyncDiagnostic({ password: `failed auth with ${SECRET} in us-east-1` }, genericConfig).password)
+    .toBe(`failed auth with ${MARKER} in us-east-1`);
+
+  // Custom regexes matching hex/probe strings must not suppress built-in keyed rules.
+  const hexCustomConfig = {
+    ...defaultConfig,
+    customPatterns: [{ name: 'hex40', regex: '[a-f0-9]{40}' }],
+  };
+  expect(redactSyncDiagnostic({ SecretAccessKey: 'Z'.repeat(40) }, hexCustomConfig).SecretAccessKey)
+    .toBe("<redacted type='aws_secret_key'/>");
+  expect(
+    redactSyncDiagnostic({ SecretAccessKey: `${SECRET}B1B1B1B1${'z'.repeat(12)}` }, hexCustomConfig).SecretAccessKey,
+  ).toBe("<redacted type='aws_secret_key'/>");
+
+  // Quarantine integration: undecodable payload carrying nested Cookie + inline vendor secret leaks neither.
+  const f = receiver();
+  const raw = JSON.stringify({ Cookie: JSON.stringify({ raw: `token=${SECRET}; ${cookieSecret}` }) });
+  expect(f.apply.applyOps([{ seq: '1', undecodable: 'nested cookie fixture', raw }])).toMatchObject({ quarantined: 1, cursor: '1' });
+  assertPrivate(f.db, cookieSecret);
+});
+
+test('oversize keyed values, duplicate JSON keys, and JSON-encoded object keys cannot leak credentials', () => {
+  const cookieSecret = 'sid=secret_cookie_value_999';
+  const scalarSecret = 'x'.repeat(40);
+  const defaultConfig = { enabled: true, disabledBuiltinPatterns: [], customPatterns: [], logMatches: false, genericEnabled: false };
+
+  // Oversize (>1 MiB) keyed credentials must still run keyed redaction, not unkeyed redactSensitive only.
+  const oversizeCookie = `${cookieSecret}; pad=${'a'.repeat(1024 * 1024)}`;
+  expect(redactSyncDiagnostic({ Cookie: oversizeCookie }, defaultConfig).Cookie)
+    .toBe("<redacted type='cookie_header'/>");
+  expect(redactSyncDiagnostic({ Cookie: { raw: oversizeCookie } }, defaultConfig).Cookie.raw)
+    .toBe("<redacted type='cookie_header'/>");
+  expect(redactSyncDiagnostic({ SessionToken: 'A'.repeat(1024 * 1024 + 10) }, defaultConfig).SessionToken)
+    .toBe("<redacted type='aws_session_token'/>");
+
+  // Duplicate JSON keys overwritten by a later null value must not retain the discarded secret in raw JSON text.
+  const dupKeyPayload = `{"SecretAccessKey":{"nested":"${scalarSecret}"},"SecretAccessKey":null}`;
+  const redactedDup = redactSyncDiagnostic(dupKeyPayload, defaultConfig);
+  expect(redactedDup).not.toContain(scalarSecret);
+  expect(JSON.parse(redactedDup)).toEqual({ SecretAccessKey: null });
+
+  const dupCookiePayload = '{"Cookie":"mysecretcookiewithoutequals","Cookie":null}';
+  expect(redactSyncDiagnostic(dupCookiePayload, defaultConfig)).not.toContain('mysecretcookiewithoutequals');
+
+  // JSON-encoded object keys under a credential ancestor must also recurse through JSON parsing.
+  const encodedKeyObj = { SecretAccessKey: { [JSON.stringify(scalarSecret)]: 'keyed value' } };
+  expect(JSON.stringify(redactSyncDiagnostic(encodedKeyObj, defaultConfig))).not.toContain(scalarSecret);
+  const nestedJsonKeyObj = { [JSON.stringify({ SecretAccessKey: JSON.stringify(scalarSecret) })]: 'v' };
+  expect(JSON.stringify(redactSyncDiagnostic(nestedJsonKeyObj, defaultConfig))).not.toContain(scalarSecret);
+});
+
 test('safe retry bytes stay exact, but transformed body or identity is not replayable', () => {
   const f = receiver();
   const decoded = decodeChanges(batch())[0] as SyncOp;
