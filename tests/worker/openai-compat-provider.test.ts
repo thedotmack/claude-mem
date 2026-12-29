@@ -3524,4 +3524,35 @@ describe('openai-compatible pre-work failover pool (C2+C3)', () => {
       key: 'sk-secondary',
     });
   });
+
+  it('retries a transient 429 in-place on the 3rd failover hop instead of breaking with trailing targets remaining', async () => {
+    const seenModels: string[] = [];
+    let m3Attempts = 0;
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      async fetch(req) {
+        const { model } = await req.json() as { model: string };
+        seenModels.push(model);
+        if ((model === 'm3' && ++m3Attempts === 2) || model === 'm4') {
+          return Response.json({ model, choices: [{ message: { content: '<observations/>' } }] });
+        }
+        return new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
+          status: 429, headers: { 'content-type': 'application/json', 'retry-after': '0' },
+        });
+      },
+    });
+    try {
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = `http://127.0.0.1:${server.port}/v1`;
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-local-test';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'm0';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = 'm1,m2,m3,m4';
+      const provider = new OpenAICompatProvider({} as never, {} as never) as unknown as {
+        getConfig(): OpenAICompatConfig;
+        query(h: ConversationMessage[], c: OpenAICompatConfig): Promise<{ content: string; servedModel?: string }>;
+      };
+      expect(await provider.query([{ role: 'user', content: 'obs' }], provider.getConfig()))
+        .toMatchObject({ content: '<observations/>', servedModel: 'm3' });
+      expect(seenModels).toEqual(['m0', 'm1', 'm2', 'm3', 'm3']);
+    } finally { server.stop(true); }
+  });
 });

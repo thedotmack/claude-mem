@@ -170,4 +170,62 @@ describe('openai-compat-failover', () => {
     expect(isFailoverTargetCoolingDown('https://ep0.example/v1', 'm', 'p', 2_000)).toBe(false);
     expect(isFailoverTargetCoolingDown('https://ep69.example/v1', 'm', 'p', 2_000)).toBe(true);
   });
+
+  it('allows 3 full failover hops, stops before hop 4, does not count skipped targets, and clears hasOtherHealthyTarget on hop 3', async () => {
+    const base = SettingsDefaultsManager.getAllDefaults();
+    const primary: FailoverTargetConfig = {
+      apiKey: 'sk-primary', apiKeys: ['sk-primary'], model: 'm0', apiUrl: 'https://primary.example/v1/chat/completions',
+      preset: OPENAI_COMPAT_PRESETS.find((p) => p.id === 'custom')!, requiresApiKey: true,
+    };
+    const opts = {
+      primary, initial: primary, keyPoolIdFor: () => 'primary-pool', isModelRefused: () => false,
+      settings: { ...base, CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: 'm1,m2,m3,m4' },
+    };
+    const seen: Array<{ model: string; hasOtherHealthyTarget: boolean; isHopped: boolean }> = [];
+    const ok = await withFailoverPool(opts, async (c, ctx) => {
+      seen.push({ model: c.model, ...ctx });
+      if (c.model !== 'm3') throw new ClassifiedProviderError(`${c.model}-429`, { kind: 'rate_limit' });
+      return 'ok-m3';
+    });
+    expect(ok).toMatchObject({ result: 'ok-m3', hopped: true, candidate: { model: 'm3' } });
+    expect(seen).toEqual([
+      { model: 'm0', hasOtherHealthyTarget: true, isHopped: false }, { model: 'm1', hasOtherHealthyTarget: true, isHopped: true },
+      { model: 'm2', hasOtherHealthyTarget: true, isHopped: true }, { model: 'm3', hasOtherHealthyTarget: false, isHopped: true },
+    ]);
+
+    resetFailoverTargetCooldownsForTesting();
+    const called: string[] = [];
+    await expect(withFailoverPool(opts, async (c) => {
+      called.push(c.model);
+      throw new ClassifiedProviderError(`${c.model}-429`, { kind: 'rate_limit' });
+    })).rejects.toThrow('m0-429');
+    expect(called).toEqual(['m0', 'm1', 'm2', 'm3']);
+
+    // Skipped endpoint-pool (m1, m2) and pre-cooled (s0) candidates must not consume hops.
+    resetFailoverTargetCooldownsForTesting();
+    const skipSettings = {
+      ...base, CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: 'm1,m2', CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 'secondary',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: JSON.stringify({
+        secondary: { baseUrl: 'http://127.0.0.1:9999/v1', model: 's0', fallbackModels: ['s1', 's2', 's3', 's4'] },
+      }),
+    };
+    armFailoverTargetCooldown('http://127.0.0.1:9999/v1/chat/completions', 's0', 'secondary-pool', 60_000, 'rate_limit');
+    const skipSeen: Array<{ model: string; hasOtherHealthyTarget: boolean }> = [];
+    await withFailoverPool(
+      {
+        primary, initial: primary, settings: skipSettings, isModelRefused: () => false,
+        keyPoolIdFor: (c) => (c.failoverSecondary ? 'secondary-pool' : 'primary-pool'),
+      },
+      async (c, ctx) => {
+        skipSeen.push({ model: c.model, hasOtherHealthyTarget: ctx.hasOtherHealthyTarget });
+        if (c.model === 'm0') throw new ClassifiedProviderError('401', { kind: 'auth_invalid' });
+        if (c.model !== 's3') throw new ClassifiedProviderError('429', { kind: 'rate_limit' });
+        return 'ok-s3';
+      },
+    );
+    expect(skipSeen).toEqual([
+      { model: 'm0', hasOtherHealthyTarget: true }, { model: 's1', hasOtherHealthyTarget: true },
+      { model: 's2', hasOtherHealthyTarget: true }, { model: 's3', hasOtherHealthyTarget: false },
+    ]);
+  });
 });
