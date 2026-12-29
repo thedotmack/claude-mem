@@ -78,6 +78,29 @@ class Collector(unittest.TestCase):
             sessions, _ = behavior.scan(None, None, pattern=pattern)
             self.assertEqual(len(sessions["s"]["turns"]), 4)
 
+    def test_completed_usage_wins_over_partial_records_of_the_same_reply(self):
+        def record(session, reply, second, output, cache_read):
+            usage = dict(input_tokens=2 if output else 0, output_tokens=output, cache_read_input_tokens=cache_read,
+                         cache_creation_input_tokens=40 if output else 0, cache_creation=dict(ephemeral_1h_input_tokens=40))
+            return json.dumps(dict(type="assistant", sessionId=session, requestId=reply, timestamp=f"2026-09-18T16:00:0{second}Z",
+                                   message=dict(id=reply, usage=usage))) + "\n"
+        # "a" and "b" each hold a copy of the other's reply with its counts set to 0 (only the cache_creation split stays),
+        # so one copy is read first in any directory order.
+        # "c" streams one reply as two blocks; only the second has the completed output count.
+        files = dict(a=record("a", "r1", 1, 500, 9000) + record("a", "r2", 2, 0, 0),
+                     b=record("b", "r2", 2, 600, 8000) + record("b", "r1", 1, 0, 0),
+                     c=record("c", "r3", 3, 1, 7000) + record("c", "r3", 4, 700, 7000))
+        with tempfile.TemporaryDirectory() as root:
+            for name, text in files.items():
+                with open(os.path.join(root, f"{name}.jsonl"), "w", encoding="utf-8") as fh: fh.write(text)
+            pattern = os.path.join(root, "**", "*.jsonl")
+            rows, stats = transcripts.collect_claude(None, None, pattern=pattern)
+            sessions, _ = behavior.scan(None, None, session="c", pattern=pattern)
+        self.assertEqual(sorted((r["session"], r["ts"][17:19], r["input"], r["output"], r["cache_read"]) for r in rows),
+                         [("a", "01", 2, 500, 9000), ("b", "02", 2, 600, 8000), ("c", "03", 2, 700, 7000)])
+        self.assertEqual(stats["dedup_dropped"], 3)
+        self.assertEqual([T["usage"]["output"] for T in sessions["c"]["turns"].values()], [700])
+
     def test_window_edges_start_included_end_excluded(self):
         doc = self.collect()
         inputs = sorted(r["input"] for r in doc["rows"] if r["src"] == "claude-code")

@@ -168,6 +168,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['gmicloud', 'https://api.gmi-serving.com/v1', 'deepseek-ai/DeepSeek-V4.1-Flash'],
     ['voight', 'https://gateway.voight.xyz/v1', 'qwen/qwen4-35b-a3b'],
     ['haryai', 'https://api.haryai.com/v1', 'gpt-6-luna'],
+    ['wafer', 'https://pass.wafer.ai/v1', 'DeepSeek-V4.1-Flash'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
