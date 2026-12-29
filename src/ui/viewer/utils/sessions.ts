@@ -1,6 +1,6 @@
 import { epochMs } from '../../epoch-ms';
 import type { SessionCatalogEntry, StreamEvent } from '../types';
-import { interpolate } from '../../i18n';
+import { interpolate, t } from '../../i18n';
 import { API_ENDPOINTS } from '../constants/api';
 import { hasEveryWord } from './search';
 import { DELETE_REQUEST_TIMEOUT_MS, describeDeleteStopped, sendDelete } from './feed-deletion';
@@ -104,7 +104,9 @@ export function shortSessionId(contentSessionId: string): string {
 
 /** True when every word of the query is in the session's title, first prompt, project, tool or id, in any case (hasEveryWord). */
 export function matchesSessionSearch(entry: SessionCatalogEntry, query: string): boolean {
-  const text = [entry.summary_title, entry.custom_title, entry.first_prompt, entry.project, entry.platform_source, entry.content_session_id]
+  const name = sessionName(entry.content_session_id, entry);
+  const text = [entry.summary_title, entry.custom_title, entry.first_prompt, entry.project, entry.platform_source, entry.content_session_id,
+    name.source === 'record' ? sessionNameText(name, t) : null]
     .filter(Boolean).join('\n');
   return hasEveryWord(text, query);
 }
