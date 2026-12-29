@@ -26,6 +26,24 @@ describe('every limit in planned work has a source', () => {
     expect(skill('do').indexOf('**Limits check**')).toBeLessThan(skill('do').indexOf('**Run verification checklist**'));
   });
 
+  // Two rules in our own CLAUDE.md files sat under an "owner" heading, both signed by an agent. The owner had asked
+  // for one ("Let's put an instruction that..."). The other grew out of a yes to a single settings change.
+  it('a rule in an instructions file is the user\'s only by their own words', () => {
+    const text = skill('make-plan');
+    expect(text).toContain('Their words decide it, not who typed the line');
+    expect(text).toContain('A yes to one change is not a rule');
+    expect(text).toContain('No signature proves nothing');
+    // Unknown is shown as unknown: neither credited to the user nor thrown away.
+    expect(text).toMatch(/\| Unknown \| .*It stays and still counts as a source\. Mark it "author unknown", and don't call it the user's \|/);
+    // The user can agree to a rule an agent proposed, and hears about any that is left out.
+    expect(text).toContain('A yes to "should I add this rule?" is one');
+    expect(text).toContain('and any agent\'s rule it leaves out');
+    expect(text).toContain('Leave the file as it is.');
+    const check = skill('do').split('\n').find(line => line.includes('**Limits check**')) ?? '';
+    expect(check).toContain('under "Whose a rule in an instructions file is"');
+    expect(check).toContain('a rule whose author is unknown still counts as one');
+  });
+
   it('a generated make-plan prompt quotes the user, so their limits survive the copy', () => {
     expect(skill('pathfinder')).toContain('Open with what the user asked for, quoted word for word');
     // One quote slot in each of the three design templates.
