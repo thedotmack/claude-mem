@@ -157,13 +157,15 @@ export class Painter {
     this.canvas = canvas; canvas.width = width; canvas.height = Math.round(width * H / W); this.k = width / W;
     const mk = () => { const c = document.createElement('canvas'); c.width = canvas.width; c.height = canvas.height; return c; };
     this.A = mk(); this.B = mk(); this.G = mk(); this.a = this.A.getContext('2d'); this.b = this.B.getContext('2d'); this.out = canvas.getContext('2d');
-    const g = this.gl = this.G.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false }); if (!g) throw new Error('This browser has no WebGL 2, so the films can’t be painted here.');
-    const sh = (t, s) => { const x = g.createShader(t); g.shaderSource(x, s); g.compileShader(x); if (!g.getShaderParameter(x, g.COMPILE_STATUS)) throw new Error(g.getShaderInfoLog(x)); return x; };
+    const g = this.gl = this.G.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false }); if (!g) throw new Error('This browser can’t paint the films here. Another one might, or a computer with a graphics chip.');
+    const sh = (t, s) => { const x = g.createShader(t); g.shaderSource(x, s); g.compileShader(x); if (!g.getShaderParameter(x, g.COMPILE_STATUS)) { console.error(g.getShaderInfoLog(x)); throw new Error('This computer’s graphics can’t paint the films. Another browser might.'); } return x; };
     const P = this.P = g.createProgram(); g.attachShader(P, sh(g.VERTEX_SHADER, VS)); g.attachShader(P, sh(g.FRAGMENT_SHADER, FS)); g.linkProgram(P); g.useProgram(P);
     g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW); const l = g.getAttribLocation(P, 'p'); g.enableVertexAttribArray(l); g.vertexAttribPointer(l, 2, g.FLOAT, false, 0, 0);
     this.tex = [0, 1].map((i) => { const t = g.createTexture(); g.activeTexture(g.TEXTURE0 + i); g.bindTexture(g.TEXTURE_2D, t); for (const [k, v] of [[g.TEXTURE_MIN_FILTER, g.LINEAR], [g.TEXTURE_MAG_FILTER, g.LINEAR], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, v); return t; });
     g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, true); this.u = (n) => g.getUniformLocation(P, n); g.uniform1i(this.u('A'), 0); g.uniform1i(this.u('B'), 1); g.viewport(0, 0, canvas.width, canvas.height);
   }
+  /** Give the graphics back. A browser only has room for a few of these at once. */
+  release() { this.gl.getExtension('WEBGL_lose_context')?.loseContext(); }
   /** Paint one picture. draw(pen) puts the shapes down. */
   paint(col, draw, { cam = [540, 960, 1], boil = 0, duo = .96, fade = 0, grain = 1 } = {}) {
     const pen = new Pen(this.a, this.b, this.k, col), g = this.gl; pen.begin(); pen.fill(rect(-W, -H, 3 * W, 3 * H), 'night', { l: 0 }); draw(pen);

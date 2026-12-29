@@ -33,6 +33,12 @@ describe('the film kit', () => {
   it('names a mistake with its line, in plain words', () => {
     expect(check('title: X\n\nkitchen, night\n  catt at 50 > wlak to 60\n  say: Hello.\n').problems[0]).toMatch(/^Line 4/);
   });
+  it('turns down what the page couldn’t play', () => {
+    const say = (text: string) => check(`title: X\n\n${text}`).problems[0];
+    expect(say('kitchen, night\n  say: Hello.\n\nagain\n')).toMatch(/nothing has yet/);
+    expect(say('kitchen, night, 400s\n  cat at 50\n  say: Hello.\n')).toMatch(/Keep it under 3/);
+    for (const src of ['https://example.com/x.jpg', '../me.jpg', '/api/me/x.jpg']) expect(say(`den, night\n  photo "${src}" at 50\n  say: Hello.\n`)).toMatch(/pictures folder/);
+  });
   it('runs moves in order and ends them where they should', () => {
     const scene = plan(parse('title: X\n\nkitchen, night\n  cat from left > walk to 40 > sit\n  say: Hello.\n').film).scenes[0];
     const start = state(scene.parts[0], 0), end = state(scene.parts[0], scene.d);

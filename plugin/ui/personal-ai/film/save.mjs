@@ -19,12 +19,16 @@ export function mp4(video, audio) {
   const moov = (o) => box('moov', full('mvhd', 0, 0, n4(0, 0, 1000, ms, 0x10000), n2(0x100, 0), n4(0, 0), MAT, n4(0, 0, 0, 0, 0, 0, 3)), track(1, video.w, video.h, len, vt, 'vide', full('vmhd', 0, 1, n2(0, 0, 0, 0)), vsd, video.chunks.map(() => vd), video.chunks, video.chunks.flatMap((c, i) => (c.key ? [i + 1] : [])), o), track(2, 0, 0, ad, audio.sr, 'soun', full('smhd', 0, 0, n4(0)), asd, audio.chunks.map((c) => c.dur), audio.chunks, null, o + vs));
   const o = head.length + moov(0).length + 8; return new Blob([head, moov(o), n4(vs + as + 8), tx('mdat'), ...video.chunks.map((c) => c.data), ...audio.chunks.map((c) => c.data)], { type: 'video/mp4' });
 }
-/** Safari can't always take a frame straight from a canvas. Its pixels always work. */
+/** A frame straight from the canvas, or from its pixels where the browser won't take the canvas. */
 function frame(canvas, o) { try { return new VideoFrame(canvas, o); } catch { const { width, height } = canvas; return new VideoFrame(canvas.getContext('2d').getImageData(0, 0, width, height).data, { ...o, format: 'RGBA', codedWidth: width, codedHeight: height }); } }
 /** Paint every frame and save it. Goes as fast as the computer can. onProgress gets 0..1. */
-export async function saveFilm(FilmClass, plan, { photos, onProgress = () => {}, width = W, signal } = {}) {
+export async function saveFilm(FilmClass, plan, { width = W, photos, ...rest } = {}) {
   if (!globalThis.VideoEncoder || !globalThis.AudioEncoder) throw new Error('This browser can play the film but can’t save it. Chrome, Edge or a recent Safari can.');
-  const h = Math.round(width * H / W), canvas = document.createElement('canvas'), F = new FilmClass(canvas, plan, { width, photos }), N = Math.round(plan.d * FPS); let fail; const err = (e) => { fail = e; };
+  const canvas = document.createElement('canvas'), F = new FilmClass(canvas, plan, { width, photos });
+  try { return await record(F, canvas, plan, { width, ...rest }); } finally { F.p.release(); }
+}
+async function record(F, canvas, plan, { onProgress = () => {}, width, signal }) {
+  const h = Math.round(width * H / W), N = Math.round(plan.d * FPS); let fail; const err = (e) => { fail = e; };
   let vcfg; for (const codec of ['avc1.640028', 'avc1.4d0028', 'vp09.00.40.08']) { const c = { codec, width, height: h, bitrate: 14e6, framerate: FPS, latencyMode: 'quality' }; if ((await VideoEncoder.isConfigSupported(c).catch(() => 0))?.supported) { vcfg = c; break; } } if (!vcfg) throw new Error('This browser has no video maker the film can use.');
   const v = { codec: vcfg.codec, chunks: [], fps: FPS, w: width, h }, ve = new VideoEncoder({ output: (c, m) => { const data = new Uint8Array(c.byteLength); c.copyTo(data); v.chunks.push({ data, key: c.type === 'key' }); if (m?.decoderConfig?.description) v.desc = m.decoderConfig.description; }, error: err }); ve.configure(vcfg);
   for (let i = 0; i < N; i++) { if (signal?.aborted) { ve.close(); throw new Error('Stopped.'); } if (fail) throw fail; F.draw(i / FPS); const f = frame(canvas, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) }); ve.encode(f, { keyFrame: i % (FPS * 2) === 0 }); f.close(); while (ve.encodeQueueSize > 6) await new Promise((r) => setTimeout(r, 4)); if (i % 4 === 0) { onProgress(i / N * .96); await new Promise((r) => setTimeout(r)); } } await ve.flush();

@@ -11,6 +11,9 @@ const px = (v) => 60 + v / 100 * 960, TOP = { sit: 440, stand: 330, walk: 330, l
 const tall = (q) => (q.animal ? 470 : q.part === 'can' ? 560 : PROPS[q.part].h);
 const height = (a) => (a.animal ? TOP.sit : PROPS[a.part].h) * a.k;
 
+/** Longer than this and a page would run out of room for its sound and its pictures. In seconds. */
+export const LONGEST = 180;
+export const tooLong = (film) => (film.d > LONGEST ? `The film runs ${Math.round(film.d / 60) || 1} minutes. Keep it under ${LONGEST / 60}, and it’s best under one.` : null);
 /** Work out the timing of every scene. */
 export function plan(film) {
   let T = 0; const beats = [], sounds = [], lively = film.pace !== 'gentle'; film.scenes.forEach((sc, si) => {

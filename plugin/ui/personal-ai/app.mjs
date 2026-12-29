@@ -392,7 +392,8 @@ async function painted(s) {
   // Sound may only be switched on during the press itself, and loading comes after it.
   speakers ||= new AudioContext(); speakers.resume();
   const loaded = await import('./film/player.mjs').catch(() => null);
-  if (!V.open || si !== story || ci !== at) return;
+  if (!V.open) return;
+  if (si !== story || ci !== at) { if (!was) setPaused(false); paused = was; return; } // they moved on while it loaded
   const player = loaded && h('painted-film', { src: d.pictureUrl(`/api/me/${s.id}.film`), 'aria-label': `${s.title}, the film` });
   V.replaceChildren(h('div.stage.screen.tall', null, h('div', null, player || h('div.lost', null, h('p', null, 'The film didn’t open. Reload the page and try again.'))),
     h('button.ib', { 'data-v': 'x', 'aria-label': 'Back to the story', onclick: () => { paused = was; card(); } }, icon('x'))));

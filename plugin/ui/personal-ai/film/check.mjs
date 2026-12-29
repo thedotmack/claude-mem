@@ -1,6 +1,6 @@
 // Reads a script and says what's wrong, in plain words. No browser needed. `npx claude-mem me film` runs it.
 import fs from 'fs'; import path from 'path';
-import { parse, bare } from './script.mjs'; import { plan, state } from './film.mjs'; import { PROPS } from './props.mjs';
+import { parse, bare } from './script.mjs'; import { plan, state, tooLong } from './film.mjs'; import { PROPS } from './props.mjs';
 /** Is it told well? What can be measured of it, anyway. */
 export function telling(film) {
   const out = [], lively = film.pace !== 'gentle', S = film.scenes, words = (t) => bare(t).split(' ').length, shots = S.flatMap((sc) => sc.shots.map((c, i) => ({ sc, c, near: sc.again > 1 || ['close', 'face'].includes(c.size), d: (sc.shots[i + 1]?.at ?? sc.d) - c.at, key: sc.again ? `again${sc.again}` : [sc.place, sc.time, c.size, c.on || '', sc.parts.map((p) => p.part + JSON.stringify(p.opt)).sort()].join() })));
@@ -13,7 +13,9 @@ export function telling(film) {
 }
 export function check(text, dir) {
   const { film, problems } = parse(text), notes = []; if (problems.length) return { ok: false, problems, notes };
-  plan(film); const px = (x) => Math.round((x - 60) / 9.6), wide = (q, s) => (q.animal ? 130 : PROPS[q.part].w) * s.size;
+  const long = tooLong(plan(film)); if (long) return { ok: false, problems: [long], notes };
+  for (const q of film.scenes.flatMap((sc) => sc.parts)) if (q.opt.src && !/^pictures\/[\w-]+\.\w+$/.test(q.opt.src)) return { ok: false, problems: [`Line ${q.line}: a photo has to be one from the pictures folder, like photo "pictures/first-van.jpg".`], notes };
+  const px = (x) => Math.round((x - 60) / 9.6), wide = (q, s) => (q.animal ? 130 : PROPS[q.part].w) * s.size;
   film.scenes.forEach((sc, i) => { const say = (m) => notes.push(`Scene ${i + 1} (line ${sc.line}): ${m}`), seen = sc.parts.filter((q) => !q.only).map((q) => ({ q, s: state(q, sc.d * .75) })).filter((o) => !o.s.hidden && o.s.op > .2 && o.q.part !== 'clock');
     for (const { q, s } of seen) { const w = wide(q, s); if (s.x + w < 60 || s.x - w > 1020) { if (!q.acts.some((a) => ['leave', 'fly', 'push'].includes(a.m)) && !q.from && !q.tl.some((e) => e.x.to)) say(`${q.id} is off the edge of the picture.`); } else if (w * 2 > 1150) say(`${q.id} is wider than the picture. Try a smaller size.`); const top = (q.animal ? 420 : PROPS[q.part].h) * s.size + s.y; if (top > 1230) say(`${q.id} goes past the top. Try “size ${(s.size / (q.k / q.size) * 1080 / top).toFixed(1)}”.`); }
     for (let a = 0; a < seen.length; a++) for (let b = a + 1; b < seen.length; b++) { const [A, B] = [seen[a], seen[b]]; if (A.q.of || B.q.of || [A.q, B.q].some((q) => q.acts.some((a) => ['push', 'dive', 'eat', 'jump'].includes(a.m))) || Math.abs(A.s.y - B.s.y) > 150 || A.s.floor !== B.s.floor) continue; const wa = wide(A.q, A.s), wb = wide(B.q, B.s), over = Math.min(A.s.x + wa, B.s.x + wb) - Math.max(A.s.x - wa, B.s.x - wb); if (over > Math.min(wa, wb) * .55) say(`${B.q.id} covers ${A.q.id}. They’re at ${px(A.s.x)} and ${px(B.s.x)}; move them apart, or say “behind”, “on”, “near” or “far”.`); }
