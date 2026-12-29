@@ -199,22 +199,35 @@ describe('memory import into an existing content session', () => {
     expect(store.db.query('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
-  it('accepts child-only imports for a known local memory ID', async () => {
+  it('accepts child-only imports for a known local session', async () => {
     const payload = exportedMemory();
     const local = store.createSDKSession(contentId, project, 'Existing session');
     store.ensureMemorySessionIdRegistered(local, payload.sessions[0].memory_session_id!);
-    const result = await importMemory({ ...payload, sessions: [], prompts: [] });
-    expect(result.stats).toMatchObject({ summariesImported: 1, observationsImported: 1 });
+    const result = await importMemory({ ...payload, sessions: [] });
+    expect(result.stats).toMatchObject({ summariesImported: 1, observationsImported: 1, promptsImported: 1 });
+  });
+
+  it('does not count a matching prompt on another platform as a replay when the parent is missing', async () => {
+    const [prompt] = exportedMemory('cursor').prompts;
+    const local = store.createSDKSession(contentId, project, 'Local prompt', undefined, 'claude');
+    store.saveUserPrompt(contentId, prompt.prompt_number, prompt.prompt_text, local, undefined, undefined, prompt.created_at_epoch);
+
+    const result = await importMemory({ sessions: [], observations: [], summaries: [], prompts: [prompt] });
+    expect(result.stats).toMatchObject({ promptsImported: 0, promptsSkipped: 0, promptsRejected: 1 });
+    expect(result.rejected.prompts[0]).toMatchObject({ index: 0 });
   });
 
   it('still rejects memories whose exported parent session is missing', async () => {
     const payload = exportedMemory();
-    const restored = await importMemory({ ...payload, sessions: [], prompts: [] });
+    const restored = await importMemory({ ...payload, sessions: [] });
     expect(restored.stats).toMatchObject({
       observationsImported: 0, observationsRejected: 1, summariesImported: 0, summariesRejected: 1,
+      promptsImported: 0, promptsRejected: 1,
     });
     expect(restored.rejected.observations[0].reason).toContain('FOREIGN KEY constraint failed');
     expect(restored.rejected.summaries[0].reason).toContain('FOREIGN KEY constraint failed');
+    expect(restored.rejected.prompts[0].reason).toContain('matching session');
+    expect(store.db.query('SELECT count(*) AS n FROM user_prompts').get()).toEqual({ n: 0 });
     expect(store.db.query('SELECT count(*) AS n FROM sdk_sessions').get()).toEqual({ n: 0 });
   });
 });
