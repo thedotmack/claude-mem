@@ -19,6 +19,7 @@ import {
   type MemoryFileRef,
   type MemoryObservationToStore,
 } from '../../src/services/memory/ingest.js';
+import { _resetRedactionConfigCache } from '../../src/utils/redaction.js';
 
 const FM = [
   '---',
@@ -380,5 +381,131 @@ describe('formatMemoryDryRunReport', () => {
     expect(total(1024 * 1024 - 1024)).toContain('(1023.0 KiB prose)');
     expect(total(3 * 1024 * 1024 * 1024)).toContain('(3.00 GiB prose)');
     expect(total(700)).toContain('(700 B prose)');
+  });
+});
+
+describe('memory ingest cleans private blocks and secrets', () => {
+  const PASSWORD = 'plumjam-Nine9jars';
+  const TOKEN = `ghp_${'a1B2c3D4e5F6'.repeat(3)}`;
+  const prevGeneric = process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED;
+  let root: string;
+  let memDir: string;
+
+  beforeEach(() => {
+    process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED = 'true';
+    _resetRedactionConfigCache();
+    root = mkdtempSync(join(tmpdir(), 'memprivacy-'));
+    const projectDir = join(root, '-home-u-code-mm-obs');
+    memDir = join(projectDir, 'memory');
+    mkdirSync(memDir, { recursive: true });
+    writeFileSync(
+      join(projectDir, 's.jsonl'),
+      JSON.stringify({ type: 'user', cwd: '/home/u/code/mm/obs', message: { content: 'hi' } }) + '\n'
+    );
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+    if (prevGeneric === undefined) delete process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED;
+    else process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED = prevGeneric;
+    _resetRedactionConfigCache();
+  });
+
+  it('strips private blocks and redacts secrets from note fields and skips all-private bodies', async () => {
+    writeFileSync(
+      join(memDir, 'deploy.md'),
+      [
+        '---',
+        `name: "deploy <private>backdoor</private> password: ${PASSWORD}"`,
+        `description: "release notes <private>side door</private> token=${TOKEN}"`,
+        'metadata:',
+        '  type: project',
+        '---',
+        '',
+        `Use CI deploy key ${TOKEN} and password: ${PASSWORD}.`,
+        '<private>never store this secret</private>',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(memDir, 'all-private.md'),
+      [
+        '---',
+        'name: "<private>hidden title</private>"',
+        '---',
+        '',
+        '<private>entirely private body</private>',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(memDir, 'fallback-title.md'),
+      [
+        '---',
+        'name: "<private>secret name</private>"',
+        '---',
+        '',
+        '# <private>secret heading</private>',
+        '',
+        '## Safe Heading',
+        '',
+        'Public note body.',
+      ].join('\n'),
+    );
+
+    const dryRun = await dryRunMemorySource(memDir, { root });
+    expect(dryRun.totals.files).toBe(3);
+    expect(dryRun.totals.observations).toBe(2);
+
+    const stored: MemoryObservationToStore[] = [];
+    const report = await ingestMemorySource(memDir, { root }, {
+      storeMemoryObservation: async obs => {
+        stored.push(obs);
+        return { id: stored.length, deduped: false };
+      },
+    });
+    expect(report.stored).toBe(2);
+    expect(report.skipped).toBe(1);
+    expect(report.files.find(f => f.file === 'all-private.md')?.reason).toBe('empty-body');
+
+    const serialized = JSON.stringify(stored);
+    for (const secret of [PASSWORD, TOKEN, 'backdoor', 'side door', 'never store this secret', 'entirely private body', 'secret name', 'secret heading']) {
+      expect(serialized).not.toContain(secret);
+    }
+    expect(serialized).toContain('generic_password');
+    expect(stored.find(o => o.sourceFile === 'fallback-title.md')?.title).toBe('Safe Heading');
+  });
+
+  it('cleans title, description, type, and body in buildMemoryObservation before cutting at limits', () => {
+    const ref = { project: 'obs', cwd: '/home/u/code/mm/obs', encodedName: '-enc' } as MemoryDirRef;
+    const longPrivate = `<private>${'secret '.repeat(60)}</private>`;
+    const obs = buildMemoryObservation(ref, {
+      fileName: 'fallback-note.md',
+      title: `${'a'.repeat(180)} ${longPrivate}`,
+      body: `Keep this ${TOKEN} <private>drop me</private>`,
+      mtimeEpoch: 1_700_000_000_000,
+      frontmatter: {
+        description: `${'b'.repeat(280)} ${longPrivate}`,
+        type: '<private>hidden-type</private>',
+        originSessionId: '<private>hidden-session</private>',
+      },
+    } as MemoryFileRef);
+
+    expect(obs.title).toBe('a'.repeat(180));
+    expect(obs.subtitle).toBe('b'.repeat(280));
+    expect(obs.concepts).toContain('memory-type:topic');
+    expect(obs.originSessionId).toBeUndefined();
+    expect(obs.metadata.originSessionId).toBeUndefined();
+    const serialized = JSON.stringify(obs);
+    for (const secret of [TOKEN, 'secret', 'drop me', 'hidden-type', 'hidden-session', '<private>']) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const allPrivateTitle = buildMemoryObservation(ref, {
+      fileName: 'fallback-note.md',
+      title: '<private>only private</private>',
+      body: 'Safe body',
+      mtimeEpoch: 1_700_000_000_000,
+      frontmatter: {},
+    } as MemoryFileRef);
+    expect(allPrivateTitle.title).toBe('fallback-note');
   });
 });
