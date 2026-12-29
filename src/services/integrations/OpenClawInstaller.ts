@@ -186,7 +186,9 @@ function unregisterPluginFromOpenClawConfig(): boolean {
   if (!existsSync(configFilePath)) return false;
 
   const config = readOpenClawConfig();
-  if (!config.plugins?.entries?.['claude-mem'] && config.plugins?.slots?.memory !== 'claude-mem') return false;
+  const allow = config.plugins?.allow;
+  const isAllowed = Array.isArray(allow) && allow.includes('claude-mem');
+  if (!config.plugins?.entries?.['claude-mem'] && config.plugins?.slots?.memory !== 'claude-mem' && !isAllowed) return false;
   const previousMemorySlot = config.plugins?.entries?.['claude-mem']?.config?.previousMemorySlot;
 
   if (config.plugins?.entries?.['claude-mem']) {
@@ -200,6 +202,9 @@ function unregisterPluginFromOpenClawConfig(): boolean {
       delete config.plugins.slots.memory;
     }
   }
+
+  // A list left naming only claude-mem shuts out every other plugin. Emptied, it restricts nothing; install.sh keeps the key too.
+  if (isAllowed) config.plugins.allow = allow.filter((id: string) => id !== 'claude-mem');
 
   writeOpenClawConfig(config);
   return true;
