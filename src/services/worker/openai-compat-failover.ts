@@ -588,9 +588,10 @@ export async function withFailoverPool<T extends FailoverTargetConfig, R>(
     if (i > 0) {
       if (hops >= MAX_FAILOVER_HOPS) break;
       if (!isCandidateEligible(candidate, keyPoolIdFor, isModelRefused)) continue;
+      hops += 1;
     }
 
-    const hasOtherHealthyTarget = ordered.slice(i + 1).some((next) => {
+    const hasOtherHealthyTarget = hops < MAX_FAILOVER_HOPS && ordered.slice(i + 1).some((next) => {
       const nextPoolId = keyPoolIdFor(next);
       return !skippedEndpointPools.has(endpointPoolKey(next.apiUrl, nextPoolId))
         && isCandidateEligible(next, keyPoolIdFor, isModelRefused);
@@ -621,8 +622,6 @@ export async function withFailoverPool<T extends FailoverTargetConfig, R>(
       } else {
         armFailoverTargetCooldown(candidate.apiUrl, candidate.model, candPoolId, decision.cooldownMs, decision.kind);
       }
-
-      hops = Math.min(hops + 1, MAX_FAILOVER_HOPS);
     }
   }
 
