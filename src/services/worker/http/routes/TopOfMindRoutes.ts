@@ -213,6 +213,13 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     return result;
   }
 
+  /** Set by the worker: an agent's miss filed under a turn is handed to layer 3, which re-runs a turn whose Stop it already looked at. */
+  private agentMissListener: (turn: { contentSessionId: string; promptNumber: number }) => void = () => {};
+
+  setAgentMissListener(listener: (turn: { contentSessionId: string; promptNumber: number }) => void): void {
+    this.agentMissListener = listener;
+  }
+
   /** One miss observation, then Cloud Sync and the corpus are nudged. Never throws. */
   private writeMiss(input: Parameters<typeof appendTopOfMindMiss>[1]): boolean {
     try {
@@ -253,6 +260,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
         ...(turn ? { contentSessionId: turn.contentSessionId, promptNumber, platformSource: turn.platformSource ?? undefined } : {}),
       });
       if (wrote && !turn) setImmediate(() => captureEvent('top_of_mind_layer3', topOfMindLayer3Properties({ outcome: 'skipped_no_turn' })));
+      // A miss that comes after its turn's Stop was looked at (another client in the project while the session is idle) is not left behind.
+      if (wrote && turn) this.agentMissListener({ contentSessionId: turn.contentSessionId, promptNumber });
     } catch (error) {
       logger.debug('HTTP', 'top of mind: could not record an agent\'s miss', { error: error instanceof Error ? error.message : String(error) });
     }
@@ -325,11 +334,15 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     // recorded for layer 3, even when a rule fit. Never the prompt itself.
     const missed = parsed.miss !== '';
     if (missed) {
-      if (body.contentSessionId && body.promptNumber !== undefined) {
-        this.writeMiss({
+      if (body.contentSessionId) {
+        // The prompt hook's ask names its own session; with no prompt number there is no turn to re-read, so it is only counted.
+        const wrote = this.writeMiss({
           job: parsed.miss, contentSessionId: body.contentSessionId, promptNumber: body.promptNumber,
           sourceProject: body.project, platformSource: body.platformSource,
         });
+        if (wrote && body.promptNumber === undefined) {
+          setImmediate(() => captureEvent('top_of_mind_layer3', topOfMindLayer3Properties({ outcome: 'skipped_no_turn' })));
+        }
       } else {
         // An agent's own top_of_mind call: the turn it runs in is re-observed like a prompt's.
         this.recordAgentMiss(parsed.miss, body.project);
