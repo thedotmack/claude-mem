@@ -28,7 +28,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
-      - run: npm install --ignore-scripts --no-audit --no-fund && npm run build
+      - run: npm install --ignore-scripts --no-audit --no-fund && npm run build || (mkdir -p shots; echo build failed > shots/log.txt; exit 1)
       - run: |
           T="${RUNNER_TEMP//\\//}/look"; mkdir -p "$T/data" shots
           export CLAUDE_MEM_DATA_DIR="$T/data" CLAUDE_MEM_PERSONAL_AI_DIR="$T/me"
