@@ -277,7 +277,7 @@ export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[
   if (!options.projects.length || !hasTranscriptArchive(db)) return [];
   const query = options.query.slice(0,2048).toLowerCase();
   const wordsOf = (pattern: RegExp) => [...new Set(query.match(pattern) ?? [])]
-    .filter(w => w.replace(/\p{M}/gu, '').length > 1 && !FILLER.has(w)).slice(0,24);
+    .filter(w => (w.replace(/\p{M}/gu, '').length > 1 || /\p{Script=Han}/u.test(w)) && !FILLER.has(w)).slice(0,24);
   // Runs of letters are the tokens in saved notes and in what earlier releases indexed.
   // Whole words keep their combining marks: some have no two letters without one between.
   const runs = wordsOf(/[\p{L}\p{N}]+/gu);
