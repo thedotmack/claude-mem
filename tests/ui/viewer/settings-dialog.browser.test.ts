@@ -542,20 +542,30 @@ const previewOf = (project: string, rows: number) => [
     })`);
     const first = await look();
     await evaluate(`
-      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.previewCopies.push(text); } } });
       window.previewCopies = [];
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => {
+        window.previewCopies.push(text);
+        if (window.previewCopies.length === 1) await new Promise(resolve => { window.finishAlphaCopy = resolve; });
+      } } });
     `);
+    const copyButton = `document.querySelector('.context-preview-tools .copy-button')`;
     const copyPreview = () => evaluate(`(() => {
-      const button = document.querySelector('.context-preview-tools .copy-button');
+      const button = ${copyButton};
+      button.focus();
       button.click();
       return { disabled: button.disabled, copies: window.previewCopies };
     })()`);
+
+    // Leave the button for the project picker before alpha's copy completes.
+    const alphaText = await evaluate(`document.querySelector('.context-preview-text').textContent`);
+    expect(await copyPreview()).toEqual({ disabled: false, copies: [alphaText] });
+    await evaluate(`${selects}[1].focus()`);
 
     // Neither the debounce nor the pending read should let Copy pick up alpha under beta's name.
     await evaluate(choose(`${selects}[1]`, 'beta'));
     await settle();
     const justChosen = await look();
-    expect(await copyPreview()).toEqual({ disabled: true, copies: [] });
+    expect(await copyPreview()).toEqual({ disabled: true, copies: [alphaText] });
     const deadline = Date.now() + 10000;
     while (!previewReads.includes('claude:beta')) {
       if (Date.now() > deadline) throw new Error('The beta preview was never read');
@@ -563,12 +573,17 @@ const previewOf = (project: string, rows: number) => [
     }
     await settle();
     const whileRead = await look();
-    expect(await copyPreview()).toEqual({ disabled: true, copies: [] });
+    expect(await copyPreview()).toEqual({ disabled: true, copies: [alphaText] });
     releaseBeta();
     await until(page, `/^3 observations · /.test(document.querySelector('.context-preview-size').textContent)`, 'The beta preview');
     const arrived = await look();
     const betaText = await evaluate(`document.querySelector('.context-preview-text').textContent`);
-    expect(await copyPreview()).toEqual({ disabled: false, copies: [betaText] });
+    await evaluate('window.finishAlphaCopy()');
+    await settle();
+    expect(await evaluate(`${copyButton}.textContent`)).toBe('Copy preview');
+    expect(await copyPreview()).toEqual({ disabled: false, copies: [alphaText, betaText] });
+    await settle();
+    expect(await evaluate(`${copyButton}.textContent`)).toBe('Copied');
 
     // "All sources" is the empty choice; the preview's name says it rather than dropping it.
     await evaluate(choose(`${selects}[0]`, ''));

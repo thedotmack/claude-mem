@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { copyText } from '../utils/clipboard';
 import { CopyIcon } from './icons';
@@ -13,16 +13,29 @@ const COPY_RESULT_WORDS: Record<CopyState, string | null> = {
 
 function useCopy(text: () => string) {
   const [state, setState] = useState<CopyState>('idle');
+  const attempt = useRef(0);
+  const reset = () => {
+    attempt.current++;
+    setState('idle');
+  };
   return {
     state,
     words: COPY_RESULT_WORDS[state],
     copy: async () => {
+      const id = ++attempt.current;
       const failure = await copyText(text());
       // The control says "Copy failed"; the console keeps why (the browser's own error is the cause).
       if (failure) console.warn('[viewer] Copy failed:', failure, failure.cause);
-      setState(failure ? 'failed' : 'copied');
+      if (id === attempt.current) setState(failure ? 'failed' : 'copied');
     },
-    reset: () => setState('idle'),
+    reset,
+    blur: ({ currentTarget }: React.FocusEvent<HTMLButtonElement>) => {
+      // Selection-based copy briefly moves focus to a textarea and restores it in the same turn.
+      const id = attempt.current;
+      queueMicrotask(() => {
+        if (id === attempt.current && document.activeElement !== currentTarget) reset();
+      });
+    },
   };
 }
 
@@ -33,7 +46,7 @@ export function CopyButton({ text, label, className = 'link-button', disabled }:
   const { t } = useI18n();
   const copy = useCopy(text);
   return (
-    <button type="button" className={`copy-button ${className}`.trim()} disabled={disabled} onClick={copy.copy} onBlur={copy.reset} onMouseLeave={copy.reset}>
+    <button type="button" className={`copy-button ${className}`.trim()} disabled={disabled} onClick={copy.copy} onBlur={copy.blur} onMouseLeave={copy.reset}>
       <CopyIcon size={14} />
       <span aria-live="polite">{copy.words ? t(copy.words) : label}</span>
     </button>
@@ -45,7 +58,7 @@ export function CopyMenuItem({ text, label }: { text: () => string; label: strin
   const { t } = useI18n();
   const copy = useCopy(text);
   return (
-    <button type="button" role="menuitem" tabIndex={-1} className="menu-item" onClick={copy.copy} onBlur={copy.reset}>
+    <button type="button" role="menuitem" tabIndex={-1} className="menu-item" onClick={copy.copy} onBlur={copy.blur}>
       <span className="menu-item-icon" aria-hidden="true"><CopyIcon size={16} /></span>
       <span className="menu-item-label" aria-live="polite">{copy.words ? t(copy.words) : label}</span>
     </button>
