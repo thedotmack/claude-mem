@@ -7,8 +7,9 @@ import { isConversationObservationType } from '../../shared/conversation-observa
 import type { ModeConfig } from '../domain/types.js';
 import { hasStorableTitle } from '../sqlite/observations/store.js';
 
-// local-observer.ts requests 8192 tokens, with 2048 reserved for generation.
-// Budget escaped UTF-8 bytes conservatively, leaving 444 tokens for the system message and framing.
+// One observer request reads one window of at most 5,700 escaped UTF-8 bytes (about 1,400 tokens),
+// mode instructions included. Small windows keep the middle of a long exchange, and each one is
+// one observer request, the unit --max-paid-sends counts.
 const MAX_PROMPT_BYTES = 5700;
 
 function prompt(exchange: ConversationExchange, mode: ModeConfig, fragment?: number): string {
@@ -37,7 +38,7 @@ export function* titansPrompts(exchange: ConversationExchange, mode: ModeConfig)
   const { promptNumber, userText, assistantText } = exchange;
   const empty = { promptNumber, userText: '', assistantText: '' };
   const available = MAX_PROMPT_BYTES - Buffer.byteLength(prompt(empty, mode, Number.MAX_SAFE_INTEGER));
-  if (available < 10) throw new Error('The mode instructions exceed the local TITANS prompt budget.');
+  if (available < 10) throw new Error('The mode instructions exceed the TITANS prompt budget.');
   // Give the longer speaker the unused part of the other's half.
   const half = Math.floor(available / 2);
   const size = (text: string) => text.length > available ? Infinity : Buffer.byteLength(escapeConversationText(text));

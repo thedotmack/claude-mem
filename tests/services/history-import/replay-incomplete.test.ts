@@ -24,7 +24,7 @@ function chat(): HistoricalChat {
 
 function observer(replies: Array<() => string>): ChatObserver {
   let call = 0;
-  return { model: 'local-model', async observe() { return replies[call++](); } };
+  return { model: 'observer-model', async observe() { return replies[call++](); } };
 }
 
 test('a cut-off observer reply leaves that turn retryable and the run goes on to the next turn', async () => {
@@ -32,10 +32,12 @@ test('a cut-off observer reply leaves that turn retryable and the run goes on to
   try {
     const store = new HistoryReplayStore(sessions);
     const reply = `<observation><source_id>${sourcePassages(second, second, 2)[0].id}</source_id><type>discovery</type></observation>`;
-    const result = await replayHistoricalChats([chat()], store, async () => observer([
-      () => { throw new IncompleteObserverOutputError('Local observer output was incomplete.'); },
+    // One observer for the run, handed out for each turn.
+    const replies = observer([
+      () => { throw new IncompleteObserverOutputError('Observer output was incomplete.'); },
       () => reply,
-    ]), mode, Infinity, () => {});
+    ]);
+    const result = await replayHistoricalChats([chat()], store, async () => replies, mode, Infinity, () => {});
 
     expect(result).toEqual({ calls: 2, stored: 1, existing: 0, skipped: 0, unverified: 1, limited: false });
     const rows = sessions.db.query<{ facts: string }, []>('SELECT facts FROM observations').all();
@@ -51,9 +53,9 @@ test('a transport failure still stops the run', async () => {
   const sessions = new SessionStore(':memory:');
   try {
     const run = replayHistoricalChats([chat()], new HistoryReplayStore(sessions), async () => observer([
-      () => { throw new Error('Could not reach local Ollama.'); },
+      () => { throw new Error('Could not reach the observer.'); },
     ]), mode, Infinity, () => {});
-    await expect(run).rejects.toThrow('Could not reach local Ollama.');
+    await expect(run).rejects.toThrow('Could not reach the observer.');
     expect(sessions.db.query('SELECT count(*) AS n FROM history_replay_receipts').get()).toEqual({ n: 0 });
   } finally {
     sessions.close();

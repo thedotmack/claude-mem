@@ -36,7 +36,7 @@ export interface ReplayObserverDeps {
 }
 
 /** Shown before any model call: what stops a replay from being applied. */
-function unavailable(deps: ReplayObserverDeps): string | null {
+export function replayUnavailable(deps: ReplayObserverDeps): string | null {
   if (!isObserverCaptureEnabled(deps.settings())) {
     return 'Your Claude-Mem observer is turned off. Turn it on to apply a replay.';
   }
@@ -67,10 +67,13 @@ export function replayJson(reply: string): string {
   return end > start ? trimmed.slice(start, end + 1) : trimmed;
 }
 
-/** Builds the ChatObserver a replay page uses: the configured observer, never a provider of its own. */
-export function replayObserver(deps: ReplayObserverDeps): (anchor: ReplayAnchor) => Promise<ChatObserver> {
+/**
+ * Builds the ChatObserver a replay page uses: the configured observer, never a provider of its own.
+ * A replay reads a JSON reply; `import chats` reads the observer's XML blocks as they are (reply: 'text').
+ */
+export function replayObserver(deps: ReplayObserverDeps, options: { reply?: 'json' | 'text' } = {}): (anchor: ReplayAnchor) => Promise<ChatObserver> {
   return async anchor => {
-    const blocked = unavailable(deps);
+    const blocked = replayUnavailable(deps);
     if (blocked) throw new DreamError(blocked);
     const call = deps.configured();
     if (!call) throw new DreamError('Your Claude-Mem observer is not ready yet. Try again once the worker has started.');
@@ -82,7 +85,7 @@ export function replayObserver(deps: ReplayObserverDeps): (anchor: ReplayAnchor)
       model: 'configured-observer',
       async observe(system, evidence, format, onUsage) {
         // A run makes several requests. Stop between them as soon as the observer is turned off or pausing.
-        const stopped = unavailable(deps);
+        const stopped = replayUnavailable(deps);
         if (stopped) throw new DreamError(stopped);
         const shape = format ? `\n\nReply with JSON only, matching this JSON Schema:\n${JSON.stringify(format)}` : '';
         const reply = await call({
@@ -96,7 +99,7 @@ export function replayObserver(deps: ReplayObserverDeps): (anchor: ReplayAnchor)
         });
         if (reply.model) observer.model = reply.model;
         if (reply.usage) onUsage?.(reply.usage);
-        return replayJson(reply.text);
+        return options.reply === 'text' ? reply.text : replayJson(reply.text);
       },
     };
     return observer;

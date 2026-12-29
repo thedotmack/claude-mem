@@ -47,26 +47,25 @@ The new tables stay local. Returning evidence to a connected agent makes that ev
 
 TITANS reads what the user and assistant said. For example, a tool observation might record a deployment while missing the user's correction to deploy only after the archive is ready. The historical pass can recover that correction on the original project's timeline.
 
-After Layer 3 storage is ready, the local worker records the highest existing prompt ID once. This startup step runs no model and reads no transcript bodies. The first session completion gives the worker an opportunity to run one background pass over that fixed history across projects. New live turns never enlarge the automatic pass. The worker uses an installed, loopback Ollama completion model only. If none is available, history stays pending. A later worker can continue after a session ends. There is no timer or automatic switch to a paid provider.
+After Layer 3 storage is ready, the local worker records the highest existing prompt ID once. This startup step runs no model and reads no transcript bodies. The first session completion gives the worker an opportunity to run one background pass over that fixed history across projects. New live turns never enlarge the automatic pass. The pass runs on the person's own Claude-Mem observer, the same one that writes their other observations: the provider and model in their settings, through the one-request path live TITANS uses. Ollama answers only when someone chose it as their observer. Each window is one observer request with no retry and is billed like any other observer call. The observer's off switch, an unhealthy observer and a quota cooldown stop the pass before its first request and between requests; a later session end picks it up again. There is no timer or retry queue.
 
 With the local worker running, use these commands to check coverage or process history on demand. An explicit run considers all current local prompts, including imports made after the upgrade.
 
 ```sh
-# Preview counts and estimated model requests. No generation or writes.
+# Preview counts and estimated observer requests. No generation or writes.
 claude-mem observer backfill-titans
 
-# Process all eligible turns locally. Add --model NAME to select an installed model.
+# Process all eligible turns on your Claude-Mem observer.
 claude-mem observer backfill-titans --apply
 
-# Process up to ten new turns locally. Repeat to continue.
+# Process up to ten new turns. Repeat to continue.
 claude-mem observer backfill-titans --apply --limit 10
 
-# Explicitly share historical conversation text with the configured observer.
-# This can incur charges. Stop after at most five provider requests.
+# Stop after at most five observer requests.
 claude-mem observer backfill-titans --apply --max-paid-sends 5
 ```
 
-The configured-provider option accepts 1–50 sends per command. Long turns need multiple requests. A turn that cannot fit the remaining budget is left for a larger budget or a local run. The worker stops on an unhealthy observer, quota cooldown or provider failure. No paid run resumes automatically. The CLI streams progress to stderr and prints aggregate JSON to stdout.
+`--max-paid-sends` accepts 1–50 requests per command. Long turns need multiple requests. A turn that cannot fit the remaining limit is left for the next run. The worker stops on an unhealthy observer, quota cooldown or provider failure. The CLI streams progress to stderr and prints aggregate JSON to stdout.
 
 ### Coverage and privacy
 

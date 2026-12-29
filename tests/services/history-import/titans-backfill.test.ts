@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { saveTranscriptText } from '../../../src/services/sqlite/transcript-segments.js';
@@ -26,20 +27,23 @@ let notified: number[];
 let paid: number;
 let reply: (prompt: string) => Promise<string>;
 let runner: TitansBackfill;
+let health: any = null;
+// The person's own Claude-Mem observer, as SessionManager.getConversationObserver() hands it over.
 function make(extra: Partial<ConstructorParameters<typeof TitansBackfill>[0]> = {}) {
   return new TitansBackfill({
-    store, home, shutdown: no, active: no, mode: () => mode, settings: () => settings, health: () => null,
+    store, home, shutdown: no, active: no, mode: () => mode, settings: () => settings, health: () => health,
     configured: () => async input => {
       paid++;
+      prompts.push(input.prompt);
       return { text: await reply(input.prompt), model: 'configured' };
     },
-    local: async () => ({ model: 'local', observe: async (_, text) => { prompts.push(text); return reply(text); } }),
     ...extra,
   });
 }
+const settle = async (n = 5) => { for (let i = 0; i < n; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'titans-backfill-'));
-  prompts = []; notified = []; paid = 0;
+  prompts = []; notified = []; paid = 0; health = null;
   settings = { ...SettingsDefaultsManager.getAllDefaults() };
   reply = async () => answer;
   store = new SessionStore(':memory:', { onSearchDocumentSaved: (kind, id) => {
@@ -78,21 +82,20 @@ test('preview, fill earlier holes, preserve original dates and projects, and reu
   expect(await runner.run({ apply: true, limit: 1 }, no)).toMatchObject({ completed: 1, limited: true });
   expect(await make().run({ apply: true }, no)).toMatchObject({ completed: 2, stored: 1, nothingNoted: 1 });
   expect(rows().slice(1)).toEqual(['orchard', 'second'].map((project, i) => ({
-    project, prompt_number: 1, created_at_epoch: epoch + 1, generated_by_model: 'local', id: i + 2,
+    project, prompt_number: 1, created_at_epoch: epoch + 1, generated_by_model: 'configured', id: i + 2,
   })));
   expect(notified).toEqual([2,3]);
   store.db.run('DELETE FROM observations WHERE id=2');
   expect(await make().run({ apply: true }, no)).toMatchObject({ calls: 0, existing: 4 });
   expect(receipts()).toHaveLength(3);
-  expect(paid).toBe(0);
+  expect(paid).toBe(3);
 });
 
-test('preview counts turns and windows without selecting a local or a configured model', async () => {
+test('preview counts turns and windows without selecting the observer', async () => {
   add(1);
   add(2);
   add(3);
-  const unexpected = (which: string) => () => { throw new Error(`preview selected the ${which} model`); };
-  const preview = make({ local: unexpected('local'), configured: unexpected('configured') });
+  const preview = make({ configured: () => { throw new Error('preview selected the observer'); } });
   expect(await preview.run({ apply: false }, no)).toMatchObject({ scanned: 3, eligible: 3, windows: 3, calls: 0 });
   expect(receipts()).toEqual([]);
 });
@@ -185,15 +188,23 @@ test('one failed window or receipt rolls back the whole turn', async () => {
   expect((await make().run({ apply: true }, no)).stored).toBe(1);
 });
 
-test('configured provider needs explicit budget, reserves complete windows, stops on cooldown and never retries', async () => {
+test('an optional request limit reserves complete windows; cooldown, ill health and the off switch stop before any request; no retry', async () => {
   add(1, 'long', 'z'.repeat(9000)); add(2); add(3);
   for (const options of [{ apply: false, maxPaidSends: 1 }, { apply: true, maxPaidSends: 51 },
-    { apply: true, maxPaidSends: 1, model: 'other' }, { apply: true, maxPaidSends: 0 }]) {
-    await expect(runner.run(options, no)).rejects.toThrow();
+    { apply: true, model: 'other' }, { apply: true, maxPaidSends: 0 }]) {
+    await expect(runner.run(options as never, no)).rejects.toThrow();
   }
   const input = { apply: true, maxPaidSends: 1 };
-  const held = make({ health: () => ({ quotaCooldown: { until: Date.now() + 60000 } } as any) });
-  expect((await held.run(input, no)).stopped).toBe(true);
+  for (const state of [{ quotaCooldown: { until: Date.now() + 60000 } },
+    { consecutiveFailures: 99, lastErrorAt: Date.now(), lastSuccessAt: null }]) {
+    health = state;
+    expect((await runner.run(input, no)).stopped).toBe(true);
+  }
+  health = null;
+  settings.CLAUDE_MEM_OBSERVER_ENABLED = 'false';
+  await expect(runner.run(input, no)).rejects.toThrow();
+  settings.CLAUDE_MEM_OBSERVER_ENABLED = 'true';
+  await expect(make({ configured: () => null }).run(input, no)).rejects.toThrow('Configured observer unavailable');
   expect(paid).toBe(0);
   expect(await runner.run(input, no)).toMatchObject({ calls: 1, limited: true, stored: 1 });
   expect(rows()[0]).toMatchObject({ prompt_number: 2, generated_by_model: 'configured' });
@@ -201,10 +212,9 @@ test('configured provider needs explicit budget, reserves complete windows, stop
   await expect(runner.run(input, no)).rejects.toThrow('interrupted');
   expect(paid).toBe(2);
   expect(receipts()).toHaveLength(1);
-  expect(prompts).toEqual([]);
 });
 
-test('upgrade only freezes a boundary. Session end runs local history once without waiting or acquiring a paid budget', async () => {
+test('upgrade only freezes a boundary. Session end runs history once on the observer without waiting for it', async () => {
   add(1);
   runner.onSessionCompleted();
   runner.prepare();
@@ -232,7 +242,7 @@ test('upgrade only freezes a boundary. Session end runs local history once witho
   another.onSessionCompleted();
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(prompts).toHaveLength(1);
-  expect(paid).toBe(0);
+  expect(paid).toBe(1);
 });
 
 test('loopback endpoint authorizes only JSON and streams counts, never transcript words', async () => {
@@ -266,26 +276,56 @@ test('loopback endpoint authorizes only JSON and streams counts, never transcrip
   }
 });
 
-test('automatic pass skips ungranted setup prompts and another account, and never falls back to a paid observer', async () => {
-  add(1); add(2); add(3);
-  store.db.exec("UPDATE user_prompts SET native_prompt_id='transcript:' || id");
-  store.db.exec("UPDATE user_prompts SET workspace_sync_account='other' WHERE id=2");
-  store.db.exec("UPDATE user_prompts SET workspace_sync_account='mine' WHERE id=3");
-  const account = { workspaceAccount: () => 'mine' };
-  const offline = make({ ...account, local: async () => { throw new Error('no Ollama'); } });
-  offline.prepare();
-  offline.onSessionCompleted();
-  await new Promise<void>(resolve => setImmediate(resolve));
-  expect(rows()).toEqual([]);
-  expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 0 });
-  const local = make(account);
-  local.prepare();
-  local.onSessionCompleted();
-  for (let i = 0; i < 5; i++) await new Promise<void>(resolve => setImmediate(resolve));
-  expect(rows().map((r: any) => r.prompt_number)).toEqual([3]);
-  expect(await local.run({ apply: true }, no)).toMatchObject({ stored: 1 });
-  expect(rows().map((r: any) => r.prompt_number)).toEqual([3, 1]);
+test('automatic pass runs on the configured observer for all history, never calls Ollama, and skips ungranted setup prompts and another account', async () => {
+  // Any request to a local Ollama daemon would land here.
+  const ollama: string[] = [];
+  const daemon = createServer((req, res) => { ollama.push(req.url ?? ''); res.end('{}'); });
+  daemon.listen(0, '127.0.0.1');
+  await once(daemon, 'listening');
+  const saved = process.env.OLLAMA_HOST;
+  process.env.OLLAMA_HOST = '127.0.0.1:' + (daemon.address() as { port: number }).port;
+  try {
+    add(1); add(2); add(3);
+    store.db.exec("UPDATE user_prompts SET native_prompt_id='transcript:' || id");
+    store.db.exec("UPDATE user_prompts SET workspace_sync_account='other' WHERE id=2");
+    store.db.exec("UPDATE user_prompts SET workspace_sync_account='mine' WHERE id=3");
+    const account = { workspaceAccount: () => 'mine' };
+    const unready = make({ ...account, configured: () => null });
+    unready.prepare();
+    unready.onSessionCompleted();
+    await settle();
+    expect(rows()).toEqual([]);
+    expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 0 });
+    const automatic = make(account);
+    automatic.prepare();
+    automatic.onSessionCompleted();
+    await settle();
+    expect(rows()).toEqual([expect.objectContaining({ prompt_number: 3, generated_by_model: 'configured' })]);
+    expect(paid).toBe(1);
+    expect(await automatic.run({ apply: true }, no)).toMatchObject({ stored: 1 });
+    expect(rows().map((r: any) => r.prompt_number)).toEqual([3, 1]);
+    expect(paid).toBe(2);
+    expect(ollama).toEqual([]);
+  } finally {
+    if (saved === undefined) delete process.env.OLLAMA_HOST; else process.env.OLLAMA_HOST = saved;
+    daemon.close();
+  }
+});
+
+test('a paused automatic pass sends nothing, stays pending and resumes at a later session end', async () => {
+  add(1); add(2);
+  health = { quotaCooldown: { until: Date.now() + 60000 } };
+  runner.prepare();
+  runner.onSessionCompleted();
+  await settle();
   expect(paid).toBe(0);
+  expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 0 });
+  health = null;
+  runner.onSessionCompleted();
+  await settle(10);
+  expect(paid).toBe(2);
+  expect(rows()).toHaveLength(2);
+  expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 1 });
 });
 
 test('a full page of missing or private turns does not hide later history', async () => {
