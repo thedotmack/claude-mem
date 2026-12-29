@@ -571,7 +571,7 @@ export class OutboundRedactionPlaceholders {
 
   /** The values put back in a whole JSON reply (magpie `RestoreJSON`). */
   restoreJsonText(body: string): string {
-    if (!body.includes('{{')) return body;
+    if (!body.includes('_') || this.valuesByPlaceholder.size === 0) return body;
     let eventType = '';
     const result = rewriteJsonStringsInText(body, (path, key, value) => {
       if (path === 'type') eventType = value;
