@@ -7,9 +7,10 @@ export function isDirectChild(filePath: string, folderPath: string): boolean {
   let normFile = normalizePath(filePath);
   let normFolder = normalizePath(folderPath);
 
-  // A drive on either side identifies Windows evidence even when the other path is relative.
+  // Check for a UNC share before normalization collapses its leading backslashes.
   const drive = /^[A-Za-z]:(?:\/|$)/;
-  if (drive.test(normFile) || drive.test(normFolder)) {
+  const unc = /^\\\\[^\\/]+[\\/][^\\/]+/;
+  if (drive.test(normFile) || drive.test(normFolder) || unc.test(filePath) || unc.test(folderPath)) {
     normFile = normFile.toLowerCase();
     normFolder = normFolder.toLowerCase();
   }
