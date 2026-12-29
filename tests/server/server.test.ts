@@ -261,15 +261,19 @@ describe('Server', () => {
 
     it('says on the doctor route only whether the observer was last answered', async () => {
       let success = true;
+      let answeredBy = 'claude';
       server = new Server({
         ...mockOptions,
-        getAiStatus: () => ({ provider: 'claude', authMethod: 'cli', lastInteraction: { timestamp: 1, success } }),
+        getAiStatus: () => ({ provider: 'claude', authMethod: 'cli', lastInteraction: { timestamp: 1, success, provider: answeredBy } }),
       });
       const testPort = await listenOnEphemeralPort(server);
       const read = async (path: string) => (await fetch(`http://127.0.0.1:${testPort}${path}`)).json();
 
       expect((await read('/api/admin/doctor')).health.observerLastAnswered).toBe(true);
       expect((await read('/api/health')).ai).toEqual({ provider: 'claude' });
+      answeredBy = 'codex';
+      expect((await read('/api/admin/doctor')).health.observerLastAnswered).toBe(false);
+      answeredBy = 'claude';
       success = false;
       expect((await read('/api/admin/doctor')).health.observerLastAnswered).toBe(false);
     });

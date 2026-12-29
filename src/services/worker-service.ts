@@ -565,6 +565,7 @@ export class WorkerService implements WorkerRef {
             ? {
                 timestamp: this.lastAiInteraction.timestamp,
                 success: this.lastAiInteraction.success,
+                provider: this.lastAiInteraction.provider,
                 ...(this.lastAiInteraction.error && { error: this.lastAiInteraction.error }),
               }
             : null,
