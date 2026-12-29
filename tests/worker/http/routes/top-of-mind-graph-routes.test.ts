@@ -148,19 +148,21 @@ describe('what an agent gets from the how-to graph', () => {
     expect(Number(ranked.at(-1)!.split(' ').at(-1))).toBeLessThan(0);
   });
 
-  it('shows every match the ask judges fits, not three, and none under the relevance bar', async () => {
+  it('shows every match the ask judges fits, not three: any fit above 0 (the model\'s own bar, as on cmem.ai), and none it scores 0', async () => {
     const rules = ['rule/reversible-just-do-it', 'rule/only-what-was-asked', 'rule/search-first', 'rule/one-full-total'];
     answer = JSON.stringify({ matches: [
       ...rules.map((key, n) => ({ id: topOfMindKeyedItemId('rule', key), fit: 90 - n })),
       { id: topOfMindHowItemId('answer-a-question'), fit: 80 },
-      { id: topOfMindHowItemId('build'), fit: 30 },
+      { id: topOfMindHowItemId('plan'), fit: 30 },
+      { id: topOfMindHowItemId('build'), fit: 0 },
     ], miss: '' });
     const result = await ask('answer the question about the totals and just do it');
     const lines = result.context.split('\n');
     expect(lines.filter(line => line.startsWith('- Rule:'))).toHaveLength(4);
     expect(lines).toContain('- How to Answer a question (80% fit) Open: top-of-mind:answer-a-question');
+    expect(lines).toContain('- How to plan (30% fit) Open: top-of-mind:plan');
     expect(result.context).not.toContain('top-of-mind:build');
-    expect(result.shown).toHaveLength(5);
+    expect(result.shown).toHaveLength(6);
   });
 
   it('records a job no node covers as one miss observation, and shows nothing', async () => {

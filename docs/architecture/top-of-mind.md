@@ -164,10 +164,12 @@ room for about 80 matches.
     `  - <title> → Open: top-of-mind:<target>` for a child that only points elsewhere
   - only the `next` child expands one more level
   - rules and tools as in version 1
-- What's shown is every match the ask judges fits, at fit 50 or above (the
-  relevance bar: the model includes only what clearly applies, and under 50
-  it calls an item more likely not to apply). No count of matches, no count of
-  children: every child of a match and every child of its `next` child.
+- What's shown is every match the ask judges fits: the relevance bar is the
+  model's own, since it is asked to include every item that clearly applies
+  and nothing that only might, so every match it names with a fit above 0 is
+  shown (a fit of 0 is the model saying it does not apply), the same as
+  cmem.ai. No fixed fit floor, no count of matches, no count of children:
+  every child of a match and every child of its `next` child.
 - The one size bound is the host's: Claude Code drops a prompt hook's whole
   context past 10,000 characters, so the prompt hook sends `noteMaxChars`, the
   room its block has left, and the note fits it. Only then, lines go deepest
