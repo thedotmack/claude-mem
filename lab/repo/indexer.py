@@ -97,8 +97,9 @@ def history(root, patterns=()):
             "log",
             "--no-merges",
             "-500",
-            "--format=@@%ct",
+            "--format=%x00%ct",
             "--name-only",
+            "-z",
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
@@ -106,13 +107,19 @@ def history(root, patterns=()):
     except subprocess.CalledProcessError:
         return {}
     weeks = {}
-    for s in raw.splitlines():
-        if re.fullmatch("@@[0-9]+", s):
-            week = time.strftime("%G-W%V", time.gmtime(int(s[2:])))
-            bucket = weeks.setdefault(week, Counter())
-            bucket["#commits"] += 1
-        elif s and weeks and eligible(Path(s)) and not denied(Path(root, s), patterns):
-            bucket["/".join(s.split("/")[:2])] += 1
+    # With -z, the NUL before each timestamp and the previous terminator
+    # separate commits, including empty ones. Paths cannot contain NUL.
+    for record in raw.removeprefix("\0").split("\0\0"):
+        stamp, _, names = record.partition("\0")
+        if not stamp.isdigit():
+            continue
+        week = time.strftime("%G-W%V", time.gmtime(int(stamp)))
+        bucket = weeks.setdefault(week, Counter())
+        bucket["#commits"] += 1
+        # Git inserts one newline before the first path, which may itself start with one.
+        for name in names.removeprefix("\n").split("\0"):
+            if name and eligible(Path(name)) and not denied(Path(root, name), patterns):
+                bucket["/".join(name.split("/")[:2])] += 1
     return {
         w: dict(b.most_common(12) + [("#commits", b["#commits"])])
         for w, b in weeks.items()
