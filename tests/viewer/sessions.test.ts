@@ -307,6 +307,14 @@ describe('what a session is called (one rule for the list and the session page)'
     expect(matchesSessionSearch(row, 'ΚΟΣΜ')).toBe(true);
   });
 
+  it('finds a record by its displayed name only when that name is used', () => {
+    const query = 'Session 66055a58';
+    expect(matchesSessionSearch(entry({ summary_title: null }), query)).toBe(true);
+    expect(matchesSessionSearch(entry({ summary_title: 'Release notes' }), query)).toBe(false);
+    expect(matchesSessionSearch(entry({ first_prompt: 'Opening ask' }), query)).toBe(false);
+    expect(matchesSessionSearch(entry({}), query)).toBe(false);
+  });
+
   it('finds a session by every word of the query across title, first prompt, project, tool and id', () => {
     const row = entry({ summary_title: 'Ship the session titles', first_prompt: 'Calibrate the zebra telescope', project: 'acme/repo', content_session_id: '66055a58-9ed9' });
     expect(matchesSessionSearch(row, 'zebra telescope')).toBe(true);

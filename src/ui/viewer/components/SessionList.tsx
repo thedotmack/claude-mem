@@ -62,14 +62,15 @@ export function SessionList({
   header, projectPicker, sessions, isLoading, hasMore, loadError, canRetry = true, offsetCapReachedAt = null,
   projectFilter = '', onClearProjectFilter, onOpen, onDelete, onLoadMore, onRefreshLatest,
 }: SessionListProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const listRef = useRef<HTMLElement>(null);
   const loadMoreRef = useRef<HTMLDivElement>(null);
   const onLoadMoreRef = useRef(onLoadMore);
   const [query, setQuery] = useState('');
   const searching = query.trim() !== '';
   const deletes = useDeletes();
-  const shown = useMemo(() => searching ? sessions.filter(session => matchesSessionSearch(session, query)) : sessions, [sessions, query, searching]);
+  // A session named by its record has a different searchable title when the language changes.
+  const shown = useMemo(() => searching ? sessions.filter(session => matchesSessionSearch(session, query)) : sessions, [sessions, query, searching, locale]);
   const dayStarts = useMemo(() => new Set(shown.flatMap((session, index) =>
     index === 0 || localDayKey(shown[index - 1].started_at_epoch) !== localDayKey(session.started_at_epoch) ? [index] : [])), [shown]);
   // While a search is on, older pages load by the button only: a search that matches little would

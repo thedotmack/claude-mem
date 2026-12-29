@@ -53,6 +53,8 @@ const SESSIONS_FIND = '.mem-sessions .mem-search input';
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { SessionList } from './src/ui/viewer/components/SessionList';
+    import { setLocale } from './src/ui/i18n';
+    window.__setLocale = setLocale;
     window.confirm = () => { throw new Error('The viewer must not use the browser confirm box'); };
     window.loads = 0;
     const now = Date.now();
@@ -105,6 +107,18 @@ const SESSIONS_FIND = '.mem-sessions .mem-search input';
       neverNoSummary: true, mark: true, tool: 'claude', chip: '00000000', chipTitle: '0000000000-aaaa-bbbb', count: '1 memory',
       chevron: true, loaded: '120 sessions loaded', olderButton: 'Load older sessions', nested: 0, menuBeside: true,
     });
+
+    // Paste the name shown for a session with no title or prompt. Changing languages changes that name.
+    await evaluate(`window.__setLocale('ja')`);
+    await settle();
+    const recordName = `document.querySelector('.mem-session-name[data-source="record"]')?.textContent`;
+    const japanese = await evaluate(recordName);
+    await evaluate(typeInto(SESSIONS_FIND, japanese));
+    await settle();
+    expect(await evaluate(recordName)).toBe(japanese);
+    await evaluate(`window.__setLocale('en')`);
+    await settle();
+    expect(await evaluate(`document.querySelectorAll('.mem-session-name').length`)).toBe(0);
 
     // "Find a session" searches every loaded row, including rows the window has not drawn, and says so.
     await evaluate(typeInto(SESSIONS_FIND, 'zebra telescope'));
