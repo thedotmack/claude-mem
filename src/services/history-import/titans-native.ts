@@ -110,6 +110,7 @@ async function exchanges(path: string, platform: string, session: string, allowe
   }
 
   for (const item of codexRolloutItems(rollout)) {
+    await pace();
     if (item.boundary) {
       // Older rollouts have no phase, so an aborted reply can look final.
       if ('aborted' in item && current) current.finished = false;
@@ -211,6 +212,7 @@ export async function* nativeTitansTurns(store: SessionStore, excluded: string, 
         if (key) matches.set(key, matches.has(key) ? null : turn);
       }
       for (const [promptId, turn] of matches) {
+        await pace();
         if (!turn) continue;
         // An unfinished turn still counts above, as a second occurrence of its prompt.
         const assistantText = turn.finished ? stripMemoryTags(turn.replies.join('\n')) : '';
