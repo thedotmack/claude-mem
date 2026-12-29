@@ -33,6 +33,9 @@ export interface ToolResultPreviewInput {
 
 type LineKind = 'failure' | 'verification' | 'warning';
 
+// SGR colors and the erase-in-line codes that compilers like GCC put beside them.
+const ANSI_STYLE_PATTERN = /\x1b\[[0-9;:]*[mK]/g;
+
 // "0 errors", "no failures", "failed: 0" and "exit code 0" report that nothing
 // went wrong. They are taken out before the failure and warning patterns run.
 const NOTHING_WRONG_PATTERN = /\b(?:0|no|zero|without)\s+(?:\w+\s+)?(?:errors?|failures?|failed|failing|warnings?|problems?|mismatch(?:es)?|timeouts?)\b|\b(?:errors?|failures?|failed|warnings?|mismatch(?:es)?)["']?\s*[:=]\s*(?:0\b(?!\.)|\[\]|null\b|none\b|false\b)|\bexit(?:ed)?\s+(?:with\s+)?(?:code|status)\s*[:=]?\s*0\b/gi;
@@ -67,6 +70,13 @@ function classifyLine(line: string): ClassifiedLine {
 /** A long line keeps the part around what matched, with the size of each cut. */
 function cutLineAroundMatch(line: string, matchIndex: number, lineCharacterLimit: number): string {
   if (line.length <= lineCharacterLimit) return line;
+  // The match is in visible text. Count the style codes before it when cutting the original line.
+  if (line.includes('\x1b')) {
+    for (const code of line.matchAll(ANSI_STYLE_PATTERN)) {
+      if (code.index > matchIndex) break;
+      matchIndex += code[0].length;
+    }
+  }
   // A quarter of the window leads up to the match; the message usually follows it.
   let start = Math.max(0, Math.min(matchIndex - Math.floor(lineCharacterLimit / 4), line.length - lineCharacterLimit));
   let end = start + lineCharacterLimit;
@@ -108,8 +118,10 @@ function leastRepeatedFirst(indexes: number[], lines: string[]): number[] {
 export function buildToolResultPreview(input: ToolResultPreviewInput): string {
   const characterLimit = input.characterLimit ?? TOOL_RESULT_PREVIEW_CHARACTER_LIMIT;
   const lineCharacterLimit = input.lineCharacterLimit ?? TOOL_RESULT_PREVIEW_LINE_CHARACTER_LIMIT;
-  const lines = input.fullOutput.split(/\r?\n/);
-  if (lines.at(-1) === '') lines.pop();
+  const rawLines = input.fullOutput.split(/\r?\n/);
+  if (rawLines.at(-1) === '') rawLines.pop();
+  // Match and rank visible words, including words split by a change of color.
+  const lines = input.fullOutput.includes('\x1b') ? rawLines.map(line => line.replace(ANSI_STYLE_PATTERN, '')) : rawLines;
 
   const classified = lines.map(classifyLine);
   const indexesOf = (kind: LineKind) => lines.flatMap((_, index) => (classified[index].kind === kind ? [index] : []));
@@ -133,7 +145,7 @@ export function buildToolResultPreview(input: ToolResultPreviewInput): string {
     for (const index of indexes) {
       if (room <= reservedRoom) return;
       if (shown.has(index)) continue;
-      const text = cutLineAroundMatch(lines[index], classified[index].matchIndex, lineCharacterLimit);
+      const text = cutLineAroundMatch(rawLines[index], classified[index].matchIndex, lineCharacterLimit);
       const addedGaps = 1 - Number(isClosed(index - 1)) - Number(isClosed(index + 1));
       const cost = text.length + 1 + addedGaps * longestGapMarker;
       if (cost > room - reservedRoom) continue;
