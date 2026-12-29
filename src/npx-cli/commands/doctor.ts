@@ -170,17 +170,14 @@ async function probeWorkerHealth(workerUrl: string): Promise<{
   status: CheckStatus;
   detail: string;
   workerUrl: string;
-  /** The observer's last request was answered, so it has a login. */
-  observerLastAnswered: boolean;
 }> {
   const res = await fetch(`${workerUrl}/api/health`, {
     signal: AbortSignal.timeout(3000),
   });
   if (res.ok) {
-    const health = await res.json().catch(() => null) as { ai?: { lastInteraction?: { success?: unknown } | null } } | null;
-    return { status: 'ok', detail: `healthy at ${workerUrl}`, workerUrl, observerLastAnswered: health?.ai?.lastInteraction?.success === true };
+    return { status: 'ok', detail: `healthy at ${workerUrl}`, workerUrl };
   }
-  return { status: 'warn', detail: `reachable but unhealthy (HTTP ${res.status}) at ${workerUrl}`, workerUrl, observerLastAnswered: false };
+  return { status: 'warn', detail: `reachable but unhealthy (HTTP ${res.status}) at ${workerUrl}`, workerUrl };
 }
 
 /** The `health` block of the worker's loopback-only /api/admin/doctor. */
@@ -1048,6 +1045,12 @@ export function resolveDoctorOpenAICompatKeys(
   };
 }
 
+/** The observer's newest result is a saved note, so it has a login, whatever this terminal can see. */
+export function observerSavedLast(dataDir: string): boolean {
+  const state = readObserverHealth(join(dataDir, OBSERVER_HEALTH_FILENAME));
+  return Boolean(state?.lastSuccessAt) && (state!.lastErrorAt ?? 0) < state!.lastSuccessAt!;
+}
+
 export interface ObserverProviderCheckOptions {
   provider?: string;
   claudeDetected: boolean;
@@ -1671,14 +1674,12 @@ export async function runDoctorCommand(): Promise<void> {
   let workerDetail = '';
   let searchChecks: CheckResult[] = [];
   let dependencyChecks: CheckResult[] = [];
-  let observerLastAnswered = false;
   try {
     const workerUrl = getWorkerBaseUrl({ readOnly: true });
     workerDetail = `no response at ${workerUrl} — start with \`npx claude-mem start\``;
     const worker = await probeWorkerHealth(workerUrl);
     workerStatus = worker.status;
     workerDetail = worker.detail;
-    observerLastAnswered = worker.observerLastAnswered;
     // One read of /api/admin/doctor feeds both blocks, so a worker that answers
     // /api/health but stalls on /api/admin/doctor costs one 3 s timeout, not two.
     const doctorChecks = await workerDoctorHealthChecks(worker.workerUrl, codexAvailable, codexOnPath, codexPath);
@@ -1718,9 +1719,8 @@ export async function runDoctorCommand(): Promise<void> {
     : compatPool;
   const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
-  // A worker whose observer last answered is signed in, whatever this terminal can see.
   const observerRunsOnClaude = (doctorSettings.CLAUDE_MEM_PROVIDER?.trim() || 'claude').toLowerCase() === 'claude';
-  const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !observerLastAnswered
+  const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !observerSavedLast(dataDir)
     ? await findClaudeObserverGap()
     : null;
   checks.push(observerProviderCheck({

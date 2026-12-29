@@ -52,12 +52,11 @@ function claudeCodeSettingsEnv(claudeConfigDir: string): NodeJS.ProcessEnv {
 }
 
 /**
- * Ask Claude Code without the user's settings, which is what the observer sees.
- * True only when it plainly says it is signed out: a timeout, an older CLI
- * without the command or unreadable output says nothing, and a false alarm
- * would send a working install off to fix a login it already has.
+ * Whether Claude Code is signed in, asked without the user's settings, which is
+ * what the observer sees. Undefined when it does not plainly say: a timeout, an
+ * older CLI without the command or unreadable output.
  */
-function claudeCodeSaysSignedOut(claudePath: string, env: NodeJS.ProcessEnv): boolean {
+function claudeCodeSignedIn(claudePath: string, env: NodeJS.ProcessEnv): boolean | undefined {
   const invocation = buildSpawnSyncInvocation(claudePath, ['--setting-sources=', 'auth', 'status', '--json'], {
     timeout: AUTH_STATUS_TIMEOUT_MS,
     encoding: 'utf-8',
@@ -65,56 +64,74 @@ function claudeCodeSaysSignedOut(claudePath: string, env: NodeJS.ProcessEnv): bo
   });
   const result = spawnSync(invocation.command, invocation.args, invocation.options);
   try {
-    return (JSON.parse(result.stdout ?? '') as { loggedIn?: unknown }).loggedIn === false;
+    const { loggedIn } = JSON.parse(result.stdout ?? '') as { loggedIn?: unknown };
+    return typeof loggedIn === 'boolean' ? loggedIn : undefined;
   } catch {
     // [ANTI-PATTERN IGNORED]: unreadable output is the "cannot tell" case described above.
-    return false;
+    return undefined;
   }
 }
 
 /**
- * What keeps the Claude observer from writing notes, or null when nothing does
- * or it cannot be told. `ignoreEnvFile` asks whether it could sign in without
- * the credentials in ~/.claude-mem/.env. Reads only: no settings file is
- * created or migrated, so doctor can call it.
+ * What the observer could sign in with. Reads only: no settings file is created
+ * or migrated, so doctor can call it. `withEnvFile` false leaves out the
+ * credentials in ~/.claude-mem/.env.
  */
-export async function findClaudeObserverGap(options: { ignoreEnvFile?: boolean } = {}): Promise<ClaudeObserverGap | null> {
+async function observerSignIn(withEnvFile: boolean): Promise<{ signedIn: boolean | undefined } | { gap: ClaudeObserverGap }> {
   const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
   // Each session brings its own login, so there is no one answer.
-  if (observerUsesSessionAccount(settings)) return null;
+  if (observerUsesSessionAccount(settings)) return { signedIn: undefined };
 
   const profile = resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
   const settingsEnv = claudeCodeSettingsEnv(profile.configDir);
-  const gap = (kind: ClaudeObserverGapKind): ClaudeObserverGap => ({
+  const gap = (kind: ClaudeObserverGapKind) => ({ gap: {
     kind,
     loginCommand: settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR?.trim()
       ? `CLAUDE_CONFIG_DIR="${profile.configDir}" claude auth login`
       : 'claude auth login',
     usesGateway: Boolean(process.env.ANTHROPIC_BASE_URL || settingsEnv.ANTHROPIC_BASE_URL),
-  });
+  } });
 
   const configuredPath = settings.CLAUDE_CODE_PATH ?? '';
   if (!hasClaudeExecutableCandidate(configuredPath)) return gap(configuredPath ? 'claude-path-missing' : 'no-claude-code');
   // A worker started by a Claude Code hook gets these from its settings, and this terminal does not.
-  if (claudeCloudBackendOf(settingsEnv) || settingsEnv.CLAUDE_CODE_OAUTH_TOKEN) return null;
+  if (claudeCloudBackendOf(settingsEnv) || settingsEnv.CLAUDE_CODE_OAUTH_TOKEN) return { signedIn: undefined };
 
-  const env = buildIsolatedEnv(!options.ignoreEnvFile, { readOnlySettings: true });
+  const env = buildIsolatedEnv(withEnvFile, { readOnlySettings: true });
   // A gateway may need no key at all.
-  if (env.ANTHROPIC_BASE_URL) return null;
-  if (!options.ignoreEnvFile && hasConfiguredClaudeOAuthToken()) return null;
+  if (env.ANTHROPIC_BASE_URL || hasConfiguredClaudeOAuthToken()) return { signedIn: true };
 
-  let claudePath: string;
+  let signedIn: boolean | undefined;
   try {
-    claudePath = await findClaudeExecutable('SYSTEM');
+    signedIn = claudeCodeSignedIn(await findClaudeExecutable('SYSTEM'), env);
   } catch {
     // [ANTI-PATTERN IGNORED]: a CLI that is present but too old or broken is reported by the worker and doctor in their own words.
-    return null;
   }
-  if (!claudeCodeSaysSignedOut(claudePath, env)) return null;
+  if (signedIn) return { signedIn };
   // The worker also hands the observer a stored or headless token Claude Code
   // did not count here. Read last, so a signed-in Mac never opens its keychain.
-  const token = await readClaudeOAuthToken(undefined, profile);
-  return token.kind === 'present' ? null : gap('signed-out');
+  if ((signedIn === false || !withEnvFile) && (await readClaudeOAuthToken(undefined, profile)).kind === 'present') return { signedIn: true };
+  return signedIn === false ? gap('signed-out') : { signedIn };
+}
+
+/**
+ * What keeps the Claude observer from writing notes. Null when nothing does, and
+ * also when it cannot be told: a false alarm would send a working install off to
+ * fix a login it already has.
+ */
+export async function findClaudeObserverGap(): Promise<ClaudeObserverGap | null> {
+  const found = await observerSignIn(true);
+  return 'gap' in found ? found.gap : null;
+}
+
+/**
+ * Whether the observer surely has a login besides the credentials in
+ * ~/.claude-mem/.env. False when it cannot be told, so nobody's only key is
+ * cleared on a guess.
+ */
+export async function hasClaudeLoginBesidesEnvFile(): Promise<boolean> {
+  const found = await observerSignIn(false);
+  return 'signedIn' in found && found.signedIn === true;
 }
 
 function envFileForPeople(): string {

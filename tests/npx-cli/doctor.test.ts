@@ -12,6 +12,7 @@ import {
   hookLauncherCheck,
   legacyAliasCheck,
   observerProviderCheck,
+  observerSavedLast,
   packagesCheck,
   probeWorkerDependencies,
   resolveDoctorOpenAICompatKeys,
@@ -937,6 +938,22 @@ describe('npx doctor Auto-update row', () => {
       expect(claudeCodeLine({ knownMarketplaces: { kind: 'unreadable', path: KNOWN_MARKETPLACES, problem: `${KNOWN_MARKETPLACES} is not valid JSON` } }))
         .toBe(`Claude Code's background update: cannot be read (${KNOWN_MARKETPLACES} is not valid JSON); claude-mem has not changed it`);
     });
+  });
+});
+
+describe('npx doctor observerSavedLast', () => {
+  it('trusts the login only while the newest observer result is a saved note', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'doctor-observer-saved-'));
+    try {
+      expect(observerSavedLast(dataDir)).toBe(false);
+      const record = (state: object) => writeFileSync(join(dataDir, 'observer-health.json'), JSON.stringify(state));
+      record({ lastSuccessAt: 200, lastErrorAt: 100 });
+      expect(observerSavedLast(dataDir)).toBe(true);
+      record({ lastSuccessAt: 200, lastErrorAt: 300 });
+      expect(observerSavedLast(dataDir)).toBe(false);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });
 

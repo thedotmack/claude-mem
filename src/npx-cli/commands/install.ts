@@ -193,7 +193,7 @@ import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
 import { claudeCodeVersionTooOldWarning, detectClaudeCodeVersion } from '../install/claude-code-version.js';
-import { CLAUDE_OBSERVER_GAP_AGENT_NOTE, claudeObserverGapLines, findClaudeObserverGap } from '../install/claude-observer-sign-in.js';
+import { CLAUDE_OBSERVER_GAP_AGENT_NOTE, claudeObserverGapLines, findClaudeObserverGap, hasClaudeLoginBesidesEnvFile } from '../install/claude-observer-sign-in.js';
 import { ensureLauncherOnPath, ensureLocalBinOnShellPath } from '../../launcher/install-launcher.js';
 
 /**
@@ -1546,11 +1546,11 @@ export async function promptProvider(
 
   const useSubscriptionAuth = async () => {
     // The key or gateway in ~/.claude-mem/.env is cleared so the plan bills.
-    // With no plan login to switch to, clearing it would leave no way to write
+    // Unless a plan login is found to switch to, clearing it would leave no way to write
     // notes, and that file is where people are told to put their key.
     const envFile = loadClaudeMemEnv();
     const keepsEnvFile = Boolean(envFile.ANTHROPIC_API_KEY || envFile.ANTHROPIC_BASE_URL || envFile.ANTHROPIC_AUTH_TOKEN)
-      && (await findClaudeObserverGap({ ignoreEnvFile: true }))?.kind === 'signed-out';
+      && !await hasClaudeLoginBesidesEnvFile();
     const wrote = mergeSettings({
       ...buildAnthropicMaxLocalSettings(persistedSettings),
       ...(keepsEnvFile ? { CLAUDE_MEM_CLAUDE_AUTH_METHOD: envFile.ANTHROPIC_BASE_URL ? 'gateway' : 'api-key' } : {}),
@@ -1560,7 +1560,7 @@ export async function promptProvider(
       process.exit(1);
     }
     if (keepsEnvFile) {
-      log.info('Disabled cloud sync. Claude Code has no plan login here, so claude-mem keeps using the Anthropic credentials in ~/.claude-mem/.env.');
+      log.info('Disabled cloud sync. No Claude plan login was found here, so claude-mem keeps using the Anthropic credentials in ~/.claude-mem/.env.');
       return;
     }
     saveClaudeMemEnv({

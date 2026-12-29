@@ -34,11 +34,11 @@ process.exit(loggedIn ? 0 : 1);
   chmodSync(file, 0o755);
 }
 
-function readGap(env: Record<string, string> = {}, options: { ignoreEnvFile?: boolean } = {}): ClaudeObserverGap | null {
+function readGap(env: Record<string, string> = {}, ask = 'findClaudeObserverGap'): ClaudeObserverGap | null {
   const child = Bun.spawnSync({
     cmd: [process.execPath, '-e', `
-      const { findClaudeObserverGap } = await import(${JSON.stringify(join(import.meta.dir, '../../src/npx-cli/install/claude-observer-sign-in.ts'))});
-      console.log('GAP=' + JSON.stringify(await findClaudeObserverGap(${JSON.stringify(options)})));
+      const { ${ask} } = await import(${JSON.stringify(join(import.meta.dir, '../../src/npx-cli/install/claude-observer-sign-in.ts'))});
+      console.log('GAP=' + JSON.stringify(await ${ask}()));
     `],
     env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, CLAUDE_MEM_DATA_DIR: data, ...env },
     stdout: 'pipe', stderr: 'pipe',
@@ -114,11 +114,15 @@ describe.skipIf(windows)('findClaudeObserverGap', () => {
     expect(readFileSync(join(data, 'settings.json'), 'utf8')).toBe(legacy);
   });
 
-  it('can ask what is left without the env file, before a switch to the plan clears it', () => {
+  it('is sure of another login only when it finds one, so a saved key is never cleared on a guess', () => {
+    const another = () => readGap({}, 'hasClaudeLoginBesidesEnvFile') as unknown as boolean;
     writeFileSync(join(data, '.env'), 'ANTHROPIC_API_KEY=sk-ant-from-env-file\n');
-    expect(readGap({}, { ignoreEnvFile: true })?.kind).toBe('signed-out');
+    expect(another()).toBe(false);
+    installFakeClaude('unreadable');
+    expect(another()).toBe(false);
+    installFakeClaude();
     writeFileSync(join(home, '.claude', '.credentials.json'), LOGIN);
-    expect(readGap({}, { ignoreEnvFile: true })).toBeNull();
+    expect(another()).toBe(true);
   });
 
   it('names the profile the observer uses and a gateway when there is one', () => {

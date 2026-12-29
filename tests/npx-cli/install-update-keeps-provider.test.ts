@@ -134,13 +134,14 @@ describe('npx claude-mem update keeps the configured provider', () => {
 
   // Notes on an API key need it in ~/.claude-mem/.env, so choosing Claude again
   // must not clear it while Claude Code has no plan login to use instead.
-  for (const [name, loggedIn, kept] of [
-    ['keeps the key in ~/.claude-mem/.env when Claude Code has no plan login', false, true],
-    ['clears it when a plan login takes over', true, false],
+  for (const [name, answer, kept] of [
+    ['keeps the key in ~/.claude-mem/.env when Claude Code has no plan login', '{"loggedIn":false}', true],
+    ['keeps it when Claude Code cannot say', 'unknown command', true],
+    ['clears it when a plan login takes over', '{"loggedIn":true}', false],
   ] as const) {
     it.skipIf(process.platform === 'win32')(name, async () => {
       const claude = join(envDir, 'claude');
-      writeFileSync(claude, `#!/bin/sh\ncase "$*" in *--version*) echo '2.1.358 (Claude Code)';; *) echo '{"loggedIn":${loggedIn}}';; esac\n`, { mode: 0o755 });
+      writeFileSync(claude, `#!/bin/sh\ncase "$*" in *--version*) echo '2.1.358 (Claude Code)';; *) echo '${answer}';; esac\n`, { mode: 0o755 });
       const profile = join(envDir, 'profile');
       mkdirSync(profile);
       writeSettings({ CLAUDE_CODE_PATH: claude, CLAUDE_MEM_CLAUDE_CONFIG_DIR: profile });
