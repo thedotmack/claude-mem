@@ -69,9 +69,9 @@ describe('extractFilePaths', () => {
     expect(paths).toEqual(['README.md']);
   });
 
-  it('extracts plus-prefixed read operands', () => {
+  it.each(['cat', 'head -n 2', 'tail -n 2', 'nl', 'tac', 'bat'])('keeps plus-prefixed filenames for %s', (reader) => {
     writeFileSync(join(tmpDir, '+page.svelte'), 'synthetic page');
-    expect(extractFilePaths('Bash', { command: 'cat +page.svelte' }, tmpDir)).toEqual(['+page.svelte']);
+    expect(extractFilePaths('Bash', { command: `${reader} +page.svelte` }, tmpDir)).toEqual(['+page.svelte']);
   });
 
   it.each(['my notes.md', 'notes;draft.md'])('preserves the %s operand in a read-command argv', (name) => {
@@ -79,9 +79,11 @@ describe('extractFilePaths', () => {
     expect(extractFilePaths('Bash', { command: ['cat', name] }, tmpDir)).toEqual([name]);
   });
 
-  it('still excludes plus-prefixed positioning options for tail', () => {
-    writeFileSync(join(tmpDir, '+2'), 'not an operand');
-    expect(extractFilePaths('Bash', { command: 'tail +2 README.md' }, tmpDir)).toEqual(['README.md']);
+  it.each([
+    ['tail', '+2'], ['tail', '+2lf'], ['less', '+2'], ['more', '+2'], ['view', '+2'],
+  ])('excludes the positioning option in %s %s', (reader, position) => {
+    writeFileSync(join(tmpDir, position), 'not an operand');
+    expect(extractFilePaths('Bash', { command: `${reader} ${position} README.md` }, tmpDir)).toEqual(['README.md']);
   });
 
   it('honors the option terminator before a hyphen-prefixed filename', () => {
