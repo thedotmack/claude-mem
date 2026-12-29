@@ -47,6 +47,25 @@ describe('a search that names a file', () => {
     }
   });
 
+  it('matches a quoted path with spaces instead of a word and a different file', () => {
+    save('Rounding', { changed: ['src/Cart Totals.ts'] });
+    save('Shipping', { read: ['C:\\shop\\src\\Cart Totals.ts'] });
+    save('Cart', { changed: ['src/Totals.ts'] });
+    expect(find('"Cart Totals.ts"')).toEqual(['Shipping', 'Rounding']);
+    expect(find('"Cart Totals.ts":42:7')).toEqual(['Shipping', 'Rounding']);
+    expect(find('"Cart Totals.ts"#L5-L12')).toEqual(['Shipping', 'Rounding']);
+    expect(find('"Cart Totals.ts"#License')).toEqual([]);
+    expect(find("'C:\\shop\\src\\Cart Totals.ts'")).toEqual(['Shipping']);
+    expect(find('Cart Totals.ts')).toEqual(['Cart']);
+  });
+
+  it('still requires the other words beside a quoted path', () => {
+    save('Rounding', { changed: ['src/Cart Totals.ts'] });
+    save('Shipping', { read: ['src/Cart Totals.ts'] });
+    expect(find('rounding `src/Cart Totals.ts`')).toEqual(['Rounding']);
+    expect(find('refund "Cart Totals.ts"')).toEqual([]);
+  });
+
   it('matches whole names at the end of the path, and looks up no plain word', () => {
     save('Files', { changed: ['src/cart-total.ts', 'src/rate.tsx', 'src/tax.ts.snap', 'src/100%/myXfile.py', 'bin/total', 'docs/v2.1'] });
     for (const query of [
@@ -134,7 +153,7 @@ describe('a search that names a file', () => {
       save('四舍五入', { text: '购物车总额在最后四舍五入', changed: ['src/cart-total.ts'] });
       save('退款', { text: '退款也四舍五入', changed: ['src/refund.ts'] });
       save('登录', { text: '修复auth.ts登录失败', read: ['src/session.ts'] });
-      save('设计', { changed: ['docs/需求文档.md'] });
+      save('设计', { changed: ['docs/需求文档.md', 'docs/需求 草稿.md'] });
       save('缓存', { text: 'é stop 缓存', changed: ['src/cache.ts'] });
       if (indexed) await search.initializeMemorySubstringIndexes();
       expect(find('cart-total.ts roundi')).toEqual(['Rounding']);
@@ -145,6 +164,7 @@ describe('a search that names a file', () => {
       expect(find('session.ts 退款')).toEqual([]);
       expect(find('session.ts shop 登录', { viewerSearch: true })).toEqual(['登录']);
       expect(find('需求文档.md')).toEqual(['设计']);
+      expect(find('"需求 草稿.md" 设计')).toEqual(['设计']);
       expect(find('été 缓存 cache.ts')).toEqual([]);
     });
   }

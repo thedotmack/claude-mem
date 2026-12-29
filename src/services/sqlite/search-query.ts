@@ -51,10 +51,12 @@ export function matchNamedFiles(
 ): { clause: string; params: string[] } | null {
   const files: { word: string; path: string }[] = [];
   const otherWords: string[] = [];
-  for (const word of query.match(/\S+/g) ?? []) {
+  // Keep the original word for text search. A line number or anchor can follow the closing quote.
+  const words = query.matchAll(/[(@<]*(["'`])(.*?)\1(\S*)|\S+/g);
+  for (const [word, quote, quoted, suffix] of words) {
     if (!/[\p{L}\p{N}]/u.test(word)) continue;
-    // A GitHub line anchor belongs to the text query but not to the stored file path.
-    const name = word.replace(AROUND_FILE_NAME, '').replace(/#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/, '');
+    const token = quote ? quoted + suffix : word;
+    const name = token.replace(AROUND_FILE_NAME, '').replace(/#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/, '');
     // An extension or a folder makes a file name, the dot of a version (2.1) does not.
     // A leading ./, ../, ~/ or / does not say where the stored path begins.
     const path = /[\\/]|\.\p{L}/u.test(name)
