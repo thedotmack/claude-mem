@@ -6,10 +6,13 @@ export type { PreviewShortening };
 const ANSI_CODES = /\x1b\[[0-9;]*m/g;
 
 /**
- * One observation row of the human preview: two spaces, "#" and its id, two spaces (HumanFormatter.ts
- * renderHumanTableRow and renderHumanFullObservation). Summary rows start "#S" at the margin and never match.
+ * HumanFormatter wraps the #id in ANSI codes in both compact and full rows.
+ * Keep those boundaries when counting: an indented issue list in a narrative
+ * can look identical to a row once the styles are stripped.
  */
-const OBSERVATION_ROW = /^ {2}#\S+ {2}/;
+const observationRow = (style: string) => new RegExp(`^ {2}${style}#\\S+${style} {2}`);
+const STYLED_ROW = observationRow(ANSI_CODES.source);
+const PLAIN_ROW = observationRow('');
 
 export interface PreviewFacts {
   /** The preview to draw, with the worker's shortening note taken out (ANSI codes kept). */
@@ -47,7 +50,8 @@ export function previewFacts(content: string): PreviewFacts {
   const note = findShorteningNote(content);
   const body = note ? content.slice(0, note.start) + (note.start > 0 ? '\n' : '') + content.slice(note.end) : content;
   const plainText = body.replace(ANSI_CODES, '');
-  const observations = plainText.split('\n').filter(line => OBSERVATION_ROW.test(line)).length;
+  const row = body === plainText ? PLAIN_ROW : STYLED_ROW;
+  const observations = body.split('\n').filter(line => row.test(line)).length;
   return {
     body,
     plainText,
