@@ -11,6 +11,7 @@ import { isStoredPromptTextCut, normalizeStoredPromptText } from '../sqlite/prom
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { messageTime, plainTextBlocks, record, string } from './chat-shape.js';
 import { unseenReplyText, visibleClaudeRole } from './native-sources.js';
+import { scanPace } from './scan-pace.js';
 
 const MAX_BYTES = 256 * 1024 * 1024; // Same decompressed per-file bound as workspace imports.
 const directory = (value: unknown) => typeof value === 'string' ? value : ''; // Spaces can be part of a path.
@@ -39,7 +40,8 @@ async function codexSession(path: string) {
   }
 }
 
-async function exchanges(path: string, platform: string, session: string, allowed: (cwd: string) => boolean) {
+async function exchanges(path: string, platform: string, session: string, allowed: (cwd: string) => boolean,
+  pace: () => Promise<void>) {
   const turns: Exchange[] = [];
   let current: Exchange | undefined;
   let hasOrigins = false;
@@ -58,6 +60,7 @@ async function exchanges(path: string, platform: string, session: string, allowe
   const rollout: string[] = [];
   let cwd = '';
   for await (const line of readLines(path, MAX_BYTES)) {
+    await pace();
     if (!line.trim()) continue;
     // A malformed line might be a private prompt boundary. Never bridge it.
     const row = JSON.parse(line);
@@ -107,6 +110,7 @@ async function exchanges(path: string, platform: string, session: string, allowe
   }
 
   for (const item of codexRolloutItems(rollout)) {
+    await pace();
     if (item.boundary) {
       // Older rollouts have no phase, so an aborted reply can look final.
       if ('aborted' in item && current) current.finished = false;
@@ -151,12 +155,14 @@ export async function* nativeTitansTurns(store: SessionStore, excluded: string, 
     FROM sdk_sessions s JOIN user_prompts p ON p.session_db_id=s.id AND p.content_session_id=s.content_session_id
     WHERE s.id=? AND s.content_session_id=? AND s.platform_source=?
       AND p.prompt_text IN (?, ?) AND p.created_at_epoch BETWEEN ? AND ? LIMIT 2`);
+  const pace = scanPace();
   for (const reader of [createClaudeCodeReader(), createCodexReader()]) {
     const platform = reader.platformSource;
     const profile = platform === 'claude' ? claudeConfigDirectory(home)
       : resolve(home === homedir() && process.env.CODEX_HOME || join(home, '.codex'));
     const files = new Map<string, Source | null>();
     for (const file of reader.locate(home).sources) {
+      await pace();
       if (stop()) return;
       const { path } = file;
       if (!file.holdsPrompts || file.bytes > MAX_BYTES || isProjectExcluded(path, excluded)) continue;
@@ -168,6 +174,7 @@ export async function* nativeTitansTurns(store: SessionStore, excluded: string, 
       } catch { /* An unreadable header cannot identify a session. */ }
     }
     for (const [id, file] of files) {
+      await pace();
       if (stop()) return;
       if (!file || !file.valid()) continue;
       const dbId = store.findSessionDbIdByContentSessionId(id, platform);
@@ -179,7 +186,7 @@ export async function* nativeTitansTurns(store: SessionStore, excluded: string, 
       const allowed = (dir: string) => isAbsolute(dir) && !isProjectExcluded(dir, excluded)
         && (cwd ? resolve(dir) === resolve(cwd) : basename(dir) === session.project);
       let turns: Exchange[];
-      try { turns = await exchanges(file.path, platform, id, allowed); }
+      try { turns = await exchanges(file.path, platform, id, allowed, pace); }
       catch { continue; } // A damaged source must not prevent other sessions from being read.
 
       const match = (turn: Exchange) => {
@@ -200,10 +207,12 @@ export async function* nativeTitansTurns(store: SessionStore, excluded: string, 
       // native occurrence of an identical prompt has no reply.
       const matches = new Map<number, Exchange | null>();
       for (const turn of turns) {
+        await pace();
         const key = match(turn);
         if (key) matches.set(key, matches.has(key) ? null : turn);
       }
       for (const [promptId, turn] of matches) {
+        await pace();
         if (!turn) continue;
         // An unfinished turn still counts above, as a second occurrence of its prompt.
         const assistantText = turn.finished ? stripMemoryTags(turn.replies.join('\n')) : '';
