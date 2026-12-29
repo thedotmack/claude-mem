@@ -76,6 +76,19 @@ describe('Bash result preview hook', () => {
     expect(updated).toMatchObject({ stderr: 'Shell cwd was reset to /repo', interrupted: false, isImage: false });
   });
 
+  it('counts a colored compiler warning and ignores failure words in passing test names', async () => {
+    const warning = 'cart.c:2:7: \x1b[01;35m\x1b[Kwarning: \x1b[m\x1b[Kunused variable';
+    const { response } = savedResult(importLog([
+      '\x1b[32m✔ handles invalid input\x1b[0m',
+      'test_failure \x1b[32mPASSED\x1b[0m [100%]',
+      'loaded src/\x1b[33mwarning\x1b[0m.ts',
+      warning,
+    ]));
+    const preview = String((await runHook(response))?.stdout);
+    expect(preview).toContain('0 of 0 lines that read like failures and 1 of 1 warnings');
+    expect(preview).toContain(warning);
+  });
+
   it('leaves a result alone when it cannot be read back in full', async () => {
     const text = importLog([FAILURE_LINE]);
     const { path, response } = savedResult(text);
@@ -161,6 +174,14 @@ describe('buildToolResultPreview', () => {
     const preview = build(importLog([line]));
     expect(preview).toContain('error: the price column is empty');
     expect(preview).toMatch(/\[\d+ characters left out\] +a .* b +\[\d+ characters left out\]/);
+  });
+
+  it('cuts a colored line around the match in the original text', () => {
+    const warning = 'wa\x1b[33mrning\x1b[0m: unused variable';
+    const line = '\x1b[2m.\x1b[0m '.repeat(100) + warning + ' more'.repeat(100);
+    const preview = build(importLog([line]));
+    expect(preview).toContain('1 of 1 warnings');
+    expect(preview).toContain(warning);
   });
 
   it('does not count a clean report, a passing check or a file name as a failure', () => {
