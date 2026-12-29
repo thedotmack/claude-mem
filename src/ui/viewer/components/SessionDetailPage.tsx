@@ -55,13 +55,15 @@ const SESSION_NAME_SOURCE_MARKS: Record<SessionNameSource, React.ReactNode> = {
 };
 
 /** "Nov 15, 5:21 pm to 5:57 pm", or with both dates when the session crossed midnight; one stamp when there is no span. */
-function timeSpan(start: number | null, end: number | null, t: (english: string) => string): string | null {
-  const stamp = (epoch: number) => interpolate(t('{date}, {time}'), { date: formatShortDate(epoch), time: formatShortTime(epoch) });
+function timeSpan(
+  start: number | null, end: number | null, t: (english: string) => string, clock: (epoch: number) => string,
+): string | null {
+  const stamp = (epoch: number) => interpolate(t('{date}, {time}'), { date: formatShortDate(epoch), time: clock(epoch) });
   if (end === null) return start === null ? null : stamp(start);
   if (start === null || start >= end) return stamp(end);
-  const endText = localDayKey(start) === localDayKey(end) ? formatShortTime(end) : stamp(end);
-  // Within one minute the two stamps read the same: say it once rather than "3:01 pm to 3:01 pm".
-  if (endText === formatShortTime(start)) return stamp(start);
+  // Only collapse the same minute on the timeline. A local minute can occur twice when clocks go back.
+  if (Math.floor(start / 60_000) === Math.floor(end / 60_000)) return stamp(start);
+  const endText = localDayKey(start) === localDayKey(end) ? clock(end) : stamp(end);
   return interpolate(t('{start} to {end}'), { start: stamp(start), end: endText });
 }
 
@@ -74,7 +76,7 @@ export function SessionDetailPage({
   notices, session, catalogEntry = null, items, isLoading, hasMore, loadError, canRetry,
   offsetCapReachedAt, onLoadMore, onDeleted, deletes: pageDeletes, onBack,
 }: SessionDetailPageProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [query, setQuery] = useState('');
   const ownDeletes = useFeedDeletes(onDeleted);
   const deletes = pageDeletes ?? ownDeletes;
@@ -105,9 +107,17 @@ export function SessionDetailPage({
     ? epochMs(catalogEntry.started_at_epoch)
     : (hasMore || items.length === 0 ? null : epochMs(items[items.length - 1].created_at_epoch));
   const end = items.length > 0 ? epochMs(items[0].created_at_epoch) : null;
-  const span = timeSpan(start, end, t);
+  // Show the local offsets on both stamps only when they differ.
+  const offsetsDiffer = start !== null && end !== null &&
+    Math.abs(new Date(start).getTimezoneOffset() - new Date(end).getTimezoneOffset()) > 0;
+  const zone = offsetsDiffer ? new Intl.DateTimeFormat(locale, { timeZoneName: 'shortOffset' }) : null;
+  const offset = (epoch: number) => zone
+    ? ` ${zone.formatToParts(epoch).find(part => part.type === 'timeZoneName')!.value}`
+    : '';
+  const span = timeSpan(start, end, t, epoch => formatShortTime(epoch) + offset(epoch));
   // The full stamps, on hover, focus and tap (G9, G10).
-  const spanFull = [start, end].filter((epoch): epoch is number => epoch !== null).map(formatDate).join(' – ');
+  const spanFull = [start, end].filter((epoch): epoch is number => epoch !== null)
+    .map(epoch => formatDate(epoch) + offset(epoch)).join(' – ');
   const back = (event: React.MouseEvent) => { if (isPlainClick(event)) { event.preventDefault(); onBack(); } };
 
   const header = (

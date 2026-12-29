@@ -226,6 +226,47 @@ const SESSIONS_FIND = '.mem-sessions .mem-search input';
   });
 }, 60_000);
 
+(chromeExecutablePath ? it : it.skip)('a session spanning the repeated hour shows both local times and their offsets', async () => {
+  const bundle = compileBrowserFixture(`
+    import React from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { SessionDetailPage } from './src/ui/viewer/components/SessionDetailPage';
+    const root = createRoot(document.getElementById('root'));
+    const base = { project: 'acme/repo', platform_source: 'claude', content_session_id: 'session-1' };
+    window.showSession = (start, end) => root.render(
+      <SessionDetailPage session={{ platformSource: 'claude', contentSessionId: base.content_session_id }}
+        catalogEntry={{ ...base, started_at_epoch: start, item_count: 1 }}
+        items={[{ ...base, itemType: 'summary', id: 1, session_id: base.content_session_id, request: 'A summary', created_at_epoch: end }]}
+        isLoading={false} hasMore={false} onLoadMore={() => {}} onDeleted={() => {}} onBack={() => {}} />);
+  `);
+  await withFixture(bundle, async page => {
+    await page.send('Emulation.setTimezoneOverride', { timezoneId: 'America/New_York' });
+    await until(page, '!!window.showSession', 'the session fixture');
+    const read = async (start: number, end: number) => {
+      await page.evaluate(`window.showSession(${start}, ${end})`);
+      await page.settle();
+      return page.evaluate(`(() => {
+        const when = document.querySelector('.mem-session-when');
+        return { shown: when.textContent, full: when.title, label: when.getAttribute('aria-label') };
+      })()`);
+    };
+    const first = Date.UTC(2026, 10, 1, 5, 15);
+    const second = Date.UTC(2026, 10, 1, 6, 15);
+    const span = await read(first, second);
+    expect(span.shown.replace(/\s/g, ' ')).toBe('Nov 1, 1:15 am GMT-4 to 1:15 am GMT-5');
+    expect(span.full).toMatch(/GMT-4.*GMT-5/);
+    expect(span.label).toBe(span.full);
+    expect((await read(first + 30 * 60_000, second)).shown.replace(/\s/g, ' ')).toBe('Nov 1, 1:45 am GMT-4 to 1:15 am GMT-5');
+    expect((await read(first, first + 10_000)).shown.replace(/\s/g, ' ')).toBe('Nov 1, 1:15 am');
+
+    // Lord Howe turns the clock back by half an hour. A legacy session can start in seconds and end in milliseconds.
+    await page.send('Emulation.setTimezoneOverride', { timezoneId: 'Australia/Lord_Howe' });
+    const halfHour = await read(Date.UTC(2026, 3, 4, 14, 45) / 1000, Date.UTC(2026, 3, 4, 15, 15));
+    expect(halfHour.shown.replace(/\s/g, ' ')).toBe('Apr 5, 1:45 am GMT+11 to 1:45 am GMT+10:30');
+    expect(halfHour.label).toMatch(/GMT\+11.*GMT\+10:30/);
+  });
+}, 60_000);
+
 (chromeExecutablePath ? it : it.skip)('a session page the list has not loaded names itself from its rows, else by its record', async () => {
   const bundle = compileBrowserFixture(`
     import React, { useState } from 'react';
