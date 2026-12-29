@@ -92,6 +92,7 @@ import {
   detectClaudeCodeVersion,
   MINIMUM_CLAUDE_CODE_VERSION_FOR_EXEC_FORM_HOOKS,
 } from '../install/claude-code-version.js';
+import { findClaudeObserverGap, signedOutObserverDetail } from '../install/claude-observer-sign-in.js';
 import {
   currentLauncherHostEnvironment,
   findExecutableOnPath,
@@ -1047,6 +1048,8 @@ export function resolveDoctorOpenAICompatKeys(
 export interface ObserverProviderCheckOptions {
   provider?: string;
   claudeDetected: boolean;
+  /** Claude Code says the observer has no login (isClaudeObserverSignedOut). */
+  claudeSignedOut?: boolean;
   detectedClaudeVersion?: string;
   configuredClaudePath?: string;
   codexDetected: boolean;
@@ -1071,6 +1074,10 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
   const provider = (options.provider?.trim() || 'claude').toLowerCase();
 
   if (provider === 'claude') {
+    if (options.claudeDetected && options.claudeSignedOut) {
+      return { name, status: 'warn', detail: signedOutObserverDetail(), required: false };
+    }
+
     if (options.claudeDetected) {
       const versionInfo = options.detectedClaudeVersion ? ` (Claude Code v${options.detectedClaudeVersion})` : '';
       return {
@@ -1706,9 +1713,11 @@ export async function runDoctorCommand(): Promise<void> {
     : compatPool;
   const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
+  const observerRunsOnClaude = (doctorSettings.CLAUDE_MEM_PROVIDER?.trim() || 'claude').toLowerCase() === 'claude';
   checks.push(observerProviderCheck({
     provider: doctorSettings.CLAUDE_MEM_PROVIDER,
     claudeDetected: Boolean(detectedClaudeCode),
+    claudeSignedOut: Boolean(detectedClaudeCode) && observerRunsOnClaude && await findClaudeObserverGap() === 'signed-out',
     detectedClaudeVersion: detectedClaudeCode,
     configuredClaudePath,
     codexDetected: codexAvailable,

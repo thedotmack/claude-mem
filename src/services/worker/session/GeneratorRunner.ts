@@ -579,11 +579,11 @@ export async function startGeneratorWithProvider(
           message: `claude-mem could not read your Claude Code login: ${unreadableLoginReason}`,
           kind: 'auth_invalid',
           code: CLAUDE_LOGIN_UNREADABLE_CODE,
-          action: 'If `claude auth status` says you are logged out, run /login. If it says you are logged in, your terminal uses another credential profile (CLAUDE_CONFIG_DIR / CLAUDE_SECURESTORAGE_CONFIG_DIR): run `claude setup-token` and put the token in ~/.claude-mem/.env as CLAUDE_CODE_OAUTH_TOKEN',
+          action: 'If you use an API key, put it in ~/.claude-mem/.env as ANTHROPIC_API_KEY: the observer never uses the one in your shell or Claude Code settings. If you use a Claude plan and `claude auth status` says you are logged out, run /login. If it says you are logged in, your terminal uses another credential profile (CLAUDE_CONFIG_DIR / CLAUDE_SECURESTORAGE_CONFIG_DIR): run `claude setup-token` and put the token in ~/.claude-mem/.env as CLAUDE_CODE_OAUTH_TOKEN',
         }) : {
           message: 'Claude Code could not authenticate the observer',
           kind: 'auth_invalid',
-          action: 'Run /login in Claude Code (or `claude auth login` in a terminal) to refresh the observer credentials. If you are already signed in, check the worker log for OAUTH credential-store lookup errors',
+          action: 'Run /login in Claude Code (or `claude auth login` in a terminal) to refresh the observer credentials, or put an API key in ~/.claude-mem/.env as ANTHROPIC_API_KEY. If you are already signed in, check the worker log for OAUTH credential-store lookup errors',
         });
       }
       if (reason === 'auth:observer_verification_hold' && provider === 'claude' && !failureBooked) {

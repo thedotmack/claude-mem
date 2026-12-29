@@ -170,6 +170,7 @@ import {
   writeJsonFileAtomic,
 } from '../utils/paths.js';
 import { describeProcessNameOverride, describePrunedVersion, prunePluginCacheSafely } from '../utils/prune-cache.js';
+import { MEMORY_SETTINGS_ADDRESS } from '../../ui/app-places.js';
 import { isUserScopeRegistration } from '../../shared/claude-code-plugin-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import {
@@ -192,6 +193,7 @@ import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
 import { claudeCodeVersionTooOldWarning, detectClaudeCodeVersion } from '../install/claude-code-version.js';
+import { CLAUDE_OBSERVER_GAP_AGENT_NOTE, claudeObserverGapLines, findClaudeObserverGap } from '../install/claude-observer-sign-in.js';
 import { ensureLauncherOnPath, ensureLocalBinOnShellPath } from '../../launcher/install-launcher.js';
 
 /**
@@ -4270,6 +4272,19 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     : workerAlive
       ? 'keep that URL open in a browser'
       : `keep ${styleText('underline', configuredWorkerBaseUrl)} open in a browser`;
+  // A clean install whose observer has no login saves nothing, and "memory
+  // builds from your first prompt" would be untrue. Say what is missing here,
+  // where the person or their agent is still reading. The auto-updater runs
+  // this with nobody watching, and the server runtime has its own model setup.
+  const observerGap = selectedProvider === 'claude' && selectedRuntime === 'worker' && !isInstallRunByAutoUpdate()
+    ? await findClaudeObserverGap()
+    : null;
+  const [observerGapHeadline, ...observerGapChoices] = observerGap
+    ? claudeObserverGapLines(observerGap, `${workerBaseUrl}${MEMORY_SETTINGS_ADDRESS}`)
+    : [];
+  const observerGapSteps = observerGapHeadline
+    ? [``, `${styleText('yellow', '!')} ${styleText('bold', observerGapHeadline)}`, ...observerGapChoices]
+    : [];
   // Last screen of the funnel: it should read as an invitation to start, not a
   // manual. Everything here has to earn its line.
   //
@@ -4278,10 +4293,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // install screen), and the A/B "two paths" framing that dressed up "just
   // start working" as a decision the user has to make.
   const noCardWording = !process.env.CI && !options.update && !cloudSyncConfigured && await fetchNoCardWording();
-  const nextSteps = options.update ? [nextStepsHeadline] : [
+  const nextSteps = options.update ? [nextStepsHeadline, ...observerGapSteps] : [
     nextStepsHeadline,
+    ...observerGapSteps,
     ``,
-    `${styleText('bold', 'Start working.')} Memory builds passively from your first prompt — observations stream in as your agent reads, edits, and runs commands.`,
+    `${styleText('bold', observerGap ? 'Then start working.' : 'Start working.')} Memory builds passively from your first prompt — observations stream in as your agent reads, edits, and runs commands.`,
     `To watch them live, ${firstSuccessOpener}.`,
     ``,
     `Memory injection starts on your second session in a project.`,
@@ -4311,6 +4327,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   } else {
     console.log('\n  Next Steps');
     nextSteps.forEach(l => console.log(`  ${l}`));
+    if (observerGap) log.info(CLAUDE_OBSERVER_GAP_AGENT_NOTE);
     if (workerFailedToStart) {
       console.error('\nclaude-mem installed, but the worker did not start.');
       process.exitCode = 1;

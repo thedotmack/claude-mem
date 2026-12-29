@@ -952,6 +952,11 @@ describe('npx doctor observerProviderCheck (#5359)', () => {
       fragments: ['claude (Claude Code v2.1.316)'],
     },
     {
+      name: 'warns when Claude CLI is detected but the observer has no login',
+      input: { provider: 'claude', claudeDetected: true, claudeSignedOut: true, detectedClaudeVersion: '2.1.316' }, status: 'warn',
+      fragments: ["can't sign in to Claude, so no notes are saved", 'claude auth login', 'ANTHROPIC_API_KEY=<your key>', 'npx claude-mem restart'],
+    },
+    {
       name: 'warns when configured for claude and Claude CLI is missing but Codex CLI is detected on PATH',
       input: { provider: 'claude', codexDetected: true, codexOnPath: true }, status: 'warn',
       fragments: ['Claude CLI not found on PATH or at CLAUDE_CODE_PATH',
