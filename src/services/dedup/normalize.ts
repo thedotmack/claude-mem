@@ -31,6 +31,14 @@ export function normalizeTitle(s: string | null | undefined, fold: (text: string
 export function exactTitleMatch(a: string | null | undefined, b: string | null | undefined): boolean {
   const norm = normalizeTitle(a);
   if (!norm || norm !== normalizeTitle(b)) return false;
+  // A prefix ! can move between plain words that the identifier check ignores.
+  // Keep the operator between its normalized operands, but ignore prose exclamations.
+  const prefixNot = /(?:\(|=>|&&|\|\|)\s*(!+)(?=\s*[\p{L}\p{N}_$(])/u;
+  if (prefixNot.test(a ?? '') || prefixNot.test(b ?? '')) {
+    const conditions = (value: string | null | undefined) =>
+      (value ?? '').split(prefixNot).map((part, i) => i % 2 ? part : normalizeTitle(part));
+    if (JSON.stringify(conditions(a)) !== JSON.stringify(conditions(b))) return false;
+  }
   const identifiers = (value: string | null | undefined): string[] =>
     (foldCase(value ?? '').trim()
       // Whole-title bold markup spanning words is presentation. Do not strip

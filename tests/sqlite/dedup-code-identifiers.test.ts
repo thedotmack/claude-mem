@@ -40,6 +40,10 @@ const pairs = [
   ['Use value != expected', 'Use value !== expected'],
   ['Use value!=expected', 'Use value==expected'],
   ['Use value!==expected', 'Use value!=expected'],
+  ['Show the spinner if (loading)', 'Show the spinner if (!loading)'],
+  ['Filter rows with rows.filter(row => row.active)', 'Filter rows with rows.filter(row => !row.active)'],
+  ['Render the preview if (ready && !loading)', 'Render the preview if (!ready && loading)'],
+  ['Refresh if (cached && fresh)', 'Refresh if (!(cached && fresh))'],
 ] as const;
 const thresholds = { cosineThreshold: 0.9, vetoThetaIdf: 1 };
 
@@ -100,9 +104,19 @@ describe('exact-title dedup preserves code identifiers', () => {
     expect(repeat.mergedIntoExisting).toBe(true);
   });
 
+  it('matches the negated condition when both titles share the same key', () => {
+    const loading = save('Show the spinner if (loading)');
+    const idle = save('Show the spinner if (!loading)');
+    const repeat = save('SHOW THE SPINNER IF (!LOADING)!');
+    expect(idle.id).not.toBe(loading.id);
+    expect(repeat.id).toBe(idle.id);
+    expect(repeat.mergedIntoExisting).toBe(true);
+  });
+
   it('still merges case, surrounding punctuation and prose hyphenation variants', () => {
     const first = save('On-Demand Checkpoint.');
     expect(save('on demand checkpoint').id).toBe(first.id);
+    expect(save('!On demand checkpoint!').id).toBe(first.id);
     const code = save('Fixed C++ parser');
     expect(save('**FIXED C++ PARSER!**').id).toBe(code.id);
     expect(classifyPair('On-Demand Checkpoint.', 'on demand checkpoint', () => 1, thresholds).tier).toBe('exact');
