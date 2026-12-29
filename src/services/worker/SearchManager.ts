@@ -1237,7 +1237,8 @@ export class SearchManager {
     const limit = parsedLimit > 0 ? parsedLimit : 3;
     const { platformSource } = normalized;
 
-    const sessions = this.sessionStore.getRecentSessionsWithStatus(project, limit, platformSource);
+    const readKeys = this.sessionStore.getProjectReadKeys([project]);
+    const sessions = this.sessionStore.getRecentSessionsWithStatus(project, limit, platformSource, readKeys);
 
     if (sessions.length === 0) {
       return {
@@ -1260,27 +1261,28 @@ export class SearchManager {
       lines.push('---');
       lines.push('');
 
-      if (session.has_summary) {
-        const summary = this.sessionStore.getSummaryForSession(session.memory_session_id, platformSource);
-        if (summary) {
-          const promptLabel = summary.prompt_number ? ` (Prompt #${summary.prompt_number})` : '';
-          lines.push(`**Summary${promptLabel}**`);
-          lines.push('');
+      // A later prompt can move to another checkout without starting a new session.
+      const summary = session.has_summary
+        ? this.sessionStore.getSummaryForSession(session.memory_session_id, platformSource, readKeys)
+        : null;
+      if (summary) {
+        const promptLabel = summary.prompt_number ? ` (Prompt #${summary.prompt_number})` : '';
+        lines.push(`**Summary${promptLabel}**`);
+        lines.push('');
 
-          if (summary.request) lines.push(`**Request:** ${summary.request}`);
-          if (summary.completed) lines.push(`**Completed:** ${summary.completed}`);
-          if (summary.learned) lines.push(`**Learned:** ${summary.learned}`);
-          if (summary.next_steps) lines.push(`**Next Steps:** ${summary.next_steps}`);
+        if (summary.request) lines.push(`**Request:** ${summary.request}`);
+        if (summary.completed) lines.push(`**Completed:** ${summary.completed}`);
+        if (summary.learned) lines.push(`**Learned:** ${summary.learned}`);
+        if (summary.next_steps) lines.push(`**Next Steps:** ${summary.next_steps}`);
 
-          const filesRead = parseJsonArray(summary.files_read);
-          if (filesRead.length > 0) lines.push(`**Files Read:** ${filesRead.join(', ')}`);
+        const filesRead = parseJsonArray(summary.files_read);
+        if (filesRead.length > 0) lines.push(`**Files Read:** ${filesRead.join(', ')}`);
 
-          const filesEdited = parseJsonArray(summary.files_edited);
-          if (filesEdited.length > 0) lines.push(`**Files Edited:** ${filesEdited.join(', ')}`);
+        const filesEdited = parseJsonArray(summary.files_edited);
+        if (filesEdited.length > 0) lines.push(`**Files Edited:** ${filesEdited.join(', ')}`);
 
-          const date = formatSystemLocaleDateTime(summary.created_at);
-          lines.push(`**Date:** ${date}`);
-        }
+        const date = formatSystemLocaleDateTime(summary.created_at);
+        lines.push(`**Date:** ${date}`);
       } else if (session.status === 'active') {
         lines.push('**In Progress**');
         lines.push('');
@@ -1289,7 +1291,7 @@ export class SearchManager {
           lines.push(`**Request:** ${session.user_prompt}`);
         }
 
-        const observations = this.sessionStore.getObservationsForSession(session.memory_session_id, platformSource);
+        const observations = this.sessionStore.getObservationsForSession(session.memory_session_id, platformSource, readKeys);
         if (observations.length > 0) {
           lines.push('');
           lines.push(`**Observations (${observations.length}):**`);

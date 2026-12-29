@@ -108,6 +108,36 @@ describe('recent context after worktree adoption', () => {
     expect(text).toContain('OBS_active');
   });
 
+  it('selects the latest in-scope summary when a later prompt moves to another project', async () => {
+    const memory = session('local', 'app/finished', 1, 'codex');
+    adopt('app/finished', 'app');
+    store.storeSummary(memory, 'elsewhere', {
+      request: 'Other project', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 2, 0, epoch + 2);
+
+    const text = await recent('APP', 1, 'codex');
+    expect(text).toContain('SUMMARY_local');
+    expect(text).not.toContain('Other project');
+    expect(store.getSummaryForSession(memory)?.request).toBe('Other project');
+  });
+
+  it('keeps an active session in scope even when its only summary belongs to another project', async () => {
+    const memory = session('active', 'app', 1, 'codex', false);
+    store.storeObservation(memory, 'elsewhere', {
+      type: 'discovery', title: 'Other observation', subtitle: null, narrative: null,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 2, 0, epoch + 2);
+    expect(await recent('app')).not.toContain('Other observation');
+
+    store.storeSummary(memory, 'elsewhere', {
+      request: 'Other project', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 2, 0, epoch + 3);
+    const text = await recent('app');
+    expect(text).toContain('OBS_active');
+    expect(text).not.toContain('Other observation');
+    expect(text).not.toContain('Other project');
+  });
+
   it('does not promote a partially adopted source or an unrelated project', async () => {
     session('local', 'app', 1);
     session('unrelated', 'elsewhere', 4);
