@@ -498,8 +498,12 @@ function isClaudeCodeAtLeast(version, minimum) {
 // src/mods/endless-mode/fold.ts
 var TIMELINE_OPEN_TAG = "<claude-mem-timeline>";
 var TIMELINE_CLOSE_TAG = "</claude-mem-timeline>";
+var FOLD_COMMAND_ARGS = "claude-mem Endless Mode: fold finished tool work";
 function toolUseIdsOf(messages) {
   return messages.flatMap((message) => message.toolUses.map((call) => call.tool_use_id));
+}
+function toolUseIdsSent(messages) {
+  return messages.flatMap((message) => typeof message.content === "string" ? [] : message.content).flatMap((block) => block.type === "tool_use" && typeof block.id === "string" ? [block.id] : []);
 }
 var isBlank = (text) => text.trim() === "";
 function foldConversation(messages, rowsByToolUseId, foldable) {
@@ -560,18 +564,35 @@ function foldConversation(messages, rowsByToolUseId, foldable) {
   placeWaitingRows();
   return { messages: folded, foldedCalls: covered.size, rows: observationsShown.size, isComplete: covered.size === toolUseIds.length };
 }
-var blocksOf = (message) => typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
-function userTextsOf(messages) {
-  return messages.filter((message) => message.role === "user").flatMap(blocksOf).flatMap((block) => block.type === "text" && typeof block.text === "string" && !isBlank(block.text) ? [block.text] : []);
+var blocksOf = (content) => typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [];
+var textsOf = (blocks) => blocks.flatMap((block) => block.type === "text" && typeof block.text === "string" && !isBlank(block.text) ? [block.text] : []);
+var isMedia = (block) => block.type === "image" || block.type === "document";
+function resultTextsOf(messages) {
+  return new Map(messages.flatMap((message) => message.toolResults ?? []).flatMap((result) => typeof result.text === "string" ? [[result.tool_use_id, result.text]] : []));
 }
-function textsLost(before, after) {
-  const left = userTextsOf(after).join("\n");
-  return [...new Set(userTextsOf(before))].filter((text) => !left.includes(text));
+var TRAILING_REMINDERS = /(?:\s*<system-reminder>(?:(?!<system-reminder>)[\s\S])*<\/system-reminder>)+\s*$/;
+function textsAddedToResult(block, resultTexts) {
+  const printed = resultTexts.get(String(block.tool_use_id)) ?? "";
+  return textsOf(blocksOf(block.content)).flatMap((text) => {
+    if (!isBlank(printed) && printed.includes(text)) return [];
+    const added = !isBlank(printed) && text.startsWith(printed) ? text.slice(printed.length) : TRAILING_REMINDERS.exec(text)?.[0] ?? "";
+    return isBlank(added) ? [] : [added.trim()];
+  });
 }
-function holdsMediaBesideToolResults(messages) {
+function userTextsOf(messages, resultTexts) {
+  return messages.filter((message) => message.role === "user").flatMap((message) => blocksOf(message.content)).flatMap((block) => block.type === "tool_result" ? textsAddedToResult(block, resultTexts) : textsOf([block]));
+}
+function textsLost(before, after, listed) {
+  const resultTexts = resultTextsOf(listed);
+  const left = userTextsOf(after, resultTexts).join("\n");
+  return [...new Set(userTextsOf(before, resultTexts))].filter((text) => !left.includes(text));
+}
+function holdsMediaBesideToolResults(messages, listed) {
+  const resultTexts = resultTextsOf(listed);
   return messages.some((message) => {
-    const blocks = blocksOf(message);
-    return message.role === "user" && blocks.some((block) => block.type === "tool_result") && blocks.some((block) => block.type === "image" || block.type === "document");
+    const blocks = blocksOf(message.content);
+    const results = blocks.filter((block) => block.type === "tool_result");
+    return message.role === "user" && results.length > 0 && (blocks.some(isMedia) || results.some((result) => blocksOf(result.content).some(isMedia) && textsAddedToResult(result, resultTexts).length > 0));
   });
 }
 
@@ -635,49 +656,56 @@ var EndlessModeController = class {
   async tryToFold(host, turn, isLastTry) {
     const worker = await host.worker();
     if (!worker) return "finished";
-    const messages = await host.messages();
-    const toolUseIds = toolUseIdsOf(messages);
+    const sent = await host.apiMessages();
+    const toolUseIds = toolUseIdsSent(sent);
     if (toolUseIds.length === 0) return "finished";
     const calls = await this.lookUpCalls(host, worker, toolUseIds);
-    const fold = foldConversation(messages, calls.rows, calls.foldable);
+    const listed = await host.messages();
+    const fold = foldConversation(listed, calls.rows, calls.foldable);
     if (!fold || !fold.isComplete && !isLastTry) return "try-again";
-    const before = await host.apiMessages();
-    if (holdsMediaBesideToolResults(before)) {
+    if (holdsMediaBesideToolResults(sent, listed)) {
       host.debug("claude-mem Endless Mode leaves this conversation as it is: it holds a picture or file sent while Claude worked");
       return "finished";
     }
+    if (!await host.isIdle()) return "try-again";
     if (turn !== this.turnsFinished) return "finished";
-    const ownFold = { ...calls, isAnswered: false };
+    if (this.ownFold) return "try-again";
+    const ownFold = { ...calls, answer: null, sent, listed };
     this.ownFold = ownFold;
-    let result;
     try {
-      result = await host.compact();
+      await host.compact();
     } finally {
       this.ownFold = null;
       host.after(SESSION_START_AFTER_FOLD_MS, async () => {
         if (turn === this.turnsFinished) this.doesOwnFoldAwaitSessionStart = false;
       });
     }
-    if (result.skip !== void 0) {
-      host.debug(`claude-mem Endless Mode did not fold: ${result.skip}`);
-      return "finished";
-    }
-    if (!ownFold.isAnswered) {
+    if (ownFold.answer === "left-as-it-is") return "finished";
+    const after = await host.apiMessages();
+    if (ownFold.answer === null) {
       this.isStopped = true;
-      host.warn("claude-mem Endless Mode is off until Claude Code restarts: another plugin or your organization's settings keep it from folding, so Claude Code compacted this conversation itself.");
+      const callsAfter = new Set(toolUseIdsSent(after));
+      host.warn(`claude-mem Endless Mode is off until Claude Code restarts: another plugin or your organization's settings keep it from folding. ${toolUseIds.every((toolUseId) => callsAfter.has(toolUseId)) ? "Your conversation is as it was." : "Claude Code compacted this conversation itself."}`);
       return "finished";
     }
-    for (const text of textsLost(before, await host.apiMessages())) await host.append(text);
+    for (const text of textsLost(ownFold.sent, after, ownFold.listed)) await host.append(text);
     host.debug(`claude-mem Endless Mode folded ${fold.foldedCalls} tool calls into ${fold.rows} timeline rows`);
     return "finished";
   }
-  /** The folded conversation for this mod's own compaction, or null when there is nothing to fold in it. */
-  answerOwnCompaction(messages) {
+  /**
+   * The folded conversation for this mod's own compaction, or null when it stays
+   * as it is. `listed` is what Claude Code compacts, `sent` what the model reads.
+   */
+  answerOwnCompaction(listed, sent) {
     if (!this.ownFold) return null;
-    this.ownFold.isAnswered = true;
-    const fold = foldConversation(messages, this.ownFold.rows, this.ownFold.foldable);
+    const fold = holdsMediaBesideToolResults(sent, listed) ? null : foldConversation(listed, this.ownFold.rows, this.ownFold.foldable);
+    Object.assign(this.ownFold, { answer: fold ? "folded" : "left-as-it-is", sent, listed });
     this.doesOwnFoldAwaitSessionStart = fold !== null;
     return fold;
+  }
+  /** This mod's hook failed on its own compaction, which then ends with the conversation as it is. */
+  leaveOwnCompaction() {
+    if (this.ownFold) this.ownFold.answer = "left-as-it-is";
   }
   async lookUpCalls(host, worker, toolUseIds) {
     const contentSessionId = await host.sessionId();
@@ -739,6 +767,7 @@ var LOOKUP_TIMEOUT_MS = 5e3;
 var NOTHING_TO_FOLD = { skip: "claude-mem Endless Mode found nothing to fold" };
 function registerEndlessMode(on) {
   const controller = new EndlessModeController();
+  const isOwnCompaction = (e) => controller.isFolding && e.agentId === void 0 && (e.instructions ?? "").startsWith(FOLD_COMMAND_ARGS);
   on("turn.complete", { reason: TURN_END_REASONS }, async ($, e, next) => {
     const result = await next(e);
     if (e.agentId !== void 0) return result;
@@ -778,7 +807,10 @@ function registerEndlessMode(on) {
       sessionId: () => $.session.id(),
       messages: () => $.session.messages(),
       apiMessages: () => $.session.messages({ as: "api" }),
-      compact: () => $.session.compact(),
+      isIdle: async () => ((await $.session.info()).state?.status ?? "idle") === "idle",
+      compact: async () => {
+        await $.command.run({ command: "compact", args: FOLD_COMMAND_ARGS });
+      },
       append: async (text) => {
         await $.session.append({ message: { type: "user", content: [{ type: "text", text }] } });
       },
@@ -808,11 +840,15 @@ function registerEndlessMode(on) {
     }
     return result;
   }).catch(async ($, e, next) => next(e));
-  on("session.compact", { trigger: "plugin" }, async ($, e, next) => {
-    if (!controller.isFolding || e.agentId !== void 0) return next(e);
-    const fold = controller.answerOwnCompaction(e.messages);
+  on("session.compact", { trigger: "manual" }, async ($, e, next) => {
+    if (!isOwnCompaction(e)) return next(e);
+    const fold = controller.answerOwnCompaction(e.messages, await $.session.messages({ as: "api" }));
     return fold ? { messages: fold.messages } : NOTHING_TO_FOLD;
-  }).catch(async ($, e, next) => controller.isFolding ? NOTHING_TO_FOLD : next(e));
+  }).catch(async ($, e, next) => {
+    if (!isOwnCompaction(e)) return next(e);
+    controller.leaveOwnCompaction();
+    return NOTHING_TO_FOLD;
+  });
   on("classic.SessionStart", { source: SESSION_START_SOURCES }, async ($, e, next) => controller.onSessionStart(e.source) ? {} : next(e)).catch(async ($, e, next) => next(e));
 }
 
