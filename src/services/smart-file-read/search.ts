@@ -188,8 +188,11 @@ export async function searchCodebase(
   // parser runs, so memory no longer grows with repository size. Main kept
   // every file until one parse returned; a 48 MiB heap scanning 256 files
   // (~91 MB of text) aborted (measured in #5534). A larger batch only saves
-  // tree-sitter CLI spawns (one per language per batch), never results.
+  // tree-sitter CLI spawns (one per language per batch).
   const nativeParseBatchSourceBytes = 8 * 1024 * 1024;
+  // The CLI compiles the query again for every file, about 80 ms for TypeScript,
+  // and a run that reaches the parser's 30 second limit loses the whole batch.
+  const nativeParseBatchFiles = 100;
   let batchBytes = 0;
   const flush = () => {
     if (batch.length === 0) return;
@@ -210,7 +213,7 @@ export async function searchCodebase(
         });
       } else {
         const bytes = Buffer.byteLength(content);
-        if (batchBytes + bytes > nativeParseBatchSourceBytes) flush();
+        if (batch.length === nativeParseBatchFiles || batchBytes + bytes > nativeParseBatchSourceBytes) flush();
         batch.push({ absolutePath, relativePath, content });
         batchBytes += bytes;
       }
