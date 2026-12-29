@@ -35,6 +35,7 @@ import { projectReadKeys, projectScopeSql } from '../src/services/sqlite/project
 import { formatTime, groupByDate } from '../src/shared/timeline-formatting.js';
 import { isDirectChild, normalizePath } from '../src/shared/path-utils.js';
 import { getTargetFilename, replaceTaggedContent } from '../src/utils/claude-md-utils.js';
+import { getProjectContext } from '../src/utils/project-name.js';
 import { toBmpSafe } from '../src/utils/bmp-safe.js';
 import { tableCellText } from '../src/services/worker/FormattingService.js';
 
@@ -391,7 +392,7 @@ async function main() {
   console.log('=== CLAUDE.md Regeneration Script ===\n');
   console.log(`Working directory: ${workingDir}`);
 
-  const project = path.basename(workingDir);
+  const project = getProjectContext(workingDir).primary;
   console.log(`Project: ${project}\n`);
 
   console.log('Discovering folders (using git ls-files to respect .gitignore)...');
