@@ -136,6 +136,14 @@ describe('local transcript archive', () => {
     }
   });
 
+  it('finds a single Han character inside a clause and still skips lone Latin letters and digits', () => {
+    const text = '数据库锁超时。x 7';
+    write(text);
+    expect(find('锁').map(hit => hit.excerpt)).toEqual([text]);
+    expect(find('x')).toEqual([]);
+    expect(find('7')).toEqual([]);
+  });
+
   it('keeps the characters of an unspaced word together, in order and in one clause', () => {
     write('队伍支持付费，列表正常。先完成支付。队列已经清空。\n重\n启worker，进程');
     for (const word of ['支付队列', '重启', 'worker进程']) expect([word, find(word)]).toEqual([word, []]);
