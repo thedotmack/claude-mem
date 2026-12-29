@@ -98,6 +98,7 @@ export class SessionRoutes extends BaseRouteHandler {
   // remain fully concurrent. See ensureGeneratorRunningLocked for the actual
   // logic this now gates.
   private ensureGeneratorLocks = new Map<number, Promise<void>>();
+  private onTurnArchived?: IngestContext['onTurnArchived'];
 
   constructor(
     private sessionManager: SessionManager,
@@ -115,6 +116,10 @@ export class SessionRoutes extends BaseRouteHandler {
     super();
     this.sessionManager.setTelegramWrapupFormatter?.(this.formatTelegramWrapup);
     this.sessionManager.setConversationObserver?.(this.observeConversation);
+  }
+
+  setOnTurnArchived(listener: IngestContext['onTurnArchived']): void {
+    this.onTurnArchived = listener;
   }
 
   /**
@@ -1013,6 +1018,7 @@ export class SessionRoutes extends BaseRouteHandler {
       completionHandler: this.completionHandler,
       hasPendingGeneratorStart: (sessionDbId) => this.hasPendingGeneratorStart(sessionDbId),
       ensureGeneratorRunning: (sessionDbId, source) => this.ensureGeneratorRunning(sessionDbId, source),
+      onTurnArchived: this.onTurnArchived,
     };
   }
 
