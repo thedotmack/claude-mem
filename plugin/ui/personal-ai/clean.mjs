@@ -28,7 +28,7 @@ const SECRETS = [
   /https?:\/\/(?:mail\.google\.com|outlook\.(?:live|office|office365)\.com|mail\.yahoo\.com|mail\.proton\.me|app\.fastmail\.com|www\.icloud\.com\/mail)\S*/gi,
   /\b(?:password|passcode|passphrase|pass word|pin|door code|gate code|alarm code|security code|cvv)\b(?:\s+(?:is|was|to \w+ is))?\s*[:=]?\s*[“"']?(?=\S*[\d!@#$%^&*])[^\s“”"',.;]+[”"']?/gi,
   // One made of letters only, when the words say this is it. "The password was changed" gives nothing away.
-  /\b(?:password|passcode|passphrase|pass word)\b\s*(?:(?:is|was)\s+(?!(?:a|an|the|not|never|always|still|wrong|right|changed|reset|lost|forgotten|expired|required|needed|too|on|in|written|saved|shared|your|my|his|her|their|our)\b)|[:=]\s*)[“"']?[^\s“”"',.;]+[”"']?/gi,
+  /\b(?:password|passcode|passphrase|pass word)\b\s*(?:(?:is|was)(?:\s*[:=]\s*|\s+(?!(?:[:=]|(?:a|an|the|not|never|always|still|wrong|right|changed|reset|lost|forgotten|expired|required|needed|too|on|in|written|saved|shared|your|my|his|her|their|our)\b)))|[:=]\s*)[“"']?[^\s“”"',.;]+[”"']?/gi,
   /\b(?:account|acct|routing|iban|member|policy|passport|licen[cs]e)\b\s*(?:number|no\.?|#)?\s*[:=]?\s*(?=[A-Z0-9-]*\d{4})[A-Z0-9][A-Z0-9-]{4,}/gi,
   /\b\d{3}-\d{2}-\d{4}\b/g, /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,4})?\b/g,
   /\b(?:sk|pk|rk|ghp|gho|xox[abp]|AKIA|AIza|cm_pro)[-_]?[A-Za-z0-9_-]{16,}\b/g,
