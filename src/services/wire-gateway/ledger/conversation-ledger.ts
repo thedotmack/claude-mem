@@ -62,9 +62,10 @@ export type WireLedgerEntry =
    */
   | { type: 'thinkingCut'; untilTurnOrdinal: number; restartSequence?: number }
   /**
-   * The agent compacted its conversation (the `sequence`-th time, 0 first):
-   * its turn ordinals start again, so the timeline does too. Timeline folds and
-   * thinking cuts written before this line no longer apply. `summaryHash` names
+   * The agent compacted or rewound its conversation (the `sequence`-th time,
+   * 0 first): other turns stand at the same ordinals, so the timeline starts
+   * again. Timeline folds and thinking cuts written before this line no longer
+   * apply; the folds a rewind kept are written again after it. `summaryHash` names
    * the summary the new history opens with; null when none was recognized.
    */
   | { type: 'timelineRestart'; sequence: number; summaryHash: string | null; at: string }
@@ -75,11 +76,12 @@ export type WireLedgerEntry =
    * with its final reply when `throughCallId` is null, else through the
    * result of call `throughCallId`. `rows` are appended to the timeline's
    * end, one text block per entry. The frontier in force is the entry with
-   * the largest `sequence`.
+   * the largest `sequence`. `historyHash` names that history through the frontier; the opening entry
+   * has none, nor do entries written before it was recorded.
    */
   | {
     type: 'timelineFold'; sequence: number; throughTurnOrdinal: number; throughCallId: string | null;
-    rows: string[]; observationIds: number[]; culledTokensEst: number;
+    rows: string[]; observationIds: number[]; culledTokensEst: number; historyHash?: string;
   }
   /**
    * Endless Mode's earlier layout (a block of lines per culled turn, where
@@ -195,10 +197,12 @@ function ledgerEntryFromLine(line: string): WireLedgerEntry | null {
         && Array.isArray(record.rows) && record.rows.every(isString)
         && Array.isArray(record.observationIds) && record.observationIds.every(isNonNegativeInteger)
         && isNonNegativeInteger(record.culledTokensEst)
+        && (record.historyHash === undefined || isString(record.historyHash))
         ? {
           type: 'timelineFold', sequence: record.sequence, throughTurnOrdinal: record.throughTurnOrdinal,
           throughCallId: record.throughCallId as string | null, rows: record.rows as string[],
           observationIds: record.observationIds as number[], culledTokensEst: record.culledTokensEst,
+          ...(record.historyHash === undefined ? {} : { historyHash: record.historyHash as string }),
         }
         : null;
     case 'tool':

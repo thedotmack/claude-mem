@@ -51,7 +51,8 @@
 // - Every fold is frozen in the ledger (`timelineFold`, by sequence) the
 //   first time it is made and put back byte for byte on every later request
 //   and after a restart. Positions are turn ordinals and call ids, never
-//   message indexes.
+//   message indexes. A rewind puts other turns at the same ordinals, so a fold
+//   also names what it went through (`historyHash`).
 // - Anthropic thinking (preserved thinking, Claude Opus 5.5 / Fable 5.1 docs:
 //   a block stays valid while `system`, `tools` and every message before it
 //   are unchanged; "removing a leading run of thinking blocks, oldest first"
@@ -92,6 +93,7 @@
 // - Any failure leaves the bytes as they came (the seam fails open, D7.7);
 //   the relay's pairing check is the last guard.
 
+import { createHash } from 'crypto';
 import { logger } from '../../../utils/logger.js';
 import { renderAgentAssistantMessageRow, renderAgentUserPromptRow } from '../../context/formatters/exchange-rows.js';
 import { endlessTimelineRowFormatOf } from '../../../shared/endless-timeline-row-format.js';
@@ -594,6 +596,48 @@ function frontierOf(fold: FoldEntry | undefined): Frontier {
 }
 
 /**
+ * The history through `frontier`, named by what its rows are made of: the
+ * user's words and pictures, the tool calls and each whole turn's final reply.
+ * Not reminders, tool results or reasoning, which agents rewrite, nor a Gemini
+ * position id, which is a message index: the call's name and arguments stand
+ * for it.
+ */
+function historyHashOf(request: WireRequest, turns: UserTurn[], frontier: Frontier): string {
+  const folded = turns.slice(0, frontier.turnOrdinal).map(turn => {
+    const through = turn.ordinal === frontier.turnOrdinal ? callsOf(request, turn).find(call => call.callId === frontier.throughCallId) : undefined;
+    const endIndex = through ? resultIndexOf(request, turn, through.callId, through.messageIndex) + 1 : turn.endIndex;
+    const replyIndex = through ? -1 : finalReplyIndexOf(request, turn);
+    return request.messages.slice(turn.startIndex, endIndex).flatMap((message, offset) => message.parts.flatMap(part => {
+      if (part.kind === 'tool_call') {
+        return [[part.kind, ...(GEMINI_REQUEST_POSITIONAL_CALL_ID_PATTERN.test(part.callId ?? '') ? [part.name, part.argsJson] : [part.callId])]];
+      }
+      if (part.kind === 'image' || part.kind === 'file') return mayHoldUserMedia(message) ? [[part.kind]] : [];
+      if (part.kind !== 'text') return [];
+      const said = message.role === 'user' ? userWordsInText(part.text ?? '') : turn.startIndex + offset === replyIndex ? (part.text ?? '').trim() : '';
+      return said === '' ? [] : [[message.role, said]];
+    }));
+  });
+  return createHash('sha256').update(JSON.stringify(folded)).digest('hex');
+}
+
+/** Why the history does not hold what `fold` went through; null when it does. */
+function foldMismatchOf(
+  request: WireRequest,
+  conversationElements: JsonSpan[],
+  turns: UserTurn[],
+  fold: FoldEntry,
+  latestAssistantIndex: number,
+): string | null {
+  const region = foldRegionOf(request, conversationElements, turns, frontierOf(fold), latestAssistantIndex);
+  if (typeof region === 'string') return region;
+  // A fold recorded before folds named their history is matched by position alone.
+  if (fold.historyHash !== undefined && fold.historyHash !== historyHashOf(request, turns, frontierOf(fold))) {
+    return `the history through turn ${fold.throughTurnOrdinal} is not the one folded`;
+  }
+  return null;
+}
+
+/**
  * The request with the folds in force laid out, thinking cut first (on the
  * agent's bytes; the layout goes on the cut request, positions being ordinals
  * and call ids); null when the protocol leaves the timeline no place. Throws
@@ -647,7 +691,7 @@ function summarizingRequestWithTimeline(context: WireRewriteContext, body: Uint8
   const conversationElements = [...arrayElements(body, conversationArraySpan)];
   const latestAssistantIndex = latestAssistantIndexOf(request, latestTurn);
   let foldsInForceCount = recordedFolds.length;
-  while (foldsInForceCount > 1 && typeof foldRegionOf(request, conversationElements, turns, frontierOf(recordedFolds[foldsInForceCount - 1]), latestAssistantIndex) === 'string') {
+  while (foldsInForceCount > 1 && foldMismatchOf(request, conversationElements, turns, recordedFolds[foldsInForceCount - 1], latestAssistantIndex) !== null) {
     foldsInForceCount--;
   }
   if (foldsInForceCount <= 1 && recordedFolds.length > 1) return asItCame('its history holds no recorded fold');
@@ -680,7 +724,7 @@ export function createEndlessModeStage(options: EndlessModeStageOptions): WireRe
   const suspend = (ledger: WireConversationLedgerView) => ledger.record({ type: 'suspended', stage: ENDLESS_MODE_STAGE_NAME, at: new Date(now()).toISOString() });
   const restartTimeline = (ledger: WireConversationLedgerView, summaryHash: string | null, reason: string) => {
     ledger.record({ type: 'timelineRestart', sequence: (latestTimelineRestart(ledger)?.sequence ?? -1) + 1, summaryHash, at: new Date(now()).toISOString() });
-    logger.warn('WIRE', 'Endless Mode restarted a conversation\'s timeline: the agent compacted it', { conversationKey: ledger.conversationKey, reason });
+    logger.warn('WIRE', 'Endless Mode restarted a conversation\'s timeline: the agent compacted or rewound it', { conversationKey: ledger.conversationKey, reason });
   };
 
   const scriptCallWindows = new ScriptCallWindows();
@@ -750,20 +794,25 @@ export function createEndlessModeStage(options: EndlessModeStageOptions): WireRe
       }
       let recordedFolds = foldsOfCurrentTimeline(ledger);
       // Sequences never repeat in a ledger (first write wins): they go on across restarts.
-      const lastFoldSequence = ledger.entries().reduce((latest, entry) => (entry.type === 'timelineFold' ? Math.max(latest, entry.sequence) : latest), -1);
+      let lastFoldSequence = ledger.entries().reduce((latest, entry) => (entry.type === 'timelineFold' ? Math.max(latest, entry.sequence) : latest), -1);
       // The newest fold this request's history holds. An older one when the agent sent an earlier request again
       // (a retry): it gets the timeline it had then, and nothing new is folded on it.
       let foldsInForceCount = recordedFolds.length;
-      while (foldsInForceCount > 1 && typeof foldRegionOf(request, conversationElements, turns, frontierOf(recordedFolds[foldsInForceCount - 1]), latestAssistantIndex) === 'string') {
+      while (foldsInForceCount > 1 && foldMismatchOf(request, conversationElements, turns, recordedFolds[foldsInForceCount - 1], latestAssistantIndex) !== null) {
         foldsInForceCount--;
       }
       let isRetry = foldsInForceCount < recordedFolds.length;
-      if (isRetry && foldsInForceCount <= 1) {
-        // Not even the first fold matches: the agent changed the folded history with no summary we know
-        // (a compaction, a rewind past it), and the frozen timeline no longer describes it.
-        restartTimeline(ledger, summaryHash, String(foldRegionOf(request, conversationElements, turns, frontierOf(recordedFolds.at(-1)), latestAssistantIndex)));
-        recordedFolds = [];
-        foldsInForceCount = 0;
+      // A request that has gone past a fold it does not hold is no retry: the agent rewound, and other turns stand there.
+      const isRewound = isRetry && latestTurn.ordinal > recordedFolds[foldsInForceCount].throughTurnOrdinal;
+      if (isRetry && (foldsInForceCount <= 1 || isRewound)) {
+        // The frozen timeline no longer describes the history. It restarts on the folds from before the rewind, or on
+        // none when not even the first one matches (a compaction with no summary we know, a rewind past it).
+        const keptFolds = foldsInForceCount > 1 ? recordedFolds.slice(0, foldsInForceCount) : [];
+        const cutBefore = thinkingCutInForce(ledger);
+        restartTimeline(ledger, summaryHash, String(foldMismatchOf(request, conversationElements, turns, recordedFolds[recordedFolds.length - 1], latestAssistantIndex)));
+        recordedFolds = keptFolds.map(fold => ledger.record({ ...fold, sequence: ++lastFoldSequence, culledTokensEst: 0 }) as FoldEntry);
+        if (keptFolds.length > 0 && cutBefore !== null) recordThinkingCut(ledger, Math.min(cutBefore, latestTurn.ordinal));
+        foldsInForceCount = recordedFolds.length;
         isRetry = false;
       }
       const folds = recordedFolds.slice(0, foldsInForceCount);
@@ -848,6 +897,7 @@ export function createEndlessModeStage(options: EndlessModeStageOptions): WireRe
           type: 'timelineFold', sequence: lastFoldSequence + (recordedFolds.length === 0 ? 2 : 1),
           throughTurnOrdinal: newFrontier.turnOrdinal, throughCallId: newFrontier.throughCallId,
           rows, observationIds, culledTokensEst: Math.max(0, removedTokens - estimateTextTokens(timelineRowsBlockText(rows))),
+          historyHash: historyHashOf(request, turns, newFrontier),
         };
       }
 

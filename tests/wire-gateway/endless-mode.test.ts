@@ -985,6 +985,354 @@ describe('Endless Mode: one growing timeline, per protocol', () => {
     });
   });
 
+  describe('after the user rewinds', () => {
+    /**
+     * Turn one, then a turn with a tool call, both folded by the start of turn
+     * three; then cut back to the end of turn one. `afterTurnOne` is what was
+     * sent while only turn one was folded.
+     */
+    async function rewoundToTurnTwo(protocolCase: ProtocolCase, tag: string, session: string, observationId: number) {
+      const call = { id: `call_${tag}_old` };
+      observe(call.id, observationId);
+      const conversation = new Conversation(protocolCase).add(protocolCase.user(`${tag}: one`));
+      await sendAndSettle(protocolCase, conversation.body(), session);
+      conversation.add(protocolCase.final('first answer', false));
+      const turnOneLength = conversation.items.length;
+      conversation.add(protocolCase.user(`${tag}: delete the database`));
+      const afterTurnOne = await sendAndSettle(protocolCase, conversation.body(), session);
+      conversation.add(protocolCase.calls([call], false)).add(protocolCase.results([call]));
+      await sendAndSettle(protocolCase, conversation.body(), session);
+      conversation.add(protocolCase.final('done', false)).add(protocolCase.user(`${tag}: three`));
+      expect(await sendAndSettle(protocolCase, conversation.body(), session)).toContain(`#${observationId} `);
+      conversation.items.length = turnOneLength;
+      return { conversation, afterTurnOne };
+    }
+
+    for (const protocolCase of protocolCases) {
+      it(`${protocolCase.protocol}: the turn that replaced a folded one is sent, never the abandoned one`, async () => {
+        fetcherMode = 'table';
+        const tag = `rewind-${protocolCase.protocol}`;
+        const session = nextSession(tag);
+        const { conversation, afterTurnOne } = await rewoundToTurnTwo(protocolCase, tag, session, 701);
+
+        conversation.add(protocolCase.user(`${tag}: back up the database`));
+        await sendAndSettle(protocolCase, conversation.body(), session);
+        conversation.add(protocolCase.final('backed it up', false)).add(protocolCase.user(`${tag}: what did you do?`));
+        const wire = await sendAndSettle(protocolCase, conversation.body(), session);
+        expect(wire).not.toContain(`${tag}: delete the database`);
+        expect(wire).not.toContain('#701 ');
+        // The fold before the rewind stays, byte for byte, and the turns after it go on folding.
+        const kept = blockOfRows(`U: ${tag}: one`, 'A: first answer');
+        const replaced = blockOfRows(`U: ${tag}: back up the database`, 'A: backed it up');
+        expect(timelineBlocksOf(protocolCase, wire).slice(1, -1)).toEqual([kept, replaced]);
+        expectGrowsOnlyAfterTimelineEnd(protocolCase.protocol, afterTurnOne, wire);
+        conversation.add(protocolCase.final('a backup', false)).add(protocolCase.user(`${tag}: thanks`));
+        const next = await send(protocolCase, conversation.body(), session);
+        expect(timelineBlocksOf(protocolCase, next).slice(1, -1)).toEqual([kept, replaced, blockOfRows(`U: ${tag}: what did you do?`, 'A: a backup')]);
+        expectGrowsOnlyAfterTimelineEnd(protocolCase.protocol, wire, next);
+      });
+    }
+
+    it('the same words sent again are still another turn: its own tool work goes, not the old rows', async () => {
+      fetcherMode = 'table';
+      const tag = 'rewind-same-words';
+      const session = nextSession(tag);
+      const { conversation } = await rewoundToTurnTwo(anthropicCase, tag, session, 711);
+
+      const redone = { id: `call_${tag}_new` };
+      conversation.add(anthropicCase.user(`${tag}: delete the database`))
+        .add(anthropicCase.calls([redone], false)).add(anthropicCase.results([redone]));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('done', false)).add(anthropicCase.user(`${tag}: what did you do?`));
+      const wire = await send(anthropicCase, conversation.body(), session);
+      expect(wire).toContain(redone.id);
+      expect(wire).not.toContain('#711 ');
+    });
+
+    // The prompt's words and the final reply are the same before and after the rewind; only this differs.
+    const sameCall = { id: 'call_rewind_inside' };
+    const typed = (words: string) => [
+      ...anthropicCase.user('continue'), ...anthropicCase.calls([sameCall], false),
+      { role: 'user', content: [...(anthropicCase.results([sameCall]) as Array<{ content: unknown[] }>)[0].content, { type: 'text', text: words }] },
+    ];
+    const reads = (path: string) => [
+      { role: 'user', parts: [{ text: 'continue' }] },
+      { role: 'model', parts: [{ functionCall: { name: 'read_file', args: { path } } }] },
+      { role: 'user', parts: [{ functionResponse: { name: 'read_file', response: { output: 'ok' } } }] },
+    ];
+    const review = { type: 'text', text: 'hold for review' };
+    const picture = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } };
+    for (const [what, protocolCase, before, after, abandoned, kept] of [
+      ['words typed while a tool ran', anthropicCase, typed('allow the deploy'), typed('deny the deploy'), 'allow the deploy', 'deny the deploy'],
+      ['a Gemini call without an id', protocolCases.find(candidate => candidate.protocol === 'gemini')!, reads('old.txt'), reads('new.txt'), '#741 ', '#742 '],
+      ['a picture', anthropicCase, [{ role: 'user', content: [review, picture] }], [{ role: 'user', content: [review] }], '[picture or file 1]', 'U: hold for review'],
+    ] as const) {
+      it(`${what} makes it another turn`, async () => {
+        fetcherMode = 'table';
+        try {
+          const session = nextSession(`rewind-inside-${what.replaceAll(' ', '-')}`);
+          const conversation = new Conversation(protocolCase).add(protocolCase.user('one'));
+          await sendAndSettle(protocolCase, conversation.body(), session);
+          const turnOne = conversation.add(protocolCase.final('first', false)).items.length;
+          for (const [index, turn] of [before, after].entries()) {
+            observationsForEveryToolUse = [observationFor(741 + index)];
+            conversation.items.length = turnOne;
+            conversation.add([turn[0]]);
+            await sendAndSettle(protocolCase, conversation.body(), session);
+            conversation.add(turn.slice(1)).add(protocolCase.final('OK', false)).add(protocolCase.user('three'));
+            await sendAndSettle(protocolCase, conversation.body(), session);
+          }
+          const wire = await send(protocolCase, conversation.body(), session);
+          expect(wire).not.toContain(abandoned);
+          expect(wire).toContain(kept);
+        } finally {
+          observationsForEveryToolUse = null;
+        }
+      });
+    }
+
+    it('the same words with another reply are another turn, also after a gateway restart', async () => {
+      fetcherMode = 'table';
+      const tag = 'rewind-other-reply';
+      const session = nextSession(tag);
+      // No tool call in either turn: the reply is all that tells the two apart.
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user(`${tag}: continue`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('first step', false)).add(anthropicCase.user(`${tag}: continue`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('dropped the table', false)).add(anthropicCase.user(`${tag}: three`));
+      expect(await sendAndSettle(anthropicCase, conversation.body(), session)).toContain('A: dropped the table');
+      await gateway.stop();
+      await startGateway();
+
+      conversation.items.length = 3;
+      conversation.add(anthropicCase.final('copied the table', false)).add(anthropicCase.user(`${tag}: what did you do?`));
+      const wire = await send(anthropicCase, conversation.body(), session);
+      expect(wire).toContain('copied the table');
+      expect(wire).not.toContain('dropped the table');
+    });
+
+    it('the summarizing request leaves the abandoned turn out too', async () => {
+      fetcherMode = 'table';
+      const tag = 'rewind-summarize';
+      const session = nextSession(tag);
+      const { conversation } = await rewoundToTurnTwo(anthropicCase, tag, session, 731);
+
+      conversation.add(anthropicCase.user(`${tag}: back up the database`)).add(anthropicCase.final('backed it up', false))
+        .add(anthropicCase.user('Your task is to create a detailed summary of the conversation so far.'));
+      const wire = await send(anthropicCase, conversation.body(), session);
+      expect(wire).toContain(TIMELINE_OPEN_TAG);
+      expect(wire).toContain('backed it up');
+      expect(wire).not.toContain('#731 ');
+    });
+
+    it('a rewritten first prompt leaves no fold to keep, so the timeline restarts', async () => {
+      fetcherMode = 'table';
+      const tag = 'rewind-first';
+      const session = nextSession(tag);
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user(`${tag}: as first written`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('ok', false)).add(anthropicCase.user(`${tag}: two`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.items.splice(0, 1, ...anthropicCase.user(`${tag}: as rewritten`));
+      const wire = await send(anthropicCase, conversation.body(), session);
+      expect(wire).toContain(`${tag}: as rewritten`);
+      expect(wire).not.toContain(`${tag}: as first written`);
+      expect(ledgerEntriesOf(anthropicCase.agentId, session).filter(entry => entry.type === 'timelineRestart')).toHaveLength(1);
+    });
+
+    it('old messages rewritten without a rewind (markers, reminders, cleared results, stripped thinking) keep their folds', async () => {
+      fetcherMode = 'table';
+      const tag = 'rewrite-no-rewind';
+      const session = nextSession(tag);
+      const first = { id: `call_${tag}_a` };
+      const second = { id: `call_${tag}_b` };
+      observe(first.id, 741);
+      observe(second.id, 742);
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user(`${tag}: one`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.calls([first], true)).add(anthropicCase.results([first]));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('done', true)).add(anthropicCase.user(`${tag}: two`));
+      const folded = await sendAndSettle(anthropicCase, conversation.body(), session);
+      expect(folded).toContain('#741 ');
+
+      conversation.items.splice(0, 4,
+        { role: 'user', content: [{ type: 'text', text: '<system-reminder>new</system-reminder>' }, { type: 'text', text: `${tag}: one`, cache_control: { type: 'ephemeral' } }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: first.id, name: 'read_file', input: {} }] },
+        ...anthropicCase.results([{ ...first, resultText: '[Old tool result content cleared]' }]),
+        ...anthropicCase.final('done', false),
+      );
+      conversation.add(anthropicCase.calls([second], false)).add(anthropicCase.results([second]));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('done again', false)).add(anthropicCase.user(`${tag}: three`));
+      const wire = await send(anthropicCase, conversation.body(), session);
+      expect(wire).toContain('#742 ');
+      expectGrowsOnlyAfterTimelineEnd('anthropic', folded, wire);
+    });
+
+    it('gemini: a reminder taken out of a folded turn moves its position ids, not its fold', async () => {
+      const gemini = protocolCases.find(candidate => candidate.protocol === 'gemini')!;
+      fetcherMode = 'table';
+      observationsForEveryToolUse = [observationFor(751)];
+      try {
+        const session = nextSession('moved-positions');
+        const withoutId = [
+          { role: 'model', parts: [{ functionCall: { name: 'read_file', args: {} } }] },
+          { role: 'user', parts: [{ functionResponse: { name: 'read_file', response: { output: 'ok' } } }] },
+        ];
+        const conversation = new Conversation(gemini).add(gemini.user('one'));
+        await sendAndSettle(gemini, conversation.body(), session);
+        conversation.add(gemini.user('<system-reminder>context</system-reminder>')).add(withoutId);
+        await sendAndSettle(gemini, conversation.body(), session);
+        conversation.add(gemini.final('done', false)).add(gemini.user('two'));
+        const folded = await sendAndSettle(gemini, conversation.body(), session);
+        expect(folded).toContain('#751 ');
+        conversation.items.splice(1, 1);
+        expect(await send(gemini, conversation.body(), session)).toContain('#751 ');
+        expect(ledgerEntriesOf(gemini.agentId, session).some(entry => entry.type === 'timelineRestart')).toBe(false);
+      } finally {
+        observationsForEveryToolUse = null;
+      }
+    });
+
+    it('an earlier request sent again gets the timeline it had, and the conversation folds on after it', async () => {
+      fetcherMode = 'table';
+      const tag = 'retry-earlier';
+      const session = nextSession(tag);
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user(`${tag}: one`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('first', false)).add(anthropicCase.user(`${tag}: two`));
+      const earlier = conversation.body();
+      const earlierWire = await sendAndSettle(anthropicCase, earlier, session);
+      conversation.add(anthropicCase.final('second', false)).add(anthropicCase.user(`${tag}: three`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      expect(await send(anthropicCase, earlier, session)).toBe(earlierWire);
+      conversation.add(anthropicCase.final('third', false)).add(anthropicCase.user(`${tag}: four`));
+      expect(await send(anthropicCase, conversation.body(), session)).toContain('A: third');
+    });
+
+    it('folding goes on when the abandoned turn had folded in part, also after a gateway restart', async () => {
+      fetcherMode = 'table';
+      const tag = 'rewind-partial';
+      const session = nextSession(tag);
+      const [covered, open] = [{ id: `call_${tag}_a` }, { id: `call_${tag}_b` }];
+      observe(covered.id, 751);
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user(`${tag}: one`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      const turnOneLength = conversation.add(anthropicCase.final('first', false)).items.length;
+      conversation.add(anthropicCase.user(`${tag}: old`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      for (const call of [covered, open]) {
+        conversation.add(anthropicCase.calls([call], false)).add(anthropicCase.results([call]));
+        await sendAndSettle(anthropicCase, conversation.body(), session);
+      }
+      expect(foldsOf(anthropicCase.agentId, session).at(-1)!.throughCallId).toBe(covered.id);
+      conversation.items.length = turnOneLength;
+      const rows = [blockOfRows(`U: ${tag}: one`, 'A: first')];
+      conversation.add(anthropicCase.user(`${tag}: new 0`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      for (const turn of [1, 2, 3]) {
+        if (turn === 3) { await gateway.stop(); await startGateway(); }
+        conversation.add(anthropicCase.final(`reply ${turn}`, false)).add(anthropicCase.user(`${tag}: new ${turn}`));
+        rows.push(blockOfRows(`U: ${tag}: new ${turn - 1}`, `A: reply ${turn}`));
+        expect(timelineBlocksOf(anthropicCase, await sendAndSettle(anthropicCase, conversation.body(), session)).slice(1, -1)).toEqual(rows);
+      }
+    });
+
+    it('thinking a kept fold left out stays out', async () => {
+      fetcherMode = 'table';
+      const tag = 'rewind-thinking';
+      const session = nextSession(tag);
+      const [covered, skipped, later, other] = ['covered', 'skipped', 'later', 'other'].map(name => ({ id: `call_${tag}_${name}` }));
+      observe(covered.id, 771);
+      observe(later.id, 772);
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user(`${tag}: one`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      const turn = async (call: Call, next: string) => {
+        conversation.add(anthropicCase.calls([call], true)).add(anthropicCase.results([call])).add(anthropicCase.final(next, true)).add(anthropicCase.user(next));
+        return sendAndSettle(anthropicCase, conversation.body(), session);
+      };
+      conversation.add(anthropicCase.calls([covered], true)).add(anthropicCase.results([covered]));
+      const cut = await turn(skipped, `${tag}: two`);
+      expect(cut).toContain(skipped.id);
+      expect(cut).not.toContain('"type":"thinking"');
+      const turnTwoLength = conversation.items.length;
+      await turn(later, `${tag}: three`);
+      expect(foldsOf(anthropicCase.agentId, session).at(-1)).toMatchObject({ throughTurnOrdinal: 2, throughCallId: null });
+      // Nothing covers the skipped call now that the turn after it is another one, so nothing folds here.
+      conversation.items.length = turnTwoLength;
+      const wire = await turn(other, `${tag}: other three`);
+      expect(wire).toContain(skipped.id);
+      expect(wire).not.toContain('"type":"thinking"');
+    });
+
+    it('a request from before the rewind, sent again, holds each turn once', async () => {
+      fetcherMode = 'table';
+      const tag = 'rewind-other-branch';
+      const session = nextSession(tag);
+      const [late, seen, unseen] = ['late', 'seen', 'unseen'].map(name => ({ id: `call_${tag}_${name}` }));
+      observe(seen.id, 762);
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user(`${tag}: one`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('first', false)).add(anthropicCase.user(`${tag}: two`)).add(anthropicCase.calls([late], false)).add(anthropicCase.results([late]))
+        .add(anthropicCase.final('second', false));
+      const turnTwoLength = conversation.items.length;
+      conversation.add(anthropicCase.user(`${tag}: three`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.calls([seen], false)).add(anthropicCase.results([seen])).add(anthropicCase.final('third', false)).add(anthropicCase.user(`${tag}: four`));
+      const before = conversation.body();
+      await sendAndSettle(anthropicCase, before, session);
+      observe(late.id, 761);
+      conversation.items.length = turnTwoLength;
+      conversation.add(anthropicCase.user(`${tag}: other three`)).add(anthropicCase.calls([unseen], false)).add(anthropicCase.results([unseen]))
+        .add(anthropicCase.final('other', false)).add(anthropicCase.user(`${tag}: other four`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      for (const body of [conversation.body(), before]) {
+        const wire = await sendAndSettle(anthropicCase, body, session);
+        for (const once of ['A: first', '#761 ', 'A: second']) expect(wire.split(once)).toHaveLength(2);
+      }
+    });
+
+    it('a request from inside a turn that has folded whole since, sent again, folds nothing new', async () => {
+      fetcherMode = 'table';
+      const tag = 'retry-inside-turn';
+      const session = nextSession(tag);
+      const [first, second] = [{ id: `call_${tag}_a` }, { id: `call_${tag}_b` }];
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user(`${tag}: one`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('first answer', false)).add(anthropicCase.user(`${tag}: two`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      for (const call of [first, second]) conversation.add(anthropicCase.calls([call], false)).add(anthropicCase.results([call]));
+      const earlier = conversation.body();
+      const earlierWire = await sendAndSettle(anthropicCase, earlier, session);
+      observe(first.id, 731);
+      observe(second.id, 732);
+      conversation.add(anthropicCase.final('done', false)).add(anthropicCase.user(`${tag}: three`));
+      const folded = await sendAndSettle(anthropicCase, conversation.body(), session);
+      const folds = foldsOf(anthropicCase.agentId, session);
+      expect(await sendAndSettle(anthropicCase, earlier, session)).toBe(earlierWire);
+      expect(foldsOf(anthropicCase.agentId, session)).toEqual(folds);
+      expect(await send(anthropicCase, conversation.body(), session)).toBe(folded);
+    });
+
+    it('a fold recorded before folds named their history is still put back', async () => {
+      fetcherMode = 'table';
+      const tag = 'unnamed-fold';
+      const session = nextSession(tag);
+      const conversation = new Conversation(anthropicCase).add(anthropicCase.user(`${tag}: one`));
+      await sendAndSettle(anthropicCase, conversation.body(), session);
+      conversation.add(anthropicCase.final('first', false)).add(anthropicCase.user(`${tag}: two`));
+      const folded = await sendAndSettle(anthropicCase, conversation.body(), session);
+      await gateway.stop();
+      const filePath = join(ledgerDirectory, `${conversationKeyOf({ agentId: anthropicCase.agentId, sessionId: session })}.jsonl`);
+      writeFileSync(filePath, readFileSync(filePath, 'utf8').replace(/,"historyHash":"[0-9a-f]*"/g, ''));
+      await startGateway();
+      expect(await send(anthropicCase, conversation.body(), session)).toBe(folded);
+      expect(ledgerEntriesOf(anthropicCase.agentId, session).some(entry => entry.type === 'timelineRestart')).toBe(false);
+    });
+  });
+
   it('never folds in a conversation it first saw mid-way', async () => {
     fetcherMode = 'table';
     const tag = 'not-born';
