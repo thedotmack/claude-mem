@@ -42,7 +42,7 @@ for (const boundary of ['start', 'end'] as const) {
     expect(epochs(files.sessions)).toEqual(expected);
   });
 
-  for (const bound of [0, '1970-01-01T00:00:00.000Z']) {
+  for (const bound of [0, '0', '1970-01-01T00:00:00.000Z']) {
     it(`honors ${JSON.stringify(bound)} as a vector search ${boundary} bound`, async () => {
       seed();
       const vectors = fixedVectorSearch(rankedHits('observation', [1, 2]));

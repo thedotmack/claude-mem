@@ -2,7 +2,7 @@ import { AppError } from '../services/server/ErrorHandler.js';
 import { DATE_ONLY_PATTERN, localDateBound } from './local-date-bound.js';
 
 const ISO_DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})/;
-const EPOCH_MS_PATTERN = /^\d{5,}$/;
+const EPOCH_MS_PATTERN = /^\d+$/;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const YEAR_OR_MONTH_PATTERN = /^(\d{4})(?:-(\d{2}))?$/;
 
@@ -36,9 +36,8 @@ export function resolveDateBound(
 
   // Trim before classification so padding cannot change which time zone applies.
   const normalized = wholePeriodDay(value.trim(), boundary);
-  // HTTP and MCP deliver every bound as a string, so an epoch ms arrives as
-  // digits. Date parsing reads only four digits as a year and returns NaN for
-  // an epoch, so read anything longer as the number it is.
+  // HTTP and MCP send epochs as strings. wholePeriodDay already expanded
+  // four-digit years, so any remaining digits are milliseconds, even "0".
   if (EPOCH_MS_PATTERN.test(normalized)) return requireValidEpoch(Number(normalized), value, boundary);
   const date = dayZone === 'local' && DATE_ONLY_PATTERN.test(normalized)
     ? localDateBound(normalized, boundary)
