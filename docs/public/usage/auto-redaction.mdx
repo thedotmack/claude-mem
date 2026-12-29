@@ -64,6 +64,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `google_oauth_token` | `ya29.…` Google OAuth access tokens, including the `ya29.c.…` metadata-server form (≥20 trailing chars) |
 | `google_oauth_secret` | `GOCSPX-…` Google OAuth client secrets (28 trailing chars) |
 | `duffel_token` | `duffel_test_…` and `duffel_live_…` Duffel API tokens (43 trailing chars) |
+| `mapbox_token` | `sk.eyJ…` secret and `tk.eyJ…` temporary Mapbox access tokens (a base64url payload, `.`, and a signature). `pk.…` public tokens are meant for browsers and are left alone |
 | `gitlab_token` | `glpat-…`, `gldt-…` and `glrt-…` GitLab personal, project, group, deploy and runner access tokens, and the other prefixes GitLab documents, such as `glcbt-…` CI/CD job and `glptt-…` trigger tokens (≥20 chars, routable `.`-segments included) |
 | `huggingface_token` | `hf_…` Hugging Face access tokens |
 | `apify_token` | `apify_api_…` Apify API tokens (36 trailing chars) |

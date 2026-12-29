@@ -913,6 +913,23 @@ describe('redactSensitive built-in patterns', () => {
     }
   });
 
+  it('redacts Mapbox secret and temporary tokens, and leaves public tokens and look-alikes alone', () => {
+    const payload = 'eyJ1IjoiamFuZWRvZSIsImEiOiJjbHgxMjNhYmMwMDAwMDBxcjF6Z3d4eXp6In0';
+    const token = 'sk' + '.' + payload + '.' + 'AbCdEfGhIjKlMnOpQrStUv';
+    const marker = "<redacted type='mapbox_token'/>";
+    for (const [input, expected] of [
+      [`MAPBOX_ACCESS_TOKEN=${token} tail`, `MAPBOX_ACCESS_TOKEN=${marker} tail`],
+      [`mapboxgl.accessToken = '${token}';`, `mapboxgl.accessToken = '${marker}';`],
+      [`https://api.mapbox.com/tokens/v2/jane?access_token=${token}`, `https://api.mapbox.com/tokens/v2/jane?access_token=${marker}`],
+      [JSON.stringify({ stdout: `${token.replace('sk.', 'tk.')}\n` }), JSON.stringify({ stdout: `${marker}\n` })],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['pk' + '.' + payload + '.' + 'AbCdEfGhIjKlMnOpQrStUv', 'sk' + '.eyJ' + 'short.sig', 'task.eyJ' + 'a'.repeat(40) + '.' + 'b'.repeat(22)]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it('redacts Pinecone API keys, and leaves key names and placeholders alone', () => {
     const key = 'pc' + 'sk_' + 'aB3dE9' + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ01234' + '56789aBcDeFgHiJkLmNoPqRsTuVwXyZ0';
     const marker = "<redacted type='pinecone_key'/>";
@@ -2084,6 +2101,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
     { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
     { name: 'duffel_token', input: 'duf' + 'fel_live_' + 'a'.repeat(43) },
+    { name: 'mapbox_token', input: 'sk' + '.eyJ' + 'a'.repeat(40) + '.' + 'b'.repeat(22) },
     { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
     { name: 'huggingface_token', input: 'hf_' + 'a'.repeat(32) },
     { name: 'apify_token', input: 'apify' + '_api_' + 'a'.repeat(36) },
