@@ -80,12 +80,14 @@ describe('context budget retains the largest fitting timeline prefix', () => {
     expect(result.text.length).toBeLessThanOrEqual(CONTEXT_OUTPUT_LIMIT);
   });
 
-  it('keeps the complete newest handoff and as many older titles as fit alongside the same observations', () => {
+  it.each(['latest', 'inline'])('keeps the complete %s handoff and as many older titles as fit alongside the same observations', layout => {
     const observations = [observation(1), observation(2)];
     const summaries = Array.from({ length: 7 }, (_, i) => summary(i + 1));
     const latest = summaries[0];
-    latest.created_at_epoch = observations[0].created_at_epoch;
-    latest.created_at = observations[0].created_at;
+    if (layout === 'latest') {
+      latest.created_at_epoch = observations[0].created_at_epoch;
+      latest.created_at = observations[0].created_at;
+    }
     latest.completed = 'The export tests passed.';
     latest.next_steps = 'Check Excel on Windows.';
     latest.notes = 'Hold the release until the manual check passes.';
@@ -94,6 +96,7 @@ describe('context budget retains the largest fitting timeline prefix', () => {
     const render = (sessionCount: number, full: boolean, reserveChars = 0, forHuman = false) =>
       renderContextFromRows({ observations, summaries }, {
         workStateSection, full, reserveChars, includeHealthWarning: false,
+        platformSource: layout === 'inline' ? 'codex' : undefined,
       }, forHuman, scope({ ...cfg, sessionCount }));
 
     // Space for exactly four titles with details. The work state is agent-only,

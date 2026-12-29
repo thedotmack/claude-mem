@@ -508,14 +508,15 @@ export function fitContextForDelivery(
   renderBlock: (items: Observation[], cfg: ContextConfig, healthWarning: string) => string,
   limit: number,
   full: boolean,
-  renderPreview?: (items: Observation[], cfg: ContextConfig) => RenderedContext | string
+  renderPreview?: (items: Observation[], cfg: ContextConfig) => RenderedContext | string,
+  retainSummaryDetail = false,
 ): { text: string; stats: ContextInjectStats } {
   const budget = fitContextToBudget(
     observations,
     config,
     (items, cfg) => renderBlock(items, cfg, healthWarning),
     limit,
-    summaries.length > 1 && shouldShowSummary(config, summaries[0], observations[0])
+    summaries.length > 1 && shouldShowSummary(config, summaries[0], retainSummaryDetail ? undefined : observations[0])
   );
 
   if (budget.reductions > 0) {
@@ -652,7 +653,8 @@ export function renderContextFromRows(
     limit,
     Boolean(input?.full),
     forHuman ? (items, cfg) =>
-      buildHumanContextOutput(items, summaries, cfg, cwd, input?.session_id, retainSummaryDetail) : undefined
+      buildHumanContextOutput(items, summaries, cfg, cwd, input?.session_id, retainSummaryDetail) : undefined,
+    retainSummaryDetail,
   );
   return rules ? { ...delivered, shownStandingRuleIndexes: rules.shownLineIndexes } : delivered;
 }
