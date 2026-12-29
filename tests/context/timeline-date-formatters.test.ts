@@ -167,6 +167,22 @@ describe('timeline locale formatting', () => {
     }));
   }
 
+  it('keeps by-file group order when the date formatter recovers mid-response', () => inZone('America/New_York', () => {
+    // The clock may have fallen back to UTC or kept working in local time.
+    for (const time of ['11:55 PM', '6:55 PM']) {
+      const input = [
+        '### 2025-01-01',
+        `| #3 | ${time} | 🔵 | Fallback | ~10 | - |`,
+        '### Jan 1, 2025',
+        '| #2 | 6:55 PM | 🔵 | Recovered | ~10 | - |',
+        '### Dec 31, 2024',
+        '| #1 | 7:05 PM | 🔵 | Earlier | ~10 | - |',
+      ].join('\n');
+      expect(Array.from(formatTimelineForClaudeMd(input).matchAll(/^### .+|^\| #\d+/gm), m => m[0]))
+        .toEqual(['### 2025-01-01', '| #3', '### Jan 1, 2025', '| #2', '### Dec 31, 2024', '| #1']);
+    }
+  }));
+
   it('recovers after a transient formatter initialization failure', () => inZone('America/New_York', () => {
     const expected = formatDate(timestamp);
     const Native = Intl.DateTimeFormat;
