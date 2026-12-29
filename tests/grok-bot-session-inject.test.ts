@@ -641,6 +641,24 @@ describe('ensureWatchesForLiveAgents', () => {
     expect(slugGrokBotProject('box')).toBe('cmem_work_root');
     expect(slugGrokBotProject('Orifice!')).toBe('cmem_work_orifice');
   });
+
+  it('gives live seats named in other scripts their own projects', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'grok-inject-names-'));
+    try {
+      writeSeat(root, ORIFICE, '研究员');
+      writeSeat(root, BIFF, 'نگار 2');
+      writeFileSync(path.join(root, 'transcript-watch.json'), JSON.stringify({ watches: [] }));
+      expect(ensureWatchesForLiveAgents(watchCfg(root))).toEqual({ added: 2, pruned: 0 });
+      const cfg = watchCfg(root);
+      expect(projectsForAgent(cfg, ORIFICE)).toEqual(['cmem_work_研究员']);
+      expect(projectsForAgent(cfg, BIFF)).toEqual(['cmem_work_نگار-2']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    expect(slugGrokBotProject('هم\u200cکار')).toBe('cmem_work_هم-کار');
+    expect(slugGrokBotProject('José')).toBe('cmem_work_jos');
+    expect(slugGrokBotProject('𠮷'.repeat(41))).toBe(`cmem_work_${'𠮷'.repeat(40)}`);
+  });
 });
 
 describe('grok-bot-session-inject command line', () => {

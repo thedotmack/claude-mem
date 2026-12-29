@@ -26,6 +26,39 @@ describe('Grok Bot transcript integration', () => {
     expect(resolveGrokBotProject('')).toBe('cmem_work_root');
   });
 
+  it('gives agents named in other scripts their own projects', () => {
+    expect(resolveGrokBotProject('研究员')).toBe('cmem_work_研究员');
+    expect(resolveGrokBotProject('秘书 2')).toBe('cmem_work_秘书-2');
+    expect(resolveGrokBotProject('Анна')).toBe('cmem_work_анна');
+    expect(resolveGrokBotProject('نگار')).toBe('cmem_work_نگار');
+    expect(resolveGrokBotProject('هم\u200cکار')).toBe('cmem_work_هم-کار');
+    expect(resolveGrokBotProject('प्रिया')).toBe('cmem_work_प्रिया');
+    expect(resolveGrokBotProject('数据 bot')).not.toBe(resolveGrokBotProject('前端 bot'));
+    // 40 whole characters, never half of one outside the BMP.
+    expect(resolveGrokBotProject('𠮷'.repeat(41))).toBe(`cmem_work_${'𠮷'.repeat(40)}`);
+  });
+
+  it('keeps the projects accented names and names without letters already have', () => {
+    expect(resolveGrokBotProject('José')).toBe('cmem_work_jos');
+    expect(resolveGrokBotProject('Jose\u0301')).toBe('cmem_work_jose');
+    expect(resolveGrokBotProject('🤖')).toBe('cmem_work_root');
+  });
+
+  it('watches two agents named in Chinese under separate projects', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'grok-bot-names-'));
+    const configPath = path.join(root, 'transcript-watch.json');
+    try {
+      writeAgent(root, 'aaaaaaaa-bbbb-cccc-dddd-111111111111', '研究员');
+      writeAgent(root, 'aaaaaaaa-bbbb-cccc-dddd-222222222222', '秘书');
+      expect(installGrokBotIntegration(configPath, root)).toBe(0);
+      const watches: { name: string; project: string }[] = JSON.parse(readFileSync(configPath, 'utf-8')).watches;
+      expect(watches.filter(watch => watch.name === 'grok-bot').map(watch => watch.project).sort())
+        .toEqual(['cmem_work_root', 'cmem_work_研究员', 'cmem_work_秘书'].sort());
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('builds the expected agent-transcripts watch path', () => {
     const watch = buildGrokBotWatch('/tmp/example-repo');
     expect(watch.name).toBe('grok-bot');
