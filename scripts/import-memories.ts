@@ -136,10 +136,15 @@ async function importMemories(inputFile: string) {
     process.exit(1);
   }
 
+  const exportData = readJsonFileWithBom<any>(inputFile);
+  const lists = IMPORT_KINDS.map(kind => exportData?.[kind]).filter(rows => rows !== undefined);
+  if (!lists.length || !lists.every(Array.isArray)) {
+    throw new TypeError('Expected one memory export with arrays of sessions, summaries, observations or prompts.');
+  }
+
   const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
   const baseUrl = normalizeWorkerBaseUrl(settings.CLAUDE_MEM_WORKER_URL)
     || `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`;
-  const exportData = readJsonFileWithBom<any>(inputFile);
 
   console.log(`📦 Import file: ${inputFile}`);
   console.log(`📅 Exported: ${exportData.exportedAt}`);
@@ -198,7 +203,7 @@ async function importMemories(inputFile: string) {
 }
 
 const args = process.argv.slice(2);
-if (args.length < 1) {
+if (args.length !== 1) {
   console.error('Usage: npx tsx scripts/import-memories.ts <input-file>');
   console.error('Example: npx tsx scripts/import-memories.ts windows-memories.json');
   process.exit(1);
