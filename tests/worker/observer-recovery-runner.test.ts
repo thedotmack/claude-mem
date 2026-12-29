@@ -374,8 +374,9 @@ describe('ObserverRecoveryRunner', () => {
       protected override async query(...[, , , , budget]: Parameters<CodexProvider['query']>) {
         budget?.recordPaidSend();
         calls++;
-        return { content: `<observation><type>bugfix</type><title>Read build ${calls}</title>
-          <narrative>Reviewed build ${calls}.</narrative><facts><fact>Read the version file.</fact></facts>
+        // Reading the same version file in two projects can yield identical findings.
+        return { content: `<observation><type>bugfix</type><title>Read build version</title>
+          <narrative>Reviewed build version.</narrative><facts><fact>Read the version file.</fact></facts>
           <concepts><concept>problem-solution</concept></concepts></observation>` };
       }
     }
@@ -420,6 +421,10 @@ describe('ObserverRecoveryRunner', () => {
       if (!confirmed.ok) throw new Error(confirmed.code);
       expect(await waitTerminal(runner, confirmed.run.runId)).toMatchObject({ status: 'completed', paidSends: 1 });
       expect(saved()).toEqual([{ project: 'first' }, { project: 'renamed' }]);
+      expect(store.db.query(`SELECT t.tool_use_id, o.project FROM tool_uses t
+        JOIN observations o ON o.id = t.observation_id ORDER BY t.id`).all()).toEqual([
+        { tool_use_id: 'read-0', project: 'first' }, { tool_use_id: 'read-1', project: 'renamed' },
+      ]);
       expect(store.getSessionById(sessionDbId)?.project).toBe('current');
     } finally {
       await provider.close();
