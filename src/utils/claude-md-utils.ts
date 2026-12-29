@@ -4,7 +4,8 @@ import { randomUUID } from 'crypto';
 import path from 'path';
 import { logger } from './logger.js';
 import { ensureDirectoryExists, resolveSymlinkWriteTarget } from '../shared/atomic-json.js';
-import { formatDate, groupByDate } from '../shared/timeline-formatting.js';
+import { createTimelineDateFormatters, groupByDate } from '../shared/timeline-formatting.js';
+import { DATE_ONLY_PATTERN } from '../shared/local-date-bound.js';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { workerHttpRequest } from '../shared/worker-utils.js';
 import { paths } from '../shared/paths.js';
@@ -203,7 +204,7 @@ interface ParsedObservation {
   typeEmoji: string;
   title: string;
   tokens: string;
-  epoch: number; 
+  date: string | number;
 }
 
 export function formatTimelineForClaudeMd(timelineText: string): string {
@@ -215,7 +216,7 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
 
   const observations: ParsedObservation[] = [];
   let lastTimeStr = '';
-  let currentDate: Date | null = null;
+  let currentDate: string | number | undefined;
   let hasWorkColumn: boolean | undefined;
 
   for (const line of apiLines) {
@@ -224,7 +225,10 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
       const dateStr = dateMatch[1].trim();
       const parsedDate = new Date(dateStr);
       if (!isNaN(parsedDate.getTime())) {
-        currentDate = parsedDate;
+        // The by-file fallback prints both the ISO day and the clock in UTC.
+        // Keep that day even if local formatting is available again here.
+        const utcDay = DATE_ONLY_PATTERN.test(dateStr) && parsedDate.toISOString().startsWith(dateStr);
+        currentDate = utcDay ? dateStr : parsedDate.getTime();
       }
       continue;
     }
@@ -252,17 +256,15 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
         lastTimeStr = time;
       }
 
-      const baseDate = currentDate ? new Date(currentDate) : new Date();
+      let date = currentDate ?? Date.now();
       const timeParts = time.match(/(\d+):(\d+)\s*(AM|PM)/i);
-      let epoch = baseDate.getTime();
-      if (timeParts) {
+      if (timeParts && typeof date === 'number') {
         let hours = parseInt(timeParts[1], 10);
         const minutes = parseInt(timeParts[2], 10);
         const isPM = timeParts[3].toUpperCase() === 'PM';
         if (isPM && hours !== 12) hours += 12;
         if (!isPM && hours === 12) hours = 0;
-        baseDate.setHours(hours, minutes, 0, 0);
-        epoch = baseDate.getTime();
+        date = new Date(date).setHours(hours, minutes, 0, 0);
       }
 
       observations.push({
@@ -271,7 +273,7 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
         typeEmoji: typeEmoji.trim(),
         title: title.trim(),
         tokens: tokens.trim(),
-        epoch
+        date
       });
     }
   }
@@ -281,7 +283,11 @@ export function formatTimelineForClaudeMd(timelineText: string): string {
   }
 
   // Same newest-first day order the by-file route renders; rows inside a day keep the route's order.
-  const byDate = groupByDate(observations, obs => new Date(obs.epoch).toISOString(), { order: 'desc' });
+  const { formatDate } = createTimelineDateFormatters();
+  const byDate = groupByDate(observations, obs => obs.date, {
+    order: 'desc',
+    formatDate: date => typeof date === 'string' ? date : formatDate(date),
+  });
 
   for (const [day, dayObs] of byDate) {
     lines.push(`### ${day}`);
