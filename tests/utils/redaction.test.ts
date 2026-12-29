@@ -119,6 +119,20 @@ describe('redactSensitive built-in patterns', () => {
     expect(Object.keys(result.counts)).toEqual(['slack_token']);
   });
 
+  it('redacts the token and the cookie of a Slack browser session', () => {
+    const token = 'xo' + 'xc-123456789012-123456789012-1234567890123-' + '0a1b2c3d'.repeat(8);
+    const cookie = 'xo' + 'xd-' + 'Qm9iMTIz'.repeat(8) + '%2B' + 'aB3/'.repeat(8) + '%3D';
+    const marker = "<redacted type='slack_token'/>";
+    for (const [input, expected] of [
+      [`SLACK_MCP_XOXC_TOKEN=${token} tail`, `SLACK_MCP_XOXC_TOKEN=${marker} tail`],
+      [`SLACK_MCP_XOXD_TOKEN=${cookie} tail`, `SLACK_MCP_XOXD_TOKEN=${marker} tail`],
+      [`{"xoxc":"${token}","xoxd":"${cookie}"}`, `{"xoxc":"${marker}","xoxd":"${marker}"}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['xoxc-token', 'xoxd-cookie']) expect(redactSensitive(text, cfg).redacted).toBe(text);
+  });
+
   it('redacts a Telegram bot token on its own and in a Bot API URL', () => {
     const token = '123456789' + ':AA' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ-_01234';
     const marker = "<redacted type='telegram_bot_token'/>";
