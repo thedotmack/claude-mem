@@ -7,6 +7,7 @@ import * as realRuntimeSelector from '../../src/services/hooks/runtime-selector.
 import { OBSERVER_HEALTH_FILENAME } from '../../src/shared/observer-health.js';
 import { recordQuotaExhausted, resetQuotaCooldownsForTesting } from '../../src/shared/quota-cooldown.js';
 import '../../src/services/worker/provider-dispatch.js';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { paths } from '../../src/shared/paths.js';
 import { SYNC_HEALTH_FILENAME } from '../../src/shared/sync-health.js';
 
@@ -326,6 +327,8 @@ describe('session-start context from the shared store', () => {
   });
 
   it('never consults the store in worker runtime', async () => {
+    // An earlier test file in the same run can leave a database without these tables.
+    new SessionStore(paths.database()).close();
     runtimeStub = { runtime: 'worker' };
     await generateContextWithStats(input);
     expect(contextCalls).toHaveLength(0);
