@@ -172,6 +172,31 @@ runtime.main()
         with closing(indexer.db()) as c:
             self.assertNotIn(str(skipped), main.roots(c))
 
+    def test_history_counts_literal_git_paths_in_the_commit_week(self):
+        repo = self.root / "work" / "history"
+        with patch.dict(os.environ, GIT_COMMITTER_DATE="2025-01-01T12:00:00Z"):
+            init_git(
+                repo,
+                {
+                    "\nintro.md": "",
+                    "@@1234567890": "",
+                    "docs/编程/a.md": "",
+                    "docs/编程/b.md": "",
+                    "notes/草稿.md": "",
+                },
+            )
+        self.assertEqual(
+            indexer.history(repo, ("草稿.md",)),
+            {
+                "2025-W01": {
+                    "#commits": 1,
+                    "\nintro.md": 1,
+                    "@@1234567890": 1,
+                    "docs/编程": 2,
+                }
+            },
+        )
+
     def test_index_recall_seen_dedup_privacy_and_refresh_cleanup(self):
         repo = self.root / "work" / "demo"
         init_git(
