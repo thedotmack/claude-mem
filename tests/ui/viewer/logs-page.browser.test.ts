@@ -366,6 +366,8 @@ const shownMessages = `[...document.querySelectorAll('.mem-log-message')].map(me
         delete document.execCommand;
       }
     })()`)).toEqual([true, true, true]);
+    await page.settle();
+    expect(await page.evaluate(`document.querySelector('.mem-log-row--open .copy-button').textContent`)).toBe('Copied');
 
     // "Filter" opens the component and alignment filters under the first row; narrowing them shows on the button.
     await page.evaluate(`document.querySelector('.mem-logs-filter').click()`);
