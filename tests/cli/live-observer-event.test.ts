@@ -9,6 +9,7 @@ import { HookSpool } from '../../src/shared/hook-spool.js';
 import { readObserverLoss } from '../../src/shared/observer-loss.js';
 import { spoolHookEvent, settleHookSpoolNudges } from '../../src/cli/spool-hook-event.js';
 import { parseHandoffTimeoutMs } from '../../src/cli/live-observer-event.js';
+import { defaultLiveObserverHandoffTimeoutMs, LIVE_OBSERVER_HANDOFF_TIMEOUT_MS } from '../../src/shared/live-observer-handoff.js';
 
 let dir: string;
 let previous: string | undefined;
@@ -181,7 +182,7 @@ describe('live observation handoff', () => {
     expect(post.mock.calls[0][1]?.idleTimeoutMs).toBe(600);
   });
 
-  it('falls back to 250ms when CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS is unconfigured or invalid', async () => {
+  it('falls back to the platform default when CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS is unconfigured or invalid', async () => {
     const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('{}'));
     spyOn(settings, 'loadFromFileOnce').mockReturnValue({
       CLAUDE_MEM_HOOK_SPOOL_TRANSPORT: '',
@@ -191,7 +192,13 @@ describe('live observation handoff', () => {
     spoolHookEvent('observation', { contentSessionId: 's', platformSource: 'claude', toolName: 'Read' });
     await settleHookSpoolNudges();
     expect(post).toHaveBeenCalledTimes(1);
-    expect(post.mock.calls[0][1]?.timeoutMs).toBe(250);
+    expect(post.mock.calls[0][1]?.timeoutMs).toBe(LIVE_OBSERVER_HANDOFF_TIMEOUT_MS);
+  });
+
+  it('uses a longer default handoff window on Windows', () => {
+    expect(defaultLiveObserverHandoffTimeoutMs('win32')).toBe(1000);
+    expect(defaultLiveObserverHandoffTimeoutMs('darwin')).toBe(250);
+    expect(defaultLiveObserverHandoffTimeoutMs('linux')).toBe(250);
   });
 
   it('cuts a handoff timeout above 14000 ms to 14000, and reads only whole milliseconds', () => {
@@ -200,6 +207,6 @@ describe('live observation handoff', () => {
     expect(parseHandoffTimeoutMs('120000')).toBe(14000);
     expect(parseHandoffTimeoutMs('14000')).toBe(14000);
     expect(parseHandoffTimeoutMs('600')).toBe(600);
-    for (const value of ['250ms', '1.5', '-5', '0', '', undefined]) expect(parseHandoffTimeoutMs(value)).toBe(250);
+    for (const value of ['250ms', '1.5', '-5', '0', '', undefined]) expect(parseHandoffTimeoutMs(value)).toBe(LIVE_OBSERVER_HANDOFF_TIMEOUT_MS);
   });
 });

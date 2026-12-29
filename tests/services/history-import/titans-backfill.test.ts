@@ -119,7 +119,7 @@ test('reads the entire archive across pages and preserves the middle of a long r
 });
 
 // #8430: the count after the first finished session kept the worker from answering health checks.
-// #8430: one live handoff takes several turns of the event loop and has 250 ms for all of them.
+// #8430: one live handoff takes several turns of the event loop and has a short default window.
 const EVENT_LOOP_TURNS = 8;
 async function slowestHandoffDuring(scan: Promise<unknown>) {
   let scanning = true;

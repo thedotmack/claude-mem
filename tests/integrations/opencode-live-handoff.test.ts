@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCore, type ClaudeMemCore } from '../../src/integrations/opencode-plugin/core.js';
+import { LIVE_OBSERVER_HANDOFF_TIMEOUT_MS } from '../../src/shared/live-observer-handoff.js';
 
 const refusal = () => Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
 
@@ -65,7 +66,7 @@ test('an outage never replays old OpenCode observations or summaries after recov
   }
 });
 
-test('a live request uses the 250ms handoff budget and releases its response body', async () => {
+test('a live request uses the default handoff budget and releases its response body', async () => {
   const originalFetch = globalThis.fetch;
   const originalWarn = console.warn;
   let cancelled = false;
@@ -80,8 +81,8 @@ test('a live request uses the 250ms handoff budget and releases its response bod
     await core.captureTool({ tool: 'read', sessionID: 'bounded', output: 'result' });
     assert.equal(cancelled, true, 'capture does not retain an unread response stream');
     assert.ok(signal);
-    await new Promise(resolve => setTimeout(resolve, 350));
-    assert.equal(signal.aborted, true, 'live transport deadline remains 250ms');
+    await new Promise(resolve => setTimeout(resolve, LIVE_OBSERVER_HANDOFF_TIMEOUT_MS + 100));
+    assert.equal(signal.aborted, true, 'live transport deadline matches the default handoff budget');
   } finally {
     globalThis.fetch = originalFetch;
     console.warn = originalWarn;

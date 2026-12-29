@@ -1,5 +1,6 @@
-/** Work this long, then rest. One live handoff has 250 ms (LIVE_OBSERVER_HANDOFF_TIMEOUT_MS)
- * and needs several turns of the event loop, so each turn has to be far shorter than that. */
+/** Work this long, then rest. One live handoff has a short default budget
+ * (LIVE_OBSERVER_HANDOFF_TIMEOUT_MS) and needs several turns of the event loop, so each turn
+ * has to be far shorter than that. */
 const WORK_MS = 10;
 /** The rest matches the work, so live capture gets half the thread. It is capped because the
  * time since the last rest can include a model call, which already left the thread free. */

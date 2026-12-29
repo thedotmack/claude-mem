@@ -8,6 +8,7 @@ import { getDefaultServerPort, getDefaultWorkerPort } from '../../src/shared/ins
 import { readFlatSettings } from '../../src/npx-cli/utils/settings.js';
 import { isTranscriptArchiveEnabled } from '../../src/shared/archived-turn.js';
 import { SETTING_KEYS } from '../../src/shared/settings-schema.js';
+import { defaultLiveObserverHandoffTimeoutMs } from '../../src/shared/live-observer-handoff.js';
 
 /** Run `run` and collect every console.warn line it printed (the migration log channel). */
 function captureWarnings<T>(run: () => T): { value: T; warnings: string[] } {
@@ -1229,6 +1230,36 @@ describe('SettingsDefaultsManager', () => {
       });
     });
 
+    // Windows hook start-up and worker connect need a longer live-handoff
+    // window than POSIX. Installs seeded with the old 250 ms default hold it on
+    // disk, so it needs one move on the platforms whose default changed.
+    describe('handoff timeout default migration', () => {
+      const KEY = 'CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS';
+      const LEGACY = '250';
+      const CURRENT = SettingsDefaultsManager.getAllDefaults()[KEY];
+
+      it('ships the platform handoff default', () => {
+        expect(CURRENT).toBe(String(defaultLiveObserverHandoffTimeoutMs()));
+      });
+
+      it('moves the seeded 250 ms value only where the default changed', () => {
+        writeFileSync(settingsPath, JSON.stringify({ [KEY]: LEGACY }));
+
+        const first = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath, false));
+
+        expect(first.value[KEY]).toBe(CURRENT);
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))[KEY]).toBe(CURRENT);
+        if (CURRENT === LEGACY) {
+          expect(first.warnings.some((line) => line.includes(KEY))).toBe(false);
+          return;
+        }
+        expect(first.warnings.filter((line) => line.includes(KEY))).toHaveLength(1);
+        const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath, false));
+        expect(second.value[KEY]).toBe(CURRENT);
+        expect(second.warnings.some((line) => line.includes(KEY))).toBe(false);
+      });
+    });
+
     // Secret redaction became on by default. Installs seeded while it was off
     // hold 'false', so they need one move; a 'false' saved afterwards stays.
     describe('redaction default-on migration', () => {
@@ -1580,8 +1611,8 @@ describe('SettingsDefaultsManager', () => {
       expect(defaults.CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS).toBe('');
     });
 
-    it('CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS defaults to 250ms', () => {
-      expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS).toBe('250');
+    it('CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS defaults to the platform handoff timeout', () => {
+      expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS).toBe(String(defaultLiveObserverHandoffTimeoutMs()));
     });
 
     it('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS defaults to empty (off)', () => {

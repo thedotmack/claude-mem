@@ -3,6 +3,7 @@ import { readFileSync, existsSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
 import { homedir, hostname } from 'os';
 import { HOOK_TIMEOUTS, defaultSessionInitRequestTimeoutMs, getTimeout } from './hook-constants.js';
+import { defaultLiveObserverHandoffTimeoutMs } from './live-observer-handoff.js';
 import { parseEnv } from 'util';
 import { DEFAULT_API_AGENT_LIMITS } from './api-agent-limits.js';
 import { parseJsonWithBom, stripUtf8Bom, writeJsonFileAtomic } from './atomic-json.js';
@@ -152,9 +153,10 @@ export const DEFAULT_LLM_TIMEOUT_MS = 180_000;
 
 /**
  * A shipped default that changed after installs had seeded the old one: two
- * per-request deadlines (below), the image capture switch and the observer
- * generation budget. Every settings.json seeded while 30000 was the default
- * holds it on disk, and persisted values win over DEFAULTS, so a raise could
+ * per-request deadlines (below), the image capture switch, the observer
+ * generation budget and the Windows hook handoff timeout. Every settings.json
+ * seeded while 30000 was the default holds it on disk, and persisted values
+ * win over DEFAULTS, so a raise could
  * never reach those installs. The move rewrites the exact string the seeders
  * wrote; any other value, including a hand-written number, is a deliberate
  * choice and is left untouched.
@@ -172,7 +174,8 @@ interface ChangedShippedDefault {
     | 'CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS'
     | 'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED'
     | 'CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS'
-    | 'CLAUDE_MEM_REDACT_ENABLED';
+    | 'CLAUDE_MEM_REDACT_ENABLED'
+    | 'CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS';
   /** The exact string the seeders wrote while it was the default. */
   legacy: string;
   /** Names this key's marker, so each move gets its own one chance. */
@@ -212,6 +215,9 @@ const CHANGED_SHIPPED_DEFAULTS: readonly ChangedShippedDefault[] = [
   // read-only load or a failed rewrite keeps the saved 'false', so the file
   // always says what the worker does.
   { key: 'CLAUDE_MEM_REDACT_ENABLED', legacy: 'false', markerTag: 'redaction-default-on-v1', unit: '', applyOnlyWhenSaved: true },
+  // Seeded '250' until Windows hook start-up needed the longer default. POSIX
+  // keeps 250, so the loop skips this entry where the default did not change.
+  { key: 'CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS', legacy: '250', markerTag: 'hook-handoff-timeout-windows-v1', unit: 'ms', applyOnlyWhenSaved: false },
 ];
 
 // Present ⇔ this settings file has had its one chance at the move for that key.
@@ -690,7 +696,7 @@ export class SettingsDefaultsManager {
                                 // https://37700.host.<user>.<domain>). Empty => localhost.
     CLAUDE_MEM_API_TIMEOUT_MS: String(getTimeout(HOOK_TIMEOUTS.API_REQUEST)),
     CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS: String(defaultSessionInitRequestTimeoutMs()),  // 10s; 7s on Windows, whose hook start-up the budget never sees
-    CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS: '250',
+    CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS: String(defaultLiveObserverHandoffTimeoutMs()),
     // Worker idle exit (opt-in; minimum 60): after this many seconds with no
     // session activity, no queued work, no open or recent requests and no AI
     // interaction, the worker shuts itself down through the graceful stop
@@ -1345,6 +1351,8 @@ export class SettingsDefaultsManager {
 
       for (const raised of CHANGED_SHIPPED_DEFAULTS) {
         if (existsSync(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
+        // A default that did not change on this platform has nothing to move.
+        if (this.DEFAULTS[raised.key] === raised.legacy) continue;
         if (flatSettings[raised.key] !== raised.legacy) {
           if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
           continue;

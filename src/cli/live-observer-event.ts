@@ -12,7 +12,8 @@ export { LIVE_OBSERVER_HANDOFF_TIMEOUT_MS };
 const handoffs = new Set<Promise<void>>();
 
 /**
- * CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS as a whole number of milliseconds, else the 250 ms default. The hook waits for
+ * CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS as a whole number of milliseconds, else the platform
+ * default (250 ms on POSIX, 1000 ms on Windows). The hook waits for
  * the handoff before it exits. Codex PostToolUse additionally clamps it to the remaining host budget.
  * The ceiling is HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX (14000), the same one CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS
  * has: it keeps a process-exit margin under Claude Code's 15 s hook timeout.
