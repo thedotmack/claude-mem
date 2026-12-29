@@ -1302,7 +1302,7 @@ async function onSessionEnd(input) {
 async function cliSearch(args) {
   const limitIx = args.indexOf('--limit');
   const limit = limitIx > -1 ? Number(args[limitIx + 1]) || 20 : 20;
-  const query = args.filter((a, i) => a !== '--limit' && i !== limitIx + 1).join(' ').trim();
+  const query = args.filter((a, i) => limitIx === -1 || (i !== limitIx && i !== limitIx + 1)).join(' ').trim();
   if (!CFG.apiKey) { console.log('claude-mem: no API key configured (config.json apiKey or CMEM_API_KEY).'); return; }
   if (!query) { console.log('usage: cmem-hook.mjs search "query" [--limit N]'); return; }
   const text = await mcpSearch(query, limit);
