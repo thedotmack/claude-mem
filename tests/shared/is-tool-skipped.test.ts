@@ -35,4 +35,24 @@ describe('isToolSkipped (CLAUDE_MEM_SKIP_TOOLS)', () => {
     expect(isToolSkipped('Bash', 'shell', 42 as never)).toBe(false);
     expect(isToolSkipped('Bash', 'bash', 42 as never)).toBe(true);
   });
+
+  it('honours the JSON array form a hand-edited settings.json can carry', () => {
+    expect(isToolSkipped('read', ['Read', ' Bash '])).toBe(true);
+    expect(isToolSkipped('Bash', ['Read,Bash'])).toBe(true);
+    expect(isToolSkipped('Edit', ['Read', 'Bash'])).toBe(false);
+    expect(isToolSkipped('apply_patch', ['patch'], 'patch')).toBe(true);
+  });
+
+  it('skips nothing instead of throwing on a malformed setting', () => {
+    expect(isToolSkipped('Read', ['Read', 42, null])).toBe(true);
+    expect(isToolSkipped('Read', 42)).toBe(false);
+    expect(isToolSkipped('Read', true)).toBe(false);
+    expect(isToolSkipped('Read', { Read: true })).toBe(false);
+    expect(isToolSkipped('Read', null)).toBe(false);
+  });
+
+  it('ignores a non-string tool name from a host envelope', () => {
+    expect(isToolSkipped(42 as never, 'Read')).toBe(false);
+    expect(isToolSkipped(undefined as never, ['Read'])).toBe(false);
+  });
 });
