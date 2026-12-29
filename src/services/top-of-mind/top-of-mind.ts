@@ -826,8 +826,8 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
   const narrative = input.narrative === undefined ? existing?.narrative ?? null : nullable(input.narrative, TOP_OF_MIND_NARRATIVE_MAX_CHARS);
   const setBy = input.setBy ?? 'agent';
   const nextTarget = target ?? existing?.observation ?? null;
-  const nextNode = node ?? existing?.node ?? null;
-  const nextTitle = title ?? existing?.title ?? null;
+  const nextNode = input.node === undefined ? existing?.node ?? null : node;
+  const nextTitle = input.title === undefined ? existing?.title ?? null : title;
   const importStamp = input.importStamp === undefined ? existing?.importStamp ?? null : input.importStamp;
   const repeat = existing !== null && existing.status === 'on' && status === 'on' && input.event !== 'mark';
   const event: TopOfMindObservationEvent = repeat ? input.event === 'correction' ? 'correction' : 'repeat' : 'mark';

@@ -127,6 +127,50 @@ describe('importTopOfMindGraph', () => {
     expect(loop).toMatchObject({ ok: false, error: expect.stringContaining('loop') });
     expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', text: 'x', parent: 'a' }], rules: [] }).ok).toBe(false);
   });
+
+  it('clears a removed node title and detached rule node on re-import, and writes nothing on a third import', () => {
+    const initial: TopOfMindGraph = {
+      graph: 'g', version: 1,
+      nodes: [{ key: 'deploy', title: 'Ship release', text: 'Run the release checklist' }],
+      rules: [{ key: 'rule/ci', node: 'deploy', text: 'Wait for CI before merging' }],
+    };
+    expect(importTopOfMindGraph(store, initial, { nowEpoch: NOW })).toEqual({ added: 2, updated: 0, unchanged: 0, turnedOff: 0 });
+
+    const cleared: TopOfMindGraph = {
+      graph: 'g', version: 1,
+      nodes: [{ key: 'deploy', text: 'Run the release checklist' }],
+      rules: [{ key: 'rule/ci', node: null, text: 'Wait for CI before merging' }],
+    };
+    expect(importTopOfMindGraph(store, cleared, { nowEpoch: NOW + 1000 })).toEqual({ added: 0, updated: 2, unchanged: 0, turnedOff: 0 });
+    const items = readTopOfMind(store.db, 'device-a').items;
+    expect(items.find(item => item.kind === 'how')?.title).toBeNull();
+    expect(items.find(item => item.kind === 'rule')?.node).toBeNull();
+
+    const before = observationCount();
+    expect(importTopOfMindGraph(store, cleared, { nowEpoch: NOW + 2000 })).toEqual({ added: 0, updated: 0, unchanged: 2, turnedOff: 0 });
+    expect(observationCount()).toBe(before);
+  });
+
+  it('clears title and rule node on explicit null or empty title while preserving them when omitted', () => {
+    const byKind = (kind: 'how' | 'rule') => readTopOfMind(store.db, 'device-a').items.find(item => item.kind === kind)!;
+
+    expect(markTopOfMind(store, { kind: 'how', node: 'deploy', title: 'Ship release', text: 'Run the checklist' }, NOW).ok).toBe(true);
+    expect(markTopOfMind(store, { kind: 'how', node: 'deploy', text: 'Run the checklist' }, NOW + 1000).ok).toBe(true);
+    expect(byKind('how').title).toBe('Ship release');
+    expect(markTopOfMind(store, { kind: 'how', node: 'deploy', title: null, text: 'Run the checklist' }, NOW + 2000).ok).toBe(true);
+    expect(byKind('how').title).toBeNull();
+    expect(markTopOfMind(store, { kind: 'how', node: 'deploy', title: 'Ship release', text: 'Run the checklist' }, NOW + 3000).ok).toBe(true);
+    expect(markTopOfMind(store, { kind: 'how', node: 'deploy', title: '', text: 'Run the checklist' }, NOW + 4000).ok).toBe(true);
+    expect(byKind('how').title).toBeNull();
+
+    expect(markTopOfMind(store, { kind: 'rule', key: 'rule/ci', node: 'deploy', text: 'Wait for CI' }, NOW).ok).toBe(true);
+    expect(markTopOfMind(store, { kind: 'rule', key: 'rule/ci', text: 'Wait for CI' }, NOW + 1000).ok).toBe(true);
+    expect(byKind('rule').node).toBe('deploy');
+    expect(markTopOfMind(store, { kind: 'rule', key: 'rule/ci', node: null, text: 'Wait for CI' }, NOW + 2000).ok).toBe(true);
+    expect(byKind('rule').node).toBeNull();
+
+    expect(markTopOfMind(store, { kind: 'how', node: null, text: 'No node' }, NOW + 3000).ok).toBe(false);
+  });
 });
 
 describe('importTopOfMindGraph cleans what it saves', () => {
