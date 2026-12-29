@@ -81,3 +81,25 @@ test('keeps receiver-prefix methods ahead of text hints in capped results', asyn
   expect(broad.matchingSymbols.some(symbol => symbol.symbolName === 'LookupHint')).toBe(true);
   expect(broad.matchingSymbols.some(symbol => symbol.symbolName.startsWith('Other.'))).toBe(false);
 }, 120000);
+
+const genericRoot = mkdtempSync(join(tmpdir(), 'cm-go-generic-receiver-'));
+afterAll(() => rmSync(genericRoot, { recursive: true, force: true }));
+writeFileSync(join(genericRoot, 'types.go'), `package owned
+type FileStore struct{}
+type Store[T any] struct{}`);
+writeFileSync(join(genericRoot, 'methods.go'), `package owned
+func (FileStore) Reset() {}
+func (s Store[T]) Reset() {}
+func (s *Store[T]) Save() {}`);
+
+test('finds generic Go methods by the plain receiver prefix', async () => {
+  const result = await searchCodebase(genericRoot, 'Store.', { maxResults: 2 });
+  expect(result.matchingSymbols.map(s => s.symbolName).sort()).toEqual(['Store[T].Reset', 'Store[T].Save']);
+}, 120000);
+
+test('ranks the requested generic Go receiver ahead of a similar name', async () => {
+  for (const query of ['Store.Reset', 'store.res', 'Store[T].Reset']) {
+    const result = await searchCodebase(genericRoot, query, { filePattern: 'methods.go', maxResults: 1 });
+    expect(result.matchingSymbols[0]?.symbolName).toBe('Store[T].Reset');
+  }
+}, 120000);
