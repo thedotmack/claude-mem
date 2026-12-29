@@ -3,7 +3,7 @@
 import { PEOPLE, parts, readChoices, readMe } from './core.mjs';
 
 // me.md's headings, by the part of menu.json they belong to. A heading that isn't here can't go on the public page.
-const HEADINGS = [[/food|drink|cook/i, 'Food and drink'], [/music|book|show|game|movie|podcast|art\b/i, 'Music, books, shows, games, art'], [/how i like|things i do|habit/i, 'How you like things done'], [/style|design|clothes|products|things i own/i, 'Style and things'], [/place|trip|travel/i, 'Places and trips'], [/work|project/i, 'Work and projects'], [/pet/i, 'Pets'], [/joke|saying/i, 'Jokes and sayings'], [/learn|lesson/i, 'Learning']];
+const HEADINGS = [[/food|drink|cook/i, 'Food and drink'], [/music|book|\bshows?\b|game|movie|podcast|\barts?\b/i, 'Music, books, shows, games, art'], [/how i like|things i do|habit/i, 'How you like things done'], [/style|design|clothes|products|things i own/i, 'Style and things'], [/\bplaces?\b|\b(?:road)?trips?\b|travel/i, 'Places and trips'], [/\bwork(?!-?outs?\b)|project/i, 'Work and projects'], [/\bpets?\b/i, 'Pets'], [/joke|saying/i, 'Jokes and sayings'], [/learn|lesson/i, 'Learning']];
 export const partOf = heading => HEADINGS.find(([re]) => re.test(heading))?.[1] ?? null;
 
 /** The parts a story touches: what the skill wrote in `parts`, and Family or Friends when someone from there is in it. */

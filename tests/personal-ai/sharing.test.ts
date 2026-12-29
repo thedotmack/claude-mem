@@ -7,6 +7,8 @@ import { draft, finished, hasSecret, heads } from '../../plugin/ui/personal-ai/c
 import { readSharing, readState, startFolder, writeSharing } from '../../src/services/personal-ai/folder.js';
 import { createPersonalAiService, PERSONAL_AI_MENU } from '../../src/services/personal-ai/service.js';
 import { createSharing, refOf, type Live } from '../../src/services/personal-ai/sharing.js';
+// @ts-expect-error a page script, with no types of its own
+import { partOf } from '../../plugin/ui/personal-ai/share-rules.mjs';
 
 const ME = `# Me
 
@@ -146,6 +148,10 @@ describe('a story that is up', () => {
 });
 
 describe('a like on the page', () => {
+  it('belongs to a part by the words of its heading, not by letters inside a word', () => {
+    for (const [heading, part] of [['Work', 'Work and projects'], ['Working life', 'Work and projects'], ['Workplace', 'Work and projects'], ['TV shows', 'Music, books, shows, games, art'], ['Art', 'Music, books, shows, games, art'], ['Places', 'Places and trips'], ['Road trips', 'Places and trips'], ['Roadtrips', 'Places and trips'], ['Pets', 'Pets'], ['Pet names', 'Pets']]) expect(partOf(heading)).toBe(part);
+    for (const heading of ['Workouts', 'Work-outs', 'Networking', 'Smart home', 'Heart', 'Showers', 'Competitions', 'Hip replacement', 'Placebo']) expect(partOf(heading)).toBeNull();
+  });
   it('starts off, and comes off with its switch or its lock', async () => {
     const sharing = make(), page = [{ title: 'Food', name: 'Plum jam', id: 'plum-jam' }], shelf = () => { up.shelves = [{ title: 'Food', items: [{ name: 'Plum jam', now: 'still true.' }] }]; };
     expect((await sharing.look())!.likes).toEqual({});
