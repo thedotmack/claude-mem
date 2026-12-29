@@ -977,6 +977,13 @@ function hubUrlForLog(raw: string): { scheme: string | null; host: string | null
   }
 }
 
+interface HubStatusProbeResult {
+  reachable: boolean;
+  error: Error | null;
+  authFailure: SyncAuthFailure | null;
+  syncMode: string | null;
+}
+
 export class CloudSync {
   readonly recovery: SyncRecovery;
   private readonly db: Database;
@@ -1002,9 +1009,8 @@ export class CloudSync {
   private readonly contentBatchSize: number;
   private readonly requestTimeoutMs: number;
   private readonly statusTimeoutMs: number;
-  private statusProbePromise: Promise<void> | null = null;
-  private statusProbeAuthFailure: SyncAuthFailure | null = null;
-  private statusProbeSyncMode: string | null = null;
+  private statusProbePromise: Promise<HubStatusProbeResult> | null = null;
+  private contentKindsCheckedAt: number | null = null;
   private historyScopeCache: { at: number; count: number | null } | null = null;
   private historyScopeReader: SyncHistoryScopeReader | null = null;
   private historyScopePending: Promise<number | null> | null = null;
@@ -1314,13 +1320,19 @@ export class CloudSync {
       this.discardPrivatePromptRetries();
       let backfillPageSelected = false;
       let backfillMadeProgress = false;
+      let capabilityProbeError: Error | null = null;
       do {
         this.flushAgainRequested = false;
+        capabilityProbeError = null;
         // One status GET learns which kinds this hub accepts (hubAcceptsKind)
         // before anything work_state is sent, saved snapshots included.
         if ((this.hasPendingWorkState() || this.hasWaitingTopOfMindObservations()) && this.shouldProbeContentKinds()) {
-          await this.probeHubStatus();
+          const probe = await this.probeHubStatus();
           if (this.stopped) return;
+          if (this.authFailure) return;
+          // The kinds every hub accepts still drain below, so a broken status
+          // route alone never holds them back. The flush then fails and retries.
+          capabilityProbeError = probe.error;
         }
         let progressed: boolean;
         do {
@@ -1342,6 +1354,7 @@ export class CloudSync {
         } while (progressed && !this.stopped);
       } while (this.flushAgainRequested && !this.stopped);
       if (this.stopped) return; // shutdown mid-flush — skip success bookkeeping
+      if (capabilityProbeError) throw capabilityProbeError;
       this.lastFlushAt = Date.now();
       this.lastError = null;
       this.recordFlushSuccess();
@@ -1538,8 +1551,8 @@ export class CloudSync {
    * is pending (hasPendingWorkState).
    */
   private shouldProbeContentKinds(): boolean {
-    if (this.hubStatus.contentKinds === null) return true;
-    return Date.now() - (this.hubStatus.checkedAt ?? 0) >= this.contentKindsReprobeMs;
+    if (this.hubStatus.contentKinds === null || this.contentKindsCheckedAt === null) return true;
+    return Date.now() - this.contentKindsCheckedAt >= this.contentKindsReprobeMs;
   }
 
   /**
@@ -1606,7 +1619,9 @@ export class CloudSync {
   private scheduleContentKindsRecheck(): void {
     if (this.stopped || this.debounceTimer || this.retryTimer
       || !(this.hasPendingWorkState() || this.hasWaitingTopOfMindObservations())) return;
-    const sinceCheckMs = Date.now() - (this.hubStatus.checkedAt ?? 0);
+    const sinceCheckMs = this.contentKindsCheckedAt === null
+      ? this.contentKindsReprobeMs
+      : Date.now() - this.contentKindsCheckedAt;
     this.armFlushTimer(Math.max(this.contentKindsReprobeMs - sinceCheckMs, 0));
   }
 
@@ -1621,22 +1636,24 @@ export class CloudSync {
     this.debounceTimer = timer;
   }
 
-  private async probeHubStatus(recover = true): Promise<void> {
+  private async probeHubStatus(recover = true): Promise<HubStatusProbeResult> {
     if (!this.statusProbePromise) {
       this.statusProbePromise = this.runHubStatusProbe().finally(() => {
         this.statusProbePromise = null;
       });
     }
-    await this.statusProbePromise;
+    const result = await this.statusProbePromise;
     // The public status route is observational. Lifecycle callers own recovery.
-    if (recover) {
-      if (this.statusProbeSyncMode !== null || this.hubStatus.reachable) this.emitSyncMode(this.statusProbeSyncMode);
-      if (this.hubStatus.reachable) this.exitAuthPause();
-      else if (this.statusProbeAuthFailure) {
-        this.enterAuthPause(this.statusProbeAuthFailure);
-        if (!this.retryTimer) this.scheduleRetry(this.authRetryMs);
+    if (recover && !this.stopped) {
+      if (result.syncMode !== null || result.reachable) this.emitSyncMode(result.syncMode);
+      if (result.reachable) this.exitAuthPause();
+      else if (result.authFailure) {
+        this.lastError = result.authFailure.message;
+        this.enterAuthPause(result.authFailure, result.error ?? undefined);
+        this.scheduleRetry(this.authRetryMs);
       }
     }
+    return result;
   }
 
   /** Historical eligibility only; no row is marked or queued by this cached inventory. */
@@ -1652,10 +1669,9 @@ export class CloudSync {
     return this.historyScopePending;
   }
 
-  private async runHubStatusProbe(): Promise<void> {
+  private async runHubStatusProbe(): Promise<HubStatusProbeResult> {
     let checkedAt = Date.now();
-    this.statusProbeAuthFailure = null;
-    this.statusProbeSyncMode = null;
+    let syncMode: string | null = null;
     try {
       const signal = AbortSignal.timeout(this.statusTimeoutMs);
       const response = await this.fetchImpl(`${this.hubUrl}/v1/sync/status`, {
@@ -1671,7 +1687,7 @@ export class CloudSync {
         signal,
       });
       checkedAt = Date.now();
-      this.statusProbeSyncMode = response.headers.get('X-Sync-Mode');
+      syncMode = response.headers.get('X-Sync-Mode');
       if (!response.ok) {
         const rawBody = await readSyncErrorBody(response).catch(() => '');
         const body = rawBody.slice(0, 200);
@@ -1720,7 +1736,10 @@ export class CloudSync {
       const capabilities = Array.isArray(record.capabilities)
         ? record.capabilities.filter((value): value is string => typeof value === 'string')
         : [];
-      this.recordHubHoldsBackTopOfMindObservations(capabilities.includes(TOP_OF_MIND_OBSERVATIONS_CAPABILITY));
+      if (!this.stopped) {
+        this.recordHubHoldsBackTopOfMindObservations(capabilities.includes(TOP_OF_MIND_OBSERVATIONS_CAPABILITY));
+      }
+      this.contentKindsCheckedAt = checkedAt;
       this.hubStatus = {
         checkedAt,
         reachable: true,
@@ -1730,8 +1749,10 @@ export class CloudSync {
         contentKinds,
         error: null,
       };
+      return { reachable: true, error: null, authFailure: null, syncMode };
     } catch (error) {
-      if (error instanceof HubHttpError && error.authFailure) this.statusProbeAuthFailure = error.authFailure;
+      const err = error instanceof Error ? error : new Error(String(error));
+      const authFailure = err instanceof HubHttpError ? err.authFailure : null;
       const raw = error instanceof Error ? friendlySyncError(error.message) : String(error);
       const safe = this.token === '' ? raw : raw.split(this.token).join('[REDACTED]');
       this.hubStatus = {
@@ -1744,6 +1765,7 @@ export class CloudSync {
         contentKinds: this.hubStatus.contentKinds,
         error: safe,
       };
+      return { reachable: false, error: err, authFailure, syncMode };
     }
   }
 

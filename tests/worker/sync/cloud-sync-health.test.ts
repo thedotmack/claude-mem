@@ -4,7 +4,7 @@
 //  - #4086: an op the server rejects by name is quarantined after N rejections
 //    and the rest of the queue keeps draining
 
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, setSystemTime, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -27,6 +27,7 @@ import {
   type SyncHealthState,
 } from '../../../src/shared/sync-health.js';
 import { logger } from '../../../src/utils/logger.js';
+import { onContextInvalidation } from '../../../src/shared/context-invalidation.js';
 
 const ISO = '2026-09-26T00:00:00.000Z';
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -104,13 +105,14 @@ describe('sync-health helpers', () => {
 describe('CloudSync failure handling', () => {
   let tempDir: string;
   let db: Database;
+  let store: SessionStore;
   let healthPath: string;
 
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), 'claude-mem-sync-health-'));
     healthPath = join(tempDir, 'sync-health.json');
     db = new Database(':memory:');
-    new SessionStore(db);
+    store = new SessionStore(db);
     db.prepare(`
       INSERT INTO sdk_sessions (content_session_id, memory_session_id, project, started_at, started_at_epoch, status)
       VALUES ('sess-abc', 'mem-1', 'proj-x', ?, 1758844800000, 'active')
@@ -147,6 +149,8 @@ describe('CloudSync failure handling', () => {
       VALUES ('mem-1', 'proj-x', 'discovery', ?, 'Sub', '[]', 'N', '[]', '[]', '[]', 1, 0, ?, 1758844800000)
     `).run(title, ISO);
   }
+
+  const seedWorkState = (task = 'ship') => store.appendWorkStateEntry({ project: 'proj-x', listName: 'release', fields: { task } });
 
   function pendingObservations(): number {
     return (db.prepare('SELECT COUNT(*) AS n FROM observations WHERE synced_at IS NULL').get() as { n: number }).n;
@@ -385,5 +389,107 @@ describe('CloudSync failure handling', () => {
     const long = JSON.stringify({ error: 'x'.repeat(300), code: 'subscription_inactive' });
     const err = new HubHttpError('sync hub push', 403, long.slice(0, 200), null, long);
     expect(err.authFailure?.code).toBe('subscription_inactive');
+  });
+
+  it('preserves auth pause without pushing on 403 capability probes and keeps pause on 503 recheck', async () => {
+    const timers = spyOn(globalThis, 'setTimeout');
+    let healthWrites = 0;
+    const unsub = onContextInvalidation(e => { if (e.reason === 'sync-health') healthWrites++; });
+    try {
+      for (const withObs of [false, true]) {
+        const calls: string[] = []; let code = 403;
+        const sync = makeSync((async input => {
+          calls.push(String(input));
+          return code === 403 ? Response.json({ code: 'subscription_inactive' }, { status: 403 }) : new Response('down', { status: 503 });
+        }) as typeof fetch, { authRetryMs: 60_000 });
+        try {
+          seedWorkState(`ship-${withObs}`); if (withObs) seedObservation('ordinary');
+          timers.mockClear(); healthWrites = 0; await sync.flush();
+          expect(calls).toEqual(['https://hub.test/v1/sync/status']);
+          expect(healthWrites).toBe(1);
+          expect(sync.status()).toMatchObject({ authError: { code: 'subscription_inactive', status: 403 }, health: { state: 'auth_paused' }, lastError: expect.stringContaining('cmem.ai/account') });
+          expect(readSyncHealth(healthPath)).toMatchObject({ state: 'auth_paused', code: 'subscription_inactive' });
+          expect(timers.mock.calls.some(([, ms]) => Number(ms) >= 60_000)).toBe(true);
+          const before = timers.mock.calls.length; sync.notify(); expect(timers.mock.calls.length).toBe(before);
+          if (!withObs) {
+            code = 503; await sync.flush();
+            expect(sync.status()).toMatchObject({ health: { state: 'auth_paused', consecutiveFailures: 0 }, lastError: expect.stringContaining('cmem.ai/account') });
+          }
+        } finally { sync.stop(); }
+      }
+    } finally { unsub(); timers.mockRestore(); }
+  });
+
+  it('backs off on 503 capability probes and keeps hourly re-probes eligible after failure', async () => {
+    const timers = spyOn(globalThis, 'setTimeout');
+    let phase: 'fail' | 'old' | 'reprobeFail' | 'upgraded' = 'fail', probes = 0, seq = 0;
+    const sync = makeSync((async (input, init) => {
+      if (String(input).endsWith('/v1/sync/status')) {
+        probes++;
+        if (phase === 'fail' || phase === 'reprobeFail') return new Response('down', { status: 503, headers: { 'Retry-After': '120' } });
+        return Response.json({ protocol_version: 2, epoch: '1', head_seq: String(seq), projected_seq: String(seq), ...(phase === 'upgraded' ? { content_kinds: ['observation', 'summary', 'prompt', 'work_state'] } : {}) });
+      }
+      const res = ackAll(String(init?.body ?? ''), seq); seq = res.seq; return res.response;
+    }) as typeof fetch, { backoffInitialMs: 50, backoffMaxMs: 200 });
+    try {
+      seedWorkState(); timers.mockClear(); await sync.flush();
+      expect(sync.status()).toMatchObject({ lastFlushAt: null, health: { state: 'failing', consecutiveFailures: 1 } });
+      expect(readSyncHealth(healthPath)?.state).toBe('failing');
+      expect(timers.mock.calls.some(([, ms]) => Number(ms) >= 120_000 && Number(ms) < 3_600_000)).toBe(true);
+      phase = 'old'; await sync.flush();
+      expect(sync.status()).toMatchObject({ health: { state: 'ok' }, pending: { workState: 1 } });
+      setSystemTime(new Date(Date.now() + 61 * 60_000));
+      phase = 'reprobeFail'; await sync.flush();
+      expect(sync.status()).toMatchObject({ health: { state: 'failing' }, hub: { checkedAt: expect.any(Number) } });
+      phase = 'upgraded'; await sync.flush();
+      expect(probes).toBe(4); expect(sync.status()).toMatchObject({ health: { state: 'ok' }, pending: { workState: 0 } });
+    } finally { setSystemTime(); sync.stop(); timers.mockRestore(); }
+  });
+
+  it('still uploads ordinary memories when only the capability probe fails, then retries the probe', async () => {
+    const paths: string[] = [];
+    const sync = makeSync((async (input, init) => {
+      paths.push(new URL(String(input)).pathname);
+      if (String(input).endsWith('/v1/sync/status')) return new Response('down', { status: 503 });
+      return ackAll(String(init?.body ?? ''), 0).response;
+    }) as typeof fetch);
+    try {
+      seedWorkState(); seedObservation('ordinary');
+      await sync.flush();
+      expect(paths).toEqual(['/v1/sync/status', '/v1/sync/ops']);
+      expect(pendingObservations()).toBe(0);
+      expect(sync.status()).toMatchObject({ lastFlushAt: null, health: { state: 'failing', consecutiveFailures: 1 }, pending: { workState: 1 } });
+    } finally { sync.stop(); }
+  });
+
+  it('isolates observational and concurrent probes and skips mutations when stopped mid-probe', async () => {
+    const defer = () => { let release!: () => void; return { held: new Promise<void>(r => { release = r; }), release }; };
+    seedWorkState('race');
+    const solo = makeSync((async () => Response.json({ code: 'invalid_token' }, { status: 401 })) as typeof fetch);
+    try {
+      expect(await solo.statusWithHubProbe()).toMatchObject({ authError: null, lastError: null, health: { state: 'ok', consecutiveFailures: 0 }, hub: { reachable: false, checkedAt: expect.any(Number) } });
+      expect(readSyncHealth(healthPath)).toBeNull();
+    } finally { solo.stop(); }
+    for (const [status, expected] of [[403, 'auth_paused'], [503, 'failing']] as const) {
+      const { held, release } = defer(), modes: Array<string | null> = [];
+      let gets = 0, code = status, extra: Promise<unknown> | undefined;
+      const sync = makeSync((async () => {
+        if (++gets === 1) await held;
+        return code === 503 ? new Response('down', { status: 503, headers: { 'X-Sync-Mode': 'poll' } }) : Response.json({ code: code === 401 ? 'invalid_token' : 'subscription_inactive' }, { status: code, headers: { 'X-Sync-Mode': 'poll' } });
+      }) as typeof fetch);
+      sync.setSyncModeListener(mode => { modes.push(mode); if (code === 401) extra = sync.statusWithHubProbe(); });
+      try {
+        const obs = sync.statusWithHubProbe(), flush = sync.flush();
+        expect(gets).toBe(1); release(); await Promise.all([obs, flush]);
+        expect(modes).toEqual(['poll']); expect(sync.status().health.state).toBe(expected);
+        if (status === 403) { code = 401; await sync.flush(); await extra; expect(sync.status().authError?.code).toBe('invalid_token'); }
+      } finally { sync.stop(); }
+    }
+    const { held, release } = defer(), stopHealth = join(tempDir, 'stopped-health.json'), stopModes: Array<string | null> = [];
+    const stopping = makeSync((async () => { await held; return Response.json({ code: 'invalid_token' }, { status: 401, headers: { 'X-Sync-Mode': 'poll' } }); }) as typeof fetch, { healthFilePath: stopHealth });
+    stopping.setSyncModeListener(mode => stopModes.push(mode));
+    const pending = stopping.flush(); stopping.stop(); release(); await pending;
+    expect(stopModes).toEqual([]); expect(readSyncHealth(stopHealth)).toBeNull();
+    expect(stopping.status()).toMatchObject({ authError: null, lastError: null, health: { state: 'ok' }, hub: { checkedAt: expect.any(Number) } });
   });
 });
