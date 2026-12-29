@@ -446,6 +446,22 @@ describe('CloudSync failure handling', () => {
     } finally { setSystemTime(); sync.stop(); timers.mockRestore(); }
   });
 
+  it('still uploads ordinary memories when only the capability probe fails, then retries the probe', async () => {
+    const paths: string[] = [];
+    const sync = makeSync((async (input, init) => {
+      paths.push(new URL(String(input)).pathname);
+      if (String(input).endsWith('/v1/sync/status')) return new Response('down', { status: 503 });
+      return ackAll(String(init?.body ?? ''), 0).response;
+    }) as typeof fetch);
+    try {
+      seedWorkState(); seedObservation('ordinary');
+      await sync.flush();
+      expect(paths).toEqual(['/v1/sync/status', '/v1/sync/ops']);
+      expect(pendingObservations()).toBe(0);
+      expect(sync.status()).toMatchObject({ lastFlushAt: null, health: { state: 'failing', consecutiveFailures: 1 }, pending: { workState: 1 } });
+    } finally { sync.stop(); }
+  });
+
   it('isolates observational and concurrent probes and skips mutations when stopped mid-probe', async () => {
     const defer = () => { let release!: () => void; return { held: new Promise<void>(r => { release = r; }), release }; };
     seedWorkState('race');

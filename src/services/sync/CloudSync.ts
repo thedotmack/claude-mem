@@ -1320,15 +1320,19 @@ export class CloudSync {
       this.discardPrivatePromptRetries();
       let backfillPageSelected = false;
       let backfillMadeProgress = false;
+      let capabilityProbeError: Error | null = null;
       do {
         this.flushAgainRequested = false;
+        capabilityProbeError = null;
         // One status GET learns which kinds this hub accepts (hubAcceptsKind)
         // before anything work_state is sent, saved snapshots included.
         if ((this.hasPendingWorkState() || this.hasWaitingTopOfMindObservations()) && this.shouldProbeContentKinds()) {
           const probe = await this.probeHubStatus();
           if (this.stopped) return;
           if (this.authFailure) return;
-          if (probe.error) throw probe.error;
+          // The kinds every hub accepts still drain below, so a broken status
+          // route alone never holds them back. The flush then fails and retries.
+          capabilityProbeError = probe.error;
         }
         let progressed: boolean;
         do {
@@ -1350,6 +1354,7 @@ export class CloudSync {
         } while (progressed && !this.stopped);
       } while (this.flushAgainRequested && !this.stopped);
       if (this.stopped) return; // shutdown mid-flush — skip success bookkeeping
+      if (capabilityProbeError) throw capabilityProbeError;
       this.lastFlushAt = Date.now();
       this.lastError = null;
       this.recordFlushSuccess();
