@@ -110,6 +110,8 @@ ${getPrompt(mode, 'recording_focus')}
 
 When the work records a decision or handoff, copy its exact non-secret identifiers, values and filename into <facts> when visible. A sentence saying the value is stored elsewhere does not preserve it. Do not copy credentials, redacted text, or entire files.
 
+When an observation you are writing includes a rule, ban, cap, required tool or required approval that agents are to follow in later work, say whose it is: the user's, with their words and the task they were about; the agent's own choice; or a file's, by name. Put that in <facts> and in the <narrative>, and start the <title> with the source, or with each one when the rules come from several: a later agent often sees only the title, and long ones are cut. A file or an agent saying the user asked for it is that file's or agent's claim. If the source is not visible, say so.
+
 ${getPrompt(mode, 'skip_guidance')}
 
 ${SUMMARY_TASK_PROTOCOL}

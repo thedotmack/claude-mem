@@ -13,4 +13,6 @@ Use these claude-mem skills in order:
 2. `do`
 3. `babysit`
 
+Pass the task on word for word, with what the user has already said about it:
+
 Task: $ARGUMENTS

@@ -36,13 +36,32 @@ Then, directly under **every phase title** (Phase 0 through the final verificati
 
 If you cannot write that paragraph honestly for a phase, the phase does not belong in the plan. This is the scope test.
 
+### The user's words, and where each limit comes from (right after Primary Goal)
+
+Copy what the user asked for, word for word and with dates, follow-ups included, leaving out any password or key. If the task reached you through another agent or a generated prompt, only what it quotes from the user is theirs. The rest needs a source like anything else.
+
+Then list every limit the plan puts on the work: caps, counts, timeouts, defaults, settings, required tools or providers, approval steps, cases it skips, things it puts off or rules out. Give each one its source:
+
+| Limit | Where it comes from |
+|---|---|
+| <the limit> | <the user's own words, quoted with the date> |
+| <the limit> | <a rule in the user's, project's or organization's instructions: the file, and the line that says this> |
+| <the limit> | <a fact that makes it necessary: a documented API maximum, a security or data-loss requirement, or what fails without it> |
+
+A limit with no source comes out of the plan. It doesn't stay as a sensible default, and it doesn't become a question for the user. When the user asked for a limit and gave no value, choose one and mark it as yours, open to change.
+
+- **Go to the source itself.** Earlier plans, pull requests, docs, skills, code and saved memories often carry an agent's own choices, so a limit found there needs its own source before it moves into this plan. A doc that describes how the code works today is a description, not a rule. A heading that says "owner" is the file's claim: the words are the user's where the file quotes them.
+- **The source has to say this limit.** "Don't retry failed payments" is a source for payments, and for nothing about searches.
+- **Keep the situation with the limit.** A limit set for one task or one moment ends with it. "Skip the login page, it's being rewritten" ends when the rewrite lands.
+- **The user's newest words win** over anything older, their own earlier words included.
+
 ### Phase 0: Documentation Discovery (ALWAYS FIRST)
 
 Before planning implementation, deploy "Documentation Discovery" subagents to:
 1. Search for and read relevant documentation, examples, and existing patterns
 2. Identify the actual APIs, methods, and signatures available (not assumed)
 3. Create a brief "Allowed APIs" list citing specific documentation sources
-4. Note any anti-patterns to avoid (methods that DON'T exist, deprecated parameters)
+4. Where the obvious guess would be wrong (a method that doesn't exist, a deprecated parameter), name the documented call to use in its place
 
 The orchestrator consolidates findings into a single Phase 0 output.
 
@@ -53,13 +72,14 @@ The orchestrator consolidates findings into a single Phase 0 output.
    - Bad: "Migrate the existing code to V2"
 2. **Documentation references** — Cite specific files/lines for patterns to follow
 3. **Verification checklist** — How to prove this phase worked (tests, grep checks)
-4. **Anti-pattern guards** — What NOT to do (invented APIs, undocumented params)
+4. **Calls to use** — The documented APIs and parameters for this phase, from the Allowed APIs list. Write what to do: naming an unwanted option puts it in front of the next agent
 
 ### Final Phase: Verification
 
 1. Verify all implementations match documentation
-2. Check for anti-patterns (grep for known bad patterns)
-3. Run tests to confirm functionality
+2. Check that every API call in the code is on the Allowed APIs list
+3. Read the finished code beside the user's words, and take out any limit that has no source
+4. Run tests to confirm functionality
 
 ## Presenting the Plan to the User
 
@@ -81,7 +101,7 @@ After writing the plan file, present it in chat using this exact format — and 
 - N️⃣ **Verify** → <how we prove it worked>
 
 ## 🚫 Not now
-<explicit deferrals, one line, separated by ·>
+<what the plan puts off, one line, separated by ·, or "Nothing">
 ```
 
 Do not add sections. Do not add sub-bullets. Do not restate file paths or line numbers here — those live in the plan file. If the user wants detail, they will open the file or ask.
@@ -92,13 +112,6 @@ Do not add sections. Do not add sub-bullets. Do not restate file paths or line n
 - Task Framing Matters: Direct agents to docs, not just outcomes
 - Verify > Assume: Require proof, not assumptions about APIs
 - Session Boundaries: Each phase should be self-contained with its own doc references
-
-## Anti-Patterns to Prevent
-
-- Inventing API methods that "should" exist
-- Adding parameters not in documentation
-- Skipping verification steps
-- Assuming structure without checking examples
 
 ## See Also
 
