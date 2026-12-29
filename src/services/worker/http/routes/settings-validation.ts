@@ -1,7 +1,7 @@
 import type { SettingsDefaults } from '../../../../shared/SettingsDefaultsManager.js';
 import { parseProviderBySource } from '../../../../shared/provider-by-source.js';
 import { isSettingKey, isValidNumericSetting, SETTINGS_SCHEMA, type SettingIssue, type SettingIssueCode, type SettingKey } from '../../../../shared/settings-schema.js';
-import { CLAUDE_AUTH_METHODS, SELECTABLE_PROVIDERS, isCodexReasoningEffort, parseOpenAICompatReasoningEffort, parseOpenRouterReasoningEffort } from '../../../../ui/provider-options.js';
+import { CLAUDE_AUTH_METHODS, SELECTABLE_PROVIDERS, isAgyCliEffort, isCodexReasoningEffort, parseOpenAICompatReasoningEffort, parseOpenRouterReasoningEffort } from '../../../../ui/provider-options.js';
 import { CORPUS_AGENT_CHOICES } from '../../knowledge/CorpusAgent.js';
 import { parseOpenAICompatReasoning } from '../../reasoning-budget.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs, SEARCH_CONSTANTS } from '../../search/types.js';
@@ -66,6 +66,8 @@ function selectValueAllowed(key: SettingKey, value: unknown, options: readonly {
   switch (key) {
     case 'CLAUDE_MEM_CODEX_REASONING_EFFORT':
       return typeof value === 'string' && (!value.trim() || isCodexReasoningEffort(value.trim()));
+    case 'CLAUDE_MEM_AGY_CLI_REASONING_EFFORT':
+      return typeof value === 'string' && (!value.trim() || isAgyCliEffort(value.trim().toLowerCase()));
     case 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT':
       return value === '' || parseOpenRouterReasoningEffort(value) !== undefined;
     case 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT':
@@ -88,10 +90,11 @@ function validateField(key: SettingKey, value: unknown): Rejection | undefined {
       if (value !== 'true' && value !== 'false') return refuse(key, 'boolean', `${key} must be "true" or "false"`);
       return;
     case 'select': {
-      if (key === 'CLAUDE_MEM_CODEX_REASONING_EFFORT' && typeof value !== 'string') return stringError();
+      if ((key === 'CLAUDE_MEM_CODEX_REASONING_EFFORT' || key === 'CLAUDE_MEM_AGY_CLI_REASONING_EFFORT') && typeof value !== 'string') return stringError();
       if (field.allowCustom ? typeof value === 'string' : selectValueAllowed(key, value, field.options)) return;
       const options = field.options.filter(option => option.value).map(option => option.value).join(', ');
       const prefix = key === 'CLAUDE_MEM_CODEX_REASONING_EFFORT' ? "must be empty (Codex's default) or one of:"
+        : key === 'CLAUDE_MEM_AGY_CLI_REASONING_EFFORT' ? "must be empty (Antigravity CLI's default) or one of:"
         : key === 'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER' || key === 'CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER' ? 'must be empty (default) or one of:'
         : key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT'
           || key === 'CLAUDE_MEM_OBSERVER_EFFORT' || key === 'CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT' ? 'must be empty or one of:'

@@ -1320,7 +1320,7 @@ export function mergeSettings(
   return true;
 }
 
-type ProviderId = 'claude' | 'codex' | 'gemini' | 'openrouter' | 'openai-compatible' | 'host';
+type ProviderId = 'claude' | 'codex' | 'agy-cli' | 'gemini' | 'openrouter' | 'openai-compatible' | 'host';
 /**
  * What the installer prompt may offer. `cmem` is a prompt-only sentinel: picking
  * it configures the generic OpenAI-compatible path (base URL + model + key) and
@@ -1694,6 +1694,23 @@ export async function promptProvider(
     }
     log.info('Configured Codex subscription provider. Run `codex login` before starting the worker.');
     return 'codex';
+  }
+
+  if (selectedProvider === 'agy-cli') {
+    const model = options.model?.trim();
+    if (options.model !== undefined && !model) {
+      throw new Error('Antigravity CLI model must not be empty. Omit --model to keep the current Antigravity CLI model setting.');
+    }
+    const wrote = mergeSettings({
+      CLAUDE_MEM_PROVIDER: 'agy-cli',
+      ...(model ? { CLAUDE_MEM_AGY_CLI_MODEL: model } : {}),
+    });
+    if (!wrote) {
+      p.cancel('Could not save the Antigravity CLI provider configuration.');
+      process.exit(1);
+    }
+    log.info('Configured Antigravity CLI provider. Run `agy login` before starting the worker.');
+    return 'agy-cli';
   }
 
   if (selectedProvider === 'host') {
@@ -2941,7 +2958,7 @@ export interface InstallOptions {
    * `openai-compatible` is never a flag value: it is only ever kept from
    * settings.json by an update or non-interactive run (`providerSource: 'persisted'`).
    */
-  provider?: 'claude' | 'codex' | 'gemini' | 'openrouter' | 'openai-compatible' | 'host';
+  provider?: 'claude' | 'codex' | 'agy-cli' | 'gemini' | 'openrouter' | 'openai-compatible' | 'host';
   /**
    * How `provider` was decided. `flag` for an explicit `--provider` (and the
    * grok-bot implicit cmem default set in index.ts), `default` when a fresh
@@ -3190,7 +3207,7 @@ function hasPersonalProviderKey(provider: 'gemini' | 'openrouter', persisted: Re
 }
 
 function isPersistedProvider(value: unknown): value is ProviderId {
-  return value === 'claude' || value === 'codex' || value === 'gemini'
+  return value === 'claude' || value === 'codex' || value === 'agy-cli' || value === 'gemini'
     || value === 'openrouter' || value === 'openai-compatible';
 }
 

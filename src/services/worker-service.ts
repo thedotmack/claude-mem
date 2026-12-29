@@ -200,6 +200,7 @@ import { OpenRouterProvider, classifyOpenRouterError } from './worker/OpenRouter
 import { OpenAICompatProvider } from './worker/OpenAICompatProvider.js';
 import { getSelectedProvider } from './worker/provider-dispatch.js';
 import { CodexProvider } from './worker/CodexProvider.js';
+import { AgyCliProvider } from './worker/AgyCliProvider.js';
 import { ClassifiedProviderError, isClassified, type ProviderErrorClass } from './worker/provider-errors.js';
 import { PaginationHelper } from './worker/PaginationHelper.js';
 import { SettingsManager } from './worker/SettingsManager.js';
@@ -422,6 +423,7 @@ export class WorkerService implements WorkerRef {
   private openRouterAgent: OpenRouterProvider;
   private openAICompatAgent: OpenAICompatProvider;
   private codexAgent: CodexProvider;
+  private agyCliAgent: AgyCliProvider;
   private paginationHelper: PaginationHelper;
   private settingsManager: SettingsManager;
   private bootSettings?: Readonly<SettingsDefaults>;
@@ -493,6 +495,7 @@ export class WorkerService implements WorkerRef {
     this.openRouterAgent = new OpenRouterProvider(this.dbManager, this.sessionManager);
     this.openAICompatAgent = new OpenAICompatProvider(this.dbManager, this.sessionManager);
     this.codexAgent = new CodexProvider(this.dbManager, this.sessionManager);
+    this.agyCliAgent = new AgyCliProvider(this.dbManager, this.sessionManager);
 
     this.paginationHelper = new PaginationHelper(this.dbManager);
     this.settingsManager = new SettingsManager(this.dbManager);
@@ -1180,7 +1183,7 @@ export class WorkerService implements WorkerRef {
 
     this.server.registerRoutes(new ViewerRoutes(this.sseBroadcaster, this.dbManager, this.sessionManager,
       () => this.viewerSync.getSnapshot(), publicViewerUrl));
-    const sessionRoutes = new SessionRoutes(this.sessionManager, this.dbManager, this.sdkAgent, this.geminiAgent, this.openRouterAgent, this.sessionEventBroadcaster, this, this.completionHandler, this.codexAgent, this.openAICompatAgent);
+    const sessionRoutes = new SessionRoutes(this.sessionManager, this.dbManager, this.sdkAgent, this.geminiAgent, this.openRouterAgent, this.sessionEventBroadcaster, this, this.completionHandler, this.codexAgent, this.openAICompatAgent, this.agyCliAgent);
     this.sessionRoutes = sessionRoutes;
     this.server.registerRoutes(sessionRoutes);
     this.startPendingSessionResume(sessionRoutes);
@@ -1671,6 +1674,7 @@ export class WorkerService implements WorkerRef {
           openRouterAgent: this.openRouterAgent,
           codexAgent: this.codexAgent,
           openAICompatAgent: this.openAICompatAgent,
+          agyCliAgent: this.agyCliAgent,
           workerService: this,
           completionHandler: this.completionHandler,
           ensureGeneratorRunning: (sessionDbId, source) =>
@@ -2055,6 +2059,7 @@ export class WorkerService implements WorkerRef {
         this.memoryFileWatcher = null;
 
         await this.codexAgent.close();
+        await this.agyCliAgent.close();
         // Top of mind's own Codex app-server, when a Codex question started one.
         await closeTopOfMindModelClients();
         if (this.transcriptWatcher) {

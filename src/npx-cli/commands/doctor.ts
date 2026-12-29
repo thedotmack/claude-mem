@@ -12,6 +12,7 @@ import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks } from '../../services/integrations/codex-user-hooks.js';
 import { readInstalledCodexPluginVersions } from '../../services/integrations/CodexCliInstaller.js';
 import { readInstalledAntigravityPluginVersion } from '../../services/integrations/AntigravityCliHooksInstaller.js';
+import { isAgyCliExecutableAvailable, resolveAgyExecutable } from '../../services/worker/agy-executable.js';
 import { styleText } from 'node:util';
 import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectory, readPluginVersion } from '../utils/paths.js';
 import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, compareVersionsDescending, type PluginRootResolution } from '../../shared/worker-utils.js';
@@ -1059,6 +1060,9 @@ export interface ObserverProviderCheckOptions {
   codexOnPath?: boolean;
   codexPath?: string | null;
   configuredCodexPath?: string;
+  agyDetected?: boolean;
+  agyPath?: string | null;
+  configuredAgyPath?: string;
   hasOpenRouterKey?: boolean;
   openrouterEndpointClass?: OpenRouterEndpointClass;
   openrouterKeyWithheld?: boolean;
@@ -1154,6 +1158,44 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
       name,
       status: 'warn',
       detail: `codex configured, but Codex CLI not found on PATH or at CLAUDE_MEM_CODEX_PATH; observation generation will be paused until installed`,
+      required: false,
+    };
+  }
+
+  if (provider === 'agy-cli') {
+    const isCustomPath = Boolean(options.configuredAgyPath && options.configuredAgyPath !== 'agy');
+    if (isCustomPath) {
+      if (options.agyDetected) {
+        return {
+          name,
+          status: 'ok',
+          detail: `agy-cli (${options.agyPath || options.configuredAgyPath})`,
+          required: false,
+        };
+      }
+      return {
+        name,
+        status: 'warn',
+        detail: options.configuredAgyPath!.startsWith('~')
+          ? `agy-cli configured, but CLAUDE_MEM_AGY_CLI_PATH "${options.configuredAgyPath}" starts with ~, which the worker does not expand; use an absolute path`
+          : `agy-cli configured, but CLAUDE_MEM_AGY_CLI_PATH "${options.configuredAgyPath}" is missing or not executable; observation generation will be paused until installed`,
+        required: false,
+      };
+    }
+
+    if (options.agyDetected) {
+      return {
+        name,
+        status: 'ok',
+        detail: options.agyPath ? `agy-cli (${options.agyPath})` : 'agy-cli (Antigravity CLI available)',
+        required: false,
+      };
+    }
+
+    return {
+      name,
+      status: 'warn',
+      detail: `agy-cli configured, but Antigravity CLI (agy) not found on PATH or at CLAUDE_MEM_AGY_CLI_PATH; observation generation will be paused until installed`,
       required: false,
     };
   }
@@ -1723,6 +1765,9 @@ export async function runDoctorCommand(): Promise<void> {
   const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !claudeLastAnswered
     ? await findClaudeObserverGap()
     : null;
+  const configuredAgyPath = doctorSettings.CLAUDE_MEM_AGY_CLI_PATH?.trim() || 'agy';
+  const agyDetected = isAgyCliExecutableAvailable(configuredAgyPath);
+  const agyPath = agyDetected ? resolveAgyExecutable(configuredAgyPath) : null;
   checks.push(observerProviderCheck({
     provider: doctorSettings.CLAUDE_MEM_PROVIDER,
     claudeDetected: Boolean(detectedClaudeCode),
@@ -1733,6 +1778,9 @@ export async function runDoctorCommand(): Promise<void> {
     codexOnPath,
     codexPath,
     configuredCodexPath,
+    agyDetected,
+    agyPath,
+    configuredAgyPath,
     hasOpenRouterKey: openRouterState.hasKey,
     openrouterEndpointClass: openRouterState.endpointClass,
     openrouterKeyWithheld: openRouterState.keyWithheld,
