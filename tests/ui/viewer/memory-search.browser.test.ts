@@ -502,6 +502,32 @@ browserIt('updates the owning Codex session count after deleting an observation 
   }
 }, 45_000);
 
+browserIt('keeps the search shortcut out of the image viewer until it closes', async () => {
+  const image = { id: '00000001-0000-4000-8000-000000000000', label: 'event1_image1', inspection: 'inspected' };
+  await withViewer(true, 1024, async page => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the search box');
+    await press(page, '/');
+    await page.send('Input.insertText', { text: 'diagram' });
+    await until(page, `${titles}.includes("Diagram")`, 'the result with an image');
+    await press(page, 'Enter');
+    const thumbnail = 'document.querySelector(".media-thumb-button")';
+    await until(page, `!!${thumbnail}`, 'the image thumbnail');
+    await page.evaluate(`${thumbnail}.click()`);
+    const onCloseButton = 'document.activeElement === document.querySelector(".media-lightbox-close")';
+    await until(page, onCloseButton, 'focus inside the image viewer');
+    await press(page, '/');
+    expect(await page.evaluate(onCloseButton)).toBe(true);
+    await press(page, 'Escape');
+    await until(page, `document.activeElement === ${thumbnail}`, 'focus back on the thumbnail');
+    await press(page, '/');
+    expect(await page.evaluate(`document.activeElement === ${field}`)).toBe(true);
+  }, request => {
+    if (new URL(request.url).pathname === '/api/search') return Response.json({
+      ...empty, observations: [{ ...observation(42, 'Diagram'), media: { version: 1, attachments: [image] } }],
+    });
+  });
+}, 45_000);
+
 browserIt('searches older memory with a stable mobile toolbar, highlights, keyboard navigation and offsets', async () => {
   await withViewer(true, 390, async (page, requests) => {
     await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
