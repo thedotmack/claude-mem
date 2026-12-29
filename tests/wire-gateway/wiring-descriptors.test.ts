@@ -4,7 +4,7 @@ import { join, relative } from 'path';
 import { BUILT_IN_AGENT_DESCRIPTORS } from '../../src/services/wire-gateway/agents/builtin-agents.js';
 import type { AgentDescriptor } from '../../src/services/wire-gateway/agents/types.js';
 import { readWireGatewayRoutesFile } from '../../src/services/wire-gateway/routes.js';
-import { connectAgent, disconnectAgent } from '../../src/services/wire-gateway/wiring/wiring-engine.js';
+import { connectAgent, disconnectAgent, planAgentConnection, readCurrentBaseUrlTargets } from '../../src/services/wire-gateway/wiring/wiring-engine.js';
 import { readAppliedRecords, readStash } from '../../src/services/wire-gateway/wiring/wiring-records.js';
 import { TEST_GATEWAY_ORIGIN, WiringSandbox, recordingSideEffects } from './helpers/wiring-sandbox.js';
 
@@ -569,5 +569,42 @@ describe('connect and disconnect bookkeeping', () => {
     expect(result.plan.identitySwitches).toEqual([]);
     expect(result.plan.notes.join('\n')).toMatch(/omp 15\.9\.0 is older than 16\.0\.6/);
     expect(box.read('.omp/agent/models.yml')).not.toContain('promptCacheSessionHeader');
+  });
+});
+
+describe('gemini-cli respects GEMINI_CLI_HOME', () => {
+  it('detects, plans, connects, reads targets, and disconnects under $GEMINI_CLI_HOME/.gemini', async () => {
+    const box = sandbox('gemini-cli-home');
+    box.env.GEMINI_CLI_HOME = box.path('custom-home');
+    box.write('.gemini/settings.json', '{"security":{"auth":{"selectedType":"oauth-personal"}}}');
+    box.write('.gemini/.env', 'GOOGLE_GEMINI_BASE_URL=https://default.example.com\n');
+    box.write('custom-home/.gemini/settings.json', '{"security":{"auth":{"selectedType":"gemini-api-key"}}}');
+    box.write('custom-home/.gemini/.env', 'GOOGLE_GEMINI_BASE_URL=https://custom.example.com\n');
+    const before = snapshotHome(box.home);
+
+    const plan = planAgentConnection(descriptor('gemini-cli'), box.options());
+    expect(plan.routes[0]?.filePath).toBe(box.path('custom-home/.gemini/.env'));
+    expect(plan.routes[0]?.upstreamBaseUrl).toBe('https://custom.example.com');
+
+    await connectAgent(descriptor('gemini-cli'), box.options());
+    expect(box.read('custom-home/.gemini/.env')).toContain(`GOOGLE_GEMINI_BASE_URL=${TEST_GATEWAY_ORIGIN}/r/gemini-cli`);
+    expect(box.read('.gemini/.env')).toBe('GOOGLE_GEMINI_BASE_URL=https://default.example.com\n');
+    expect(readCurrentBaseUrlTargets(descriptor('gemini-cli'), box.environment)).toEqual([
+      expect.objectContaining({ filePath: box.path('custom-home/.gemini/.env'), keyPath: 'GOOGLE_GEMINI_BASE_URL', value: `${TEST_GATEWAY_ORIGIN}/r/gemini-cli` }),
+    ]);
+
+    await disconnectAgent('gemini-cli', box.options());
+    expect(snapshotHome(box.home)).toEqual(before);
+  });
+
+  it('expands ~/profile and ignores unset, empty, or relative GEMINI_CLI_HOME values', () => {
+    const tildeBox = sandbox('gemini-cli-home-tilde', { GEMINI_CLI_HOME: '~/gemini-profile' });
+    tildeBox.write('gemini-profile/.gemini/settings.json', '{"security":{"auth":{"selectedType":"gemini-api-key"}}}');
+    expect(planAgentConnection(descriptor('gemini-cli'), tildeBox.options()).routes[0]?.filePath).toBe(tildeBox.path('gemini-profile/.gemini/.env'));
+
+    for (const value of [undefined, '', 'relative/dir']) {
+      const box = sandbox('gemini-cli-home-fallback', value === undefined ? {} : { GEMINI_CLI_HOME: value });
+      expect(readCurrentBaseUrlTargets(descriptor('gemini-cli'), box.environment)[0]?.filePath).toBe(box.path('.gemini/.env'));
+    }
   });
 });
