@@ -225,6 +225,26 @@ class Rollup(Fixture):
         r, _, _ = self.build()
         self.assertNotIn("m5", {x["session_ids"][0] for x in r["line_items"]})
 
+    def test_hours_only_count_session_events_inside_the_window(self):
+        import sqlite3
+        minute, end = 60_000, W.end_epoch_ms
+        with closing(sqlite3.connect(self.dbp)) as db:
+            _db.add_session(db, "first", "m5", "edge", S - 6 * minute, completed_ms=S + 6 * minute)
+            _db.add_prompt(db, "first", 1, "resume", S)
+            _db.add_session(db, "last", "m6", "edge", end - 12 * minute, completed_ms=end)
+            _db.add_prompt(db, "last", 1, "finish", end - 6 * minute)
+            db.commit()
+
+        report, _, _ = self.build(rows=[])
+        minutes = [li["active_minutes"] for li in report["line_items"] if li["project"] == "edge"]
+        self.assertEqual(minutes, [6, 6])
+        project = evidence.Scope("project", S=S, E=end, project="edge")
+        report, _, _ = self.build(rows=[], scope=project)
+        self.assertEqual(report["totals"]["agent_hours"], 0.2)
+        self.assertEqual(report["totals"]["wall_clock_hours"], 0.2)
+        report, _, _ = self.build(rows=[], scope=evidence.Scope("session", session="first"))
+        self.assertEqual(report["line_items"][0]["active_minutes"], 12)
+
     def test_devices_labeled_never_uuid(self):
         r, ev, review = self.build()
         self.assertEqual([d["device"] for d in r["devices"]], ["local", "remote-1"])

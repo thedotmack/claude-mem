@@ -84,7 +84,11 @@ def build(usage, prices, db, scope, window_block, now=None, use_gh=True, gh=wins
     items = []; evid = []; review = []; all_stamps = []; n = 0
     for n, (mid, s) in enumerate(sorted(sess.items(), key=lambda kv: kv[1]["started_at_epoch"]), 1):
         e = ev[mid]; cs = s["content_session_id"]; t = by_session.get(cs) or costs._zero(); trs = matched.get(mid, [])
-        stamps = e["stamps"] + [r["ts_ms"] for r in trs] + [s["started_at_epoch"]] + ([s["completed_at_epoch"]] if s["completed_at_epoch"] else [])
+        stamps = e["stamps"] + [r["ts_ms"] for r in trs]
+        session_stamps = [s["started_at_epoch"]]
+        if s["completed_at_epoch"]:
+            session_stamps.append(s["completed_at_epoch"])
+        stamps.extend(ts for ts in session_stamps if scope.S is None or scope.S <= ts < scope.E)
         all_stamps += stamps; active = labels.active_minutes(stamps); has_tx = bool(t["calls"])
         draft = labels.classify(e, s); status = status_of(e, s); model = costs.dominant_model(t)
         devs = sorted({dev_labels.get(d, d) for d in e["devices"]} | {r.get("device") or LOCAL for r in trs})
