@@ -217,7 +217,6 @@ function loadSessionPrompts(db: CoverageReader, platformSource: string, contentS
       .all(contentSessionId) as Array<{ id: number; platform_source: string | null }>
     : [];
   const target = sessions.find(session => (session.platform_source || DEFAULT_PLATFORM_SOURCE) === platformSource);
-  const allowLegacyText = target !== undefined && sessions.length === 1;
   const owner = columnExists(db, 'user_prompts', 'session_db_id') ? 'session_db_id' : 'NULL';
   const rows = db.prepare(`
     SELECT prompt_number, prompt_text, ${owner} AS session_db_id
@@ -227,9 +226,15 @@ function loadSessionPrompts(db: CoverageReader, platformSource: string, contentS
   `).all(contentSessionId, target?.id ?? null) as Array<{
     prompt_number: number; prompt_text: string | null; session_db_id: number | null;
   }>;
+  let allowLegacyText: boolean | undefined;
   for (const row of rows) {
     const text = row.prompt_text?.trim() ?? '';
-    if (text && row.session_db_id === null && !allowLegacyText) continue;
+    if (text && row.session_db_id === null) {
+      // Unlinked prompts can outlive a deleted session on another platform.
+      // They stay ambiguous even when only one session remains.
+      allowLegacyText ??= target !== undefined && sessions.length === 1 && !hasSessionDeletion(db, contentSessionId);
+      if (!allowLegacyText) continue;
+    }
     if (prompts.get(row.prompt_number) === '') continue;
     prompts.set(row.prompt_number, text);
   }
@@ -586,12 +591,13 @@ function clampMaxPaidSends(raw: number | undefined): number {
   return Math.min(HARD_CAP_RECOVERY_MAX_PAID_SENDS, Math.max(1, Math.floor(raw)));
 }
 
-function isSessionDeleted(db: Database, contentSessionId: string): boolean {
+function hasSessionDeletion(db: CoverageReader, contentSessionId: string, platformSource?: string): boolean {
   if (!tableExists(db, 'deleted_content_sessions')) return false;
-  const row = db
-    .prepare('SELECT 1 AS found FROM deleted_content_sessions WHERE content_session_id = ? LIMIT 1')
-    .get(contentSessionId) as { found?: number } | null;
-  return row?.found === 1;
+  const rows = db.prepare('SELECT platform_source FROM deleted_content_sessions WHERE content_session_id = ?')
+    .all(contentSessionId) as Array<{ platform_source: string | null }>;
+  return rows.some(row =>
+    !platformSource || !row.platform_source?.trim() || normalizePlatformSource(row.platform_source) === platformSource
+  );
 }
 
 function loadPriorBoundaryIds(
@@ -699,7 +705,7 @@ export function buildRecoveryManifest(
     boundary_missing: 0,
   };
 
-  if (isSessionDeleted(db, query.contentSessionId) || report.unsupportedReason) {
+  if (hasSessionDeletion(db, query.contentSessionId, normalizedSource) || report.unsupportedReason) {
     const previewToken = createHash('sha256')
       .update(JSON.stringify({ v: 1, platformSource: normalizedSource, contentSessionId: query.contentSessionId, candidates: [], maxPaidSends }))
       .digest('hex');
