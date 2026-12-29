@@ -3145,49 +3145,137 @@ var init_redaction = __esm({
 });
 
 // src/services/sync/diagnostic-redaction.ts
+function countUnquotedColons(jsonText) {
+  let count2 = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < jsonText.length; i++) {
+    const ch = jsonText.charCodeAt(i);
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === 92) escaped = true;
+      else if (ch === 34) inString = false;
+    } else if (ch === 34) {
+      inString = true;
+    } else if (ch === 58) {
+      count2++;
+    }
+  }
+  return count2;
+}
+function mayBeJsonContainerOrString(input2) {
+  for (let i = 0; i < input2.length; i++) {
+    const ch = input2.charCodeAt(i);
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13) continue;
+    return ch === 123 || ch === 91 || ch === 34;
+  }
+  return false;
+}
 function redactSyncDiagnostic(value, config2 = getRedactionConfig()) {
   if (!config2.enabled) return value;
   let remainingNodes = 5e4;
-  const text6 = (input2, keys = []) => {
-    if (!keys.length) return redactSensitive(input2, config2).redacted;
-    for (const key of keys) {
-      const redacted = redactJsonStrings({ [key]: input2 }, config2)[key];
-      if (redacted !== input2) return redacted;
+  const probeConfig = { ...config2, customPatterns: [], logMatches: false };
+  const keyFamilyCache = /* @__PURE__ */ new Map();
+  const keyFamily = (key) => {
+    const lower = key.toLowerCase();
+    const cached2 = keyFamilyCache.get(lower);
+    if (cached2 !== void 0) return cached2;
+    let family = "none";
+    if (redactJsonStrings({ [key]: KEY_PROBES.cookie }, probeConfig)[key] !== KEY_PROBES.cookie) {
+      family = "cookie";
+    } else if (redactJsonStrings({ [key]: KEY_PROBES.awsSecret }, probeConfig)[key] !== KEY_PROBES.awsSecret) {
+      family = "aws_secret_key";
+    } else if (redactJsonStrings({ [key]: KEY_PROBES.awsSession }, probeConfig)[key] !== KEY_PROBES.awsSession) {
+      family = "aws_session_token";
+    } else if (probeConfig.genericEnabled) {
+      const genericHit = redactJsonStrings({ [key]: KEY_PROBES.generic }, probeConfig)[key];
+      if (genericHit !== KEY_PROBES.generic) {
+        family = genericHit.includes("generic_password") ? "generic_password" : "generic_token";
+      } else if (redactJsonStrings({ [key]: KEY_PROBES.bearer }, probeConfig)[key] !== KEY_PROBES.bearer || redactJsonStrings({ [key]: KEY_PROBES.basic }, probeConfig)[key] !== KEY_PROBES.basic) {
+        family = "auth";
+      }
     }
-    return input2;
+    keyFamilyCache.set(lower, family);
+    return family;
+  };
+  const text6 = (input2, keys = []) => {
+    for (const key of keys) {
+      if (keyFamily(key) === "cookie") {
+        const redacted = redactJsonStrings({ [key]: input2 }, config2)[key];
+        if (redacted !== input2) return redacted;
+        break;
+      }
+    }
+    const base = redactSensitive(input2, config2).redacted;
+    if (!keys.length || WHOLE_REDACTION_MARKER.test(base)) return base;
+    let current = base;
+    const seenFamilies = /* @__PURE__ */ new Set();
+    const wholeValueKeys = [];
+    for (const key of keys) {
+      const family = keyFamily(key);
+      if (family === "none" || family === "cookie" || seenFamilies.has(family)) continue;
+      seenFamilies.add(family);
+      if (family !== "auth") wholeValueKeys.push(key);
+      current = redactJsonStrings({ [key]: current }, config2)[key];
+      if (WHOLE_REDACTION_MARKER.test(current)) return current;
+    }
+    if (current !== base || base === input2 || !wholeValueKeys.length) return current;
+    const shapeProbe = input2.replace(/[A-Za-z]/g, "a").replace(/[0-9]/g, "0");
+    for (const key of wholeValueKeys) {
+      const whole = redactJsonStrings({ [key]: shapeProbe }, probeConfig)[key];
+      if (WHOLE_REDACTION_MARKER.test(whole)) return whole;
+    }
+    return current;
   };
   const walk = (input2, depth, keys = []) => {
     if (depth > 32 || --remainingNodes < 0) return BUDGET_MARKER;
     if (typeof input2 === "string") {
-      if (input2.length > MAX_DIAGNOSTIC_CHARS) return redactSensitive(input2, config2).redacted;
-      try {
-        const parsed = JSON.parse(input2);
-        if (parsed !== null && (typeof parsed === "object" || typeof parsed === "string")) {
-          const sanitized = walk(parsed, depth + 1, keys);
-          const serialized = JSON.stringify(sanitized);
-          if (serialized !== JSON.stringify(parsed)) return serialized;
+      if (input2.length > MAX_DIAGNOSTIC_CHARS) return text6(input2, keys);
+      if (mayBeJsonContainerOrString(input2)) {
+        try {
+          const parsed = JSON.parse(input2);
+          if (parsed !== null && (typeof parsed === "object" || typeof parsed === "string")) {
+            const before = JSON.stringify(parsed);
+            const sanitized = walk(parsed, depth + 1, keys);
+            const serialized = JSON.stringify(sanitized);
+            if (serialized !== before || countUnquotedColons(input2) !== countUnquotedColons(before)) {
+              return serialized;
+            }
+          }
+        } catch {
         }
-      } catch {
       }
       return text6(input2, keys);
     }
     if (Array.isArray(input2)) return input2.length > remainingNodes ? BUDGET_MARKER : input2.map((item) => walk(item, depth + 1, keys));
     if (input2 && typeof input2 === "object") {
       const entries = Object.entries(input2);
-      if (entries.length > remainingNodes) return BUDGET_MARKER;
-      return Object.fromEntries(entries.map(([name, item]) => [text6(name, keys), walk(item, depth + 1, [name, ...keys])]));
+      if (entries.length * 2 > remainingNodes) return BUDGET_MARKER;
+      return Object.fromEntries(entries.map(([name, item]) => [
+        walk(name, depth + 1, keys),
+        walk(item, depth + 1, keys.includes(name) ? keys : [name, ...keys])
+      ]));
     }
     return input2;
   };
   return walk(value, 0);
 }
-var MAX_DIAGNOSTIC_CHARS, BUDGET_MARKER;
+var MAX_DIAGNOSTIC_CHARS, BUDGET_MARKER, WHOLE_REDACTION_MARKER, KEY_PROBES;
 var init_diagnostic_redaction = __esm({
   "src/services/sync/diagnostic-redaction.ts"() {
     "use strict";
     init_redaction();
     MAX_DIAGNOSTIC_CHARS = 1024 * 1024;
     BUDGET_MARKER = "<redacted type='diagnostic_budget'/>";
+    WHOLE_REDACTION_MARKER = /^<redacted type='[^']+'\/>$/;
+    KEY_PROBES = {
+      cookie: "aaaa",
+      awsSecret: "0".repeat(40),
+      awsSession: "0".repeat(100),
+      generic: "a".repeat(40),
+      bearer: "Bearer aaaaaaaa",
+      basic: "Basic aaaaaaaa"
+    };
   }
 });
 
@@ -6819,7 +6907,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "18.1.0";
+  if (true) return "18.1.1";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {

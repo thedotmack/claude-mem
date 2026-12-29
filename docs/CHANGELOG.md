@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### The worker keeps answering with a large history
+
+In 18.1.0, the first session to finish after a start made the worker count every past turn in one go. With a large history it stopped answering, used a full CPU core, and did the same again after each restart.
+
+- **The worker now stays responsive while it counts**, and the count itself is much faster. It still sends nothing to a model.
+- Thanks to @AlexanderKrum666 for a report precise enough to find it. (#8455, for #8430)
+
+### Privacy
+
+- Private text and secrets are stripped from imported Claude Code memories and from GBrain pages before they are cut to length. (#8402, #8403, thanks @xqnode)
+- More secrets are redacted in sync diagnostics and iMessage text. (#8418, #8419, thanks @xqnode)
+
+### Search and memory
+
+- Date-ordered search with a type filter no longer repeats results across pages. (#8404, thanks @liugedragon)
+- A single Chinese character can be found in archived conversations. (#8417, thanks @liugedragon)
+- Top of mind shows every match the model names, the same as cmem.ai. (#8399)
+- Importing prompts without a matching local session is refused with an error. (#8401, thanks @liugedragon)
+
+### Other fixes
+
+- The installer and `doctor` say when Claude-Mem has no login to write notes with. (#8388)
+- Folder context is regenerated under the checkout's own project. (#8408, thanks @liugedragon)
+- Pinning a decision suggests the newest checkout. (#8398, thanks @liugedragon)
+- Rules match Next.js intercepting routes such as `@modal/(.)photo`. (#8405, thanks @Oscar-Williams)
+- `timeline-report` and `weekly-digests` find the project name from a subdirectory. (#8406, thanks @Aman4563)
+- The gateway respects `GEMINI_CLI_HOME`, and puts back masked values when a model drops their braces in a plain JSON reply. (#8415, #8416, thanks @Ethan-Wang-dev)
+
 ## [18.1.0] - 2026-12-29
 
 ### Personal AI stories & short films
