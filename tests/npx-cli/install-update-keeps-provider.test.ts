@@ -132,6 +132,28 @@ describe('npx claude-mem update keeps the configured provider', () => {
     });
   }
 
+  // Notes on an API key need it in ~/.claude-mem/.env, so choosing Claude again
+  // must not clear it while Claude Code has no plan login to use instead.
+  for (const [name, answer, kept] of [
+    ['keeps the key in ~/.claude-mem/.env when Claude Code has no plan login', '{"loggedIn":false}', true],
+    ['keeps it when Claude Code cannot say', 'unknown command', true],
+    ['clears it when a plan login takes over', '{"loggedIn":true}', false],
+  ] as const) {
+    it.skipIf(process.platform === 'win32')(name, async () => {
+      const claude = join(envDir, 'claude');
+      writeFileSync(claude, `#!/bin/sh\ncase "$*" in *--version*) echo '2.1.358 (Claude Code)';; *) echo '${answer}';; esac\n`, { mode: 0o755 });
+      const profile = join(envDir, 'profile');
+      mkdirSync(profile);
+      writeSettings({ CLAUDE_CODE_PATH: claude, CLAUDE_MEM_CLAUDE_CONFIG_DIR: profile });
+      writeFileSync(process.env.CLAUDE_MEM_ENV_FILE!, 'ANTHROPIC_API_KEY=sk-ant-test\n');
+
+      expect(await promptProvider({ provider: 'claude', providerSource: 'flag' }, null, '0.0.0-test')).toBe('claude');
+
+      expect(readFileSync(process.env.CLAUDE_MEM_ENV_FILE!, 'utf-8').includes('ANTHROPIC_API_KEY=sk-ant-test')).toBe(kept);
+      expect(JSON.parse(readFileSync(USER_SETTINGS_PATH, 'utf-8')).CLAUDE_MEM_CLAUDE_AUTH_METHOD).toBe(kept ? 'api-key' : 'subscription');
+    });
+  }
+
   it('counts a pool kept in ~/.claude-mem/.env, as the worker does', async () => {
     writeFileSync(process.env.CLAUDE_MEM_ENV_FILE!, 'GEMINI_API_KEYS=key-one,key-two\n');
     writeSettings({ CLAUDE_MEM_PROVIDER: 'gemini' });

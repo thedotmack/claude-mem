@@ -92,6 +92,7 @@ import {
   detectClaudeCodeVersion,
   MINIMUM_CLAUDE_CODE_VERSION_FOR_EXEC_FORM_HOOKS,
 } from '../install/claude-code-version.js';
+import { findClaudeObserverGap, signedOutObserverDetail, type ClaudeObserverGap } from '../install/claude-observer-sign-in.js';
 import {
   currentLauncherHostEnvironment,
   findExecutableOnPath,
@@ -183,6 +184,8 @@ async function probeWorkerHealth(workerUrl: string): Promise<{
 export interface WorkerDoctorHealth {
   meaningSearch?: Partial<MeaningSearchStatus>;
   dependencies?: WorkerDependencyHealthPayload;
+  /** Claude answered the observer's last request to it, so it has a login. */
+  claudeLastAnswered?: boolean;
 }
 
 export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<WorkerDoctorHealth | null> {
@@ -258,11 +261,12 @@ export async function workerDoctorHealthChecks(
   codexDetected: boolean = false,
   codexOnPath: boolean = false,
   codexPath?: string | null,
-): Promise<{ search: CheckResult[]; dependencies: CheckResult[] }> {
+): Promise<{ search: CheckResult[]; dependencies: CheckResult[]; claudeLastAnswered: boolean }> {
   const health = await fetchWorkerDoctorHealth(workerUrl);
   return {
     search: meaningSearchChecks(health?.meaningSearch),
     dependencies: dependencyChecksFromDoctorHealth(health, codexDetected, codexOnPath, codexPath),
+    claudeLastAnswered: health?.claudeLastAnswered === true,
   };
 }
 
@@ -1047,6 +1051,8 @@ export function resolveDoctorOpenAICompatKeys(
 export interface ObserverProviderCheckOptions {
   provider?: string;
   claudeDetected: boolean;
+  /** Set when the observer has no login to run on (findClaudeObserverGap). */
+  claudeSignedOut?: ClaudeObserverGap;
   detectedClaudeVersion?: string;
   configuredClaudePath?: string;
   codexDetected: boolean;
@@ -1071,6 +1077,10 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
   const provider = (options.provider?.trim() || 'claude').toLowerCase();
 
   if (provider === 'claude') {
+    if (options.claudeDetected && options.claudeSignedOut) {
+      return { name, status: 'warn', detail: signedOutObserverDetail(options.claudeSignedOut), required: false };
+    }
+
     if (options.claudeDetected) {
       const versionInfo = options.detectedClaudeVersion ? ` (Claude Code v${options.detectedClaudeVersion})` : '';
       return {
@@ -1661,6 +1671,7 @@ export async function runDoctorCommand(): Promise<void> {
   let workerDetail = '';
   let searchChecks: CheckResult[] = [];
   let dependencyChecks: CheckResult[] = [];
+  let claudeLastAnswered = false;
   try {
     const workerUrl = getWorkerBaseUrl({ readOnly: true });
     workerDetail = `no response at ${workerUrl} — start with \`npx claude-mem start\``;
@@ -1670,6 +1681,7 @@ export async function runDoctorCommand(): Promise<void> {
     // One read of /api/admin/doctor feeds both blocks, so a worker that answers
     // /api/health but stalls on /api/admin/doctor costs one 3 s timeout, not two.
     const doctorChecks = await workerDoctorHealthChecks(worker.workerUrl, codexAvailable, codexOnPath, codexPath);
+    claudeLastAnswered = doctorChecks.claudeLastAnswered;
     searchChecks = doctorChecks.search;
     dependencyChecks = doctorChecks.dependencies;
   } catch (error: unknown) {
@@ -1706,9 +1718,15 @@ export async function runDoctorCommand(): Promise<void> {
     : compatPool;
   const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
+  // A worker that Claude last answered is signed in, whatever this terminal can see.
+  const observerRunsOnClaude = (doctorSettings.CLAUDE_MEM_PROVIDER?.trim() || 'claude').toLowerCase() === 'claude';
+  const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !claudeLastAnswered
+    ? await findClaudeObserverGap()
+    : null;
   checks.push(observerProviderCheck({
     provider: doctorSettings.CLAUDE_MEM_PROVIDER,
     claudeDetected: Boolean(detectedClaudeCode),
+    claudeSignedOut: claudeObserverGap?.kind === 'signed-out' ? claudeObserverGap : undefined,
     detectedClaudeVersion: detectedClaudeCode,
     configuredClaudePath,
     codexDetected: codexAvailable,

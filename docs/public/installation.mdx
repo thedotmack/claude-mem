@@ -58,6 +58,7 @@ Headless or already signed in? See [CMEM Pro (manual / headless)](/cmem-pro-head
 - **Your OpenRouter key** — memory runs off-plan on your OpenRouter credit. Empty base URL (or `https://openrouter.ai/api/v1`). **Never** send a personal `sk-or-` key to the cmem.ai inference gateway.
 - **Gemini API key** — memory runs off-plan on your Gemini key.
 - **Anthropic plan** (`--provider claude`) — memory shares your Claude plan usage. Skips the sign-in step. Local installs send cmem.ai your email and optional note (with the claude-mem version and OS) only if you share them, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; setup also checks the current trial offer there, which sends nothing about you; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup. The explicit command-line provider flow offers the Claude model used to compress observations (Haiku / Sonnet / Opus).
+- **Anthropic API key** — for a Claude Code that runs on a key instead of a plan. Claude-Mem never uses the key in your shell or in Claude Code's settings, so add it yourself: put `ANTHROPIC_API_KEY=<your key>` on its own line in `~/.claude-mem/.env`, then run `npx claude-mem restart`. The installer and `npx claude-mem doctor` tell you when Claude-Mem has no way to sign in.
 - **Host observer (opt-in)** — `--provider host` uses the already-logged-in agent over a local loopback. No API key. See [Grok Bot Integration](/grok-bot).
 
 ### Skipping the Sign-In

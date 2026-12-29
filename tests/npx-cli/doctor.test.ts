@@ -952,6 +952,11 @@ describe('npx doctor observerProviderCheck (#5359)', () => {
       fragments: ['claude (Claude Code v2.1.316)'],
     },
     {
+      name: 'warns when Claude CLI is detected but the observer has no login',
+      input: { provider: 'claude', claudeDetected: true, claudeSignedOut: { kind: 'signed-out', loginCommand: 'claude auth login', usesGateway: false }, detectedClaudeVersion: '2.1.316' }, status: 'warn',
+      fragments: ["can't sign in to Claude, so no notes are saved", 'claude auth login', 'ANTHROPIC_API_KEY=<your key>', 'npx claude-mem restart'],
+    },
+    {
       name: 'warns when configured for claude and Claude CLI is missing but Codex CLI is detected on PATH',
       input: { provider: 'claude', codexDetected: true, codexOnPath: true }, status: 'warn',
       fragments: ['Claude CLI not found on PATH or at CLAUDE_CODE_PATH',
@@ -1283,6 +1288,14 @@ describe('npx doctor single /api/admin/doctor read', () => {
     expect(checks.search).toEqual([{ name: 'Search by meaning', status: 'warn', required: false,
       detail: 'Search by meaning is unavailable (1 of 2 records indexed). runtime unavailable' }]);
     expect(checks.dependencies.length).toBeGreaterThan(0);
+  });
+
+  it('passes on whether the observer was last answered, and an older worker says no', async () => {
+    const health: Record<string, unknown> = { claudeLastAnswered: true };
+    fetchSpy?.mockImplementation(async () => new Response(JSON.stringify({ health }), { status: 200 }));
+    expect((await workerDoctorHealthChecks(WORKER_URL)).claudeLastAnswered).toBe(true);
+    delete health.claudeLastAnswered;
+    expect((await workerDoctorHealthChecks(WORKER_URL)).claudeLastAnswered).toBe(false);
   });
 
   it('keeps the search status when the dependencies block is malformed', async () => {

@@ -449,6 +449,12 @@ export async function startGeneratorWithProvider(
           ...observerUsageLogFields(session),
         }, describeProviderError(classified));
         scheduledResume = bookClassifiedFailure(session, provider, classified, disableResume);
+        // A refusal thrown here never reaches ResponseProcessor, which records
+        // the ones the model answers in prose. Without this, doctor keeps
+        // trusting the last good answer after the login stops working.
+        if (classified.kind === 'auth_invalid') {
+          workerService.recordAiInteraction?.({ success: false, error: 'unauthenticated', provider });
+        }
       } else {
         if (disableResume) session.recoveryFailureReason = errorMsg || 'provider_error';
         logger.error('SESSION', 'Generator failed', {
@@ -579,11 +585,11 @@ export async function startGeneratorWithProvider(
           message: `claude-mem could not read your Claude Code login: ${unreadableLoginReason}`,
           kind: 'auth_invalid',
           code: CLAUDE_LOGIN_UNREADABLE_CODE,
-          action: 'If `claude auth status` says you are logged out, run /login. If it says you are logged in, your terminal uses another credential profile (CLAUDE_CONFIG_DIR / CLAUDE_SECURESTORAGE_CONFIG_DIR): run `claude setup-token` and put the token in ~/.claude-mem/.env as CLAUDE_CODE_OAUTH_TOKEN',
+          action: 'For an API key, set ANTHROPIC_API_KEY in ~/.claude-mem/.env. If `claude auth status` says logged out, run /login. If logged in, your terminal uses another profile (CLAUDE_CONFIG_DIR, CLAUDE_SECURESTORAGE_CONFIG_DIR): run `claude setup-token`, save it in ~/.claude-mem/.env as CLAUDE_CODE_OAUTH_TOKEN',
         }) : {
           message: 'Claude Code could not authenticate the observer',
           kind: 'auth_invalid',
-          action: 'Run /login in Claude Code (or `claude auth login` in a terminal) to refresh the observer credentials. If you are already signed in, check the worker log for OAUTH credential-store lookup errors',
+          action: 'Run /login in Claude Code (or `claude auth login` in a terminal) to refresh the observer credentials, or put an API key in ~/.claude-mem/.env as ANTHROPIC_API_KEY. If you are already signed in, check the worker log for OAUTH credential-store lookup errors',
         });
       }
       if (reason === 'auth:observer_verification_hold' && provider === 'claude' && !failureBooked) {

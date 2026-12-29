@@ -96,7 +96,8 @@ export const _internals = {
   realpathSync,
   homedir,
   platform: (): NodeJS.Platform => process.platform,
-  loadSettings: () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH),
+  // Looking up a path never creates or migrates settings.json (doctor calls this).
+  loadSettings: () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }),
 };
 
 /**

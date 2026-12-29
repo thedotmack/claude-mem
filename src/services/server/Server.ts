@@ -114,6 +114,8 @@ export interface AiStatus {
     success: boolean;
     error?: string;
   } | null;
+  /** Claude's own latest result, kept apart because another provider can stand in for it. */
+  claudeLastAnswered?: boolean;
 }
 
 export interface ServerOptions {
@@ -694,6 +696,8 @@ export class Server {
           dependencies: this.options.getDependencyHealth
             ? this.options.getDependencyHealth()
             : snapshotDependencyHealth(),
+          // `claude-mem doctor`: an observer that Claude last answered has a login.
+          claudeLastAnswered: this.options.getAiStatus().claudeLastAnswered === true,
           // The detail /api/health deliberately leaves off its unauthenticated
           // answer. This route is loopback-only, so `worker status` can read it
           // here without publishing it to every peer on the network.

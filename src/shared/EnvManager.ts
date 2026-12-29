@@ -357,6 +357,8 @@ export interface IsolatedEnvOptions {
    * Omitting the property keeps the worker-wide setting.
    */
   sessionConfigDir?: string | null;
+  /** Read settings.json without creating or migrating it, for a caller that only looks (doctor). */
+  readOnlySettings?: boolean;
 }
 
 export function buildIsolatedEnv(
@@ -392,7 +394,7 @@ export function buildIsolatedEnv(
   // This never touches the worker's own paths.CLAUDE_CONFIG_DIR /
   // MARKETPLACE_ROOT, which stay derived solely from
   // process.env.CLAUDE_CONFIG_DIR at module load.
-  const configDirSettings = SettingsDefaultsManager.loadFromFile(paths.settings());
+  const configDirSettings = SettingsDefaultsManager.loadFromFile(paths.settings(), true, { readOnly: options.readOnlySettings });
   const { configDir, explicitConfigDir } = Object.prototype.hasOwnProperty.call(options, 'sessionConfigDir')
     ? resolveSessionClaudeCredentialProfile(options.sessionConfigDir ?? null)
     : resolveClaudeCredentialProfile(configDirSettings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);

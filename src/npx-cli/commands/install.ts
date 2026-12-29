@@ -170,6 +170,7 @@ import {
   writeJsonFileAtomic,
 } from '../utils/paths.js';
 import { describeProcessNameOverride, describePrunedVersion, prunePluginCacheSafely } from '../utils/prune-cache.js';
+import { MEMORY_SETTINGS_ADDRESS } from '../../ui/app-places.js';
 import { isUserScopeRegistration } from '../../shared/claude-code-plugin-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import {
@@ -192,6 +193,7 @@ import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
 import { claudeCodeVersionTooOldWarning, detectClaudeCodeVersion } from '../install/claude-code-version.js';
+import { CLAUDE_OBSERVER_GAP_AGENT_NOTE, claudeObserverGapLines, findClaudeObserverGap, hasClaudeLoginBesidesEnvFile } from '../install/claude-observer-sign-in.js';
 import { ensureLauncherOnPath, ensureLocalBinOnShellPath } from '../../launcher/install-launcher.js';
 
 /**
@@ -1542,11 +1544,24 @@ export async function promptProvider(
   const initialProvider = (getSetting('CLAUDE_MEM_PROVIDER') as ProviderId) || 'claude';
   const persistedSettings = readPersistedInstallerSettings();
 
-  const useSubscriptionAuth = () => {
-    const wrote = mergeSettings(buildAnthropicMaxLocalSettings(persistedSettings));
+  const useSubscriptionAuth = async () => {
+    // The key or gateway in ~/.claude-mem/.env is cleared so the plan bills.
+    // Unless a plan login is found to switch to, clearing it would leave no way to write
+    // notes, and that file is where people are told to put their key.
+    const envFile = loadClaudeMemEnv();
+    const keepsEnvFile = Boolean(envFile.ANTHROPIC_API_KEY || envFile.ANTHROPIC_BASE_URL || envFile.ANTHROPIC_AUTH_TOKEN)
+      && !await hasClaudeLoginBesidesEnvFile();
+    const wrote = mergeSettings({
+      ...buildAnthropicMaxLocalSettings(persistedSettings),
+      ...(keepsEnvFile ? { CLAUDE_MEM_CLAUDE_AUTH_METHOD: envFile.ANTHROPIC_BASE_URL ? 'gateway' : 'api-key' } : {}),
+    });
     if (!wrote) {
       p.cancel('Could not save the local Anthropic Max configuration.');
       process.exit(1);
+    }
+    if (keepsEnvFile) {
+      log.info('Disabled cloud sync. No Claude plan login was found here, so claude-mem keeps using the Anthropic credentials in ~/.claude-mem/.env.');
+      return;
     }
     saveClaudeMemEnv({
       ANTHROPIC_API_KEY: '',
@@ -1660,7 +1675,7 @@ export async function promptProvider(
   }
 
   if (selectedProvider === 'claude') {
-    useSubscriptionAuth();
+    await useSubscriptionAuth();
     return 'claude';
   }
 
@@ -3824,6 +3839,15 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
     log.info(`Installed. Setup is waiting at http://127.0.0.1:${getSetting('CLAUDE_MEM_WORKER_PORT')}/?setup=1`);
     log.info('AGENT: If the user is available, run npx claude-mem install --setup browser. Otherwise leave setup pending for their first visit.');
+    // Notes start before setup is finished, on whatever provider is set now.
+    if ((getSetting('CLAUDE_MEM_PROVIDER') || 'claude') === 'claude') {
+      const observerGap = await findClaudeObserverGap();
+      if (observerGap) {
+        const settingsUrl = `http://127.0.0.1:${getSetting('CLAUDE_MEM_WORKER_PORT')}${MEMORY_SETTINGS_ADDRESS}`;
+        for (const line of claudeObserverGapLines(observerGap, settingsUrl)) log.info(line);
+        log.info(CLAUDE_OBSERVER_GAP_AGENT_NOTE);
+      }
+    }
     return;
   }
 
@@ -4270,6 +4294,19 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     : workerAlive
       ? 'keep that URL open in a browser'
       : `keep ${styleText('underline', configuredWorkerBaseUrl)} open in a browser`;
+  // A clean install whose observer has no login saves nothing, and "memory
+  // builds from your first prompt" would be untrue. Say what is missing here,
+  // where the person or their agent is still reading. The auto-updater runs
+  // this with nobody watching, and the server runtime has its own model setup.
+  const observerGap = selectedProvider === 'claude' && selectedRuntime === 'worker' && !isInstallRunByAutoUpdate()
+    ? await findClaudeObserverGap()
+    : null;
+  const [observerGapHeadline, ...observerGapChoices] = observerGap
+    ? claudeObserverGapLines(observerGap, `${workerBaseUrl}${MEMORY_SETTINGS_ADDRESS}`)
+    : [];
+  const observerGapSteps = observerGapHeadline
+    ? [``, `${styleText('yellow', '!')} ${styleText('bold', observerGapHeadline)}`, ...observerGapChoices]
+    : [];
   // Last screen of the funnel: it should read as an invitation to start, not a
   // manual. Everything here has to earn its line.
   //
@@ -4278,10 +4315,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // install screen), and the A/B "two paths" framing that dressed up "just
   // start working" as a decision the user has to make.
   const noCardWording = !process.env.CI && !options.update && !cloudSyncConfigured && await fetchNoCardWording();
-  const nextSteps = options.update ? [nextStepsHeadline] : [
+  const nextSteps = options.update ? [nextStepsHeadline, ...observerGapSteps] : [
     nextStepsHeadline,
+    ...observerGapSteps,
     ``,
-    `${styleText('bold', 'Start working.')} Memory builds passively from your first prompt — observations stream in as your agent reads, edits, and runs commands.`,
+    `${styleText('bold', observerGap ? 'Then start working.' : 'Start working.')} Memory builds passively from your first prompt — observations stream in as your agent reads, edits, and runs commands.`,
     `To watch them live, ${firstSuccessOpener}.`,
     ``,
     `Memory injection starts on your second session in a project.`,
@@ -4311,6 +4349,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   } else {
     console.log('\n  Next Steps');
     nextSteps.forEach(l => console.log(`  ${l}`));
+    if (observerGap) log.info(CLAUDE_OBSERVER_GAP_AGENT_NOTE);
     if (workerFailedToStart) {
       console.error('\nclaude-mem installed, but the worker did not start.');
       process.exitCode = 1;
