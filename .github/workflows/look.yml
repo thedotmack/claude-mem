@@ -1,0 +1,45 @@
+name: Install 18.1.0 on clean machines
+on:
+  push:
+    branches: ['tmp/install-18.1.0']
+permissions:
+  contents: read
+jobs:
+  look:
+    if: github.event.head_commit.author.name == 'Claude'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      CLAUDE_MEM_TELEMETRY: '0'
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - shell: bash
+        run: |
+          mkdir -p "$HOME/empty" && cd "$HOME/empty"
+          npm view claude-mem@latest version
+          npx --yes claude-mem@latest install --ide claude-code --provider claude < /dev/null || echo "INSTALL EXIT $?"
+      - shell: bash
+        run: |
+          cd "$HOME/empty"
+          echo "VERSION $(npx --yes claude-mem@latest --version < /dev/null)"
+          npx --yes claude-mem@latest me --help < /dev/null | head -20 || true
+          npx --yes claude-mem@latest start < /dev/null || true
+          sleep 8
+          f=$(ls "$HOME"/.claude-mem/worker.pid "$HOME"/.claude-mem/settings.json 2>/dev/null); cat $f || true
+          port=$(node -e "try{const s=JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.claude-mem/worker.pid','utf8'));console.log(s.port)}catch{console.log(37777)}")
+          echo "PORT $port"
+          for p in me personal-ai/film.json api/health; do echo "$p $(curl -s -o /tmp/o -w '%{http_code}' http://localhost:$port/$p) $(head -c 260 /tmp/o | tr '\n' ' ')"; done
+          find "$HOME/.claude" -maxdepth 7 -path '*skills/me/SKILL.md' 2>/dev/null
+          find "$HOME/.claude" -maxdepth 8 -path '*skills/me/film.md' 2>/dev/null
+      - shell: bash
+        run: |
+          cd "$HOME/empty"
+          mkdir -p "$HOME/.claude-mem/personal-ai"
+          npx --yes claude-mem@latest me film start green-bike < /dev/null || echo "FILM EXIT $?"
