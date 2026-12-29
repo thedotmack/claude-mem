@@ -50,11 +50,19 @@ def date_pill(window, scope):
     return f"{a:%b} {a.day} – {b:%b} {b.day}, {b.year} (PT)"
 
 
+def _attributed_x1e6(li):
+    """Use raw costs in charts and keep the rounded attributed_usd for labels and rankings."""
+    if li["has_transcript"]:
+        return li["cost_x1e6"]
+    return 0 if _unmeasured(li) else li["extrapolated_x1e6"]
+
+
 def cat_sums(items):
-    """Category totals in category order (by attributed dollars desc), all six kinds present."""
-    sums = {k: 0.0 for k in KINDS}
+    """Category totals in micro-dollars (by attributed cost desc), all six kinds present."""
+    sums = {k: 0 for k in KINDS}
     for li in items:
-        sums[li["category"] if li["category"] in sums else "Investigation"] = sums.get(li["category"], 0.0) + li["attributed_usd"]
+        category = li["category"] if li["category"] in sums else "Investigation"
+        sums[category] += _attributed_x1e6(li)
     active = {k: v for k, v in sorted(sums.items(), key=lambda kv: -kv[1]) if v > 0}
     return sums, active
 
@@ -218,18 +226,19 @@ def timelines(d):
 
 # ---- cost ribbon: build_mockup.py:23-45 generalised (mapping #8-12) ----
 def ribbon(d, cats):
-    items = [li for li in d["line_items"] if not li.get("trivial") and li["attributed_usd"] > 0]
-    total = sum(li["attributed_usd"] for li in items)
+    items = [li for li in d["line_items"] if not li.get("trivial") and _attributed_x1e6(li) > 0]
+    total = sum(cats.values())
     if not items or total <= 0: return '<div class="ribbonwrap"><div class="mnote">No priced work in this window.</div></div>'
     order = list(cats); W = 1000; x = 0; blocks = []; stripes = set()
     for li in sorted(items, key=lambda l: (order.index(l["category"]) if l["category"] in order else 99, -l["attributed_usd"])):
-        w = li["attributed_usd"] / total * W; c = COL.get(li["category"], GRAY)
+        w = _attributed_x1e6(li) / total * W
+        c = COL.get(li["category"], GRAY)
         ip = li["status"] == "in_progress"; key = li["category"].replace(" ", "")
         if ip: stripes.add(key)
         fill = f"url(#stripe-{key})" if ip else c
         blocks.append(f'<rect x="{x + 1:.1f}" y="0" width="{max(w - 2, 0):.1f}" height="56" rx="7" fill="{fill}"><title>{esc(li["title"][:80])} · {usd2(li["attributed_usd"])}</title></rect>')
         if li.get("wasted_cost"):
-            ww = min(li["wasted_cost"] / total * W, max(w - 2, 0))
+            ww = min(li["wasted_cost"] * 1e6 / total * W, max(w - 2, 0))
             blocks.append(f'<rect x="{x + w - 1 - ww:.1f}" y="0" width="{ww:.1f}" height="56" fill="url(#hatch)"/>')
         x += w
     defs = [f'<pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" fill="{WASTE}"/><rect width="3" height="7" fill="#ffffff66"/></pattern>']
@@ -238,7 +247,7 @@ def ribbon(d, cats):
         defs.append(f'<pattern id="stripe-{key}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="{c}"/><rect width="4" height="8" fill="#ffffff88"/></pattern>')
     waste_total = d["spend"].get("mistakes_estimated_usd", d["totals"].get("wasted_usd", 0.0))
     svg = f'<svg class="ribbon" viewBox="0 0 {W} 56" width="100%" height="56" preserveAspectRatio="none" data-waste-usd="{waste_total:.2f}"><defs>{"".join(defs)}</defs>{"".join(blocks)}</svg>'
-    scale = "".join(f'<div style="width:{v / total * 100:.2f}%" class="seg"><span class="dot" style="background:{COL.get(c, GRAY)}"></span><b>{esc(c)}</b> {usd2(v)} <span class="muted">· {v / total * 100:.0f}%</span></div>' for c, v in cats.items())
+    scale = "".join(f'<div style="width:{v / total * 100:.2f}%" class="seg"><span class="dot" style="background:{COL.get(c, GRAY)}"></span><b>{esc(c)}</b> {usd2(v / 1e6)} <span class="muted">· {v / total * 100:.0f}%</span></div>' for c, v in cats.items())
     keys = ['<span>Each block is one piece of work, sized by estimated cost.</span>']
     if any(li.get("wasted_cost") for li in items): keys.append(f'<span><i class="key" style="background:{WASTE}"></i>wasted turns ({usd2(waste_total)} {tag("est")})</span>')
     if stripes: keys.append('<span><i class="key" style="background:repeating-linear-gradient(45deg,#4FC3F7 0 3px,#d6f1fd 3px 6px)"></i>still in progress</span>')
@@ -247,9 +256,11 @@ def ribbon(d, cats):
 
 # ---- sidebar: build_mockup.py:134-145 generalised (mapping #13-17) ----
 def sidebar(d, sums, cats):
-    t = d["totals"]; total = d["spend"].get("total_estimate_usd") or sum(li["attributed_usd"] for li in d["line_items"])   # the same figure as the hero
+    t = d["totals"]
+    total = d["spend"]["total_estimate_usd"]
     rows = [f'<div class="srow"><span class="dot" style="background:{GRAY}"></span><b>All work</b><span class="sv">{usd2(total)}</span></div>']
-    for c, v in cats.items(): rows.append(f'<div class="srow"><span class="dot" style="background:{COL[c]}"></span>{esc(c)}<span class="sv">{usd2(v)}</span></div>')
+    for c, v in cats.items():
+        rows.append(f'<div class="srow"><span class="dot" style="background:{COL[c]}"></span>{esc(c)}<span class="sv">{usd2(v / 1e6)}</span></div>')
     for c in KINDS:
         if c not in cats: rows.append(f'<div class="srow dim"><span class="dot hollow"></span>{esc(c)}<span class="sv">—</span></div>')
     top = sorted((li for li in d["line_items"] if not li.get("trivial")), key=lambda l: -l["attributed_usd"])[:6]
@@ -273,8 +284,8 @@ def donut(d, cats):
         arcs.append(f'<circle r="{R}" cx="100" cy="100" fill="none" stroke="{COL[c]}" stroke-width="{SW}" stroke-dasharray="{max(L - 2, 0):.2f} {C - max(L - 2, 0):.2f}" stroke-dashoffset="{-off:.2f}" transform="rotate(-90 100 100)"/>')
         off += L
     word = "measured" if isinstance(d["spend"].get("agent_measured_usd"), (int, float)) else "estimated"
-    svg = f'<svg viewBox="0 0 200 200" width="190" height="190">{"".join(arcs)}<text x="100" y="96" text-anchor="middle" class="dnum">{usd2(total)}</text><text x="100" y="116" text-anchor="middle" class="dsub">{word}</text></svg>'
-    rows = "".join(f'<div class="lrow"><span class="dot" style="background:{COL[c]}"></span><span class="lname">{esc(c)}</span><span class="lval">{usd2(v)}</span></div>' for c, v in cats.items())
+    svg = f'<svg viewBox="0 0 200 200" width="190" height="190">{"".join(arcs)}<text x="100" y="96" text-anchor="middle" class="dnum">{usd2(total / 1e6)}</text><text x="100" y="116" text-anchor="middle" class="dsub">{word}</text></svg>'
+    rows = "".join(f'<div class="lrow"><span class="dot" style="background:{COL[c]}"></span><span class="lname">{esc(c)}</span><span class="lval">{usd2(v / 1e6)}</span></div>' for c, v in cats.items())
     return f'<div class="dn">{svg}<div>{rows}</div></div>'
 
 
@@ -284,7 +295,7 @@ def day_chart(d, cats):
     perday = {x["day_pt"]: {} for x in days}
     for li in d["line_items"]:
         if li.get("trivial") or li["date_pt"] not in perday: continue
-        perday[li["date_pt"]][li["category"]] = perday[li["date_pt"]].get(li["category"], 0.0) + li["attributed_usd"]
+        perday[li["date_pt"]][li["category"]] = perday[li["date_pt"]].get(li["category"], 0) + _attributed_x1e6(li)
     maxd = max([sum(v.values()) for v in perday.values()] or [0]); cols = [f'<line x1="20" x2="{W - 10}" y1="{H + 10}" y2="{H + 10}" stroke="#e5e5ea"/>']
     partial = d["window"].get("partial_last_day")
     for i, x in enumerate(days):
@@ -294,7 +305,7 @@ def day_chart(d, cats):
             if v and maxd:
                 h = v / maxd * H; y -= h
                 cols.append(f'<rect x="{cx}" y="{y:.1f}" width="{bw}" height="{max(h - 1.5, 0):.1f}" rx="3" fill="{COL[c]}"/>')
-        lab = usd2(s) if s else "no agent work"
+        lab = usd2(s / 1e6) if s else "no agent work"
         if partial and i == n - 1: lab += " · partial"
         if n <= 3 or s: cols.append(f'<text x="{cx + bw / 2:.1f}" y="{(y - 7) if s else H + 2:.1f}" text-anchor="middle" class="{"ctop" if s else "cnone"}" font-size="{12.5 if n <= 3 else 9}">{esc(lab if n <= 3 or s else "")}</text>')
         else: cols.append(f'<text x="{cx + bw / 2:.1f}" y="{H + 2}" text-anchor="middle" class="cnone" font-size="7">no agent work</text>')
@@ -442,7 +453,7 @@ def details(d, open_):
     out.append("<h4>Spend</h4>" + _table(["field", "value"], [
         ("agent, estimated from measured tokens", f'{usd2(s["agent_estimated_usd"])} {tag("est")}'), ("agent, measured by provider", esc(str(s.get("agent_measured_usd") if s.get("agent_measured_usd") is not None else s.get("measured_status")))),
         ("extrapolated (sessions without transcripts)", (f'{usd2(s["extrapolated_unmeasured_usd"])} {tag("extra")}' if s.get("extrapolated_unmeasured_usd") is not None else "unavailable (no measured session to derive a ratio from)") + f' · {esc(s.get("extrapolation_basis") or "")}'),
-        ("total estimate", f'{usd2(s["total_estimate_usd"])} = {usd2(s["agent_estimated_usd"])} + ' + (usd2(s["extrapolated_unmeasured_usd"]) if s.get("extrapolated_unmeasured_usd") is not None else "unavailable")),
+        ("total estimate", f'{usd2(s["total_estimate_usd"])} · agent plus any extrapolated costs, rounded once'),
         ("Note-taker (observer) cost, separate", f'{usd2(s["observer_note_taker_est_usd"])} {tag("est")} · never added to the agent figures'),
         ("Grok Bot usage", "unavailable (Cursor exposes seat usage only on the plan screen) · sources checked: " + esc(", ".join((s.get("grok_bot_usage") or {}).get("checked_sources") or []))), ("pricing", f'{esc(d["pricing"].get("source") or "")} fetched {esc(d["pricing"].get("fetched") or "")} · 1h rule: {esc(d["pricing"].get("rule_1h") or "")}')]))
     out.append("<h4>Models</h4>" + _table(["source", "model", "calls", "input", "output", "cache write 5m", "cache write 1h", "cache read", "est. $", "$/MTok in/out/read/write/write1h"],
