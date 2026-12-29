@@ -4,6 +4,74 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Personal AI: films, sharing, and the film in place
+
+- **Turn a story into a film.** In `/me`, ask for a film of any story. Your own Claude writes it, draws every picture and makes the music, and says when it's ready. You get a video to keep, about a minute long. It stays on your computer, and it ends with the Claude-Mem logo and your own my-space.ai page. (#8377)
+- **Thank you, Mr omi.** The way these films tell a story is inspired by [Claude Animated Shorts](https://github.com/mromidev/claude-animated-shorts), a free skill by Mr omi (MIT license).
+- **Share a story on my-space.ai**, as it is or cleaned of names, places, exact dates and photos. You see every card first, and nothing is public until you press Post there. Locking a part of your life takes down what was shared from it. (#8363)
+- The Personal AI film plays from its public YouTube page, in the invitation and in `/me`. (#8358)
+- "Family excluded" is read as a no, a note written by hand stays a note, and times of day come out right when a story is cleaned. (#8360, #8354 by @Niantis, #8384 by @Ethan-Wang-dev)
+
+### Installing and updating
+
+- **An automatic update checks everything before it touches your working copy.** If something is missing, the old version keeps running. When a download or a save fails, the report says which step it was. (#7606, #7639 by @ajsai47)
+- **Behind a company proxy**, the installer can now download Bun and uv. (#8305 by @wiesenthal)
+- **On Windows**, a file that another program holds for a moment no longer fails the install. (#8306 by @wiesenthal)
+- First installs and updates are counted apart when Bun can't be set up. (#8138 by @wiesenthal)
+- **Cloud Sync setup** keeps the approval code on screen and says for certain whether the first sync worked. (#7817 by @wiesenthal)
+- The Cloud Sync trial is described the same way everywhere. (#8380, #8387)
+
+### Top of mind
+
+- **Every rule and tool you have on is considered**, not only the top 20, and Gemini and Codex get top of mind too. (#8385)
+- When you ask for a job that no how-to covers, the observer looks at the work again and writes one for next time. (#8244, #8356, #8364, #8369)
+- Private text and keys are taken out of imported graphs, and `?` in a file pattern matches any one character. (#8392 by @GGGODLIN, #8395 by @liugedragon)
+
+### Endless Mode and the Wire Gateway
+
+- **Endless Mode works again inside Claude Code.** Finished tool work folds into its timeline lines, turn after turn. (#8353)
+- Quoted values in a `.env` file are read the usual way. (#8383 by @Ethan-Wang-dev)
+
+### Codex, OpenClaw, Windsurf and other agents
+
+- **Codex:** when your login can't use the chosen model, memory moves to one it can use instead of stopping. (#8393 by @ajsai47)
+- **TeamBrain** shows teammates' work in My Work, Windsurf and OpenClaw, and stays out of your git history. (#8081 by @ajsai47, #8350)
+- **OpenClaw:** installing no longer turns other plugins off, and team commands work with a local token. (#8379 by @GGGODLIN, #8382 by @Ethan-Wang-dev)
+- Hermes lets go of finished work while it's idle. (#8386 by @Afloat16)
+- A Wafer preset for the OpenAI-compatible observer. (#8371 by @technoabsurdist)
+- Replaying old history runs on your own observer. Ollama isn't needed. (#8362, #8370)
+
+### Privacy and safety
+
+- Replies to wholly private prompts stay out of memory in every agent, and private text is removed from long command output before it's shortened. (#8381, #8391 by @GGGODLIN)
+- Other pages in your browser can't read a turn's words or choose the folder git runs in. (#8331, #8332 by @DeryFerd)
+- An excluded project stays excluded when its path ends in a slash. (#8338 by @Ethan-Wang-dev)
+- One person's stray tag in a group chat can't hide other people's messages. (#8341 by @Ethan-Wang-dev)
+
+### Search and memory
+
+- Search results stay in order of relevance. (#8328 by @wzxsdf)
+- `file.ts#L42`, Windows paths and accented words are found and highlighted. (#8345, #8344 by @ramizwebti, #8340 by @Ethan-Wang-dev)
+- Filters hold for summaries, and wrong dates and empty paths get a clear answer. (#8339 by @Ethan-Wang-dev, #8326, #8327 by @wzxsdf)
+- A correction made on a branch stays there until it lands. (#8334 by @junnhwan)
+- Titles with a Turkish İ match, pasted errors stay on one line of the timeline, and large events are trimmed without repeating small fields. (#8343, #8374 by @rtmalikian, #8376 by @Aman4563)
+- `memory ingest --dry-run` counts only what would be saved. (#8389 by @liugedragon)
+- Changing the Cloud Sync account twice no longer stops the worker. (#8378 by @GGGODLIN)
+
+### My Work
+
+- Finishing a task in a worktree closes it in the main checkout, and projects keep their own lists. (#8390 by @GGGODLIN, #8330 by @junnhwan)
+- Titles are whole, from pull requests and from requests with code in them. (#8336, #8337 by @Ethan-Wang-dev)
+- The usage report counts each reply once it's finished, and code traces point at the right lines. (#8368 by @Aman4563, #8335 by @liuyinchu)
+
+### For people who build with Claude-Mem
+
+- Every limit in a plan names where it came from, and a rule in `CLAUDE.md` counts as yours only where your own words ask for it. (#8366, #8373)
+- Docs: #8352, #8361, #8375, #8397, #8394 by @hotairbag.
+- Steadier and faster tests: #8355, #8396, #8346, #8347, #8348 by @Niantis, #8351, #8357, #8359 by @ajsai47.
+
 ## [18.0.1] - 2026-12-28
 
 ### Memory comes back by itself on macOS
