@@ -41,6 +41,33 @@ describe('a cleaned story', () => {
     const { out } = shared('cleaned', d => d.cards[0].text.forEach((p: any) => { if (p.kind) p.on = false; }));
     expect(out.cards[0].text).toBe('You and your friend Theo have two songs.');
   });
+  it('turns 24-hour and 12-hour times into the right part of day', () => {
+    const told = (text: string) => shared('cleaned', undefined, { ...STORY, cards: [{ look: 'drum kit', when: '2005', text }] }).out.cards[0].text;
+    expect(told('We met at 00:30.')).toBe('We met in the middle of the night.');
+    expect(told('We met at 08:30.')).toBe('We met in the morning.');
+    expect(told('We met at 12:30.')).toBe('We met in the afternoon.');
+    expect(told('We met at 13:00.')).toBe('We met in the afternoon.');
+    expect(told('Dinner was at 19:00.')).toBe('Dinner was in the evening.');
+    expect(told('It ended around 22:15.')).toBe('It ended in late evening.');
+    expect(told('We met at 23:59.')).toBe('We met in late evening.');
+    expect(told('We met at 24:00.')).toBe('We met in the middle of the night.');
+    expect(told('We met at 12:00 a.m.')).toBe('We met in the middle of the night.');
+    expect(told('We met at 9:00 a.m.')).toBe('We met in the morning.');
+    expect(told('We met at 12:30 p.m.')).toBe('We met in the afternoon.');
+    expect(told('We met at 2:30 p.m.')).toBe('We met in the afternoon.');
+    expect(told('We met at 2:30 p.m. on Tuesday.')).toBe('We met in the afternoon on Tuesday.');
+    expect(told('We met at 8:00 p.m.')).toBe('We met in the evening.');
+    expect(told('We met at 10:30 p.m.')).toBe('We met in late evening.');
+  });
+  it('turns time ranges into the right part of day and keeps sentence stops', () => {
+    const told = (text: string) => shared('cleaned', undefined, { ...STORY, cards: [{ look: 'drum kit', when: '2005', text }] }).out.cards[0].text;
+    expect(told('It happened between 01:00 and 03:00.')).toBe('It happened in the middle of the night.');
+    expect(told('It happened between 9:00 and 11:00 a.m.')).toBe('It happened in one morning.');
+    expect(told('It happened between 14:00 and 16:30.')).toBe('It happened in one afternoon.');
+    expect(told('It happened between 18:00 and 20:00.')).toBe('It happened in one evening.');
+    expect(told('It happened between 2:00 and 4:00 p.m.')).toBe('It happened in one afternoon.');
+    expect(told('It happened between 2:00 and 4:00 p.m. on Tuesday.')).toBe('It happened in one afternoon on Tuesday.');
+  });
 });
 
 describe('a story as it is', () => {
