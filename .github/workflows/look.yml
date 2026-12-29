@@ -1,0 +1,54 @@
+name: Make and play a story film
+on:
+  push:
+    branches: ['tmp/personal-ai-look']
+permissions:
+  contents: write
+jobs:
+  look:
+    if: github.event.head_commit.author.name == 'Claude'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CLAUDE_MEM_TELEMETRY: '0'
+      DO_NOT_TRACK: '1'
+      CLAUDE_MEM_WORKER_PORT: '39777'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: npm install --ignore-scripts --no-audit --no-fund && npm run build
+      - run: |
+          T="${RUNNER_TEMP//\\//}/look"; mkdir -p "$T/data" shots
+          export CLAUDE_MEM_DATA_DIR="$T/data" CLAUDE_MEM_PERSONAL_AI_DIR="$T/me"
+          set +e; go() {
+          bun .look/folder.mjs
+          npx tsc --noEmit 2>&1 | tail -5
+          bun test tests/personal-ai tests/worker/personal-ai-mode.test.ts 2>&1 | tail -12
+          F="node dist/npx-cli/index.js me film"
+          $F start missing-sock; echo "start said $?"; $F look missing-sock hook,sundays; echo "look said $?"; cp "$T/me/films/missing-sock/look.png" shots/look.png; cat "$T/me/.gitignore"; ls -la "$T/data/film-tools"
+          (bun plugin/scripts/worker-service.cjs --daemon > "$T/worker.log" 2>&1 &)
+          for i in $(seq 1 60); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "ready after ${i}s"
+          bun .look/film.mjs shots chrome 1280 860 making
+          bun .look/film.mjs shots chrome 500 844
+          if [ "$RUNNER_OS" = macOS ]; then sudo safaridriver --enable; bun .look/film.mjs shots safari; bun .look/film.mjs shots firefox; elif [ "$RUNNER_OS" = Windows ]; then bun .look/film.mjs shots edge; bun .look/film.mjs shots firefox; fi
+          if [ "$RUNNER_OS" != Windows ]; then npm install --no-save --no-audit --no-fund playwright@latest >/dev/null 2>&1; npx playwright install --with-deps webkit 2>&1 | tail -2; timeout 480 node .look/webkit.mjs shots; fi
+          ls -la "$T/me/films"; cp "$T/me/films/missing-sock.mp4" shots/
+          npm pack --dry-run 2>&1 | grep -E "skills/me/|package size"
+          tail -3 "$T/worker.log"
+          }; go 2>&1 | tee "shots/log.txt"; exit 0
+      - if: always()
+        run: |
+          git config user.name look && git config user.email look@users.noreply.github.com
+          git checkout -q --orphan shots && git rm -rqf --cached . && git add -f shots && git commit -qm "pictures" && git push -q -f origin HEAD:refs/heads/tmp/personal-ai-look-${{ matrix.os }}
