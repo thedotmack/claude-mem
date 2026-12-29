@@ -819,7 +819,8 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
   type TrackedSession = { canonicalKey: string; contentSessionId: string; aliases: Set<string> };
   const sessionsByKey = new Map<string, TrackedSession>();
   const sessionsByAlias = new Map<string, TrackedSession>();
-  const recentPromptInits = new Map<string, number>();
+  type RecentPromptInit = { contentSessionId: string; project: string; prompt: string; nativePromptId?: string; timestamp: number };
+  const recentPromptInits = new Set<RecentPromptInit>();
   const syncMemoryFile = userConfig.syncMemoryFile !== false; 
   const syncMemoryFileExclude = new Set(userConfig.syncMemoryFileExclude || []);
 
@@ -871,15 +872,27 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     return current;
   }
 
-  function shouldSkipDuplicatePromptInit(contentSessionId: string, project: string, prompt: string): boolean {
+  function shouldSkipDuplicatePromptInit(contentSessionId: string, project: string, prompt: string, nativePromptId?: string): boolean {
     const now = Date.now();
-    for (const [key, timestamp] of recentPromptInits) {
-      if (now - timestamp > 2000) recentPromptInits.delete(key);
+    let match: RecentPromptInit | undefined;
+    for (const init of recentPromptInits) {
+      if (now - init.timestamp > 2000) {
+        recentPromptInits.delete(init);
+        continue;
+      }
+      if (init.contentSessionId !== contentSessionId || init.project !== project || init.prompt !== prompt) continue;
+      if (nativePromptId && init.nativePromptId && init.nativePromptId !== nativePromptId) continue;
+      match = init;
     }
-    const cacheKey = `${contentSessionId}::${project}::${prompt}`;
-    const lastSeenAt = recentPromptInits.get(cacheKey);
-    recentPromptInits.set(cacheKey, now);
-    return typeof lastSeenAt === "number" && now - lastSeenAt <= 2000;
+    if (match) {
+      // If the legacy hook came first, remember the matching ID so the next
+      // user message with the same text can still start a distinct turn.
+      match.nativePromptId ??= nativePromptId;
+      match.timestamp = now;
+      return true;
+    }
+    recentPromptInits.add({ contentSessionId, project, prompt, nativePromptId, timestamp: now });
+    return false;
   }
 
   function clearSessionContext(ctx: SessionTrackingContext): void {
@@ -933,7 +946,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     const { contentSessionId } = rememberSessionContext(ctx);
     const projectName = getProjectName(ctx);
 
-    if (shouldSkipDuplicatePromptInit(contentSessionId, projectName, promptText)) {
+    if (shouldSkipDuplicatePromptInit(contentSessionId, projectName, promptText, nativePromptId)) {
       api.logger.info(`[claude-mem] Skipping duplicate prompt init: contentSessionId=${contentSessionId} project=${projectName} via=${via}`);
       return;
     }

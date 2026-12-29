@@ -958,6 +958,37 @@ describe("before_prompt_build context injection", () => {
     assert.equal(initRequests[0].body.platformSource, "openclaw");
   });
 
+  it("records distinct user message IDs for repeated text and skips rebuilds of either turn", async () => {
+    const { api, fireEvent } = createMockApi({ workerPort, syncMemoryFile: false });
+    claudeMemPlugin(api);
+    const ctx = { sessionKey: "repeated-requests", agentId: "main" };
+    for (const currentUserMessageId of ["A", "B", "A", "B"]) {
+      await fireEvent("before_prompt_build", { currentUserMessage: "continue", currentUserMessageId }, ctx);
+    }
+    // A change to the request under the same ID must reach the worker's conflict check.
+    await fireEvent("before_prompt_build", { currentUserMessage: "changed", currentUserMessageId: "A" }, ctx);
+    const inits = receivedRequests.filter((r) => r.url === "/api/sessions/init");
+    assert.deepEqual(inits.map((r) => [r.body.nativePromptId, r.body.prompt]), [
+      ["A", "continue"], ["B", "continue"], ["A", "changed"],
+    ]);
+  });
+
+  for (const legacyFirst of [false, true]) {
+    it(`collapses the two prompt hooks in ${legacyFirst ? "legacy" : "explicit"}-first order without losing the next turn`, async () => {
+      const { api, fireEvent } = createMockApi({ workerPort, syncMemoryFile: false }, BOTH_HOOKS_OPENCLAW_HOST);
+      claudeMemPlugin(api);
+      const ctx = { sessionKey: "both-hooks-same-text" };
+      const legacy = () => fireEvent("before_agent_start", { prompt: "continue" }, ctx);
+      for (const currentUserMessageId of ["A", "B"]) {
+        if (legacyFirst) await legacy();
+        await fireEvent("before_prompt_build", { currentUserMessage: "continue", currentUserMessageId }, ctx);
+        if (!legacyFirst) await legacy();
+      }
+      const inits = receivedRequests.filter((r) => r.url === "/api/sessions/init");
+      assert.deepEqual(inits.map((r) => r.body.nativePromptId), [legacyFirst ? undefined : "A", "B"]);
+    });
+  }
+
   for (const [label, event, expectedPrompt] of [
     ["no explicit request", { prompt: "Help me", messages: [] }, "Help me"],
     ["an ID the worker would refuse", { prompt: "Help me", currentUserMessage: "Help me", currentUserMessageId: "has space", messages: [] }, "Help me"],
@@ -965,9 +996,12 @@ describe("before_prompt_build context injection", () => {
     it(`records the prompt without a native ID for ${label}`, async () => {
       const { api, fireEvent } = createMockApi({ workerPort });
       claudeMemPlugin(api);
-      await fireEvent("before_prompt_build", event, { sessionKey: `no-native-${label}` });
-      const initRequest = receivedRequests.find((r) => r.url === "/api/sessions/init");
-      assert.ok(initRequest);
+      const ctx = { sessionKey: `no-native-${label}` };
+      await fireEvent("before_prompt_build", event, ctx);
+      await fireEvent("before_prompt_build", { ...event, currentUserMessageId: "another invalid ID" }, ctx);
+      const inits = receivedRequests.filter((r) => r.url === "/api/sessions/init");
+      assert.equal(inits.length, 1);
+      const [initRequest] = inits;
       assert.equal(initRequest.body.prompt, expectedPrompt);
       assert.equal(Object.hasOwn(initRequest.body, "nativePromptId"), false);
     });
