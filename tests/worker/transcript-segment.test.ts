@@ -110,6 +110,18 @@ describe('readTranscriptSegment', () => {
     expect(readTranscriptSegment(store.db, observation(1), '回滚').chunks).toEqual([]);
   });
 
+  it('finds a whole word next to unspaced text across a storage cut', () => {
+    const text = '𠮷田さんがworke'.padStart(TRANSCRIPT_CHUNK_CHARS) + 'rを再起動した。';
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text });
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text: '检查worker_pool和coworker。' });
+
+    const result = readTranscriptSegment(store.db, observation(1), 'WORKER');
+    expect(result.chunks.map(chunk => chunk.text).join('')).toBe(text);
+    expect(result.omitted_chunks).toBe(1);
+    expect(readTranscriptSegment(store.db, observation(1), 'work').chunks).toEqual([]);
+    expect(readTranscriptSegment(store.db, observation(1), 'worker和').chunks).toEqual([]);
+  });
+
   it('keeps vowel marks in scoped transcript queries', () => {
     saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: 'नई नीति क्या है?' });
     saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'assistant', text: 'मेरा नाती आया।' });

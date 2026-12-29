@@ -39,7 +39,13 @@ function searchText(text: string): string {
   return foldCase(text);
 }
 
-const WORD = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*/gu;
+const QUERY_WORD = /[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*/gu;
+// Keep a mixed query like "重启worker" intact. In the passage, treat the
+// surrounding script as a boundary so "worker" matches "重启worker进程".
+const PASSAGE_WORD = new RegExp(
+  String.raw`[[\p{L}\p{N}_]--${UNSEGMENTED_SCRIPT.source}][[\p{L}\p{N}\p{M}_]--${UNSEGMENTED_SCRIPT.source}]*`,
+  'gv',
+);
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /** Match one uninterrupted speaker, then map each hit back to the chunks that contain it. */
@@ -72,8 +78,8 @@ function scorePassage(chunks: TranscriptSegmentChunk[], queryTerms: Set<string>)
     else hits.set(key, { chunks: chunks.slice(first, last + 1), score: 1 });
   }
 
-  for (const match of text.matchAll(WORD)) {
-    if (queryTerms.has(match[0]) && !UNSEGMENTED_SCRIPT.test(match[0])) count(match.index!, match[0].length);
+  for (const match of text.matchAll(PASSAGE_WORD)) {
+    if (queryTerms.has(match[0])) count(match.index!, match[0].length);
   }
   // In scripts written without spaces, a query can occur inside a longer word.
   for (const term of queryTerms) {
@@ -95,7 +101,7 @@ export function readTranscriptSegment(db: Database, observation: SegmentObservat
     observation_id: observation.id, prompt_number: promptNumber, mode, available: false, total_chunks: 0, omitted_chunks: 0, chunks: [],
   });
   // A single Han character can be a searchable term in unspaced text.
-  const queryTerms = new Set((searchText(query ?? '').match(WORD) ?? [])
+  const queryTerms = new Set((searchText(query ?? '').match(QUERY_WORD) ?? [])
     .filter(term => term.length > 1 || /\p{Script=Han}/u.test(term)));
   const mode: 'full' | 'scoped' = queryTerms.size > 0 ? 'scoped' : 'full';
   if (promptNumber === null || promptNumber < 1) return empty(mode);
