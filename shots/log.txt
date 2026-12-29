@@ -1,0 +1,37 @@
+
+ 48 pass
+ 0 fail
+ 201 expect() calls
+Ran 48 tests across 3 files. [1.79s]
+[SETTINGS] Created settings file with defaults: /Users/runner/work/_temp/look/data/settings.json
+Good. “The missing sock” runs 18 seconds in 7 scenes. It’s on your page, at the end of the story.
+check said 0
+me.md
+page.json
+*.film
+ready after 2s
+safari 1280 version 27.2
+2d | 599 plain NO The object is in an invalid state.
+film-720 | 123 planned
+    953 made 0 lost false
+    970 before reads 0,0,0,0
+    1117 drew 1 0 lost false
+    1120 out NO The object is in an invalid state.
+    16165 drew 1.05 0 lost true
+    16167 out NO The object is in an invalid state.
+    16175 drew 1.1 37442 lost true
+    16175 out NO The object is in an invalid state.
+    16188 drew 4 0 lost true
+    16188 out NO The object is in an invalid state.
+    16189 A NO The object is in an invalid state.
+safari 1280 playing {"length":17.96,"box":[427,760],"view":[1280,808],"says":"","at":15.96,"playing":true,"spill":-17,"clock":16.714666666666666,"audio":"running"}
+safari 1280 later {"length":17.96,"box":[427,760],"view":[1280,808],"says":"","at":0,"playing":false,"spill":-17,"clock":19.904,"audio":"running"}
+safari 1280 seen [[18327,14.97],[19083,15.71],[19842,16.51],[20602,17.26]] widths, ours and the system font: [639,786,856,928]
+safari 1280 FAILED null is not an object (evaluating 'saved.data')
+chrome 1280 version 159.0.8154.59
+chrome 1280 playing {"at":1.01,"audio":"running","box":[268,477],"clock":4.181333333333333,"length":17.96,"playing":true,"says":"","spill":-15,"view":[1280,477]}
+chrome 1280 later {"at":3.97,"audio":"running","box":[268,477],"clock":7.354666666666667,"length":17.96,"playing":true,"says":"","spill":-15,"view":[1280,477]}
+chrome 1280 seen [[7451,0],[8030,0.06],[8755,1.26],[9501,2],[10250,2.76],[11007,3.51]] widths, ours and the system font: [639,739,856,928]
+chrome 1280 saved 28626908 bytes in 17 s
+chrome 1280 back on the card: true
+chrome 1280 spill at the end: -15 Watch again | Watch it as a film | Share | Fix something
