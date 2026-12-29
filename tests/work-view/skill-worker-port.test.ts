@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getDefaultWorkerPort } from '../../src/shared/install-port.js';
 import { resolvePythonCommand } from '../../src/services/work-view/python.js';
+import { getProjectName } from '../../src/utils/project-name.js';
 
 const skills = join(import.meta.dir, '..', '..', 'plugin', 'skills');
 const python = await resolvePythonCommand();
@@ -194,5 +195,35 @@ it('timeline-report never derives a database or guesses a port from a relative d
     expect(runSkillInstall('timeline-report', home, { ...env, CLAUDE_MEM_WORKER_PORT: '38443' }, 'linux'))
       .toEqual(['38443', '-']);
     expect(runSkillInstall('timeline-report', home, env, 'linux')).toEqual(['', '-']);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+it.each(['timeline-report', 'weekly-digests'])('%s names the repository from its subdirectories and worktrees', (skill) => {
+  const home = mkdtempSync(join(tmpdir(), 'skill-project-home-'));
+  try {
+    const repo = join(home, 'my-app');
+    const worktree = join(home, 'feature-x');
+    const plain = join(home, 'plain folder');
+    const packageDir = join('packages', 'api');
+    mkdirSync(join(repo, packageDir), { recursive: true });
+    mkdirSync(plain);
+    writeFileSync(join(repo, packageDir, 'f.txt'), 'x');
+    for (const args of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'init'], ['worktree', 'add', '-q', worktree]]) {
+      const git = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: repo, encoding: 'utf8' });
+      expect(git.status, git.stderr).toBe(0);
+    }
+
+    const doc = readFileSync(join(skills, skill, 'SKILL.md'), 'utf8').replaceAll('\r\n', '\n');
+    const snippet = doc.match(/^### Step 1:[\s\S]*?^```bash\n([\s\S]*?)^```/m)?.[1];
+    expect(snippet).toBeDefined();
+    const run = (cwd: string) => spawnSync('bash', ['-c', snippet!], { cwd, encoding: 'utf8' }).stdout.trimEnd();
+
+    // Memories are stored under getProjectName's name, so the skill has to ask for that one.
+    for (const cwd of [repo, join(repo, packageDir), plain]) {
+      expect({ cwd, output: run(cwd) }).toEqual({ cwd, output: getProjectName(cwd) });
+    }
+    for (const cwd of [worktree, join(worktree, packageDir)]) {
+      expect({ cwd, project: run(cwd).split('\n').at(-1) }).toEqual({ cwd, project: 'my-app' });
+    }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
