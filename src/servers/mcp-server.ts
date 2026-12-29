@@ -84,6 +84,7 @@ import { parseWorkStateWriteArgs } from '../shared/work-state-batch.js';
 import { getProjectContext, type ProjectContext } from '../utils/project-name.js';
 import { withCheckoutProjects } from './checkout-search-scope.js';
 import { agentSearchHeaders } from '../shared/agent-search-caller.js';
+import { shouldTrackProject } from '../shared/should-track-project.js';
 import { parseProjectList, projectsQueryValues } from '../shared/project-list.js';
 import { postCorpusRequestOverSse } from './corpus-worker-stream.js';
 import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
@@ -836,7 +837,8 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         ?? await callWorker('/api/search', {
           query: { ...withCheckoutProjects(args ?? {}, currentCheckout()), ...branchHeadQuery() },
           // An agent's own search: one that finds nothing is a top-of-mind miss for the turn it runs in.
-          headers: agentSearchHeaders(currentCheckout().primary),
+          // Never from a checkout Claude-Mem does not track (excluded, observer sessions, the plugin itself).
+          ...(shouldTrackProject(getRequestCwd()) ? { headers: agentSearchHeaders(currentCheckout().primary) } : {}),
         });
     }
   },
