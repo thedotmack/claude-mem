@@ -179,7 +179,7 @@ async function getDatabaseInfo(
 const TABLE_COUNTS_QUERY =
   "SELECT " +
   "(SELECT COUNT(*) FROM observations) AS observations, " +
-  "(SELECT COUNT(*) FROM sessions) AS sessions, " +
+  "(SELECT COUNT(*) FROM sdk_sessions) AS sessions, " +
   "(SELECT COUNT(*) FROM session_summaries) AS summaries;";
 
 /**
