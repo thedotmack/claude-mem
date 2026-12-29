@@ -20,9 +20,16 @@ describe('every limit in planned work has a source', () => {
     const check = skill('do').split('\n').find(line => line.includes('**Limits check**')) ?? '';
     expect(check).toContain('the user\'s words and the diff');
     expect(check).toContain('Leave the plan out');
-    expect(check).toContain('A limit with no source comes out of the code');
+    expect(check).toContain('A limit with no source comes out of the code, and out of the plan and its checklist too');
+    expect(check).toContain('a limit the user set for one task or moment ends with it');
     // Verification runs on the code that is committed, so it follows the limits check.
     expect(skill('do').indexOf('**Limits check**')).toBeLessThan(skill('do').indexOf('**Run verification checklist**'));
+  });
+
+  it('a generated make-plan prompt quotes the user, so their limits survive the copy', () => {
+    expect(skill('pathfinder')).toContain('Open with what the user asked for, quoted word for word');
+    // One quote slot in each of the three design templates.
+    expect(skill('design-is').split('What the user asked for (word for word').length - 1).toBe(3);
   });
 
   it('handoff keeps the user\'s limits apart from the agent\'s', () => {

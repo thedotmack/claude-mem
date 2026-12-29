@@ -186,9 +186,12 @@ Use the matching template below. Fill every `<bracket>`. Include the top 3–5 m
 ````
 /make-plan Design <product/screen/component name> from scratch.
 
+What the user asked for (word for word, with dates; leave out any password or key):
+> <the user's words, limits and follow-ups included>
+
 Primary user: <who>
 Primary task: <one sentence>
-Constraints: <brand, stack, deadline, accessibility floor>
+Constraints: <brand, stack, deadline, accessibility floor, each with its source: the user's words, their instructions, or what fails without it>
 
 Non-goals (what the user ruled out, in their words; leave this section out if they ruled out nothing):
 - <"the user's words": what that leaves out>
@@ -216,6 +219,9 @@ Anti-patterns to guard against (specific to NEW):
 
 ````
 /make-plan Refine <product/screen/component name> based on a Dieter Rams audit (total <X>/30).
+
+What the user asked for (word for word, with dates; leave out any password or key):
+> <the user's words, limits and follow-ups included>
 
 Verdict paragraph (quoted from 03-verdict.md):
 > <paste the one-sentence verdict here>
@@ -249,6 +255,9 @@ Anti-patterns to guard against (specific to REFINE):
 
 ````
 /make-plan Redesign <product/screen/component name>. Current design failed audit at <X>/30 with critical gaps in principles <comma-separated list of 0-scored or 1-scored load-bearing principles>.
+
+What the user asked for (word for word, with dates; leave out any password or key):
+> <the user's words, limits and follow-ups included>
 
 Verdict paragraph (quoted from 03-verdict.md):
 > <paste the one-sentence verdict here>
