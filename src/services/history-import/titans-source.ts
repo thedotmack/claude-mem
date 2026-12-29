@@ -6,11 +6,8 @@ import { MEDIA_PROMPT_PLACEHOLDER, normalizeStoredPromptText } from '../sqlite/p
 import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../shared/conversation-observation-types.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { scanPace } from './scan-pace.js';
 import { nativeTitansTurns } from './titans-native.js';
-
-/** The scan runs on the worker's main thread, so it lets waiting requests in this often.
- * Half of the 100 ms in which a reply still feels immediate, leaving the rest for the request. */
-const MAX_SCAN_SLICE_MS = 50;
 
 export interface Candidate {
   promptId: number;
@@ -35,16 +32,12 @@ export async function* candidates(store: SessionStore, through: number, excluded
   let cursor = 0;
   const page = store.db.query<{ id: number }, [number, number]>(
     'SELECT id FROM user_prompts WHERE id > ? AND id <= ? ORDER BY id LIMIT 128');
-  let sliceStartedAt = performance.now();
+  const pace = scanPace();
   while (cursor < through && !stop()) {
     const rows = page.all(cursor, through);
     if (!rows.length) break;
     for (const { id } of rows) {
-      // Turns differ a lot in size, so this goes by time and not by a number of turns.
-      if (performance.now() - sliceStartedAt >= MAX_SCAN_SLICE_MS) {
-        await new Promise<void>(resolve => setImmediate(resolve));
-        sliceStartedAt = performance.now();
-      }
+      await pace();
       yield { promptId: id, missing };
     }
     cursor = rows[rows.length - 1].id;
@@ -100,7 +93,7 @@ function words(store: SessionStore, a: Anchor, candidate: Candidate) {
 
 const types = CONVERSATION_OBSERVATION_TYPE_IDS;
 export function readCandidate(store: SessionStore, candidate: Candidate, excluded: string,
-  account: string | undefined, automatic: boolean) {
+  account: string | undefined) {
   const { db } = store;
   const a = db.query<Anchor, [number]>(`
     SELECT s.id sessionDbId, s.content_session_id contentSessionId, s.memory_session_id memoryId,
@@ -118,7 +111,6 @@ export function readCandidate(store: SessionStore, candidate: Candidate, exclude
   // Setup-only imports can be local to an account or device. Do not turn
   // them into syncable memories unattended without their workspace grant.
   if (a.grantAccount && a.grantAccount !== account) return;
-  if (automatic && a.nativeId?.startsWith('transcript:') && !a.grantAccount) return;
   const key = 'titans:v1:' + createHash('sha256').update(JSON.stringify([
     a.platformSource, a.contentSessionId, a.promptNumber, a.at,
   ])).digest('hex');

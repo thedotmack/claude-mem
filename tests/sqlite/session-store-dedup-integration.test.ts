@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import { mainAgentRowSql } from '../../src/shared/subagent-predicate.js';
 
@@ -48,6 +49,34 @@ describe('storeObservation dedup integration (#3038)', () => {
   });
 
   for (const enabled of ['false', 'true']) {
+    it(`keeps identical findings searchable in each checkout of one session (dedup ${enabled})`, () => {
+      process.env.CLAUDE_MEM_DEDUP_ENABLED = enabled;
+      const mem = session('moving', 'alpha', 'codex');
+      const finding = obs('Build version');
+      const write = (project: string, child = false) => store.storeObservation(mem, project, {
+        ...finding, ...(child && { agent_id: 'child', agent_type: 'Explore' }),
+      }).id;
+      const alpha = write('alpha');
+      const beta = write('beta');
+      const gamma = write('gamma');
+      const delta = write('delta');
+      const child = write('beta', true);
+      expect(new Set([alpha, beta, gamma, delta, child]).size).toBe(5);
+      expect(write('Alpha')).toBe(alpha);
+      expect(write('beta')).toBe(beta);
+      const search = new SessionSearch(store.db);
+      expect(search.searchObservations('version', { project: 'gamma' }).map(row => row.id)).toEqual([gamma]);
+
+      store.db.prepare('DELETE FROM observations WHERE id IN (?, ?)').run(alpha, beta);
+      expect(write('GAMMA')).toBe(gamma);
+      expect(write('beta', true)).toBe(child);
+      store.db.prepare('UPDATE observations SET project = ? WHERE id = ?').run('renamed', delta);
+      expect(write('renamed')).toBe(delta);
+      expect(write('delta')).not.toBe(delta);
+      expect(rowCount('gamma')).toBe(1);
+      expect(rowCount('beta')).toBe(1);
+    });
+
     it(`keeps same-session retries in the agent scope SessionStart can see (dedup ${enabled})`, () => {
       process.env.CLAUDE_MEM_DEDUP_ENABLED = enabled;
       const mem = session('shared');

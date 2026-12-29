@@ -5204,13 +5204,18 @@ export class SessionStore {
         RETURNING id
       `);
       const lookupExistingStmt = this.cachedStatement(
-        'SELECT id, type, subtitle, facts, concepts, agent_id, agent_type FROM observations WHERE memory_session_id = ? AND content_hash = ?'
+        'SELECT id, project, type, subtitle, facts, concepts, agent_id, agent_type FROM observations WHERE memory_session_id = ? AND content_hash = ?'
       );
       const lookupVariantsStmt = this.cachedStatement(
-        'SELECT id, agent_id, agent_type FROM observations WHERE memory_session_id = ? AND content_hash IN (?, ?)'
+        `SELECT id, project, agent_id, agent_type, content_hash FROM observations
+          WHERE memory_session_id = ?1 AND content_hash = ?2
+         UNION ALL
+         SELECT id, project, agent_id, agent_type, content_hash FROM observations
+          WHERE memory_session_id = ?1 AND content_hash BETWEEN ?3 AND ?4`
       );
-      type StoredAgent = { id: number; agent_id: string | null; agent_type: string | null };
-      type ExistingObservation = ObservationDetails & StoredAgent;
+      type StoredScope = { id: number; project: string; agent_id: string | null; agent_type: string | null };
+      type ExistingObservation = ObservationDetails & StoredScope;
+      const projectKey = foldSqliteProjectKey(project);
 
       // Branch-scoped memory: when the same memory is learned again on another
       // commit, widen the reused row to every branch rather than keep it hidden
@@ -5232,10 +5237,11 @@ export class SessionStore {
           continue;
         }
 
-        // SessionStart filters subagents. Exact retries must respect the same
-        // boundary as Tier-0, even when both agents share one memory session.
+        // One memory session can move between checkouts. Exact retries must
+        // respect both the captured project and SessionStart's agent filter.
         const subagent = isSubagentEvent(observation.agent_id, observation.agent_type);
-        const sameScope = (row: StoredAgent) => isSubagentEvent(row.agent_id, row.agent_type) === subagent;
+        const sameScope = (row: StoredScope) => foldSqliteProjectKey(row.project) === projectKey
+          && isSubagentEvent(row.agent_id, row.agent_type) === subagent;
         const legacyHash = options.sourceEventKey
           ? 'event-' + createHash('sha256').update(JSON.stringify([memorySessionId, options.sourceEventKey, observation.title, observation.narrative])).digest('hex')
           : computeObservationContentHash(memorySessionId, observation.title, observation.narrative);
@@ -5244,7 +5250,7 @@ export class SessionStore {
           const previousDetailsHash = computeObservationDetailsHash(previousHash, observation);
           // Both old hashes are ambiguous. Reuse only a complete content match,
           // never restore an old base hash that could select another variant.
-          const previous = (this.cachedStatement(`SELECT id, type, subtitle, facts, concepts, agent_id, agent_type FROM observations
+          const previous = (this.cachedStatement(`SELECT id, project, type, subtitle, facts, concepts, agent_id, agent_type FROM observations
             WHERE memory_session_id = ? AND content_hash IN (?, ?)
               AND title IS ? AND COALESCE(narrative, '') = ?
             ORDER BY content_hash = ? DESC`)
@@ -5263,18 +5269,27 @@ export class SessionStore {
         const matches = (row: ExistingObservation) =>
           sameScope(row) && computeObservationDetailsHash(legacyHash, row) === detailsHash;
         let contentHash = legacyHash;
-        // A retained variant can outlive the base row. Keep its hash and use
-        // a scoped key only if the other scope already owns the details hash.
+        // Keep the old details and agent keys readable even after the base row
+        // is deleted. The indexed range also covers numbered variants (:1, :2, ...).
         const scopedHash = `${subagent ? 'subagent' : 'main'}-${detailsHash}`;
-        const variants = lookupVariantsStmt.all(memorySessionId, detailsHash, scopedHash) as StoredAgent[];
+        const variants = lookupVariantsStmt.all(
+          memorySessionId, detailsHash, scopedHash, `${scopedHash}:~`
+        ) as (StoredScope & { content_hash: string })[];
         const detailedRetry = variants.find(sameScope);
-        const variantHash = variants.length ? scopedHash : detailsHash;
         if (detailedRetry) {
           widenReusedStamp(detailedRetry.id, observation.commit_sha);
           reinforceObservation(this.db, detailedRetry.id, reconfirmedOn);
           observationIds.push(detailedRetry.id);
           mergedIntoExisting.push(false);
           continue;
+        }
+        // A project may be renamed. Match its stored name above and allocate
+        // a free key under the writer lock, without baking the name into it.
+        let variantHash = detailsHash;
+        if (variants.length) {
+          const taken = new Set(variants.map(row => row.content_hash));
+          variantHash = scopedHash;
+          for (let i = 1; i <= variants.length && taken.has(variantHash); i++) variantHash = `${scopedHash}:${i}`;
         }
         const titleNormKey = computeTitleNormKey(project, sessionPlatform, observation.title, subagent);
 

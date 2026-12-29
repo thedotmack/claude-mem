@@ -6,7 +6,7 @@ The local worker can now keep the evidence for that second pass. A transcript re
 
 ## What gets recorded
 
-**Archive transcript events** is on by default for new installs and upgrades. It applies to new turns when Memory capture and Keep conversation transcripts are on. To opt out, turn off **Archive transcript events** in Record and summarize or set `"CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED": "false"`. Existing opt-outs are preserved. Capture adds no model call. Historical TITANS runs separately after a session ends.
+**Archive transcript events** is on by default for new installs and upgrades. It applies to new turns when Memory capture and Keep conversation transcripts are on. To opt out, turn off **Archive transcript events** in Record and summarize or set `"CLAUDE_MEM_TRANSCRIPT_ARCHIVE_ENABLED": "false"`. Existing opt-outs are preserved. Capture adds no model call. Historical TITANS runs only when someone starts it.
 
 ```mermaid
 flowchart TD
@@ -47,7 +47,7 @@ The new tables stay local. Returning evidence to a connected agent makes that ev
 
 TITANS reads what the user and assistant said. For example, a tool observation might record a deployment while missing the user's correction to deploy only after the archive is ready. The historical pass can recover that correction on the original project's timeline.
 
-After Layer 3 storage is ready, the local worker records the highest existing prompt ID once. This startup step runs no model and reads no transcript bodies. At the first session completion the worker counts that fixed history across projects, once, and sends nothing to any model. If turns are waiting, it writes one line to the worker log with the number of turns, the estimated observer requests and the command that observes them, `npx claude-mem observer backfill-titans --apply`. New live turns never enlarge that count. Saved source data must not trigger automatic paid backfill, and a later session end, restart, login or quota reset never starts one (`observer-lifecycle.md`, `AGENTS.md`). The person decides when to spend.
+After Layer 3 storage is ready, the local worker records the highest existing prompt ID once. This startup step runs no model and reads no transcript bodies. If there was history, the first session completion writes one line to the worker log with the command that counts past turns, `npx claude-mem observer backfill-titans`, and the one that observes them, the same with `--apply`. The worker does not count by itself: on a long history that held its thread for over 28 minutes and dropped live capture (#8430). A count or run someone starts works in short steps and rests as long as it works, so live capture still gets through. Saved source data must not trigger automatic paid backfill, and a later session end, restart, login or quota reset never starts one (`observer-lifecycle.md`, `AGENTS.md`). The person decides when to spend.
 
 `--apply` runs on the person's own Claude-Mem observer, the same one that writes their other observations: the provider and model in their settings, through the one-request path live TITANS uses. Ollama answers only when someone chose it as their observer. Each window is one observer request with no retry and is billed like any other observer call. The observer's off switch, an unhealthy observer and a quota cooldown stop the run before its first request and between requests. There is no timer or retry queue.
 

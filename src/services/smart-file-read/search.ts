@@ -265,7 +265,7 @@ export async function searchCodebase(
             : matchScore(qualifiedName.toLowerCase(), [queryLower]))
           : matchScore(sym.name.toLowerCase(), symbolQueryParts);
         const nameScore = parsed.language === "go" && sym.kind === "method"
-          ? scoreGoMethodName(qualifiedName.toLowerCase(), queryLower, queryParts)
+          ? scoreGoMethodName(qualifiedName.toLowerCase(), queryLower, queryParts, sym.shortName?.toLowerCase())
           : ownNameScore || (qualifiedName.toLowerCase() === queryLower ? 10 : 0);
         if (nameScore > 0) {
           score += nameScore * 3;
@@ -377,15 +377,17 @@ export async function searchCodebase(
  * identity otherwise adds a bonus, which keeps `srv.Reset` (a call copied from
  * code) matching every `Reset`.
  */
-function scoreGoMethodName(name: string, query: string, parts: string[]): number {
+function scoreGoMethodName(name: string, query: string, parts: string[], shortName?: string): number {
   const leaf = name.slice(name.lastIndexOf(".") + 1);
   if (!query.includes(".")) return matchScore(leaf, parts);
+  // A generic receiver has the same plain lookup name as in smart_unfold.
+  const prefixMatch = name.startsWith(query) || shortName?.startsWith(query);
   const methodQuery = query.slice(query.lastIndexOf(".") + 1);
-  if (!methodQuery) return name.startsWith(query) ? 20 : 0;
+  if (!methodQuery) return prefixMatch ? 20 : 0;
   const leafScore = matchScore(leaf, [methodQuery]);
   if (leafScore === 0) return 0;
-  if (name === query) return leafScore + 20;
-  return leafScore + (name.startsWith(query) ? 10 : 0);
+  if (name === query || shortName === query) return leafScore + 20;
+  return leafScore + (prefixMatch ? 10 : 0);
 }
 
 function countSymbols(file: FoldedFile): number {

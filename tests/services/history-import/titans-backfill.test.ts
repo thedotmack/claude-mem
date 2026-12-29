@@ -10,9 +10,10 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { saveTranscriptText } from '../../../src/services/sqlite/transcript-segments.js';
 import { saveArchivedTurn } from '../../../src/services/sqlite/transcript-archive.js';
 import { listSourceObservationIds } from '../../../src/services/sqlite/transcript-meta.js';
-import { TitansBackfill, titansHistoryNotice } from '../../../src/services/history-import/titans-backfill.js';
+import { TITANS_HISTORY_NOTICE, TitansBackfill } from '../../../src/services/history-import/titans-backfill.js';
 import { ObserverCoverageRoutes } from '../../../src/services/worker/http/routes/ObserverCoverageRoutes.js';
 import { SessionCompletionHandler } from '../../../src/services/worker/session/SessionCompletionHandler.js';
+import { LIVE_OBSERVER_HANDOFF_TIMEOUT_MS } from '../../../src/shared/live-observer-handoff.js';
 import { parseTitansReply } from '../../../src/services/history-import/titans-inference.js';
 
 const mode = JSON.parse(readFileSync(join(import.meta.dir, '../../../plugin/modes/code.json'), 'utf8'));
@@ -118,22 +119,33 @@ test('reads the entire archive across pages and preserves the middle of a long r
 });
 
 // #8430: the count after the first finished session kept the worker from answering health checks.
-test('the count lets waiting requests in before a page of slow turns is done', async () => {
-  const turns = 40;
-  for (let n = 1; n <= turns; n++) add(n);
-  let read = 0;
+// #8430: one live handoff takes several turns of the event loop and has 250 ms for all of them.
+const EVENT_LOOP_TURNS = 8;
+async function slowestHandoffDuring(scan: Promise<unknown>) {
+  let scanning = true;
+  void scan.finally(() => { scanning = false; });
+  let slowest = 0, handoffs = 0;
+  while (scanning) {
+    const startedAt = performance.now();
+    await settle(EVENT_LOOP_TURNS);
+    slowest = Math.max(slowest, performance.now() - startedAt);
+    handoffs++;
+  }
+  await scan;
+  return { slowest, handoffs };
+}
+
+test('a count someone starts leaves live handoffs well inside their time', async () => {
+  for (let n = 1; n <= 40; n++) add(n);
   const original = store.isBeforeSessionDeletion.bind(store);
   store.isBeforeSessionDeletion = (...args) => {
-    read++;
-    const until = performance.now() + 10;
+    const until = performance.now() + 15;
     while (performance.now() < until) { /* a turn with a large archive */ }
     return original(...args);
   };
-  let readWhenRequestRan = 0;
-  setTimeout(() => { readWhenRequestRan = read; }, 1);
-  expect(await runner.run({ apply: false }, no)).toMatchObject({ scanned: turns, eligible: turns });
-  expect(readWhenRequestRan).toBeGreaterThan(0);
-  expect(readWhenRequestRan).toBeLessThan(turns);
+  const { slowest, handoffs } = await slowestHandoffDuring(runner.run({ apply: false }, no));
+  expect(handoffs).toBeGreaterThan(5);
+  expect(slowest).toBeLessThan(LIVE_OBSERVER_HANDOFF_TIMEOUT_MS / 2);
 });
 
 test('the count never looks up observations a turn came from', async () => {
@@ -260,7 +272,7 @@ test('an optional request limit reserves complete windows; cooldown, ill health 
   expect(receipts()).toHaveLength(1);
 });
 
-test('upgrade only freezes a boundary. Session end counts that history once, sends nothing and shows the command', async () => {
+test('upgrade only freezes a boundary. Session end shows the command once, and counts and sends nothing', async () => {
   add(1);
   runner.onSessionCompleted();
   runner.prepare();
@@ -275,9 +287,8 @@ test('upgrade only freezes a boundary. Session end counts that history once, sen
   expect(paid).toBe(0);
   expect(rows()).toEqual([]);
   expect(receipts()).toEqual([]);
-  // Only the frozen turn is counted. A live turn after the upgrade never enlarges it.
-  expect(notices).toEqual([titansHistoryNotice(1, 1)]);
-  expect(notices[0]).toContain('Nothing was sent');
+  expect(notices).toEqual([TITANS_HISTORY_NOTICE]);
+  expect(notices[0]).toContain('Nothing was counted or sent');
   expect(notices[0]).toContain('npx claude-mem observer backfill-titans --apply');
   expect(store.db.query('SELECT through_prompt,finished FROM titans_history').get()).toEqual({ through_prompt: 1, finished: 1 });
   const another = make();
@@ -322,7 +333,7 @@ test('loopback endpoint authorizes only JSON and streams counts, never transcrip
   }
 });
 
-test('automatic pass never sends, not to the configured observer and not to Ollama, and counts by the automatic rules', async () => {
+test('automatic pass never sends, not to the configured observer and not to Ollama', async () => {
   // Any request to a local Ollama daemon would land here.
   const ollama: string[] = [];
   const daemon = createServer((req, res) => { ollama.push(req.url ?? ''); res.end('{}'); });
@@ -331,17 +342,13 @@ test('automatic pass never sends, not to the configured observer and not to Olla
   const saved = process.env.OLLAMA_HOST;
   process.env.OLLAMA_HOST = '127.0.0.1:' + (daemon.address() as { port: number }).port;
   try {
-    add(1); add(2); add(3);
-    store.db.exec("UPDATE user_prompts SET native_prompt_id='transcript:' || id");
-    store.db.exec("UPDATE user_prompts SET workspace_sync_account='other' WHERE id=2");
-    store.db.exec("UPDATE user_prompts SET workspace_sync_account='mine' WHERE id=3");
+    add(1);
     let selected = 0;
     const automatic = make({ workspaceAccount: () => 'mine', configured: () => { selected++; return null; } });
     automatic.prepare();
     automatic.onSessionCompleted();
     await settle();
-    // Ungranted setup prompts and another account's turns are not counted.
-    expect(notices).toEqual([titansHistoryNotice(1, 1)]);
+    expect(notices).toEqual([TITANS_HISTORY_NOTICE]);
     expect(selected).toBe(0);
     expect(paid).toBe(0);
     expect(rows()).toEqual([]);
@@ -362,35 +369,33 @@ test('the automatic pass never resumes: no later session end, healthy observer o
   expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 0 });
   settings.CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED = 'true';
   health = { quotaCooldown: { until: Date.now() - 1 } };
-  runner.onSessionCompleted();
-  await settle(10);
-  expect(notices).toEqual([]);
-  // A later worker start counts again. Counting is free, and still nothing is sent.
   const restarted = make();
   restarted.prepare();
   restarted.onSessionCompleted();
   restarted.onSessionCompleted();
   await settle(10);
-  expect(notices).toEqual([titansHistoryNotice(2, 2)]);
+  expect(notices).toEqual([TITANS_HISTORY_NOTICE]);
   expect(paid).toBe(0);
   expect(rows()).toEqual([]);
   expect(receipts()).toEqual([]);
 });
 
-test('the one automatic notice counts turns in a busy session too, with a single scan', async () => {
+test('a run someone starts leaves a busy session alone', async () => {
   add(1);
-  const counting = make({ active: () => true });
-  counting.prepare();
-  counting.onSessionCompleted();
-  await settle();
-  expect(notices).toEqual([titansHistoryNotice(1, 1)]);
-  expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 1 });
-  counting.onSessionCompleted();
-  await settle();
-  expect(notices).toHaveLength(1);
-  expect(paid).toBe(0);
-  // A run someone starts still leaves a busy session alone.
-  expect(await counting.run({ apply: true }, no)).toMatchObject({ busy: 1, calls: 0 });
+  expect(await make({ active: () => true }).run({ apply: true }, no)).toMatchObject({ busy: 1, calls: 0 });
+});
+
+// #8430: counting after the first finished session starved live capture for over 28 minutes.
+test('the automatic notice reads no past turn', async () => {
+  for (let n = 1; n <= 3; n++) add(n);
+  runner.prepare();
+  const queries: string[] = [];
+  const original = store.db.query.bind(store.db);
+  store.db.query = ((sql: string) => { queries.push(sql); return original(sql); }) as typeof store.db.query;
+  runner.onSessionCompleted();
+  await settle(10);
+  expect(notices).toEqual([TITANS_HISTORY_NOTICE]);
+  expect(queries).toEqual([]);
 });
 
 test('a full page of missing or private turns does not hide later history', async () => {

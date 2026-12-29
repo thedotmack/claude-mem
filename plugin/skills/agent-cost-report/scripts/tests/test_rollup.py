@@ -11,7 +11,7 @@ from contextlib import closing
 
 import _paths
 import _db
-from acr import costs, evidence, labels, period, rollup
+from acr import evidence, labels, period, render, rollup
 from acr.period import PT
 
 PRICES = json.load(open(os.path.join(_paths.FIXTURES, "prices_sample.json")))
@@ -192,6 +192,33 @@ class Rollup(Fixture):
         self.assertEqual(r["unmatched_transcripts"]["count"], 1); self.assertEqual(r["unmatched_transcripts"]["sessions"][0]["session"], "orphan")
         self.assertAlmostEqual(r["unmatched_transcripts"]["usd"], round(fable_usd(100, 10), 2))
         self.assertEqual(r["totals"]["tokens"]["input"], 1000 + 1000 + CS4["inp"] + 100)
+
+    def test_unmatched_subtotal_rounds_once_across_sessions(self):
+        for inp in (350, 550):  # $0.004 or $0.006 per unmatched session
+            with self.subTest(inp=inp):
+                rows = [row("cs1", ms(0, 9)), row("orphan-1", ms(0, 10), inp=inp, out=10),
+                        row("orphan-2", ms(0, 11), inp=inp, out=10)]
+                r, _, _ = self.build(rows=rows)
+                um = r["unmatched_transcripts"]
+                self.assertEqual([s["usd"] for s in um["sessions"]], [round(fable_usd(inp, 10), 2)] * 2)
+                self.assertEqual(um["usd"], 0.01)
+
+    def test_charts_include_subcent_sessions(self):
+        for inp in (350, 550):
+            with self.subTest(inp=inp):
+                rows = [row("orphan-1", ms(0, 10), inp=inp, out=10), row("orphan-2", ms(0, 11), inp=inp, out=10)]
+                r, _, _ = self.build(rows=rows)
+                page = render.page(r)
+                self.assertIn('<b>Investigation</b> $0.01', page)
+                self.assertIn('class="dnum">$0.01</text>', page)
+                self.assertRegex(page, r'class="ctop"[^>]*>\$0\.01</text>')
+
+    def test_total_estimate_rounds_after_adding_extrapolated_costs(self):
+        rows = [row("cs1", ms(0, 9), inp=350, out=10), row("orphan", ms(0, 10), inp=250, out=10)]
+        r, _, _ = self.build(rows=rows)
+        # $0.007 from transcripts and $0.007 extrapolated from 21,000 observer tokens.
+        self.assertEqual(r["spend"]["total_estimate_usd"], 0.01)
+        self.assertIn('class="dnum">$0.01</text>', render.page(r))
 
     def _add_session_started_before_window(self, with_evidence=True):
         import sqlite3

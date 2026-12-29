@@ -40,18 +40,16 @@ interface Dependencies {
   mode?: () => ModeConfig;
   health?: typeof readObserverHealth;
   home?: string;
-  /** Where the automatic pass shows its count. Defaults to the worker log. */
+  /** Where the one automatic notice goes. Defaults to the worker log. */
   notify?: (message: string) => void;
 }
 
-/** What the automatic pass shows: how many past turns wait and the command that observes them. */
-export const TITANS_BACKFILL_COMMAND = 'npx claude-mem observer backfill-titans --apply';
-export function titansHistoryNotice(turns: number, requests: number): string {
-  return `TITANS history: ${turns} past ${turns === 1 ? 'turn is' : 'turns are'} not observed yet `
-    + `(about ${requests} observer ${requests === 1 ? 'request' : 'requests'}). Nothing was sent. `
-    + `To observe them on your Claude-Mem observer, run: ${TITANS_BACKFILL_COMMAND} `
-    + '(add --max-paid-sends N to cap the requests).';
-}
+/** Shown once after an upgrade: the command that counts past turns and the one that observes them. */
+export const TITANS_BACKFILL_COMMAND = 'npx claude-mem observer backfill-titans';
+export const TITANS_HISTORY_NOTICE = 'TITANS history: turns from before this upgrade may not be observed yet. '
+  + `Nothing was counted or sent. To count them, run: ${TITANS_BACKFILL_COMMAND}. `
+  + `To observe them on your Claude-Mem observer, run: ${TITANS_BACKFILL_COMMAND} --apply `
+  + '(add --max-paid-sends N to cap the requests).';
 
 function settings() {
   if (loadDocument(USER_SETTINGS_PATH).error) throw new Error('Unreadable settings');
@@ -80,14 +78,14 @@ type Counts = ReturnType<typeof counts>;
  * unhealthy observer and a quota cooldown stop a run before the first request
  * and between requests.
  *
- * The automatic pass never sends anything. Saved source data must not trigger
- * automatic paid backfill, and nothing resumes paused work later
- * (docs/architecture/observer-lifecycle.md, AGENTS.md). It counts the waiting
- * turns once and shows that count with the command to run them.
+ * Nothing here starts by itself. Saved source data must not trigger automatic
+ * paid backfill, and nothing resumes paused work later
+ * (docs/architecture/observer-lifecycle.md, AGENTS.md). The worker only names
+ * the command, once. It does not count first: reading a long history took over
+ * 28 minutes of the worker's thread and dropped live capture meanwhile (#8430).
  */
 export class TitansBackfill {
   private running = false;
-  private attempted = false;
   private through = 0;
   constructor(private readonly deps: Dependencies) {}
 
@@ -104,44 +102,36 @@ export class TitansBackfill {
     }).immediate();
   }
 
-  /** Session completion is when the worker counts the fixed upgrade snapshot,
-   * once. It only previews: no observer is selected and no request is sent.
-   * The live request never waits for the scan. */
+  /** The first session to finish after an upgrade shows the notice, once. It reads no history. */
   onSessionCompleted(): void {
-    if (!this.through || this.attempted || this.running || this.deps.shutdown()) return;
-    this.attempted = true;
-    setImmediate(() => {
-      if (this.deps.shutdown() || this.running) return;
-      void this.execute({ apply: false }, this.through, this.deps.shutdown, true).then(result => {
-        // An interrupted count is shown at a later worker start. Counting sends nothing.
-        if (result.stopped || this.deps.shutdown()) return;
-        this.deps.store.db.run('UPDATE titans_history SET finished=1 WHERE id=1');
-        this.through = 0;
-        if (!result.eligible) return;
-        const notify = this.deps.notify ?? ((message: string) => logger.info('WORKER', message));
-        notify(titansHistoryNotice(result.eligible, result.windows));
-      }).catch(() => {
-        logger.debug('WORKER', 'TITANS history not counted. Check capture and archive settings.');
-      });
-    });
+    if (!this.through || this.deps.shutdown()) return;
+    try {
+      if (!titansBackfillEnabled((this.deps.settings ?? settings)())) return;
+      this.deps.store.db.run('UPDATE titans_history SET finished=1 WHERE id=1');
+      this.through = 0;
+      const notify = this.deps.notify ?? ((message: string) => logger.info('WORKER', message));
+      notify(TITANS_HISTORY_NOTICE);
+    } catch {
+      logger.debug('WORKER', 'TITANS history notice not shown. Check capture and archive settings.');
+    }
   }
 
   async run(options: Options, cancel: () => boolean, progress?: (counts: Counts) => void) {
     const input = backfillOptions.parse(options);
-    return this.execute(input, lastPrompt(this.deps.store), () => this.deps.shutdown() || cancel(), false, progress);
+    return this.execute(input, lastPrompt(this.deps.store), () => this.deps.shutdown() || cancel(), progress);
   }
 
-  private async execute(options: Options, through: number, stop: () => boolean, automatic: boolean, progress?: (counts: Counts) => void) {
+  private async execute(options: Options, through: number, stop: () => boolean, progress?: (counts: Counts) => void) {
     if (this.running) throw new Error('TITANS history is already running');
     this.running = true;
     try {
-      return await this.scan(options, through, stop, automatic, progress);
+      return await this.scan(options, through, stop, progress);
     } finally {
       this.running = false;
     }
   }
 
-  private async scan(options: Options, through: number, stop: () => boolean, automatic: boolean, progress?: (counts: Counts) => void) {
+  private async scan(options: Options, through: number, stop: () => boolean, progress?: (counts: Counts) => void) {
     const { store, active, settings: read = settings } = this.deps;
     const result = counts();
     const initial = read();
@@ -155,7 +145,6 @@ export class TitansBackfill {
         && this.deps.workspaceAccount?.() === account;
     };
     const mode = this.deps.mode?.() ?? ModeManager.getInstance().getActiveMode();
-    const countOnly = automatic && !options.apply;
     // Applying always uses the person's own observer. A preview never selects one.
     const configured = options.apply ? this.deps.configured() : null;
     if (options.apply && !configured) throw new Error('Configured observer unavailable');
@@ -175,7 +164,7 @@ export class TitansBackfill {
       if (!candidate.native) result.scanned++;
       const sourceRevision = options.apply ? revision() : null;
       let turn;
-      try { turn = readCandidate(store, candidate, excluded, account, automatic); }
+      try { turn = readCandidate(store, candidate, excluded, account); }
       catch { result.failed++; continue; } // One damaged gzip member does not invalidate other sessions.
       if (turn === 'existing') {
         if (!candidate.native) result.existing++;
@@ -184,8 +173,7 @@ export class TitansBackfill {
       if (!turn) continue;
       const { sessionDbId, contentSessionId, project, platformSource, promptNumber, digest, key } = turn;
       const busy = () => active(sessionDbId) || isConversationObservationRunning(sessionDbId);
-      // The automatic count sends nothing, so a busy session's turns still count toward its one notice.
-      if (!countOnly && busy()) { result.busy++; continue; }
+      if (busy()) { result.busy++; continue; }
       result.eligible++;
       if (candidate.native) result.native++;
       let windows = 0;
@@ -201,7 +189,7 @@ export class TitansBackfill {
       const current = (commit = false) => {
         if ((commit && !allowed()) || busy()) return false;
         if (!commit && sourceRevision === revision()) return candidate.native?.valid() ?? true;
-        const now = readCandidate(store, candidate, excluded, account, automatic);
+        const now = readCandidate(store, candidate, excluded, account);
         return !!now && now !== 'existing' && now.digest === digest;
       };
       const observations: ParsedObservation[] = [];
