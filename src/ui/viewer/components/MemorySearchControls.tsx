@@ -14,6 +14,7 @@ export function useMemorySearchKeys(enabled: boolean, query: string, inputRef: R
 
       const editable = target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]');
       if (event.key === '/' && !editable) {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
         event.preventDefault();
         input.focus();
         return;
