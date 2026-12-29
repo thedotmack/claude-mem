@@ -26,6 +26,7 @@ plugin/evals-read-gate/
 package-lock.json
 bun.lock
 !plugin/bun.lock
+!plugin/skills/me/film/tools/bun.lock
 !services/sync-hub/bun.lock
 !services/sync-api/bun.lock
 !src/ui/my-work/package-lock.json

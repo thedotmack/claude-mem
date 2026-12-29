@@ -8,7 +8,7 @@ import express, { NextFunction, Request, Response } from 'express';
 import { readFileSync } from 'fs';
 import { z } from 'zod';
 import { extname } from 'path';
-import { folderProblem, personalAiDir, PHOTO_MAX_BYTES, PICTURE_TYPES, picturePath, PICTURES_PATH } from '../../../personal-ai/folder.js';
+import { filmPath, folderProblem, personalAiDir, PHOTO_MAX_BYTES, PICTURE_TYPES, picturePath, PICTURES_PATH } from '../../../personal-ai/folder.js';
 import { isPainting } from '../../../personal-ai/painting.js';
 import { createPersonalAiService, PERSONAL_AI_MENU, type PersonalAiService } from '../../../personal-ai/service.js';
 import { createTopOfMindLink } from '../../../personal-ai/top-of-mind-link.js';
@@ -25,7 +25,7 @@ import { lazyUiHtml, sendUiMissingPage } from './ViewerRoutes.js';
 import { workViewLoopbackOnly } from './WorkViewRoutes.js';
 
 /** The page loads its own files and nothing else. blob: is the photo the owner just picked. */
-const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src https://www.youtube-nocookie.com; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self'; frame-src https://www.youtube-nocookie.com; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 const fileBody = z.object({ text: z.string().max(2_000_000), rev: z.string().max(64).optional() });
 const pageBody = z.object({ seen: z.unknown(), notes: z.unknown(), photos: z.unknown(), hidden: z.unknown() }).partial();
@@ -112,6 +112,7 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     app.patch('/api/me/page', validateBody(pageBody), this.handlePatchPage);
     app.post('/api/me/photo', express.raw({ type: 'image/*', limit: PHOTO_MAX_BYTES }), this.handlePhoto);
     app.get(`${PICTURES_PATH}:file`, this.handlePicture);
+    app.get('/api/me/films/:id', this.handleFilm);
     app.post('/api/me/used', validateBody(usedBody), this.handleUsed);
     app.post('/api/me/look', validateBody(lookBody), this.handleLook);
     app.post('/api/me/paint', this.handlePaint);
@@ -216,6 +217,17 @@ export class PersonalAiRoutes extends BaseRouteHandler {
     res.setHeader('Cache-Control', 'private, no-cache');
     res.setHeader('Content-Security-Policy', "default-src 'none'");
     res.send(readFileSync(path));
+  });
+
+  private handleFilm = this.guarded(async (req: Request, res: Response): Promise<void> => {
+    const path = filmPath(this.service.dir(), this.toStringParam(req.params.id));
+    if (!path) { this.notFound(res, 'No such film'); return; }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-cache');
+    // In stretches, as a video player asks for it. Somebody who stops watching isn't an error.
+    await new Promise<void>((done, failed) => {
+      res.sendFile(path, { dotfiles: 'allow', cacheControl: false }, error => { if (error && !res.headersSent) failed(error); else done(); });
+    });
   });
 
   private handleUsed = this.guarded((req: Request, res: Response): void => {

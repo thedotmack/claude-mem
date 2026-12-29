@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import {
-  PHOTO_MAX_BYTES, editJson, folderProblem, patchPage, personalAiDir, picturePath, readState, readText, savePhoto, startFolder, watchFolder, writeText,
+  PHOTO_MAX_BYTES, editJson, filmPath, folderProblem, patchPage, personalAiDir, picturePath, readState, readText, savePhoto, startFolder, watchFolder, writeText,
 } from '../../src/services/personal-ai/folder.js';
 import { PEOPLE, addEntry, readMe } from '../../plugin/ui/personal-ai/core.mjs';
 
@@ -195,5 +195,35 @@ describe('watching', () => {
     stop!();
   });
 
+  it('hears a finished film land, also in a films folder that came later', async () => {
+    startFolder(dir);
+    let told!: () => void; const next = () => new Promise<void>(done => { told = done; });
+    const stop = watchFolder(dir, () => told(), 30);
+    let heard = next(); mkdirSync(at('films')); await heard;
+    heard = next(); writeFileSync(at('films/one-show.mp4'), 'film'); await heard;
+    expect(state().films).toEqual({ 'one-show': 'ready' });
+    stop!();
+  });
+
   it('gives null where there is no folder', () => { expect(watchFolder(dir, () => {})).toBeNull(); });
+});
+
+describe('films', () => {
+  it('says which stories have one, and which is being made', () => {
+    startFolder(dir);
+    expect(state().films).toEqual({});
+    for (const id of ['one-show', 'chili', 'left-off', 'Bad Name', '__proto__']) mkdirSync(at(`films/${id}`), { recursive: true });
+    writeFileSync(at('films/one-show.mp4'), 'film');
+    const old = new Date(Date.now() - 3 * 60 * 60_000); utimesSync(at('films/left-off'), old, old);
+    expect(state().films).toEqual({ 'one-show': 'ready', chili: 'making' });
+    expect(filmPath(dir, 'one-show')).toBe(realpathSync(at('films/one-show.mp4')));
+    for (const id of ['chili', '../me', 'Bad Name', '', 'gone']) expect(filmPath(dir, id)).toBeNull();
+    expect(raw('.gitignore')).toContain('films/');
+  });
+  it.if(POSIX)('does not follow a link out of the folder', () => {
+    startFolder(dir);
+    mkdirSync(at('films')); writeFileSync(join(root, 'secret.txt'), 'secret');
+    symlinkSync(join(root, 'secret.txt'), at('films/leak.mp4'));
+    expect(filmPath(dir, 'leak')).toBeNull();
+  });
 });
