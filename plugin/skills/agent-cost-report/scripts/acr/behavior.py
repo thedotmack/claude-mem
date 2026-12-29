@@ -168,7 +168,9 @@ def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
                         row = _usage_row(u) if u else None
                         T = S["turns"][key] = dict(key=key, ts_ms=t_ms, model=m.get("model"), text="", tool_uses=[], usage=row,
                                                    sidechain=bool(d.get("isSidechain")), file=f, uuid=d.get("uuid"))
-                    elif T["usage"] is None and m.get("usage"): T["usage"] = _usage_row(m["usage"])
+                    elif m.get("usage"):
+                        row = _usage_row(m["usage"])
+                        if T["usage"] is None or transcripts.usage_tokens(row) > transcripts.usage_tokens(T["usage"]): T["usage"] = row
                     for b in _blocks(m.get("content")):
                         if b.get("type") == "text" and len(T["text"]) < TEXT_KEEP: T["text"] += (b.get("text") or "")[:TEXT_KEEP]
                         elif b.get("type") == "tool_use":

@@ -67,12 +67,19 @@ def assistant_key(event, message, path, line_no):
     return (f"line:{path}:{line_no}", None)
 
 
+def usage_tokens(row):
+    """All tokens of one usage record. Records of the same reply can differ: an early block has only the start of the
+    output count, and a copy in another session can have its counts set to 0. The largest is the completed usage (the
+    same rule as claudeCodeUsage in src/services/prompt-import/token-usage.ts)."""
+    return row["input"] + row["output"] + row["cache_write_5m"] + row["cache_write_1h"] + row["cache_read"]
+
+
 def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
-    """Claude Code assistant lines in [s, e) deduped by assistant_key.
+    """Claude Code assistant lines in [s, e) deduped by assistant_key, keeping each reply's completed usage.
 
     s/e: aware datetimes (end exclusive), or None when `session` is given (no period filter,
     plan 1.2). Returns (rows, stats)."""
-    seen = set(); rows = []; dropped = 0
+    rows = {}; dropped = 0
     # copied from parse_transcripts.py:16-17 (mtime prefilter); skipped when there is no window
     files = claude_files(s, pattern)
     for f in files:
@@ -92,20 +99,24 @@ def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
                 t = ts(d["timestamp"])
                 if s is not None and not (s <= t < e): continue
                 key = assistant_key(d, m, f, line_no)
-                if key in seen: dropped += 1; continue
-                seen.add(key)
                 cc = u.get("cache_creation") or {}
                 cache_write = u.get("cache_creation_input_tokens", 0) or 0
                 cache_write_1h = cc.get("ephemeral_1h_input_tokens", 0) or 0
                 cw5 = cc.get("ephemeral_5m_input_tokens")  # (+) direct when present
                 cache_write_5m = cw5 if cw5 is not None else cache_write - cache_write_1h  # (+) fallback, weekly_report.py:94
-                rows.append(dict(src="claude-code", file=f, dir=proj, cwd=d.get("cwd"), session=sid,
+                row = dict(src="claude-code", file=f, dir=proj, cwd=d.get("cwd"), session=sid,
                     sidechain=bool(d.get("isSidechain")), model=m.get("model"), ts=t.astimezone(PT).isoformat(),
                     input=u.get("input_tokens", 0) or 0, output=u.get("output_tokens", 0) or 0,
                     cache_write=cache_write, cache_write_1h=cache_write_1h, cache_write_5m=cache_write_5m,
                     cache_read=u.get("cache_read_input_tokens", 0) or 0,
-                    cost_usd_reported=d.get("costUSD"), device=DEVICE))
-    return rows, dict(files_seen=len(files), dedup_dropped=dropped)
+                    cost_usd_reported=d.get("costUSD"), device=DEVICE)
+                kept = rows.get(key)
+                if kept is not None:
+                    dropped += 1
+                    if usage_tokens(row) <= usage_tokens(kept): continue
+                    row["ts"] = kept["ts"]
+                rows[key] = row
+    return list(rows.values()), dict(files_seen=len(files), dedup_dropped=dropped)
 
 
 def codex_session_id(path):
