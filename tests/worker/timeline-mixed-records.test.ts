@@ -89,6 +89,27 @@ describe('timeline context outside observation history', () => {
     expect(body).toContain('Next steps: Verify the migration');
   });
 
+  it('keeps prompts and summary requests with line breaks on one line each', async () => {
+    const owner = session();
+    prompt(owner, 'Fix this error:\r\n```\nTypeError: rate is undefined\n```', 1000);
+    prompt(owner, 'a'.repeat(60) + '\n\n' + 'b'.repeat(60), 2000);
+    const anchor = summary(owner, 'Fix the tax total\nand update the docs', 3000);
+    const body = await timeline(`S${anchor}`, { depth_before: 2 });
+    expect(body).toContain('> Fix this error: ``` TypeError: rate is undefined ```\n');
+    expect(body).toContain(`> ${'a'.repeat(60)} ${'b'.repeat(39)}...\n`);
+    expect(body).toContain(`**🎯 #S${anchor}** Fix the tax total and update the docs (`);
+  });
+
+  it('keeps a title with a line break on the anchor line of a query timeline', async () => {
+    const owner = session();
+    const id = store.storeObservation(owner.memory, PROJECT, {
+      type: 'bugfix', title: 'Tax was missing\nfor EU orders', subtitle: null, narrative: null,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 1, 0, EPOCH).id;
+    const result = await manager.timeline({ query: 'missing', project: PROJECT });
+    expect(result.content[0].text).toContain(`**Anchor:** Observation #${id} - Tax was missing for EU orders\n`);
+  });
+
   it('includes nearby prompts and summaries around a summary when no observations exist', async () => {
     const owner = session();
     prompt(owner, 'FarEarlierPrompt', 1000);
