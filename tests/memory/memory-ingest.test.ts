@@ -145,10 +145,12 @@ describe('scanMemorySource', () => {
     expect(ref.files.some(f => f.fileName === 'recent-work.md')).toBe(true);
   });
 
-  it('dry-run counts ingestable files and skips the index', async () => {
+  it('dry-run counts both files but only the nonempty body becomes an observation', async () => {
     const report = await dryRunMemorySource(memDir, { root });
-    // recent-work.md + empty.md are ingestable; MEMORY.md is not.
     expect(report.totals.files).toBe(2);
+    expect(formatMemoryDryRunReport(report)).toContain('2 files → 1 obs');
+    expect(report.totals.observations).toBe(1);
+    expect(report.totals.bytes).toBe(Buffer.byteLength('## Recent Work\n\n- did a thing with alertmanager'));
     expect(report.dirs[0].indexSkipped).toBe(true);
     expect(report.totals.cwdUnresolved).toBe(0);
   });
@@ -349,19 +351,21 @@ describe('formatMemoryDryRunReport', () => {
   const report = (bytes: number): MemoryDryRunReport => ({
     source: '/home/u/.claude/projects',
     all: true,
+    requireCwd: false,
     dirs: [
       {
         encodedName: '-home-u-code-x',
         project: 'x',
         cwdResolved: true,
         files: 3,
+        observations: 3,
         indexSkipped: true,
         bytes,
         unreadable: 0,
         skipped: 0,
       },
     ],
-    totals: { dirs: 1, files: 3, bytes, cwdUnresolved: 0, unreadable: 0, skipped: 0 },
+    totals: { dirs: 1, files: 3, observations: 3, bytes, cwdUnresolved: 0, unreadable: 0, skipped: 0 },
   });
   const total = (bytes: number) =>
     formatMemoryDryRunReport(report(bytes))

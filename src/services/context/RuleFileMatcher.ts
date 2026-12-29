@@ -4,11 +4,14 @@ import { UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 // Match one path segment at a time. No filesystem traversal or user-generated regex.
 // '*' and '?' stay inside a segment. Only a whole '**' can span directories.
 function segmentMatches(pattern: string, value: string): boolean {
+  // Both '?' and the next match attempt after '*' advance by one Unicode code point.
+  const nextCharacter = (index: number) => index + (value.codePointAt(index)! > 0xffff ? 2 : 1);
   let i = 0, j = 0, star = -1, retry = 0;
   while (j < value.length) {
     if (pattern[i] === '*') { star = i++; retry = j; }
-    else if (pattern[i] === '?' || pattern[i] === value[j]) { i++; j++; }
-    else if (star >= 0) { i = star + 1; j = ++retry; }
+    else if (pattern[i] === '?') { i++; j = nextCharacter(j); }
+    else if (pattern[i] === value[j]) { i++; j++; }
+    else if (star >= 0) { i = star + 1; retry = nextCharacter(retry); j = retry; }
     else return false;
   }
   return /^\**$/.test(pattern.slice(i));

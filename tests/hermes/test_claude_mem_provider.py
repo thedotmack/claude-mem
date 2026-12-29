@@ -6,6 +6,7 @@ same abstract base as Hermes, and a local HTTP server stands in for claude-mem.
 Run: python3 -m unittest discover -s tests/hermes -v
 """
 
+import gc
 import importlib
 import importlib.util
 import json
@@ -20,6 +21,7 @@ import time
 import types
 import unittest
 import urllib.error
+import weakref
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -399,6 +401,29 @@ class ProviderTest(unittest.TestCase):
 
 
 class SenderShutdownTest(unittest.TestCase):
+    def test_idle_sender_releases_the_last_capture(self):
+        client = client_module.ClaudeMemClient(client_module.Config("http://localhost"))
+        self.addCleanup(client.close)
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                captured = threading.Event()
+                ref = weakref.ref(captured)
+                ran = threading.Event()
+
+                def job(payload=captured):
+                    payload.set()
+                    ran.set()
+                    if fail:
+                        raise RuntimeError("failed write")
+
+                client._enqueue(job)
+                del job, captured
+                self.assertTrue(client.flush(2.0))
+                self.assertTrue(ran.is_set())
+                gc.collect()
+                self.assertIsNone(ref())
+
+
     def test_full_queue_shutdown_retires_unsent_work_and_stops_the_sender(self):
         fake = FakeClaudeMem()
         self.addCleanup(fake.close)

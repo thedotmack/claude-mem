@@ -11,6 +11,7 @@ import {
 } from '../../../src/services/top-of-mind/top-of-mind.js';
 import { importTopOfMindGraph, validateTopOfMindGraph, type TopOfMindGraph } from '../../../src/services/top-of-mind/import-graph.js';
 import { runTopOfMindCommand } from '../../../src/npx-cli/commands/top-of-mind.js';
+import { _resetRedactionConfigCache } from '../../../src/utils/redaction.js';
 
 const FIXTURES = join(import.meta.dir, '../../fixtures/top-of-mind');
 const FIXTURE_PATH = join(FIXTURES, 'example-how-to.json');
@@ -110,6 +111,92 @@ describe('importTopOfMindGraph', () => {
     const loop = validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', text: 'x', parent: 'b' }, { key: 'b', text: 'y', parent: 'a' }], rules: [] });
     expect(loop).toMatchObject({ ok: false, error: expect.stringContaining('loop') });
     expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', text: 'x', parent: 'a' }], rules: [] }).ok).toBe(false);
+  });
+});
+
+describe('importTopOfMindGraph cleans what it saves', () => {
+  const PASSWORD = 'plumjam-Nine9jars';
+  const TOKEN = `ghp_${'a1B2c3D4e5F6'.repeat(3)}`;
+  const hiding = process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED;
+  let store: SessionStore;
+  const rows = () => store.db.prepare('SELECT title, narrative, metadata FROM observations ORDER BY id').all();
+  const items = () => readTopOfMind(store.db, 'device-a').items;
+  const load = (nodes: TopOfMindGraph['nodes'], rules: TopOfMindGraph['rules'] = []): TopOfMindGraph => {
+    const checked = validateTopOfMindGraph({ graph: 'g', version: 1, nodes, rules });
+    if (!checked.ok) throw new Error(checked.error);
+    return checked.graph;
+  };
+
+  beforeEach(() => {
+    process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED = 'true';
+    _resetRedactionConfigCache();
+    store = new SessionStore(':memory:', { syncOpsEnabled: false });
+    store.setLocalSyncDeviceId('device-a');
+  });
+  afterEach(() => {
+    store.close();
+    if (hiding === undefined) delete process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED;
+    else process.env.CLAUDE_MEM_REDACT_GENERIC_ENABLED = hiding;
+    _resetRedactionConfigCache();
+  });
+
+  it('saves no secret or private text from a node or a rule, and writes nothing the second time', () => {
+    const graph = load(
+      [{ key: 'deploy', title: `deploy, password: ${PASSWORD}`, text: `log in with password: ${PASSWORD}`, narrative: `export GH=${TOKEN}\n<private>the side door</private>` }],
+      [{ key: 'rule/wifi', text: `wifi password: ${PASSWORD} <private>the side door</private>` }],
+    );
+    expect(importTopOfMindGraph(store, graph, { nowEpoch: NOW })).toMatchObject({ added: 2 });
+    const saved = JSON.stringify(rows());
+    expect(saved).toContain('generic_password');
+    for (const secret of [PASSWORD, TOKEN, 'side door']) expect(saved).not.toContain(secret);
+    expect(importTopOfMindGraph(store, graph, { nowEpoch: NOW + 1000 })).toEqual({ added: 0, updated: 0, unchanged: 2, turnedOff: 0 });
+    expect(rows()).toHaveLength(2);
+  });
+
+  it('cleans a title and a line before cutting them', () => {
+    const long = `<private>${'side door '.repeat(40)}</private>`;
+    importTopOfMindGraph(store, load([{ key: 'a', title: `gate ${long.slice(0, 9)}${'side door '.repeat(14)}</private>`, text: `open ${long}` }]), { nowEpoch: NOW });
+    expect(JSON.stringify(rows())).not.toContain('side door');
+    expect(items()[0]).toMatchObject({ title: 'gate', text: 'open' });
+  });
+
+  it('keeps a node whose words are all private under its key, and saves no rule that is', () => {
+    const hidden = '<private>the side door</private>';
+    const graph = load(
+      [{ key: 'gate', title: hidden, text: hidden, narrative: hidden }, { key: 'shed', title: 'shed', text: hidden }],
+      [{ key: 'rule/hush', text: hidden }],
+    );
+    expect(importTopOfMindGraph(store, graph, { nowEpoch: NOW })).toEqual({ added: 2, updated: 0, unchanged: 0, turnedOff: 0 });
+    expect(items().map(item => [item.kind, item.title, item.text, item.narrative]).sort()).toEqual([
+      ['how', 'gate', 'gate', null], ['how', 'shed', 'shed', null],
+    ]);
+    expect(JSON.stringify(rows())).not.toContain('side door');
+    expect(importTopOfMindGraph(store, graph, { nowEpoch: NOW + 1000 })).toEqual({ added: 0, updated: 0, unchanged: 2, turnedOff: 0 });
+  });
+
+  it('does not write an older title again once the whole title is private', () => {
+    const named = (title: string) => load([{ key: 'gate', title, text: 'open it' }]);
+    importTopOfMindGraph(store, named('the side door'), { nowEpoch: NOW });
+    const hidden = named('<private>the side door</private>');
+    expect(importTopOfMindGraph(store, hidden, { nowEpoch: NOW + 1000 })).toMatchObject({ updated: 1 });
+    expect(JSON.stringify(rows()[1])).not.toContain('side door');
+    expect(importTopOfMindGraph(store, hidden, { nowEpoch: NOW + 2000 })).toMatchObject({ updated: 0, unchanged: 1 });
+  });
+
+  it('writes nothing the second time when a cleaned title or line is cut on a space', () => {
+    // Taking the private part out moves the 120th and 280th character onto a space.
+    const cut = (limit: number) => `<private>x</private>${'a'.repeat(limit - 1)} tail`;
+    const graph = load([{ key: 'a', title: cut(120), text: cut(280) }], [{ key: 'rule/a', text: cut(280) }]);
+    importTopOfMindGraph(store, graph, { nowEpoch: NOW });
+    expect(importTopOfMindGraph(store, graph, { nowEpoch: NOW + 1000 })).toEqual({ added: 0, updated: 0, unchanged: 2, turnedOff: 0 });
+  });
+
+  it('writes nothing the second time when hiding a password makes full steps too long', () => {
+    // The marker is longer than the password, and the limit then falls on a space.
+    const narrative = `password: ${PASSWORD}\n${'a '.repeat(3_986)}`;
+    const graph = load([{ key: 'a', text: 'Steps', narrative }]);
+    importTopOfMindGraph(store, graph, { nowEpoch: NOW });
+    expect(importTopOfMindGraph(store, graph, { nowEpoch: NOW + 1000 })).toEqual({ added: 0, updated: 0, unchanged: 1, turnedOff: 0 });
   });
 });
 

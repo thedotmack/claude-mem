@@ -475,6 +475,7 @@ class ClaudeMemClient:
             except Exception:  # noqa: BLE001 - a failed write must never kill the sender
                 pass
             finally:
+                del job  # Do not retain the last capture while waiting for the next write.
                 self._queue.task_done()
 
     def _enqueue(self, job: Callable[[], None]) -> None:
