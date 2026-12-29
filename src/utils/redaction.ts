@@ -1312,8 +1312,10 @@ const SECRET_ASSIGNMENT_AFTER_NAME = new RegExp(`${FIELD_QUOTE}[ \\t]*[:=][ \\t]
  */
 const BARE_KEY_FIELD_PATTERN = new RegExp(
   `(?<![A-Za-z0-9_.-])${FIELD_QUOTE}key${FIELD_QUOTE}[ \\t]*[:=][ \\t]*${FIELD_QUOTE}(${SECRET_VALUE_CLASS}{16,})`, 'gi');
-/** The user:password@ of a URL, matched from just after its "://". */
-const URL_USER_PASSWORD_AFTER_SCHEME = /[^\s:@/?#"'<>]+:([^\s@/?#"'<>]{3,})@/y;
+/** The authority after "://": stops at whitespace, path/query/fragment, quotes or angle brackets. */
+const URL_AUTHORITY_AFTER_SCHEME = /[^\s/?#"'<>]+/y;
+/** Non-host delimiters or backslash after the first "@" end a password's "@"-extension before adjacent text/escapes. */
+const URL_POST_AT_STOP_CHARACTERS = '\\,;|`()[]{}';
 const URL_SCHEME_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}+.-`;
 
 function touchesBoundCharacter(text: string, start: number, end: number, boundCharacters: string | undefined): boolean {
@@ -1359,13 +1361,14 @@ function privateKeySpans(text: string, found: SecretSpan[]): void {
   }
 }
 
-/** PASSWORD: scheme://user:password@, found from each "://" (a scheme is a letter, then letters, digits, + . -). */
+/** PASSWORD: scheme://[user]:password@, found from each "://" (a scheme is a letter, then letters, digits, + . -). */
 function urlPasswordSpans(text: string, found: SecretSpan[]): void {
   let searchFrom = 0;
   for (;;) {
     const separator = text.indexOf('://', searchFrom);
     if (separator < 0) return;
-    searchFrom = separator + 3;
+    const authorityStart = separator + 3;
+    searchFrom = authorityStart;
     // The scheme run before "://" needs a letter somewhere in it; stop at the first one.
     let schemeStart = separator;
     let schemeHasLetter = false;
@@ -1374,13 +1377,26 @@ function urlPasswordSpans(text: string, found: SecretSpan[]): void {
       schemeHasLetter = /[A-Za-z]/.test(text[schemeStart]);
     }
     if (!schemeHasLetter) continue;
-    URL_USER_PASSWORD_AFTER_SCHEME.lastIndex = separator + 3;
-    const match = URL_USER_PASSWORD_AFTER_SCHEME.exec(text);
+    URL_AUTHORITY_AFTER_SCHEME.lastIndex = authorityStart;
+    const match = URL_AUTHORITY_AFTER_SCHEME.exec(text);
     if (!match) continue;
-    const passwordEnd = match.index + match[0].length - 1;
-    const passwordStart = passwordEnd - match[1].length;
-    if (isNotAVariable(match[1])) found.push({ start: passwordStart, end: passwordEnd, kind: 'PASSWORD' });
-    searchFrom = passwordEnd + 1;
+    const authority = match[0];
+    const authorityEnd = authorityStart + authority.length;
+    // Step back one character so another "://" starting at a trailing ":" is not skipped.
+    searchFrom = authorityEnd - 1;
+    const firstAt = authority.indexOf('@');
+    if (firstAt < 0) continue;
+    const colon = authority.indexOf(':');
+    if (colon < 0 || colon >= firstAt) continue;
+    let limit = firstAt + 1;
+    while (limit < authority.length && !URL_POST_AT_STOP_CHARACTERS.includes(authority[limit])) limit++;
+    const lastAt = authority.lastIndexOf('@', limit - 1);
+    const passwordStart = authorityStart + colon + 1;
+    const passwordEnd = authorityStart + lastAt;
+    if (passwordEnd - passwordStart < 3) continue;
+    if (isNotAVariable(authority.slice(colon + 1, lastAt))) {
+      found.push({ start: passwordStart, end: passwordEnd, kind: 'PASSWORD' });
+    }
   }
 }
 

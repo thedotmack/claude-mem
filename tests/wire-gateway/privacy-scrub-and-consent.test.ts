@@ -6,6 +6,7 @@ import { HookSpool } from '../../src/shared/hook-spool.js';
 import { findSecretSpans, isSecretFieldName, scrubSecretsToKindMarkers } from '../../src/utils/redaction.js';
 import { stripMemoryTags } from '../../src/utils/tag-stripping.js';
 import { scrubWireText, scrubWireSpoolPayload } from '../../src/services/wire-gateway/privacy/secret-scrub.js';
+import { OutboundRedactionPlaceholders } from '../../src/services/wire-gateway/privacy/outbound-redaction.js';
 import {
   FileWireRecordingConsent,
   clearWireRecordings,
@@ -63,6 +64,65 @@ describe('secret detectors and the on-disk scrub (magpie TestScrub)', () => {
     expect(kindsIn('"clientSecret": "abc123def456"')).toEqual(['SECRET']);
     expect(kindsIn('"key": "oc0sk0abcdef0123456789"')).toEqual(['SECRET']);
     expect(kindsIn('the tokenizer splits words; max_tokens=4096; password = getPassword()')).toEqual([]);
+  });
+
+  it('redacts empty-username URL passwords and passwords containing @ without over-matching', () => {
+    const cases: Array<[string, string]> = [
+      ['redis://:hunter2pass@localhost:6379/0', 'redis://:[REDACTED:PASSWORD]@localhost:6379/0'],
+      ['rediss://:mySecretToken99@cache.internal:6380/0', 'rediss://:[REDACTED:PASSWORD]@cache.internal:6380/0'],
+      ['postgres://app:p@ss@w0rd@db.internal:5432/prod', 'postgres://app:[REDACTED:PASSWORD]@db.internal:5432/prod'],
+      ['postgres://app:@secret123@db.internal:5432/prod', 'postgres://app:[REDACTED:PASSWORD]@db.internal:5432/prod'],
+      ['postgres://app:abc@secret123@db.internal:5432/prod', 'postgres://app:[REDACTED:PASSWORD]@db.internal:5432/prod'],
+      ['postgres://app:my\\secret123@db.internal/prod', 'postgres://app:[REDACTED:PASSWORD]@db.internal/prod'],
+      ['http://CORP\\alice:hunter2pass@proxy.corp.local:8080', 'http://CORP\\alice:[REDACTED:PASSWORD]@proxy.corp.local:8080'],
+      ['postgres://app:pa\\ss@w0rd@db.internal/prod', 'postgres://app:[REDACTED:PASSWORD]@db.internal/prod'],
+      ['https://app:hunter2pass@example.com?email=me@example.com', 'https://app:[REDACTED:PASSWORD]@example.com?email=me@example.com'],
+      ['https://app:hunter2pass@example.com#section@2', 'https://app:[REDACTED:PASSWORD]@example.com#section@2'],
+      ['"redis://:hunter2pass@cache\\nme@example.com"', '"redis://:[REDACTED:PASSWORD]@cache\\nme@example.com"'],
+      ['db=postgres://app:hunter2pass@db.internal:5432,owner=alice@company.com', 'db=postgres://app:[REDACTED:PASSWORD]@db.internal:5432,owner=alice@company.com'],
+      ['`postgres://u:pass123@db:5432`,`admin@example.com`', '`postgres://u:[REDACTED:PASSWORD]@db:5432`,`admin@example.com`'],
+      ['[postgres://u:pass123@db:5432](mailto:admin@example.com)', '[postgres://u:[REDACTED:PASSWORD]@db:5432](mailto:admin@example.com)'],
+      ['https://example.com:8080,redis://:hunter2pass@localhost:6379/0', 'https://example.com:8080,redis://:[REDACTED:PASSWORD]@localhost:6379/0'],
+    ];
+    for (const [input, expected] of cases) expect(scrubSecretsToKindMarkers(input)).toBe(expected);
+
+    for (const unchanged of [
+      'https://example.com:8080/path',
+      'http://localhost:3000/@scope/pkg',
+      'https://user@example.com/repo.git',
+      'https://user@example.com:8080/path',
+      'https://user@example.com:8080,me@example.com',
+      'postgres://app:${DB_PASS}@db/prod',
+      'postgres://app:ab@db/prod',
+    ]) {
+      expect(scrubSecretsToKindMarkers(unchanged)).toBe(unchanged);
+    }
+  });
+
+  it('masks and restores empty-username and @-containing URL passwords in request bodies', () => {
+    const placeholders = new OutboundRedactionPlaceholders({ keyFilePath: join(testRoot, 'redact.key') });
+    const body = JSON.stringify({
+      messages: [{
+        role: 'user',
+        content: 'connect redis://:hunter2pass@localhost:6379/0 and postgres://app:p@ss@w0rd@db.internal:5432/prod',
+      }],
+    });
+    const masked = placeholders.maskRequestBody(new TextEncoder().encode(body));
+    const maskedText = new TextDecoder().decode(masked.bytes);
+    expect(masked.changed).toBe(true);
+    expect(masked.maskedCount).toBe(2);
+    for (const leaked of ['hunter2pass', 'p@ss@w0rd', 'w0rd']) expect(maskedText).not.toContain(leaked);
+    for (const kept of ['redis://:', '@localhost:6379/0', 'postgres://app:', '@db.internal:5432/prod']) {
+      expect(maskedText).toContain(kept);
+    }
+    expect(maskedText.match(/\{\{PASSWORD_[a-z2-7]{8}\}\}/g)).toHaveLength(2);
+    expect(placeholders.restoreJsonText(maskedText)).toBe(body);
+
+    const turn1 = placeholders.maskText('db=postgres://app:secretPass99@db.internal:5432,owner=alice@company.com');
+    const placeholder = turn1.text.match(/\{\{PASSWORD_[a-z2-7]{8}\}\}/)?.[0];
+    expect(placeholder).toBeDefined();
+    expect(turn1.text).toBe(`db=postgres://app:${placeholder}@db.internal:5432,owner=alice@company.com`);
+    expect(placeholders.maskText('Retry with secretPass99').text).toBe(`Retry with ${placeholder}`);
   });
 
   it('stays fast on long runs that only start like a secret', () => {
