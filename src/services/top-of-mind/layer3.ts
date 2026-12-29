@@ -80,15 +80,13 @@ export interface Layer3Turn {
   contentSessionId: string;
   promptNumber: number;
   platformSource: string;
-  /** When the turn's Stop was archived: the observer's ingest files the event under the turn that was current then. */
-  stoppedAtEpoch?: number;
 }
 
 /** One re-observation, as the observer's own ingest takes a tool event. */
 export interface Layer3Reobservation {
   contentSessionId: string;
   platformSource: string;
-  /** The missed turn: the observer's ingest files the event under it, never under a later prompt. */
+  /** The missed turn: the observer's ingest files the event under this prompt number, never by time. */
   promptNumber: number;
   /** The session's checkout, so the observer's project exclusions apply; null when the session has none. */
   cwd: string | null;
@@ -96,8 +94,6 @@ export interface Layer3Reobservation {
   toolUseId: string;
   toolInput: { job: string; note: string };
   toolResponse: { events: Array<{ eventId: number; promptNumber: number; role: string; toolName?: string; text: string }> };
-  /** When the turn stopped (the ingest's enqueue time, pulled back inside the missed turn if a later prompt began first). */
-  atEpoch?: number;
 }
 
 /** What the observer's ingest answered: queued, or why it did not take the event (off, private, excluded, already observed...). */
@@ -314,7 +310,6 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
         ...(event.toolName ? { toolName: event.toolName } : {}), text: event.text,
       })),
     },
-    ...(turn.stoppedAtEpoch !== undefined ? { atEpoch: turn.stoppedAtEpoch } : {}),
   });
   if (!handoff.queued) {
     logger.debug('WORKER', 'top of mind layer 3: the observer did not take the re-observation', { reason: handoff.reason });
@@ -578,7 +573,7 @@ export class TopOfMindLayer3Service {
         if (this.missNow(turn)) this.capture({ outcome: 'skipped_busy' });
         return;
       }
-      this.arm(key, { ...turn, stoppedAtEpoch: turn.stoppedAtEpoch ?? (this.deps.now ?? Date.now)() }, 0);
+      this.arm(key, turn, 0);
     } catch (error) {
       logger.debug('WORKER', 'top of mind layer 3: could not schedule a turn', { error: error instanceof Error ? error.message : String(error) });
     }

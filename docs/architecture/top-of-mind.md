@@ -202,7 +202,8 @@ Layer 3 makes no model call of its own.
   (it only restates the job) and never an earlier re-observation.
 - **How.** One tool event, `TopOfMindReobserve`, through the observer's own
   ingest and queue (`ingestObservation`, the path every PostToolUse event
-  takes), filed under the missed turn. Its tool use id is
+  takes), filed under the missed turn by its prompt number (never by time, so
+  a late Stop or a later prompt cannot take it). Its tool use id is
   `top-of-mind-layer3:<job key>:<miss event id>`, so one miss is handed over at
   most once: the queue's dedupe, the committed-tool-use record and the
   observation link all refuse it a second time. The observer applies its own
