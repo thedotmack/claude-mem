@@ -135,7 +135,11 @@ npx tsx scripts/import-memories.ts windows-memories.json
 ```
 
 **Parameters:**
-1. `<input-file>` - Input JSON file (from export script)
+1. `<input-file>` - A single JSON file from the export script. Run the command once per file.
+
+The import stops before contacting the worker if you pass multiple files or
+combine several exports into a JSON array. Each file must contain one object
+with at least one of the record arrays shown in [JSON Export Format](#json-export-format).
 
 **Example Output:**
 ```

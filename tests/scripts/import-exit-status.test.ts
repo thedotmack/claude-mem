@@ -35,3 +35,34 @@ for (const signal of ['none', 'count', 'entry', 'both']) {
     } finally { rmSync(data, { recursive: true, force: true }); }
   });
 }
+
+const first = { observations: [{ title: 'Apples' }] };
+const second = { observations: [{ title: 'Pears' }] };
+for (const [name, inputs, message] of [
+  ['multiple input files', [first, second], 'Usage:'],
+  ['an array of exports', [[first, second]], 'one memory export'],
+  ['missing record lists', [{ totalObservations: 1 }], 'one memory export'],
+  ['a non-array record list', [{ ...first, prompts: false }], 'one memory export'],
+] as const) {
+  it(`rejects ${name} before contacting the worker`, () => {
+    const data = mkdtempSync(join(tmpdir(), 'import-exit-'));
+    try {
+      const files = inputs.map((input, i) => {
+        const file = join(data, `${i}.json`);
+        writeFileSync(file, JSON.stringify(input));
+        return file;
+      });
+      const child = Bun.spawnSync([process.execPath, '-e', `
+        process.argv = [process.execPath, 'import-memories.ts', ...${JSON.stringify(files)}];
+        globalThis.fetch = async () => {
+          console.log('worker contacted');
+          return Response.json({ stats: {} });
+        };
+        await import(${JSON.stringify(entry)});
+      `], { cwd: root, env: { ...process.env, CLAUDE_MEM_DATA_DIR: data, CLAUDE_CONFIG_DIR: join(data, 'config') } });
+      expect(child.exitCode, child.stderr.toString()).toBe(1);
+      expect(child.stderr.toString()).toContain(message);
+      expect(child.stdout.toString()).not.toContain('worker contacted');
+    } finally { rmSync(data, { recursive: true, force: true }); }
+  });
+}
