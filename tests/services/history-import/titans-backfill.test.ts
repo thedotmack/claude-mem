@@ -333,16 +333,10 @@ test('the automatic pass never resumes: no later session end, healthy observer o
   expect(receipts()).toEqual([]);
 });
 
-test('a busy session is counted at a later session end, so the one notice includes its turns', async () => {
+test('the one automatic notice counts turns in a busy session too, with a single scan', async () => {
   add(1);
-  let busy = true;
-  const counting = make({ active: () => busy });
+  const counting = make({ active: () => true });
   counting.prepare();
-  counting.onSessionCompleted();
-  await settle();
-  expect(notices).toEqual([]);
-  expect(store.db.query('SELECT finished FROM titans_history').get()).toEqual({ finished: 0 });
-  busy = false;
   counting.onSessionCompleted();
   await settle();
   expect(notices).toEqual([titansHistoryNotice(1, 1)]);
@@ -351,6 +345,8 @@ test('a busy session is counted at a later session end, so the one notice includ
   await settle();
   expect(notices).toHaveLength(1);
   expect(paid).toBe(0);
+  // A run someone starts still leaves a busy session alone.
+  expect(await counting.run({ apply: true }, no)).toMatchObject({ busy: 1, calls: 0 });
 });
 
 test('a full page of missing or private turns does not hide later history', async () => {

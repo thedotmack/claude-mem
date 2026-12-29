@@ -115,9 +115,6 @@ export class TitansBackfill {
       void this.execute({ apply: false }, this.through, this.deps.shutdown, true).then(result => {
         // An interrupted count is shown at a later worker start. Counting sends nothing.
         if (result.stopped || this.deps.shutdown()) return;
-        // A busy session's turns are not counted yet. Count again at a later session end, so the
-        // one notice covers them. This is only a count: it never sends.
-        if (result.busy) { this.attempted = false; return; }
         this.deps.store.db.run('UPDATE titans_history SET finished=1 WHERE id=1');
         this.through = 0;
         if (!result.eligible) return;
@@ -158,6 +155,7 @@ export class TitansBackfill {
         && this.deps.workspaceAccount?.() === account;
     };
     const mode = this.deps.mode?.() ?? ModeManager.getInstance().getActiveMode();
+    const countOnly = automatic && !options.apply;
     // Applying always uses the person's own observer. A preview never selects one.
     const configured = options.apply ? this.deps.configured() : null;
     if (options.apply && !configured) throw new Error('Configured observer unavailable');
@@ -186,7 +184,8 @@ export class TitansBackfill {
       if (!turn) continue;
       const { sessionDbId, contentSessionId, project, platformSource, promptNumber, digest, key } = turn;
       const busy = () => active(sessionDbId) || isConversationObservationRunning(sessionDbId);
-      if (busy()) { result.busy++; continue; }
+      // The automatic count sends nothing, so a busy session's turns still count toward its one notice.
+      if (!countOnly && busy()) { result.busy++; continue; }
       result.eligible++;
       if (candidate.native) result.native++;
       let windows = 0;
