@@ -1085,6 +1085,8 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     if (Array.isArray(event.messages)) {
       for (let i = event.messages.length - 1; i >= 0; i--) {
         const message = event.messages[i];
+        // A blocked run can end with a user message and no reply of its own.
+        if (message?.role === "user") break;
         if (message?.role === "assistant") {
           if (typeof message.content === "string") {
             lastAssistantMessage = message.content;
