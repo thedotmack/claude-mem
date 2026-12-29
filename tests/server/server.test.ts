@@ -259,6 +259,21 @@ describe('Server', () => {
       expect(doctor.health.queue.lanes[0].unavailableReason).toBe('connect ECONNREFUSED valkey.internal:6379');
     });
 
+    it('says on the doctor route only whether the observer was last answered', async () => {
+      let success = true;
+      server = new Server({
+        ...mockOptions,
+        getAiStatus: () => ({ provider: 'claude', authMethod: 'cli', lastInteraction: { timestamp: 1, success } }),
+      });
+      const testPort = await listenOnEphemeralPort(server);
+      const read = async (path: string) => (await fetch(`http://127.0.0.1:${testPort}${path}`)).json();
+
+      expect((await read('/api/admin/doctor')).health.observerLastAnswered).toBe(true);
+      expect((await read('/api/health')).ai).toEqual({ provider: 'claude' });
+      success = false;
+      expect((await read('/api/admin/doctor')).health.observerLastAnswered).toBe(false);
+    });
+
     it('publishes the dependency label, not a recorded message that quotes a path', async () => {
       const dependencyHealth = {
         degraded: true,

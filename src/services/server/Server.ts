@@ -694,6 +694,8 @@ export class Server {
           dependencies: this.options.getDependencyHealth
             ? this.options.getDependencyHealth()
             : snapshotDependencyHealth(),
+          // `claude-mem doctor`: an observer whose last request was answered has a login.
+          observerLastAnswered: this.options.getAiStatus().lastInteraction?.success === true,
           // The detail /api/health deliberately leaves off its unauthenticated
           // answer. This route is loopback-only, so `worker status` can read it
           // here without publishing it to every peer on the network.
