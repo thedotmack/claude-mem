@@ -77,7 +77,16 @@ export function MemorySearchDateFilter({ dates, onChange }: { dates: MemorySearc
     // Both panel padding and empty space outside can blur a field with no relatedTarget.
     const closeIfOutside = (event: Event) => {
       const details = panel.current;
-      if (details?.open && event.target instanceof Node && !details.contains(event.target)) details.open = false;
+      const target = event.target;
+      if (!details?.open || !(target instanceof Node) || details.contains(target)) return;
+      if (event.type === 'mousedown') {
+        details.open = false;
+        return;
+      }
+      // A copy fallback can take focus and restore it within the same task.
+      queueMicrotask(() => {
+        if (document.activeElement === target) details.open = false;
+      });
     };
     document.addEventListener('mousedown', closeIfOutside);
     document.addEventListener('focusin', closeIfOutside);

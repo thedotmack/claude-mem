@@ -413,6 +413,13 @@ browserIt('dismisses the date range on outside clicks, including non-focusable s
     await clickEdge('.mem-search-dates summary');
     await clickEdge('.mem-search-date-fields');
     expect(await page.evaluate(`${dates}.open`)).toBe(true);
+    // A pending copy can briefly move focus outside the panel to select text.
+    await page.evaluate(`(() => {
+      const field = document.body.appendChild(document.createElement('textarea'));
+      field.select();
+      field.remove();
+    })()`);
+    expect(await page.evaluate(`${dates}.open`)).toBe(true);
     await press(page, '/');
     expect(await page.evaluate(`document.activeElement === ${field}`)).toBe(true);
     expect(await page.evaluate(`${dates}.open`)).toBe(false);
