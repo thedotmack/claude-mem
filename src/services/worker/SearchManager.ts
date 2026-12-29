@@ -375,7 +375,7 @@ export class SearchManager {
    * Which commits a search from this head leaves out, or null to show
    * everything (no head, the setting off, or git can't tell).
    */
-  private async branchScopeFor(head: BranchHead | undefined): Promise<BranchScope | null> {
+  async branchScopeFor(head: BranchHead | undefined): Promise<BranchScope | null> {
     if (!head) return null;
     const setting = SettingsDefaultsManager.loadFromFile(paths.settings()).CLAUDE_MEM_BRANCH_SCOPED_MEMORY;
     const scope = await resolveBranchScope(null, { setting, head });

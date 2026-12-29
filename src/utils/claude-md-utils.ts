@@ -10,6 +10,7 @@ import { workerHttpRequest } from '../shared/worker-utils.js';
 import { paths } from '../shared/paths.js';
 import { expandHome } from '../shared/expand-home.js';
 import { matchesAnyGlob } from './project-filter.js';
+import { branchHeadQuery, readBranchHead } from './git-head.js';
 import { detectWorktree } from './worktree.js';
 import { toBmpSafe } from './bmp-safe.js';
 import { parseContextCountValue } from '../shared/context-count.js';
@@ -502,6 +503,9 @@ export async function updateFolderClaudeMdFiles(
 
   if (folderPaths.size === 0) return;
 
+  // Read the checkout once for the whole refresh, including the refs of other live branches.
+  const branchQuery = settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false' ? '' : branchHeadQuery(readBranchHead(projectRoot));
+
   const updateFolder = async (folderPath: string): Promise<void> => {
     if (failedFolderClaudeMdUpdates.get(project)?.has(getFolderComparisonKey(folderPath))) {
       logger.warn('FOLDER_INDEX', 'Retrying CLAUDE.md update for folder whose previous update failed', { folderPath, project });
@@ -511,7 +515,7 @@ export async function updateFolderClaudeMdFiles(
     try {
       // The folder mirror is chronological. An explicit date order keeps the lookup on SQLite.
       response = await workerHttpRequest(
-        `/api/search/by-file?filePath=${encodeURIComponent(folderPath)}&limit=${limit}&project=${encodeURIComponent(project)}&isFolder=true&orderBy=date_desc`
+        `/api/search/by-file?filePath=${encodeURIComponent(folderPath)}&limit=${limit}&project=${encodeURIComponent(project)}&isFolder=true&orderBy=date_desc${branchQuery}`
       );
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);

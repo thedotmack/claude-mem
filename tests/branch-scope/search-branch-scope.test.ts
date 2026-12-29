@@ -7,7 +7,11 @@ import { execFileSync } from 'child_process';
 import express from 'express';
 import * as branchVisibility from '../../src/services/git/branch-visibility.js';
 import { DataRoutes } from '../../src/services/worker/http/routes/DataRoutes.js';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { fixedVectorSearch } from '../helpers/vector-search.js';
+import { SearchRoutes } from '../../src/services/worker/http/routes/SearchRoutes.js';
+import * as worker from '../../src/shared/worker-utils.js';
+import { getTargetFilename, updateFolderClaudeMdFiles } from '../../src/utils/claude-md-utils.js';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
@@ -121,6 +125,52 @@ describe('search with a branch head', () => {
 });
 
 describe('file history with a branch head', () => {
+  it.each(['SQLite', 'hybrid'])('scopes folder context before paging observations and summaries (%s)', async backend => {
+    const file = 'src/checkout.ts';
+    mkdirSync(path.join(repo, 'src'));
+    for (const [branch, commit_sha, turn] of [['main', mainSha, 4], ['feature', featureSha, 5]] as const) {
+      const title = `Checkout on ${branch}`;
+      store.storeObservations('mem-1', PROJECT, [{
+        type: 'discovery', title, branch, commit_sha, subtitle: null, facts: [], narrative: title,
+        concepts: [], files_read: [file], files_modified: [],
+      }], {
+        request: `Summary on ${branch}`, investigated: '', learned: '', completed: title, next_steps: '', notes: null,
+      }, turn, 0, Date.now() + turn * 1000, undefined, { summaryGitHead: { branch, commitSha: commit_sha } });
+    }
+    const app = express();
+    const search = backend === 'SQLite' ? manager : new SearchManager(
+      new SessionSearch(store.db), store, fixedVectorSearch(), new FormattingService(), new TimelineService(),
+    );
+    new SearchRoutes(search).setupRoutes(app);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    const { port } = server.address() as { port: number };
+    const request = spyOn(worker, 'workerHttpRequest').mockImplementation(apiPath => {
+      const url = new URL(apiPath, `http://127.0.0.1:${port}`);
+      // The newer feature rows must be excluded before each limit.
+      url.searchParams.set('limit', '1');
+      return fetch(url);
+    });
+    try {
+      const refresh = async () => {
+        await updateFolderClaudeMdFiles([file], PROJECT, repo);
+        return readFileSync(path.join(repo, 'src', getTargetFilename()), 'utf8');
+      };
+      const before = await refresh();
+      expect(before).toContain('Checkout on main');
+      expect(before).toContain('Summary on main');
+      expect(before).not.toContain('on feature');
+
+      git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '--no-edit', 'feature');
+      const after = await refresh();
+      expect(after).toContain('Checkout on feature');
+      expect(after).toContain('Summary on feature');
+    } finally {
+      request.mockRestore();
+      server.close();
+    }
+  });
+
   it('leaves unmerged history out of the Read gate and applies the limit to visible rows', async () => {
     const file = 'src/checkout.ts';
     for (const [title, branch, commit_sha] of [

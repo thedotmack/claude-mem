@@ -128,6 +128,7 @@ export class SQLiteSearchStrategy {
     const { limit = SEARCH_CONSTANTS.DEFAULT_LIMIT, offset, project, projects, platformSource, dateRange, orderBy = 'date_desc', isFolder, hasToolError } = options;
     return this.sessionSearch.findByFile(filePath, {
       limit, offset, project, projects, platformSource, dateRange, orderBy, isFolder,
+      ...(options.branchScope && { branchScope: options.branchScope }),
       ...(hasToolError === true ? { hasToolError: true } : {}),
     });
   }

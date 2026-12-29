@@ -34,6 +34,7 @@ export class HybridSearchStrategy {
     const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
     const filter = {
       limit, offset, projects: readKeys.length > 0 ? readKeys : undefined, platformSource, dateRange, orderBy, isFolder,
+      ...(options.branchScope && { branchScope: options.branchScope }),
       ...(hasToolError === true && { hasToolError: true }),
     };
 
