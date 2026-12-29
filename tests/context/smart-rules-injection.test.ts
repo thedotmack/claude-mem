@@ -301,6 +301,19 @@ describe('checkout and file selection', () => {
     expect(ids('edit ../src/ui/[id]/page.tsx')).toEqual([]);
   });
 
+  it('keeps Next.js interception markers attached to the route in bare paths', () => {
+    const suffix = makeRule({ ...ui, ruleId: 'suffix', when: 'files: photo/*/page.tsx' });
+    for (const marker of ['(.)', '(..)', '(..)(..)', '(...)']) {
+      const file = `src/ui/@modal/${marker}photo/[id]/page.tsx`;
+      const prompt = `edit ${file}:12:8`;
+      expect(ruleFiles(prompt, options)).toEqual([file]);
+      expect(selectMatchingRules([ui, suffix], prompt, options)).toEqual([ui]);
+    }
+    expect(ids('edit src/ui/@modal/(.)[id]/page.tsx')).toEqual(['ui']);
+    expect(ruleFiles('edit (..)photo\\[id]\\page.tsx', options)).toEqual(['(..)photo/[id]/page.tsx']);
+    expect(ids('see(...)src/ui/card.tsx')).toEqual(['ui']);
+  });
+
   it('treats a period after a bracketed filename as punctuation', () => {
     const readme = makeRule({ ...ui, when: 'files: README.md' });
     expect(selectMatchingRules([readme], 'edit [README.md].', options)).toEqual([readme]);
