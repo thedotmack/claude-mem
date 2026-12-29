@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { readFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import path from 'path';
 
 const INSTALL_SH = readFileSync(path.join(import.meta.dir, '..', 'openclaw', 'install.sh'), 'utf8');
@@ -79,5 +80,90 @@ describe('openclaw install.sh across OpenClaw versions', () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('Error: config is locked');
     expect(result.stderr).toContain('config set plugins.entries.claude-mem.hooks.allowConversationAccess true');
+  });
+});
+
+// The stand-in `openclaw` is a shell script.
+describe.skipIf(process.platform === 'win32')('npx OpenClaw installer across OpenClaw versions', () => {
+  const grantCall = 'config set plugins.entries.claude-mem.hooks.allowConversationAccess true';
+  let home: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(path.join(tmpdir(), 'openclaw-npx-host-'));
+    const dist = path.join(home, '.claude', 'plugins', 'marketplaces', 'thedotmack', 'openclaw', 'dist');
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(path.join(dist, 'index.js'), '');
+    mkdirSync(path.join(home, 'bin'));
+  });
+
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  /** Puts an `openclaw` on PATH that records its arguments and the config it was run against. */
+  function addHost(output: string, exitCode: number): void {
+    const bin = path.join(home, 'bin', 'openclaw');
+    writeFileSync(bin, [
+      '#!/bin/sh',
+      `printf '%s\\n' "$*" >> "$HOME/ran"`,
+      '/bin/cp "$HOME/.openclaw/openclaw.json" "$HOME/config-the-host-saw"',
+      `printf '%s\\n' '${output}' >&2`,
+      `exit ${exitCode}`,
+      '',
+    ].join('\n'));
+    chmodSync(bin, 0o755);
+  }
+
+  // A child process, so the install sees only this HOME and PATH and can never
+  // reach an OpenClaw installed on the machine running the tests.
+  function install() {
+    const installer = path.join(import.meta.dir, '..', 'src', 'services', 'integrations', 'OpenClawInstaller.ts');
+    return spawnSync(process.execPath, [
+      '-e',
+      `const { installOpenClawIntegration } = await import(${JSON.stringify(installer)}); process.exit(await installOpenClawIntegration());`,
+    ], {
+      cwd: home,
+      env: {
+        HOME: home,
+        PATH: path.join(home, 'bin'),
+        CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+        CLAUDE_MEM_DATA_DIR: path.join(home, 'data'),
+      },
+      encoding: 'utf8',
+    });
+  }
+
+  const pluginEntry = (file: string) => JSON.parse(readFileSync(path.join(home, file), 'utf8')).plugins.entries['claude-mem'];
+
+  it('allows conversation hooks through OpenClaw once the plugin is registered', () => {
+    addHost('', 0);
+    const result = install();
+    expect(result.status).toBe(0);
+    expect(readFileSync(path.join(home, 'ran'), 'utf8')).toBe(`${grantCall}\n`);
+    expect(pluginEntry('config-the-host-saw').enabled).toBe(true);
+  });
+
+  it('accepts hosts that have no conversation-hook gate, without writing the key itself', () => {
+    addHost('Error: Config validation failed: plugins.entries.claude-mem: Unrecognized key: "hooks"', 1);
+    const result = install();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Installation complete!');
+    expect(pluginEntry('.openclaw/openclaw.json').hooks).toBeUndefined();
+  });
+
+  it('fails the install when the grant is refused for any other reason', () => {
+    addHost('Error: Config validation failed: plugins.entries.my-tools: Unrecognized key: "hooks"', 1);
+    const result = install();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('plugins.entries.my-tools');
+    expect(result.stderr).toContain(`Run: openclaw ${grantCall}`);
+    expect(result.stdout).not.toContain('Installation complete!');
+  });
+
+  it('fails the install when no openclaw command is on PATH', () => {
+    const result = install();
+    expect(result.status).toBe(1);
+    // Why it could not run: Bun and Node word a missing command differently.
+    expect(result.stderr).toMatch(/not found|ENOENT/);
+    expect(result.stderr).toContain(`Run: openclaw ${grantCall}`);
+    expect(result.stdout).not.toContain('Installation complete!');
   });
 });
