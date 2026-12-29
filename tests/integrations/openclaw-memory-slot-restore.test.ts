@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import * as os from 'os';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -136,7 +136,102 @@ describe('OpenClaw install and uninstall preserve the memory slot owner', () => 
     expect(uninstallOpenClawPlugin()).toBe(0);
     expect(JSON.parse(readFileSync(configPath, 'utf-8')).plugins.slots.memory).toBe('other-memory-plugin');
   });
+
+  // `openclaw plugins install` and `enable` hand the memory slot to claude-mem
+  // themselves, before install.sh writes its own settings.
+  describe.skipIf(process.platform === 'win32')('through openclaw/install.sh on a host that takes the slot', () => {
+    const readConfig = () => JSON.parse(readFileSync(configPath, 'utf-8'));
+
+    function giveSlotTo(owner: string): void {
+      const config = existsSync(configPath) ? readConfig() : { plugins: { slots: {} } };
+      config.plugins.slots.memory = owner;
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, JSON.stringify(config));
+    }
+
+    it('records the owner the host replaced, so uninstall gives the slot back after a reinstall', () => {
+      giveSlotTo('other-memory-plugin');
+
+      runShellInstaller(tmp);
+      runShellInstaller(tmp);
+
+      const entryConfig = readConfig().plugins.entries['claude-mem'].config;
+      expect(entryConfig.previousMemorySlot).toBe('other-memory-plugin');
+      expect(configSchemaViolations(entryConfig)).toEqual([]);
+      expect(uninstallOpenClawPlugin()).toBe(0);
+      expect(readConfig().plugins.slots.memory).toBe('other-memory-plugin');
+    });
+
+    it('records the owner from a config written as JSON5', () => {
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, "{ // mine\n plugins: { slots: { memory: 'other-memory-plugin', }, }, }");
+      runShellInstaller(tmp);
+
+      expect(uninstallOpenClawPlugin()).toBe(0);
+      expect(readConfig().plugins.slots.memory).toBe('other-memory-plugin');
+    });
+
+    it('keeps the first owner when the user switched plugins before a reinstall', () => {
+      giveSlotTo('first-memory-plugin');
+      runShellInstaller(tmp);
+      giveSlotTo('second-memory-plugin');
+      runShellInstaller(tmp);
+
+      expect(readConfig().plugins.entries['claude-mem'].config.previousMemorySlot).toBe('first-memory-plugin');
+    });
+
+    it('records nothing on a host that had no config file', () => {
+      runShellInstaller(tmp);
+
+      expect(readConfig().plugins.slots.memory).toBe('claude-mem');
+      expect('previousMemorySlot' in readConfig().plugins.entries['claude-mem'].config).toBe(false);
+    });
+  });
 });
+
+/** `openclaw config get plugins.slots.memory`, and the edit `plugins install` and `enable` make for a plugin of kind "memory". */
+const HOST = `
+  const fs = require('fs'), path = require('path');
+  const file = path.join(process.env.HOME, '.openclaw', 'openclaw.json');
+  const config = fs.existsSync(file) ? require(process.env.JSON5).parse(fs.readFileSync(file, 'utf8')) : {};
+  if (process.argv[1] === 'config') {
+    const owner = config.plugins?.slots?.memory;
+    if (owner === undefined) process.exit(1);
+    console.log(owner);
+    process.exit(0);
+  }
+  const plugins = config.plugins ??= {};
+  (plugins.slots ??= {}).memory = 'claude-mem';
+  (plugins.entries ??= {})['claude-mem'] = { ...plugins.entries['claude-mem'], enabled: true };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(config));
+`;
+
+/** Runs install.sh's plugin and memory-slot steps as main does; only the clone, the build and the host are stand-ins. */
+function runShellInstaller(home: string): void {
+  const installer = readFileSync(path.join(OPENCLAW_DIR, 'install.sh'), 'utf-8');
+  const main = installer.lastIndexOf('\nmain "$@"');
+  if (main < 0) throw new Error('Cannot isolate the OpenClaw installer functions');
+  const checkout = path.join(home, 'checkout');
+  mkdirSync(path.join(checkout, 'openclaw', 'dist'), { recursive: true });
+  writeFileSync(path.join(checkout, 'openclaw', 'dist', 'index.js'), 'export default {}');
+  writeFileSync(path.join(checkout, 'openclaw', 'openclaw.plugin.json'), JSON.stringify({ id: 'claude-mem' }));
+  const script = [
+    installer.slice(0, main),
+    'git() { cp -R "$CHECKOUT" "${!#}"; }',
+    'npm() { :; }',
+    'npx() { :; }',
+    'run_openclaw() { case "$*" in *--help*) ;; "config get plugins.slots.memory"|"plugins install "*|"plugins enable "*) node -e "$HOST" "$1" ;; esac; }',
+    'install_or_upgrade_plugin',
+    'configure_memory_slot',
+  ].join('\n');
+  const result = spawnSync('bash', ['-c', script], {
+    env: { ...process.env, HOME: home, TMPDIR: home, CHECKOUT: checkout, HOST, JSON5: require.resolve('json5'), WORKER_PORT: '39030' },
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) throw new Error(`install.sh failed: ${result.stderr}`);
+}
+
 /** Runs install.sh's configure_memory_slot function alone, against a throwaway HOME. */
 function runConfigureMemorySlot(home: string): void {
   const script = readFileSync(path.join(OPENCLAW_DIR, 'install.sh'), 'utf-8');
