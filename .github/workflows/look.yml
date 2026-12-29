@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
@@ -41,7 +41,7 @@ jobs:
           node -e "const f='plugin/ui/personal-ai/share.mjs',s=require('fs').readFileSync(f,'utf8'),o=s.replace('https://cmem.ai/space/post','http://127.0.0.1:4999/space/post');if(o===s)throw 1;require('fs').writeFileSync(f,o)"
           (bun plugin/scripts/worker-service.cjs --daemon > "$T/worker.log" 2>&1 &)
           for i in $(seq 1 60); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "ready after ${i}s"
-          if [ "$RUNNER_OS" = macOS ]; then sudo safaridriver --enable; VARIANTS=1 node .look/share.mjs shots safari; echo "EXIT $?"; elif [ "$RUNNER_OS" = Windows ]; then node .look/share.mjs shots edge; echo "EXIT $?"; node .look/share.mjs shots firefox; echo "EXIT $?"; fi
+          if [ "$RUNNER_OS" = macOS ]; then sudo safaridriver --enable; node .look/share.mjs shots safari; echo "EXIT $?"; elif [ "$RUNNER_OS" = Windows ]; then node .look/share.mjs shots edge; echo "EXIT $?"; node .look/share.mjs shots firefox; echo "EXIT $?"; fi
           tail -3 "$T/worker.log"
           }; go 2>&1 | tee "shots/log.txt"; exit 0
       - if: always()
