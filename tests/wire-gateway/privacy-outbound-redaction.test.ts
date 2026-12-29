@@ -309,6 +309,33 @@ describe('restoring (magpie Restore and Writer)', () => {
     expect(JSON.parse(JSON.parse(output).output[0].arguments).t).toBe(ghToken);
   });
 
+  it('restores rewritten placeholders without {{ in a whole JSON reply and leaves ordinary snake_case untouched', () => {
+    const keyBody = placeholders.maskText(openaiKey).text.slice(2, -2);
+    const quoted = 'pa"ss\\word1234';
+    const quotedBody = placeholders.placeholderFor('SECRET', quoted).slice(2, -2);
+    const reply = JSON.stringify({
+      finish_reason: 'stop',
+      output: [
+        { type: 'function_call', arguments: `{"secret":"{${quotedBody.toLowerCase()}}"}` },
+        { type: 'message', content: [{ type: 'output_text', text: `single {${keyBody}}, bare ${keyBody}, lower ${keyBody.toLowerCase()}, keep OPENAI_API_KEY` }] },
+      ],
+    });
+    expect(reply).not.toContain('{{');
+
+    const output = restoreInPieces(reply, 'application/json', 13);
+    expect(placeholders.restoreJsonText(reply)).toBe(output);
+    const parsed = JSON.parse(output) as { finish_reason: string; output: Array<{ arguments?: string; content?: Array<{ text: string }> }> };
+    expect(parsed.finish_reason).toBe('stop');
+    expect(JSON.parse(parsed.output[0].arguments!).secret).toBe(quoted);
+    expect(parsed.output[1].content![0].text).toBe(`single ${openaiKey}, bare ${openaiKey}, lower ${openaiKey}, keep OPENAI_API_KEY`);
+
+    const untouched = JSON.stringify({ finish_reason: 'stop', note: 'keep OPENAI_API_KEY and {{LITERAL}}' });
+    expect(placeholders.restoreJsonText(untouched)).toBe(untouched);
+    const empty = new OutboundRedactionPlaceholders({ keyFilePath });
+    expect(empty.restoreJsonText(untouched)).toBe(untouched);
+    expect(empty.restoreJsonText(reply)).toBe(reply);
+  });
+
   it('puts back a placeholder a model writes token by token in rewritten forms (Chat chunks)', () => {
     const value = 'hunter2hunter2x9';
     const masked = placeholders.maskText(`DB_PASSWORD=${value}`).text;
