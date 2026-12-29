@@ -43,3 +43,68 @@ test('an overload is not listed beside its implementation', () => {
   ].join('\n');
   expect(tree(parseFile(source, 'overloads.ts').symbols)).toEqual(['f', ['N', ['g']], ['C', ['m']]]);
 }, 120000);
+
+test('scoped ambient declarations survive implementations in other scopes', () => {
+  const source = [
+    'declare class DatabaseHandle { constructor(url: string); query(sql: string): string[]; close(): void; }',
+    'class Pool { constructor() {} query() { return []; } close() {} }',
+    'class FieldHost { helper = { query() { return []; } }; query = () => []; }',
+    'declare global { function fetch(): void; }',
+    'declare namespace A.B { export function run(): void; }',
+    'declare namespace Outer { export function step(): void; }',
+    'namespace Outer { export namespace Inner { export function step() {} } }',
+    'export function fetch() {}',
+    'export function run(a: string): void;',
+    'export function run(a: unknown) {}',
+  ].join('\n');
+  expect(tree(parseFile(source, 'scoped.ts').symbols)).toEqual([
+    ['DatabaseHandle', ['constructor', 'query', 'close']],
+    ['Pool', ['constructor', 'query', 'close']],
+    ['FieldHost', ['query', 'query']],
+    'fetch', ['A.B', ['run']], ['Outer', ['step']], ['Outer', [['Inner', ['step']]]], 'fetch', 'run',
+  ]);
+  const unfolded = unfoldSymbol(source, 'scoped.ts', 'DatabaseHandle.query');
+  expect(unfolded).toContain('query(sql: string): string[];');
+  expect(unfolded).not.toContain('return []');
+  const ambientModule = 'declare module "express" { export function json(): void; }\nfunction json() {}';
+  expect(tree(parseFile(ambientModule, 'module-ambient.ts').symbols)).toEqual([['"express"', ['json']], 'json']);
+}, 120000);
+
+test('declaration file keeps a function beside a same-named interface', () => {
+  const source = [
+    'declare namespace e { export function Router(options?: object): Router; interface Router { use(): void; } }',
+    'export interface Client { id: string }',
+    'export function Client(): Client;',
+  ].join('\n');
+  const symbols = parseFile(source, 'index.d.ts').symbols;
+  expect(symbols[0].children?.map(s => [s.name, s.kind])).toEqual([['Router', 'function'], ['Router', 'interface']]);
+  expect(symbols.slice(1).map(s => [s.name, s.kind])).toEqual([['Client', 'interface'], ['Client', 'function']]);
+  expect(unfoldSymbol(source, 'index.d.ts', 'e.Router')).toContain('export function Router');
+}, 120000);
+
+test('cross-kind members stay distinct while valid same-scope overloads collapse in ts and tsx', () => {
+  const source = [
+    'declare class Reader { get size(): number; set size(v: number); }',
+    'class Impl { size() { return 0; } }',
+    'export const literal = { size() { return 0; } };',
+    'class Service {',
+    '  static build(a: string): Service; static build(a: unknown) { return new Service(); }',
+    '  load(a: string): void; load(a: unknown) {}',
+    '  nested() { class Inner { load() {} } return Inner; }',
+    '}',
+    'export function seq(a: string): Generator<number>;',
+    'export function* seq(a: unknown) { yield 1; }',
+  ].join('\n');
+  expect(tree(parseFile(source, 'kinds.ts').symbols)).toEqual([
+    ['Reader', ['get size', 'set size']], ['Impl', ['size']], 'size',
+    ['Service', ['build', 'load', 'nested', ['Inner', ['load']]]], 'seq',
+  ]);
+  const tsx = [
+    'declare class Reader { size(): number; }',
+    'class Impl { size() { return 0; } }',
+    'export function seq(a: string): Generator<number>;',
+    'export function* seq(a: unknown) { yield 1; }',
+    'const Box = () => null; export const view = () => <Box />;',
+  ].join('\n');
+  expect(tree(parseFile(tsx, 'kinds.tsx').symbols)).toEqual([['Reader', ['size']], ['Impl', ['size']], 'seq', 'Box', 'view']);
+}, 120000);

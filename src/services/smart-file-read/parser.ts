@@ -174,9 +174,8 @@ const QUERIES: Record<string, string> = {
 ]) @func @native_signature
 (function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
 (ambient_declaration (function_signature name: (identifier) @name)) @ts_signature
-([(program (function_signature name: (identifier) @name) @ts_signature)
-  (statement_block (function_signature name: (identifier) @name) @ts_signature)
-  (export_statement declaration: (function_signature name: (identifier) @name) @ts_signature)]) @ts_overload
+(program [(function_signature name: (identifier) @name) @ts_signature (export_statement declaration: (function_signature name: (identifier) @name) @ts_signature)]) @ts_overload
+(statement_block [(function_signature name: (identifier) @name) @ts_signature (export_statement declaration: (function_signature name: (identifier) @name) @ts_signature)]) @ts_overload
 (class_body (method_signature (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name) @method @native_signature) @ts_overload
 (class_body (method_signature) @terminated_signature . (comment)* . [";" ","] @signature_terminator)
 (generator_function_declaration name: (identifier) @name body: (_) @signature_body) @func @native_signature
@@ -205,7 +204,8 @@ ${objectFunctions("(object) (parenthesized_expression) (as_expression) (satisfie
 ${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (type_identifier) @name body: (_)? @signature_body) @cls @native_signature
 (abstract_class_declaration name: (type_identifier) @name body: (_)? @signature_body) @cls @native_signature
-(method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
+(class_body (method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature) @ts_method_scope
+(object (method_definition (["get" "set"] @accessor)? name: [(property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature)
 (abstract_method_signature (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name) @method @native_signature
 (class_body (abstract_method_signature) @terminated_signature . (comment)* . [";" ","] @signature_terminator)
 (public_field_definition name: (_) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @method @native_signature
@@ -1255,15 +1255,35 @@ function indexContainers(containers: SymbolContainer[]): (range: RawCapture, exc
 function buildSymbols(matches: RawMatch[], lines: string[], language: string): { symbols: CodeSymbol[]; imports: string[]; ranges: Map<CodeSymbol, RawCapture>; docRows: DocRows } {
   const docRows = indexDocRows(matches, lines, language);
   const symbols: CodeSymbol[] = [];
+  const captureKey = (capture: RawCapture) => `${capture.startRow}:${capture.startCol}:${capture.endRow}:${capture.endCol}`;
   // A signature without a body is a declaration of its own in an ambient module,
-  // class or `.d.ts` file. Beside an implementation of its name it is an overload.
-  const implementedKey = (captures: RawCapture[]) => {
-    const name = captures.find(c => c.tag === "name");
-    return name && `${captures.some(c => c.tag === "method")}:${captureText(lines, name)}`;
-  };
+  // class or `.d.ts` file. Beside a same-scope implementation of its name it is an overload.
   const mayOverload = matches.some(({ captures }) => captures.some(c => c.tag === "ts_overload"));
-  const implemented = new Set(matches.filter(({ captures }) => mayOverload && captures.some(c => c.tag === "signature_body"))
-    .map(({ captures }) => implementedKey(captures)));
+  const implemented = new Set<string>();
+  if (mayOverload) {
+    const scopeMap = new Map<string, RawCapture>();
+    for (const { captures } of matches) for (const cap of captures) {
+      if (cap.tag === "ts_overload" || cap.tag === "signature_body" || cap.tag === "initializer_body" || cap.tag === "namespace_def") scopeMap.set(captureKey(cap), cap);
+    }
+    const enclosingScope = (node: RawCapture) => {
+      const nodeKey = captureKey(node);
+      let best: RawCapture | undefined;
+      for (const scope of scopeMap.values()) {
+        if (rangeContains(scope, node) && captureKey(scope) !== nodeKey && (!best || rangeContains(best, scope))) best = scope;
+      }
+      return best;
+    };
+    for (const { captures } of matches) {
+      const name = captures.find(c => c.tag === "name");
+      if (!name) continue;
+      const methodScope = captures.find(c => c.tag === "ts_method_scope");
+      const func = !methodScope && captures.find(c => c.tag === "func");
+      const scope = methodScope
+        ?? (func && captures.some(c => c.tag === "signature_body") && /^(?:async\s+)?function\b/.test(captureText(lines, func))
+          ? enclosingScope(func) : undefined);
+      if (scope) implemented.add(`${captureKey(scope)}:${captureText(lines, name)}`);
+    }
+  }
   const imports: string[] = [];
   const exportRanges: RawCapture[] = [];
   const singletonScopes: RawCapture[] = [];
@@ -1286,7 +1306,6 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const implementedTraits = new Map<CodeSymbol, string>();
   const aliasedTypes = new Map<CodeSymbol, RawCapture>();
   const containers: SymbolContainer[] = [];
-  const captureKey = (capture: RawCapture) => `${capture.startRow}:${capture.startCol}:${capture.endRow}:${capture.endCol}`;
   const initializerBodies = new Map<string, RawCapture>();
   const initializerWrappers = new Map<string, RawCapture>();
 
@@ -1452,7 +1471,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     if (holdingObject && !heldObjects.has(captureKey(holdingObject))) continue;
     const kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
     if (kindCapture?.tag === "anonymous_class" && namedClasses.has(captureKey(kindCapture))) continue;
-    if (match.captures.some(c => c.tag === "ts_overload") && implemented.has(implementedKey(match.captures))) continue;
+    const overloadScope = match.captures.find(c => c.tag === "ts_overload");
+    const overloadName = overloadScope && match.captures.find(c => c.tag === "name");
+    if (overloadScope && overloadName && implemented.has(`${captureKey(overloadScope)}:${captureText(lines, overloadName)}`)) continue;
     const declaration = match.captures.find(c => c.tag === "c_declarator");
     const declaredName = declaration && findFunctionName(declaration);
     const namedDeclarator = declaredName && namedDeclarators.get(declaredName);
