@@ -214,7 +214,7 @@ describe('films', () => {
     expect(state().films).toEqual({});
     for (const id of ['one-show', 'chili', 'left-off', 'Bad Name', '__proto__']) mkdirSync(at(`films/${id}`), { recursive: true });
     writeFileSync(at('films/one-show.mp4'), 'film');
-    const old = new Date(Date.now() - 2 * 60 * 60_000); utimesSync(at('films/left-off'), old, old);
+    const old = new Date(Date.now() - 3 * 60 * 60_000); utimesSync(at('films/left-off'), old, old);
     expect(state().films).toEqual({ 'one-show': 'ready', chili: 'making' });
     expect(filmPath(dir, 'one-show')).toBe(realpathSync(at('films/one-show.mp4')));
     for (const id of ['chili', '../me', 'Bad Name', '', 'gone']) expect(filmPath(dir, id)).toBeNull();

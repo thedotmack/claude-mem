@@ -413,8 +413,10 @@ document.addEventListener('visibilitychange', () => document.hidden && V.open &&
 
 let queued = 0, films = {};
 d.onChange(() => {
-  for (const s of db.stories) if (films[s.id] === 'making' && db.films[s.id] === 'ready') toast(`The film of “${s.title}” is ready.`);
+  for (const s of db.stories) if (films[s.id] !== 'ready' && db.films[s.id] === 'ready') toast(`The film of “${s.title}” is ready.`);
   films = db.films;
-  if (V.open || dlg.open || queued) return; queued = requestAnimationFrame(() => { queued = 0; render(); }); });
-await d.open();
+  if (V.open || dlg.open || queued) return;
+  queued = requestAnimationFrame(() => { queued = 0; render(); });
+});
+await d.open(); films = db.films;
 if ((!d.answered() && !db.example) || new URLSearchParams(location.search).has('ask')) { current = ''; route(); begin(); } else route();

@@ -257,7 +257,7 @@ export function ignoreInGit(dir: string, name: string): void {
 export const FILMS = 'films';
 export const FILM_ID = /^[a-z0-9-]{1,100}$/;
 /** A film nobody has touched for this long was left, not still being made. */
-const FILM_LEFT_MS = 30 * 60_000;
+const FILM_LEFT_MS = 2 * 60 * 60_000;
 
 function filmsOf(dir: string): Record<string, 'ready' | 'making'> {
   const films: Record<string, 'ready' | 'making'> = {}, at = join(dir, FILMS);
