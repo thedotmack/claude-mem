@@ -244,6 +244,7 @@ describe('Codex read-only file context', () => {
   it.each([
     "sed -n '1,20p' README.md", "sed -n -e '5,$p' -- README.md", "sed -n '/TODO/p' README.md",
     'rg -n --glob src.ts notes.txt README.md', 'rg -e src.ts -- README.md',
+    'rg --column notes.txt README.md', 'rg --no-column notes.txt README.md', 'rg --vimgrep -e src.ts -- README.md',
     'grep -in -A 2 notes.txt README.md', 'grep -nefoo README.md', 'grep --regexp=notes.txt README.md',
     'Get-Content README.md', 'get-content -Raw -LiteralPath README.md -Encoding utf8',
     'Get-Content -Path README.md -TotalCount 10', 'rg x README.md > notes.txt',
@@ -255,6 +256,7 @@ describe('Codex read-only file context', () => {
   it.each([
     'sed -i -n 1p README.md', 'sed -n "1w notes.txt" README.md', 'sed -n "p;w notes.txt" README.md',
     'sed -n -f src.ts README.md', 'rg README.md', 'rg --files README.md', 'rg --pre src.ts x README.md',
+    'grep --column x README.md', 'rg --column=src.ts x README.md', 'rg --vimgrep --unknown x README.md',
     'grep -e README.md > notes.txt', 'grep --unknown src.ts notes.txt README.md', 'Set-Content README.md src.ts',
     'sed -n 1p README.md\nrm notes.txt', 'Get-Content > README.md', 'Get-Content -OutFile README.md', 'echo hi >> README.md',
   ])('does not mistake patterns, options or writes for reads in %s', command => {
