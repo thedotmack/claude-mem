@@ -30,6 +30,7 @@ describe('every limit in planned work has a source', () => {
     expect(skill('pathfinder')).toContain('Open with what the user asked for, quoted word for word');
     // One quote slot in each of the three design templates.
     expect(skill('design-is').split('What the user asked for (word for word').length - 1).toBe(3);
+    expect(skill('design-is')).toContain('copy them from their own messages, never from the audit\'s summary');
   });
 
   it('handoff keeps the user\'s limits apart from the agent\'s', () => {
