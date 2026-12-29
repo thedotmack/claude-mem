@@ -147,4 +147,61 @@ describe('Stop transcript source', () => {
     expect(turn?.events.map(e => [e.role, e.text])).toEqual([['user', 'Use blue'], ['assistant', 'Switching'], ['assistant', 'Done.']]);
     expect(turn?.partial).toBe(false);
   });
+
+  it('archives only child turns in single, nested and oversized Codex forks without accepting foreign sessions', () => {
+    const meta = (id: string, forked_from_id?: string) => ({ type: 'session_meta', payload: forked_from_id ? { id, forked_from_id } : { id } });
+    const event = (type: string, payload: object) => ({ type: 'event_msg', payload: { type, ...payload } });
+    const item = (type: string, payload: object) => ({ type: 'response_item', payload: { type, ...payload } });
+    const msg = (role: string, text: string, phase?: string) =>
+      item('message', { role, phase, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] });
+    const settings = (thread_id: string) => event('thread_settings_applied', { thread_id });
+    const parentTurn = [
+      event('task_started', { turn_id: 'old' }), msg('user', 'Parent'), msg('assistant', 'Done.', 'final_answer'),
+      event('task_complete', { turn_id: 'old', last_agent_message: 'Done.' }),
+    ];
+    const childTurn = [
+      event('task_started', { turn_id: 'now' }), msg('user', 'Child'), msg('assistant', 'Checking', 'commentary'),
+      item('function_call', { name: 'functions.exec_command', arguments: '{"cmd":"pwd"}', call_id: 'c1' }),
+      item('function_call_output', { call_id: 'c1', output: '/repo' }),
+      msg('assistant', 'Done.', 'final_answer'), event('task_complete', { turn_id: 'now', last_agent_message: 'Done.' }),
+    ];
+    const codex = { ...opts, platformSource: 'codex' as const, turnId: 'now' };
+    const expected = [['user', 'Child'], ['assistant', 'Checking'], ['tool_use', '{"cmd":"pwd"}'], ['tool_result', '/repo'], ['assistant', 'Done.']];
+
+    write(meta('one', 'parent'), meta('parent'), ...parentTurn, settings('one'), ...childTurn);
+    const forked = readTurnTranscript(path, codex)!;
+    expect(forked.partial).toBe(false);
+    expect(forked.events.map(e => [e.role, e.text])).toEqual(expected);
+
+    write(meta('one', 'parent'), meta('parent', 'ancestor'), meta('ancestor'),
+      settings('parent'), meta('parent'), ...parentTurn, settings('one'), ...childTurn);
+    const nested = readTurnTranscript(path, codex)!;
+    expect(nested.partial).toBe(false);
+    expect(nested.events.map(e => [e.role, e.text])).toEqual(expected);
+
+    // Ensure the initial 128 KiB tail drops line 1 (child) and begins at line 2 (parent).
+    const oversizedRows = (head: object) => {
+      const rest = [meta('parent'), msg('assistant', '', 'commentary'), ...parentTurn, settings('one'), ...childTurn];
+      const baseBytes = rest.reduce((sum, r) => sum + Buffer.byteLength(JSON.stringify(r)) + 1, 0);
+      rest[1] = msg('assistant', 'x'.repeat(128 * 1024 - baseBytes - 16), 'commentary');
+      return [head, ...rest];
+    };
+    write(...oversizedRows(meta('one', 'parent')));
+    const widened = readTurnTranscript(path, codex)!;
+    expect(widened.partial).toBe(false);
+    expect(widened.events.map(e => [e.role, e.text])).toEqual(expected);
+
+    // Unstarted fork: no child settings boundary yet, so parent turns cannot leak.
+    write(meta('one', 'parent'), meta('parent'), ...parentTurn);
+    expect(readTurnTranscript(path, { ...codex, turnId: 'old' })).toBeUndefined();
+    expect(readTurnTranscript(path, { ...codex, turnId: undefined })).toBeUndefined();
+
+    // Foreign-session guards and malformed-prefix rejection.
+    write(...oversizedRows(meta('other', 'parent')));
+    expect(readTurnTranscript(path, codex)).toBeUndefined();
+    write(meta('one', 'parent'), meta('parent'), ...parentTurn, settings('one'), meta('other'), ...childTurn);
+    expect(readTurnTranscript(path, codex)).toBeUndefined();
+    writeFileSync(path, [JSON.stringify(meta('one', 'parent')), '{bad', JSON.stringify(settings('one')), ...childTurn.map(r => JSON.stringify(r))].join('\n') + '\n');
+    expect(() => readTurnTranscript(path, codex)).toThrow();
+  });
 });
