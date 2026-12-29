@@ -61,6 +61,17 @@ class Commands(unittest.TestCase):
         self.assertIsNone(wins.classify_command("cat > f.py <<'PY'\nnpm publish\ngh pr merge 1\nPY"))    # heredoc body
         self.assertIsNone(wins.classify_command("echo done"))
 
+    def test_a_heredoc_hides_its_body_and_not_what_follows(self):
+        self.assertEqual(wins.classify_command("git commit -m \"$(cat <<'EOF'\nfix: x\n\nbody\nEOF\n)\" && git push && gh pr merge 5 --squash")["number"], 5)
+        self.assertEqual(wins.classify_command("cat > notes.md <<EOF\nFixes\nEOF\ngh release create v1.2.3 --notes-file notes.md")["tag"], "v1.2.3")
+        self.assertEqual(wins.classify_command("cat <<-'EOF' > notes.md && npm publish\n\tFixes\n\tEOF")["how"], "npm publish")
+        self.assertIsNone(wins.classify_command("cat > a.sh <<'EOF'\ngh pr merge 1\nEOF\necho done"))
+        self.assertIsNone(wins.classify_command("cat > a.sh <<'EOF'\necho EOF\n  EOF\ngh pr merge 1\nEOF"))
+        self.assertIsNone(wins.classify_command("cat > a.sh <<'EOF'\ngh pr merge 1"))
+        for tag, end in (("'END OF FILE'", "END OF FILE"), ('"$X"', "$X"), ("$TAG", "$TAG"), ("'!'", "!"), ("E'O'F", "EOF")):
+            self.assertIsNone(wins.classify_command(f"cat > a.sh <<{tag}\ngh pr merge 1\n{end}"))
+        self.assertIsNone(wins.classify_command("cat <<A <<B\none\nA\ngh pr merge 1\nB"))
+
     def test_options_and_their_values_are_not_the_pr_or_the_tag(self):
         self.assertEqual(wins.classify_command("gh pr merge --squash --subject 'Fix 500 error' 12")["number"], 12)
         self.assertEqual(wins.classify_command("cd /x && gh pr merge --subject 'Fix 500 & retry' --body 'a;\nb' 12; ls")["number"], 12)

@@ -29,6 +29,8 @@ KEYS = ("gh pr merge", "npm publish", "gh release create", "git push")
 SEGMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^;&|\n])+""")
 # a shell comment (the groups keep what is not one: quoted text and escapes that a # may sit in, and the character before it)
 COMMENT = re.compile(r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(^|[\s;&|(])#[^\n]*""")
+HEREDOC = re.compile(r"""(?<!<)<<(?=[^\n]*\n)(-)?[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s'";&|<>()]+))([^\n]*)\n.*?(?:^(?(1)\t*)(?:\2|\3|\4)$|\Z)""", re.S | re.M)
+UNREAD_HEREDOC = re.compile(r"(?<!<)<<(?!<)")
 # GH_TOKEN=… gh pr merge 12: a value is a run of quoted parts, escapes and plain characters
 ENV_VAR = re.compile(r"""([A-Za-z_]\w*)=((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*)\s+""")
 ENV_REPO = re.compile(r"""^["']?(?:[\w.-]+/)?([\w.-]+/[\w.-]+)["']?$""")                       # [host/]owner/repo
@@ -71,7 +73,7 @@ def _arguments(rest, value_opts):
 
 def classify_command(cmd):
     """The first merge/publish verb that starts a command segment (heredoc bodies and quoted prose never count)."""
-    for seg in SEGMENT.findall(COMMENT.sub(r"\1\2", cmd.split("<<")[0])):
+    for seg in SEGMENT.findall(COMMENT.sub(r"\1\2", UNREAD_HEREDOC.split(HEREDOC.sub(r"\5", cmd))[0])):
         seg = seg.strip().lstrip("( ").rstrip(") ").strip()
         env = {}
         while var := ENV_VAR.match(seg): env[var.group(1)] = var.group(2); seg = seg[var.end():]
