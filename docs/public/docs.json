@@ -229,10 +229,6 @@
         "header": "Resources",
         "items": [
           {
-            "label": "Claude Code memory",
-            "href": "https://cmem.ai/for/claude-code"
-          },
-          {
             "label": "Cloud Sync",
             "href": "https://cmem.ai/cloud-sync"
           },
