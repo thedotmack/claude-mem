@@ -310,7 +310,8 @@ changes nothing.
   `U:` row, its observations, its final reply as an `A:` row (the way the
   session-start context shows a previous reply). A turn that is only partly
   covered folds through its last covered call, and the timeline goes no
-  further until the rest is covered. There is no age or size rule: the only
+  further until the rest is covered; until then its prompt, with the notes
+  sent beside it, stays as sent. There is no age or size rule: the only
   trigger is that the observation exists. The gateway never waits for one
   mid-turn: it asks the worker in the background, and work whose observation
   is not there yet stays as it is. With the worker down, only turns
