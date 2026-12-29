@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
-import { CodexProvider, classifyCodexError, CODEX_EXIT_REPORT_LINES } from '../../src/services/worker/CodexProvider.js';
+import { CodexProvider, classifyCodexError, CODEX_EXIT_REPORT_LINES, isCodexModelRefusal, resolveCodexFallbackModel } from '../../src/services/worker/CodexProvider.js';
 import { logger } from '../../src/utils/logger.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
@@ -1003,4 +1003,106 @@ describe('Codex provider integration', () => {
       }
     });
   }
+
+  it('falls back to the top visible model in models_cache.json when Codex rejects its default model and caches it', async () => {
+    const codexHome = mkdtempSync(join(tmpdir(), 'codex-model-fallback-'));
+    const savedCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({
+      models: [
+        { slug: 'gpt-hidden-internal', visibility: 'hide', priority: 1 },
+        { slug: 'gpt-6.2-sol', visibility: 'list', priority: 2, supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }] },
+        { slug: 'gpt-6-luna', visibility: 'list', priority: 5, supported_reasoning_levels: [{ effort: 'low' }] },
+      ],
+    }));
+
+    const provider = new CodexProvider(null as any, null as any) as any;
+    const triedModels: Array<{ model: string; reasoningEffort: string | null }> = [];
+    const sends = mock(async (options: any) => {
+      triedModels.push({ model: options.model, reasoningEffort: options.reasoningEffort });
+      if (!options.model) {
+        const err = Object.assign(
+          new Error('The default model is not supported when using Codex with a ChatGPT account (model_not_found)'),
+          { codexErrorInfo: 'badRequest' },
+        );
+        options.onFailure(err);
+        throw err;
+      }
+      return { content: '<observation><title>ok</title></observation>' };
+    });
+    for (const client of provider.appServer.clients) client.runTurn = sends;
+
+    try {
+      const first = await provider.query([{ role: 'user', content: 'first turn' }], { ...config, model: '', reasoningEffort: 'low' });
+      expect(first.content).toContain('<observation>');
+      expect(triedModels).toEqual([
+        { model: '', reasoningEffort: 'low' },
+        { model: 'gpt-6.2-sol', reasoningEffort: 'low' },
+      ]);
+      expect(getDependencyStatus('codex_cli')).toBeNull();
+
+      // Subsequent turn uses the cached fallback directly without failing first.
+      const second = await provider.query([{ role: 'user', content: 'second turn' }], { ...config, model: '', reasoningEffort: 'low' });
+      expect(second.content).toContain('<observation>');
+      expect(triedModels).toEqual([
+        { model: '', reasoningEffort: 'low' },
+        { model: 'gpt-6.2-sol', reasoningEffort: 'low' },
+        { model: 'gpt-6.2-sol', reasoningEffort: 'low' },
+      ]);
+    } finally {
+      await provider.close();
+      if (savedCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = savedCodexHome;
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers a listed namesake and drops unsupported reasoningEffort during model fallback', () => {
+    const codexHome = mkdtempSync(join(tmpdir(), 'codex-model-namesake-'));
+    writeFileSync(join(codexHome, 'models_cache.json'), JSON.stringify({
+      models: [
+        { slug: 'gpt-6.2-sol', visibility: 'list', priority: 1, supported_reasoning_levels: [{ effort: 'low' }] },
+        { slug: 'gpt-5.6-luna', visibility: 'list', priority: 4, supported_reasoning_levels: [{ effort: 'medium' }] },
+      ],
+    }));
+    try {
+      expect(isCodexModelRefusal(Object.assign(new Error('model_not_found: gpt-6-luna'), { codexErrorInfo: 'badRequest' }))).toBe(true);
+      expect(isCodexModelRefusal(Object.assign(new Error('rate limit exceeded'), { codexErrorInfo: 'rateLimitExceeded' }))).toBe(false);
+      expect(resolveCodexFallbackModel('gpt-6-luna', 'low', { CODEX_HOME: codexHome })).toEqual({
+        model: 'gpt-5.6-luna',
+        reasoningEffort: null,
+      });
+      expect(resolveCodexFallbackModel('gpt-6-luna', 'medium', { CODEX_HOME: codexHome })).toEqual({
+        model: 'gpt-5.6-luna',
+        reasoningEffort: 'medium',
+      });
+    } finally {
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
+  it('arms codex_cli setup cooldown when a model is refused and no fallback exists in models_cache.json', async () => {
+    const codexHome = mkdtempSync(join(tmpdir(), 'codex-model-empty-'));
+    const savedCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+
+    const provider = new CodexProvider(null as any, null as any) as any;
+    const sends = mock(async (options: any) => {
+      const err = Object.assign(new Error('model_not_found: unsupported model'), { codexErrorInfo: 'badRequest' });
+      options.onFailure(err);
+      throw err;
+    });
+    for (const client of provider.appServer.clients) client.runTurn = sends;
+
+    try {
+      await expect(provider.query([{ role: 'user', content: 'turn' }], { ...config })).rejects.toMatchObject({ kind: 'setup_required' });
+      expect(sends).toHaveBeenCalledTimes(1);
+      expect(getDependencyStatus('codex_cli')).not.toBeNull();
+    } finally {
+      await provider.close();
+      if (savedCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = savedCodexHome;
+      rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
 });

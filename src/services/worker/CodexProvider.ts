@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { isCodexReasoningEffort } from '../../ui/provider-options.js';
 export { CODEX_REASONING_EFFORTS, isCodexReasoningEffort } from '../../ui/provider-options.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -132,6 +134,65 @@ const MAX_TRACKED_FAULT_SESSIONS = 256;
 const CODEX_REQUEST_REMEDY =
   'Check CLAUDE_MEM_CODEX_MODEL and CLAUDE_MEM_CODEX_REASONING_EFFORT in ~/.claude-mem/settings.json '
   + "(leave them empty for Codex's defaults) and update the Codex CLI.";
+
+/**
+ * Model-specific 4xx refusal from Codex (either a configured model or Codex's
+ * own default model is unavailable for this ChatGPT/API login).
+ */
+const CODEX_MODEL_REFUSED_TEXT =
+  /model_not_found|not supported when using Codex|model\b[^.\n]*\bnot\b[^.\n]*\bsupported|unsupported model|invalid model|unknown model|model\b[^.\n]*\bdoes not exist/i;
+
+interface CodexCachedModel {
+  slug?: string;
+  visibility?: string;
+  priority?: number;
+  supported_reasoning_levels?: Array<{ effort?: string }>;
+}
+
+/** True when Codex rejected the chosen (or default) model for this login. */
+export function isCodexModelRefusal(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : String(cause ?? '');
+  if (!CODEX_MODEL_REFUSED_TEXT.test(message)) return false;
+  const infoKind = classifyCodexErrorInfo((cause as { codexErrorInfo?: unknown } | null)?.codexErrorInfo);
+  if (infoKind && infoKind !== CODEX_REFUSED_REQUEST) return false;
+  return true;
+}
+
+/**
+ * Pick an allowed fallback model from Codex's own `$CODEX_HOME/models_cache.json`
+ * when Codex rejects the configured or default model for this login.
+ * Prefers a visible namesake if a configured model failed, otherwise the
+ * highest-priority visible model listed for the login.
+ */
+export function resolveCodexFallbackModel(
+  failedModel: string,
+  reasoningEffort: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): { model: string; reasoningEffort: string | null } | null {
+  const userHome = env.HOME || env.USERPROFILE;
+  const home = env.CODEX_HOME || (userHome ? join(userHome, '.codex') : null);
+  if (!home) return null;
+  let listed: CodexCachedModel[];
+  try {
+    listed = JSON.parse(readFileSync(join(home, 'models_cache.json'), 'utf8')).models;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(listed) || !listed.length) return null;
+  const visible = listed
+    .filter((m): m is CodexCachedModel & { slug: string } =>
+      m.visibility !== 'hide' && typeof m.slug === 'string' && m.slug.trim().length > 0 && m.slug.trim() !== failedModel)
+    .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity));
+  if (!visible.length) return null;
+  const family = failedModel ? failedModel.split('-').pop() : null;
+  const chosen = (family ? visible.find(m => m.slug.trim().split('-').pop() === family) : undefined) ?? visible[0];
+  const slug = chosen.slug.trim();
+  const efforts = chosen.supported_reasoning_levels?.map(level => level.effort).filter((e): e is string => typeof e === 'string');
+  const nextEffort = reasoningEffort && (!efforts || efforts.length === 0 || efforts.includes(reasoningEffort))
+    ? reasoningEffort
+    : null;
+  return { model: slug, reasoningEffort: nextEffort };
+}
 
 const CODEX_ISOLATION_REMEDY =
   'Codex loaded instructions, hooks or MCP servers that the memory observer cannot switch off. Remove them from '
@@ -289,6 +350,8 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
   protected readonly forwardEmptyMessageResponse = true;
   /** Per session: app-server faults since its last served request (see query). */
   private readonly serverFaultsBySession = new Map<number, number>();
+  /** Resolved fallback model keyed by configured CLAUDE_MEM_CODEX_MODEL after a login model refusal. */
+  private readonly fallbackModelByConfigured = new Map<string, { model: string; reasoningEffort: string | null }>();
   private readonly appServer = new CodexAppServerPool(boundedInteger(
     SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS, 2, 8,
   ));
@@ -472,37 +535,63 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     onUsage: ObserverRequestLabel['onUsage'],
   ): Promise<CodexAppServerTurnResult> {
     return this.appServer.withClient((client, admittedSignal) => withRetry(async attemptSignal => {
+      const cached = this.fallbackModelByConfigured.get(config.model);
+      const activeModel = cached ? cached.model : config.model;
+      const activeReasoningEffort = cached ? cached.reasoningEffort : config.reasoningEffort;
+
+      const executeTurn = (model: string, reasoningEffort: string | null, allowModelFallback: boolean) => client.runTurn({
+        codexPath: config.codexPath,
+        model,
+        reasoningEffort,
+        timeoutMs,
+        prompt,
+        onUsage,
+        signal: attemptSignal,
+        // Rechecked after the wait for the serialized app-server: the request
+        // this one queued behind may have found setup broken or armed the
+        // breaker.
+        beforeSend: () => {
+          attemptSignal.throwIfAborted();
+          const setup = getDependencyStatus('codex_cli');
+          if (setup && isDependencyStatusInCooldown(setup, CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS)) {
+            throw new ClassifiedProviderError(setup.message, {
+              // The first failure owns the setup timer. A queued request
+              // withheld for missing credentials takes the normal auth discard.
+              kind: setup.loginRequired ? 'auth_invalid' : 'setup_required',
+              cause: null, code: CODEX_COOLDOWN_REFUSAL_CODE,
+            });
+          }
+          const cooldown = getQuotaCooldown('codex');
+          if (cooldown && isQuotaCooldownActive('codex')) throw cooldownRefusal(cooldown);
+        },
+        onFailure: error => {
+          if (attemptSignal.aborted) return;
+          if (allowModelFallback && isCodexModelRefusal(error) && resolveCodexFallbackModel(model, reasoningEffort)) {
+            return;
+          }
+          publishCodexFailure(isClassified(error) ? error : classifyCodexError(error));
+        },
+      });
+
       try {
-        return await client.runTurn({
-          codexPath: config.codexPath,
-          model: config.model,
-          reasoningEffort: config.reasoningEffort,
-          timeoutMs,
-          prompt,
-          onUsage,
-          signal: attemptSignal,
-          // Rechecked after the wait for the serialized app-server: the request
-          // this one queued behind may have found setup broken or armed the
-          // breaker.
-          beforeSend: () => {
-            attemptSignal.throwIfAborted();
-            const setup = getDependencyStatus('codex_cli');
-            if (setup && isDependencyStatusInCooldown(setup, CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS)) {
-              throw new ClassifiedProviderError(setup.message, {
-                // The first failure owns the setup timer. A queued request
-                // withheld for missing credentials takes the normal auth discard.
-                kind: setup.loginRequired ? 'auth_invalid' : 'setup_required',
-                cause: null, code: CODEX_COOLDOWN_REFUSAL_CODE,
+        try {
+          return await executeTurn(activeModel, activeReasoningEffort, true);
+        } catch (error) {
+          if (!attemptSignal.aborted && isCodexModelRefusal(error)) {
+            const fallback = resolveCodexFallbackModel(activeModel, activeReasoningEffort);
+            if (fallback && fallback.model !== activeModel) {
+              logger.warn('SDK', 'Codex refused model for this login; retrying with fallback model from models_cache.json', {
+                refusedModel: activeModel || 'codex-default',
+                fallbackModel: fallback.model,
               });
+              const retried = await executeTurn(fallback.model, fallback.reasoningEffort, false);
+              this.fallbackModelByConfigured.set(config.model, fallback);
+              return retried;
             }
-            const cooldown = getQuotaCooldown('codex');
-            if (cooldown && isQuotaCooldownActive('codex')) throw cooldownRefusal(cooldown);
-          },
-          onFailure: error => {
-            if (attemptSignal.aborted) return;
             publishCodexFailure(isClassified(error) ? error : classifyCodexError(error));
-          },
-        });
+          }
+          throw error;
+        }
       } catch (error) {
         // Acknowledging turn/interrupt does not prove the child can run a new turn.
         // Retire it while the slot is still exclusively held. Caller cancellation
