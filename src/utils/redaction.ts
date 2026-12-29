@@ -237,7 +237,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
   shippo_token: (t) => t.includes('shippo_'),
   square_token: (t) => t.includes('EAAA') || t.includes('sq0'),
-  google_api_key: (t) => t.includes('AIza'),
+  google_api_key: (t) => t.includes('AIza') || t.includes('AQ.Ab'),
   pinecone_key: (t) => t.includes('pcsk_'),
   google_oauth_token: (t) => t.includes('ya29.'),
   google_oauth_secret: (t) => t.includes('GOCSPX-'),
@@ -413,7 +413,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
   // `=` next to an `EAAA…` run means it is part of a longer base64 text.
   { name: 'square_token',    regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
-  { name: 'google_api_key',  regex: /\bAIza[0-9A-Za-z_-]{35}(?!\w)/g },
+  { name: 'google_api_key',  regex: /\b(?:AIza[0-9A-Za-z_-]{35}|AQ\.Ab[0-9A-Za-z_-]{40,})(?!\w)/g },
   // Pinecone API keys (`pcsk_` + 5-6 characters + `_` + 63, the format
   // TruffleHog's pinecone detector matches), which PINECONE_API_KEY lines,
   // `pc auth configure --api-key` commands, `Pinecone(api_key=…)` calls and
