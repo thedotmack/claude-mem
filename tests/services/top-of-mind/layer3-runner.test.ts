@@ -226,22 +226,28 @@ describe('one miss, one re-observation; no loop', () => {
   it('never hands the same miss over twice, and gives one miss one tool use id', async () => {
     const found = miss('rotate the signing key');
     expect((await runLayer3(deps(), turn(), found)).outcome).toBe('reobserved');
-    expect((await runLayer3(deps(), turn(), found)).outcome).toBe('skipped_recent');
+    expect((await runLayer3(deps(), turn(), found)).outcome).toBe('skipped_handed_over');
     expect(handed).toHaveLength(1);
     expect(reobservationToolUseId('k', found.eventId)).toBe(reobservationToolUseId('k', found.eventId));
   });
 
-  it('skips a job learned in the last 7 days, and re-learns it into the same item after', async () => {
+  it('hands each new miss of a learned job over again, with no wait, and re-learns it into the same item', async () => {
     const at = (when: number) => deps({ now: () => when });
     await runLayer3(at(NOW), turn(), miss('rotate the signing key'));
     observerWrites(handed[0], [ROTATE]);
     harvestReobservations(store, NOW);
-    expect((await runLayer3(at(NOW + DAY), turn(), miss('rotate the signing key'))).outcome).toBe('skipped_recent');
-    expect((await runLayer3(at(NOW + 8 * DAY), turn(), miss('rotate the signing key'))).outcome).toBe('reobserved');
+    expect((await runLayer3(at(NOW + DAY), turn(), miss('rotate the signing key'))).outcome).toBe('reobserved');
     observerWrites(handed[1], [ROTATE]);
-    harvestReobservations(store, NOW + 8 * DAY);
+    harvestReobservations(store, NOW + DAY);
     expect(learnedItems()).toHaveLength(1);
     expect(handed).toHaveLength(2);
+  });
+
+  it('hands a second miss of a job still with the observer over too', async () => {
+    await runLayer3(deps(), turn(), miss('rotate the signing key'));
+    expect((await runLayer3(deps({ now: () => NOW + 60_000 }), turn(), miss('rotate the signing key'))).outcome).toBe('reobserved');
+    expect(handed).toHaveLength(2);
+    expect(handed[0].toolUseId).not.toBe(handed[1].toolUseId);
   });
 
   it('never puts an earlier hand-over on the page, so the observer never re-reads its own re-observation', async () => {

@@ -234,10 +234,10 @@ export function topOfMindAskProperties(
  * - nothing_found: the observer answered with no observation
  * - failed: the observer's answer was lost, or the learned node could not be saved
  * - skipped_disabled: layer 3 is off
- * - skipped_no_turn: a miss from an agent's own top_of_mind call, with no turn to re-read
+ * - skipped_no_turn: a miss from an agent (its own top_of_mind call or an empty memory search) with no active session in its project to point to
  * - skipped_no_evidence: the missed turn has no archived work
  * - skipped_observer: the observer's own ingest did not take it (capture off, private, excluded, already observed)
- * - skipped_recent: the job was learned, re-observed with nothing written, or is still with the observer (7 days)
+ * - skipped_handed_over: a run record already lists this miss (the same job earlier in the turn, or still with the observer)
  * - skipped_owner_off: the owner turned this job's node off
  * - skipped_busy: 64 turns were already waiting, or 8 misses already queued
  * - turned_off_cap: a learned node was turned off to keep 30 on
@@ -245,7 +245,7 @@ export function topOfMindAskProperties(
  */
 export const TOP_OF_MIND_LAYER3_DECISIONS = [
   'reobserved', 'learned', 'nothing_found', 'failed', 'skipped_disabled', 'skipped_no_turn', 'skipped_no_evidence', 'skipped_observer',
-  'skipped_recent', 'skipped_owner_off', 'skipped_busy', 'turned_off_cap', 'turned_off_sources',
+  'skipped_handed_over', 'skipped_owner_off', 'skipped_busy', 'turned_off_cap', 'turned_off_sources',
 ] as const;
 export type TopOfMindLayer3Decision = (typeof TOP_OF_MIND_LAYER3_DECISIONS)[number];
 

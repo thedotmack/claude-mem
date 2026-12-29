@@ -13,8 +13,9 @@
  *
  * Layer 3 makes no model call of its own. The observer's provider, quota
  * cooldown, off switches and <private> rules apply as they do to every tool
- * event. One real miss is handed over at most once (its tool use id names the
- * miss); a repeat of it, or the observer's own output, never starts another.
+ * event. Every real miss is handed over once (its tool use id names the miss);
+ * the same miss, or the observer's own output, never starts another, and there
+ * is no wait between misses of the same job.
  */
 import { randomUUID } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
@@ -31,7 +32,7 @@ import {
   type TopOfMindItem, type TopOfMindLayer3Record, type TopOfMindMiss, type TopOfMindStore,
 } from './top-of-mind.js';
 import {
-  findTurnMiss, layer3RunListsMiss, learnedNodeKey, missEventIdsWithKey, openReobservations, recentLayer3Runs, topOfMindJobKey,
+  findTurnMiss, findTurnMisses, layer3RunListsMiss, learnedNodeKey, missEventIdsWithKey, openReobservations, topOfMindJobKey,
 } from './layer3-store.js';
 import { isTopOfMindEnabled } from './ask.js';
 import { isTranscriptArchiveEnabled } from '../../shared/archived-turn.js';
@@ -57,8 +58,12 @@ const LAYER3_HIT_LEAD_EVENTS = 3;
 const LAYER3_MAX_NODE_OBSERVATIONS = 3;
 /** At most this many learned nodes are on at once: every how node is in every question. */
 export const LAYER3_MAX_LEARNED_NODES = 30;
-/** A job learned, re-observed with nothing written, or still with the observer is not handed over again for this long. */
-export const LAYER3_REPEAT_MS = 7 * 86_400_000;
+/**
+ * How far back the look for the observer's answers reads open hand-overs. It
+ * bounds that read only: it never holds a miss back. An open hand-over is
+ * closed as `failed` after a day (LAYER3_HANDOFF_MAX_MS), well inside it.
+ */
+export const LAYER3_OPEN_LOOKBACK_MS = 7 * 86_400_000;
 /**
  * A re-observation the observer has neither answered nor written for by then
  * was lost with its queue (a worker restart): it is closed as `failed`, so a
@@ -263,11 +268,10 @@ const day = (epoch: number) => new Date(epoch).toISOString().slice(0, 10);
 export const reobservationToolUseId = (key: string, missEventId: string) => `${TOP_OF_MIND_REOBSERVE_ID_PREFIX}${key}:${missEventId}`;
 
 /**
- * One layer 3 run for one real miss: skips first (a job the owner turned
- * off; a job learned, re-observed with nothing written, or still with the
- * observer in the last 7 days; no archived work), then one tool event handed
- * to the observer's own ingest and queue, and a `reobserved` record listing
- * the miss. The observer decides the rest, as it does for every tool event.
+ * One layer 3 run for one real miss: skips first (a miss already handed over;
+ * a job the owner turned off; no archived work), then one tool event handed to the observer's own
+ * ingest and queue, and a `reobserved` record listing the miss. The observer
+ * decides the rest, as it does for every tool event.
  */
 export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfMindMiss): Promise<Layer3Result> {
   const now = (deps.now ?? Date.now)();
@@ -282,14 +286,9 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
 
   const job = topOfMindLine(redactSecrets(stripMemoryTags(miss.job)));
   const key = topOfMindJobKey(miss.job);
+  // One miss, one hand-over: a miss a run record already lists (this one, or the same job still with the observer) is never handed over again.
+  if (layer3RunListsMiss(db, miss.eventId)) return result('skipped_handed_over');
   if ('ownerOff' in learnedTarget(readTopOfMindItems(db, deviceId), miss.job)) return result('skipped_owner_off');
-  // Learned on any device, re-observed here with nothing written, or still with the observer: not again for 7 days.
-  // A hand-over closed as failed (its answer lost) does not hold the job back.
-  const recent = recentLayer3Runs(db, key, now - LAYER3_REPEAT_MS);
-  if (recent.some(run => run.layer3.outcome === 'learned' || (run.local && run.layer3.outcome === 'nothing_found'))
-    || openReobservations(db, now - LAYER3_REPEAT_MS).some(run => run.layer3.key === key)) {
-    return result('skipped_recent');
-  }
 
   const session = db.prepare('SELECT project, platform_source, cwd FROM sdk_sessions WHERE id = ?')
     .get(turn.sessionDbId) as { project: string; platform_source: string | null; cwd: string | null } | null;
@@ -358,7 +357,7 @@ export function harvestReobservations(store: TopOfMindStore, nowEpoch = Date.now
   const db = store.db;
   const deviceId = store.getLocalSyncDeviceId();
   const harvest: Layer3Harvest = { outcomes: [], turnedOff: [], wrote: false };
-  for (const open of openReobservations(db, nowEpoch - LAYER3_REPEAT_MS)) {
+  for (const open of openReobservations(db, nowEpoch - LAYER3_OPEN_LOOKBACK_MS)) {
     const { layer3 } = open;
     const toolUseId = layer3.tool_use_id!;
     const close = (outcome: 'nothing_found' | 'failed', extra: Partial<TopOfMindLayer3Record> = {}) => {
@@ -475,7 +474,9 @@ export interface Layer3ServiceDeps {
  * "Layer 3"). The summarize ingest calls onTurnArchived once the turn's archive
  * is complete, never awaited. The turn waits 30 seconds (longer while its
  * session is busy), then the miss is looked up: a turn with no miss of its own
- * hands nothing to the observer and never takes a queue place. One run at a
+ * hands nothing to the observer and never takes a queue place. Each miss of
+ * the turn (the prompt's own, an agent's top_of_mind call, an agent's empty
+ * memory search) is handed over once. One run at a
  * time; at most 64 turns waiting and 8 misses queued; no retries, no startup
  * sweep. After a hand-over, the observer's answer is looked for once the
  * session is idle; an answer missed then is found at a later Stop.
@@ -637,25 +638,29 @@ export class TopOfMindLayer3Service {
   }
 
   private async runOne(turn: Layer3Turn): Promise<void> {
-    const startedAt = Date.now();
     try {
       const store = this.deps.store();
       // Looked up now, not at the Stop: a slow ask can write its miss after a short turn ended.
-      const miss = findTurnMiss(store.db, turn.contentSessionId, turn.promptNumber);
-      // A miss already handed over (a repeated Stop of the same turn) is never handed over again.
-      if (!miss || layer3RunListsMiss(store.db, miss.eventId)) return;
+      const misses = findTurnMisses(store.db, turn.contentSessionId, turn.promptNumber);
+      if (misses.length === 0) return;
       const settings = this.deps.settings();
       if (!this.enabled(settings)) { this.capture({ outcome: 'skipped_disabled' }); return; }
-      // Answers that came in since the last look first, so a job just learned is not handed over again.
+      // Answers that came in since the last look first, so the node they write is in place before the next hand-over.
       this.harvest();
-      const result = await runLayer3({ store, reobserve: this.deps.reobserve, now: this.deps.now }, turn, miss);
-      for (const outcome of result.turnedOff) this.capture({ outcome });
-      this.capture({
-        outcome: result.outcome, durationMs: Date.now() - startedAt,
-        evidenceEvents: result.evidenceEvents, evidenceChars: result.evidenceChars,
-      });
-      if (result.wrote) this.wrote();
-      if (result.outcome === 'reobserved') this.checkAnswer(turn.sessionDbId);
+      for (const miss of misses) {
+        if (this.deps.isShuttingDown()) return;
+        // A miss already handed over (a repeated Stop of the same turn, or the same job earlier in it) is never handed over again.
+        if (layer3RunListsMiss(store.db, miss.eventId)) continue;
+        const startedAt = Date.now();
+        const result = await runLayer3({ store, reobserve: this.deps.reobserve, now: this.deps.now }, turn, miss);
+        for (const outcome of result.turnedOff) this.capture({ outcome });
+        this.capture({
+          outcome: result.outcome, durationMs: Date.now() - startedAt,
+          evidenceEvents: result.evidenceEvents, evidenceChars: result.evidenceChars,
+        });
+        if (result.wrote) this.wrote();
+        if (result.outcome === 'reobserved') this.checkAnswer(turn.sessionDbId);
+      }
     } catch (error) {
       logger.warn('WORKER', 'top of mind layer 3: the run stopped with an error; nothing more is tried for this turn', {
         sessionId: turn.sessionDbId, promptNumber: turn.promptNumber,

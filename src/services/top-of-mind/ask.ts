@@ -14,9 +14,6 @@ import {
   type TopOfMindSetBy,
 } from './top-of-mind.js';
 
-/** What a how line says of a node layer 3 learned from past work, until the owner or an agent marks it again. */
-export const TOP_OF_MIND_LEARNED_LABEL = '(learned from past work, not confirmed)';
-
 export const TOP_OF_MIND_SYSTEM_PROMPT = "You check a short list of the user's standing rules and tools against their new prompt. Reply with JSON only, in this shape: {\"matches\":[{\"id\":\"<item id>\",\"fit\":<0-100>}]}. Include an item only if it clearly applies to this prompt. For a rule, fit is how sure you are it applies. For a tool, fit is how sure you are it is the right tool for this job. If nothing applies, reply {\"matches\":[]}. Items marked [how] are jobs and steps of the user's how-to graph: for one, fit is how sure you are the prompt asks for that job. When the prompt asks for a job and no [how] item covers it, also add \"miss\":\"<the job in a few words>\"; a question, a thank-you or chat is not a job.";
 
 /** The prompt goes in up to this many characters. */
@@ -122,8 +119,6 @@ export const TOP_OF_MIND_NOTE_BLOCK_MAX_CHARS = 1_500;
 
 type GraphItem = Pick<RankedTopOfMindItem, 'itemId' | 'kind' | 'text' | 'skill' | 'title' | 'node' | 'parent' | 'links'> & { setBy?: TopOfMindSetBy };
 
-const learnedLabel = (item: { setBy?: TopOfMindSetBy }): string => item.setBy === 'layer3' ? ` ${TOP_OF_MIND_LEARNED_LABEL}` : '';
-
 export interface TopOfMindCorpusMatch<T> {
   item: T;
   fit: number;
@@ -179,7 +174,7 @@ function childLine(child: GraphItem, indent: string): string {
   const line = topOfMindLine(child.text);
   // A child with no words of its own that only points to another node.
   if (line === title && (child.links?.length ?? 0) > 0) return `${indent}- ${title} → Open: ${topOfMindNodeLink(child.links![0])}`;
-  return `${indent}- ${title}${line === title ? '' : `: ${line}`} Open: ${topOfMindNodeLink(child.node!)}${learnedLabel(child)}`;
+  return `${indent}- ${title}${line === title ? '' : `: ${line}`} Open: ${topOfMindNodeLink(child.node!)}`;
 }
 
 /**
@@ -205,7 +200,7 @@ export function formatTopOfMindNote<T extends GraphItem>(
     }
     const title = topOfMindNodeTitle(item);
     const words = topOfMindLine(item.text) === title ? '' : `: ${topOfMindLine(item.text)}`;
-    const block: NoteLine[] = [{ text: `- How to ${title} (${fit}% fit)${words} Open: ${topOfMindNodeLink(item.node)}${learnedLabel(item)}`, depth: 0, match, itemId: item.itemId }];
+    const block: NoteLine[] = [{ text: `- How to ${title} (${fit}% fit)${words} Open: ${topOfMindNodeLink(item.node)}`, depth: 0, match, itemId: item.itemId }];
     for (const child of childrenOf(howNodes, item.node)) {
       block.push({ text: childLine(child, '  '), depth: 1, match, itemId: child.itemId });
       if (next && child.itemId === next.itemId) {

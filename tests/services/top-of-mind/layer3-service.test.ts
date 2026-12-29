@@ -242,29 +242,38 @@ describe('TopOfMindLayer3Service', () => {
     expect(layer3.pendingCount()).toBe(0);
   });
 
-  it('hands a job over again when it was re-observed with nothing found 8 days ago, but not 2 days ago', async () => {
+  it('hands a new miss over even when the job was re-observed with nothing found a moment ago: no wait between misses', async () => {
     archivedTurn(1);
-    archivedTurn(2);
-    const record = (at: number) => writeTopOfMindObservation(store, {
-      v: 1, event: 'layer3', event_id: `run-${at}`, at_epoch: at,
+    writeTopOfMindObservation(store, {
+      v: 1, event: 'layer3', event_id: 'run-recent', at_epoch: Date.now() - 60_000,
       layer3: { job: 'rotate the signing key', key: topOfMindJobKey('rotate the signing key'), outcome: 'nothing_found', miss_event_ids: [] },
     }, { title: 'Top of mind: layer 3', narrative: 'Layer 3 nothing found' });
-    record(Date.now() - 2 * 86_400_000);
     miss(1);
     const layer3 = service();
     layer3.onTurnArchived(turn(1));
     await layer3.runNow();
-    expect(outcomes()).toEqual(['skipped_recent']);
-
-    store.db.prepare("DELETE FROM observations WHERE json_extract(metadata, '$.cmem_tom_v1.event') = 'layer3'").run();
-    record(Date.now() - 8 * 86_400_000);
-    miss(2);
-    layer3.onTurnArchived(turn(2));
-    await layer3.runNow();
-    expect(outcomes()).toEqual(['skipped_recent', 'reobserved']);
+    expect(outcomes()).toEqual(['reobserved']);
     expect(handed).toHaveLength(1);
     layer3.stop();
   });
+
+  it('hands each different miss of one turn over once: the prompt\'s own and an agent\'s', async () => {
+    archivedTurn(1);
+    miss(1, 'rotate the signing key');
+    miss(1, 'publish the release notes');
+    miss(1, 'rotate the signing key');
+    const layer3 = service();
+    layer3.onTurnArchived(turn(1));
+    await layer3.runNow();
+    expect(handed.map(input => input.toolInput.job)).toEqual(['rotate the signing key', 'publish the release notes']);
+    expect(outcomes()).toEqual(['reobserved', 'reobserved']);
+    // A repeated Stop of the same turn hands nothing over again.
+    layer3.onTurnArchived(turn(1));
+    await layer3.runNow();
+    expect(handed).toHaveLength(2);
+    layer3.stop();
+  });
+
   it('turns off a learned node whose sources were deleted at a later Stop, at most hourly, with no new miss and layer 3 off', async () => {
     let now = Date.now();
     let settings: Record<string, string> = ON;

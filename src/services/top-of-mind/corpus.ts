@@ -168,12 +168,10 @@ export function topOfMindItemLink(item: Pick<TopOfMindItem, 'kind' | 'node' | 'k
   return item.key ? topOfMindNodeLink(item.key) : null;
 }
 
-// A learned node's label is part of what it shows, so the owner's mark that confirms it adds a new entry. Every
-// other item's fingerprint is what it was before layer 3, so no existing entry is appended again.
+// What an entry shows. A node layer 3 learned shows the same as any other, so who wrote it is not part of it.
 const fingerprintOf = (item: Omit<TopOfMindItem, 'firstMarkedAtEpoch'>): string => JSON.stringify([
   item.kind, item.status, item.text, item.title ?? null, item.skill ?? null, item.node ?? null, item.parent ?? null,
   item.links ?? [], item.observation ?? null, item.sources ?? [], item.narrative ?? null, item.key ?? null,
-  ...(item.setBy === 'layer3' ? ['learned'] : []),
 ]);
 
 function renderEntry(
@@ -190,8 +188,6 @@ function renderEntry(
     item.links && item.links.length > 0 ? `links ${item.links.join(', ')}` : null,
     item.kind === 'how' ? `title ${topOfMindNodeTitle(item)}` : null,
     topOfMindItemLink(item) ? `link ${topOfMindItemLink(item)}` : null,
-    // Learned by layer 3 from past work: weaker than the owner's own steps until someone marks it again.
-    item.setBy === 'layer3' ? 'learned, not confirmed' : null,
   ].filter(Boolean).join(' · ');
   const parts = [header, item.text];
   if (item.skill) parts.push(`Steps: ${item.skill}`);
