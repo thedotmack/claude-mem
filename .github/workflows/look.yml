@@ -35,7 +35,7 @@ jobs:
           set +e; go() {
           bun .look/folder.mjs
           npx tsc --noEmit 2>&1 | tail -5
-          bun test tests/personal-ai 2>&1 | tail -6
+          bun test tests/personal-ai 2>&1 | grep -E "^\(fail\)|pass$|fail$"
           F="node dist/npx-cli/index.js me film"
           $F start missing-sock; $F make missing-sock; echo "make said $?"; ls -la "$T/me/films"
           # The real site is out of reach from here on.
