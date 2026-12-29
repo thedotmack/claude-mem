@@ -127,9 +127,11 @@ export function saveMetaObservation(db: Database, input: MetaInput): MetaObserva
 
 export function listSourceObservationIds(db: Database, sessionDbId: number, promptNumber: number): number[] {
   if (!hasGraph(db)) return [];
+  // The `+` keeps SQLite off the project index. Without ANALYZE statistics it picks that
+  // one over the session index and walks every observation in the project on each call.
   return db.query<{ id: number }, [number, number]>(`
     SELECT o.id FROM sdk_sessions s JOIN observations o ON o.memory_session_id = s.memory_session_id
-    WHERE s.id = ? AND o.project = s.project COLLATE NOCASE AND o.prompt_number = ?
+    WHERE s.id = ? AND +o.project = s.project COLLATE NOCASE AND o.prompt_number = ?
     ORDER BY o.id DESC LIMIT 64
   `).all(sessionDbId, promptNumber).map(row => row.id);
 }
