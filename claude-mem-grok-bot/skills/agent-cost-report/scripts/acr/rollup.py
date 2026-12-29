@@ -140,12 +140,13 @@ def build(usage, prices, db, scope, window_block, now=None, use_gh=True, gh=wins
         waste_split(li)
     # ---- spend ----
     agent_x1e6 = sum(m["usd_x1e6"] for m in by_model.values())                       # matched + unmatched, all measured rows
+    extrapolated_x1e6 = sum(li["extrapolated_x1e6"] for li in items)
     observer_x1e6 = sum(ev[mid]["obs_cost_x1e6"] for mid in sess)
     agent_usd = costs.usd(agent_x1e6)
     spend = dict(agent_estimated_usd=agent_usd, agent_estimated_label="ESTIMATED", agent_measured_usd=None, measured_status="unavailable",
                  extrapolated_unmeasured_usd=extrapolated_usd, extrapolated_label="EXTRAPOLATED (low confidence)", extrapolation_basis=basis,
                  observer_note_taker_est_usd=costs.usd(observer_x1e6), grok_bot_usage=GROK_BOT_UNAVAILABLE,
-                 headline_usd=agent_usd, headline_label=HEADLINE_LABEL, total_estimate_usd=round(agent_usd + (extrapolated_usd or 0), 2))
+                 headline_usd=agent_usd, headline_label=HEADLINE_LABEL, total_estimate_usd=costs.usd(agent_x1e6 + extrapolated_x1e6))
     # ---- days ----
     if scope.kind == "session":
         ds = [evidence.day_pt(x) for x in all_stamps] or [li["date_pt"] for li in items]
@@ -197,9 +198,10 @@ def build(usage, prices, db, scope, window_block, now=None, use_gh=True, gh=wins
         spend.update(mspend)
     # ---- the rest ----
     um = [dict(session=cs, dir=rs[0]["dir"], src=rs[0]["src"], calls=len(rs), tokens=sum(sum(r[f] for f in costs.TOKEN_FIELDS) for r in rs),
-               usd=costs.usd(sum(r["x1e6"] or 0 for r in rs)), first_ts=min(r["ts"] for r in rs)) for cs, rs in unmatched.items()]
+               usd=costs.usd(by_session[cs]["usd_x1e6"]), first_ts=min(r["ts"] for r in rs)) for cs, rs in unmatched.items()]
     um.sort(key=lambda x: -x["usd"])
-    unmatched_block = dict(count=len(um), usd=round(sum(x["usd"] for x in um), 2), tokens=sum(x["tokens"] for x in um),
+    unmatched_x1e6 = sum(by_session[cs]["usd_x1e6"] for cs in unmatched)
+    unmatched_block = dict(count=len(um), usd=costs.usd(unmatched_x1e6), tokens=sum(x["tokens"] for x in um),
                            by_dir=dict(collections.Counter(x["dir"] for x in um)), sessions=um,
                            note="transcripts on this box that matched no sdk_sessions row (work claude-mem never saw); counted in the totals above")
     tok = {f: sum(r[f] for r in rows) for f in costs.TOKEN_FIELDS}; tok["total"] = sum(tok.values()); tok["api_calls"] = len(rows)
