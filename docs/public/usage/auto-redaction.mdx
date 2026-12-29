@@ -46,7 +46,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `aws_session_token` | 100+ char base64 anchored to `AWS_SESSION_TOKEN=…`, `aws_session_token = …`, JSON `"SessionToken": "…"` or the argument after the key name (temporary STS/SSO credentials) |
 | `azure_connection_key` | The key in an Azure connection string: `AccountKey=…` (Storage, Cosmos DB) and `SharedAccessKey=…` (Service Bus, Event Hubs, IoT Hub) |
 | `readme_key` | `rdme_…` ReadMe API keys (70 lowercase alphanumerics) |
-| `github_pat` | `ghp_…`, `gho_…`, `ghu_…`, `ghs_…`, `ghr_…`, `github_pat_…` |
+| `github_pat` | `ghp_…`, `gho_…`, `ghu_…`, `ghs_…` (short and JWT form), `ghr_…`, `github_pat_…` |
 | `openai_key` | `sk-…` (≥20 chars) |
 | `resend_key` | `re_…` Resend API keys (8 chars + `_` + 24 chars) |
 | `anthropic_key` | `sk-ant-…` (≥20 chars) |
