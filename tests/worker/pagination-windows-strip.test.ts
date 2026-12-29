@@ -2,11 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { hydrateViewerSearchRows, PaginationHelper } from '../../src/services/worker/PaginationHelper.js';
 
-/**
- * stripProjectPath builds its marker with forward slashes only (`/leaf/`),
- * so a Windows backslash path is never stripped and the feed shows the full
- * absolute path (C:\Users\...) while the POSIX twin is correctly relativised.
- */
+// Both feed and search should keep the spelling of a project's relative paths.
 describe('PaginationHelper Windows path strip', () => {
   let store: SessionStore;
   let helper: PaginationHelper;
@@ -53,11 +49,23 @@ describe('PaginationHelper Windows path strip', () => {
           .run(title, filesRead, filesModified).lastInsertRowid
       );
 
+    const unchanged = JSON.stringify(['C:\\work\\other/index.ts', 'packages/myproj/index.ts', '/work/other\\myproj/index.ts']);
     const cases: Array<{ title: string; input: string | null; expected: string | null }> = [
       { title: 'json-string-posix', input: JSON.stringify('/home/me/myproj/app.ts'), expected: JSON.stringify(['app.ts']) },
       { title: 'json-string-win', input: JSON.stringify('C:\\Users\\me\\myproj\\app.ts'), expected: JSON.stringify(['app.ts']) },
       { title: 'plain-posix', input: '/home/me/myproj/app.ts', expected: JSON.stringify(['app.ts']) },
       { title: 'plain-win', input: 'C:\\Users\\me\\myproj\\app.ts', expected: JSON.stringify(['app.ts']) },
+      {
+        title: 'mixed Windows separators',
+        input: JSON.stringify([
+          'C:\\work\\myproj/index.ts',
+          'C:/work/myproj\\src\\main.ts',
+          'C:\\work\\myproj\\packages/myproj/index.ts',
+          '//server/share\\myproj/docs/file.md',
+        ]),
+        expected: JSON.stringify(['index.ts', 'src\\main.ts', 'packages/myproj/index.ts', 'docs/file.md']),
+      },
+      { title: 'outside the project or already relative', input: unchanged, expected: unchanged },
       { title: 'mixed-array', input: '["/home/me/myproj/app.ts", "", null]', expected: JSON.stringify(['app.ts']) },
       { title: 'json-null', input: 'null', expected: '[]' },
       { title: 'whitespace', input: '   ', expected: '[]' },

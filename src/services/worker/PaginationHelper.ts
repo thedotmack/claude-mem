@@ -75,18 +75,13 @@ const PROMPT_FEED_SELECT = `
 function stripProjectPath(filePath: string, projectName: string): string {
   if (!isAbsolute(filePath) && !win32.isAbsolute(filePath)) return filePath;
   const leaf = projectName.includes('/') ? projectName.split('/').pop()! : projectName;
-  // Match the project marker under either separator: POSIX paths use
-  // `/leaf/`, Windows paths use `\leaf\`. Without the backslash form a
-  // Windows path is never stripped and the feed shows the full absolute
-  // path while the POSIX twin is correctly relativised.
-  for (const marker of [`/${leaf}/`, `\\${leaf}\\`]) {
-    const index = filePath.indexOf(marker);
-    if (index !== -1) {
-      return filePath.substring(index + marker.length);
-    }
-  }
-
-  return filePath;
+  // Match the first project directory even when a Windows path mixes separators.
+  // Backslashes can be literal on POSIX. Slice the original to keep the suffix as stored.
+  const posixPath = filePath.startsWith('/') && !filePath.startsWith('//');
+  const comparable = posixPath ? filePath : filePath.replaceAll('\\', '/');
+  const marker = `/${leaf}/`;
+  const index = comparable.indexOf(marker);
+  return index === -1 ? filePath : filePath.slice(index + marker.length);
 }
 
 function stripProjectPaths(filePathsStr: string | null, projectName: string): string | null {
