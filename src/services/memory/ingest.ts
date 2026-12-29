@@ -43,12 +43,23 @@ import { expandHome } from '../../shared/expand-home.js';
 import { cwdToDashed } from '../context/ObservationCompiler.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
-import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { getRedactionConfig, redactSensitive } from '../../utils/redaction.js';
+import { TAG_NAMES, removeTagBlocks, stripMemoryTags } from '../../utils/tag-stripping.js';
 
 function cleanOptional(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   const cleaned = stripMemoryTags(value);
   return cleaned.length ? cleaned : undefined;
+}
+
+/**
+ * Strip memory tags and redact configured secrets from note prose without
+ * altering surrounding whitespace on clean notes, so existing content_hash
+ * replay deduplication and stored note formatting remain byte-for-byte intact.
+ */
+function cleanBody(value: string): string {
+  const withoutTags = removeTagBlocks(value, TAG_NAMES);
+  return redactSensitive(withoutTags, getRedactionConfig()).redacted;
 }
 
 const MD_EXT = '.md';
@@ -413,7 +424,7 @@ async function readMemoryDir(memoryDir: string): Promise<MemoryDirRef> {
         type: cleanOptional(parsed.frontmatter.type),
         originSessionId: cleanOptional(parsed.frontmatter.originSessionId),
       };
-      const body = stripMemoryTags(parsed.body);
+      const body = cleanBody(parsed.body);
       const isIndex = name === INDEX_FILE;
       const fileRef: MemoryFileRef = {
         filePath,
@@ -697,7 +708,7 @@ export function buildMemoryObservation(ref: MemoryDirRef, file: MemoryFileRef): 
     : `Imported memory (${memoryType})`;
   const originSessionId = cleanOptional(file.frontmatter.originSessionId);
   const titleSource = cleanOptional(file.title) ?? basename(file.fileName, MD_EXT);
-  const narrative = stripMemoryTags(file.body);
+  const narrative = cleanBody(file.body);
 
   const metadata: Record<string, unknown> = {
     source: 'memory-import',
