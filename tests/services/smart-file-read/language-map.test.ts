@@ -32,11 +32,19 @@ describe('language-map', () => {
     expect(detectLanguage('/repo/tools/build.PY')).toBe('python');
   });
 
+  it('distinguishes C++ .C and .H files from C .c and .h files', () => {
+    expect(detectLanguage('Counter.C')).toBe('cpp');
+    expect(detectLanguage('Counter.H')).toBe('cpp');
+    expect(detectLanguage('counter.c')).toBe('c');
+    expect(detectLanguage('counter.h')).toBe('c');
+  });
+
   it('search scans every mapped extension without native symbol extraction', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'claude-mem-search-extensions-'));
     try {
       const extensions = Object.keys(LANG_MAP);
-      for (const extension of extensions) writeFileSync(join(dir, `probe${extension}`), 'probe');
+      // Keep case-only extension pairs distinct on case-insensitive filesystems.
+      for (const [i, ext] of extensions.entries()) writeFileSync(join(dir, `probe${i}${ext}`), 'probe');
       const result = await searchCodebase(dir, 'probe', { skipSymbolExtraction: true });
       expect(result.totalFilesScanned).toBe(extensions.length);
     } finally { rmSync(dir, { recursive: true, force: true }); }

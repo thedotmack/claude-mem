@@ -19,6 +19,8 @@ export const LANG_MAP: Record<string, string> = {
   ".java": "java",
   ".c": "c",
   ".h": "c",
+  ".C": "cpp",
+  ".H": "cpp",
   ".cpp": "cpp",
   ".cc": "cpp",
   ".cxx": "cpp",
@@ -54,5 +56,6 @@ export const LANG_MAP: Record<string, string> = {
 
 export function detectLanguage(filePath: string): string {
   const ext = filePath.slice(filePath.lastIndexOf("."));
-  return LANG_MAP[ext.toLowerCase()] ?? "unknown";
+  // GCC distinguishes .C and .H from their lowercase C counterparts.
+  return LANG_MAP[ext] ?? LANG_MAP[ext.toLowerCase()] ?? "unknown";
 }

@@ -162,7 +162,7 @@ contents outside its language support, use a text-search tool such as `rg`.
 | Ruby | `.rb` |
 | Java | `.java` |
 | C | `.c`, `.h` |
-| C++ | `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx` |
+| C++ | `.cpp`, `.cc`, `.cxx`, `.C`, `.hpp`, `.hh`, `.hxx`, `.H` |
 | Delphi / Pascal | `.pas`, `.dpr`, `.dpk`, `.lpr`, `.pp` |
 
 Files with unrecognized extensions do not produce structured symbols for
