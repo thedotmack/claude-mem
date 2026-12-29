@@ -6,13 +6,20 @@
  * CLAUDE_MEM_MODEL tier alias. A provider with no cheap one-shot path answers
  * null, so the prompt is never held for it.
  *
- * With a corpus (docs/architecture/top-of-mind.md, "Asking"):
+ * With a corpus (docs/architecture/top-of-mind.md, "Asking"), every path asks
+ * the corpus of full observations, never a shorter list:
  * - claude: the question forks from a primed session that holds the corpus
- *   (`resume` + `forkSession`, not saved); with no fresh head yet it is the
- *   short layout as one one-shot, and a prime is scheduled off the prompt path.
+ *   (`resume` + `forkSession`, not saved); with no fresh head yet it is one
+ *   one-shot with the corpus as its system text, and a prime is scheduled off
+ *   the prompt path.
  * - openrouter, openai-compatible, and the cmem.ai gateway: the corpus is a
  *   fixed system message (the same bytes every prompt) and the tail is the
  *   user message. The gateway passes the body's `session_id` on to OpenRouter.
+ * - gemini: the corpus is the fixed `systemInstruction` (the same bytes every
+ *   prompt, which Gemini's implicit cache reads) and the tail the user turn.
+ * - codex: one turn on top of mind's own Codex app-server, the corpus and the
+ *   tail as its input. The app-server takes no system text or cache setting
+ *   from us, so the corpus goes in the turn's input each prompt.
  */
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -29,12 +36,19 @@ import { askApiTarget, resolveApiTarget } from '../agent-runner/api-agent.js';
 import { isSessionResumeError } from '../worker/knowledge/KnowledgeAgent.js';
 import { isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import { logger } from '../../utils/logger.js';
+import { readGeminiAnswerText, type GeminiPart } from '../../shared/gemini-answer-text.js';
+import { GEMINI_API_URL, resolveGeminiKeys, resolveGeminiModel } from '../worker/GeminiProvider.js';
+import { CodexAppServerClient } from '../worker/CodexAppServerClient.js';
 import { TOP_OF_MIND_ANSWER_SCHEMA, TOP_OF_MIND_SYSTEM_PROMPT } from './ask.js';
 import { TOP_OF_MIND_CORPUS_ANSWER_SCHEMA, TOP_OF_MIND_CORPUS_SYSTEM_PROMPT, systemPromptHash } from './corpus.js';
 import type { TopOfMindCorpusService, TopOfMindCorpusSessionKey } from './corpus-session.js';
 
-/** The answer is a few ids, numbers and a short job; this leaves room for twenty. */
-const MAX_OUTPUT_TOKENS = 600;
+/**
+ * The answer is ids, numbers and a short job, about 25 tokens a match: this
+ * leaves room for about 80 matches, so no count of fitting items is cut off.
+ * A bound on cost and time only.
+ */
+const MAX_OUTPUT_TOKENS = 2_000;
 /** A prime or extend sends the whole corpus once, off the prompt path. */
 const CORPUS_TURN_TIMEOUT_MS = 120_000;
 /** One cache lifetime for prime, extend and fork: prompts often come more than 5 minutes apart. */
@@ -42,6 +56,20 @@ export const TOP_OF_MIND_PROMPT_CACHE_TTL = '1h' as const;
 
 /** The providers that answer over chat completions with the user's own key and model. */
 const API_PROVIDERS = new Set(['openrouter', 'cmem', 'openai-compatible']);
+
+/**
+ * Top of mind's own Codex app-server, started on the first Codex question. Its
+ * own child, so a question never waits behind the observer's batches in the
+ * provider's pool (the prompt has seconds, a batch can take minutes).
+ */
+let codexClient: CodexAppServerClient | null = null;
+
+/** Stop top of mind's Codex app-server, if one started. The worker calls it on shutdown. */
+export async function closeTopOfMindModelClients(): Promise<void> {
+  const client = codexClient;
+  codexClient = null;
+  await client?.close();
+}
 
 /** The session the prompt belongs to, as far as it decides which provider and account answer. */
 export interface TopOfMindAskSource {
@@ -90,13 +118,14 @@ export type TopOfMindAsk = (
 
 /**
  * The provider the settings name: 'api' (OpenRouter, the cmem.ai gateway or an
- * OpenAI-compatible endpoint), 'claude' (the Agent SDK), or null for a provider
- * with no one-shot path (Gemini, Codex), which then shows nothing.
+ * OpenAI-compatible endpoint), 'claude' (the Agent SDK), 'gemini' (Gemini's
+ * generateContent with the user's key), 'codex' (a Codex app-server turn on
+ * their ChatGPT login), or null for a provider with no path, which shows nothing.
  */
-export function topOfMindProviderPath(provider: string | undefined): 'api' | 'claude' | null {
+export function topOfMindProviderPath(provider: string | undefined): 'api' | 'claude' | 'gemini' | 'codex' | null {
   const name = String(provider ?? '').trim() || 'claude';
   if (API_PROVIDERS.has(name)) return 'api';
-  if (name === 'claude') return 'claude';
+  if (name === 'claude' || name === 'gemini' || name === 'codex') return name;
   return null;
 }
 
@@ -151,6 +180,10 @@ async function askWithPath(
   const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
   const label = providerLabel(provider, (settings as unknown as Record<string, string | undefined>).CLAUDE_MEM_CLAUDE_AUTH_METHOD);
   const path = topOfMindProviderPath(provider);
+  const fixedPrefix = corpus !== undefined && corpus.entryCount > 0;
+  // The same system text and corpus bytes every prompt, so a provider's own prefix cache can hold them.
+  const corpusSystem = fixedPrefix ? `${TOP_OF_MIND_CORPUS_SYSTEM_PROMPT}\n\n${corpus!.prefix}` : TOP_OF_MIND_SYSTEM_PROMPT;
+  const userText = fixedPrefix ? corpus!.tail : question;
   if (path === 'api') {
     const { target, reason } = resolveApiTarget(USER_SETTINGS_PATH, provider);
     if (!target) {
@@ -160,11 +193,10 @@ async function askWithPath(
     // The cmem.ai gateway is OpenRouter-shaped at a cmem.ai URL ('cmem' is its legacy name) and gets the same
     // corpus of full observations; it passes the body's session_id on to OpenRouter.
     const apiLabel = isTopOfMindGatewayTarget(provider, target) ? 'cmem' : label;
-    const fixedPrefix = corpus !== undefined && corpus.entryCount > 0;
     let usage: TopOfMindUsage | undefined;
     try {
-      const answer = await askApiTarget(target, fixedPrefix ? corpus!.tail : question, {
-        systemPrompt: fixedPrefix ? `${TOP_OF_MIND_CORPUS_SYSTEM_PROMPT}\n\n${corpus!.prefix}` : TOP_OF_MIND_SYSTEM_PROMPT,
+      const answer = await askApiTarget(target, userText, {
+        systemPrompt: corpusSystem,
         answerSchema: fixedPrefix ? TOP_OF_MIND_CORPUS_ANSWER_SCHEMA : TOP_OF_MIND_ANSWER_SCHEMA,
         limits: { timeoutMs: budgetMs, maxOutputTokens: MAX_OUTPUT_TOKENS },
         abortSignal: signal,
@@ -178,6 +210,14 @@ async function askWithPath(
       }
       return { answer: null, path: fixedPrefix ? 'api' : 'short', provider: apiLabel, reason: 'call_failed' };
     }
+  }
+  if (path === 'gemini') {
+    const asked = await askGemini(corpusSystem, userText, budgetMs, signal);
+    return { answer: asked.answer, path: fixedPrefix ? 'api' : 'short', provider: label, usage: asked.usage, ...(asked.reason ? { reason: asked.reason } : {}) };
+  }
+  if (path === 'codex') {
+    const asked = await askCodex(corpusSystem, userText, budgetMs, signal);
+    return { answer: asked.answer, path: fixedPrefix ? 'one_shot' : 'short', provider: label, usage: asked.usage, ...(asked.answer === null ? { reason: 'call_failed' as const } : {}) };
   }
   if (path !== 'claude') return { answer: null, path: 'none', provider: label, reason: 'no_path' };
   const model = resolveTierAlias(settings.CLAUDE_MEM_MODEL, settings);
@@ -206,7 +246,7 @@ async function askWithPath(
       }
       return { answer: turn.answer, path: 'fork', provider: label, usage: turn.usage, ...(turn.answer === null ? { reason: 'call_failed' as const } : {}) };
     }
-    // No fresh head: the short layout now, and a prime off the prompt path.
+    // No fresh head: the whole corpus as one one-shot now, and a prime off the prompt path.
     service.requestPrime({
       key,
       // A provider held for quota or credentials gets no prime or extend either.
@@ -220,7 +260,7 @@ async function askWithPath(
         return { sessionId: turn.sessionId, cacheWriteTokens: turn.usage?.cacheWriteTokens };
       },
     });
-    const turn = await runClaudeTurn({ prompt: question, budgetMs, model, configDir, signal, thinking, systemPrompt: TOP_OF_MIND_SYSTEM_PROMPT, persist: false });
+    const turn = await runClaudeTurn({ prompt: corpus.tail, budgetMs, model, configDir, signal, thinking, systemPrompt: corpusSystem, persist: false });
     return { answer: turn.answer, path: 'one_shot', provider: label, reason: 'no_head', usage: turn.usage };
   }
   const answer = await askClaudeOneShot(question, budgetMs, model, configDir, signal);
@@ -393,5 +433,88 @@ export async function askClaudeOneShot(
     signal?.removeEventListener('abort', onAbort);
     clearTimeout(timer);
     controller.abort();
+  }
+}
+
+interface PathAnswer {
+  answer: string | null;
+  usage?: TopOfMindUsage;
+  reason?: TopOfMindAskFailure;
+}
+
+/**
+ * One generateContent call with the user's first Gemini key and model. Only
+ * `responseMimeType` asks for JSON; the shape is in the system text. No output
+ * cap is sent: Gemini counts its thinking against `maxOutputTokens`, so a cap
+ * could leave no room for the answer. The prompt's deadline bounds the call.
+ */
+async function askGemini(systemText: string, userText: string, budgetMs: number, signal: AbortSignal | undefined): Promise<PathAnswer> {
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+  const apiKey = resolveGeminiKeys(settings)[0];
+  if (!apiKey) return { answer: null, reason: 'no_api_target' };
+  const model = resolveGeminiModel(settings);
+  const timeout = AbortSignal.timeout(Math.max(1, budgetMs));
+  try {
+    const response = await fetch(`${GEMINI_API_URL}/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemText }] },
+        contents: [{ role: 'user', parts: [{ text: userText }] }],
+        generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
+      }),
+      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+    });
+    if (!response.ok) {
+      logger.debug('WORKER', 'top of mind: Gemini refused the question', { status: response.status });
+      return { answer: null, reason: 'call_failed' };
+    }
+    const data = await response.json() as {
+      candidates?: Array<{ content?: { parts?: GeminiPart[] } }>;
+      usageMetadata?: { promptTokenCount?: unknown; cachedContentTokenCount?: unknown };
+    };
+    const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+    const answer = readGeminiAnswerText(data.candidates?.[0]?.content?.parts).trim();
+    const usage: TopOfMindUsage = {
+      inputTokens: count(data.usageMetadata?.promptTokenCount),
+      cacheReadTokens: count(data.usageMetadata?.cachedContentTokenCount),
+      cacheWriteTokens: 0,
+    };
+    return answer ? { answer, usage } : { answer: null, usage, reason: 'call_failed' };
+  } catch (error) {
+    if (!signal?.aborted) {
+      logger.debug('WORKER', 'top of mind: Gemini one-shot failed', { error: error instanceof Error ? error.message : String(error) });
+    }
+    return { answer: null, reason: 'call_failed' };
+  }
+}
+
+/**
+ * One turn on top of mind's own Codex app-server, with the user's Codex path,
+ * model and reasoning effort. The app-server's own developer text asks for the
+ * answer in a JSON `content` field; the JSON top of mind asks for is that field.
+ */
+async function askCodex(systemText: string, userText: string, budgetMs: number, signal: AbortSignal | undefined): Promise<PathAnswer> {
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+  const codexPath = settings.CLAUDE_MEM_CODEX_PATH.trim() || 'codex';
+  if (process.platform === 'win32' && /[\0\r\n&|<>()^%!"]/.test(codexPath)) return { answer: null, reason: 'no_api_target' };
+  codexClient ??= new CodexAppServerClient();
+  let usage: TopOfMindUsage | undefined;
+  try {
+    const result = await codexClient.runTurn({
+      codexPath,
+      model: settings.CLAUDE_MEM_CODEX_MODEL.trim(),
+      reasoningEffort: settings.CLAUDE_MEM_CODEX_REASONING_EFFORT.trim() || null,
+      prompt: `${systemText}\n\n${userText}`,
+      timeoutMs: Math.max(1, budgetMs),
+      signal,
+    });
+    if (typeof result.inputTokens === 'number') usage = { inputTokens: result.inputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    return { answer: result.content.trim() || null, usage };
+  } catch (error) {
+    if (!signal?.aborted) {
+      logger.debug('WORKER', 'top of mind: Codex turn failed', { error: error instanceof Error ? error.message : String(error) });
+    }
+    return { answer: null, usage };
   }
 }

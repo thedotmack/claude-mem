@@ -48,6 +48,9 @@ describe('session-init top of mind step', () => {
     expect(typeof ask.body.project).toBe('string');
     expect(ask.body.budgetMs as number).toBeGreaterThan(0);
     expect(ask.body.budgetMs as number).toBeLessThanOrEqual(10_000);
+    // The note gets the room Claude Code's 10,000-character limit leaves, never a fixed cap of its own.
+    expect(ask.body.noteMaxChars as number).toBeGreaterThan(0);
+    expect(ask.body.noteMaxChars as number).toBeLessThanOrEqual(10_000);
   });
 
   it('gives a Codex prompt the time a model answer takes, not the 2 s request cap', async () => {
