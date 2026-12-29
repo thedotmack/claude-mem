@@ -401,7 +401,8 @@ export function reconcileSyncAccountBoundary(
     const epochArgs = epochScopedOnly ? [input.uploadAfterEpochMs!] : [];
 
     // An unsent row is held for the account it was written under. It is stamped meanwhile, so an older
-    // worker that does not know this table cannot send it. A row already excluded keeps its owner.
+    // worker that does not know this table cannot send it. A row already excluded keeps its owner. A row
+    // sent before it was excluded has none, so owners are compared with IS: = NULL would make held NULL.
     let excludedRows = 0;
     for (const { kind, table } of ACCOUNT_ISOLATION_TARGETS) {
       if (!hasSqliteTable(db, table)) continue;
@@ -419,7 +420,7 @@ export function reconcileSyncAccountBoundary(
             THEN excluded.through_rev
             ELSE sync_account_exclusions.through_rev
           END,
-          held = sync_account_exclusions.held OR (excluded.held AND excluded.owner_user_id = sync_account_exclusions.owner_user_id)
+          held = sync_account_exclusions.held OR (excluded.held AND excluded.owner_user_id IS sync_account_exclusions.owner_user_id)
       `).run(kind, storedUserId, storedUserId, ...epochArgs);
       excludedRows += inserted.changes;
 

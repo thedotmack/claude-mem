@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { mergeProjectInto } from '../../../src/services/infrastructure/ProjectMerge.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import {
   CloudSync,
@@ -374,6 +375,36 @@ describe('Cross-account switch isolation', () => {
     }
   });
 
+  it('never sends an account a memory with no recorded owner that was queued again between switches', async () => {
+    const switchTo = (userId: string) =>
+      reconcileSyncAccountBoundary(db, { userId, uploadAfterEpochMs: null, detectUserChange: true });
+    switchTo('user-A');
+    const sess = seedSession('sess-requeue', 'mem-requeue');
+    seedAllNativeTables('requeue', PRE_SWITCH_MS, { sessionDbId: sess, memoryId: 'mem-requeue', contentId: 'sess-requeue', promptNumber: 1 });
+    const syncA = makeSync(makeMockHub('1').impl);
+    await syncA.statusWithHubProbe();
+    await syncA.flush();
+    syncA.stop();
+    // Already sent, so excluding these rows records no owner for them.
+    switchTo('user-B');
+    for (const table of ['observations', 'session_summaries', 'user_prompts', 'work_state_entries']) {
+      db.run(`UPDATE ${table} SET sync_rev = '2', synced_at = NULL`);
+    }
+
+    for (const [index, userId] of ['user-A', 'user-B', 'user-C'].entries()) {
+      switchTo(userId);
+      const hub = makeMockHub(String(index + 2));
+      const sync = makeSync(hub.impl, { CLAUDE_MEM_CLOUD_SYNC_USER_ID: userId });
+      await sync.statusWithHubProbe();
+      await sync.flush();
+      sync.stop();
+      expect(hub.pushedEnvelopes).toHaveLength(0);
+    }
+    expect(db.query('SELECT kind, through_rev, owner_user_id, held FROM sync_account_exclusions ORDER BY kind').all()).toEqual(
+      ['observation', 'prompt', 'summary', 'work_state'].map(kind => ({ kind, through_rev: '2', owner_user_id: null, held: 0 })),
+    );
+  });
+
   it('gives an install that is already past v44 the account table when it opens', () => {
     db.run('DROP TABLE sync_account_exclusions');
     new SessionStore(db);
@@ -620,6 +651,48 @@ describe('Cross-account switch isolation', () => {
     } finally {
       await manager?.close();
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${DB_PATH}${suffix}`, { force: true });
+      if (savedSettings === null) rmSync(USER_SETTINGS_PATH, { force: true });
+      else writeFileSync(USER_SETTINGS_PATH, savedSettings, 'utf-8');
+    }
+  });
+
+  it('starts through DatabaseManager.initialize() after a second switch when a sent memory was merged in between', async () => {
+    const savedSettings = existsSync(USER_SETTINGS_PATH) ? readFileSync(USER_SETTINGS_PATH, 'utf-8') : null;
+    const removeDb = () => { for (const suffix of ['', '-wal', '-shm']) rmSync(`${DB_PATH}${suffix}`, { force: true }); };
+    const started: DatabaseManager[] = [];
+    const startAs = async (userId: string): Promise<DatabaseManager> => {
+      await started.at(-1)?.close();
+      writeFileSync(USER_SETTINGS_PATH, JSON.stringify({
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: `token-${userId}`,
+        CLAUDE_MEM_CLOUD_SYNC_USER_ID: userId,
+        CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://hub.invalid',
+        CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
+      }), 'utf-8');
+      const manager = new DatabaseManager();
+      started.push(manager);
+      await manager.initialize();
+      return manager;
+    };
+    removeDb();
+    try {
+      const store = (await startAs('dm-user-A')).getSessionStore();
+      const sid = store.createSDKSession('dm-sess-merge', 'old-name', 'prompt-a');
+      store.updateMemorySessionId(sid, 'dm-mem-merge');
+      store.storeObservation('dm-mem-merge', 'old-name', {
+        type: 'discovery', title: 'sent by A', subtitle: null, narrative: 'body A',
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1);
+      // The hub acknowledged it while dm-user-A was signed in.
+      store.db.run('UPDATE observations SET synced_at = 1');
+
+      await startAs('dm-user-B');
+      const merged = await mergeProjectInto({ from: 'old-name', into: 'new-name', dataDirectory: join(DB_PATH, '..') });
+      expect(merged.mergedObservations).toBe(1);
+
+      expect((await startAs('dm-user-A')).getCloudSync()).not.toBeNull();
+    } finally {
+      await started.at(-1)?.close();
+      removeDb();
       if (savedSettings === null) rmSync(USER_SETTINGS_PATH, { force: true });
       else writeFileSync(USER_SETTINGS_PATH, savedSettings, 'utf-8');
     }
