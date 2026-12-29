@@ -1,0 +1,97 @@
+
+ 48 pass
+ 0 fail
+ 201 expect() calls
+Ran 48 tests across 3 files. [1293.00ms]
+[SETTINGS] Created settings file with defaults: /Users/runner/work/_temp/look/data/settings.json
+Good. “The missing sock” runs 18 seconds in 7 scenes. It’s on your page, at the end of the story.
+check said 0
+me.md
+page.json
+*.film
+ready after 2s
+safari 1280 version 27.2
+2d | 602 plain NO The object is in an invalid state.
+gl | 119 clear NO The object is in an invalid state.
+upload | 15055 clear NO The object is in an invalid state.
+    15077 uploaded 0
+    15077 source NO The object is in an invalid state.
+    15077 after NO The object is in an invalid state.
+film-108 | 55 planned
+    552 made 0 lost false
+    557 before reads 0,0,0,0
+    701 drew 1 0 lost false
+    703 out NO The object is in an invalid state.
+    15740 drew 1.05 0 lost true
+    15742 out NO The object is in an invalid state.
+    15751 drew 1.1 37442 lost true
+    15751 out NO The object is in an invalid state.
+    15776 drew 4 0 lost true
+    15776 out NO The object is in an invalid state.
+    15777 A NO The object is in an invalid state.
+film-360 | 24 planned
+    65 made 0 lost false
+    66 before reads 0,0,0,0
+    85 drew 1 0 lost false
+    85 out NO The object is in an invalid state.
+    15112 drew 1.05 0 lost true
+    15113 out NO The object is in an invalid state.
+    15119 drew 1.1 37442 lost true
+    15119 out NO The object is in an invalid state.
+    15123 drew 4 0 lost true
+    15123 out NO The object is in an invalid state.
+    15123 A NO The object is in an invalid state.
+film-720 | 26 planned
+    63 made 0 lost false
+    63 before reads 0,0,0,0
+    90 drew 1 0 lost false
+    90 out NO The object is in an invalid state.
+    15112 drew 1.05 0 lost true
+    15117 out NO The object is in an invalid state.
+    15129 drew 1.1 37442 lost true
+    15129 out NO The object is in an invalid state.
+    15138 drew 4 0 lost true
+    15138 out NO The object is in an invalid state.
+    15138 A NO The object is in an invalid state.
+film-1080 | 19 planned
+    54 made 0 lost false
+    55 before reads 0,0,0,0
+    84 drew 1 0 lost false
+    84 out NO The object is in an invalid state.
+    15121 drew 1.05 0 lost true
+    15123 out NO The object is in an invalid state.
+    15146 drew 1.1 37442 lost true
+    15146 out NO The object is in an invalid state.
+    15157 drew 4 0 lost true
+    15157 out NO The object is in an invalid state.
+    15157 A NO The object is in an invalid state.
+cpu-720 | 24 planned
+    77 made 0 lost false
+    77 before reads 0,0,0,0
+    143 drew 1 0 lost false
+    15148 out reads 0,0,0,0
+    15210 drew 1.05 37442 lost true
+    15211 out reads 0,0,0,0
+    15222 drew 1.1 0 lost true
+    15222 out reads 0,0,0,0
+    15240 drew 4 0 lost true
+    15241 out reads 0,0,0,0
+    15241 A reads 236,215,184,255
+cpu-1080 | 38 planned
+    111 made 0 lost false
+    111 before reads 0,0,0,0
+    324 drew 1 0 lost false
+    15331 out reads 0,0,0,0
+    15399 drew 1.05 37442 lost true
+    15399 out reads 0,0,0,0
+    15403 drew 1.1 0 lost true
+    15404 out reads 0,0,0,0
+    15422 drew 4 0 lost true
+    15422 out reads 0,0,0,0
+    15422 A reads 236,215,184,255
+safari 1280 playing {"length":17.96,"box":[427,760],"view":[1280,808],"says":"","at":15.96,"playing":true,"spill":-15,"clock":17.045333333333332,"audio":"running"}
+safari 1280 later {"length":17.96,"box":[427,760],"view":[1280,808],"says":"","at":0,"playing":false,"spill":-15,"clock":20.149333333333335,"audio":"running"}
+safari 1280 seen [[19706,14.89],[20462,15.63],[21222,16.38],[21978,17.13],[22734,17.88]] widths, ours and the system font: [639,786,856,928]
+safari 1280 did not save: The object is in an invalid state.
+safari 1280 back on the card: true
+safari 1280 spill at the end: -15 Watch again | Watch it as a film | Share | Fix something
