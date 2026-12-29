@@ -73,12 +73,33 @@ export function MemorySearchInput({ supported, inputRef, query, onChange, onClea
 export function MemorySearchDateFilter({ dates, onChange }: { dates: MemorySearchDates; onChange: (dates: MemorySearchDates) => void }) {
   const { t } = useI18n();
   const panel = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    // Both panel padding and empty space outside can blur a field with no relatedTarget.
+    const closeIfOutside = (event: Event) => {
+      const details = panel.current;
+      const target = event.target;
+      if (!details?.open || !(target instanceof Node) || details.contains(target)) return;
+      if (event.type === 'mousedown') {
+        details.open = false;
+        return;
+      }
+      // A copy fallback can take focus and restore it within the same task.
+      queueMicrotask(() => {
+        if (document.activeElement === target) details.open = false;
+      });
+    };
+    document.addEventListener('mousedown', closeIfOutside);
+    document.addEventListener('focusin', closeIfOutside);
+    return () => {
+      document.removeEventListener('mousedown', closeIfOutside);
+      document.removeEventListener('focusin', closeIfOutside);
+    };
+  }, []);
+
   const start = memorySearchDateBound(dates.start, false) ? dates.start : '';
   const end = memorySearchDateBound(dates.end, true) ? dates.end : '';
   return (
-    <details ref={panel} className="mem-search-dates" onBlur={event => {
-      if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-    }} onKeyDown={event => {
+    <details ref={panel} className="mem-search-dates" onKeyDown={event => {
       if (event.key !== 'Escape' || !panel.current?.open) return;
       event.preventDefault();
       panel.current.open = false;
