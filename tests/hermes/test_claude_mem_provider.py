@@ -409,6 +409,46 @@ class ProviderTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.fake.requests[0]["body"]["cwd"], other)
 
+    def test_remote_workspace_follows_the_hermes_session_for_capture_and_recall(self):
+        runtime = types.ModuleType("agent.runtime_cwd")
+        runtime.resolve_agent_cwd = lambda: self.cwd  # Both workspaces are missing on the gateway.
+        with mock.patch.dict(sys.modules, {"agent.runtime_cwd": runtime}):
+            for turn, workspace in enumerate(("/remote/shop", r"D:\repos\billing"), 1):
+                runtime.scoped_session_cwd = mock.Mock(return_value=workspace)
+                self.provider.on_turn_start(turn, "Check the release notes")
+                self.provider.on_memory_write("add", "memory", "Run tests before releasing")
+                self.drain()
+                self.provider.system_prompt_block()
+                self.provider.prefetch("Which checks do we run before a release?")
+
+                prompt, note, context, search = self.fake.requests
+                for request in (prompt, note, search):
+                    self.assertEqual(request["body"]["cwd"], workspace)
+                self.assertIn("cwd=" + client_module.urllib.parse.quote(workspace, safe=""), context["path"])
+                self.fake.requests.clear()
+
+    def test_scoped_workspace_keeps_exact_directory_exclusions(self):
+        runtime = types.ModuleType("agent.runtime_cwd")
+        runtime.scoped_session_cwd = lambda: self.cwd + "/./"
+        runtime.resolve_agent_cwd = lambda: self.cwd
+        client = client_module.ClaudeMemClient(client_module.Config(self.fake.base, excluded_projects=self.cwd))
+        provider = claude_mem.ClaudeMemMemoryProvider(client=client)
+        self.addCleanup(provider.shutdown)
+        provider.initialize("excluded", cwd=self.cwd)
+        with mock.patch.dict(sys.modules, {"agent.runtime_cwd": runtime}):
+            provider.on_turn_start(1, "test")
+            provider.system_prompt_block()
+            self.assertTrue(client.flush(5.0))
+        self.assertEqual(self.fake.requests, [])
+
+    def test_missing_or_relative_workspace_keeps_the_runtime_directory(self):
+        runtime = types.ModuleType("agent.runtime_cwd")
+        runtime.resolve_agent_cwd = lambda: self.cwd
+        runtime.scoped_session_cwd = mock.Mock(side_effect=["", "relative", RuntimeError()])
+        with mock.patch.dict(sys.modules, {"agent.runtime_cwd": runtime}):
+            for _ in range(3):
+                self.assertEqual(claude_mem._resolve_cwd("hint"), self.cwd)
+
 
 class SenderShutdownTest(unittest.TestCase):
     def test_idle_sender_releases_the_last_capture(self):
@@ -796,6 +836,11 @@ class CheckoutProjectTest(unittest.TestCase):
     def git(self, *args):
         import subprocess
         subprocess.run(["git", *args], check=True, capture_output=True)
+
+    def test_remote_windows_workspace_uses_the_folder_name_for_hosted_memory(self):
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            self.assertEqual(client_module.checkout_project(r"D:\repos\billing"), "billing")
+            self.assertEqual(client_module.checkout_project(r"\\host\share\inventory"), "inventory")
 
     def test_keys_match_the_claude_code_hooks_in_path_mode(self):
         root = tempfile.mkdtemp(prefix="hermes-keys-")

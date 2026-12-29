@@ -216,6 +216,11 @@ def checkout_project(cwd: str) -> str:
     expired entry is recomputed so a changed git structure is picked up."""
     if not cwd:
         return ""
+    if os.name != "nt" and (cwd.startswith("\\\\") or re.match(r"^[A-Za-z]:[\\/]", cwd)):
+        # A POSIX gateway cannot inspect the Windows checkout. Match the worker's
+        # folder key so both deployments group notes under the same project.
+        folder = ntpath.normpath(cwd).rstrip("\\").rsplit("\\", 1)[-1]
+        return "drive-" + folder[0].upper() if re.fullmatch(r"[A-Za-z]:", folder) else folder
     now = time.monotonic()
     cached = _PROJECT_KEYS.get(cwd)
     if cached is not None:

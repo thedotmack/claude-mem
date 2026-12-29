@@ -20,6 +20,7 @@ the provider had nothing to say.
 from __future__ import annotations
 
 import os
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional
 
 from agent.memory_provider import MemoryProvider
@@ -62,6 +63,19 @@ def _skip_tool(name: str) -> bool:
 def _resolve_cwd(fallback: str = "") -> str:
     """The session's working directory. Hermes sets it per session (a gateway
     serves several), so it is asked at each call rather than stored once."""
+    # The client's workspace may not exist on the gateway. resolve_agent_cwd()
+    # falls back to a local directory in that case, merging unrelated projects.
+    try:
+        from agent.runtime_cwd import scoped_session_cwd  # type: ignore
+
+        cwd = scoped_session_cwd()
+    except Exception:  # noqa: BLE001 - older Hermes only exposes resolve_agent_cwd
+        cwd = ""
+    if isinstance(cwd, str) and cwd:
+        path = PurePosixPath(cwd) if cwd.startswith("/") else PureWindowsPath(cwd)
+        if path.is_absolute():
+            return str(path)
+
     try:
         from agent.runtime_cwd import resolve_agent_cwd  # type: ignore
 
