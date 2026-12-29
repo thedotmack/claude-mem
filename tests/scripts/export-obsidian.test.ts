@@ -39,6 +39,20 @@ afterEach(() => {
 
 const options = () => ({ vault, source: 'test-laptop', project: 'selected,project', ids: [42] });
 
+it.each(['obsidian', 'agrasandhany'])('keeps all --ids groups in the %s export CLI', async (target) => {
+  const { source, project } = options();
+  const ids = [42, 17, 8];
+  payload = ids.map(id => ({ id, project, narrative: `Note ${id}` }));
+  const child = Bun.spawn([
+    process.execPath, join(import.meta.dir, `../../scripts/export-${target}.ts`),
+    '--vault', vault, '--source', source, '--project', project, '--ids', '42,17', '--ids', '17,8',
+  ], { env: process.env, stdout: 'pipe' });
+  const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+  expect(requests).toEqual([{ ids, project, projects: [project], countAccess: false }]);
+  expect(code).toBe(0);
+  expect(JSON.parse(output)).toEqual({ created: ids, skipped: [] });
+});
+
 describe('selected memory export to Obsidian', () => {
   it('exports only selected prose with stable identity and literal project scope', async () => {
     const result = await exportObsidianNotes(options());
