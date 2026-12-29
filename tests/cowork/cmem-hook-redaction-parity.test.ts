@@ -68,6 +68,7 @@ const SAMPLES: Record<string, Sample[]> = {
   google_oauth_token: [{ text: 'ya29.' + rep('y', 30) }],
   google_oauth_secret: [{ text: 'GOCSPX-' + rep('q', 28) }],
   duffel_token: [{ text: 'duf' + 'fel_test_' + rep('d', 43) }, { text: 'duf' + 'fel_live_' + rep('D', 43) }],
+  mailgun_key: [{ text: 'ke' + 'y-' + rep('a', 32) }, { text: "curl --user 'api:ke" + 'y-' + rep('0', 32) + "'", secret: 'ke' + 'y-' + rep('0', 32) }],
   gitlab_token: [{ text: 'glpat-' + rep('L', 20) }, { text: 'gldt-' + rep('D', 20) }, { text: 'glcbt-64_' + rep('J', 20) }],
   huggingface_token: [{ text: 'hf_' + rep('H', 34) }],
   apify_token: [{ text: 'apify' + '_api_' + rep('A', 36) }],

@@ -242,6 +242,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   google_oauth_token: (t) => t.includes('ya29.'),
   google_oauth_secret: (t) => t.includes('GOCSPX-'),
   duffel_token: (t) => t.includes('duffel_'),
+  mailgun_key: (t) => t.includes('key-'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
   apify_token: (t) => t.includes('apify_api_'),
@@ -430,6 +431,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // in Gitleaks `duffel-api-token`), which DUFFEL_ACCESS_TOKEN lines and
   // `Authorization: Bearer` headers print.
   { name: 'duffel_token', regex: /\bduffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g },
+  // Mailgun private API keys (`key-` + 32 lowercase hex characters, the shape in
+  // Gitleaks `mailgun-private-api-token`), which MAILGUN_API_KEY lines and
+  // `curl --user 'api:key-…'` commands print.
+  { name: 'mailgun_key',     regex: /\bkey-[0-9a-f]{32}(?![\w-])/g },
   // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
   // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
   // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
