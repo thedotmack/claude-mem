@@ -5,6 +5,29 @@ import { cleanupGeneratedProjects, generateIn } from '../helpers/claude-md-gener
 
 afterEach(cleanupGeneratedProjects);
 
+test('regenerate uses the named environment when the folder name also has history', () => {
+  const root = generateIn({
+    writer: 'regenerate',
+    files: ['src/a.ts'],
+    settings: {
+      CLAUDE_MEM_PROJECT_ENVIRONMENTS: JSON.stringify([{ name: 'inventory', patterns: ['project'], inherit: [] }]),
+    },
+    seed: `
+      for (const key of ['inventory', 'project']) {
+        const session = store.createSDKSession('session-' + key, key, 'prompt');
+        store.ensureMemorySessionIdRegistered(session, 'memory-' + key);
+        store.storeObservation('memory-' + key, key, {
+          type: 'discovery', title: 'Edit for ' + key, subtitle: null, narrative: null, facts: [], concepts: [],
+          files_read: [], files_modified: ['src/a.ts'],
+        }, 1);
+      }
+    `,
+  });
+  const context = readFileSync(join(root, 'src', 'CLAUDE.md'), 'utf8');
+  expect(context).toContain('Edit for inventory');
+  expect(context).not.toContain('Edit for project');
+}, 30_000);
+
 test('regenerate includes merged worktrees without exposing unselected rows from partial merges', () => {
   const root = generateIn({
     writer: 'regenerate',
