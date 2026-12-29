@@ -57,7 +57,8 @@ describe('npm run eval:retrieval --quick', () => {
     };`);
     const { stdout, stderr, exitCode } = await runEval('dear', ['--ask', 'maker/dear'], { preload, env: { OPENROUTER_API_KEY: 'test' } });
     expect(exitCode).toBe(2);
-    expect(stdout).toContain('at most about $1.');
+    // 30 questions, each up to 2,000 answer tokens at $0.00005: about $3, far over the $0.50 limit.
+    expect(stdout).toContain('at most about $3.');
     expect(stderr).toContain('above the limit, so nothing was asked');
   }, 60_000);
 });
@@ -119,11 +120,13 @@ describe('the top-of-mind question', () => {
 
   it('stops before the question that could pass the limit, with every paid answer handed over', async () => {
     let kept: SavedAnswer[] = [];
-    const plan: AskPlan = { models: [model], saved: [], live: live(0.0005, all => { kept = [...all]; }) };
+    // Each question may cost about $0.00085 (2,000 answer tokens); each answer bills $0.0001.
+    const plan: AskPlan = { models: [model], saved: [], live: live(0.002, all => { kept = [...all]; }) };
     await expect(scoreTopOfMindQuestion(fixture, plan)).rejects.toThrow('Stopped at $');
     expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies.length).toBeLessThan(TOP_OF_MIND_PROMPTS.length);
     expect(kept).toHaveLength(bodies.length);
-    expect(kept.reduce((sum, entry) => sum + entry.usd, 0)).toBeLessThanOrEqual(0.0005);
+    expect(kept.reduce((sum, entry) => sum + entry.usd, 0)).toBeLessThanOrEqual(0.002);
   });
 
   it('stops at the first refusal, which costs nothing', async () => {

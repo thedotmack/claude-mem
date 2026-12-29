@@ -95,13 +95,8 @@ export interface SavedAnswer {
 export interface ModelPrice { prompt: number; completion: number; request: number }
 
 const MODELS_URL = 'https://openrouter.ai/api/v1/models';
-/**
- * The eval's output cap. src/services/top-of-mind/model.ts sends 2,000 (room
- * for about 80 matches); every eval prompt fits a few items at most, so 600
- * holds each answer and keeps the cost estimate, and the owner's budget
- * limit, as tight as before.
- */
-export const ANSWER_MAX_TOKENS = 600;
+/** The output cap that src/services/top-of-mind/model.ts sends (room for about 80 matches). A test holds the two together. */
+export const ANSWER_MAX_TOKENS = 2_000;
 
 export async function fetchModelPrices(models: readonly string[]): Promise<Map<string, ModelPrice>> {
   const response = await fetch(MODELS_URL);
