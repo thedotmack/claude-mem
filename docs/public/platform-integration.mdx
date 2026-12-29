@@ -421,9 +421,9 @@ GET /api/search?query=authentication&type=observations&format=index&limit=20
 </ParamField>
 
 <ParamField query="orderBy" type="string" default="relevance">
-  Use `date_asc` for oldest first or `date_desc` for newest first. For a query that combines multiple kinds in the text index, both date orders use up to 100 of the closest matches by meaning per kind, regardless of `offset` or `limit`. The worker adds keyword matches beyond that limit, removes duplicates, and sorts by date before paging.
+  Use `date_asc` for oldest first or `date_desc` for newest first. In the text index, both date orders use up to 100 of the closest matches by meaning per kind, regardless of `offset` or `limit`. This also applies when a filter selects just one kind. The worker adds keyword matches beyond that limit, removes duplicates, and sorts by date before paging.
 
-  If any kind reaches 100 matches by meaning, the text reply suggests a narrower date range or `orderBy=relevance`, even on an empty page. This limit applies only to the combined text index in date order.
+  If any kind reaches 100 matches by meaning, the text reply suggests a narrower date range or `orderBy=relevance`, even on an empty page. This limit applies only to the text index in date order.
 </ParamField>
 
 <ParamField query="project" type="string">
