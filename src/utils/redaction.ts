@@ -364,7 +364,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
   // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
   { name: 'readme_key', regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
-  { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
+  { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bghs_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-]|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
   // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
   // class that includes `-`. A closing `\b` after a `-` needs a word character
   // to follow, so a Google key ending in `-` was not redacted at all and the

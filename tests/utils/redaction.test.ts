@@ -94,6 +94,19 @@ describe('redactSensitive built-in patterns', () => {
     }
   });
 
+  it('redacts a GitHub App installation token in its JWT form, and leaves short names alone', () => {
+    const token = 'gh' + 's_1234567_' + 'ey' + 'J' + 'hbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9' + '.' + 'ey' + 'J' + 'aB3_'.repeat(30) + '.' + 'cD5-'.repeat(85) + 'cD';
+    const marker = "<redacted type='github_pat'/>";
+    for (const [input, expected] of [
+      [`GITHUB_TOKEN=${token} tail`, `GITHUB_TOKEN=${marker} tail`],
+      [`{"token":"${token}"}`, `{"token":"${marker}"}`],
+      [`The token is ${token}. It expires.`, `The token is ${marker}. It expires.`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    expect(redactSensitive('ghs_token_expires_at', cfg).redacted).toBe('ghs_token_expires_at');
+  });
+
   // Slack also issues app-level tokens (`xapp-`, Socket Mode) and refresh
   // tokens (`xoxe-`, token rotation); both grant access like a bot token.
   it.each([

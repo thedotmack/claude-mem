@@ -45,7 +45,7 @@ const SAMPLES: Record<string, Sample[]> = {
     { text: 'SharedAccessKey=' + rep('K', 43) + '=', secret: rep('K', 43) },
   ],
   readme_key: [{ text: 'rd' + 'me_' + rep('r', 70) }],
-  github_pat: [{ text: 'ghp_' + rep('G', 36) }],
+  github_pat: [{ text: 'ghp_' + rep('G', 36) }, { text: 'ghs_1234567_eyJ' + rep('h', 33) + '.eyJ' + rep('p', 120) + '.' + rep('i', 300) }],
   openai_key: [{ text: 'sk-proj' + rep('O', 30) }],
   resend_key: [{ text: 'r' + 'e_' + rep('R', 8) + '_' + rep('s', 24) }],
   anthropic_key: [{ text: 'sk-ant-api03-' + rep('N', 30) }],
