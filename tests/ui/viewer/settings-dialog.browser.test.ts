@@ -115,12 +115,19 @@ const english = (words: string) => words;
 
     await evaluate(setValue(OBSERVATIONS, '41')); await settle();
     const dirty = await footer();
+
+    // The fields stay editable while the question is open. Undo the last edit in place.
+    const beforeUndo = await where();
+    await evaluate(`document.querySelector('.mem-crumbs a').click()`);
+    await until(page, `!!document.querySelector('.inline-confirm')`, 'The question before undo');
     await evaluate(setValue(OBSERVATIONS, '40')); await settle();
     const undone = await footer();
+    expect(await where()).toEqual(beforeUndo);
 
     // In the page: the breadcrumb asks before the address moves (no history entry), the question takes focus, Escape
     // keeps editing.
     await evaluate(setValue(OBSERVATIONS, '42')); await settle();
+    expect(await evaluate(`document.querySelector('.settings-footer-acts').hidden`)).toBe(false);
     const unloadWhenDirty = await evaluate(BEFOREUNLOAD_STOPS);
     const opened = await where();
     await evaluate(`${OBSERVATIONS}.focus()`);
