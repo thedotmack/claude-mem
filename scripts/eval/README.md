@@ -16,7 +16,7 @@ It scores search, timeline and top of mind on an invented ferry-booking project:
 - **Nothing to find**: no memory answers the search, so every row shown is noise. Not part of the other counts.
 - **Timeline**: it is centred on the right memory, shows what led up to it and what followed (3 records each way, as the mem-search skill asks), and is in time order.
 - **Search, then timeline**: after a search and the timeline around its first hit, the agent has been shown every labelled memory.
-- **Top of mind, the list**: after marks, repeats, opens, corrections and switching off, each rule or tool is on the list or gone from it, and in the right place.
+- **Top of mind, the list**: after marks, repeats, opens, corrections and switching off, each rule or tool is on the list or gone from it, and in the right place. A correction or age only moves an item down; only switching it off takes it off the list.
 - **Top of mind, asking**: the question on every prompt. It needs a model, so it runs only with `--ask`. *Right rule shown*, *silent when nothing fits*, *wrong rule shown* (neither the labelled one nor one that is fine too) and *no usable answer* (late, refused or not JSON).
 - **Other project**: rows of the second project in an answer about the first. Any is a failure.
 

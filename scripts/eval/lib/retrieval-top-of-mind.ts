@@ -95,8 +95,8 @@ export interface SavedAnswer {
 export interface ModelPrice { prompt: number; completion: number; request: number }
 
 const MODELS_URL = 'https://openrouter.ai/api/v1/models';
-/** The output cap that src/services/top-of-mind/model.ts sends. A test holds the two together. */
-export const ANSWER_MAX_TOKENS = 600;
+/** The output cap that src/services/top-of-mind/model.ts sends (room for about 80 matches). */
+export const ANSWER_MAX_TOKENS = 2_000;
 
 export async function fetchModelPrices(models: readonly string[]): Promise<Map<string, ModelPrice>> {
   const response = await fetch(MODELS_URL);
