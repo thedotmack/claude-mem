@@ -872,6 +872,10 @@ export class TranscriptEventProcessor {
         platformSource: session.platformSource,
         lastAssistantMessage: session.lastAssistantMessage ?? '',
         ...(session.cwd ? { cwd: session.cwd } : {}),
+        // Without a time a private turn's reply is filed under the last public
+        // prompt. Not the row's time: public prompts are stamped when the worker
+        // records them, which for an old transcript is long after the row.
+        enqueuedAtEpochMs: Date.now(),
       }, undefined, { markHandedOff: () => { accepted = true; } });
     } catch (error) {
       if (accepted) {
