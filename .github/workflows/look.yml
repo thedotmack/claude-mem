@@ -1,45 +1,53 @@
-name: Install 18.1.0 on clean machines
+name: Install 18.1.0 from npm on clean machines
 on:
   push:
     branches: ['tmp/install-18.1.0']
 permissions:
-  contents: read
+  contents: write
 jobs:
   look:
     if: github.event.head_commit.author.name == 'Claude'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: [macos-15, windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 20
     env:
       CLAUDE_MEM_TELEMETRY: '0'
       DO_NOT_TRACK: '1'
+      CLAUDE_MEM_WORKER_PORT: '39777'
+    defaults:
+      run:
+        shell: bash
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22'
-      - shell: bash
+          node-version: '24'
+      - run: |
+          mkdir -p shots; set +e; go() {
+          W="$PWD"; mkdir -p "$HOME/empty"; cd "$HOME/empty"
+          T="${RUNNER_TEMP//\\//}/look"; export CLAUDE_MEM_PERSONAL_AI_DIR="$T/me"; mkdir -p "$T"
+          C="npx --yes claude-mem@18.1.0"
+          echo "LATEST $(npm view claude-mem@latest version)"
+          $C install --ide claude-code --provider claude < /dev/null 2>&1 | tail -25; echo "INSTALL EXIT ${PIPESTATUS[0]}"
+          export PATH="$HOME/.bun/bin:$PATH"; which bun || echo "bun not on PATH"
+          echo "VERSION $($C --version < /dev/null)"
+          (cd "$W" && bun .look/folder.mjs)
+          $C me film start missing-sock < /dev/null; echo "FILM START $?"
+          $C me film look missing-sock hook,sundays < /dev/null; echo "FILM LOOK $?"
+          cp "$T/me/films/missing-sock/look.png" "$W/shots/look.png"
+          $C start < /dev/null 2>&1 | tail -3
+          for i in $(seq 1 60); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "READY after ${i}s"
+          for p in api/health me api/me/state; do echo "$p $(curl -s -o o.txt -w '%{http_code}' http://localhost:39777/$p) $(head -c 200 o.txt | tr '\n' ' ')"; done
+          cd "$W"; export F="npx --yes claude-mem@18.1.0"
+          time $F me film make missing-sock < /dev/null; echo "FILM MAKE $?"
+          bun .look/film.mjs shots chrome 1280 860
+          ls -la "$T/me/films"; curl -s -o /dev/null -w 'FILM ROUTE %{http_code} %{size_download} %{content_type}\n' http://localhost:39777/api/me/films/missing-sock
+          find "$HOME/.claude" -maxdepth 9 -path '*skills/me/film.md' 2>/dev/null
+          }; go 2>&1 | tee shots/log.txt; exit 0
+      - if: always()
         run: |
-          mkdir -p "$HOME/empty" && cd "$HOME/empty"
-          npm view claude-mem@latest version
-          npx --yes claude-mem@latest install --ide claude-code --provider claude < /dev/null || echo "INSTALL EXIT $?"
-      - shell: bash
-        run: |
-          cd "$HOME/empty"
-          echo "VERSION $(npx --yes claude-mem@latest --version < /dev/null)"
-          npx --yes claude-mem@latest me --help < /dev/null | head -20 || true
-          npx --yes claude-mem@latest start < /dev/null || true
-          sleep 8
-          f=$(ls "$HOME"/.claude-mem/worker.pid "$HOME"/.claude-mem/settings.json 2>/dev/null); cat $f || true
-          port=$(node -e "try{const s=JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.claude-mem/worker.pid','utf8'));console.log(s.port)}catch{console.log(37777)}")
-          echo "PORT $port"
-          for p in me personal-ai/film.json api/health; do echo "$p $(curl -s -o /tmp/o -w '%{http_code}' http://localhost:$port/$p) $(head -c 260 /tmp/o | tr '\n' ' ')"; done
-          find "$HOME/.claude" -maxdepth 7 -path '*skills/me/SKILL.md' 2>/dev/null
-          find "$HOME/.claude" -maxdepth 8 -path '*skills/me/film.md' 2>/dev/null
-      - shell: bash
-        run: |
-          cd "$HOME/empty"
-          mkdir -p "$HOME/.claude-mem/personal-ai"
-          npx --yes claude-mem@latest me film start green-bike < /dev/null || echo "FILM EXIT $?"
+          git config user.name look && git config user.email look@users.noreply.github.com
+          git checkout -q --orphan shots && git rm -rqf --cached . && git add -f shots && git commit -qm "pictures" && git push -q -f origin HEAD:refs/heads/tmp/install-18.1.0-${{ matrix.os }}
