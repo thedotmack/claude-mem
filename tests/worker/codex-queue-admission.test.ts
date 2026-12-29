@@ -47,7 +47,9 @@ async function run(scenario: string) {
   }));
   const setupSpy = spyOn(dependencyHealth, 'getDependencyStatus').mockReturnValue(null);
   const quotaSpy = spyOn(quotaCooldown, 'getQuotaCooldown').mockReturnValue(null);
-  const provider = Object.create(CodexProvider.prototype);
+  // Built by its constructor, so every field a request reads exists; only the pool is swapped.
+  const provider = new CodexProvider(null as any, null as any) as any;
+  await provider.close();
   provider.appServer = pool;
   const budgets = Array.from({ length: 4 }, (_, i) => new PaidSendBudget(i));
   function request(i: number, timeoutMs: number, signal?: AbortSignal) {
