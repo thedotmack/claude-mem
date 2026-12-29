@@ -44,6 +44,11 @@ function firstAt(offsets: number[], position: number): number {
   return lo;
 }
 
+/** The timeline leaves room for its pinned position bar above the first readable row. */
+function scrollPaddingTop(feed: HTMLElement): number {
+  return parseFloat(getComputedStyle(feed).scrollPaddingTop) || 0;
+}
+
 type Edge = 'start' | 'end';
 
 /** Home and End (Ctrl too), and Command+Up and Command+Down on a Mac: the keys that jump a page to its start or end. */
@@ -254,7 +259,18 @@ function WindowedFeedList<T>({
         const next = { top: Math.max(0, feed.scrollTop - top), height: feed.clientHeight };
         return next.top === previous.top && next.height === previous.height ? previous : next;
       });
-      if (anchor.current) reportTopIndex.current?.(anchor.current.index, anchor.current.atStart);
+      if (anchor.current && reportTopIndex.current) {
+        // Keep the physical anchor for layout, but count from the first row clear of the pinned bar.
+        const readingTop = feed.getBoundingClientRect().top + scrollPaddingTop(feed);
+        const { keys } = geometry.current;
+        let index = anchor.current.index;
+        while (index < keys.length - 1) {
+          const row = rows.current.get(keys[index]);
+          if (!row || row.getBoundingClientRect().bottom > readingTop + HEIGHT_EPSILON_PX) break;
+          index++;
+        }
+        reportTopIndex.current(index, anchor.current.atStart);
+      }
     };
     let frame = 0;
     const onScroll = () => {
@@ -495,7 +511,13 @@ function WindowedFeedList<T>({
   const total = offsets.at(-1)!;
   const jumpToDay = (index: number) => {
     const feed = scrollRef.current;
-    if (feed) feed.scrollTop = geometry.current.top + offsets[index];
+    if (!feed) return;
+    // Draw the target window first. The ordinary anchor restore then places the day's first row
+    // by its measured position, even when rows above it wrap as they enter the window.
+    releaseForReader();
+    const within = index === 0 ? 0 : -scrollPaddingTop(feed);
+    anchor.current = { key: keys[index], index, within, atStart: false, scrollTop: feed.scrollTop };
+    setViewport({ top: offsets[index], height: feed.clientHeight });
   };
   return (
     <>

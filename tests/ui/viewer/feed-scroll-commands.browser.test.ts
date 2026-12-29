@@ -136,7 +136,7 @@ async function runCommands(page: DevToolsPage, label: string) {
   expect(health).toEqual({ boundary: false, errors: [], stopped: [] });
 }
 
-(chromeExecutablePath ? it : it.skip)('Top, Home and End land in one press on the first page of the timeline (150 rows)', async () => {
+(chromeExecutablePath ? it : it.skip)('Day marks, Top, Home and End land in one press on the first page of the timeline (150 rows)', async () => {
   const PER_KIND = 50;
   const bundle = compileBrowserFixture(`
     import React from 'react';
@@ -178,6 +178,26 @@ async function runCommands(page: DevToolsPage, label: string) {
     await page.evaluate(`new Promise(resolve => { const check = () => document.querySelector('.mem-ending--end') ? resolve(true) : setTimeout(check, 50); check(); })`);
     expect(await page.evaluate(`({ rows: Number(document.querySelector('[aria-setsize]')?.getAttribute('aria-setsize') ?? 0), windowed: document.querySelector('[data-windowed]').dataset.windowed })`))
       .toEqual({ rows: PER_KIND * 3, windowed: 'true' });
+    // Jump down and back through unmeasured rows. A day starts at its heading and first record, clear of the pinned bar.
+    for (const mark of [3, 2]) {
+      const selector = `.mem-dayrail-mark:nth-child(${mark})`;
+      const position = await page.evaluate(`(() => {
+        const day = document.querySelector('${selector}').firstChild.textContent;
+        return 1 + Array.from({ length: ${PER_KIND * 3} }, (_, i) => new Date(${BASE} - i * ${SPACING_MS}))
+          .findIndex(date => date.toLocaleDateString('en', { month: 'short', day: 'numeric' }) === day);
+      })()`);
+      await clickAt(page, selector);
+      await settled(page);
+      expect(await page.evaluate(`(() => {
+        const row = document.querySelector('[aria-posinset="${position}"]');
+        const bar = document.querySelector('.mem-position-bar');
+        return {
+          headingClear: row.querySelector('h2').getBoundingClientRect().top >= bar.getBoundingClientRect().bottom,
+          titleVisible: row.querySelector('.mem-row-title').getBoundingClientRect().bottom <= document.querySelector('.mem-feed').getBoundingClientRect().bottom,
+          position: bar.querySelector('.mem-position-count').textContent,
+        };
+      })()`)).toEqual({ headingClear: true, titleVisible: true, position: `${position} of ${PER_KIND * 3} loaded` });
+    }
     await runCommands(page, '150 rows');
   } finally { page?.close(); await chrome?.close(); server.stop(true); }
 }, 180_000);
