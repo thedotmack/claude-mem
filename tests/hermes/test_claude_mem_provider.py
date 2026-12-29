@@ -295,6 +295,16 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(self.fake.requests[1]["body"]["last_assistant_message"], "first answer")
         self.assertEqual(self.fake.requests[2]["body"]["contentSessionId"], "sess-2")
 
+    def test_delayed_sync_after_switch_cannot_replace_the_current_answer(self):
+        self.provider.on_session_switch("sess-2")
+        self.provider.sync_turn("current prompt", "current answer", session_id="sess-2")
+        self.provider.sync_turn("late prompt", "late answer", session_id="sess-1")
+        self.provider.on_session_end([])
+        self.drain()
+        self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/summarize"])
+        self.assertEqual(self.fake.requests[0]["body"]["prompt"], "current prompt")
+        self.assertEqual(self.fake.requests[1]["body"]["last_assistant_message"], "current answer")
+
     def test_a_session_is_closed_once(self):
         self.provider.on_turn_start(1, "a prompt")
         self.provider.on_session_end([])
@@ -448,6 +458,23 @@ class SenderShutdownTest(unittest.TestCase):
             release.set()
             client.close(timeout=0.05)
             client._thread.join(1.0)
+
+    def test_full_queue_skips_tool_and_note_snapshots(self):
+        client = client_module.ClaudeMemClient(client_module.Config("http://localhost"), queue_size=1)
+        started, release = threading.Event(), threading.Event()
+        try:
+            client._enqueue(lambda: (started.set(), release.wait(3.0)))
+            self.assertTrue(started.wait(1.0))
+            client._enqueue(lambda: None)
+            with mock.patch.object(client_module, "text_of") as encode, \
+                    mock.patch.object(client_module.copy, "deepcopy") as snapshot:
+                client.record_tool("session", REPO, "terminal", {}, {"large": "result"})
+                client.save_note("session", REPO, "text", "title", {"large": "metadata"})
+                encode.assert_not_called()
+                snapshot.assert_not_called()
+        finally:
+            release.set()
+            client.close()
 
     def test_capture_after_completed_shutdown_is_not_accepted(self):
         fake = FakeClaudeMem()

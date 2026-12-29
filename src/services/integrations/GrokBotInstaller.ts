@@ -66,13 +66,21 @@ const GENERIC_DIRS = new Set([
   'box',
 ]);
 
+/**
+ * What a project slug leaves out of an agent's name. Letters of every script stay, or all agents named
+ * in Chinese or Persian would share one project. Accented Latin letters are still left out, so agents
+ * that already have a project keep it. scripts/grok-bot-session-inject.mjs has the same rule.
+ */
+const NOT_IN_SLUG = /(?:[^\p{L}\p{M}\p{Nd}]|(?![a-z])[\p{Script=Latin}\p{Script=Inherited}])+/gu;
+
 export function resolveGrokBotProject(name: string): string {
   const base = String(name ?? '').replace(/\/+$/, '').split('/').pop() || '';
-  const slug = base
+  const slug = [...base
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
+    .replace(NOT_IN_SLUG, '-')
+    .replace(/^-+|-+$/g, '')]
+    .slice(0, 40)
+    .join('');
   return 'cmem_work_' + (GENERIC_DIRS.has(slug) ? 'root' : slug);
 }
 

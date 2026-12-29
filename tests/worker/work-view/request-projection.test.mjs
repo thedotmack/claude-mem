@@ -139,6 +139,19 @@ test('an abbreviation does not end the title of an ask', () => {
   assert.equal(humanRequestTitle('fix the login. then add tests'), 'fix the login.');
 });
 
+test('a Chinese or Japanese sentence ends the title of an ask', () => {
+  for (const [ask, expected] of [
+    ['修复登录页面的错误。然后把它部署到生产环境。', '修复登录页面的错误。'],
+    ['为什么测试会失败？请检查日志。', '为什么测试会失败？'],
+    ['ログイン画面を直して！！そのあとテストを追加して。', 'ログイン画面を直して！！'],
+    ['把按钮改成“保存。”然后运行测试', '把按钮改成“保存。”然后运行测试'],
+    ['把按钮改成"保存。"然后运行测试', '把按钮改成"保存。"然后运行测试'],
+    ['把标题改成《你好！》然后运行测试', '把标题改成《你好！》然后运行测试'],
+    ['修复(见上文。)的错误', '修复(见上文。)的错误'],
+    ['修复 `a。b` 的解析。然后添加测试。', '修复 a。b 的解析。'],
+  ]) assert.equal(humanRequestTitle(ask), expected);
+});
+
 test('punctuation inside inline code does not end the title of an ask', () => {
   for (const [ask, expected] of [
     ['Fix `git add .; git commit` handling in work-product.mjs.', 'Fix git add .; git commit handling in work-product.mjs.'],

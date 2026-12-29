@@ -41,6 +41,12 @@ describe('a cleaned story', () => {
     const { out } = shared('cleaned', d => d.cards[0].text.forEach((p: any) => { if (p.kind) p.on = false; }));
     expect(out.cards[0].text).toBe('You and your friend Theo have two songs.');
   });
+  it('takes out phone numbers from any country', () => {
+    const told = (text: string) => shared('cleaned', undefined, { ...STORY, cards: [{ look: 'drum kit', when: '2005', text }] }).out.cards[0].text;
+    for (const number of ['+44 20 7946 0958', '+44 (0)20 7946 0958', '+33 6 12 34 56 78', '+49 30 901820', '+91 98765 43210', '+1 (212) 555-0123', '212-555-0123']) expect(told(`Call ${number} after lunch.`)).toBe('Call a phone number after lunch.');
+    expect(told('You called +44 20 7946 0958. 2 friends came.')).toBe('You called a phone number. 2 friends came.');
+    for (const text of ['You were +5 at the turn.', 'It was +12.5 degrees.', 'You won 3+4 points.']) expect(told(text)).toBe(text);
+  });
   it('turns 24-hour and 12-hour times into the right part of day', () => {
     const told = (text: string) => shared('cleaned', undefined, { ...STORY, cards: [{ look: 'drum kit', when: '2005', text }] }).out.cards[0].text;
     expect(told('We met at 00:30.')).toBe('We met in the middle of the night.');
@@ -85,7 +91,20 @@ describe('a story as it is', () => {
     const told = (text: string) => JSON.stringify(shared('as-is', undefined, { ...STORY, cards: [{ look: 'drum kit', when: '2005', text }] }).out.cards);
     expect(told('Two songs. The password is swordfish.')).not.toContain('swordfish');
     expect(told('Two songs. Password: swordfish')).not.toContain('swordfish');
+    const cleanedColon = told('Two songs. My password is: cobalt. Next.');
+    expect(cleanedColon).not.toContain('cobalt');
+    expect(cleanedColon).toContain('Two songs. Next.');
+    expect(told('Two songs. Her password was: maple.')).not.toContain('maple');
+    expect(told('Two songs. Passcode is: openup.')).not.toContain('openup');
+    expect(told('Two songs. My password is: "swordfish".')).not.toContain('swordfish');
+    expect(told("Two songs. My password is: 'cobalt'.")).not.toContain('cobalt');
+    expect(told('Two songs. My password is=cobalt.')).not.toContain('cobalt');
+    expect(told('Two songs. My password is = cobalt.')).not.toContain('cobalt');
+    expect(shared('as-is', undefined, { ...STORY, cards: [{ look: 'drum kit', when: '2005', text: 'Two songs.' }], thanks: { before: 'Password is: cobalt ', name: 'Theo', after: '' } }).out).not.toHaveProperty('thanks');
+    expect(told('My password is : ')).toContain('password is:');
+    expect(told('My password is = ')).toContain('password is =');
     expect(told('The password was changed twice.')).toContain('changed twice');
+    expect(told('The password is wrong again.')).toContain('wrong again');
     expect(told('Someone drops the pin.')).toContain('drops the pin');
   });
 });

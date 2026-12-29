@@ -3,7 +3,7 @@ import { ParsedObservation } from '../../sdk/parser.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
-import { escapeMarkdownV2, postTelegramMessage } from './telegram-transport.js';
+import { escapeMarkdownV2, escapeMarkdownV2Code, postTelegramMessage } from './telegram-transport.js';
 
 export interface TelegramNotifyInput {
   observations: ParsedObservation[];
@@ -36,7 +36,7 @@ function formatMessage(
   const type = escapeMarkdownV2(obs.type);
   const title = escapeMarkdownV2(obs.title ?? '');
   const subtitle = escapeMarkdownV2(obs.subtitle ?? '');
-  const projectEscaped = escapeMarkdownV2(project);
+  const projectEscaped = escapeMarkdownV2Code(project);
   const idEscaped = escapeMarkdownV2(String(observationId));
   return `${emoji} *${type}* — ${title}\n${subtitle}\nProject: \`${projectEscaped}\` · obs \\#${idEscaped}`;
 }

@@ -613,6 +613,28 @@ describe("Observation I/O event handlers", () => {
     assert.equal(searched(), "/api/search/observations?query=port%204019&limit=3");
   });
 
+  it("claude-mem-timeline binds a single trailing depth to depth_before and preserves numeric queries", async () => {
+    const { api, getCommand } = createMockApi({ workerPort });
+    claudeMemPlugin(api);
+    const handler = getCommand("claude-mem-timeline").handler;
+    const ctx = (args: string) => ({ args, channel: "telegram", isAuthorizedSender: true, commandBody: "", config: {} });
+    const requested = () => receivedRequests.filter((r) => r.url.startsWith("/api/timeline/by-query")).at(-1)!.url;
+
+    for (const [args, expectedQuery, expectedUrl] of [
+      ["jwt", "jwt", "/api/timeline/by-query?query=jwt&depth_before=5&depth_after=5"],
+      ["4019", "4019", "/api/timeline/by-query?query=4019&depth_before=5&depth_after=5"],
+      ["jwt 10", "jwt", "/api/timeline/by-query?query=jwt&depth_before=10&depth_after=5"],
+      ["fix auth 8", "fix auth", "/api/timeline/by-query?query=fix+auth&depth_before=8&depth_after=5"],
+      ["4019 10", "4019", "/api/timeline/by-query?query=4019&depth_before=10&depth_after=5"],
+      ["jwt 3 7", "jwt", "/api/timeline/by-query?query=jwt&depth_before=3&depth_after=7"],
+      ["fix auth 3 7", "fix auth", "/api/timeline/by-query?query=fix+auth&depth_before=3&depth_after=7"],
+    ] as const) {
+      const result = await handler(ctx(args));
+      assert.equal(requested(), expectedUrl, args);
+      assert.ok(result.startsWith(`Claude-Mem Timeline: "${expectedQuery}"`), result);
+    }
+  });
+
   it("claude_mem_status reports unreachable when worker is down", async () => {
     const { api, getCommand } = createMockApi({ workerPort: await unusedPort() });
     claudeMemPlugin(api);

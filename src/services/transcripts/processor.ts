@@ -285,6 +285,9 @@ export class TranscriptEventProcessor {
     sessionIdOverride?: string | null,
     file?: TranscriptFileContext
   ): Promise<void> {
+    // The watcher remembers task_started across restarts. A matching terminal
+    // record clears this ID in skipCodexImport before the schema dispatches it.
+    const activeTaskId = file?.codexTaskId;
     if (file) this.registerFileContext(file);
     if (file && schema.name === 'codex') {
       if (file.codexForkStarted === false) {
@@ -296,7 +299,7 @@ export class TranscriptEventProcessor {
     }
     for (const event of schema.events) {
       if (!matchesRule(entry, event.match, schema)) continue;
-      await this.handleEvent(entry, watch, schema, event, sessionIdOverride ?? undefined, file);
+      await this.handleEvent(entry, watch, schema, event, sessionIdOverride ?? undefined, file, { activeTaskId });
     }
   }
 
@@ -361,7 +364,7 @@ export class TranscriptEventProcessor {
   ): Promise<void> {
     for (const event of schema.events) {
       if (event.action !== 'session_context' || !matchesRule(entry, event.match, schema)) continue;
-      await this.handleEvent(entry, watch, schema, event, sessionIdOverride ?? undefined, file, true);
+      await this.handleEvent(entry, watch, schema, event, sessionIdOverride ?? undefined, file, { priming: true });
     }
   }
 
@@ -419,7 +422,7 @@ export class TranscriptEventProcessor {
     event: SchemaEvent,
     sessionIdOverride?: string,
     file?: TranscriptFileContext,
-    priming = false
+    { priming, activeTaskId }: { priming?: boolean; activeTaskId?: string | null } = {}
   ): Promise<void> {
     const fallbackId = file?.sessionId ?? sessionIdOverride;
     const sessionId = this.resolveSessionId(entry, watch, schema, event, fallbackId);
@@ -437,11 +440,14 @@ export class TranscriptEventProcessor {
     const codex = schema.name === 'codex';
     if (codex && (event.action === 'session_context' || event.action === 'session_end')) {
       const turnId = getValueByPath(entry, 'payload.turn_id');
-      if (typeof turnId === 'string' && turnId && turnId !== session.codexTurnId) {
-        // A late completion must not summarize or clear the active turn.
-        if (event.action === 'session_end' && session.codexTurnId) return;
-        if (event.action === 'session_context') session.lastAssistantMessage = undefined;
-        session.codexTurnId = turnId;
+      if (typeof turnId === 'string' && turnId) {
+        if (event.action === 'session_end') {
+          const current = activeTaskId ?? session.codexTurnId;
+          if (current && turnId !== current) return;
+        } else if (turnId !== session.codexTurnId) {
+          session.lastAssistantMessage = undefined;
+          session.codexTurnId = turnId;
+        }
       }
     }
     if (file) {

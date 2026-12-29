@@ -8,6 +8,7 @@ import { GIT_PROBE_TIMEOUT_MS } from '../shared/git-probe-timeout.js';
 import { CLAUDE_CONFIG_DIR, USER_SETTINGS_PATH } from '../shared/paths.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
 import { logger } from './logger.js';
+import { locateGitRepository } from './git-head.js';
 import { detectWorktree, type WorktreeInfo } from './worktree.js';
 import { matchProjectEnvironment, parseProjectEnvironments, type ProjectEnvironment } from './project-environments.js';
 
@@ -366,19 +367,30 @@ function deriveRemoteProject(repoRoot: string): RemoteProjectKeys | null {
   }
 }
 
-/**
- * One `git remote get-url` per repository per process: this runs on the hook
- * and ingest hot path, and a repository's origin rarely changes.
- */
-const remoteKeysByRepoRoot = new Map<string, RemoteProjectKeys | null>();
+// A running worker can see an origin added, changed or removed. Git replaces
+// the config file on write, so even a same-size edit can change its inode.
+function gitConfigStamp(repoRoot: string): string | null {
+  try {
+    const repo = locateGitRepository(repoRoot);
+    if (!repo) return null;
+    const { ino, mtimeMs, size } = statSync(path.join(repo.commonDir, 'config'));
+    return `${ino}:${mtimeMs}:${size}`;
+  } catch {
+    return null;
+  }
+}
+
+// Run git remote get-url once per checkout while its config is unchanged.
+const remoteKeysByRepoRoot = new Map<string, { stamp: string | null; keys: RemoteProjectKeys | null }>();
 
 function gitRemoteProject(repoRoot: string): RemoteProjectKeys | null {
   if (!useGitRemoteProjectNames()) return null;
-  if (!remoteKeysByRepoRoot.has(repoRoot)) {
-    const keys = deriveRemoteProject(repoRoot);
-    if (!gitTimeouts.has(repoRoot)) remoteKeysByRepoRoot.set(repoRoot, keys);
-  }
-  return remoteKeysByRepoRoot.get(repoRoot) ?? null;
+  const stamp = gitConfigStamp(repoRoot);
+  const cached = remoteKeysByRepoRoot.get(repoRoot);
+  if (cached && cached.stamp === stamp) return cached.keys;
+  const keys = deriveRemoteProject(repoRoot);
+  if (!gitTimeouts.has(repoRoot)) remoteKeysByRepoRoot.set(repoRoot, { stamp, keys });
+  return keys;
 }
 
 export function getProjectName(

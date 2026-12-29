@@ -211,16 +211,30 @@ export interface DevToolsPage {
 
 /** Connects to the page Chrome opened at `pageUrl`; Chrome must have been launched with `remoteDebugging`. */
 export async function connectToPage(chrome: OwnedChrome, pageUrl: string): Promise<DevToolsPage> {
-  const deadline = Date.now() + 10000;
+  const startup = AbortSignal.timeout(10_000);
   const portFile = join(chrome.profileDirectory, 'DevToolsActivePort');
   let port = '';
-  while (!/^\d+$/.test(port)) {
-    if (Date.now() > deadline) throw new Error('Owned browser did not start');
-    if (existsSync(portFile)) port = readFileSync(portFile, 'utf8').split('\n')[0];
-    if (!/^\d+$/.test(port)) await Bun.sleep(10);
+  let target: { webSocketDebuggerUrl: string } | undefined;
+  // Chrome can publish its port before /json/list contains our page. Both share the startup deadline.
+  while (!startup.aborted) {
+    if (!port && existsSync(portFile)) {
+      const line = readFileSync(portFile, 'utf8').split('\n')[0];
+      if (/^\d+$/.test(line)) port = line;
+    }
+    if (port) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: startup });
+        const targets = await response.json();
+        target = targets.find((entry: any) => entry.type === 'page' && entry.url === pageUrl);
+        if (target) break;
+      } catch (error) {
+        if (!startup.aborted) throw error;
+        break;
+      }
+    }
+    await Bun.sleep(10);
   }
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const target = targets.find((entry: any) => entry.type === 'page' && entry.url === pageUrl);
+  if (!port) throw new Error('Owned browser did not start');
   if (!target) throw new Error('Owned browser page was not found');
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise<void>((resolveOpen, rejectOpen) => {

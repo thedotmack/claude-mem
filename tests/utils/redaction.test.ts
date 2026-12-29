@@ -94,6 +94,19 @@ describe('redactSensitive built-in patterns', () => {
     }
   });
 
+  it('redacts a GitHub App installation token in its JWT form, and leaves short names alone', () => {
+    const token = 'gh' + 's_1234567_' + 'ey' + 'J' + 'hbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9' + '.' + 'ey' + 'J' + 'aB3_'.repeat(30) + '.' + 'cD5-'.repeat(85) + 'cD';
+    const marker = "<redacted type='github_pat'/>";
+    for (const [input, expected] of [
+      [`GITHUB_TOKEN=${token} tail`, `GITHUB_TOKEN=${marker} tail`],
+      [`{"token":"${token}"}`, `{"token":"${marker}"}`],
+      [`The token is ${token}. It expires.`, `The token is ${marker}. It expires.`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    expect(redactSensitive('ghs_token_expires_at', cfg).redacted).toBe('ghs_token_expires_at');
+  });
+
   // Slack also issues app-level tokens (`xapp-`, Socket Mode) and refresh
   // tokens (`xoxe-`, token rotation); both grant access like a bot token.
   it.each([
@@ -104,6 +117,20 @@ describe('redactSensitive built-in patterns', () => {
     expect(result.redacted).toContain("<redacted type='slack_token'/>");
     expect(result.redacted).not.toMatch(/x(?:app|oxe)-1-/);
     expect(Object.keys(result.counts)).toEqual(['slack_token']);
+  });
+
+  it('redacts the token and the cookie of a Slack browser session', () => {
+    const token = 'xo' + 'xc-123456789012-123456789012-1234567890123-' + '0a1b2c3d'.repeat(8);
+    const cookie = 'xo' + 'xd-' + 'Qm9iMTIz'.repeat(8) + '%2B' + 'aB3/'.repeat(8) + '%3D';
+    const marker = "<redacted type='slack_token'/>";
+    for (const [input, expected] of [
+      [`SLACK_MCP_XOXC_TOKEN=${token} tail`, `SLACK_MCP_XOXC_TOKEN=${marker} tail`],
+      [`SLACK_MCP_XOXD_TOKEN=${cookie} tail`, `SLACK_MCP_XOXD_TOKEN=${marker} tail`],
+      [`{"xoxc":"${token}","xoxd":"${cookie}"}`, `{"xoxc":"${marker}","xoxd":"${marker}"}`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['xoxc-token', 'xoxd-cookie']) expect(redactSensitive(text, cfg).redacted).toBe(text);
   });
 
   it('redacts a Telegram bot token on its own and in a Bot API URL', () => {
@@ -897,6 +924,19 @@ describe('redactSensitive built-in patterns', () => {
     expect(redactSensitive('GOCSPX-your-client-secret', cfg).redacted).toBe('GOCSPX-your-client-secret');
   });
 
+  it('redacts Gemini auth keys, and leaves short text alone', () => {
+    const key = 'AQ' + '.Ab8RN6' + 'Kx9_mP-2'.repeat(5) + 'aB3d';
+    const marker = "<redacted type='google_api_key'/>";
+    for (const [input, expected] of [
+      [`GEMINI_API_KEY=${key} tail`, `GEMINI_API_KEY=${marker} tail`],
+      [`curl -H "x-goog-api-key: ${key}" https://generativelanguage.googleapis.com/v1beta/models`, `curl -H "x-goog-api-key: ${marker}" https://generativelanguage.googleapis.com/v1beta/models`],
+      [`new GoogleGenAI({ apiKey: '${key}' })`, `new GoogleGenAI({ apiKey: '${marker}' })`],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['AQ.Abstract', 'FAQ.About_the_project']) expect(redactSensitive(text, cfg).redacted).toBe(text);
+  });
+
   it('redacts Duffel API tokens, and leaves key names and placeholders alone', () => {
     const token = 'duf' + 'fel_test_' + 'aBcDeFgHiJkLmNoPqRsTuV' + 'wXyZ0123456789_-aBcDe';
     const marker = "<redacted type='duffel_token'/>";
@@ -909,6 +949,39 @@ describe('redactSensitive built-in patterns', () => {
       expect(redactSensitive(input, cfg).redacted).toBe(expected);
     }
     for (const text of ['duf' + 'fel_token: string', 'duf' + 'fel_example123', token + 'extra']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts Mapbox secret and temporary tokens, and leaves public tokens and look-alikes alone', () => {
+    const payload = 'eyJ1IjoiamFuZWRvZSIsImEiOiJjbHgxMjNhYmMwMDAwMDBxcjF6Z3d4eXp6In0';
+    const token = 'sk' + '.' + payload + '.' + 'AbCdEfGhIjKlMnOpQrStUv';
+    const marker = "<redacted type='mapbox_token'/>";
+    for (const [input, expected] of [
+      [`MAPBOX_ACCESS_TOKEN=${token} tail`, `MAPBOX_ACCESS_TOKEN=${marker} tail`],
+      [`mapboxgl.accessToken = '${token}';`, `mapboxgl.accessToken = '${marker}';`],
+      [`https://api.mapbox.com/tokens/v2/jane?access_token=${token}`, `https://api.mapbox.com/tokens/v2/jane?access_token=${marker}`],
+      [JSON.stringify({ stdout: `${token.replace('sk.', 'tk.')}\n` }), JSON.stringify({ stdout: `${marker}\n` })],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['pk' + '.' + payload + '.' + 'AbCdEfGhIjKlMnOpQrStUv', 'sk' + '.eyJ' + 'short.sig', 'task.eyJ' + 'a'.repeat(40) + '.' + 'b'.repeat(22)]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
+  it('redacts Mailgun private API keys, and leaves key names and look-alikes alone', () => {
+    const key = 'ke' + 'y-' + '0f3a9c4e8b7d2a6f' + '1e5c9b3d7a1f4e8c';
+    const marker = "<redacted type='mailgun_key'/>";
+    for (const [input, expected] of [
+      [`MAILGUN_API_KEY=${key} tail`, `MAILGUN_API_KEY=${marker} tail`],
+      [`curl -s --user 'api:${key}' https://api.mailgun.net/v3/example.com/messages`, `curl -s --user 'api:${marker}' https://api.mailgun.net/v3/example.com/messages`],
+      [`mailgun.client({ username: 'api', key: '${key}' })`, `mailgun.client({ username: 'api', key: '${marker}' })`],
+      [JSON.stringify({ stdout: `${key}\n` }), JSON.stringify({ stdout: `${marker}\n` })],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    for (const text of ['primary-key-' + 'a'.repeat(20), 'ke' + 'y-' + 'A'.repeat(32), 'ke' + 'y-' + 'a'.repeat(31), key + 'f', 'monkey-' + 'a'.repeat(32)]) {
       expect(redactSensitive(text, cfg).redacted).toBe(text);
     }
   });
@@ -2084,6 +2157,8 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
     { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
     { name: 'duffel_token', input: 'duf' + 'fel_live_' + 'a'.repeat(43) },
+    { name: 'mapbox_token', input: 'sk' + '.eyJ' + 'a'.repeat(40) + '.' + 'b'.repeat(22) },
+    { name: 'mailgun_key', input: 'ke' + 'y-' + 'a'.repeat(32) },
     { name: 'gitlab_token', input: 'glpat-' + 'a'.repeat(24) + ' glrt-' + 'b'.repeat(24) },
     { name: 'huggingface_token', input: 'hf_' + 'a'.repeat(32) },
     { name: 'apify_token', input: 'apify' + '_api_' + 'a'.repeat(36) },

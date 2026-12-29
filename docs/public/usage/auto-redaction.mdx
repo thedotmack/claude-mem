@@ -46,11 +46,11 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `aws_session_token` | 100+ char base64 anchored to `AWS_SESSION_TOKEN=…`, `aws_session_token = …`, JSON `"SessionToken": "…"` or the argument after the key name (temporary STS/SSO credentials) |
 | `azure_connection_key` | The key in an Azure connection string: `AccountKey=…` (Storage, Cosmos DB) and `SharedAccessKey=…` (Service Bus, Event Hubs, IoT Hub) |
 | `readme_key` | `rdme_…` ReadMe API keys (70 lowercase alphanumerics) |
-| `github_pat` | `ghp_…`, `gho_…`, `ghu_…`, `ghs_…`, `ghr_…`, `github_pat_…` |
+| `github_pat` | `ghp_…`, `gho_…`, `ghu_…`, `ghs_…` (short and JWT form), `ghr_…`, `github_pat_…` |
 | `openai_key` | `sk-…` (≥20 chars) |
 | `resend_key` | `re_…` Resend API keys (8 chars + `_` + 24 chars) |
 | `anthropic_key` | `sk-ant-…` (≥20 chars) |
-| `slack_token` | `xoxb-…`, `xoxp-…`, `xoxa-…`, `xoxr-…`, `xoxs-…`, `xoxe-…` (refresh), `xapp-…` (app-level) |
+| `slack_token` | `xoxb-…`, `xoxp-…`, `xoxa-…`, `xoxr-…`, `xoxs-…`, `xoxe-…` (refresh), `xapp-…` (app-level), `xoxc-…` and `xoxd-…` (browser session) |
 | `sourcegraph_token` | `sgp_…` Sourcegraph access tokens (40 hex chars, with or without an instance part) and `slk_…` Cody keys (64 hex chars) |
 | `telegram_bot_token` | `<bot id>:A…` Telegram bot tokens (35 characters after the colon), bare or inside an `api.telegram.org/bot<token>/…` URL |
 | `jwt` | `eyJ…[.]eyJ…[.]…` three-segment tokens |
@@ -59,11 +59,13 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `stripe_key` | `sk_live_…`, `pk_live_…`, `rk_test_…`, `whsec_…` |
 | `shippo_token` | `shippo_live_…` and `shippo_test_…` Shippo API tokens (40 hex chars) |
 | `square_token` | `EAAA…` (60 trailing chars) and `sq0atp-…` Square access tokens, and `sq0csp-…` / `sq0csb-…` application secrets |
-| `google_api_key` | `AIza…` (35 trailing chars) |
+| `google_api_key` | `AIza…` (35 trailing chars), `AQ.Ab…` (Gemini auth keys) |
 | `pinecone_key` | `pcsk_…` Pinecone API keys (5-6 chars + `_` + 63 chars) |
 | `google_oauth_token` | `ya29.…` Google OAuth access tokens, including the `ya29.c.…` metadata-server form (≥20 trailing chars) |
 | `google_oauth_secret` | `GOCSPX-…` Google OAuth client secrets (28 trailing chars) |
 | `duffel_token` | `duffel_test_…` and `duffel_live_…` Duffel API tokens (43 trailing chars) |
+| `mapbox_token` | `sk.eyJ…` secret and `tk.eyJ…` temporary Mapbox access tokens (a base64url payload, `.`, and a signature). `pk.…` public tokens are meant for browsers and are left alone |
+| `mailgun_key` | `key-…` Mailgun private API keys (32 lowercase hex chars) |
 | `gitlab_token` | `glpat-…`, `gldt-…` and `glrt-…` GitLab personal, project, group, deploy and runner access tokens, and the other prefixes GitLab documents, such as `glcbt-…` CI/CD job and `glptt-…` trigger tokens (≥20 chars, routable `.`-segments included) |
 | `huggingface_token` | `hf_…` Hugging Face access tokens |
 | `apify_token` | `apify_api_…` Apify API tokens (36 trailing chars) |

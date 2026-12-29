@@ -36,14 +36,15 @@ export function* codexRolloutItems(lines: string[]) {
     const item = record?.payload;
     if (!item || typeof item !== 'object') continue;
     const event = record.type === 'event_msg' ? item.type : undefined;
+    if (forkThread) {
+      // A copied parent can have its own fork header and settings.
+      if (event === 'thread_settings_applied' && item.thread_id === forkThread) forkThread = undefined;
+      continue;
+    }
     if (record.type === 'session_meta') {
       if (item.forked_from_id && typeof item.id === 'string') forkThread = item.id;
       reset();
       yield { boundary: true } as const;
-      continue;
-    }
-    if (forkThread) {
-      if (event === 'thread_settings_applied' && item.thread_id === forkThread) forkThread = undefined;
       continue;
     }
     const id = typeof item.turn_id === 'string' && item.turn_id.trim() ? item.turn_id : undefined;

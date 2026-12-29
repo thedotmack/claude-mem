@@ -6,10 +6,11 @@ import { buildRules } from './my-rules.mjs';
 import { buildFocusAreas, placeRequests } from './my-focus.mjs';
 import { isWorkProductField, productsFromFields, readProductRecords } from './work-product.mjs';
 import { agentStopFor, readAgentStops } from './agent-lifecycle.mjs';
-import { withDerivedProjects } from './session-project.mjs';
+import { projectRoot, withDerivedProjects } from './session-project.mjs';
 import { observationMediaFromMetadata } from '../media/feed.js';
 import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { appliedLabel, workStateItems } from './work-state-labels.mjs';
+import { closeByIdFields, isClosedWorkStateStatus } from './work-state-status.mjs';
 import { GROK_BUILD_PLATFORM_SOURCE } from '../../shared/platform-source.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 const PROJECT_KEY = (value) => String(value ?? '').replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -91,16 +92,16 @@ export const REQUEST_WINDOW_MS = 14 * 86400000;
 export function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100, workCallLimit = 5000, requestSessionLimit = 600, workState, ledger = null, now = Date.now() } = {}) {
   const recentWorkTimes = workState?.lists.flatMap((list) => [list.stateUpdatedAtEpoch, ...list.tasks.map((task) => task.updatedAtEpoch)]).filter(Boolean).sort((a, b) => b - a).slice(0, 240);
   const workSinceEpoch = recentWorkTimes?.length ? recentWorkTimes.at(-1) - 5000 : 0;
-  const calls = safeRead(database, `SELECT id, project, platform_source, agent_id, agent_type, session_db_id, memory_session_id, content_session_id, prompt_number, tool_input, created_at_epoch
+  const createdMs = asMs('created_at_epoch');
+  const calls = safeRead(database, `SELECT id, project, platform_source, agent_id, agent_type, session_db_id, memory_session_id, content_session_id, prompt_number, tool_input, ${createdMs} AS created_at_epoch
     FROM tool_uses WHERE tool_name IN (SELECT DISTINCT tool_name FROM tool_uses WHERE tool_name LIKE '%work_state_write%')
-    AND created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [workSinceEpoch, workCallLimit]);
+    AND ${createdMs} >= ? ORDER BY id DESC LIMIT ?`, [workSinceEpoch, workCallLimit]);
   // No migration adds observations.content_session_id; only databases from older releases have it. Selecting it on a
   // fresh database would make safeRead return no observations at all, so a database without it reads NULL there, the
   // same as a row whose column is empty.
   const observationContentSession = safeRead(database, 'PRAGMA table_info(observations)').some((column) => column.name === 'content_session_id')
     ? 'content_session_id' : 'NULL AS content_session_id';
   // Match the viewer's created_ms indexes before limiting either history.
-  const createdMs = asMs('created_at_epoch');
   const observations = safeRead(database, `SELECT id, project, memory_session_id, ${observationContentSession}, agent_id, agent_type, prompt_number, title, subtitle, type, ${createdMs} AS created_at_epoch
     FROM observations ORDER BY created_at_epoch DESC, id DESC LIMIT ?`, [observationLimit]);
   // Image refs come from their own read: safeRead turns a missing column into no rows, so a database without
@@ -238,7 +239,7 @@ function launchRequest(launch) {
 
 export const DEFAULT_RECENT_ACTIVITY_MS = 15 * 60 * 1000;
 
-export function buildAgentView(state, records, { now = Date.now(), workLimit = 240, activityLimit = 160, recentMs = DEFAULT_RECENT_ACTIVITY_MS, titleCache = {}, ledger = null, onProductFile = null, workStateLabels = null, localFiles = true, getProjectRoot } = {}) {
+export function buildAgentView(state, records, { now = Date.now(), workLimit = 240, activityLimit = 160, recentMs = DEFAULT_RECENT_ACTIVITY_MS, titleCache = {}, ledger = null, onProductFile = null, workStateLabels = null, localFiles = true, getProjectRoot = projectRoot } = {}) {
   const { calls = [], observations = [], summaries = [], sessions = [], prompts = [], agentLaunches = [], agentToolActivity = [] } = records;
   const launchHistory = new Map();
   const launches = readAgentLaunches(agentLaunches, launchHistory);
@@ -307,13 +308,24 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     if (!summaryByKey.has(key)) summaryByKey.set(key, summary);
   }
   const callsByKey = new Map();
+  // A worktree's close of its parent checkout's item is stored under the parent (workStateWriteKeys).
+  const worktreeClosesByKey = new Map();
+  const addCall = (index, key, call) => {
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(call);
+  };
   for (const call of calls) {
     let input;
     try { input = JSON.parse(call.tool_input); } catch { continue; }
     if (!input?.list || !input.fields || typeof input.fields !== 'object' || Array.isArray(input.fields)) continue;
-    const key = callKey(call.project, input.list, input.fields);
-    if (!callsByKey.has(key)) callsByKey.set(key, []);
-    callsByKey.get(key).push(call);
+    // A close by id is stored under its target's task name. The route refuses an id from another list, or one that
+    // does not fit a task name passed with it.
+    const { close_task_id: closeId, ...rest } = input.fields;
+    const target = eventsById.get(closeId);
+    if (closeId !== undefined && (target?.listName !== input.list || String(rest.task ?? target.task) !== target.task)) continue;
+    const fields = closeId === undefined ? rest : closeByIdFields(rest, target.task);
+    addCall(callsByKey, callKey(call.project, input.list, fields), call);
+    if (String(fields.task ?? '') !== '' && isClosedWorkStateStatus(fields.status)) addCall(worktreeClosesByKey, callKey(getProjectRoot(call.project), input.list, fields), call);
   }
   const groups = new Map();
   const activity = [];
@@ -373,8 +385,10 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
   const candidates = workStateItems(state).sort((a, b) => b.updatedAtEpoch - a.updatedAtEpoch).slice(0, workLimit);
 
   function uniqueCall(event) {
-    const matches = (callsByKey.get(callKey(event.originProject ?? event.project, event.listName, event.fields)) ?? [])
-      .filter((call) => Math.abs(call.created_at_epoch - event.atEpoch) <= 5000);
+    const key = callKey(event.originProject ?? event.project, event.listName, event.fields);
+    const near = (index) => (index.get(key) ?? []).filter((call) => Math.abs(call.created_at_epoch - event.atEpoch) <= 5000);
+    const own = near(callsByKey);
+    const matches = own.length > 0 ? own : near(worktreeClosesByKey);
     // Repeated identical writes are deliberately left unlinked when ambiguous.
     return matches.length === 1 ? matches[0] : records.sharedAttributions?.get(event.id) ?? null;
   }

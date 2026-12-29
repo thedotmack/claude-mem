@@ -299,10 +299,10 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)(?:[sprk]k_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{32,})\b/g, // Stripe-style keys and webhook signing secrets
   /(?<=\\[nrt]|\b)shippo_(?:live|test)_[a-fA-F0-9]{40}(?!\w)/g, // Shippo API tokens
   /(?<=\\[nrt]|\b)(?<![+/])EAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|(?<=\\[nrt]|\b)sq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g, // Square access tokens and application secrets
-  /(?<=\\[nrt]|\b)gh[pousr]_[A-Za-z0-9]{20,}\b/g,                              // GitHub tokens
+  /(?<=\\[nrt]|\b)(?:gh[pousr]_[A-Za-z0-9]{20,}\b|ghs_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-])/g,                              // GitHub tokens
   /(?<=\\[nrt]|\b)github_pat_[A-Za-z0-9_]{20,}\b/g,                             // GitHub fine-grained PATs
   /(?<=\\[nrt]|\b)glpat-[A-Za-z0-9_-]{20,}\b/g,                                 // GitLab PATs
-  /(?<=\\[nrt]|\b)(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g,              // Slack tokens, incl. refresh (xoxe-) and app-level (xapp-)
+  /(?<=\\[nrt]|\b)(?:(?:xox[abceprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)|xoxd-[A-Za-z0-9%+\/=_-]{10,})/g,              // Slack tokens, incl. refresh (xoxe-), app-level (xapp-) and browser session (xoxc-, xoxd-)
   /(?<=\\[nrt]|\b)(?:sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|slk_[a-f0-9]{64})(?!\w)/g, // Sourcegraph access tokens and Cody keys
   /(?<=\\[nrt]|\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g,              // Telegram bot tokens, bare or in api.telegram.org/bot<token>/ URLs
   /(?<=\\[nrt]|\b)(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b/g, // AWS access key ids
@@ -311,7 +311,7 @@ const SECRET_PATTERNS = [
   /(?<=(?:aws_session_token|SessionToken)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])/gi, // AWS session tokens
   /(?<=(?:AccountKey|SharedAccessKey)(?:\\{0,3}["'])?\s{0,8}[=:]\s{0,8}(?:\\{0,3}["'])?)(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])/gi, // keys in Azure connection strings
   /(?<=\\[nrt]|\b)rdme_[a-z0-9]{70}(?!\w)/g, // ReadMe API keys
-  /(?<=\\[nrt]|\b)AIza[0-9A-Za-z_-]{35}\b/g,                                    // Google API keys
+  /(?<=\\[nrt]|\b)(?:AIza[0-9A-Za-z_-]{35}\b|AQ\.Ab[0-9A-Za-z_-]{40,})/g,                                    // Google API keys
   /(?<=\\[nrt]|\b)pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g,                // Pinecone API keys
   /(?<=\\[nrt]|\b)npm_[A-Za-z0-9]{36}\b/g,                                      // npm tokens
   // Vendor provider keys, matching the worker's redaction set
@@ -337,6 +337,8 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)ya29\.(?:c\.)?[A-Za-z0-9_-]{20,}(?!\w)/g,                     // Google OAuth access tokens
   /(?<=\\[nrt]|\b)GOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g, // Google OAuth client secrets
   /(?<=\\[nrt]|\b)duffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g, // Duffel API tokens
+  /(?<=\\[nrt]|\b)(?:sk|tk)\.eyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}(?![\w.-])/g, // Mapbox secret and temporary tokens
+  /(?<=\\[nrt]|\b)key-[0-9a-f]{32}(?![\w-])/g, // Mailgun private API keys
   /(?<=\\[nrt]|\b)gl(?:dt|rtr?|cbt|jsrt|ptt|ft|imt|agent|wt|soat|ffct|hcat|oas)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*(?!\w)/g, // GitLab deploy, runner, CI job and other tokens (glpat- is above)
   /(?<=\\[nrt]|\b)hf_[A-Za-z0-9]{30,}\b/g,                                      // Hugging Face tokens
   /(?<=\\[nrt]|\b)apify_api_[A-Za-z0-9]{36}(?!\w)/g,                          // Apify API tokens
@@ -1301,7 +1303,7 @@ async function onSessionEnd(input) {
 async function cliSearch(args) {
   const limitIx = args.indexOf('--limit');
   const limit = limitIx > -1 ? Number(args[limitIx + 1]) || 20 : 20;
-  const query = args.filter((a, i) => a !== '--limit' && i !== limitIx + 1).join(' ').trim();
+  const query = args.filter((a, i) => limitIx === -1 || (i !== limitIx && i !== limitIx + 1)).join(' ').trim();
   if (!CFG.apiKey) { console.log('claude-mem: no API key configured (config.json apiKey or CMEM_API_KEY).'); return; }
   if (!query) { console.log('usage: cmem-hook.mjs search "query" [--limit N]'); return; }
   const text = await mcpSearch(query, limit);

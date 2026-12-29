@@ -113,7 +113,7 @@ async function exists(p) {
 }
 
 async function read() {
-  return (await readFile(FILE, "utf8")).toString();
+  return (await readFile(FILE, "utf8")).replaceAll("\r\n", "\n");
 }
 
 // Atomic lock via mkdir (fails if the dir already exists). Retries with a

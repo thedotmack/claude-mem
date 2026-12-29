@@ -237,11 +237,13 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
   shippo_token: (t) => t.includes('shippo_'),
   square_token: (t) => t.includes('EAAA') || t.includes('sq0'),
-  google_api_key: (t) => t.includes('AIza'),
+  google_api_key: (t) => t.includes('AIza') || t.includes('AQ.Ab'),
   pinecone_key: (t) => t.includes('pcsk_'),
   google_oauth_token: (t) => t.includes('ya29.'),
   google_oauth_secret: (t) => t.includes('GOCSPX-'),
   duffel_token: (t) => t.includes('duffel_'),
+  mapbox_token: (t) => t.includes('sk.eyJ') || t.includes('tk.eyJ'),
+  mailgun_key: (t) => t.includes('key-'),
   gitlab_token: (t) => PREFILTER_GITLAB.test(t),
   huggingface_token: (t) => t.includes('hf_'),
   apify_token: (t) => t.includes('apify_api_'),
@@ -363,7 +365,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
   // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
   { name: 'readme_key', regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
-  { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
+  { name: 'github_pat',      regex: /\bgh[oprsu]_[A-Za-z0-9]{36}\b|\bghs_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-]|\bgithub_pat_[A-Za-z0-9_]{82}\b/g },
   // openai_key, anthropic_key, slack_token, jwt and google_api_key end in a
   // class that includes `-`. A closing `\b` after a `-` needs a word character
   // to follow, so a Google key ending in `-` was not redacted at all and the
@@ -378,7 +380,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'anthropic_key',   regex: /\bsk-ant-[A-Za-z0-9_-]{20,}(?!\w)/g },
   // Slack bot/user/legacy tokens (`xoxb-`, `xoxp-`, …), refresh tokens from
   // token rotation (`xoxe-`) and app-level Socket Mode tokens (`xapp-`).
-  { name: 'slack_token',     regex: /\b(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)/g },
+  { name: 'slack_token',     regex: /\b(?:xox[abceprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)|\bxoxd-[A-Za-z0-9%+\/=_-]{10,}/g },
   // Sourcegraph access tokens (`sgp_` + 40 hex, optionally with a 16-hex or
   // `local` instance part) and Cody Gateway keys (`slk_` + 64 hex), per Gitleaks
   // and TruffleHog, which SRC_ACCESS_TOKEN lines and `Authorization: token`
@@ -412,7 +414,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // TruffleHog use. `sq0idp-…` application IDs are public and stay. A `+`, `/` or
   // `=` next to an `EAAA…` run means it is part of a longer base64 text.
   { name: 'square_token',    regex: /(?<![+/])\bEAAA[A-Za-z0-9_-]{60}(?![\w+/=-])|\bsq0(?:atp-[A-Za-z0-9_-]{22}|cs[bp]-[A-Za-z0-9_-]{43})(?![\w-])/g },
-  { name: 'google_api_key',  regex: /\bAIza[0-9A-Za-z_-]{35}(?!\w)/g },
+  { name: 'google_api_key',  regex: /\b(?:AIza[0-9A-Za-z_-]{35}|AQ\.Ab[0-9A-Za-z_-]{40,})(?!\w)/g },
   // Pinecone API keys (`pcsk_` + 5-6 characters + `_` + 63, the format
   // TruffleHog's pinecone detector matches), which PINECONE_API_KEY lines,
   // `pc auth configure --api-key` commands, `Pinecone(api_key=…)` calls and
@@ -430,6 +432,15 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // in Gitleaks `duffel-api-token`), which DUFFEL_ACCESS_TOKEN lines and
   // `Authorization: Bearer` headers print.
   { name: 'duffel_token', regex: /\bduffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g },
+  // Mapbox secret (`sk.`) and temporary (`tk.`) access tokens: a base64url JSON
+  // payload starting `eyJ`, a `.`, and a signature. MAPBOX_ACCESS_TOKEN lines,
+  // `mapboxgl.accessToken` and `?access_token=` URLs print them. Public `pk.`
+  // tokens are meant to ship in browser code, so they stay readable.
+  { name: 'mapbox_token',    regex: /\b(?:sk|tk)\.eyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}(?![\w.-])/g },
+  // Mailgun private API keys (`key-` + 32 lowercase hex characters, the shape in
+  // Gitleaks `mailgun-private-api-token`), which MAILGUN_API_KEY lines and
+  // `curl --user 'api:key-…'` commands print.
+  { name: 'mailgun_key',     regex: /\bkey-[0-9a-f]{32}(?![\w-])/g },
   // GitLab personal/project/group access tokens (`glpat-`), deploy tokens (`gldt-`),
   // and runner authentication tokens (`glrt-` + 20 chars; newer routable tokens
   // add dot-separated segments), CI/CD job tokens (`glcbt-`), trigger tokens
@@ -1306,8 +1317,10 @@ const SECRET_ASSIGNMENT_AFTER_NAME = new RegExp(`${FIELD_QUOTE}[ \\t]*[:=][ \\t]
  */
 const BARE_KEY_FIELD_PATTERN = new RegExp(
   `(?<![A-Za-z0-9_.-])${FIELD_QUOTE}key${FIELD_QUOTE}[ \\t]*[:=][ \\t]*${FIELD_QUOTE}(${SECRET_VALUE_CLASS}{16,})`, 'gi');
-/** The user:password@ of a URL, matched from just after its "://". */
-const URL_USER_PASSWORD_AFTER_SCHEME = /[^\s:@/?#"'<>]+:([^\s@/?#"'<>]{3,})@/y;
+/** The authority after "://": stops at whitespace, path/query/fragment, quotes or angle brackets. */
+const URL_AUTHORITY_AFTER_SCHEME = /[^\s/?#"'<>]+/y;
+/** Non-host delimiters or backslash after the first "@" end a password's "@"-extension before adjacent text/escapes. */
+const URL_POST_AT_STOP_CHARACTERS = '\\,;|`()[]{}';
 const URL_SCHEME_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}+.-`;
 
 function touchesBoundCharacter(text: string, start: number, end: number, boundCharacters: string | undefined): boolean {
@@ -1353,13 +1366,14 @@ function privateKeySpans(text: string, found: SecretSpan[]): void {
   }
 }
 
-/** PASSWORD: scheme://user:password@, found from each "://" (a scheme is a letter, then letters, digits, + . -). */
+/** PASSWORD: scheme://[user]:password@, found from each "://" (a scheme is a letter, then letters, digits, + . -). */
 function urlPasswordSpans(text: string, found: SecretSpan[]): void {
   let searchFrom = 0;
   for (;;) {
     const separator = text.indexOf('://', searchFrom);
     if (separator < 0) return;
-    searchFrom = separator + 3;
+    const authorityStart = separator + 3;
+    searchFrom = authorityStart;
     // The scheme run before "://" needs a letter somewhere in it; stop at the first one.
     let schemeStart = separator;
     let schemeHasLetter = false;
@@ -1368,13 +1382,26 @@ function urlPasswordSpans(text: string, found: SecretSpan[]): void {
       schemeHasLetter = /[A-Za-z]/.test(text[schemeStart]);
     }
     if (!schemeHasLetter) continue;
-    URL_USER_PASSWORD_AFTER_SCHEME.lastIndex = separator + 3;
-    const match = URL_USER_PASSWORD_AFTER_SCHEME.exec(text);
+    URL_AUTHORITY_AFTER_SCHEME.lastIndex = authorityStart;
+    const match = URL_AUTHORITY_AFTER_SCHEME.exec(text);
     if (!match) continue;
-    const passwordEnd = match.index + match[0].length - 1;
-    const passwordStart = passwordEnd - match[1].length;
-    if (isNotAVariable(match[1])) found.push({ start: passwordStart, end: passwordEnd, kind: 'PASSWORD' });
-    searchFrom = passwordEnd + 1;
+    const authority = match[0];
+    const authorityEnd = authorityStart + authority.length;
+    // Step back one character so another "://" starting at a trailing ":" is not skipped.
+    searchFrom = authorityEnd - 1;
+    const firstAt = authority.indexOf('@');
+    if (firstAt < 0) continue;
+    const colon = authority.indexOf(':');
+    if (colon < 0 || colon >= firstAt) continue;
+    let limit = firstAt + 1;
+    while (limit < authority.length && !URL_POST_AT_STOP_CHARACTERS.includes(authority[limit])) limit++;
+    const lastAt = authority.lastIndexOf('@', limit - 1);
+    const passwordStart = authorityStart + colon + 1;
+    const passwordEnd = authorityStart + lastAt;
+    if (passwordEnd - passwordStart < 3) continue;
+    if (isNotAVariable(authority.slice(colon + 1, lastAt))) {
+      found.push({ start: passwordStart, end: passwordEnd, kind: 'PASSWORD' });
+    }
   }
 }
 

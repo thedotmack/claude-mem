@@ -22,6 +22,8 @@ const fixture = String.raw`
   const manager = new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), new TimelineService());
   const invalidAnchors = [
     'S1junk', '#S1.5', 'S1e0', 'S1/2', 'S9007199254740993', 1.5, Infinity, '9007199254740993',
+    // HTTP passes numbers as strings. Date would reinterpret these as dates in 2001.
+    '1.5', '#1.5', '-1', '  +1  ', '.5', '#-1',
     '2024-02-30T00:00:00Z', '2026-02-29', ' 2026-02-30 ',
   ];
   const invalidDepths = [-1, 1.5, 'wat', 'Infinity', NaN, Infinity, true, ''];
@@ -41,10 +43,13 @@ const fixture = String.raw`
     // A real leap day with an offset can legitimately land on March 1 in UTC.
     for (const anchor of [
       obs.id, String(obs.id), '  ' + obs.id + '  ', 'S00' + summary.id, '#S0' + summary.id,
+      '2024-03', '2024-03T00:00Z', '+002024-03-01T00:00:00Z',
       new Date(epoch).toISOString(), '2024-02-29T19:00:00-05:00',
     ]) {
       valid.push(await manager.timeline({ anchor, depth_before: '0', depth_after: 0 }));
     }
+    // An expanded ISO year anchors January 1, before the March observation.
+    valid.push(await manager.timeline({ anchor: '+002024', depth_before: 0, depth_after: 2 }));
     // A safe integer is still unbounded: depth is the one dimension with no
     // ceiling, and each unit is a row fetched and rendered.
     const oversized = [];

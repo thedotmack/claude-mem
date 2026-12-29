@@ -156,6 +156,30 @@ describe('Codex Stop live fallback', () => {
     expect(extractCodexAssistantTurn(transcript, 'mine').text).toBe('done');
   });
 
+  const nestedFork = [
+    row('session_meta', { id: 'child', forked_from_id: 'parent' }),
+    row('session_meta', { id: 'parent', forked_from_id: 'ancestor' }),
+  ];
+  const childSettings = row('event_msg', { type: 'thread_settings_applied', thread_id: 'child' });
+  it('waits for the child settings when the copied parent was itself a fork', async () => {
+    const inherited = [
+      ...nestedFork, row('event_msg', { type: 'thread_settings_applied', thread_id: 'parent' }),
+      start('old'), user('parent task'), answer('[Parent](/tmp/parent.pdf)', 'final_answer'),
+    ];
+    expect(await stop(inherited)).toEqual([]);
+    const current = [
+      ...inherited, childSettings,
+      start('live'), user('child task'), answer('[Child](/tmp/child.pdf)', 'final_answer'),
+    ];
+    expect(await stop(current, 'live')).toMatchObject([{ lastAssistantMessage: '[Child](/tmp/child.pdf)' }]);
+    const activity = extractTranscriptFileActivity(transcript, { currentTurnOnly: false });
+    expect(activity.writes.map(write => write.path)).toEqual(['/tmp/child.pdf']);
+  });
+
+  it('resumes at the child settings even when the copied parent has no settings record', async () => {
+    expect(await stop([...nestedFork, childSettings, ...lines], 'T')).toMatchObject([{ lastAssistantMessage: 'done' }]);
+  });
+
   it('resumes at a child boundary, ignoring inherited and imported turns', () => {
     writeFileSync(transcript, [row('session_meta', { id: 'child', forked_from_id: 'parent' }), ...prior,
       row('event_msg', { type: 'thread_settings_applied', thread_id: 'child' }), start('external-import-turn-1'), answer('imported'),

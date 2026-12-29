@@ -227,6 +227,37 @@ describe('YAML editor: byte-exact set → delete round trips', () => {
     expect(patchYaml("a: it's fine # c\n", { set: [{ keyPath: 'a', value: 'x' }] })).toBe('a: x # c\n');
   });
 
+  it('fills an empty inline value without merging into a trailing comment', () => {
+    const url = 'http://127.0.0.1:4141/r/aider/v1';
+    expect(patchYaml('openai-api-base: # custom proxy\n', { set: [{ keyPath: 'openai-api-base', value: url }] })).toBe(`openai-api-base: ${url} # custom proxy\n`);
+    expect(patchYaml('openai-api-base: # custom proxy\r\n', { set: [{ keyPath: 'openai-api-base', value: url }] })).toBe(`openai-api-base: ${url} # custom proxy\r\n`);
+    expect(patchYaml('openai-api-base:   # custom proxy\n', { set: [{ keyPath: 'openai-api-base', value: url }] })).toBe(`openai-api-base: ${url}   # custom proxy\n`);
+    expect(patchYaml('openai-api-base:\t# custom proxy\n', { set: [{ keyPath: 'openai-api-base', value: url }] })).toBe(`openai-api-base: ${url}\t# custom proxy\n`);
+    expect(patchYaml('openai-api-base:\n', { set: [{ keyPath: 'openai-api-base', value: url }] })).toBe(`openai-api-base: ${url}\n`);
+    expect(patchYaml('openai-api-base:   \n', { set: [{ keyPath: 'openai-api-base', value: url }] })).toBe(`openai-api-base: ${url}\n`);
+    expect(patchYaml('openai-api-base: # custom proxy\n', { set: [{ keyPath: 'openai-api-base', value: { nested: 1 } }] })).toBe('openai-api-base:\n  nested: 1\n');
+  });
+
+  it('allows & and * in plain scalars and quoted strings (including escaped single quotes)', () => {
+    const aiderLike = [
+      'lint-cmd: npm run lint && npm test',
+      'glob-cmd: ruff check *.py',
+      'system_prompt: Follow *all* coding rules',
+      'url: https://example.com?a=1&b=2',
+      "single: 'echo don''t *fail'",
+      'double: "echo *fail"',
+      'multi-double: "line1\n  *notalias"',
+      "multi-single: 'don''t\n  &fail'",
+      'quoted-mid: echo "hi" && echo [foo, *bar]',
+      'flow-seq: [foo *bar]',
+      'flow-map: {k: foo *bar}',
+      '',
+    ].join('\n');
+    const patched = expectRoundTrip(aiderLike, 'openai-api-base', 'http://127.0.0.1:4141/r/aider/v1');
+    expect(readYamlValueAtKeyPath(encoder.encode(patched), 'lint-cmd')).toBe('npm run lint && npm test');
+    expect(readYamlValueAtKeyPath(encoder.encode(patched), 'single')).toBe("echo don't *fail");
+  });
+
   it('quotes a string only when YAML would read it as something else', () => {
     expect(patchYaml('a: 1\n', { set: [{ keyPath: 'b', value: 'yes' }, { keyPath: 'c', value: '123' }, { keyPath: 'd', value: 'x: y' }, { keyPath: 'e', value: 'true' }, { keyPath: 'f', value: 'two words' }] }))
       .toBe('a: 1\nb: "yes"\nc: "123"\nd: "x: y"\ne: "true"\nf: "two words"\n');
@@ -288,6 +319,37 @@ describe('YAML editor: byte-exact set → delete round trips', () => {
     expectRefusedUnchanged(patchYamlDocument, 'a:\n\tb: 1\n', { set: [{ keyPath: 'b', value: 1 }] }, 'a tab indents line 2');
   });
 
+  it('still refuses anchors, aliases and merge keys in block, flow, tagged and mid-scalar-quote positions', () => {
+    const patch = { set: [{ keyPath: 'z', value: 1 }] };
+    for (const [doc, reason] of [
+      ['items:\n  - &anc foo\n', 'anchor'],
+      ['items:\n  - *anc\n', 'alias'],
+      ['a: {x: &anc 1}\n', 'anchor'],
+      ['a: {"x":&anc 1}\n', 'anchor'],
+      ['a: {[1]:&anc 2}\n', 'anchor'],
+      ['a: [k:[&x 1], *x]\n', 'anchor'],
+      ['a: {x:[&anc 1]}\n', 'anchor'],
+      ['a: {x:{&anc y: 1}}\n', 'anchor'],
+      ['a: {x:[1], &anc y: 2}\n', 'anchor'],
+      ['a: {x:[1], "y":&anc 2}\n', 'anchor'],
+      ['a: [&anc 1, *anc]\n', 'anchor'],
+      ['a: [1, *anc]\n', 'alias'],
+      ['a: [foo "bar, *anc]\n', 'alias'],
+      ['a: {k: *bar}\n', 'alias'],
+      ['a: !str &anc foo\n', 'anchor'],
+      ['a: !<tag:yaml.org,2002:str> &anc foo\n', 'anchor'],
+      ['items:\n  - !custom *alias\n', 'alias'],
+      ['? &anc foo\n: 1\n', 'anchor'],
+      ['&k foo: 1\n', 'anchor'],
+      ['*k: 1\n', 'alias'],
+      ['a: &anc\n  b: 1\n', 'anchor'],
+      ['c:\n  <<: {x: 1}\n', 'merge key'],
+      ['a: {<<:{k: 1}}\n', 'merge key'],
+    ] as const) {
+      expectRefusedUnchanged(patchYamlDocument, doc, patch, reason);
+    }
+  });
+
   it('stays linear on hostile 1 MB inputs', () => {
     expectWithinBudget('spaces in a value', () => patchYaml(`a: ${' '.repeat(ONE_MEGABYTE)}b\n`, { set: [{ keyPath: 'c', value: 1 }] }));
     expectWithinBudget('hashes', () => patchYaml(`a: ${'#'.repeat(ONE_MEGABYTE)}\n`, { set: [{ keyPath: 'c', value: 1 }] }));
@@ -297,5 +359,7 @@ describe('YAML editor: byte-exact set → delete round trips', () => {
     expectWithinBudget('blank lines of spaces', () => patchYaml(`${'          \n'.repeat(ONE_MEGABYTE / 11)}a: 1\n`, { set: [{ keyPath: 'c', value: 1 }] }));
     expectWithinBudget('60,000 keys', () => patchYaml(`m:\n${Array.from({ length: 60_000 }, (_, index) => `  k${index}: ${index}\n`).join('')}`, { set: [{ keyPath: 'm.zz', value: 1 }], delete: ['m.k5'] }));
     expectWithinBudget('deep nesting', () => patchYaml(`${Array.from({ length: 2_000 }, (_, index) => `${' '.repeat(index)}k${index}:\n`).join('')}${' '.repeat(2_000)}v: 1\n`, { set: [{ keyPath: 'k0.x', value: 1 }] }));
+    expectWithinBudget('merge-key lookahead spaces', () => patchYaml(`a: <<${' '.repeat(ONE_MEGABYTE)}x\n`, { set: [{ keyPath: 'c', value: 1 }] }));
+    expectWithinBudget('long tag', () => patchYaml(`a: !${'x'.repeat(ONE_MEGABYTE)} 1\n`, { set: [{ keyPath: 'c', value: 1 }] }));
   });
 });

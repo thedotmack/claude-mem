@@ -1,10 +1,11 @@
 // OpenClaw treats a non-empty plugins.allow as exclusive: only the listed plugins load. An absent or
 // empty list restricts nothing, so install.sh may join a list the user keeps but must never start one.
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { uninstallOpenClawPlugin } from '../src/services/integrations/OpenClawInstaller.js';
 
 const installer = readFileSync(join(import.meta.dir, '..', 'openclaw/install.sh'), 'utf8');
 const main = installer.lastIndexOf('\nmain "$@"');
@@ -82,5 +83,55 @@ describe.skipIf(process.platform === 'win32')('OpenClaw shell installer and plug
   ])('reinstalls over an allow list of %j as %j', (before, after) => {
     writeFileSync(configFile, JSON.stringify({ plugins: { allow: before, slots: { memory: 'claude-mem' } } }));
     expect(install().config.plugins?.allow).toEqual(after);
+  });
+
+  // An id left behind by `npx claude-mem uninstall` keeps the list exclusive for a plugin that is gone.
+  describe('after npx uninstall', () => {
+    const selectors = ['OPENCLAW_HOME', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH', 'OPENCLAW_PROFILE'];
+    let saved: Array<string | undefined>;
+    let log: ReturnType<typeof spyOn>;
+    beforeEach(() => {
+      saved = selectors.map(key => process.env[key]);
+      for (const key of selectors) delete process.env[key];
+      process.env.OPENCLAW_HOME = home;
+      log = spyOn(console, 'log').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      log.mockRestore();
+      selectors.forEach((key, index) => {
+        if (saved[index] === undefined) delete process.env[key];
+        else process.env[key] = saved[index];
+      });
+    });
+
+    function uninstall(): Config {
+      expect(uninstallOpenClawPlugin()).toBe(0);
+      return JSON.parse(readFileSync(configFile, 'utf8'));
+    }
+
+    it('gives the user back the list they had before install.sh', () => {
+      writeFileSync(configFile, JSON.stringify({ plugins: { allow: ['my-tools'] } }));
+      expect(install().config.plugins?.allow).toEqual(['my-tools', 'claude-mem']);
+      expect(uninstall().plugins?.allow).toEqual(['my-tools']);
+    });
+
+    // The host also writes an entry and the memory slot. Older install.sh versions created
+    // ["claude-mem"] for users who had no list.
+    it.each([
+      [['claude-mem', 'my-tools'], ['my-tools']],
+      [['claude-mem'], []],
+    ])('turns an installed allow list of %j into %j', (before, after) => {
+      writeFileSync(configFile, JSON.stringify({
+        plugins: { allow: before, slots: { memory: 'claude-mem' }, entries: { 'claude-mem': { enabled: true } } },
+      }));
+      expect(uninstall().plugins).toEqual({ allow: after, slots: {}, entries: {} });
+    });
+
+    it('leaves a file whose list never named claude-mem as it was, comments included', () => {
+      const content = '{ // only these\n plugins: { allow: ["my-tools"], }, }';
+      writeFileSync(configFile, content);
+      expect(uninstallOpenClawPlugin()).toBe(0);
+      expect(readFileSync(configFile, 'utf8')).toBe(content);
+    });
   });
 });

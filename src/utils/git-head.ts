@@ -105,14 +105,21 @@ export function readGitHead(cwd: string | undefined | null): GitHead | null {
   return located ? located.head : null;
 }
 
+// A checkout can have a shared config even before it has a first commit.
+export function locateGitRepository(cwd: string) {
+  const found = findGitDir(cwd);
+  if (!found) return null;
+  const commonRel = readGitFile(path.join(found.gitDir, 'commondir'));
+  const commonDir = commonRel ? path.resolve(found.gitDir, commonRel) : found.gitDir;
+  return { ...found, commonDir };
+}
+
 function locateGitHead(cwd: string | undefined | null): { head: GitHead; commonDir: string } | null {
   if (!cwd) return null;
   try {
-    const found = findGitDir(cwd);
+    const found = locateGitRepository(cwd);
     if (!found) return null;
-    const { repoRoot, gitDir } = found;
-    const commonRel = readGitFile(path.join(gitDir, 'commondir'));
-    const commonDir = commonRel ? path.resolve(gitDir, commonRel) : gitDir;
+    const { repoRoot, gitDir, commonDir } = found;
     // Reftable repositories keep refs in binary tables; don't guess.
     if (existsSync(path.join(commonDir, 'reftable'))) return null;
 

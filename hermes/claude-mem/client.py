@@ -478,6 +478,12 @@ class ClaudeMemClient:
                 del job  # Do not retain the last capture while waiting for the next write.
                 self._queue.task_done()
 
+    def _capture_backlogged(self) -> bool:
+        # Avoid expensive snapshots for captures we would drop. The sender may
+        # make progress meanwhile, so _enqueue still checks admission atomically.
+        with self._enqueue_lock:
+            return self._closed or self._queue.full()
+
     def _enqueue(self, job: Callable[[], None]) -> None:
         with self._enqueue_lock:
             if self._closed:
@@ -531,6 +537,8 @@ class ClaudeMemClient:
 
     def record_tool(self, session_id: str, cwd: str, tool_name: str, tool_input: Any,
                     tool_response: Any, tool_use_id: str = "") -> None:
+        if self._capture_backlogged():
+            return
         try:
             # The host may reuse its dictionaries as soon as this hook returns.
             # Strip before capping, and retain our own snapshot for the sender.
@@ -546,6 +554,8 @@ class ClaudeMemClient:
 
     def save_note(self, session_id: str, cwd: str, text: str, title: str,
                   metadata: Dict[str, Any]) -> None:
+        if self._capture_backlogged():
+            return
         try:
             metadata = copy.deepcopy(metadata)
         except Exception:  # noqa: BLE001 - keep the sender's fail-soft behavior

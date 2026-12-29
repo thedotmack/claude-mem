@@ -641,6 +641,7 @@ run_openclaw() {
 CLAUDE_MEM_REPO="https://github.com/thedotmack/claude-mem.git"
 CLAUDE_MEM_BRANCH="${CLI_BRANCH:-main}"
 PLUGIN_FRESHLY_INSTALLED=""
+MEMORY_SLOT_BEFORE_INSTALL=""
 
 resolve_extension_dir() {
   local oc_config="${HOME}/.openclaw/openclaw.json"
@@ -866,6 +867,10 @@ NODE
     " 2>/dev/null) || true
   fi
 
+  # `plugins install` and `enable` hand the memory slot to claude-mem, so
+  # configure_memory_slot cannot read it. A slot nobody set exits non-zero.
+  MEMORY_SLOT_BEFORE_INSTALL="$(run_openclaw config get plugins.slots.memory 2>/dev/null)" || true
+
   local -a install_flags=()
   local flag
   while IFS= read -r flag; do
@@ -1009,7 +1014,8 @@ configure_memory_slot() {
 
   info "Updating OpenClaw configuration to use claude-mem memory slot..."
 
-  INSTALLER_CONFIG_FILE="$config_file" INSTALLER_WORKER_PORT="${WORKER_PORT:-}" node -e "
+  INSTALLER_CONFIG_FILE="$config_file" INSTALLER_WORKER_PORT="${WORKER_PORT:-}" \
+    INSTALLER_SLOT_BEFORE_INSTALL="${MEMORY_SLOT_BEFORE_INSTALL:-}" node -e "
     const fs = require('fs');
     const configPath = process.env.INSTALLER_CONFIG_FILE;
     // The resolved worker port (resolve_worker_port). Without one, the plugin
@@ -1028,8 +1034,9 @@ configure_memory_slot() {
     if (!config.plugins.entries) config.plugins.entries = {};
 
     // Remember who owned the memory slot before install takes it; uninstall
-    // restores it instead of leaving the slot permanently reassigned.
-    const previousMemorySlot = config.plugins.slots.memory;
+    // restores it instead of leaving the slot permanently reassigned. When the
+    // install step was skipped, the file still names the owner.
+    const previousMemorySlot = process.env.INSTALLER_SLOT_BEFORE_INSTALL || config.plugins.slots.memory;
 
     // Ensure claude-mem entry exists and is enabled
     if (!config.plugins.entries['claude-mem']) {

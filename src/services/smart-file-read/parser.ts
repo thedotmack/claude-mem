@@ -981,7 +981,7 @@ function isBlockCommentEnd(trimmed: string): boolean {
 const DECORATOR_LANGUAGES = new Set(["python", "javascript", "typescript", "tsx"]);
 
 /** Rows above a declaration that only the syntax tree can read, by their last row. */
-type DocRows = Map<number, { startRow: number; isComment: boolean }>;
+type DocRows = Map<number, { startRow: number; isComment: boolean; isDeclaration?: boolean }>;
 
 /**
  * Decorators, attributes and `template <…>` headers that a doc comment sits
@@ -995,6 +995,13 @@ function indexDocRows(matches: RawMatch[], lines: string[], language: string): D
     if (!end) continue;
     const start = captures.find(c => c.tag === "doc_prefix_start") ?? end;
     const isComment = end.tag === "doc_block";
+    // `@Input() name = "";` is a declaration of its own, not a decorator of the next
+    // one. What can follow a decorator on its row is a comment or another decorator.
+    if (["javascript", "typescript", "tsx"].includes(language)
+      && !/^(?:\s|\/\*.*?\*\/)*(?:$|@|\/\/|\/\*(?!.*\*\/))/.test(Buffer.from(lines[end.endRow]).subarray(end.endCol).toString())) {
+      rows.set(end.endRow, { startRow: start.startRow, isComment, isDeclaration: true });
+      continue;
+    }
     // Line scans already read a one-line decorator, attribute, `#` or `--`.
     if (start.startRow === end.endRow && language !== "cpp" && language !== "haskell" && language !== "pascal") continue;
     if (Buffer.from(lines[start.startRow]).subarray(0, start.startCol).toString().trim()
@@ -1023,6 +1030,7 @@ function findCommentAbove(lines: string[], startRow: number, language: string, d
       continue;
     }
     const block = docRows.get(i);
+    if (block?.isDeclaration) break;
     if (block) {
       if (block.isComment) {
         commentLines.unshift(...lines.slice(block.startRow, i + 1));
@@ -2574,6 +2582,7 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
           continue;
         }
         const block = docRows.get(i);
+        if (block?.isDeclaration) break;
         if (block) {
           start = i = block.startRow;
           continue;

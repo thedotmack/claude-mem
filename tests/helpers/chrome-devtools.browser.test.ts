@@ -1,6 +1,8 @@
 import { expect, it } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { REPOSITORY_ROOT, chromeExecutablePath, connectToPage, failOnCiWithoutChrome, launchChrome } from './chrome-devtools';
+import { REPOSITORY_ROOT, chromeExecutablePath, connectToPage, failOnCiWithoutChrome, launchChrome, type OwnedChrome } from './chrome-devtools';
 
 failOnCiWithoutChrome('CI requires Chrome for the Chrome teardown test');
 
@@ -44,3 +46,34 @@ const MAX_EXIT_DELAY_AFTER_CLOSE_MS = 2000;
     await browser.close();
   }
 }, 20000);
+
+it('connectToPage waits for the requested page after the debugging port is ready', async () => {
+  let lists = 0;
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(request, server) {
+      const url = new URL(request.url);
+      if (url.pathname === '/json/list') {
+        const page = { type: 'page', url: server.url.href + 'fixture', webSocketDebuggerUrl: `ws://${url.host}/page` };
+        lists++;
+        if (lists === 1) return Response.json([]);
+        if (lists === 2) return Response.json([{ ...page, url: page.url + '?other' }, { ...page, type: 'worker' }]);
+        return Response.json([page]);
+      }
+      if (url.pathname === '/page' && server.upgrade(request)) return;
+      return new Response(null, { status: 404 });
+    },
+    websocket: { message() {} },
+  });
+  const profileDirectory = mkdtempSync(join(tmpdir(), 'claude-mem-page-'));
+  let page: Awaited<ReturnType<typeof connectToPage>> | undefined;
+  try {
+    writeFileSync(join(profileDirectory, 'DevToolsActivePort'), String(server.port));
+    page = await connectToPage({ profileDirectory } as OwnedChrome, server.url.href + 'fixture');
+    expect(lists).toBe(3);
+  } finally {
+    page?.close();
+    server.stop(true);
+    rmSync(profileDirectory, { recursive: true, force: true });
+  }
+});

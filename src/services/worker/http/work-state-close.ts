@@ -11,7 +11,7 @@
  */
 import type { WorkStateEntry, WorkStateFields } from '../../sqlite/work-state.js';
 import type { ProjectContext } from '../../../utils/project-name.js';
-import { isClosedWorkStateStatus } from '../../work-view/work-state-status.mjs';
+import { closeByIdFields, isClosedWorkStateStatus } from '../../work-view/work-state-status.mjs';
 import { foldSqliteProjectKey } from '../../sqlite/project-read-keys.js';
 
 /** The field that targets an open task by its stable id instead of re-emitting its exact string. */
@@ -101,16 +101,7 @@ export function resolveWorkStateClose(entries: WorkStateEntry[], scopeProject: s
         reason: `${WORK_STATE_CLOSE_TASK_ID_FIELD} ${closeId} is ${quotedTaskName(targetName)}, but task was ${quotedTaskName(String(writtenTask))}. Pass one of them, not both.`,
       };
     }
-    return {
-      kind: 'ok',
-      fields: {
-        ...effective,
-        task: targetName,
-        // Closing is the point of the id; an explicit status still wins (it may update instead).
-        // A null status only clears the key, so it still defaults to done here.
-        ...(fields.status == null ? { status: 'done' } : {}),
-      },
-    };
+    return { kind: 'ok', fields: closeByIdFields(effective, targetName) };
   }
 
   const writtenTask = fields.task;

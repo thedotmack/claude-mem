@@ -1306,15 +1306,12 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       }
 
       const parts = raw.split(/\s+/);
-      let depthAfter = 5;
-      let depthBefore = 5;
-
-      if (parts.length >= 2 && /^\d+$/.test(parts[parts.length - 1])) {
-        depthAfter = parseLimit(parts.pop(), 5);
+      const depths: number[] = [];
+      while (depths.length < 2 && parts.length >= 2 && /^\d+$/.test(parts[parts.length - 1])) {
+        depths.unshift(parseLimit(parts.pop(), 5));
       }
-      if (parts.length >= 2 && /^\d+$/.test(parts[parts.length - 1])) {
-        depthBefore = parseLimit(parts.pop(), 5);
-      }
+      const depthBefore = depths[0] ?? 5;
+      const depthAfter = depths[1] ?? 5;
 
       const query = parts.join(" ");
       const params = new URLSearchParams({

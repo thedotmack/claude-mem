@@ -321,12 +321,15 @@ export function projectsForAgent(cfg, agentId) {
 
 export function slugGrokBotProject(name) {
   const base = String(name ?? '').replace(/\/+$/, '').split('/').pop() || '';
-  const cleaned = base.replace(/[^\w\s-]/gu, '');
-  const slug = cleaned
+  // Letters of every script stay; accented Latin ones are left out as before, so seats keep their
+  // projects. The same rule as resolveGrokBotProject in src/services/integrations/GrokBotInstaller.ts.
+  const cleaned = base.replace(/(?![\w\s\u200c-])(?:[^\p{L}\p{M}\p{Nd}]|[\p{Script=Latin}\p{Script=Inherited}])/gu, '');
+  const slug = [...cleaned
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
+    .replace(/[_\s\u200c-]+/g, '-')
+    .replace(/^-+|-+$/g, '')]
+    .slice(0, 40)
+    .join('');
   const generic = new Set(['', 'root', 'box', 'home', 'user', 'work', 'workspace', 'tmp', 'uploads', 'outputs', 'claude']);
   return 'cmem_work_' + (generic.has(slug) ? 'root' : slug);
 }
