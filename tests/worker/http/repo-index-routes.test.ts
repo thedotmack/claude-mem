@@ -50,8 +50,14 @@ it('ranks recent repositories by session instant before limiting working directo
     const newest = join(homeDir, 'newest');
     const older = join(homeDir, 'older');
     for (const root of [newest, older]) mkdirSync(join(root, '.git'), { recursive: true });
-    db.run('CREATE TABLE sdk_sessions (project TEXT, cwd TEXT, started_at_epoch INTEGER)');
-    const session = db.prepare("INSERT INTO sdk_sessions VALUES ('repo', ?, ?)");
+    db.run(`
+      CREATE TABLE sdk_sessions (id INTEGER PRIMARY KEY, memory_session_id TEXT, project TEXT, cwd TEXT, started_at_epoch INTEGER);
+      CREATE TABLE observations (id INTEGER PRIMARY KEY, memory_session_id TEXT, project TEXT, type TEXT,
+        title TEXT, subtitle TEXT, facts TEXT, files_modified TEXT, files_read TEXT, created_at_epoch INTEGER);
+      INSERT INTO sdk_sessions (memory_session_id, project) VALUES ('saved', 'repo');
+      INSERT INTO observations (id, memory_session_id, project, type) VALUES (1, 'saved', 'repo', 'decision');
+    `);
+    const session = db.prepare("INSERT INTO sdk_sessions (project, cwd, started_at_epoch) VALUES ('repo', ?, ?)");
     const now = Date.UTC(2026, 11, 1);
     session.run(newest, now / 1000);
     session.run(older, (now - 1000) / 1000);
@@ -68,6 +74,15 @@ it('ranks recent repositories by session instant before limiting working directo
         ['newest', now, 1],
         ['older', now - 1000, 2],
       ]);
+
+      // With no checkout on the decision itself, its pin preview should suggest the same newest repo.
+      const pin = await fetch(`${base}/api/repo-index/pin-observation`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ observationId: 1 }),
+      });
+      expect(pin.status).toBe(200);
+      expect(await pin.json()).toMatchObject({ needsEnrollment: true, repoRoot: newest });
     });
   } finally {
     if (prevExcluded === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
