@@ -1060,7 +1060,7 @@ export const myworkZh: Record<string, string> = {
   "Plans start at $30/month in addition to Cloud Sync.": "方案每月 $30 起，费用与 Cloud Sync 分开计算。",
   "See plans and pricing": "查看方案与价格",
   "Try Cloud Sync free for {days} days": "免费试用 Cloud Sync {days} 天",
-  "No card needed for your first trial.": "首次试用无需银行卡。",
+  "Then $12/month. Cancel anytime.": "之后每月 $12，可随时取消。",
   "Run this in a terminal on this computer. Setup opens in your browser, where you can choose Cloud Sync.": "在这台电脑的终端中运行此命令。设置页面会在浏览器中打开，你可以在那里选择 Cloud Sync。",
   "Memory": "记忆",
   "Focus areas": "焦点区域",

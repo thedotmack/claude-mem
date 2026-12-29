@@ -21,7 +21,7 @@ export const viewerPtBr: Record<string, string> = {
   'Show welcome card': 'Mostrar cartão de boas-vindas',
   'Settings': 'Configurações',
   'Try Cloud Sync free for 30 days': 'Experimentar o Cloud Sync grátis por 30 dias',
-  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': 'Experimente o Cloud Sync grátis por 30 dias. Sem cartão. US$ 12/mês se decidir continuar.',
+  'Try Cloud Sync free for 30 days, then $12/month. Cancel anytime.': 'Experimente o Cloud Sync grátis por 30 dias, depois US$ 12/mês. Cancele quando quiser.',
   'TeamBrain: see who on your team is working on what, inside every session': 'TeamBrain: veja em cada sessão quem da equipe está trabalhando em quê',
   'Memory timeline': 'Linha do tempo das memórias',
   'Wire gateway': 'Gateway Wire',

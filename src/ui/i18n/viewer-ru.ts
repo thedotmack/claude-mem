@@ -21,7 +21,7 @@ export const viewerRu: Record<string, string> = {
   'Show welcome card': 'Показать приветственную карточку',
   'Settings': 'Настройки',
   'Try Cloud Sync free for 30 days': 'Попробуйте Cloud Sync бесплатно 30 дней',
-  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': 'Попробуйте Cloud Sync бесплатно на 30 дней. Карта не нужна. Если решите продолжить, стоимость составит 12 долларов в месяц.',
+  'Try Cloud Sync free for 30 days, then $12/month. Cancel anytime.': 'Попробуйте Cloud Sync бесплатно на 30 дней, затем 12 $ в месяц. Отменить можно в любой момент.',
   'TeamBrain: see who on your team is working on what, inside every session': 'TeamBrain: видно, кто в вашей команде чем занят, прямо в каждой сессии',
   'Memory timeline': 'Хронология памяти',
   'Wire gateway': 'Шлюз Wire',

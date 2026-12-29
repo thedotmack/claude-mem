@@ -150,7 +150,7 @@ npx claude-mem install
 
 The installer finds the agents on your machine and asks which ones to set up. Then just start working: observations stream in from your first prompt, and your second session in a project opens with memory from the first. (Copilot CLI, Goose, Roo Code, Warp, Zed and Amp get memory search only, so their sessions don't add to it.)
 
-Keep your memories on this computer, or [try Cloud Sync free for 30 days](https://cmem.ai/cloud-sync) to sync them across devices and see them in your private Work View. Your first trial needs no card. Add one later if you choose to continue at $12/month. Cloud Sync uses your current memory provider.
+Keep your memories on this computer, or [try Cloud Sync free for 30 days](https://cmem.ai/cloud-sync) to sync them across devices and see them in your private Work View. After your free trial it’s $12/month. Cancel anytime. Cloud Sync uses your current memory provider.
 
 Prefer to skip the sign-in? Pass an explicit `--provider` flag, set `CLAUDE_MEM_ONLINE_OPTIN=false`, or run in CI/non-interactive shells — the installer completes without any account interaction.
 

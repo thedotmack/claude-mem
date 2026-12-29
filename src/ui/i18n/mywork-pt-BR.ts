@@ -1029,7 +1029,7 @@ export const myworkPtBr: Record<string, string> = {
   "Plans start at $30/month in addition to Cloud Sync.": "Os planos custam a partir de US$ 30/mês, além do valor do Cloud Sync.",
   "See plans and pricing": "Ver planos e preços",
   "Try Cloud Sync free for {days} days": "Experimentar o Cloud Sync grátis por {days} dias",
-  "No card needed for your first trial.": "O primeiro período de teste não exige cartão.",
+  "Then $12/month. Cancel anytime.": "Depois, US$ 12/mês. Cancele quando quiser.",
   "Run this in a terminal on this computer. Setup opens in your browser, where you can choose Cloud Sync.": "Execute este comando em um terminal neste computador. A configuração abre no navegador, onde você pode escolher o Cloud Sync.",
   "Memory": "Memória",
   "Focus areas": "Áreas de foco",

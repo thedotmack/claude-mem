@@ -149,7 +149,7 @@ Cài đặt chỉ với một lệnh:
 npx claude-mem install
 ```
 
-Trình cài đặt thiết lập mọi thứ trước, sau đó yêu cầu bạn đăng nhập claude-mem trên trình duyệt (bằng magic link qua email, không cần thẻ). Khi đăng nhập, tài khoản của bạn được cấp một memory key và mở khóa **claude-mem observer** với **30 ngày dùng thử miễn phí**: bộ nhớ chạy ngoài gói của bạn, nên bạn có thêm tới 100% lượt dùng từ gói hiện tại. Khi hết thời gian dùng thử, bộ nhớ tự động chuyển về dùng gói Anthropic của bạn, trừ khi bạn đăng ký. Sau khi đăng nhập, bạn chọn nhà cung cấp bộ nhớ: claude-mem observer, key OpenRouter hoặc Gemini của riêng bạn, hoặc gói Anthropic của bạn.
+Trình cài đặt thiết lập mọi thứ trước, sau đó yêu cầu bạn đăng nhập claude-mem trên trình duyệt (bằng magic link qua email). Khi đăng nhập, tài khoản của bạn được cấp một memory key và mở khóa **claude-mem observer** với **30 ngày dùng thử miễn phí**: bộ nhớ chạy ngoài gói của bạn, nên bạn có thêm tới 100% lượt dùng từ gói hiện tại. Khi hết thời gian dùng thử, bộ nhớ tự động chuyển về dùng gói Anthropic của bạn, trừ khi bạn đăng ký. Sau khi đăng nhập, bạn chọn nhà cung cấp bộ nhớ: claude-mem observer, key OpenRouter hoặc Gemini của riêng bạn, hoặc gói Anthropic của bạn.
 
 Muốn bỏ qua bước đăng nhập? Truyền cờ `--provider` cụ thể, đặt `CLAUDE_MEM_ONLINE_OPTIN=false`, hoặc chạy trong CI hay shell không tương tác: trình cài đặt sẽ hoàn tất mà không cần tài khoản.
 

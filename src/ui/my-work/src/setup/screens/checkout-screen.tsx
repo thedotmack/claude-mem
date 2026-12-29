@@ -105,7 +105,7 @@ function useSlowRequest(pending: boolean, attempt: number): boolean {
  * opens sign-in and Stripe. A completed pairing advances to Finish Setup.
  * A manual reopen also supports in-progress checkouts created by an older installer.
  */
-export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, legacyHosted = false, setupFlowId, back, onOpen, onContinue, noCardWording = true }: {
+export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, legacyHosted = false, setupFlowId, back, onOpen, onContinue, noCardWording = false }: {
   checkout: SetupCheckoutView | null
   /** The page's ask was accepted; the installer's first report may not have arrived yet. */
   asked: boolean
