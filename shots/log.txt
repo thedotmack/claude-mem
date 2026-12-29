@@ -1,0 +1,99 @@
+
+
+3 tests failed:
+(fail) it has the spot while it is on, even after it was dismissed, and Wrapped keeps its recap [283.03ms]
+(fail) a blank launch file, or dates that are over, leave Wrapped as it was [1251.17ms]
+(fail) each invitation keeps its own record [831.18ms]
+
+ 490 pass
+ 6 skip
+ 3 fail
+ 1911 expect() calls
+Ran 499 tests across 19 files. [33.67s]
+[SETTINGS] Created settings file with defaults: D:\a\_temp\look\data\settings.json
+Getting what the film is drawn with. This happens once.
+bun install v1.4.4 (38afee6c8)
+
++ @napi-rs/canvas@1.2.1
++ @napi-rs/webcodecs@1.5.0
+
+4 packages installed [484.00ms]
+Write the film here: D:\a\_temp\look\me\films\missing-sock\film.mjs (there is one already)
+How: D:\a\claude-mem\claude-mem\plugin\skills\me\film.md
+What you can draw, and how: the top of D:\a\claude-mem\claude-mem\plugin\skills\me\film\parts.mjs, draw.mjs, words.mjs and sound.mjs beside it
+The story: "missing-sock" in D:\a\_temp\look\me\stories.json. Its photos, if it has any, are in D:\a\_temp\look\me\pictures
+start said 0
+The missing sock: 57.3 seconds with the ending. hook 0.0, sundays 3.4, hook1 6.0, sundays1 9.4, hook2 12.0, sundays2 15.4, hook3 18.0, sundays3 21.4, hook4 24.0, sundays4 27.4, hook5 30.0, sundays5 33.4, hook6 36.0, sundays6 39.4, hook7 42.0, sundays7 45.4, hook8 48.0, sundays8 51.4.
+Picture: D:\a\_temp\look\me\films\missing-sock\look.png
+look said 0
+me.md
+page.json
+films/
+total 21
+drwxr-xr-x 1 runneradmin 197121    0 Dec 29 01:59 .
+drwxr-xr-x 1 runneradmin 197121    0 Dec 29 01:59 ..
+-rw-r--r-- 1 runneradmin 197121 6205 Dec 29 01:57 bun.lock
+drwxr-xr-x 1 runneradmin 197121    0 Dec 29 01:59 node_modules
+-rw-r--r-- 1 runneradmin 197121  277 Dec 29 01:57 package.json
+-rw-r--r-- 1 runneradmin 197121 6205 Dec 29 01:59 ready.lock
+ready after 1s
+chrome 1280 version 159.0.8154.59
+chrome 1280 while it is made: The missing sock | Watch again | Share | Fix something | Claude is making a film of this one. | Next story | Tomorrow, I promise
+Drawing it: 10%
+Drawing it: 20%
+Drawing it: 30%
+Drawing it: 40%
+Drawing it: 50%
+Drawing it: 60%
+Drawing it: 70%
+Drawing it: 80%
+Drawing it: 90%
+Saved missing-sock.mp4: 57 seconds, drawn in 26.
+It’s on their page, on the first and last card of the story.
+chrome 1280 make said 0 after 27 s
+chrome 1280 toasts: ["The film of “The missing sock” is ready."]
+chrome 1280 playing {"at":3.86,"box":[337,599],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":107623,"spill":-15,"view":[1028,637]}
+chrome 1280 after a jump to 40 {"at":42.37,"box":[337,599],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":185483,"spill":-15,"view":[1028,637]}
+chrome 1280 back on the card: true
+chrome 1280 the last screen: Watch again | Watch it as a film | Share | Fix something spill -15
+chrome 500 version 159.0.8154.59
+chrome 500 playing {"at":3.87,"box":[358,637],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":107623,"spill":-15,"view":[500,637]}
+chrome 500 after a jump to 40 {"at":42.38,"box":[358,637],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":185483,"spill":-15,"view":[500,637]}
+chrome 500 back on the card: true
+chrome 500 the last screen: Watch again | Watch it as a film | Share | Fix something spill -15
+chrome 1280 version 159.0.8154.59
+chrome 1280 playing {"at":3.83,"box":[264,469],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":106637,"spill":-15,"view":[1028,469]}
+chrome 1280 after a jump to 40 {"at":42.39,"box":[264,469],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":185002,"spill":-15,"view":[1028,469]}
+chrome 1280 back on the card: true
+chrome 1280 the last screen: Watch again | Watch it as a film | Share | Fix something spill -15
+edge 1280 version 159.0.4402.55
+edge 1280 playing {"at":3.66,"box":[343,610],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":102185,"spill":-15,"view":[1020,649]}
+edge 1280 after a jump to 40 {"at":42.36,"box":[343,610],"length":57.322667,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":180691,"spill":-15,"view":[1020,649]}
+edge 1280 back on the card: true
+edge 1280 the last screen: Watch again | Watch it as a film | Share | Fix something spill -15
+firefox 1280 version 162.0
+firefox 1280 playing {"at":3.88,"box":[406,721],"length":57.322666,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":true,"spill":0,"view":[1264,767]}
+firefox 1280 after a jump to 40 {"at":42.3,"box":[406,721],"length":57.322666,"links":["my-space.ai/thegreenbikelady https://my-space.ai/thegreenbikelady ","Save video http://localhost:39777/api/me/films/missing-sock The missing sock.mp4"],"paused":false,"size":[1080,1920],"sound":true,"spill":0,"view":[1264,767]}
+firefox 1280 back on the card: true
+firefox 1280 the last screen: Watch again | Watch it as a film | Share | Fix something spill 0
+total 42828
+drwxr-xr-x 1 runneradmin 197121        0 Dec 29 02:00 .
+drwxr-xr-x 1 runneradmin 197121        0 Dec 29 02:01 ..
+drwxr-xr-x 1 runneradmin 197121        0 Dec 29 02:00 missing-sock
+-rw-r--r-- 1 runneradmin 197121 43848430 Dec 29 02:00 missing-sock.mp4
+npm notice 7.2kB plugin/skills/me/film.md
+npm notice 422B plugin/skills/me/film/canvas.mjs
+npm notice 23.2kB plugin/skills/me/film/draw.mjs
+npm notice 82.8kB plugin/skills/me/film/logo.webp
+npm notice 3.6kB plugin/skills/me/film/mp4.mjs
+npm notice 92.7kB plugin/skills/me/film/parts.mjs
+npm notice 13.5kB plugin/skills/me/film/run.mjs
+npm notice 51.9kB plugin/skills/me/film/sound.mjs
+npm notice 6.2kB plugin/skills/me/film/tools/bun.lock
+npm notice 277B plugin/skills/me/film/tools/package.json
+npm notice 7.5kB plugin/skills/me/film/words.mjs
+npm notice 6.0kB plugin/skills/me/investigate.md
+npm notice 38B plugin/skills/me/launch.json
+npm notice 5.7kB plugin/skills/me/onboarding.md
+npm notice 18.2kB plugin/skills/me/SKILL.md
+npm notice package size: 16.8 MB
