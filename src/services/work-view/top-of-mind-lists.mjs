@@ -19,8 +19,8 @@ export const TOP_OF_MIND_KINDS = ['rule', 'tool', 'how'];
 /** `off` takes an item out of top of mind; its observation stays searchable. */
 export const TOP_OF_MIND_STATUSES = ['on', 'off'];
 /**
- * Who wrote a marker. `layer3` is a how node learned from past work after a miss (top-of-mind/layer3.ts): it reads
- * as "not confirmed" until the owner or an agent marks it again. The mark route refuses it from callers.
+ * Who wrote a marker. `layer3` is a how node written from the memory observer's own observation after a miss
+ * (top-of-mind/layer3.ts). The mark route refuses it from callers.
  */
 export const TOP_OF_MIND_SET_BY = ['owner', 'agent', 'my-rules', 'layer3'];
 /** The timeline's events. `miss` is a prompt that asked for a job no how-to node covers; it moves no score. */

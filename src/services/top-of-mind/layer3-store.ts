@@ -8,7 +8,8 @@
  */
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
-import { FILLER } from '../sqlite/transcript-archive.js';
+import { FILLER, hasTranscriptArchive } from '../sqlite/transcript-archive.js';
+import { asMs } from '../telemetry/common.js';
 import {
   TOP_OF_MIND_MISS_JOB_MAX_CHARS, TOP_OF_MIND_OBSERVATION_TYPE, TOP_OF_MIND_PROJECT, readTopOfMindRecord, topOfMindRecordSql,
   type TopOfMindLayer3Record, type TopOfMindMiss,
@@ -16,8 +17,6 @@ import {
 
 /** The learned node's key stays well under the 120-character node limit. */
 const LEARNED_SLUG_MAX_CHARS = 40;
-/** A run record lists at most this many misses. */
-const MAX_LISTED_MISSES = 50;
 
 /** The job's words: lower-case, filler dropped, each once, sorted. "Publish the blog post" and "publish a blog post" match. */
 export function topOfMindJobWords(job: string): string[] {
@@ -59,66 +58,85 @@ const eventIs = (event: string) => `${topOfMindRecordSql('event')} = '${event}'`
 interface Row { id: number; metadata: string | null; created_at_epoch: number }
 
 /**
- * The miss this device wrote for one turn: the prompt hook's ask records the
- * session and prompt number with it. A miss pulled from another device, or one
- * from an agent's own top_of_mind call (no turn), is never returned. The latest
- * when there are several.
+ * The misses this device wrote for one turn, oldest first: the prompt hook's
+ * ask, an agent's own top_of_mind call and an agent's empty memory search all
+ * record the turn's session and prompt number with the miss. A miss pulled
+ * from another device, or one written with no turn, is never returned.
  */
-export function findTurnMiss(db: Database, contentSessionId: string, promptNumber: number): TopOfMindMiss | null {
-  if (!contentSessionId || !Number.isSafeInteger(promptNumber) || promptNumber < 1) return null;
-  const row = db.prepare(`
+export function findTurnMisses(db: Database, contentSessionId: string, promptNumber: number): TopOfMindMiss[] {
+  if (!contentSessionId || !Number.isSafeInteger(promptNumber) || promptNumber < 1) return [];
+  const rows = db.prepare(`
     SELECT id, metadata, created_at_epoch FROM observations
     WHERE project = ? AND type = ? AND origin_device_id IS NULL AND prompt_number = ?
       AND ${eventIs('miss')} AND ${topOfMindRecordSql('content_session_id')} = ?
-    ORDER BY id DESC LIMIT 1
-  `).get(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE, promptNumber, contentSessionId) as Row | null;
-  const record = row ? readTopOfMindRecord(row.metadata) : null;
-  const job = typeof record?.job === 'string' ? record.job.trim().slice(0, TOP_OF_MIND_MISS_JOB_MAX_CHARS) : '';
-  if (!row || !record || record.event !== 'miss' || !job || typeof record.event_id !== 'string') return null;
-  return {
-    eventId: record.event_id, observationId: row.id, job,
-    atEpoch: typeof record.at_epoch === 'number' ? record.at_epoch : row.created_at_epoch,
-    contentSessionId, promptNumber,
-    sourceProject: record.source_project ?? null, platformSource: record.platform_source ?? null,
-  };
-}
-
-/** Every miss event on this device, its own and pulled ones, whose job has this key; newest first, at most 50. */
-export function missEventIdsWithKey(db: Database, key: string): string[] {
-  const rows = db.prepare(`
-    SELECT metadata FROM observations
-    WHERE project = ? AND type = ? AND ${eventIs('miss')}
-    ORDER BY id DESC
-  `).all(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE) as Array<{ metadata: string | null }>;
-  const ids: string[] = [];
+    ORDER BY id
+  `).all(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE, promptNumber, contentSessionId) as Row[];
+  const misses: TopOfMindMiss[] = [];
   for (const row of rows) {
     const record = readTopOfMindRecord(row.metadata);
-    if (typeof record?.job !== 'string' || typeof record.event_id !== 'string') continue;
-    if (topOfMindJobKey(record.job) !== key || ids.includes(record.event_id)) continue;
-    ids.push(record.event_id);
-    if (ids.length >= MAX_LISTED_MISSES) break;
+    const job = typeof record?.job === 'string' ? record.job.trim().slice(0, TOP_OF_MIND_MISS_JOB_MAX_CHARS) : '';
+    if (!record || record.event !== 'miss' || !job || typeof record.event_id !== 'string') continue;
+    misses.push({
+      eventId: record.event_id, observationId: row.id, job,
+      atEpoch: typeof record.at_epoch === 'number' ? record.at_epoch : row.created_at_epoch,
+      contentSessionId, promptNumber,
+      sourceProject: record.source_project ?? null, platformSource: record.platform_source ?? null,
+    });
   }
-  return ids;
+  return misses;
+}
+
+/** The latest miss this device wrote for one turn (findTurnMisses), or null. */
+export function findTurnMiss(db: Database, contentSessionId: string, promptNumber: number): TopOfMindMiss | null {
+  return findTurnMisses(db, contentSessionId, promptNumber).at(-1) ?? null;
+}
+
+/** The turn in progress in a project, as far as this device's records tell it. */
+export interface TopOfMindCurrentTurn {
+  sessionDbId: number;
+  contentSessionId: string;
+  platformSource: string | null;
+}
+
+/**
+ * The session in this project whose latest turn began last, among active
+ * sessions: the turn an agent's own top_of_mind call or memory search runs in.
+ * A turn begins with its recorded user prompt, or with its anchor when the
+ * whole prompt was private (private_prompt_turns), so a private turn in
+ * progress is found as itself and never hands its agent's words to another
+ * session's turn. Its prompt number comes from the session store (private turns
+ * included). Null when no active session in the project has begun a turn (an
+ * MCP client with no Claude-Mem hooks, or no project).
+ */
+export function findCurrentTurnSession(db: Database, project: string | undefined): TopOfMindCurrentTurn | null {
+  const name = project?.trim();
+  if (!name) return null;
+  const row = db.prepare(`
+    SELECT id, content_session_id, platform_source, MAX(
+      COALESCE((SELECT MAX(${asMs('u.created_at_epoch')}) FROM user_prompts u WHERE u.session_db_id = s.id), 0),
+      COALESCE((SELECT MAX(${asMs('p.created_at_epoch')}) FROM private_prompt_turns p WHERE p.session_db_id = s.id), 0)
+    ) AS began_at
+    FROM sdk_sessions s
+    WHERE s.project = ? AND s.status = 'active'
+    ORDER BY began_at DESC, s.id DESC LIMIT 1
+  `).get(name) as { id: number; content_session_id: string; platform_source: string | null; began_at: number } | null;
+  return row && row.began_at > 0 && row.content_session_id
+    ? { sessionDbId: row.id, contentSessionId: row.content_session_id, platformSource: row.platform_source }
+    : null;
+}
+
+/**
+ * Whether the turn's Stop already archived its reply: only the Stop writes the
+ * archive's 'turn' and 'reply' slots (archive-capture.ts archiveReply), right
+ * before it hands the turn to layer 3.
+ */
+export function turnStopArchived(db: Database, sessionDbId: number, promptNumber: number): boolean {
+  if (!hasTranscriptArchive(db)) return false;
+  return !!db.prepare(`SELECT 1 FROM transcript_events WHERE session_db_id = ? AND prompt_number = ? AND slot IN ('turn', 'reply') LIMIT 1`)
+    .get(sessionDbId, promptNumber);
 }
 
 export interface Layer3RunRecord { atEpoch: number; local: boolean; layer3: TopOfMindLayer3Record }
-
-/** Run records for this key written at or after `sinceEpoch`, from this device and pulled ones, newest first. */
-export function recentLayer3Runs(db: Database, key: string, sinceEpoch: number): Layer3RunRecord[] {
-  const rows = db.prepare(`
-    SELECT metadata, created_at_epoch, origin_device_id FROM observations
-    WHERE project = ? AND type = ? AND ${eventIs('layer3')} AND ${topOfMindRecordSql('layer3.key')} = ?
-      AND created_at_epoch >= ?
-    ORDER BY created_at_epoch DESC, id DESC
-  `).all(TOP_OF_MIND_PROJECT, TOP_OF_MIND_OBSERVATION_TYPE, key, sinceEpoch) as Array<Row & { origin_device_id: string | null }>;
-  const runs: Layer3RunRecord[] = [];
-  for (const row of rows) {
-    const record = readTopOfMindRecord(row.metadata);
-    if (!record?.layer3 || typeof record.layer3 !== 'object') continue;
-    runs.push({ atEpoch: typeof record.at_epoch === 'number' ? record.at_epoch : row.created_at_epoch, local: row.origin_device_id === null, layer3: record.layer3 });
-  }
-  return runs;
-}
 
 /** Whether a run record of this device already lists this miss: a repeated Stop of one turn is never handed to the observer twice. */
 export function layer3RunListsMiss(db: Database, missEventId: string): boolean {

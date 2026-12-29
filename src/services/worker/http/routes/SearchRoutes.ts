@@ -26,6 +26,7 @@ import { otherBranchesOutsideHistory } from '../../../git/branch-visibility.js';
 import { formatTranscriptMatches } from '../../../../shared/transcript-archive-format.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
+import { AGENT_SEARCH_HEADER, readAgentSearchHeader } from '../../../../shared/agent-search-caller.js';
 import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import { HOOK_TIMEOUTS } from '../../../../shared/hook-constants.js';
 import { createTimelineDateFormatters } from '../../../../shared/timeline-formatting.js';
@@ -348,6 +349,8 @@ export class SearchRoutes extends BaseRouteHandler {
   private progressiveSearch?: ProgressiveMemorySearch;
   /** The worker's configured observer (SessionManager.getConversationObserver). An applied replay uses it and nothing else. */
   private configuredObserver: () => ConversationObserverCall | null | undefined = () => null;
+  /** Set by the worker: an agent's memory search that found nothing is a top-of-mind miss (TopOfMindRoutes.recordAgentMiss). */
+  private emptyAgentSearch: (query: string, project: string | undefined) => void = () => {};
   private cachedSettings: ReturnType<typeof SettingsDefaultsManager.loadFromFile> | null = null;
   private cachedSettingsAt = 0;
   private cachedSettingsSaveCount = -1;
@@ -548,6 +551,7 @@ export class SearchRoutes extends BaseRouteHandler {
       ? [{ ...first, text: `${notice}\n${first.text}` }, ...remaining]
       : result.content;
     const transcriptEvents = result.isError ? [] : await this.archiveMatches(req, args, searchTelemetry.result_count);
+    if (!result.isError && searchTelemetry.result_count === 0 && transcriptEvents.length === 0) this.noteEmptyAgentSearch(req, args);
     if (transcriptEvents.length) {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ ...result, meaningSearch, transcriptEvents,
@@ -596,6 +600,29 @@ export class SearchRoutes extends BaseRouteHandler {
       logger.warn('SEARCH', 'Could not search the local transcript archive');
       return [];
     }
+  }
+
+  /** Set by the worker once top of mind's routes exist: an agent's empty memory search is recorded as a miss. */
+  setEmptyAgentSearchListener(listener: (query: string, project: string | undefined) => void): void {
+    this.emptyAgentSearch = listener;
+  }
+
+  /**
+   * An agent's own memory search (the MCP search tool sends AGENT_SEARCH_HEADER
+   * with its checkout project) that found nothing, not even in the transcript
+   * archive: a miss for top of mind, after the reply is on its way. A later
+   * page that is empty is not a miss, and neither is a hook's lookup or the viewer.
+   */
+  private noteEmptyAgentSearch(req: Request, args: Record<string, any>): void {
+    const agent = readAgentSearchHeader(req.get?.(AGENT_SEARCH_HEADER));
+    if (!agent) return;
+    if (typeof args.query !== 'string' || !args.query.trim() || Number(args.offset ?? 0) > 0 || args.deep === 'true') return;
+    const query = args.query;
+    const project = agent.project ?? (typeof args.project === 'string' && args.project.trim() ? args.project.trim() : undefined);
+    setImmediate(() => {
+      try { this.emptyAgentSearch(query, project); }
+      catch (error) { logger.debug('SEARCH', 'An empty agent search could not be recorded for top of mind', { error: error instanceof Error ? error.message : String(error) }); }
+    });
   }
 
   /** Set by the worker once its session routes exist: applying a replay sends through this observer. */

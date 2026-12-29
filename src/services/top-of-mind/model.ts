@@ -10,9 +10,9 @@
  * - claude: the question forks from a primed session that holds the corpus
  *   (`resume` + `forkSession`, not saved); with no fresh head yet it is the
  *   short layout as one one-shot, and a prime is scheduled off the prompt path.
- * - openrouter, openai-compatible: the corpus is a fixed system message (the
- *   same bytes every prompt) and the tail is the user message.
- * - cmem: the short layout, until the gateway is confirmed to pass caching.
+ * - openrouter, openai-compatible, and the cmem.ai gateway: the corpus is a
+ *   fixed system message (the same bytes every prompt) and the tail is the
+ *   user message. The gateway passes the body's `session_id` on to OpenRouter.
  */
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -114,7 +114,7 @@ export function topOfMindProvider(source: TopOfMindAskSource): string | null {
 
 /**
  * The cmem.ai gateway: OpenRouter-shaped at a cmem.ai URL ('cmem' is its legacy
- * provider name). It keeps the short layout until it is confirmed to pass caching.
+ * provider name). It is asked the same corpus layout as OpenRouter; this only names it in telemetry.
  */
 export function isTopOfMindGatewayTarget(provider: string, target: { provider: string; url: string }): boolean {
   return provider === 'cmem' || (target.provider === 'openrouter' && isCmemGatewayUrl(target.url));
@@ -157,11 +157,10 @@ async function askWithPath(
       logger.debug('WORKER', 'top of mind: no API target', { reason });
       return { answer: null, path: 'api', provider: label, reason: 'no_api_target' };
     }
-    // The cmem.ai gateway is OpenRouter-shaped at a cmem.ai URL ('cmem' is its legacy name). It
-    // keeps the short layout until it is confirmed to pass caching (cmem.ai's follow-up).
-    const gateway = isTopOfMindGatewayTarget(provider, target);
-    const apiLabel = gateway ? 'cmem' : label;
-    const fixedPrefix = corpus !== undefined && !gateway && corpus.entryCount > 0;
+    // The cmem.ai gateway is OpenRouter-shaped at a cmem.ai URL ('cmem' is its legacy name) and gets the same
+    // corpus of full observations; it passes the body's session_id on to OpenRouter.
+    const apiLabel = isTopOfMindGatewayTarget(provider, target) ? 'cmem' : label;
+    const fixedPrefix = corpus !== undefined && corpus.entryCount > 0;
     let usage: TopOfMindUsage | undefined;
     try {
       const answer = await askApiTarget(target, fixedPrefix ? corpus!.tail : question, {

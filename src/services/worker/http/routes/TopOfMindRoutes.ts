@@ -35,6 +35,9 @@ import { TopOfMindCorpusService } from '../../../top-of-mind/corpus-session.js';
 import { corpusPrefixHash, renderCorpusTail, renderShortLayout, topOfMindCorpusPath } from '../../../top-of-mind/corpus.js';
 import { DATA_DIR } from '../../../../shared/paths.js';
 import { importTopOfMindGraph, validateTopOfMindGraph } from '../../../top-of-mind/import-graph.js';
+import { findCurrentTurnSession } from '../../../top-of-mind/layer3-store.js';
+import { normalizePlatformSource } from '../../../../shared/platform-source.js';
+import { redactSecrets } from '../../../telemetry/error-scrub.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
 import { topOfMindAskProperties, topOfMindLayer3Properties, type TopOfMindAskOutcome } from '../../../telemetry/usage.js';
 
@@ -114,6 +117,9 @@ interface TopOfMindDatabaseManager {
   getSessionStore(): SessionStore;
   getCloudSync?(): { notify(): void } | null;
 }
+
+/** The turn an agent's miss was filed under, as layer 3 takes it. */
+export interface AgentMissTurn { sessionDbId: number; contentSessionId: string; promptNumber: number; platformSource: string }
 
 export class TopOfMindRoutes extends BaseRouteHandler {
   private corpusService: TopOfMindCorpusService | null;
@@ -211,6 +217,65 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     return result;
   }
 
+  /** Set by the worker: an agent's miss filed under a turn is handed to layer 3, which re-runs a turn whose Stop it already looked at. */
+  private agentMissListener: (turn: AgentMissTurn) => void = () => {};
+
+  setAgentMissListener(listener: (turn: AgentMissTurn) => void): void {
+    this.agentMissListener = listener;
+  }
+
+  /** One miss observation, then Cloud Sync and the corpus are nudged. Never throws. */
+  private writeMiss(input: Parameters<typeof appendTopOfMindMiss>[1]): boolean {
+    try {
+      if (appendTopOfMindMiss(this.store(), input) === null) return false;
+      this.notifySync();
+      this.noteWrite();
+      return true;
+    } catch (error) {
+      logger.debug('HTTP', 'top of mind: could not record a miss', { error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
+  }
+
+  /**
+   * A miss an agent ran into itself (its own top_of_mind call, or a memory
+   * search that found nothing), filed under the turn in progress in its
+   * project: the active session whose prompt was recorded last, at that
+   * session's current prompt number. That turn's Stop then runs layer 3 for it
+   * as for a prompt's own miss. With no such session (an MCP client without
+   * Claude-Mem's hooks) the miss is still recorded, with no turn, and counted
+   * as `skipped_no_turn`. The job is the agent's words, private parts stripped
+   * and secrets redacted, never the user's prompt. Nothing when top of mind is
+   * off, and nothing for a turn whose whole prompt was private.
+   */
+  recordAgentMiss(job: string, project: string | undefined): void {
+    try {
+      if (!this.enabled()) return;
+      const words = redactSecrets(stripMemoryTags(job)).trim();
+      if (!words) return;
+      const store = this.dbManager.getSessionStore();
+      const session = findCurrentTurnSession(store.db, project);
+      const promptNumber = session ? store.getPromptNumberFromUserPrompts(session.contentSessionId, session.sessionDbId) : 0;
+      const turn = session && promptNumber > 0 ? session : null;
+      // A whole-private turn stores nothing, as the observer stores nothing of it: not even the agent's words.
+      if (turn && store.getUserPrompt(turn.contentSessionId, promptNumber, turn.sessionDbId)?.trim() === '') return;
+      const wrote = this.writeMiss({
+        job: words, sourceProject: project,
+        ...(turn ? { contentSessionId: turn.contentSessionId, promptNumber, platformSource: turn.platformSource ?? undefined } : {}),
+      });
+      if (wrote && !turn) setImmediate(() => captureEvent('top_of_mind_layer3', topOfMindLayer3Properties({ outcome: 'skipped_no_turn' })));
+      // A miss that comes after its turn's Stop was looked at (another client in the project while the session is idle) is not left behind.
+      if (wrote && turn) {
+        this.agentMissListener({
+          sessionDbId: turn.sessionDbId, contentSessionId: turn.contentSessionId, promptNumber,
+          platformSource: normalizePlatformSource(turn.platformSource ?? undefined),
+        });
+      }
+    } catch (error) {
+      logger.debug('HTTP', 'top of mind: could not record an agent\'s miss', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   /** The answer, and how the question ended: null when no question was due (off, empty prompt, empty list). */
   private async answerWithOutcome(
     body: z.infer<typeof askSchema>,
@@ -278,19 +343,18 @@ export class TopOfMindRoutes extends BaseRouteHandler {
     // recorded for layer 3, even when a rule fit. Never the prompt itself.
     const missed = parsed.miss !== '';
     if (missed) {
-      try {
-        appendTopOfMindMiss(this.store(), {
+      if (body.contentSessionId) {
+        // The prompt hook's ask names its own session; with no prompt number there is no turn to re-read, so it is only counted.
+        const wrote = this.writeMiss({
           job: parsed.miss, contentSessionId: body.contentSessionId, promptNumber: body.promptNumber,
           sourceProject: body.project, platformSource: body.platformSource,
         });
-        this.notifySync();
-        this.noteWrite();
-        // Layer 3 re-reads the turn a miss came from. An agent's own top_of_mind call has none, so it is only counted.
-        if (!body.contentSessionId || body.promptNumber === undefined) {
+        if (wrote && body.promptNumber === undefined) {
           setImmediate(() => captureEvent('top_of_mind_layer3', topOfMindLayer3Properties({ outcome: 'skipped_no_turn' })));
         }
-      } catch (error) {
-        logger.debug('HTTP', 'top of mind: could not record a miss', { error: error instanceof Error ? error.message : String(error) });
+      } else {
+        // An agent's own top_of_mind call: the turn it runs in is re-observed like a prompt's.
+        this.recordAgentMiss(parsed.miss, body.project);
       }
     }
     if (parsed.matches.length === 0) return { result: { ...nothing, asked: true }, outcome: missed ? 'missed' : 'no_match', trace };
