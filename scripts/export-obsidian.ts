@@ -24,13 +24,15 @@ export async function exportObsidianNotes(options: MarkdownNoteExportOptions): P
 if (import.meta.main) {
   try {
     const { values } = parseArgs({ options: {
-      vault: { type: 'string' }, source: { type: 'string' }, project: { type: 'string' }, ids: { type: 'string' },
+      vault: { type: 'string' }, source: { type: 'string' }, project: { type: 'string' },
+      ids: { type: 'string', multiple: true },
     } });
     if (!values.vault || !values.source || !values.project || !values.ids) {
       throw new Error('Usage: bun scripts/export-obsidian.ts --vault /absolute/vault --source laptop --project my-app --ids 12,34');
     }
     console.log(JSON.stringify(await exportObsidianNotes({
-      vault: values.vault, source: values.source, project: values.project, ids: values.ids.split(',').map(Number),
+      vault: values.vault, source: values.source, project: values.project,
+      ids: values.ids.flatMap(group => group.split(',')).map(Number),
     })));
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'The selected notes could not be exported.');
