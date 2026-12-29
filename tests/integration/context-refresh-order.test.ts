@@ -7,6 +7,7 @@ for (const integration of ['cursor', 'grok', 'windsurf']) {
   describe(`${integration} context publication over HTTP`, () => {
     for (const [scenario, expected] of [
       ['reversed', 'newer snapshot'],
+      ['branch-switch', 'newer snapshot'],
       ['three', 'newest snapshot'],
       ['ordered', 'newer snapshot'],
       ['http-error', 'older snapshot'],
@@ -35,6 +36,16 @@ for (const integration of ['cursor', 'grok', 'windsurf']) {
           expect(result.afterOverlap).toContain(expected);
           expect(result.afterSubsequent).toContain('subsequent snapshot');
           if (scenario === 'independent') expect(result.otherContext).toContain('newer snapshot');
+          if (scenario === 'branch-switch') {
+            const [older, newer, disabled] = result.queries;
+            expect(older.headRepo).toBe(path.join(root, 'project'));
+            expect(older.headBranch).toBe('work+notes');
+            expect(older.headSha).toBe('a'.repeat(40));
+            expect(newer.headBranch).toBe('main');
+            expect(newer.headSha).toBe('b'.repeat(40));
+            expect(newer.headRefs).toBeTruthy();
+            expect(disabled.headBranch).toBeUndefined();
+          }
         } finally {
           rmSync(root, { recursive: true, force: true });
         }

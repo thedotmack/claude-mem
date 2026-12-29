@@ -351,15 +351,19 @@ async function computeHiddenCommits(repoRoot: string, branch: string, headSha: s
 }
 
 /** `running` until the git pass ends: reads that arrive meanwhile share it, however long it takes. */
-interface CacheEntry { at: number; running: boolean; value: Promise<HiddenCommits | null> }
+interface CacheEntry { at: number; refsDigest?: string; running: boolean; value: Promise<HiddenCommits | null> }
 const cache = new Map<string, CacheEntry>();
 
-function cachedHiddenCommits(repoRoot: string, branch: string, headSha: string, now: number): Promise<HiddenCommits | null> {
+function cachedHiddenCommits(head: BranchHead, now: number): Promise<HiddenCommits | null> {
+  const { repoRoot, branch, headSha, refsDigest } = head;
   const key = `${repoRoot}\0${branch}\0${headSha}`;
   const hit = cache.get(key);
-  if (hit && (hit.running || now - hit.at < RESULT_TTL_MS)) return hit.value;
+  // Other branches can move without changing HEAD. Reads without a fingerprint
+  // can still share the latest pass for this checkout.
+  if (hit && (!refsDigest || refsDigest === hit.refsDigest) && (hit.running || now - hit.at < RESULT_TTL_MS)) return hit.value;
   const entry: CacheEntry = {
     at: now,
+    refsDigest,
     running: true,
     value: computeHiddenCommits(repoRoot, branch, headSha).catch(() => null).finally(() => { entry.running = false; }),
   };
@@ -414,7 +418,7 @@ export async function resolveBranchScope(
   try {
     const head = options.head !== undefined ? options.head : readBranchHead(cwd);
     if (!head) return null;
-    const hidden = (await cachedHiddenCommits(head.repoRoot, head.branch, head.headSha, options.now ?? Date.now()))?.hidden;
+    const hidden = (await cachedHiddenCommits(head, options.now ?? Date.now()))?.hidden;
     if (!hidden || hidden.length === 0) return null;
     const stamped = options.stamped?.();
     const relevant = stamped ? hidden.filter(sha => stamped.has(sha)) : hidden;
@@ -438,7 +442,7 @@ export async function resolveBranchScope(
 export async function otherBranchesOutsideHistory(head: BranchHead, setting?: string): Promise<boolean> {
   if (setting === 'false') return false;
   try {
-    const result = await cachedHiddenCommits(head.repoRoot, head.branch, head.headSha, Date.now());
+    const result = await cachedHiddenCommits(head, Date.now());
     return result?.outsideHistory === true;
   } catch {
     return false;
