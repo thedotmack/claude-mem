@@ -4,16 +4,16 @@ import { fetchNoCardWording } from '../../src/shared/trial-offer'
 const answers = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
 
 describe('the no-card wording switch', () => {
-  it('drops the wording only on a clear answer from cmem.ai', async () => {
+  it('says no card is needed only on a clear answer from cmem.ai', async () => {
     expect(await fetchNoCardWording(answers({ version: 1, noCardWording: false }))).toBe(false)
     expect(await fetchNoCardWording(answers({ version: 1, noCardWording: true }))).toBe(true)
   })
 
-  it('keeps the wording for an unknown answer, an error, or no connection', async () => {
-    expect(await fetchNoCardWording(answers({ version: 2, noCardWording: false }))).toBe(true)
-    expect(await fetchNoCardWording(answers(null))).toBe(true)
-    expect(await fetchNoCardWording(answers({ version: 1, noCardWording: false }, 500))).toBe(true)
-    expect(await fetchNoCardWording((async () => { throw new Error('offline') }) as unknown as typeof fetch)).toBe(true)
+  it('leaves it out for an unknown answer, an error, or no connection', async () => {
+    expect(await fetchNoCardWording(answers({ version: 2, noCardWording: true }))).toBe(false)
+    expect(await fetchNoCardWording(answers(null))).toBe(false)
+    expect(await fetchNoCardWording(answers({ version: 1, noCardWording: true }, 500))).toBe(false)
+    expect(await fetchNoCardWording((async () => { throw new Error('offline') }) as unknown as typeof fetch)).toBe(false)
   })
 
   it('sends nothing about the person', async () => {

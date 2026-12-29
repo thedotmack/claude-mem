@@ -20,7 +20,7 @@ The recap plays automatically. With reduced motion enabled, you go straight to t
 
 In **Share My Card**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the local report. **Draft on X** opens the visible caption and public link in a composer. Attach your saved image there if you want it included. Nothing posts automatically.
 
-The private end screen can illustrate a handoff between your top two tools. If you used one tool it shows an example destination. No memories are transferred by watching the recap. A device cannot verify account access on its own. Sign in to check eligibility, connect an existing plan or manage sync. The card-free option is preselected for Wrapped visitors who qualify.
+The private end screen can illustrate a handoff between your top two tools. If you used one tool it shows an example destination. No memories are transferred by watching the recap. A device cannot verify account access on its own. Sign in to check eligibility, connect an existing plan or manage sync. Cloud Sync is 30 days free, then $12/month. Cancel anytime.
 
 The recap can show which tools you used most. It counts distinct eligible sessions by their recorded source. A session with ten memories still counts once, regardless of duration. Legacy sessions can carry a default label. Unrecognized sources are left out of the tool breakdown, and a tie has no single winner.
 

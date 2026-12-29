@@ -1,0 +1,9 @@
+{
+  "name": "claude-mem-film-tools",
+  "description": "What `npx claude-mem me film` draws and saves a film with. Fetched once, when someone asks for a first film.",
+  "private": true,
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "@napi-rs/webcodecs": "1.5.0"
+  }
+}

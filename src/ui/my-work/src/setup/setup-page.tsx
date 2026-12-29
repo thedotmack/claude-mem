@@ -68,7 +68,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     return () => { disconnect(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('pagehide', leaving) }
   }, [source, telemetry])
   // Answered long before the first screen that shows the trial, so its words don't change under the reader.
-  const [noCardWording, setNoCardWording] = useState(true)
+  const [noCardWording, setNoCardWording] = useState(false)
   useEffect(() => { if (source?.kind === 'local') void fetchNoCardWording().then(setNoCardWording) }, [source])
   const [data, setData] = useState<SetupData>(EMPTY_SETUP_DATA)
   useEffect(() => source?.subscribe(setData), [source])

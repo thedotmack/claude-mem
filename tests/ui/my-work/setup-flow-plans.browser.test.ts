@@ -9,7 +9,7 @@ failOnCiWithoutChrome('CI requires Chrome for the setup flow plans, checkout, la
   await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
     await page.atStep('reveal');
     const copy = await page.browser.evaluate<string>(`document.querySelector('.reveal-trial').textContent`);
-    expect(copy).toContain('No card needed for your first 30 days. Continue for $12/month if you choose.');
+    expect(copy).toContain('Your first 30 days are free, then $12/month. Cancel anytime.');
     await page.browser.evaluate(`(() => { const button = document.querySelector('.reveal-trial .primary'); button.click(); button.click(); })()`);
     await page.atStep('checkout');
     // The installer opens the trial through this computer's device link (openCheckout); the page opens no bare tab.

@@ -112,6 +112,28 @@ describe('in-process transcript summary handoff', () => {
     expect((processor as any).sessions.size).toBe(0);
   });
 
+  it('neither queues nor keeps the reply to a wholly private prompt', async () => {
+    const id = store.findSessionDbIdByContentSessionId('s', 'summary-handoff')!;
+    store.saveUserPrompt('s', 1, 'public ask', id);
+    store.savePrivatePromptTurn('s', id, Date.now());
+    const processor = new TranscriptEventProcessor();
+    await processor.processEntry({ session: 's', type: 'assistant', text: 'private reply' }, watch, schema);
+    await processor.processEntry({ session: 's', type: 'end' }, watch, schema);
+    expect(queued).toEqual([]);
+    expect(store.db.query('SELECT text FROM transcript_segments').all()).toEqual([]);
+  });
+
+  it('summarizes a public turn read back long after its rows were written', async () => {
+    const id = store.findSessionDbIdByContentSessionId('s', 'summary-handoff')!;
+    // The worker stamps a prompt when it records it, not with the row's time.
+    store.saveUserPrompt('s', 1, 'public ask', id);
+    const timestamp = Date.now() - 3_600_000;
+    const processor = new TranscriptEventProcessor();
+    await processor.processEntry({ session: 's', type: 'assistant', text: 'public reply', timestamp }, watch, schema);
+    await processor.processEntry({ session: 's', type: 'end', timestamp }, watch, schema);
+    expect(queued).toEqual(['public reply']);
+  });
+
   it('does not replay the rejected end event after restart', async () => {
     const path = join(root, 'restart.jsonl');
     const statePath = join(root, 'restart-state.json');

@@ -1193,6 +1193,8 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
     const topOfMindRoutes = new TopOfMindRoutes(this.dbManager);
     this.topOfMindRoutes = topOfMindRoutes;
+    // An agent's miss that arrives after its turn's Stop was looked at gets that turn looked at again.
+    topOfMindRoutes.setAgentMissListener(turn => this.topOfMindLayer3?.onAgentMiss(turn));
     this.server.registerRoutes(topOfMindRoutes);
     this.personalAiRoutes = new PersonalAiRoutes({
       store: () => this.dbManager.getSessionStore(),
@@ -1631,6 +1633,8 @@ export class WorkerService implements WorkerRef {
       this.searchRoutes = new SearchRoutes(searchManager, this.contextCacheService, this.syncClient, contextReader, this.publicViewerUrl);
       // An applied history replay runs on the person's own configured observer, the same request path as TITANS.
       this.searchRoutes.setConfiguredObserver(() => this.sessionManager.getConversationObserver());
+      // An agent's memory search that found nothing is a top-of-mind miss for the turn it runs in.
+      this.searchRoutes.setEmptyAgentSearchListener((query, project) => this.topOfMindRoutes?.recordAgentMiss(query, project));
       this.server.registerRoutes(this.searchRoutes);
       this.contextCacheService.start();
       logger.info('WORKER', 'SearchManager initialized and search routes registered');

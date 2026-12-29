@@ -1029,7 +1029,7 @@ export const myworkJa: Record<string, string> = {
   'Plans start at $30/month in addition to Cloud Sync.': 'プランは Cloud Sync の料金に加えて月額$30からです。',
   'See plans and pricing': 'プランと料金を見る',
   'Try Cloud Sync free for {days} days': 'Cloud Sync を{days}日間無料で試す',
-  'No card needed for your first trial.': '初回の無料体験にはカードが不要です。',
+  'Then $12/month. Cancel anytime.': 'その後は月額$12です。いつでもキャンセルできます。',
   'Run this in a terminal on this computer. Setup opens in your browser, where you can choose Cloud Sync.': 'この端末のターミナルで実行してください。ブラウザーに設定画面が開き、Cloud Sync を選べます。',
   'Memory': '記憶',
   'Focus areas': '注力分野',

@@ -10,7 +10,7 @@
  */
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
+import { type FSWatcher, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { parseJsonWithBom, physicalPathOf, writeFileAtomic, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
@@ -55,6 +55,8 @@ export type PersonalAiState = { exists: false } | {
   stories: unknown[];
   page: PersonalAiPage;
   looks: PersonalAiLooks;
+  /** Story id to its film: ready to watch, or being made right now. */
+  films: Record<string, 'ready' | 'making'>;
   /** Files that couldn't be read as what they should be. They show as empty and nothing writes over them. */
   broken: BrokenFile[];
 };
@@ -101,6 +103,7 @@ looks.json
 page.json
 sharing.json
 pictures/
+films/
 .*.tmp
 `,
   'CLAUDE.md': `# Personal AI
@@ -201,7 +204,7 @@ export function readState(dir: string): PersonalAiState {
   for (const name of ['me', 'choices'] as const) if (isBrokenText(dir, name)) broken.push(TEXT_FILES[name]);
   return {
     exists: true, me: readText(dir, 'me'), choices: readText(dir, 'choices'),
-    stories: stories ?? [], page: page ?? emptyJson('page.json'), looks: looks ?? emptyJson('looks.json'), broken,
+    stories: stories ?? [], page: page ?? emptyJson('page.json'), looks: looks ?? emptyJson('looks.json'), films: filmsOf(dir), broken,
   };
 }
 
@@ -242,6 +245,48 @@ export function patchPage(dir: string, patch: unknown): { ok: true; page: Person
   return done.ok ? { ok: true, page: done.value } : done;
 }
 
+/** A folder made before one of our files existed has our .gitignore without it. A .gitignore that isn't ours stays as it is. */
+export function ignoreInGit(dir: string, name: string): void {
+  const path = join(dir, '.gitignore'), text = readIfThere(path), lines = text.split(/\r?\n/);
+  if (lines.includes('page.json') && !lines.includes(name)) writeTextFileAtomic(path, `${text.replace(/\n*$/, '\n')}${name}\n`, { mode: FILE_MODE });
+}
+
+/* ---------- films ---------- */
+
+/** Claude draws a film in `films/<story id>/`, and the finished one is `films/<story id>.mp4`. */
+export const FILMS = 'films';
+export const FILM_ID = /^[a-z0-9-]{1,100}$/;
+/** A film nobody has touched for this long was left, not still being made. */
+const FILM_LEFT_MS = 2 * 60 * 60_000;
+
+function filmsOf(dir: string): Record<string, 'ready' | 'making'> {
+  const films: Record<string, 'ready' | 'making'> = {}, at = join(dir, FILMS);
+  try {
+    for (const name of readdirSync(at)) {
+      const id = name.replace(/\.mp4$/, '');
+      if (!FILM_ID.test(id) || isUnsafeKey(id)) continue;
+      if (name !== id) films[id] = 'ready';
+      else if (films[id] !== 'ready' && lastTouched(join(at, id)) > Date.now() - FILM_LEFT_MS) films[id] = 'making';
+    }
+  } catch { /* none yet */ }
+  return films;
+}
+function lastTouched(folder: string): number {
+  try { return Math.max(statSync(folder).mtimeMs, ...readdirSync(folder).map(name => statSync(join(folder, name)).mtimeMs)); }
+  catch { return 0; }
+}
+
+/** The finished film's file, or null. A link that leads out of the folder is not followed. */
+export function filmPath(dir: string, id: string): string | null {
+  if (!FILM_ID.test(id)) return null;
+  try {
+    const path = realpathSync(join(dir, FILMS, `${id}.mp4`));
+    return dirname(path) === join(realpathSync(dir), FILMS) && statSync(path).isFile() ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 /* ---------- sharing ---------- */
 
 /** What is public, and the key that takes it down. Null when the file is there but can't be read. */
@@ -259,9 +304,7 @@ export function readSharing(dir: string): Sharing | null {
 }
 export function writeSharing(dir: string, next: Sharing): void {
   if (!isStarted(dir)) throw new Error('The folder is gone.');
-  // A folder from before sharing has our .gitignore without this file, and the file holds a key.
-  const ignore = join(dir, '.gitignore'), lines = readIfThere(ignore);
-  if (/^page\.json\r?$/m.test(lines) && !/^sharing\.json\r?$/m.test(lines)) writeTextFileAtomic(ignore, `${lines.replace(/\n*$/, '\n')}sharing.json\n`, { mode: FILE_MODE });
+  ignoreInGit(dir, 'sharing.json'); // it holds a key
   writeJsonFileAtomic(join(dir, 'sharing.json'), next, { mode: FILE_MODE });
 }
 
@@ -326,15 +369,25 @@ export function picturePath(dir: string, name: string): string | null {
  * there yet).
  */
 export function watchFolder(dir: string, onChange: () => void, waitMs = 120): (() => void) | null {
-  let soon: ReturnType<typeof setTimeout> | undefined;
+  let soon: ReturnType<typeof setTimeout> | undefined, films: FSWatcher | null = null;
+  const changed = (_event: string, name: string | Buffer | null): void => {
+    if (name?.toString().endsWith('.tmp')) return; // a save on its way in; the rename follows
+    clearTimeout(soon);
+    soon = setTimeout(() => { watchFilms(); onChange(); }, waitMs);
+  };
+  /** Finished films land one folder down, and that folder comes with the first of them. */
+  const watchFilms = (): void => {
+    if (films) return;
+    try {
+      const watcher = films = watch(join(dir, FILMS), { persistent: false }, changed);
+      watcher.on('error', () => { watcher.close(); if (films === watcher) films = null; });
+    } catch { films = null; }
+  };
   try {
-    const watcher = watch(dir, { persistent: false }, (_event, name) => {
-      if (name?.toString().endsWith('.tmp')) return; // a save on its way in; the rename follows
-      clearTimeout(soon);
-      soon = setTimeout(onChange, waitMs);
-    });
-    const stop = () => { clearTimeout(soon); watcher.close(); };
+    const watcher = watch(dir, { persistent: false }, changed);
+    const stop = () => { clearTimeout(soon); watcher.close(); films?.close(); };
     watcher.on('error', stop);
+    watchFilms();
     return stop;
   } catch {
     return null;

@@ -1,6 +1,6 @@
 export const viewerJa: Record<string, string> = {
   'A gift for Claude-Mem users': 'claude-mem をお使いの方へ',
-  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.': 'スマートフォンから Claude の最新の修正を確認できます。Cloud Sync とリモートの Work Viewer を30日間無料でお試しいただけます。クレジットカードは不要です。',
+  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer.': 'スマートフォンから Claude の最新の修正を確認できます。Cloud Sync とリモートの Work Viewer を30日間無料でお試しいただけます。',
   'Dismiss the Cloud Sync offer': 'Cloud Sync の案内を閉じる',
   'Language': '言語',
   'Could not load sessions: {error}': 'セッションを読み込めませんでした（{error}）。',
@@ -21,7 +21,7 @@ export const viewerJa: Record<string, string> = {
   'Show welcome card': 'ウェルカムカードを表示',
   'Settings': '設定',
   'Try Cloud Sync free for 30 days': 'Cloud Sync を30日間無料で試す',
-  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': 'Cloud Sync を30日間無料で試す。カードは不要です。継続を希望する場合は月額12ドルです。',
+  'Try Cloud Sync free for 30 days, then $12/month. Cancel anytime.': 'Cloud Sync を30日間無料で試す。その後は月額12ドルです。いつでもキャンセルできます。',
   'TeamBrain: see who on your team is working on what, inside every session': 'TeamBrain で、チームの誰が何をしているかを各セッションから確認できます。',
   'Memory timeline': '記憶のタイムライン',
   'Wire gateway': 'Wire ゲートウェイ',

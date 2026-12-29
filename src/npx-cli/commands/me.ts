@@ -16,6 +16,7 @@ import { ensureWorkerRunning, getWorkerPort, workerHttpRequest } from '../../sha
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { findBunExecutablePath } from '../install/tool-path.js';
 import { npmPackagePluginDirectory } from '../utils/paths.js';
+import { runMeFilm } from './me-film.js';
 
 const menu = menuJson as Menu;
 const HELP = `Your personal AI: a private page about you, on this computer.
@@ -26,6 +27,7 @@ const HELP = `Your personal AI: a private page about you, on this computer.
   npx claude-mem me sync                Put me.md in top of mind, and put me.md in that order
   npx claude-mem me off                 Take me.md out of top of mind
   npx claude-mem me paint [--yes]       Say how many pictures are missing. With --yes, paint them
+  npx claude-mem me film                Turn a story into a short film. Claude writes it, this draws it
   npx claude-mem me hide                Never show the invitation to this again
 
   me start --no-open makes the folder without opening the page.`;
@@ -177,6 +179,18 @@ export async function runMeCommand(args: string[], io: MeCommandIo = {}): Promis
     }
   }
 
+  /** Their page on my-space.ai, for the last seconds of a film. An empty page has nothing to point to, and without an answer the film ends on cmem.ai/me. */
+  async function myPage(): Promise<string> {
+    try {
+      if (!await (io.ready ?? ensureWorkerRunning)()) return '';
+      const live = (await ask('sharing', 'GET')).live as { name?: unknown; stories?: { hidden?: boolean }[]; shelves?: unknown[] } | null;
+      const name = words(live?.name);
+      return /^[\w-]+$/.test(name) && (live?.stories?.some(({ hidden }) => !hidden) || live?.shelves?.length) ? `my-space.ai/${name}` : '';
+    } catch {
+      return '';
+    }
+  }
+
   async function sync(): Promise<void> {
     const { entries, leftOut } = await ask('sync', 'POST', {}) as { entries: number; leftOut: string[] };
     log(`${entries} ${entries === 1 ? 'entry' : 'entries'} of me.md in top of mind, and me.md is in that order.`);
@@ -185,6 +199,7 @@ export async function runMeCommand(args: string[], io: MeCommandIo = {}): Promis
 
   if (verb === 'help' || args.includes('--help') || args.includes('-h')) { log(HELP); return 0; }
   if (verb === 'where') { log(dir()); return 0; }
+  if (verb === 'film') return await runMeFilm(rest, { folder: dir(), log, error, page: myPage });
   if (verb === 'hide') {
     if (!(io.hide ?? hideInvitation)()) { error('That couldn’t be saved. Run npx claude-mem me hide again.'); return 1; }
     log('The invitation won’t show again. Type /me whenever you want to open yours.');

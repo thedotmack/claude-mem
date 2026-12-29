@@ -121,6 +121,26 @@ describe('pre-dispatch inline bounds', () => {
     expect(wire).not.toContain(PNG_HEAD);
   });
 
+  it('the final clip leaves a small field beside a huge one unchanged instead of duplicating it', () => {
+    // Many medium strings: each under the per-string clip, together over the
+    // cap even after the entry clip, so the final serialized-field clip runs.
+    const lines = Array.from({ length: 128 }, (_, i) => `line-${i}-` + 'x'.repeat(50_000));
+    const body = { tool_name: 'Bash', tool_input: { command: 'make' }, tool_response: { lines } };
+    expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(LOCAL_EVENT_MAX_BYTES);
+    const bounded = boundObservationDispatch(body);
+    expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThan(LOCAL_EVENT_MAX_BYTES);
+    expect(bounded.tool_input).toEqual({ command: 'make' });
+  });
+
+  it('the final clip does not grow a mid-size field through head/tail overlap', () => {
+    const lines = Array.from({ length: 128 }, (_, i) => `line-${i}-` + 'x'.repeat(50_000));
+    const mid = 'M'.repeat(40_000);
+    const body = { tool_name: 'Bash', tool_input: { note: mid }, tool_response: { lines } };
+    const bounded = boundObservationDispatch(body);
+    expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThan(LOCAL_EVENT_MAX_BYTES);
+    expect(bounded.tool_input).toEqual({ note: mid });
+  });
+
   for (const stage of ['dispatch', 'capture'] as const) {
     it(`a rejected middle image does not consume the remaining inline allowance (${stage})`, () => {
       const accepted = b64(1_000_000);

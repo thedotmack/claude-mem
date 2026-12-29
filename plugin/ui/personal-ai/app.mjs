@@ -355,7 +355,7 @@ function card() {
   else {
     if (c.look) stage.append(h('div.art.in', null, picture(c.look, s.deep, s.pop, { credit })), h('div.shade'), credit);
     if (c.photos) stage.append(h('div.shots.in' + (c.photos.length > 1 ? '.two' : ''), null, c.photos.map(p => pola(p.src, p.cap, p.alt, p.wide))));
-    stage.append(h('div.words.in', { 'aria-live': 'polite' }, c.words ? [h('p.w', null, c.when), quote(c.words)] : [h('p.w', null, c.when), c.text && h('p.s', null, c.text), c.quote && quote(c.quote)], link(c), !ci && filmButton(s)));
+    stage.append(h('div.words.in', { 'aria-live': 'polite' }, c.words ? [h('p.w', null, c.when), quote(c.words)] : [h('p.w', null, c.when), c.text && h('p.s', null, c.text), c.quote && quote(c.quote)], link(c), !ci && filmButton(s), !ci && ownFilmButton(s)));
     const hold = b => { let t0 = 0, was = false; b.addEventListener('pointerdown', () => { t0 = Date.now(); was = paused; setPaused(true); }); b.addEventListener('pointercancel', () => setPaused(was)); b.addEventListener('click', e => { const long = e.detail && Date.now() - t0 > 350; if (e.detail) { paused = !was; paused = was; V.classList.toggle('paused', was); } if (long) { if (!was) { paused = true; setPaused(false); } } else go(b.classList.contains('n') ? 1 : -1); }); return b; };
     stage.append(hold(h('button.tap', { 'data-v': 'b', 'aria-label': 'Previous card' })), hold(h('button.tap.n', { 'data-v': 'n', 'aria-label': 'Next card' })));
     if (s.cards[ci + 1]?.look) d.find(s.cards[ci + 1].look).then(p => { if (p) new Image().src = d.pictureUrl(p.src); });
@@ -383,12 +383,24 @@ async function film(s) {
   if (ok) { addEventListener('message', heard); $('iframe', V).onload = () => tell({ event: 'listening' }); }
   $('[data-v=x]', V).focus({ preventScroll: true });
 }
+/* A story as a film of its own: a video in the folder, drawn by the owner's Claude. It starts when somebody presses play. */
+const ownFilmButton = s => db.films[s.id] === 'ready' && h('button.btn.film', { 'data-v': 'own-film', onclick: () => ownFilm(s) }, icon('play'), 'Watch it as a film');
+function ownFilm(s) {
+  const was = paused, src = d.pictureUrl(`/api/me/films/${s.id}`), page = h('a', { target: '_blank', rel: 'noopener', hidden: true });
+  clearTimeout(timer); paused = true;
+  const lost = () => screen.replaceChildren(h('div.lost', null, h('p', null, 'The film didn’t play. Ask Claude to make it again.')));
+  const screen = h('div', null, h('video', { src, controls: true, autoplay: true, playsInline: true, 'aria-label': `${s.title}, the film`, onerror: lost }));
+  V.replaceChildren(h('div.stage.screen.tall', null, screen, h('div.with', null, page, h('a', { href: src, download: `${s.title.replace(/[^\p{L}\p{N} ’'-]/gu, '')}.mp4` }, 'Save video')),
+    h('button.ib', { 'data-v': 'x', 'aria-label': 'Back to the story', onclick: () => { paused = was; card(); } }, icon('x'))));
+  d.myPage().then(at => { if (at) { page.href = `https://${at}`; page.textContent = at; page.hidden = false; } });
+  $('[data-v=x]', V).focus({ preventScroll: true });
+}
 function finale(s) {
   const nx = db.stories[(si + 1) % db.stories.length], cast = d.entries().filter(e => s.people?.includes(e.id)), old = db.page.notes[s.id] || '';
   const area = h('textarea', { value: old, maxLength: 1000, 'aria-label': 'What to fix' });
   const form = h('div', { hidden: !old }, h('label', null, 'What should change?', area), h('button.btn', { style: 'margin-top:10px', onclick: () => saved(d.note(s.id, area.value.trim()), 'Noted for the next version') }, 'Save the note'));
   return h('div.fin', null, h('h2', null, s.title), s.thanks && h('p.thanks', null, s.thanks.before, web(s.thanks.link) ? h('a', { href: s.thanks.link, target: '_blank', rel: 'noopener' }, s.thanks.name) : s.thanks.name, s.thanks.after), cast.length ? h('div.cast', null, cast.map(e => h('button', { onclick: () => { V.close(); location.hash = 'people'; route(); sheet(e.id); } }, own(e) ? h('img', { src: d.pictureUrl(own(e)), alt: '' }) : picture(lookOf(e), ...colorsOf(e.id), { square: true }), e.name))) : null,
-    h('div.row', null, h('button.btn', { onclick: () => { ci = 0; card(); } }, 'Watch again'), !db.example && h('button.btn', { onclick: () => share(s) }, 'Share'), h('button.btn', { style: 'background:#ffffff24;color:#fff', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) area.focus(); } }, 'Fix something')), form,
+    h('div.row', null, h('button.btn', { onclick: () => { ci = 0; card(); } }, 'Watch again'), ownFilmButton(s), !db.example && h('button.btn', { onclick: () => share(s) }, 'Share'), h('button.btn', { style: 'background:#ffffff24;color:#fff', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) area.focus(); } }, 'Fix something')), db.films[s.id] === 'making' && h('p.thanks', { role: 'status' }, 'Claude is making a film of this one.'), form,
     db.stories.length > 1 && h('button.next', { style: `--nd:${nx.deep};--np:${nx.pop}`, onclick: () => play((si + 1) % db.stories.length) }, picture(nx.cover, nx.deep, nx.pop), h('span', null, h('small', null, 'Next story'), h('b', null, nx.title))));
 }
 V.addEventListener('keydown', e => {
@@ -399,7 +411,12 @@ V.addEventListener('keydown', e => {
 document.addEventListener('visibilitychange', () => document.hidden && V.open && !$('.screen', V) && setPaused(true));
 
 
-let queued = 0;
-d.onChange(() => { if (V.open || dlg.open || queued) return; queued = requestAnimationFrame(() => { queued = 0; render(); }); });
-await d.open();
+let queued = 0, films = {};
+d.onChange(() => {
+  for (const s of db.stories) if (films[s.id] !== 'ready' && db.films[s.id] === 'ready') toast(`The film of “${s.title}” is ready.`);
+  films = db.films;
+  if (V.open || dlg.open || queued) return;
+  queued = requestAnimationFrame(() => { queued = 0; render(); });
+});
+await d.open(); films = db.films;
 if ((!d.answered() && !db.example) || new URLSearchParams(location.search).has('ask')) { current = ''; route(); begin(); } else route();

@@ -1,6 +1,6 @@
 export const viewerZh: Record<string, string> = {
   'A gift for Claude-Mem users': '送给 Claude-Mem 用户的礼物',
-  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.': '在手机上查看 Claude 最新的修复。免费试用 Cloud Sync 和远程工作查看器 30 天，无需信用卡。',
+  'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer.': '在手机上查看 Claude 最新的修复。免费试用 Cloud Sync 和远程工作查看器 30 天。',
   'Dismiss the Cloud Sync offer': '关闭 Cloud Sync 优惠',
   'Language': '语言',
   'Could not load sessions: {error}': '无法加载会话：{error}',
@@ -21,7 +21,7 @@ export const viewerZh: Record<string, string> = {
   'Show welcome card': '显示欢迎卡片',
   'Settings': '设置',
   'Try Cloud Sync free for 30 days': '免费试用 Cloud Sync 30 天',
-  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': '免费试用 Cloud Sync 30 天。无需银行卡。如果选择继续使用，每月 12 美元。',
+  'Try Cloud Sync free for 30 days, then $12/month. Cancel anytime.': '免费试用 Cloud Sync 30 天，之后每月 12 美元。可随时取消。',
   'TeamBrain: see who on your team is working on what, inside every session': 'TeamBrain：在每个会话中查看团队成员正在进行的工作',
   'Memory timeline': '记忆时间线',
   'Wire gateway': '线路网关',

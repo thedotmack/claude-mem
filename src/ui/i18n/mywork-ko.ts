@@ -1039,7 +1039,7 @@ export const myworkKo: Record<string, string> = {
   "Plans start at $30/month in addition to Cloud Sync.": "플랜은 Cloud Sync 요금에 더해 월 $30부터 시작합니다.",
   "See plans and pricing": "플랜 및 가격 보기",
   "Try Cloud Sync free for {days} days": "Cloud Sync {days}일 무료 체험",
-  "No card needed for your first trial.": "첫 체험에는 카드가 필요하지 않습니다.",
+  "Then $12/month. Cancel anytime.": "이후 월 $12입니다. 언제든지 취소할 수 있습니다.",
   "Run this in a terminal on this computer. Setup opens in your browser, where you can choose Cloud Sync.": "이 컴퓨터의 터미널에서 이 명령을 실행하세요. 브라우저에서 설정이 열리며, 거기서 Cloud Sync를 선택할 수 있습니다.",
   "Memory": "메모리",
   "Focus areas": "집중 영역",

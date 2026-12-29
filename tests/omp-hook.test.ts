@@ -503,6 +503,48 @@ describe('OMP Claude Mem hook', () => {
     expect(requests.map(request => request.path)).toEqual(['/api/sessions/init']);
   });
 
+  // The worker's summary keeps the earlier work; only the unrecorded turn's
+  // reply stays back. An enqueue time would drop the whole summary instead.
+  for (const [label, laterInit, closingReply] of [
+    ['a wholly private prompt', { body: { skipped: true, reason: 'private' } }, ''],
+    ['a prompt the worker failed to record', { status: 500 }, ''],
+    ['a repeated prompt', { body: { skipped: true, reason: 'duplicate' } }, 'later reply'],
+  ] as const) {
+    it(`summarizes with the right closing reply after ${label}`, async () => {
+      const requests: CapturedRequest[] = [];
+      let inits = 0;
+      installFetchCapture(requests, path => (path === '/api/sessions/init' && ++inits > 1 ? laterInit : {}));
+      const handlers = registerHook();
+      const cwd = { cwd: '/tmp/omp-later-turn' };
+
+      await handlers.session_start?.();
+      await handlers.before_agent_start?.({ prompt: 'public ask' }, cwd);
+      await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'public reply' }] });
+      await handlers.before_agent_start?.({ prompt: 'later ask' }, cwd);
+      await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'later reply' }] });
+      await handlers.session_shutdown?.();
+      await drainMicrotasks();
+
+      const summaries = requests.filter(request => request.path === '/api/sessions/summarize');
+      expect(summaries.map(request => request.body.last_assistant_message)).toEqual([closingReply]);
+      expect(summaries[0]?.body).not.toHaveProperty('enqueuedAtEpochMs');
+    });
+  }
+
+  it('sends no summary for a session whose only prompt was wholly private', async () => {
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests, path => (path === '/api/sessions/init' ? { body: { skipped: true, reason: 'private' } } : {}));
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: '<private>secret ask</private>' }, { cwd: '/tmp/omp-private-only' });
+    await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'private reply' }] });
+    await handlers.session_shutdown?.();
+    await drainMicrotasks();
+
+    expect(requests.map(request => request.path)).toEqual(['/api/sessions/init']);
+  });
+
   it('records overlapping prompts in order and summarizes after both', async () => {
     const requests: CapturedRequest[] = [];
     const { releaseNextInit } = installHeldInitCapture(requests);
