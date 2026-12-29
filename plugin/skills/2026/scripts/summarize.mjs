@@ -8,7 +8,7 @@ const tools = new Map(Object.entries({
   claude: 'Claude Code', 'claude-code': 'Claude Code', codex: 'Codex', 'codex-cli': 'Codex',
   'grok-build': 'Grok Build', 'grok-bot': 'Grok Bot', cursor: 'Cursor', devin: 'Devin',
   opencode: 'OpenCode', qoder: 'Qoder', gemini: 'Gemini CLI', 'gemini-cli': 'Gemini CLI',
-  'copilot-cli': 'Copilot CLI', 'copilot-vscode': 'Copilot in VS Code',
+  'copilot-cli': 'Copilot CLI', 'copilot-vscode': 'Copilot in VS Code', goose: 'Goose',
   windsurf: 'Windsurf', openclaw: 'OpenClaw', pi: 'Pi', hermes: 'Hermes', kimi: 'Kimi',
   'antigravity-cli': 'Antigravity CLI', kiro: 'Kiro', zcode: 'ZCode', mcode: 'MiniMax Code',
   qwen: 'Qwen Code', omp: 'Oh My Pi', 'pi-mono': 'Pi', transcript: 'Codex',
