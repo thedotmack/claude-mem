@@ -37,6 +37,7 @@ def init_git(repo, files):
         subprocess.run(
             ["git", *args], cwd=repo, env=env, check=True, stdout=subprocess.DEVNULL
         )
+    return env
 
 
 class CorpusTraceDecisionTests(unittest.TestCase):
@@ -64,6 +65,31 @@ class CorpusTraceDecisionTests(unittest.TestCase):
             p = patch.object(mod, "HOME", self.ri_home)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_census_counts_a_conflicted_file_once(self):
+        repo = self.root / "work" / "conflict"
+        env = init_git(
+            repo, {"src/price.py": "price = 1\n", "test_price.py": "price = 2\n"}
+        )
+
+        def git(*args, check=True):
+            return subprocess.run(
+                ["git", *args], cwd=repo, env=env, check=check, capture_output=True
+            )
+
+        path = repo / "src/price.py"
+        git("checkout", "-b", "side")
+        path.write_text("price = 3\n", encoding="utf-8")
+        git("commit", "-am", "side")
+        git("checkout", "main")
+        path.write_text("price = 2\n", encoding="utf-8")
+        git("commit", "-am", "main")
+        expected = corpus.census_repo(repo)
+        self.assertEqual(expected["total_files"], 2)
+
+        self.assertEqual(git("merge", "side", check=False).returncode, 1)
+        self.assertEqual(len(git("ls-files", "-u").stdout.splitlines()), 3)
+        self.assertEqual(corpus.census_repo(repo), expected)
 
     def test_classification_stemming_and_census(self):
         self.assertEqual(corpus.classify_file("src/auth.ts"), ("code", None))
