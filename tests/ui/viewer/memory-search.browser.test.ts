@@ -394,6 +394,31 @@ browserIt('rebuilds the loaded window with keyword results if meaning search fai
   });
 }, 45_000);
 
+browserIt('dismisses the date range on outside clicks, including non-focusable space', async () => {
+  await withViewer(true, 390, async page => {
+    const dates = 'document.querySelector(".mem-search-dates")';
+    // Hit the padding inside the panel or the empty space to the right of the tabs.
+    const clickEdge = async (selector: string) => {
+      const { right, top } = await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await page.send('Input.dispatchMouseEvent', { type, x: right - 6, y: top + 8, button: 'left', clickCount: 1 });
+      }
+    };
+    await until(page, `!!${dates}`, 'the date filter');
+    await clickEdge('.mem-search-dates summary');
+    expect(await page.evaluate(`${dates}.open`)).toBe(true);
+    await clickEdge('.mem-tabs');
+    expect(await page.evaluate(`${dates}.open`)).toBe(false);
+
+    await clickEdge('.mem-search-dates summary');
+    await clickEdge('.mem-search-date-fields');
+    expect(await page.evaluate(`${dates}.open`)).toBe(true);
+    await press(page, '/');
+    expect(await page.evaluate(`document.activeElement === ${field}`)).toBe(true);
+    expect(await page.evaluate(`${dates}.open`)).toBe(false);
+  });
+}, 15_000);
+
 browserIt('filters by date with an empty query and keeps out-of-range dates editable', async () => {
   await withViewer(true, 1440, async (page, requests) => {
     const calendar = 'document.querySelector(".mem-search-dates summary")';
