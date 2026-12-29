@@ -110,8 +110,18 @@ try {
   const notImported = { model: 'not-imported', async observe(): Promise<string> {
     throw new IncompleteObserverOutputError('This turn has not been imported yet.');
   } };
-  const first = await replayHistoricalChats(selection, new HistoryReplayStore(sessions),
+  // A turn with no receipt was not imported, also one that needs no observer request (a flow-only
+  // "thanks"): this pass reads receipts and never writes one.
+  const replayStore = new HistoryReplayStore(sessions);
+  const missingReceipts = new Set<string>();
+  const readReceipts = {
+    exportProject: replayStore.exportProject.bind(replayStore),
+    lookup: replayStore.lookup.bind(replayStore),
+    commit(unit: { key: string }) { missingReceipts.add(unit.key); return { ids: [], titles: [] }; },
+  };
+  const first = await replayHistoricalChats(selection, readReceipts,
     async () => notImported, mode, Infinity, (unit, receipt) => {
+      if (missingReceipts.has(unit.key)) return;
       completed.add(sourceKey(unit.source, unit.conversationId, unit.messageId));
       if (!receipt.ids.length) turnsWithoutObservation++;
       for (const id of receipt.ids) {
@@ -187,7 +197,7 @@ try {
     selectedProjects: new Set(selection.map(chat => chat.projectId || chat.project)).size,
     turnsWithoutObservation,
     previousReceipts: first.existing,
-    notYetImportedTurns: first.unverified,
+    notYetImportedTurns: first.unverified + missingReceipts.size,
     confirmedTimelineObservations: rows.length,
     exactTimestampMatches: rows.length,
     matchedSourcePassages: rows.length,
