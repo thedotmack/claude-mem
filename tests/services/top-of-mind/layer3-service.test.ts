@@ -10,7 +10,7 @@ import { saveArchivedTurn } from '../../../src/services/sqlite/transcript-archiv
 import { appendTopOfMindMiss, readTopOfMindItems, writeTopOfMindObservation } from '../../../src/services/top-of-mind/top-of-mind.js';
 import { topOfMindJobKey } from '../../../src/services/top-of-mind/layer3-store.js';
 import {
-  LAYER3_MAX_PENDING, LAYER3_MAX_WAITING, LAYER3_SOURCES_CHECK_MS, TopOfMindLayer3Service, type Layer3Reobservation, type Layer3ServiceDeps,
+  LAYER3_MAX_WAITING, LAYER3_SOURCES_CHECK_MS, TopOfMindLayer3Service, type Layer3Reobservation, type Layer3ServiceDeps,
 } from '../../../src/services/top-of-mind/layer3.js';
 import { TOP_OF_MIND_REOBSERVE_BACKUP } from '../../../src/shared/top-of-mind-reobserve.js';
 
@@ -204,7 +204,7 @@ describe('TopOfMindLayer3Service', () => {
 
   it('lets ordinary turns wait without taking a queue place, so a real miss after them still runs', async () => {
     const layer3 = service();
-    for (let n = 1; n <= LAYER3_MAX_PENDING + 2; n++) layer3.onTurnArchived(turn(n));
+    for (let n = 1; n <= 10; n++) layer3.onTurnArchived(turn(n));
     archivedTurn(20);
     miss(20);
     layer3.onTurnArchived(turn(20));
@@ -216,16 +216,28 @@ describe('TopOfMindLayer3Service', () => {
     layer3.stop();
   });
 
-  it('holds at most 64 waiting turns; a miss past that is dropped and counted', async () => {
+  it('holds at most 64 waiting turns; a miss past that skips the wait and is still handed over, never dropped', async () => {
     const layer3 = service({ delayMs: 60_000 });
     for (let n = 1; n <= LAYER3_MAX_WAITING; n++) layer3.onTurnArchived(turn(n));
     archivedTurn(100);
     miss(100);
     layer3.onTurnArchived(turn(100));
-    expect(layer3.pendingCount()).toBe(LAYER3_MAX_WAITING);
-    expect(outcomes()).toEqual(['skipped_busy']);
+    await layer3.idle();
+    expect(handed).toHaveLength(1);
+    expect(outcomes()).toEqual(['reobserved']);
+    expect(outcomes()).not.toContain('skipped_busy');
     layer3.stop();
     expect(layer3.pendingCount()).toBe(0);
+  });
+
+  it('queues every turn with a real miss, however many: none is dropped for a full queue', async () => {
+    const layer3 = service();
+    for (let n = 1; n <= 12; n++) { archivedTurn(n); miss(n, `job number ${n}`); }
+    for (let n = 1; n <= 12; n++) layer3.onTurnArchived(turn(n));
+    await layer3.runNow();
+    expect(outcomes()).not.toContain('skipped_busy');
+    expect(handed).toHaveLength(12);
+    layer3.stop();
   });
 
   it('hands a new miss over even when the job was re-observed with nothing found a moment ago: no wait between misses', async () => {

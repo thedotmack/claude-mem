@@ -16,7 +16,7 @@ It scores search, timeline and top of mind on an invented ferry-booking project:
 - **Nothing to find**: no memory answers the search, so every row shown is noise. Not part of the other counts.
 - **Timeline**: it is centred on the right memory, shows what led up to it and what followed (3 records each way, as the mem-search skill asks), and is in time order.
 - **Search, then timeline**: after a search and the timeline around its first hit, the agent has been shown every labelled memory.
-- **Top of mind, the list**: after marks, repeats, opens, corrections and switching off, each rule or tool is on the list or gone from it, and in the right place.
+- **Top of mind, the list**: after marks, repeats, opens, corrections and switching off, each rule or tool is on the list or gone from it, and in the right place. A correction or age only moves an item down; only switching it off takes it off the list.
 - **Top of mind, asking**: the question on every prompt. It needs a model, so it runs only with `--ask`. *Right rule shown*, *silent when nothing fits*, *wrong rule shown* (neither the labelled one nor one that is fine too) and *no usable answer* (late, refused or not JSON).
 - **Other project**: rows of the second project in an answer about the first. Any is a failure.
 
@@ -29,7 +29,7 @@ The table below them adds MRR@10 and nDCG@10. "Not right" names every case that 
 | `--quick` | Keywords only |
 | `--ask <model>` | Asks an OpenRouter model the top-of-mind question for 30 prompts. Repeat it to compare models. Needs `OPENROUTER_API_KEY`. No model is asked without it |
 | `--max-usd 0.50` | The most a run may cost. The price is looked up and the maximum printed before the first question, and nothing is asked when it is above this |
-| `--replay <file>` | Scores saved answers again, with no model call. With `--ask`, asks only what is missing. An answer to a question that has changed since is left out |
+| `--replay <file>` | Scores saved answers again, with no model call. With `--ask`, asks only prompts a model has never answered. A paid answer to an earlier version of the question (a changed rule, system text or answer cap) is replayed and named in the report, never asked again; to ask one again, drop it from the file |
 | `--public` | Also runs the product arm below on memsearch en-en |
 | `--json <file>` | Where the full result goes. Default `scripts/eval/results/`. A run with `--ask` gets a file of its own, with every raw answer in it: keep it, so the same test is never paid for twice |
 | `--update-baseline` | Saves this run as the baseline of its mode |

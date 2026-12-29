@@ -23,7 +23,7 @@ const USAGE = `Usage: npm run eval:retrieval -- [options]
   --ask <model>        also ask this OpenRouter model the top-of-mind question (repeat it to compare models).
                        Costs money. Needs OPENROUTER_API_KEY
   --max-usd <amount>   stop before asking when it could cost more than this (default 0.50)
-  --replay <file>      score the answers saved in an earlier result. With --ask, only what is missing is asked
+  --replay <file>      score the answers saved in an earlier result. With --ask, only prompts never answered are asked
   --json <file>        where to write the full result (default scripts/eval/results/)
   --baseline <file>    compare with this file (default scripts/eval/retrieval-baseline.json)
   --update-baseline    save this run as the new baseline`;

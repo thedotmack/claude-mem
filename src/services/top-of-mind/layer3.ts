@@ -27,7 +27,7 @@ import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import type { TopOfMindLayer3Decision } from '../telemetry/usage.js';
 import { logger } from '../../utils/logger.js';
 import {
-  TOP_OF_MIND_NARRATIVE_MAX_CHARS, markTopOfMind, observationDocIdForLocalId, readTopOfMind, readTopOfMindItems, readTopOfMindRecord,
+  TOP_OF_MIND_NARRATIVE_MAX_CHARS, markTopOfMind, observationDocIdForLocalId, readTopOfMindItems, readTopOfMindRecord,
   topOfMindLine, writeTopOfMindObservation,
   type TopOfMindItem, type TopOfMindLayer3Record, type TopOfMindMiss, type TopOfMindStore,
 } from './top-of-mind.js';
@@ -54,10 +54,6 @@ const LAYER3_MIN_EVENT_CHARS = 200;
 const LAYER3_SEARCH_HITS = 5;
 /** An earlier turn is read from this many events before the one the search matched, so a long turn's later step is on the page. */
 const LAYER3_HIT_LEAD_EVENTS = 3;
-/** At most this many of the observer's observations make up a learned node's notes. */
-const LAYER3_MAX_NODE_OBSERVATIONS = 3;
-/** At most this many learned nodes are on at once: every how node is in every question. */
-export const LAYER3_MAX_LEARNED_NODES = 30;
 /**
  * How far back the look for the observer's answers reads open hand-overs. It
  * bounds that read only: it never holds a miss back. An open hand-over is
@@ -117,8 +113,8 @@ export interface Layer3Result {
   evidenceChars: number;
   /** Records layer 3 wrote: the run record and any off marks. True means the corpus should catch up. */
   wrote: boolean;
-  /** Off marks written before the run (deleted sources, the 30-node cap). */
-  turnedOff: Array<'turned_off_sources' | 'turned_off_cap'>;
+  /** Off marks written before the run: learned nodes whose sources were all deleted. */
+  turnedOff: Array<'turned_off_sources'>;
 }
 
 const writeRunRecord = (store: TopOfMindStore, layer3: TopOfMindLayer3Record, nowEpoch: number): number | null =>
@@ -128,7 +124,7 @@ const writeRunRecord = (store: TopOfMindStore, layer3: TopOfMindLayer3Record, no
   });
 
 /** Turn a learned node off, as layer 3 (never the owner's no), with its run record. */
-function turnOff(store: TopOfMindStore, item: TopOfMindItem, outcome: 'turned_off_sources' | 'turned_off_cap', nowEpoch: number): void {
+function turnOff(store: TopOfMindStore, item: TopOfMindItem, outcome: 'turned_off_sources', nowEpoch: number): void {
   markTopOfMind(store, { kind: 'how', node: item.node!, text: item.text, status: 'off', setBy: 'layer3', event: 'mark' }, nowEpoch);
   writeRunRecord(store, {
     job: item.title ?? item.text, key: item.key?.replace(/^layer3:/, '') ?? undefined, outcome,
@@ -166,16 +162,6 @@ export function checkLearnedSources(store: TopOfMindStore, nowEpoch = Date.now()
     off++;
   }
   return off;
-}
-
-/** The learned node with the oldest last `shown` (its first marking when never shown): "time pushes it down". */
-function oldestShownLearned(db: Database, deviceId: string, learned: TopOfMindItem[]): TopOfMindItem | null {
-  const lastShown = new Map<string, number>();
-  for (const event of readTopOfMind(db, deviceId).events) {
-    if (event.event === 'shown' && event.atEpoch > (lastShown.get(event.itemId) ?? -Infinity)) lastShown.set(event.itemId, event.atEpoch);
-  }
-  const at = (item: TopOfMindItem) => lastShown.get(item.itemId) ?? item.firstMarkedAtEpoch;
-  return [...learned].sort((a, b) => at(a) - at(b) || (a.itemId < b.itemId ? -1 : 1))[0] ?? null;
 }
 
 type NodeTarget = { node: string } | { ownerOff: true };
@@ -328,13 +314,13 @@ export async function runLayer3(deps: Layer3Deps, turn: Layer3Turn, miss: TopOfM
   return result('reobserved', { ...sized, wrote: true });
 }
 
-/** The observer's own words for a learned node: each observation's title, narrative and facts, cleaned as a mark is. */
+/** The observer's own words for a learned node: every observation's title, narrative and facts, cleaned as a mark is. */
 function observerNotes(rows: readonly ToolUseObservationRow[]): string {
   const facts = (value: string | null): string[] => {
     try { const parsed = JSON.parse(value ?? '[]'); return Array.isArray(parsed) ? parsed.filter((fact): fact is string => typeof fact === 'string') : []; }
     catch { return []; }
   };
-  return rows.slice(0, LAYER3_MAX_NODE_OBSERVATIONS).map(row => [
+  return rows.map(row => [
     row.title?.trim() ?? '', row.narrative?.trim() ?? '', ...facts(row.facts).map(fact => `- ${fact.trim()}`),
   ].filter(Boolean).join('\n')).filter(Boolean).map(note => redactSecrets(stripMemoryTags(note)).trim()).filter(Boolean).join('\n\n');
 }
@@ -342,7 +328,6 @@ function observerNotes(rows: readonly ToolUseObservationRow[]): string {
 export interface Layer3Harvest {
   /** How each re-observation the observer finished ended. */
   outcomes: Array<'learned' | 'nothing_found' | 'failed'>;
-  turnedOff: Array<'turned_off_cap'>;
   wrote: boolean;
 }
 
@@ -358,7 +343,7 @@ export interface Layer3Harvest {
 export function harvestReobservations(store: TopOfMindStore, nowEpoch = Date.now()): Layer3Harvest {
   const db = store.db;
   const deviceId = store.getLocalSyncDeviceId();
-  const harvest: Layer3Harvest = { outcomes: [], turnedOff: [], wrote: false };
+  const harvest: Layer3Harvest = { outcomes: [], wrote: false };
   for (const open of openReobservations(db, nowEpoch - LAYER3_OPEN_LOOKBACK_MS)) {
     const { layer3 } = open;
     const toolUseId = layer3.tool_use_id!;
@@ -387,20 +372,13 @@ export function harvestReobservations(store: TopOfMindStore, nowEpoch = Date.now
     if (!job || !notes) { close('nothing_found'); continue; }
     const narrative = `${notes}\n\nRe-observed by the memory observer from past work on ${day(nowEpoch)}.`.slice(0, TOP_OF_MIND_NARRATIVE_MAX_CHARS);
     const sources = observed.map(row => observationDocIdForLocalId(db, row.observation_id, deviceId))
-      .filter((id): id is string => !!id).slice(0, 20);
+      .filter((id): id is string => !!id);
     let learnedItemId: string | null = null;
-    const capOff: Layer3Harvest['turnedOff'] = [];
     try {
       db.transaction(() => {
         const current = readTopOfMindItems(db, deviceId);
         const place = learnedTarget(current, job);
         if ('ownerOff' in place) return;
-        const existing = current.find(item => item.kind === 'how' && item.node === place.node);
-        const learnedOn = current.filter(item => isLearned(item) && item.status === 'on' && item.node !== place.node);
-        if (learnedOn.length >= LAYER3_MAX_LEARNED_NODES && existing?.status !== 'on') {
-          const oldest = oldestShownLearned(db, deviceId, learnedOn);
-          if (oldest) { turnOff(store, oldest, 'turned_off_cap', nowEpoch); capOff.push('turned_off_cap'); }
-        }
         const marked = markTopOfMind(store, {
           kind: 'how', node: place.node, parent: null, text: job, title: job, narrative, sources, key: `layer3:${layer3.key ?? topOfMindJobKey(job)}`,
           status: 'on', setBy: 'layer3', event: 'mark',
@@ -415,7 +393,6 @@ export function harvestReobservations(store: TopOfMindStore, nowEpoch = Date.now
         }, nowEpoch);
       }).immediate();
     } catch (error) {
-      // The transaction rolled back, the cap's off mark with it.
       learnedItemId = null;
       logger.warn('WORKER', 'top of mind layer 3: the learned node could not be saved; the re-observation is closed as failed', {
         error: error instanceof Error ? error.message : String(error),
@@ -426,7 +403,6 @@ export function harvestReobservations(store: TopOfMindStore, nowEpoch = Date.now
       }
       continue;
     }
-    harvest.turnedOff.push(...capOff);
     // The owner turned the job off before the observer answered: their no stands; the re-observation closes with nothing learned.
     if (!learnedItemId) { close('nothing_found'); continue; }
     harvest.outcomes.push('learned');
@@ -441,10 +417,12 @@ export const LAYER3_DELAY_MS = 30_000;
 export const LAYER3_MAX_WAITS = 3;
 /** After a hand-over, the observer's answer is looked for this many times, each after the delay and once the session is idle. */
 export const LAYER3_MAX_ANSWER_CHECKS = 10;
-/** At most this many turns wait out their delay at once (their miss is not known yet); a new one past that is dropped. */
+/**
+ * At most this many turns wait out their delay at once (their miss is not
+ * known yet). Past it a turn skips the wait: one with a real miss is queued at
+ * once, never dropped; one with none has nothing to run.
+ */
 export const LAYER3_MAX_WAITING = 64;
-/** At most this many turns with a real miss queue to run; a new one past that is dropped. Turns with no miss never queue. */
-export const LAYER3_MAX_PENDING = 8;
 /** The deleted-sources check and the look for the observer's answers run from a turn's Stop at most this often (and around every run). */
 export const LAYER3_SOURCES_CHECK_MS = 3_600_000;
 
@@ -479,7 +457,7 @@ export interface Layer3ServiceDeps {
  * hands nothing to the observer and never takes a queue place. Each miss of
  * the turn (the prompt's own, an agent's top_of_mind call, an agent's empty
  * memory search) is handed over once. One run at a
- * time; at most 64 turns waiting and 8 turns with a miss queued; no retries, no startup
+ * time; at most 64 turns waiting (past that a turn with a miss queues at once); no miss is dropped; no retries, no startup
  * sweep. After a hand-over, the observer's answer is looked for once the
  * session is idle; an answer missed then is found at a later Stop.
  */
@@ -533,7 +511,6 @@ export class TopOfMindLayer3Service {
   /** Close every re-observation the observer has answered: learned nodes, nothing found, or lost. No observer work. */
   private harvest(): void {
     const harvest = harvestReobservations(this.deps.store(), (this.deps.now ?? Date.now)());
-    for (const outcome of harvest.turnedOff) this.capture({ outcome });
     for (const outcome of harvest.outcomes) this.capture({ outcome });
     if (harvest.wrote) this.wrote();
   }
@@ -573,7 +550,8 @@ export class TopOfMindLayer3Service {
         return;
       }
       if (this.waiting.size >= LAYER3_MAX_WAITING) {
-        if (this.missNow(turn)) this.capture({ outcome: 'skipped_busy' });
+        // No room to wait: a turn with a real miss goes straight to the queue, never dropped. One with none has nothing to run.
+        if (this.missNow(turn)) { this.queue.push(turn); this.pump(); }
         return;
       }
       this.arm(key, turn, 0);
@@ -620,10 +598,7 @@ export class TopOfMindLayer3Service {
     }
     // Only a turn with a real miss queues; an ordinary turn ends here at the cost of one indexed read.
     if (!this.missNow(entry.turn)) return;
-    if (this.queue.length >= LAYER3_MAX_PENDING) {
-      this.capture({ outcome: 'skipped_busy' });
-      return;
-    }
+    // Every turn with a real miss queues: the queue holds only those, one small entry each, run one at a time.
     this.queue.push(entry.turn);
     this.pump();
   }

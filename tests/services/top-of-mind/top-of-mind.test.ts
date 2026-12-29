@@ -39,11 +39,15 @@ describe('top of mind score (contract test vectors, now = 1,800,000,000,000)', (
   it('marked 4 days ago plus one open 1 day ago scores 1.5', () => {
     expect(topOfMindScore(item({ firstMarkedAtEpoch: NOW - 4 * DAY }), [event('open', NOW - DAY)], NOW)).toBeCloseTo(1.5, 12);
   });
-  it('marked 1 day ago plus one correction 1 day ago scores 0 and drops out', () => {
+  it('marked 1 day ago plus one correction 1 day ago scores 0 and stays in, last', () => {
     const marked = item();
+    const other = item({ itemId: 'tom_b', firstMarkedAtEpoch: NOW - 9 * DAY });
     const events = [event('correction', NOW - DAY)];
     expect(topOfMindScore(marked, events, NOW)).toBe(0);
-    expect(rankTopOfMind([marked], events, NOW)).toEqual([]);
+    // A correction lowers the order; only the off switch takes an item out.
+    const ranked = rankTopOfMind([marked, other], events, NOW);
+    expect(ranked.map(entry => entry.itemId)).toEqual(['tom_b', 'tom_a']);
+    expect(ranked[1].score).toBe(0);
   });
   it('marked 30 minutes ago floors its age at 1/24 day: √24', () => {
     expect(topOfMindScore(item({ firstMarkedAtEpoch: NOW - 30 * 60_000 }), [], NOW)).toBeCloseTo(Math.sqrt(24), 12);
@@ -58,7 +62,7 @@ describe('top of mind score (contract test vectors, now = 1,800,000,000,000)', (
 });
 
 describe('rankTopOfMind', () => {
-  it('keeps items that are on and above zero, highest first, ties by newest positive event then item id, at most 20', () => {
+  it('keeps every item that is on, highest first, ties by newest positive event then item id, never cut to a count', () => {
     const items = [
       item({ itemId: 'tom_old', firstMarkedAtEpoch: NOW - 4 * DAY }),
       item({ itemId: 'tom_new', firstMarkedAtEpoch: NOW - DAY }),
@@ -67,8 +71,8 @@ describe('rankTopOfMind', () => {
       item({ itemId: 'tom_c', firstMarkedAtEpoch: NOW - 9 * DAY }),
     ];
     expect(rankTopOfMind(items, [], NOW).map(ranked => ranked.itemId)).toEqual(['tom_new', 'tom_old', 'tom_b', 'tom_c']);
-    const many = Array.from({ length: 25 }, (_, n) => item({ itemId: `tom_${String(n).padStart(2, '0')}` }));
-    expect(rankTopOfMind(many, [], NOW)).toHaveLength(20);
+    const many = Array.from({ length: 30 }, (_, n) => item({ itemId: `tom_${String(n).padStart(2, '0')}` }));
+    expect(rankTopOfMind(many, [], NOW)).toHaveLength(30);
   });
 });
 
@@ -337,15 +341,21 @@ describe('the how-to graph (kind how)', () => {
     expect(rankTopOfMindHowNodes(items, events, NOW)[0].score).toBeCloseTo(0.5, 12);
   });
 
-  it('keeps every node in and still cuts rules and tools at 20: 25 rules + 5 nodes rank as 20 + 5', () => {
+  it('keeps every node and every rule in: 25 rules + 5 nodes rank as 25 + 5, a corrected rule last', () => {
     for (let n = 0; n < 25; n++) {
       markTopOfMind(store, { kind: 'rule', key: `rule/r${n}`, text: `Rule ${n}` }, NOW - (n + 1) * DAY);
     }
     for (let n = 0; n < 5; n++) how(`job-${n}`, null, `Job ${n}`, NOW - 300 * DAY);
     markTopOfMind(store, { kind: 'how', node: 'job-0', text: 'Job 0', event: 'correction' }, NOW - DAY);
     markTopOfMind(store, { kind: 'how', node: 'job-0', text: 'Job 0', event: 'correction' }, NOW - DAY);
+    markTopOfMind(store, { kind: 'rule', key: 'rule/r0', text: 'Rule 0', event: 'correction' }, NOW - DAY / 2);
+    markTopOfMind(store, { kind: 'rule', key: 'rule/r0', text: 'Rule 0', event: 'correction' }, NOW - DAY / 2);
     const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
-    expect(rankTopOfMind(items, events, NOW)).toHaveLength(20);
+    const rules = rankTopOfMind(items, events, NOW);
+    expect(rules).toHaveLength(25);
+    // Corrected below zero: last in the order, still asked about.
+    expect(rules.at(-1)).toMatchObject({ key: 'rule/r0' });
+    expect(rules.at(-1)!.score).toBeLessThan(0);
     const nodes = rankTopOfMindHowNodes(items, events, NOW);
     expect(nodes).toHaveLength(5);
     // A node scored below zero is still in: only status off takes one out.

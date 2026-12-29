@@ -14,14 +14,16 @@ import {
   type TopOfMindSetBy,
 } from './top-of-mind.js';
 
-export const TOP_OF_MIND_SYSTEM_PROMPT = "You check a short list of the user's standing rules and tools against their new prompt. Reply with JSON only, in this shape: {\"matches\":[{\"id\":\"<item id>\",\"fit\":<0-100>}]}. Include an item only if it clearly applies to this prompt. For a rule, fit is how sure you are it applies. For a tool, fit is how sure you are it is the right tool for this job. If nothing applies, reply {\"matches\":[]}. Items marked [how] are jobs and steps of the user's how-to graph: for one, fit is how sure you are the prompt asks for that job. When the prompt asks for a job and no [how] item covers it, also add \"miss\":\"<the job in a few words>\"; a question, a thank-you or chat is not a job.";
+export const TOP_OF_MIND_SYSTEM_PROMPT = "You check a list of the user's standing rules and tools against their new prompt. Reply with JSON only, in this shape: {\"matches\":[{\"id\":\"<item id>\",\"fit\":<0-100>}]}. Include every item that clearly applies to this prompt, however many, and nothing that only might. For a rule, fit is how sure you are it applies. For a tool, fit is how sure you are it is the right tool for this job. If nothing applies, reply {\"matches\":[]}. Items marked [how] are jobs and steps of the user's how-to graph: for one, fit is how sure you are the prompt asks for that job. When the prompt asks for a job and no [how] item covers it, also add \"miss\":\"<the job in a few words>\"; a question, a thank-you or chat is not a job.";
 
 /** The prompt goes in up to this many characters. */
 export const TOP_OF_MIND_PROMPT_MAX_CHARS = 4_000;
-/** A match shows only at this fit or above. */
-export const TOP_OF_MIND_MIN_FIT = 60;
-/** At most this many lines are shown for one prompt. */
-export const TOP_OF_MIND_MAX_SHOWN = 3;
+/**
+ * The relevance bar, not a count: the model includes only what clearly
+ * applies, and a match it scores under 50 is one it calls more likely not to
+ * apply. Every match at or above it is shown, however many.
+ */
+export const TOP_OF_MIND_MIN_FIT = 50;
 export const TOP_OF_MIND_NOTHING_FITS = 'Nothing in top of mind fits this prompt.';
 /** No answer is not "nothing fits": an agent that asked before briefing a helper has to know the difference. */
 export const TOP_OF_MIND_NOT_CHECKED = 'Top of mind was not checked: it is off, or the model gave no usable answer in time. Call top_of_mind without a prompt to read the whole list.';
@@ -63,9 +65,9 @@ export interface TopOfMindMatch<T> {
 }
 
 /**
- * The matches worth showing: known ids only, fit at least 60, highest fit
- * first, at most 3. Null when the answer is not the JSON asked for: that is
- * no answer, not "nothing fits".
+ * The matches worth showing: known ids only, fit at least 50, highest fit
+ * first, every one of them. Null when the answer is not the JSON asked for:
+ * that is no answer, not "nothing fits".
  * A model may wrap the JSON in a code fence or a sentence, so the outermost
  * object in the text is read.
  */
@@ -89,8 +91,7 @@ export function parseTopOfMindAnswer<T extends { itemId: string }>(answer: strin
   }
   return [...best.entries()]
     .map(([id, fit]) => ({ item: byId.get(id)!, fit }))
-    .sort((a, b) => b.fit - a.fit)
-    .slice(0, TOP_OF_MIND_MAX_SHOWN);
+    .sort((a, b) => b.fit - a.fit);
 }
 
 /** How each kind is worded for the agent. */
@@ -110,13 +111,6 @@ export function formatTopOfMindMatches(matches: readonly TopOfMindMatch<Pick<Ran
   })].join('\n');
 }
 
-/** The whole note an agent is shown, header included, at most this many characters (about 750 tokens). */
-export const TOP_OF_MIND_NOTE_MAX_CHARS = 3_000;
-/** At most this many children per level of a how block. */
-export const TOP_OF_MIND_NOTE_MAX_CHILDREN = 7;
-/** One how block keeps to about this many characters before the whole-note cap. */
-export const TOP_OF_MIND_NOTE_BLOCK_MAX_CHARS = 1_500;
-
 type GraphItem = Pick<RankedTopOfMindItem, 'itemId' | 'kind' | 'text' | 'skill' | 'title' | 'node' | 'parent' | 'links'> & { setBy?: TopOfMindSetBy };
 
 export interface TopOfMindCorpusMatch<T> {
@@ -127,8 +121,8 @@ export interface TopOfMindCorpusMatch<T> {
 }
 
 /**
- * The corpus answer: matches (known ids, fit at least 60, highest first, at
- * most 3), each how match with an optional `next` that must be one of its
+ * The corpus answer: matches (known ids, fit at least 50, highest first, every
+ * one), each how match with an optional `next` that must be one of its
  * children, and the miss. A miss counts only when no how node matched: a fixed
  * check here, not the model's word. Null when the answer is not the JSON asked for.
  */
@@ -164,10 +158,10 @@ interface NoteLine {
   itemId: string;
 }
 
+/** Every child of a node, by key: no count leaves a step of the owner's graph out. */
 const childrenOf = <T extends GraphItem>(nodes: readonly T[], node: string): T[] =>
   nodes.filter(item => item.kind === 'how' && item.parent === node)
-    .sort((a, b) => (a.node! < b.node! ? -1 : a.node! > b.node! ? 1 : 0))
-    .slice(0, TOP_OF_MIND_NOTE_MAX_CHILDREN);
+    .sort((a, b) => (a.node! < b.node! ? -1 : a.node! > b.node! ? 1 : 0));
 
 function childLine(child: GraphItem, indent: string): string {
   const title = topOfMindNodeTitle(child);
@@ -179,16 +173,23 @@ function childLine(child: GraphItem, indent: string): string {
 
 /**
  * The note for a corpus answer, rendered from the graph and never from model
- * text: each matched how node with its children one level down, and the `next`
- * child one more; rules and tools in their version-1 lines. Each how block
- * keeps to about 1,500 characters and the whole note to 3,000; over a cap,
- * lines go deepest first, then the lowest-fit match's children, then the
- * lowest-fit match. A line is never cut. Returns the text and the item ids of
- * every line shown.
+ * text: each matched how node with all its children one level down, and the
+ * `next` child's children one more (the owner's "traverse one or two"); rules
+ * and tools in their version-1 lines. The depth is the only bound the graph
+ * puts on it.
+ *
+ * `maxChars` is the room the host leaves for it, when the host has a limit
+ * (Claude Code drops a whole prompt hook's context past 10,000 characters).
+ * Without it nothing is dropped. With it, and only when the note would not
+ * fit, whole lines go deepest first, then the lowest-fit match's children,
+ * then the lowest-fit match; every line left still carries the `Open:` link of
+ * the node a dropped child sits under. A line is never cut. Returns the text
+ * and the item ids of every line shown.
  */
 export function formatTopOfMindNote<T extends GraphItem>(
   matches: readonly TopOfMindCorpusMatch<T>[],
   howNodes: readonly T[],
+  maxChars?: number,
 ): { text: string; shown: string[] } {
   if (matches.length === 0) return { text: '', shown: [] };
   const lines: NoteLine[] = [];
@@ -209,11 +210,11 @@ export function formatTopOfMindNote<T extends GraphItem>(
         }
       }
     }
-    trim(block, TOP_OF_MIND_NOTE_BLOCK_MAX_CHARS, 0);
     lines.push(...block);
   });
   const header = 'Top of mind for this prompt:';
-  trim(lines, TOP_OF_MIND_NOTE_MAX_CHARS, header.length + 1);
+  if (maxChars !== undefined) trim(lines, maxChars, header.length + 1);
+  if (lines.length === 0) return { text: '', shown: [] };
   return { text: [header, ...lines.map(line => line.text)].join('\n'), shown: lines.map(line => line.itemId) };
 }
 

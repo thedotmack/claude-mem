@@ -241,6 +241,7 @@ import { MediaRoutes } from './worker/http/routes/MediaRoutes.js';
 import { AdvisorRoutes } from './worker/http/routes/AdvisorRoutes.js';
 import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
 import { TopOfMindRoutes } from './worker/http/routes/TopOfMindRoutes.js';
+import { closeTopOfMindModelClients } from './top-of-mind/model.js';
 import { TopOfMindLayer3Service } from './top-of-mind/layer3.js';
 import { PersonalAiRoutes } from './worker/http/routes/PersonalAiRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
@@ -2054,6 +2055,8 @@ export class WorkerService implements WorkerRef {
         this.memoryFileWatcher = null;
 
         await this.codexAgent.close();
+        // Top of mind's own Codex app-server, when a Codex question started one.
+        await closeTopOfMindModelClients();
         if (this.transcriptWatcher) {
           this.transcriptWatcher.stop();
           this.transcriptWatcher = null;

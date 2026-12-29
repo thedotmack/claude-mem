@@ -35,7 +35,7 @@ import {
 // v1beta is required: the current Gemini 3.x models and the Google-maintained
 // `-latest` aliases are only exposed under v1beta, and the retired v1-only 2.x
 // models 404 ("no longer available to new users") for freshly created API keys.
-const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+export const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 /**
  * Classify a Gemini fetch failure into ClassifiedProviderError. Called at
@@ -694,32 +694,30 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
     // With only the list configured, its first entry becomes the primary so
     // availability checks and error messages keep working unchanged.
     const apiKey = apiKeys[0] ?? '';
-
-    const defaultModel: GeminiModel = 'gemini-flash-latest';
-    const configuredModel = settings.CLAUDE_MEM_GEMINI_MODEL || defaultModel;
-    const validModels: GeminiModel[] = [
-      'gemini-flash-latest',
-      'gemini-flash-lite-latest',
-      'gemini-3.5-flash',
-      'gemini-3.1-flash-lite',
-      'gemini-3-flash-preview',
-    ];
-
-    let model: GeminiModel;
-    if (validModels.includes(configuredModel as GeminiModel)) {
-      model = configuredModel as GeminiModel;
-    } else {
-      logger.warn('SDK', `Invalid Gemini model "${configuredModel}", falling back to ${defaultModel}`, {
-        configured: configuredModel,
-        validModels,
-      });
-      model = defaultModel;
-    }
-
+    const model = resolveGeminiModel(settings);
     const rateLimitingEnabled = settings.CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED !== 'false';
 
     return { apiKey, apiKeys, model, rateLimitingEnabled };
   }
+}
+
+/** The configured Gemini model, or the latest Flash alias when the setting names a model that isn't served. */
+export function resolveGeminiModel(settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>): GeminiModel {
+  const defaultModel: GeminiModel = 'gemini-flash-latest';
+  const configuredModel = settings.CLAUDE_MEM_GEMINI_MODEL || defaultModel;
+  const validModels: GeminiModel[] = [
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
+    'gemini-3.5-flash',
+    'gemini-3.1-flash-lite',
+    'gemini-3-flash-preview',
+  ];
+  if (validModels.includes(configuredModel as GeminiModel)) return configuredModel as GeminiModel;
+  logger.warn('SDK', `Invalid Gemini model "${configuredModel}", falling back to ${defaultModel}`, {
+    configured: configuredModel,
+    validModels,
+  });
+  return defaultModel;
 }
 
 /**

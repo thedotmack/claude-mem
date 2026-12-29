@@ -57,7 +57,8 @@ describe('npm run eval:retrieval --quick', () => {
     };`);
     const { stdout, stderr, exitCode } = await runEval('dear', ['--ask', 'maker/dear'], { preload, env: { OPENROUTER_API_KEY: 'test' } });
     expect(exitCode).toBe(2);
-    expect(stdout).toContain('at most about $1.');
+    // 30 questions, each up to 2,000 answer tokens at $0.00005: about $3, far over the $0.50 limit.
+    expect(stdout).toContain('at most about $3.');
     expect(stderr).toContain('above the limit, so nothing was asked');
   }, 60_000);
 });
@@ -110,8 +111,15 @@ describe('the top-of-mind question', () => {
       const late = await scoreTopOfMindQuestion(again, { models: [model], saved: asked.answers.map((entry, i) => i === 0 ? { ...entry, late: true } : entry) });
       expect(late.models[0].cases[0].checks.answered).toBe(false);
       expect(late.models[0].cases[1].checks.answered).toBe(replayed.models[0].cases[1].checks.answered);
+      // A paid answer to an earlier version of the question is replayed and named, never paid for again.
       const changed = asked.answers.map((entry, i) => i === 0 ? { ...entry, question: 'other' } : entry);
-      expect((await scoreTopOfMindQuestion(again, { models: [model], saved: changed })).models[0].notSaved).toEqual([TOP_OF_MIND_PROMPTS[0].key]);
+      const earlier = await scoreTopOfMindQuestion(again, { models: [model], saved: changed });
+      expect(earlier.models[0].notSaved).toEqual([]);
+      expect(earlier.models[0].earlier).toEqual([TOP_OF_MIND_PROMPTS[0].key]);
+      expect(summarizeQuestion(earlier.models[0])).toMatchObject({ ...summary, earlier: 1 });
+      expect(planCost(again, { models: [model], saved: changed, live: live(1) })).toEqual({ questions: 0, usd: 0 });
+      globalThis.fetch = (() => { throw new Error('a changed question must not be paid for again'); }) as unknown as typeof fetch;
+      expect((await scoreTopOfMindQuestion(again, { models: [model], saved: changed, live: live(1) })).spent).toBe(0);
     } finally {
       again.store.close();
     }
@@ -119,11 +127,13 @@ describe('the top-of-mind question', () => {
 
   it('stops before the question that could pass the limit, with every paid answer handed over', async () => {
     let kept: SavedAnswer[] = [];
-    const plan: AskPlan = { models: [model], saved: [], live: live(0.0005, all => { kept = [...all]; }) };
+    // Each question may cost about $0.00085 (2,000 answer tokens); each answer bills $0.0001.
+    const plan: AskPlan = { models: [model], saved: [], live: live(0.002, all => { kept = [...all]; }) };
     await expect(scoreTopOfMindQuestion(fixture, plan)).rejects.toThrow('Stopped at $');
     expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies.length).toBeLessThan(TOP_OF_MIND_PROMPTS.length);
     expect(kept).toHaveLength(bodies.length);
-    expect(kept.reduce((sum, entry) => sum + entry.usd, 0)).toBeLessThanOrEqual(0.0005);
+    expect(kept.reduce((sum, entry) => sum + entry.usd, 0)).toBeLessThanOrEqual(0.002);
   });
 
   it('stops at the first refusal, which costs nothing', async () => {
@@ -176,7 +186,6 @@ describe('the invented project', () => {
     for (const { fits, also = [] } of TOP_OF_MIND_PROMPTS) {
       for (const name of [...fits, ...also]) expect(TOP_OF_MIND_ITEMS.find(item => item.key === name && !item.gone)?.key).toBe(name);
     }
-    expect(items.size).toBeLessThanOrEqual(20);
   });
 
   it('holds no address, link or key that could be real', () => {

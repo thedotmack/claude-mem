@@ -9,7 +9,7 @@
       "timeline.order": 16,
       "three-steps.reachable": 39,
       "top-of-mind.list": 16,
-      "top-of-mind.order": 13
+      "top-of-mind.order": 15
     },
     "cases": {
       "search/locked-error": "first top5",
@@ -128,8 +128,8 @@
       "top-of-mind/staging": "list order",
       "top-of-mind/no-names": "list order",
       "top-of-mind/same-day": "list order",
-      "top-of-mind/hand-changelog": "list",
-      "top-of-mind/monday-report": "list",
+      "top-of-mind/hand-changelog": "list order",
+      "top-of-mind/monday-report": "list order",
       "top-of-mind/freeze": "list"
     }
   },
@@ -143,7 +143,7 @@
       "timeline.order": 16,
       "three-steps.reachable": 45,
       "top-of-mind.list": 16,
-      "top-of-mind.order": 13
+      "top-of-mind.order": 15
     },
     "cases": {
       "search/locked-error": "first top5",
@@ -262,8 +262,8 @@
       "top-of-mind/staging": "list order",
       "top-of-mind/no-names": "list order",
       "top-of-mind/same-day": "list order",
-      "top-of-mind/hand-changelog": "list",
-      "top-of-mind/monday-report": "list",
+      "top-of-mind/hand-changelog": "list order",
+      "top-of-mind/monday-report": "list order",
       "top-of-mind/freeze": "list"
     }
   }

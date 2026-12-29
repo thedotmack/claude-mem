@@ -101,6 +101,21 @@ describe('importTopOfMindGraph', () => {
     expect(items[0]).toMatchObject({ itemId: hand.item.itemId, text: 'New words', observation: target });
   });
 
+  it('imports a graph past 500 entries and a node with more than 20 links, cutting none', () => {
+    const links = Array.from({ length: 30 }, (_, n) => `job-${n}`);
+    const nodes = [
+      { key: 'hub', text: 'every job', links },
+      ...Array.from({ length: 470 }, (_, n) => ({ key: `job-${n}`, text: `Job ${n}`, parent: n % 2 ? 'hub' : null })),
+    ];
+    const rules = Array.from({ length: 40 }, (_, n) => ({ key: `rule/r${n}`, text: `Rule ${n}` }));
+    const checked = validateTopOfMindGraph({ graph: 'big', version: 1, nodes, rules });
+    if (!checked.ok) throw new Error(checked.error);
+    expect(importTopOfMindGraph(store, checked.graph, { nowEpoch: NOW })).toMatchObject({ added: 511 });
+    const items = readTopOfMind(store.db, 'device-a').items;
+    expect(items.find(item => item.node === 'hub')?.links).toEqual(links);
+    expect(items.filter(item => item.kind === 'rule')).toHaveLength(40);
+  }, 120_000);
+
   it('refuses a malformed graph before writing anything', () => {
     expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'Bad Key', text: 'x' }], rules: [] }).ok).toBe(false);
     expect(validateTopOfMindGraph({ graph: 'g', version: 0, nodes: [], rules: [] }).ok).toBe(false);
