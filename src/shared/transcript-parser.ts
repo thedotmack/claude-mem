@@ -218,19 +218,24 @@ export function extractLastMessage(
 }
 
 interface AssistantTurnOptions extends TranscriptTailOptions {
-  /** Stop on Claude Code and Cursor must not pair a new prompt with an older reply. */
+  /** Stop and PreCompact must not pair a new prompt with an older reply. */
   currentTurnOnly?: boolean;
 }
 
 /** Both the model and text scans must stop at the same prompt, even within a chunk. */
 function* currentTurnEntries(content: string, turn: { reachedPrompt: boolean }): Generator<any> {
   for (const row of parseJsonlLinesBackward(content)) {
-    if (row.isSidechain || row.agentId) continue;
+    // Kimi stamps every row of the main agent's log with agentId "main".
+    if (row.isSidechain || (row.agentId && row.agentId !== 'main')) continue;
     if (row.isCompactSummary) {
       turn.reachedPrompt = true;
       return;
     }
     if (row.isMeta) continue;
+    if (isKimiPrompt(row)) {
+      turn.reachedPrompt = true;
+      return;
+    }
     if ((row.type ?? row.role ?? row.message?.role) === 'user') {
       // Tool results are user-role rows too. Only text or media starts a turn.
       const blocks = row.message?.content;
@@ -413,6 +418,15 @@ function kimiWireRole(line: any): 'user' | 'assistant' | undefined {
   return undefined;
 }
 
+/**
+ * Kimi opens every turn with `turn.prompt`, also one a schedule started, and appends a message typed mid-turn
+ * without it. It writes hook output and reminders as user messages too; `origin` tells those from a prompt.
+ */
+function isKimiPrompt(line: any): boolean {
+  return line?.type === 'turn.prompt'
+    || (kimiWireRole(line) === 'user' && (line.message.origin?.kind ?? 'user') === 'user');
+}
+
 function kimiWireText(line: any, role: 'user' | 'assistant'): string {
   if (line?.type === 'context.append_message') {
     return contentToText(line.message?.content) ?? '';
@@ -435,9 +449,10 @@ interface KimiAssistantStep {
  * step.begin). Numeric turn/step counters can repeat after a session resumes.
  */
 function* coalesceKimiAssistantSteps(
-  content: string,
+  rows: Iterable<any>,
   state: KimiAssistantStep,
   isFirstChunkOfFile: boolean,
+  turn?: { reachedPrompt: boolean },
 ): Generator<any> {
   const completeStep = () => {
     const text = state.parts.reverse().join('');
@@ -446,7 +461,7 @@ function* coalesceKimiAssistantSteps(
     return { type: 'assistant', message: { content: text } };
   };
 
-  for (const line of parseJsonlLinesBackward(content)) {
+  for (const line of rows) {
     const event = line.type === 'context.append_loop_event' ? line.event : undefined;
     const isTextPart = event?.type === 'content.part' && event.part?.type === 'text'
       && typeof event.part.text === 'string';
@@ -476,7 +491,7 @@ function* coalesceKimiAssistantSteps(
     }
     yield line;
   }
-  if (isFirstChunkOfFile && state.uuid !== undefined) yield completeStep();
+  if ((isFirstChunkOfFile || turn?.reachedPrompt) && state.uuid !== undefined) yield completeStep();
 }
 
 function unwrapAntigravityArg(value: unknown): string | undefined {
@@ -601,11 +616,10 @@ function findLastMessageInChunk(
   let lastEmptyText: string | null = null;
   let lastEmptyKind: 'synthesized' | 'blank' = 'blank';
 
-  const messages = turn
-    ? currentTurnEntries(content, turn)
-    : role === 'assistant'
-      ? coalesceKimiAssistantSteps(content, kimiStep, isFirstChunkOfFile)
-      : parseJsonlLinesBackward(content);
+  const rows = turn ? currentTurnEntries(content, turn) : parseJsonlLinesBackward(content);
+  const messages = role === 'assistant'
+    ? coalesceKimiAssistantSteps(rows, kimiStep, isFirstChunkOfFile, turn)
+    : rows;
   for (const line of messages) {
     const kimiRole = kimiWireRole(line);
     const antigravityRole = typeof line.type === 'string'

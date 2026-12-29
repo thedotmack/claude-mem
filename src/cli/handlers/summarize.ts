@@ -260,7 +260,7 @@ export const summarizeHandler: EventHandler = {
           : input.platform === 'codex'
             ? extractCodexAssistantTurn(transcriptPath, input.turnId)
             : extractLastAssistantTurn(transcriptPath, true, {
-                currentTurnOnly: platformSource === 'claude' || platformSource === 'cursor',
+                currentTurnOnly: platformSource === 'claude' || platformSource === 'cursor' || platformSource === 'kimi',
               });
         lastAssistantMessage = stripMemoryTags(turn.text);
         observedModel = turn.model;
