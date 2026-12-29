@@ -22,7 +22,8 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [active, setActive] = useState(0);
+  // A refresh can reorder projects between ArrowDown and Enter. Keep the name ('' for All, null for Show all).
+  const [activeProject, setActiveProject] = useState<string | null>('');
   const [showAll, setShowAll] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -34,9 +35,10 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
   // The viewer's one search rule (hasEveryWord): every word of the query, in any case.
   const matches = useMemo(() => projects.filter(project => hasEveryWord(project, query)), [projects, query]);
   const firstMatches = matches.slice(0, SHOWN_MATCHES);
-  // The chosen project stays listed, checked and first, when it matches but falls past the first 50.
-  const chosenPastFirst = !showAll && value !== '' && !firstMatches.includes(value) && matches.includes(value);
-  const shown = showAll ? matches : chosenPastFirst ? [value, ...firstMatches] : firstMatches;
+  // Keep the chosen project first and the highlighted project reachable if either moves past the first 50.
+  if (value && !firstMatches.includes(value) && matches.includes(value)) firstMatches.unshift(value);
+  if (!showAll && activeProject && !firstMatches.includes(activeProject) && matches.includes(activeProject)) firstMatches.push(activeProject);
+  const shown = showAll ? matches : firstMatches;
   // Option 0 is "All projects" while the search is empty.
   const options = query ? shown : ['', ...shown];
   // "Show all <n>" is the last option, so Arrow keys, End and Enter reach it like any project.
@@ -44,7 +46,10 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
   const showAllIndex = hiddenCount > 0 ? options.length : -1;
   const optionCount = options.length + (hiddenCount > 0 ? 1 : 0);
 
-  useEffect(() => { setActive(0); setShowAll(false); }, [query]);
+  const active = Math.max(0, activeProject === null ? showAllIndex : options.indexOf(activeProject));
+  const setActive = (index: number) => setActiveProject(index >= 0 && index === showAllIndex ? null : options[index] ?? '');
+  // Only a new query resets the highlight to the first option in the collapsed list.
+  useEffect(() => { setActiveProject(query ? firstMatches[0] ?? '' : ''); setShowAll(false); }, [query]);
   useEffect(() => {
     if (!open) return;
     inputRef.current?.focus();
@@ -69,12 +74,12 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
     close(true);
   };
   // The next project after the first 50 becomes the active option; focus stays in the search field.
-  const showEveryMatch = () => { setShowAll(true); setActive(SHOWN_MATCHES + (query ? 0 : 1)); inputRef.current?.focus(); };
+  const showEveryMatch = () => { setShowAll(true); setActiveProject(matches[SHOWN_MATCHES]); inputRef.current?.focus(); };
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     // Let the input method handle candidate navigation, confirmation and dismissal.
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (event.key === 'ArrowDown') { event.preventDefault(); setActive(index => Math.min(optionCount - 1, index + 1)); }
-    else if (event.key === 'ArrowUp') { event.preventDefault(); setActive(index => Math.max(0, index - 1)); }
+    if (event.key === 'ArrowDown') { event.preventDefault(); setActive(Math.min(optionCount - 1, active + 1)); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); setActive(Math.max(0, active - 1)); }
     else if (event.key === 'Home' && !query) { event.preventDefault(); setActive(0); }
     else if (event.key === 'End' && !query) { event.preventDefault(); setActive(optionCount - 1); }
     else if (event.key === 'Enter') {

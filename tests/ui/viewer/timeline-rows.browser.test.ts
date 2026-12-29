@@ -34,6 +34,8 @@ const bundle = () => compileBrowserFixture(`
 
 function serve(script: string) {
   let markReady!: () => void;
+  let projects = [PROJECT];
+  let stream!: ReadableStreamDefaultController;
   const ready = new Promise<void>(resolve => { markReady = resolve; });
   const base = Date.UTC(2026, 10, 15, 20, 0, 0);
   const common = (id: number) => ({ id, project: PROJECT, platform_source: 'claude', content_session_id: 'session-1',
@@ -44,7 +46,8 @@ function serve(script: string) {
     if (url.pathname === '/viewer-bundle.js') return scriptResponse(script);
     if (url.pathname === '/ready') { markReady(); return new Response('ready'); }
     if (url.pathname === '/stream') return new Response(new ReadableStream({ start(controller) {
-      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'initial_load', projects: [PROJECT] })}\n\n`));
+      stream = controller;
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'initial_load', projects })}\n\n`));
     } }), { headers: { 'Content-Type': 'text/event-stream' } });
     // Six discoveries, two bugfixes and one feature: the All types menu lists them most rows first.
     if (url.pathname === '/api/observations') return Response.json({ items: Array.from({ length: 9 }, (_, i) => ({ ...common(i + 1),
@@ -55,16 +58,20 @@ function serve(script: string) {
       ...SUMMARY_FIELDS }], hasMore: false });
     if (url.pathname === '/api/prompts') return Response.json({ items: [{ ...common(30), prompt_number: 1,
       prompt_text: 'make each record one row\nand open it in place' }], hasMore: false });
-    if (url.pathname === '/api/projects') return Response.json({ projects: [PROJECT], sources: ['claude'], projectsBySource: { claude: [PROJECT] } });
+    if (url.pathname === '/api/projects') return Response.json({ projects, sources: ['claude'], projectsBySource: { claude: projects } });
     return Response.json({});
   } });
-  return { server, ready };
+  const refreshProjects = (next: string[]) => {
+    projects = next;
+    stream.enqueue(new TextEncoder().encode('data: {"type":"data_changed","kinds":["observation"]}\n\n'));
+  };
+  return { server, ready, refreshProjects };
 }
 
-interface Opened { server: ReturnType<typeof Bun.serve>; chrome: OwnedChrome; page: DevToolsPage }
+interface Opened { server: ReturnType<typeof Bun.serve>; chrome: OwnedChrome; page: DevToolsPage; refreshProjects: (projects: string[]) => void }
 
 async function openApp({ width = 1440, height = 900, welcome = 'dismissed', hash = '', rows = 11 }: { width?: number; height?: number; welcome?: 'dismissed' | 'shown'; hash?: string; rows?: number }, profile: string): Promise<Opened> {
-  const { server, ready } = serve(bundle());
+  const { server, ready, refreshProjects } = serve(bundle());
   const pageUrl = `${server.url.href}?welcome=${welcome}${hash}`;
   const chrome = launchChrome(pageUrl, { remoteDebugging: true, profilePrefix: profile,
     extraFlags: [...UNTHROTTLED_TIMER_FLAGS, `--window-size=${Math.max(width, 500)},${height}`] });
@@ -76,7 +83,7 @@ async function openApp({ width = 1440, height = 900, welcome = 'dismissed', hash
     await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     if (width < 500) await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
     await until(page, `document.querySelectorAll('.mem-record').length === ${rows}`, 'the rows');
-    return { server, chrome, page };
+    return { server, chrome, page, refreshProjects };
   } catch (error) { await chrome.close(); server.stop(true); throw error; }
 }
 
@@ -212,6 +219,32 @@ const openRows = `[...document.querySelectorAll('.mem-record-row[aria-expanded="
       .toEqual({ words: 'All projects', name: 'Project All projects', label: 'absolute' });
   } finally { await close(opened); }
   // About 1s here (2026-11-29; the file's 5 tests take 5.0–5.3s); 90s for a slow CI runner.
+}, 90_000);
+
+(chromeExecutablePath ? it : it.skip)('the project picker keeps the highlighted project when the list reorders and shrinks', async () => {
+  let opened: Opened | undefined;
+  try {
+    opened = await openApp({}, 'claude-mem-project-refresh-');
+    const { page, refreshProjects } = opened;
+    const trigger = `document.querySelector('.project-picker-trigger')`;
+    const field = `document.querySelector('.project-picker [role="combobox"]')`;
+    const activeProject = () => page.evaluate(`document.getElementById(${field}.getAttribute('aria-activedescendant'))?.dataset.value`);
+    const newer = `document.querySelector('.project-picker-option[data-value="newer"]')`;
+    await page.evaluate(`${trigger}.click()`);
+    await until(page, `document.activeElement === ${field}`, 'the project search field');
+    await key(page, 'ArrowDown');
+    expect(await activeProject()).toBe(PROJECT);
+
+    refreshProjects(['newer', PROJECT]);
+    await until(page, `!!${newer}`, 'the newer project');
+    const reordered = await activeProject();
+    await key(page, 'ArrowDown');
+    refreshProjects([PROJECT]);
+    await until(page, `!${newer}`, 'the shorter project list');
+    const shortened = await activeProject();
+    await key(page, 'Enter');
+    expect([reordered, shortened, await page.evaluate(`${trigger}.textContent`)]).toEqual([PROJECT, PROJECT, PROJECT]);
+  } finally { await close(opened); }
 }, 90_000);
 
 (chromeExecutablePath ? it : it.skip)('the project picker leaves candidate selection to the IME until composition ends', async () => {
