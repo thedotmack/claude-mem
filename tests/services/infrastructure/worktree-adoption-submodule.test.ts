@@ -125,6 +125,44 @@ describe('live submodules are not orphans (#2842 + #2864)', () => {
     expect(mergedInto(fx.dbPath, fx.obsId)).toBeNull();
   }, 30_000);
 
+  it("keeps a submodule's own linked worktree separate until it is removed", async () => {
+    const fx = buildFixture();
+    const checkout = path.join(tempRoot!, 'lib-fix');
+    git(fx.submodule, 'worktree', 'add', '-b', 'task', checkout);
+    const project = getPathModeProjectContext(checkout).primary;
+    expect(project).toBe('react/lib-fix');
+
+    const store = new SessionStore(fx.dbPath);
+    const session = store.createSDKSession('content-task', project, 'prompt');
+    store.ensureMemorySessionIdRegistered(session, 'memory-task');
+    // The session's working directory may disappear before the checkout does.
+    const cwd = path.join(checkout, 'scratch');
+    mkdirSync(cwd);
+    store.setSessionCwd(session, cwd, 'path');
+    rmSync(cwd, { recursive: true });
+    const id = seedObservation(store, 'memory-task', project);
+    store.close();
+
+    const sweep = () => adoptMergedWorktreesForAllKnownRepos({ dataDirectory: fx.dataDirectory });
+    const live = await sweep();
+    expect(live.flatMap(result => result.errors)).toEqual([]);
+    expect(live.flatMap(result => result.orphanedWorktrees)).toEqual([]);
+    expect(mergedInto(fx.dbPath, id)).toBeNull();
+
+    // Deinitializing the gitlink leaves its linked checkout usable.
+    git(fx.superproject, 'submodule', 'deinit', '--force', '--', 'peerless');
+    const separate = await adoptMergedWorktrees({ repoPath: fx.superproject, dataDirectory: fx.dataDirectory });
+    expect(separate.orphanedWorktrees).toEqual(['react/peerless']);
+    expect(mergedInto(fx.dbPath, id)).toBeNull();
+
+    git(fx.superproject, '-c', 'protocol.file.allow=always', 'submodule', 'update', '--init');
+    git(fx.submodule, 'worktree', 'remove', checkout);
+    const removed = await sweep();
+    expect(removed.flatMap(result => result.orphanedWorktrees)).toEqual([project]);
+    expect(mergedInto(fx.dbPath, id)).toBe('react');
+    expect(mergedInto(fx.dbPath, fx.obsId)).toBe('react');
+  }, 30_000);
+
   it('does adopt a submodule whose checkout has been deleted', async () => {
     const fx = buildFixture();
     rmSync(fx.submodule, { recursive: true, force: true });

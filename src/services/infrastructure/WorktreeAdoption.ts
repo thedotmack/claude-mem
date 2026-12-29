@@ -4,7 +4,7 @@ import { existsSync, realpathSync } from 'fs';
 import { spawn } from 'child_process';
 import { logger } from '../../utils/logger.js';
 import { getPathModeProjectContext, getProjectContext } from '../../utils/project-name.js';
-import { bareRepositoryProjectName, resolveWorktreeSubmodule } from '../../utils/worktree.js';
+import { bareRepositoryProjectName, detectWorktree, resolveWorktreeSubmodule } from '../../utils/worktree.js';
 import { emitRemapProject, hasSyncLane } from '../sync/remap-outbox.js';
 import { paths } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -444,6 +444,27 @@ function wasWrittenUnderRepository(
   return attributableRow != null;
 }
 
+// A deinitialized submodule can still own linked worktrees. Its Git directory
+// uses the registered name, not necessarily the path in the superproject.
+async function submoduleWorktreeOwners(repo: string): Promise<Map<string, string> | null> {
+  const owners = new Map<string, string>();
+  const modules = await gitCapture(repo, ['rev-parse', '--path-format=absolute', '--git-path', 'modules']);
+  if (!modules) return null;
+  if (!existsSync(modules)) return owners;
+  const entries = await gitCapture(repo, ['config', '--blob', ':.gitmodules', '-z', '--get-regexp', '^submodule\\..+\\.path$']);
+  if (entries === null) return null;
+  for (const entry of entries.split('\0')) {
+    const separator = entry.indexOf('\n');
+    if (separator === -1) continue;
+    const name = entry.slice('submodule.'.length, separator - '.path'.length);
+    const directory = path.resolve(modules, name);
+    if (isPathInside(directory, modules) && existsSync(path.join(directory, 'worktrees'))) {
+      owners.set(path.resolve(repo, entry.slice(separator + 1)), directory);
+    }
+  }
+  return owners;
+}
+
 /**
  * Submodule checkouts, which share the composite key with worktrees but are not
  * reported by `git worktree list` — without them a live submodule looks exactly
@@ -451,29 +472,46 @@ function wasWrittenUnderRepository(
  * submodule is still adopted (#2842). Null means a listing failed, nested ones
  * included, which says nothing about which checkouts are live.
  */
-async function listSubmodulePaths(mainRepo: string): Promise<string[] | null> {
+async function listSubmodulePaths(mainRepo: string, paths = new Set<string>()): Promise<Set<string> | null> {
   // Gitlinks identify submodules without parsing the human-readable path and
   // optional describe suffix from `git submodule status`.
   const raw = await gitCapture(mainRepo, ['ls-files', '--stage', '-z']);
   if (raw === null) return null;
 
-  const paths = new Set<string>();
+  const gitlinks = new Set<string>();
   for (const record of raw.split('\0')) {
     if (!record.startsWith('160000 ')) continue;
     const separator = record.indexOf('\t');
     if (separator === -1) continue;
-    const absolute = path.resolve(mainRepo, record.slice(separator + 1));
-    if (!existsSync(absolute) || paths.has(absolute)) continue;
-    paths.add(absolute);
-    // Only initialized submodules have their own Git directory marker. An
-    // empty uninitialized checkout would otherwise rediscover the superproject.
-    if (existsSync(path.join(absolute, '.git'))) {
-      const nestedPaths = await listSubmodulePaths(absolute);
-      if (nestedPaths === null) return null;
-      for (const nested of nestedPaths) paths.add(nested);
+    gitlinks.add(path.resolve(mainRepo, record.slice(separator + 1)));
+  }
+  if (!gitlinks.size) return paths;
+
+  // The superproject's inventory omits worktrees created by a submodule.
+  // List only modules with worktree registrations, including deinitialized ones.
+  const owners = await submoduleWorktreeOwners(mainRepo);
+  if (owners === null) return null;
+  const checkouts = new Set(gitlinks);
+  for (const [gitlink, directory] of owners) {
+    if (!gitlinks.has(gitlink)) continue;
+    const owner = existsSync(path.join(gitlink, '.git')) ? gitlink : directory;
+    const worktrees = await listWorktrees(owner);
+    if (worktrees === null) return null;
+    // A stale registration can point at a different checkout by now.
+    for (const checkout of worktrees) {
+      if (detectWorktree(checkout.path).isSubmoduleWorktree) checkouts.add(checkout.path);
     }
   }
-  return [...paths];
+
+  for (const checkout of checkouts) {
+    if (paths.has(checkout) || !existsSync(checkout)) continue;
+    paths.add(checkout);
+    // An empty uninitialized checkout would rediscover the superproject.
+    if (!existsSync(path.join(checkout, '.git'))) continue;
+    const nestedPaths = await listSubmodulePaths(checkout, paths);
+    if (nestedPaths === null) return null;
+  }
+  return paths;
 }
 
 async function resolveCandidateOids(mainRepo: string): Promise<Set<string>> {
