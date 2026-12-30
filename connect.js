@@ -15,7 +15,7 @@
   // link: opens the app. paste: the address it asks for. ide: the installer's name for an app set up on a computer.
   var APPS = [
     { id: 'claude', name: 'Claude', also: 'claude.ai desktop anthropic cowork', link: 'https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Claude-Mem&connectorUrl=' + encodeURIComponent(DIRECTORY), note: 'Opens with everything filled in. Confirm, then sign in.' },
-    { id: 'chatgpt', name: 'ChatGPT', also: 'openai', link: 'https://chatgpt.com/plugins', paste: DIRECTORY, note: 'Choose +, then Add custom MCP server. Paste this and sign in.' },
+    { id: 'chatgpt', name: 'ChatGPT', also: 'openai', link: 'https://chatgpt.com/plugins', paste: DIRECTORY, note: 'Choose Add, then Add custom MCP server. Paste this and sign in.' },
     { id: 'gemini', name: 'Gemini', also: 'google', link: 'https://gemini.google.com/apps', paste: MCP, note: 'Paste this under Custom apps, then sign in.' },
     { id: 'cursor', name: 'Cursor', link: 'https://cursor.com/install-mcp?name=Claude-Mem&config=' + btoa(JSON.stringify({ url: MCP })), note: 'Opens with everything filled in. Choose Install, then sign in.' },
     { id: 'claude-code', name: 'Claude Code', also: 'anthropic terminal', ide: 'claude-code' },
