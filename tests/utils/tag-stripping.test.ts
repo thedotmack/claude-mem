@@ -1,6 +1,6 @@
 
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
-import { stripEditorContext, stripMemoryTags, stripMemoryTagsFromJsonStrings, isInternalProtocolPayload, isCodexInternalPrompt, isGrokBotInternalPrompt } from '../../src/utils/tag-stripping.js';
+import { stripEditorContext, stripMemoryTags, stripMemoryTagsFromJsonStrings, stripTags, isInternalProtocolPayload, isCodexInternalPrompt, isGrokBotInternalPrompt } from '../../src/utils/tag-stripping.js';
 import { logger } from '../../src/utils/logger.js';
 import { _resetRedactionConfigCache } from '../../src/utils/redaction.js';
 
@@ -195,6 +195,45 @@ describe('Tag Stripping Utilities', () => {
         const result = stripMemoryTags(input);
         expect(result).not.toContain('SECRET');
         expect(result).toBe('<claude-mem-context>prose');
+      });
+    });
+
+    describe('case-insensitive memory tags', () => {
+      it.each<[string, string, string]>([
+        ['uppercase <PRIVATE>', 'public content <PRIVATE>secret</PRIVATE> more public', 'public content  more public'],
+        ['title-case <Private>', 'public content <Private>secret</Private> more public', 'public content  more public'],
+        ['mixed-case open and close', 'before <PRIVATE>secret</private> after', 'before  after'],
+        ['uppercase <CLAUDE-MEM-CONTEXT>', 'public <CLAUDE-MEM-CONTEXT>injected context</CLAUDE-MEM-CONTEXT> end', 'public  end'],
+        ['title-case <Claude-Mem-Context>', 'public <Claude-Mem-Context>injected</Claude-Mem-Context> end', 'public  end'],
+        ['uppercase <SYSTEM-REMINDER>', 'public <SYSTEM-REMINDER>reminder</SYSTEM-REMINDER> end', 'public  end'],
+        ['uppercase <PERSISTED-OUTPUT>', 'public <PERSISTED-OUTPUT>large output</PERSISTED-OUTPUT> end', 'public  end'],
+        ['uppercase <SYSTEM_INSTRUCTION>', 'public <SYSTEM_INSTRUCTION>instructions</SYSTEM_INSTRUCTION> end', 'public  end'],
+        ['uppercase <SYSTEM-INSTRUCTION>', 'public <SYSTEM-INSTRUCTION>instructions</SYSTEM-INSTRUCTION> end', 'public  end'],
+      ])('should strip %s', (_label, input, expected) => {
+        expect(stripMemoryTags(input)).toBe(expected);
+      });
+
+      it('should strip an uppercase tag nested inside another memory tag', () => {
+        const input = '<claude-mem-context>prose<PRIVATE>SECRET</PRIVATE> tail</claude-mem-context>';
+        const result = stripMemoryTags(input);
+        expect(result).not.toContain('SECRET');
+        expect(result).toBe('');
+      });
+
+      it('should count a stripped uppercase tag under its canonical lowercase name', () => {
+        const result = stripTags('<PRIVATE>x</PRIVATE> <Private>y</Private>');
+        expect(result.stripped).toBe('');
+        expect(result.counts.private).toBe(2);
+      });
+
+      it('should strip an uppercase tag from JSON string values', () => {
+        const result = stripMemoryTagsFromJsonStrings({ data: '<PRIVATE>secret</PRIVATE> keep' });
+        expect(result).toEqual({ data: 'keep' });
+      });
+
+      it('should leave an unclosed uppercase tag untouched, like its lowercase form', () => {
+        const input = 'Explain how <PRIVATE> works in this project';
+        expect(stripMemoryTags(input)).toBe(input);
       });
     });
 
