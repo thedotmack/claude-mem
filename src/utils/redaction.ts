@@ -854,9 +854,14 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
   // Every match is redacted: there is no match cap, so a field with many
   // secrets never lets the tail through.
   let redacted = input;
+  const coloredSpans = collectColoredSpans(input, patterns);
   if (oversize) {
-    redacted = replaceSpans(input, collectOversizeSpans(input, patterns), marker);
+    redacted = replaceSpans(input, [...collectOversizeSpans(input, patterns), ...coloredSpans], marker);
   } else {
+    if (coloredSpans.length > 0) {
+      // Together with the plain matches, so one that only partly overlaps goes whole.
+      redacted = replaceSpans(input, [...collectSpans(input, patterns), ...coloredSpans], marker);
+    }
     for (const pattern of patterns) {
       if (pattern.prefilter && !pattern.prefilter(redacted)) continue;
       pattern.regex.lastIndex = 0;
@@ -869,6 +874,47 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
   }
 
   return { redacted, counts, oversize };
+}
+
+// Terminal color and erase codes, raw or as JSON.stringify writes them (`\u001b[32m`,
+// with more backslashes when JSON is nested).
+const COLOR_CODE = /(?:\x1b|(?<!\\)\\+u001[bB])\[[0-9;:]*[mK]/g;
+
+/**
+ * Matches that color codes hide, at their positions in `input`. A code ends in a
+ * letter, so a key printed right after one has no word boundary: match with each
+ * code read as `<`, which no key contains. `grep --color=always` also puts codes
+ * inside a key or its name: match the text without them too, as it reads on screen.
+ */
+function collectColoredSpans(input: string, patterns: readonly CompiledRedactionPattern[]): MatchSpan[] {
+  const separated = input.replace(COLOR_CODE, (code) => '<'.repeat(code.length));
+  if (separated === input) return [];
+  let visible = '';
+  const positions: number[] = [];
+  let cursor = 0;
+  const keepUntil = (end: number): void => {
+    visible += input.slice(cursor, end);
+    for (; cursor < end; cursor++) positions.push(cursor);
+  };
+  for (const code of input.matchAll(COLOR_CODE)) {
+    keepUntil(code.index);
+    cursor += code[0].length;
+  }
+  keepUntil(input.length);
+  return [
+    ...collectSpans(separated, patterns),
+    ...collectSpans(visible, patterns).map((span) => (
+      { ...span, start: positions[span.start], end: positions[span.end - 1] + 1 })),
+  ];
+}
+
+/** Every match in `input`, whatever its size. */
+function collectSpans(input: string, patterns: readonly CompiledRedactionPattern[]): MatchSpan[] {
+  if (input.length > MAX_INPUT_CHARS) return collectOversizeSpans(input, patterns);
+  return patterns.flatMap((pattern, priority) => pattern.prefilter && !pattern.prefilter(input) ? []
+    : Array.from(input.matchAll(pattern.regex), (match) => (
+      { start: match.index, end: match.index + match[0].length, name: pattern.name, priority }))
+      .filter((span) => span.end > span.start));
 }
 
 /**
