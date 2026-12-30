@@ -548,6 +548,64 @@ describe('export_owner_prompts.py', () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  // The same cases as tests/services/prompt-import/tool-input-encoding.test.ts, for the setup import's port of this script.
+  describe('prompts an agent wrote in a tool call', () => {
+    const WINDOWS = String.raw`Review C:\new\tasks\report.txt, keep the exact file name, verify the outcome and record every remaining limitation. `.repeat(3).trim();
+    const TAB = 'Implement the\trepository change with complete verification, then explain the exact outcome and remaining limitations. '.repeat(3).trim();
+    const QUOTED = 'Fix the "Save" button.\nVerify the exact requested outcome and explain each remaining limitation for the reviewer. '.repeat(3).trim();
+    const LITERAL = String.raw`Keep \n and \" as literal characters in the output, then verify the exact requested outcome and remaining limitations. `.repeat(3).trim();
+    const escapeNonAscii = (json: string) => json.replace(/[^\x00-\x7f]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+    const exportCounts = (agent: 'claude' | 'codex', toolCall: object, prompt: string) => {
+      const home = scratchDir('export-owner-tool-input');
+      try {
+        const wrote = new Date(Date.now() - 60_000).toISOString(), typed = new Date().toISOString();
+        const [folder, records] = agent === 'claude' ? [['.claude', 'projects', '-repo'], [
+          { type: 'assistant', timestamp: wrote, message: { content: [{ type: 'tool_use', name: 'Write', ...toolCall }] } },
+          { type: 'user', uuid: 'u1', sessionId: 'session-1', timestamp: typed, entrypoint: 'cli', origin: { kind: 'human' }, message: { content: prompt } },
+        ]] : [['.codex', 'sessions', '2026', '10', '01'], [
+          { type: 'session_meta', payload: { id: 'session-a', source: 'cli', cwd: '/repo' } },
+          { type: 'response_item', timestamp: wrote, payload: toolCall },
+          { type: 'response_item', timestamp: typed, payload: { type: 'message', role: 'user', id: 'u1', content: [{ type: 'input_text', text: prompt }] } },
+        ]];
+        mkdirSync(join(home, ...folder), { recursive: true });
+        writeFileSync(join(home, ...folder, 'session.jsonl'), records.map(record => JSON.stringify(record)).join('\n') + '\n');
+        const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', join(home, 'out'), '--days', '1'], { env: { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: '' } });
+        expect(result.stderr.toString()).toBe('');
+        const { owner_prompts: owner, excluded_agent_written: agentWritten } = JSON.parse(result.stdout.toString().trim().split('\n').pop()!);
+        return { owner, agentWritten };
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    };
+
+    describe.each([
+      ['a Windows path', WINDOWS],
+      ['a tab', TAB],
+      ['quotes and a new line', QUOTED],
+      ['literal backslashes', LITERAL],
+    ])('with %s', (_what, prompt) => {
+      const input = { path: 'task.md', content: prompt };
+      it.each([
+        ['a Claude Code tool', 'claude', { input }],
+        ['a Codex function', 'codex', { type: 'function_call', arguments: JSON.stringify(input) }],
+        ['a Codex custom tool', 'codex', { type: 'custom_tool_call', input: prompt }],
+      ] as const)('are left out when it was %s', (_tool, agent, toolCall) => {
+        expect(exportCounts(agent, toolCall, prompt)).toEqual({ owner: 0, agentWritten: 1 });
+      });
+    });
+
+    it('are left out when Codex stored Unicode escapes', () => {
+      const prompt = TAB.replaceAll('repository', 'r\u00e9pertoire');
+      expect(exportCounts('codex', { type: 'function_call', arguments: escapeNonAscii(JSON.stringify({ content: prompt })) }, prompt)).toEqual({ owner: 0, agentWritten: 1 });
+    });
+
+    it('are not confused with a prompt that matches a custom tool input only once its literal backslashes are rewritten', () => {
+      const prompt = LITERAL.replaceAll('\\n', '\n').replaceAll('\\"', '"');
+      expect(exportCounts('codex', { type: 'custom_tool_call', input: LITERAL }, prompt)).toEqual({ owner: 1, agentWritten: 0 });
+    });
+  });
 });
 
 // The /owner-goals skill runs these scripts with plain `python3`, so Python picks the locale codec
