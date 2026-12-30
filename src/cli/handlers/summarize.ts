@@ -24,6 +24,7 @@ import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { captureDeliverables } from '../deliverables-capture.js';
 import { gitHeadFields } from '../../utils/git-head.js';
+import { claudeTurnProject } from '../claude-turn-project.js';
 import { isTranscriptArchiveEnabled, transcriptTurnSchema } from '../../shared/archived-turn.js';
 import { readTurnTranscript } from '../../shared/turn-transcript.js';
 import type { SpooledSummarizePayload } from '../../shared/hook-spool.js';
@@ -323,6 +324,7 @@ export const summarizeHandler: EventHandler = {
       observedModel,
       observedBilling,
       ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
+      ...claudeTurnProject(input),
       // Branch-scoped memory: the summary belongs to the checkout the session ended on.
       ...gitHeadFields(input.cwd),
     };

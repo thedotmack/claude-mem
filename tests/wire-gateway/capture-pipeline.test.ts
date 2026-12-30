@@ -185,7 +185,7 @@ describe('wire capture pipeline', () => {
     expect(sessionManager.queueObservation).toHaveBeenCalledTimes(1);
     expect(sessionManager.queueObservation.mock.calls[0][0]).toBe(sessionDbId);
     expect(sessionManager.queueObservation.mock.calls[0][1]).toMatchObject({ tool_name: 'shell', toolUseId: 'call_1', prompt_number: 1, cwd: '/Users/me/proj' });
-    expect(sessionManager.queueSummarize).toHaveBeenCalledWith(sessionDbId, 'Two files.', 1, expect.any(Number), '/Users/me/proj', null, 'list the files');
+    expect(sessionManager.queueSummarize).toHaveBeenCalledWith(sessionDbId, 'Two files.', 1, expect.any(Number), '/Users/me/proj', null, 'list the files', undefined);
   });
 
   it('replaying the same turn after an assembler restart, then draining, adds no rows', async () => {

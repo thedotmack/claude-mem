@@ -62,6 +62,8 @@ export interface SpooledObservationPayload {
   toolUseId?: string;
   /** The project to file the observation under when `cwd` is absent (the wire gateway's `<agentId>-unattributed`). */
   project?: string;
+  /** The project the turn runs in; see ObservationPayload.turnProject. */
+  turnProject?: string;
   /** The session's own account marker (#6996); see observer-account.ts. */
   observerClaudeConfigDir?: string | null;
   /** When the tool use happened at its source; see ObservationPayload.eventOccurredAtEpochMs. */
@@ -81,6 +83,8 @@ export interface SpooledSummarizePayload {
   observedModel?: string;
   observedBilling?: string;
   cwd?: string;
+  /** The project the turn ran in; see ObservationPayload.turnProject. */
+  turnProject?: string;
   /** The session's own account marker (#6996); see observer-account.ts. */
   observerClaudeConfigDir?: string | null;
   /** Checkout branch and HEAD commit when the summary was requested; see utils/git-head.ts. */

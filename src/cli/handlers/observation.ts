@@ -22,6 +22,7 @@ import { isRecursiveMemoryTool, isExplicitMemoryWrite } from '../../shared/memor
 import { workStatePlatform } from '../../shared/work-state-telemetry.js';
 import { boundObservationDispatch, scanMediaFields } from '../../shared/media-ingress.js';
 import { gitHeadFields } from '../../utils/git-head.js';
+import { claudeTurnProject } from '../claude-turn-project.js';
 
 // Derived from the Codex PostToolUse wire timeout of 5 s (`timeout: 5` on
 // 'PostToolUse.0.0' in scripts/build-hooks.js). Measured hook startup plus
@@ -49,6 +50,7 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
     toolInput: bounded.tool_input,
     toolResponse: bounded.tool_response,
     cwd: input.cwd,
+    ...claudeTurnProject(input),
     agentId: input.agentId,
     agentType: input.agentType,
     toolUseId: input.toolUseId,

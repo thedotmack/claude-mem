@@ -18,6 +18,7 @@ const realWorkerUtilsSnapshot = { ...realWorkerUtils };
 
 mock.module('../../../src/shared/SettingsDefaultsManager.js', () => ({
   SettingsDefaultsManager: {
+    getAllDefaults: () => realSettingsSnapshot.SettingsDefaultsManager.getAllDefaults(),
     get: (key: string) => {
       if (key === 'CLAUDE_MEM_DATA_DIR') return join(homedir(), '.claude-mem');
       return '';
@@ -140,6 +141,24 @@ describe('summarizeHandler — observed model + billing in the spooled summarize
     expect(body.observedBilling).toBe('max');
     expect(modelExtractCallCount).toBe(1);
     expect(billingDetectCallCount).toBe(1);
+  });
+
+  it('names the project of the turn on a Stop and a tool use, for Claude Code alone', async () => {
+    const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
+    const { observationHandler } = await import('../../../src/cli/handlers/observation.js');
+    const named: Record<string, unknown> = {};
+    for (const platform of ['claude-code', 'cursor']) {
+      const event = { sessionId: `sess-project-${platform}`, cwd: '/tmp', platform };
+      await summarizeHandler.execute({ ...event, lastAssistantMessage: 'Answer' });
+      await observationHandler.execute({ ...event, toolName: 'Read', toolInput: { file_path: 'a.ts' }, toolResponse: 'x', toolUseId: `toolu_${platform}` });
+      for (const kind of ['summarize', 'observation'] as const) {
+        const entry = (await spooledEntries(kind)).find(({ payload }) => payload.contentSessionId === event.sessionId);
+        named[`${platform} ${kind}`] = entry && (entry.payload.turnProject ?? 'none');
+      }
+    }
+    expect(named).toEqual({
+      'claude-code summarize': 'tmp', 'claude-code observation': 'tmp', 'cursor summarize': 'none', 'cursor observation': 'none',
+    });
   });
 
   it('skips billing detection on non-claude-code platforms but still sends observedModel', async () => {
