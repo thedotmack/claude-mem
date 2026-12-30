@@ -7,7 +7,7 @@
  * (AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS), so an attempt whose supervisor
  * vanished can never hold updates back forever.
  * AUTO_UPDATE_INSTALLER_DEADLINE_MS is the kill deadline for one installer run,
- * counted while the machine is awake (auto-update-launch.ts startAwakeTimeDeadline),
+ * counted while the machine is awake (shared/awake-deadline.ts startAwakeTimeDeadline),
  * and AUTO_UPDATE_WORKER_STARTUP_CEILING_MS the longest the supervisor waits
  * for a worker to finish starting (auto-update-launch.ts).
  *
@@ -210,13 +210,6 @@ export function autoUpdateSupervisorDeadlineMs(
 
 export const AUTO_UPDATE_INSTALLER_DEADLINE_MS = autoUpdateInstallerDeadlineMs();
 export const AUTO_UPDATE_SUPERVISOR_DEADLINE_MS = autoUpdateSupervisorDeadlineMs();
-
-/**
- * One tick of the installer deadline, and so the most one sleep can add to it.
- * A sleeping Mac wakes for a moment many times a night, so it has to be small
- * next to the 30-minute deadline: 5 s lets even 100 such wakes add under 9 min.
- */
-export const AWAKE_TIME_TICK_MS = 5_000;
 
 /**
  * The longest one installer run may take by the wall clock, sleep included,

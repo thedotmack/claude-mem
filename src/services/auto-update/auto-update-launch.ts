@@ -45,6 +45,7 @@ import { readInstallerFailure } from './installer-step.js';
 import {
   AUTO_UPDATE_INSTALLER_FOLDER_NAME, STEP_RUN_ENV, INSTALL_RUN_BY_AUTO_UPDATE_ENV, INSTALL_RUN_BY_AUTO_UPDATE_VALUE,
 } from '../../shared/auto-update-install-run.js';
+import { startAwakeTimeDeadline } from '../../shared/awake-deadline.js';
 import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { DB_PATH, paths } from '../../shared/paths.js';
 import { commandInvocation, lookupWindowsCommand, spawnHidden, type CommandInvocation } from '../../shared/spawn.js';
@@ -75,7 +76,6 @@ import {
   AUTO_UPDATE_INSTALLER_DEADLINE_MS,
   AUTO_UPDATE_SUPERVISOR_DEADLINE_MS,
   AUTO_UPDATE_WORKER_STARTUP_CEILING_MS,
-  AWAKE_TIME_TICK_MS,
   autoUpdateInstallerWallClockLimitMs,
   INSTALLER_EXIT_AFTER_KILL_WAIT_MS,
   WORKER_PID_CAPTURE_TIMEOUT_MS,
@@ -1203,33 +1203,6 @@ export async function runAutoUpdateInstaller(invocation: CommandInvocation, opti
       });
     });
   });
-}
-
-/**
- * Call `onPassed` once the machine has been awake for `deadlineMs`, or once
- * `wallClockLimitMs` has passed by the wall clock. Returns how to stop it.
- *
- * One long timer would count sleep: macOS's monotonic clock, which Bun's
- * timers read, keeps running while a Mac sleeps. A Mac that slept during an
- * update woke past the whole deadline, and its working installer was killed
- * (14.1% of updates on US Macs between 1 and 7 at night against 5.5% by day,
- * 14 days to 2026-12-20). So
- * the time is counted in short ticks, and a sleep adds at most one of them.
- */
-function startAwakeTimeDeadline(limits: { deadlineMs: number; wallClockLimitMs: number }, onPassed: () => void): () => void {
-  const startedAt = Date.now();
-  let awakeMsLeft = limits.deadlineMs;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const scheduleNextTick = (): void => {
-    const tickMs = Math.min(AWAKE_TIME_TICK_MS, awakeMsLeft);
-    timer = setTimeout(() => {
-      awakeMsLeft -= tickMs;
-      if (awakeMsLeft <= 0 || Date.now() - startedAt >= limits.wallClockLimitMs) onPassed();
-      else scheduleNextTick();
-    }, tickMs);
-  };
-  scheduleNextTick();
-  return () => clearTimeout(timer);
 }
 
 /** Whether `promise` settles within `timeoutMs`; the timer never outlives the answer. */

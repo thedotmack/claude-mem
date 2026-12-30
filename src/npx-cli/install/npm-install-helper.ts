@@ -15,6 +15,7 @@
  */
 
 import { execFile, spawn } from 'child_process';
+import { startAwakeTimeDeadline } from '../../shared/awake-deadline.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { IS_WINDOWS } from '../utils/paths.js';
 
@@ -143,7 +144,7 @@ export function runNpmStrict(cwd: string, flags: string[]): Promise<NpmResult> {
     };
     const untrackGroup = IS_WINDOWS ? () => {} : trackPosixGroup(terminatePosixGroup);
 
-    const timer = setTimeout(() => {
+    const stopDeadline = startAwakeTimeDeadline({ deadlineMs: resolveInstallTimeoutMs() }, () => {
       timedOut = true;
       if (IS_WINDOWS) {
         // Kill the shell and npm together before terminating their parent shell.
@@ -173,7 +174,7 @@ export function runNpmStrict(cwd: string, flags: string[]): Promise<NpmResult> {
         }, TERMINATION_GRACE_MS);
         terminatePosixGroup('SIGTERM');
       }
-    }, resolveInstallTimeoutMs());
+    });
 
     child.stdout?.on('data', (d: Buffer) => { stdout += d.toString(); });
     child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
@@ -181,7 +182,7 @@ export function runNpmStrict(cwd: string, flags: string[]): Promise<NpmResult> {
     const settle = (code: number | null) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      stopDeadline();
       if (forceKillTimer !== undefined) clearTimeout(forceKillTimer);
       untrackGroup();
       resolve({

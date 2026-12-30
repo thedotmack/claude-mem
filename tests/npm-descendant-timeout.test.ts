@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runNpmStrict } from '../src/npx-cli/install/npm-install-helper.js';
 
-const INSTALL_TIMEOUT_SENTINEL_MS = 987_654;
+// Below one tick of the awake-time deadline, so it is a single timer.
+const INSTALL_TIMEOUT_SENTINEL_MS = 4_987;
 const shellQuote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
 
 function makeFixture(directory: string) {

@@ -10,7 +10,8 @@ import { runNpmStrict } from '../src/npx-cli/install/npm-install-helper.js';
 // SIGTERM disposition. A freshly written executable can take over a second to
 // start on a loaded host (macOS scans it first), and a SIGTERM that lands
 // before the trap would kill it outright instead of exercising the grace path.
-const INSTALL_TIMEOUT_SENTINEL_MS = 987_654;
+// Below one tick of the awake-time deadline, so it is a single timer.
+const INSTALL_TIMEOUT_SENTINEL_MS = 4_987;
 
 function holdInstallTimeoutUntilReady(pidFile: string): { triggeredAt: () => number; restore: () => void } {
   const nativeSetTimeout = globalThis.setTimeout;
