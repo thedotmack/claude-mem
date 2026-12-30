@@ -116,22 +116,23 @@
       this.search.autocomplete = 'off';
       this.search.addEventListener('input', function () {
         var first = find(self.search.value)[0];
-        self.touched = true;
-        self.opened = first ? first.id : self.suggested();
+        self.touched = !!first;
+        if (first) self.opened = first.id; else self.suggest();
+        self.say.textContent = '';
         self.draw();
       });
       this.say = make('div', 'say');
       this.say.setAttribute('aria-live', 'polite');
       card.append(top, this.list, this.search, this.say);
       root.append(style, card);
-      this.opened = this.suggested();
+      this.suggest();
       this.draw();
     }
 
     attributeChangedCallback() {
       if (!this.shadowRoot) return;
       // Once someone has picked an app, news from the chat never moves them off it.
-      if (!this.touched) this.opened = this.suggested();
+      if (!this.touched) this.suggest();
       this.draw();
     }
 
@@ -139,10 +140,10 @@
       return (this.getAttribute('connected') || '').split(',').map(function (id) { return id.trim(); }).filter(Boolean);
     }
 
-    /** The app asked for, or the first one not connected yet. */
-    suggested() {
+    /** Opens the app asked for, or the first one not connected yet. */
+    suggest() {
       var asked = find(this.getAttribute('app'))[0], done = this.done();
-      return (asked || APPS.filter(function (app) { return done.indexOf(app.id) < 0; })[0] || APPS[0]).id;
+      this.opened = this.lead = (asked || APPS.filter(function (app) { return done.indexOf(app.id) < 0; })[0] || APPS[0]).id;
     }
 
     /** A chat that opens links itself sets openLink on the card. */
@@ -163,11 +164,9 @@
     draw() {
       var self = this, query = this.search.value.trim(), done = this.done();
       var shown = query ? find(query) : APPS.slice(0, ROWS);
-      var lead = this.suggested();
-      if (!query && !shown.some(function (app) { return app.id === lead; })) {
-        shown = APPS.filter(function (app) { return app.id === lead; }).concat(shown.slice(0, ROWS - 1));
+      if (!query && !shown.some(function (app) { return app.id === self.lead; })) {
+        shown = APPS.filter(function (app) { return app.id === self.lead; }).concat(shown.slice(0, ROWS - 1));
       }
-      this.say.textContent = '';
       this.list.replaceChildren.apply(this.list, shown.slice(0, ROWS).map(function (app) {
         var item = make('li'), on = app.id === self.opened, row = make('button', 'row');
         row.type = 'button';
@@ -178,6 +177,7 @@
         row.addEventListener('click', function () {
           self.touched = true;
           self.opened = on ? '' : app.id;
+          self.say.textContent = '';
           self.draw();
           var again = self.list.querySelector('[data-app="' + app.id + '"]');
           if (again) again.focus();
@@ -210,6 +210,7 @@
         go.rel = 'noopener';
         var told = false;
         go.addEventListener('click', function (event) {
+          self.touched = true;
           if (app.paste) {
             if (copyNow(text)) self.say.textContent = 'Copied. Paste it in ' + app.name + '.';
             else if (!told) {
