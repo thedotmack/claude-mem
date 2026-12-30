@@ -80,7 +80,10 @@ function stripBalancedMemoryTags(input: string, tagNames: ReadonlySet<string> = 
     CLOSE_TAG_RE.lastIndex = i;
     const close = CLOSE_TAG_RE.exec(input);
     if (close) {
-      const name = close[1] as TagName;
+      // The tag list is lowercase; the scanners accept any case, so a
+      // `<PRIVATE>…</PRIVATE>` block strips like its lowercase twin (every
+      // other private-tag check in the codebase is case-insensitive too).
+      const name = close[1].toLowerCase() as TagName;
       const entry = opens.get(name);
       const open = entry && entry.head < entry.items.length ? entry.items[entry.head] : undefined;
       // A close tag inside the opener's own span is that opener's attribute
@@ -97,8 +100,9 @@ function stripBalancedMemoryTags(input: string, tagNames: ReadonlySet<string> = 
 
     OPEN_TAG_NAME_RE.lastIndex = i;
     const open = OPEN_TAG_NAME_RE.exec(input);
-    if (open && tagNames.has(open[1])) {
-      const name = open[1] as TagName;
+    const openName = open ? open[1].toLowerCase() : '';
+    if (open && tagNames.has(openName)) {
+      const name = openName as TagName;
       const nameEnd = i + open[0].length;
       if (nameEnd > nextGt) {
         const delimiter = input.indexOf('>', nameEnd);
