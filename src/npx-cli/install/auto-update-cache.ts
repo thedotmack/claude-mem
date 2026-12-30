@@ -24,7 +24,7 @@ function directoryId(path: string) {
 
 function registration(path: string) {
   const target = resolveSymlinkWriteTarget(path);
-  if (!existsSync(target)) return { target, text: null };
+  if (!existsSync(target)) return { target, text: null, own: undefined };
   const text = readFileSync(target, 'utf8');
   // The manual installer rejects invalid JSON when it writes. Check now,
   // before stopping a working version. A JSON array silently drops named
@@ -47,7 +47,20 @@ function registration(path: string) {
   } else if ('thedotmack' in input && !isObject(input.thedotmack)) {
     throw new Error('Invalid registration for the marketplace at ' + path);
   }
-  return { target, text };
+  // Claude Code rewrites both files whenever it refreshes any plugin, and a
+  // Mac that sleeps here gives it hours to. Only our own entry decides whether
+  // someone else changed this install, and never when it was last refreshed.
+  if (path === installedPluginsPath()) {
+    return { target, text, own: (input.plugins as Record<string, unknown> | undefined)?.['claude-mem@thedotmack'] };
+  }
+  const { lastUpdated: _refreshedAt, ...own } = (input.thedotmack ?? {}) as Record<string, unknown>;
+  return { target, text, own: 'thedotmack' in input ? own : undefined };
+}
+
+type Registration = ReturnType<typeof registration>;
+
+function sameRegistration(before: Registration, now: Registration): boolean {
+  return before.target === now.target && (before.text === null) === (now.text === null) && isDeepStrictEqual(before.own, now.own);
 }
 
 // A manual install or Claude Code may change the install while Bun runs.
@@ -69,6 +82,11 @@ function snapshot(target: string, marketplace: string) {
       return [stat.dev, stat.ino, stat.size, stat.mtimeNs];
     }),
   };
+}
+
+function unchanged(before: ReturnType<typeof snapshot>, now: ReturnType<typeof snapshot>): boolean {
+  return before.resolved === now.resolved && sameRegistration(before.known, now.known)
+    && sameRegistration(before.installed, now.installed) && isDeepStrictEqual(before.files, now.files);
 }
 
 // Stage beside each destination, even when the cache and marketplace are
@@ -178,7 +196,7 @@ export async function prepareAutoUpdateCache(
     market.watch(marketPlugin);
     const assertUnchanged = () => {
       if (areas.some(area => !area.current())
-        || !isDeepStrictEqual(before, snapshot(cache.live, market.live))) {
+        || !unchanged(before, snapshot(cache.live, market.live))) {
         throw new Error('The plugin installation changed while the automatic update was preparing. Leaving it alone.');
       }
     };
@@ -250,8 +268,10 @@ export async function prepareAutoUpdateCache(
         };
         // Restore a completed registration only while its bytes are still
         // ours. The two JSON files cannot be replaced in a single rename.
-        const register = (path: string, prior: ReturnType<typeof registration>, write: () => void) => {
-          if (!isDeepStrictEqual(registration(path), prior)) throw new Error('Registration changed during the update: ' + path);
+        const register = (path: string, before: Registration, write: () => void) => {
+          // Undo restores the text read here, with any newer entries in it.
+          const prior = registration(path);
+          if (!sameRegistration(before, prior)) throw new Error('Registration changed during the update: ' + path);
           write();
           const written = readFileSync(prior.target, 'utf8');
           undo.push(() => {

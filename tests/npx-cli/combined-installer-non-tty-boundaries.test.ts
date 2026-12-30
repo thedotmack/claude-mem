@@ -495,6 +495,53 @@ describe('automatic updates prepare the cache before changing the install', () =
     expect(readFileSync(join(marketplaceRoot, 'package.json'))).toEqual(live);
     expect(readFileSync(join(newRoot, '.orphaned_at'), 'utf8')).toBe('previously orphaned');
   });
+  for (const during of ['bun', 'npm']) it('finishes when Claude Code refreshes other plugins during ' + during, async () => {
+    // A Mac can sleep for hours in here, so Claude Code often rewrites both files.
+    const known = installPaths.knownMarketplacesPath();
+    const refresh = () => {
+      const marketplaces = JSON.parse(readFileSync(known, 'utf8'));
+      marketplaces.other = { keep: true, lastUpdated: '2026-12-29T18:00:00.000Z' };
+      marketplaces.thedotmack.lastUpdated = '2026-12-29T18:00:00.000Z';
+      writeFileSync(known, JSON.stringify(marketplaces, null, 2));
+      const installed = JSON.parse(readFileSync(installedPluginsFile, 'utf8'));
+      installed.plugins['other@other'] = [{ scope: 'user', version: '2.0.0' }];
+      writeFileSync(installedPluginsFile, JSON.stringify(installed));
+    };
+    installDependencies = async dir => { addDependency(dir); if (during === 'bun') refresh(); };
+    installMarketplaceDependencies = async dir => {
+      addDependency(dir);
+      if (during === 'npm') refresh();
+      return { code: 0, stdout: '', stderr: '', timedOut: false };
+    };
+    await runInstallCommand({ update: true, noAutoStart: true });
+    expect(failureStep).not.toHaveBeenCalled();
+    expect(read()).toMatchObject({ resolved: target, registered: { versions: [target] } });
+    expect(JSON.parse(readFileSync(known, 'utf8'))).toMatchObject({ thedotmack: { autoUpdate: false }, other: { keep: true, lastUpdated: '2026-12-29T18:00:00.000Z' } });
+    expect(JSON.parse(readFileSync(installedPluginsFile, 'utf8')).plugins['other@other']).toEqual([{ scope: 'user', version: '2.0.0' }]);
+  });
+  it('restores what Claude Code wrote meanwhile when the plugin registration is denied', async () => {
+    const fs = await import('node:fs');
+    const rename = fs.renameSync;
+    const known = installPaths.knownMarketplacesPath();
+    const refreshed = '{"thedotmack":{"autoUpdate":false},"other":{"keep":true,"lastUpdated":"later"}}\n';
+    installDependencies = async dir => { addDependency(dir); writeFileSync(known, refreshed); };
+    const blocked = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (basename(String(to)) === 'installed_plugins.json') throw new Error('EACCES: registration denied');
+      return rename(from, to);
+    });
+    try {
+      await expect(runInstallCommand({ update: true })).rejects.toThrow('registration denied');
+      expect(readFileSync(known, 'utf8')).toBe(refreshed);
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+  it('leaves a marketplace entry that changed hands alone', async () => {
+    const known = installPaths.knownMarketplacesPath();
+    installDependencies = async dir => { addDependency(dir); writeFileSync(known, '{"thedotmack":{"autoUpdate":true},"other":{"keep":true}}'); };
+    await expect(runInstallCommand({ update: true })).rejects.toThrow('installation changed');
+    expect(taskBoundaryCalls).toBe(0);
+  });
   if (process.platform !== 'win32') it('detects edits through a symlinked registration while dependencies install', async () => {
     const known = installPaths.knownMarketplacesPath();
     const external = join(fixture, 'shared-marketplaces.json');

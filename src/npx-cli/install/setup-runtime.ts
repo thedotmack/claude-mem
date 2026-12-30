@@ -13,6 +13,7 @@ import { bunCommonPaths, findBunExecutablePath, getToolPath, spawnVersionProbe }
 import { IS_WINDOWS } from '../utils/paths.js';
 import { readJsonFileWithBom, renameWithWindowsRetry, WINDOWS_RENAME_RETRY_CODES } from '../../shared/atomic-json.js';
 import { findMissingPluginDependencies } from '../../shared/plugin-dependency-closure.js';
+import { startAwakeTimeDeadline } from '../../shared/awake-deadline.js';
 import { settingsTarget } from '../../shared/settings-document.js';
 import { getUvxBinDirs } from '../../shared/uvx-bin-dirs.js';
 import { MINIMUM_BUN_VERSION_FOR_BUN_BE_BUN, bunVersionHonoursBunBeBun } from '../../launcher/bun-be-bun-support.js';
@@ -897,15 +898,24 @@ export async function installPluginDependencies(
   const invocation = commandInvocation(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts', ...(options.optional ? [] : ['--filter', 'claude-mem-plugin'])]);
   const runBunInstall = (): Promise<void> =>
     new Promise<void>((resolve, reject) => {
-      execFile(invocation.command, invocation.args, {
+      let stopDeadline = (): void => {};
+      const child = execFile(invocation.command, invocation.args, {
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         cwd: targetDir,
-        timeout: INSTALL_TIMEOUT_MS,
         maxBuffer: BUN_INSTALL_MAX_BUFFER,
         ...(IS_WINDOWS ? { windowsHide: true } : {}),
-      }, (error, stdout, stderr) =>
+      }, (error, stdout, stderr) => {
+        stopDeadline();
         // execFile errors don't carry stdio; attach so describeExecError can report it.
-        error ? reject(Object.assign(error, { stdout, stderr })) : resolve());
+        if (error) reject(Object.assign(error, { stdout, stderr }));
+        else resolve();
+      });
+      // Not execFile's own timeout, which would count a Mac's sleep.
+      if (INSTALL_TIMEOUT_MS > 0) stopDeadline = startAwakeTimeDeadline({ deadlineMs: INSTALL_TIMEOUT_MS }, () => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.kill();
+      });
     });
 
   try {
