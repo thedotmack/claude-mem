@@ -1,7 +1,7 @@
-name: An older install moves itself to 18.1.2
+name: An older install moves itself to 18.2.0
 on:
   push:
-    branches: ['tmp/update-18.1.2']
+    branches: ['tmp/update-18.2.0']
 permissions:
   contents: write
 jobs:
@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26, macos-15-intel, windows-2025, ubuntu-24.04]
-        from: ['18.0.1', '18.1.0']
+        from: ['18.0.1', '18.1.2']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
@@ -27,25 +27,25 @@ jobs:
       - run: |
           mkdir -p "$HOME/empty" "$HOME/out/shots"; cd "$HOME/empty"; set +e; go() {
           D="$HOME/.claude-mem"
-          for i in $(seq 1 20); do curl -s https://raw.githubusercontent.com/thedotmack/claude-mem/main/releases/promoted-release.json | tr -d '\n ' | tee sw.txt; echo; grep -q 18.1.2 sw.txt && break; sleep 20; done
+          for i in $(seq 1 20); do curl -s https://raw.githubusercontent.com/thedotmack/claude-mem/main/releases/promoted-release.json | tr -d '\n ' | tee sw.txt; echo; grep -q 18.2.0 sw.txt && break; sleep 20; done
           npx --yes claude-mem@${{ matrix.from }} install --ide claude-code --provider claude < /dev/null 2>&1 | grep -E "Version|successfully|rror"; echo "INSTALL EXIT ${PIPESTATUS[0]}"
           npx --yes claude-mem@${{ matrix.from }} start < /dev/null 2>&1 | tail -2; sleep 5
           port() { node -e "try{console.log(JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.claude-mem/worker.pid','utf8')).port)}catch{console.log(37777)}"; }
           ver() { curl -s -m 5 "http://127.0.0.1:$(port)/api/health" | grep -o '"version":"[^"]*"'; }
           echo "BEFORE $(ver)"; ls "$D"
-          for i in $(seq 1 48); do sleep 15; v=$(ver); [ "$v" != "$last" ] && echo "after $((i*15))s: ${v:-no worker}"; last="$v"; echo "$v" | grep -q 18.1.2 && break; done
+          for i in $(seq 1 48); do sleep 15; v=$(ver); [ "$v" != "$last" ] && echo "after $((i*15))s: ${v:-no worker}"; last="$v"; echo "$v" | grep -q 18.2.0 && break; done
           sleep 20
           echo "AFTER $(ver)"
           for p in me api/me/state api/readiness; do echo "$p $(curl -s -o o.txt -w '%{http_code}' "http://127.0.0.1:$(port)/$p")"; done
           ls "$HOME/.claude/plugins/cache/thedotmack/claude-mem"; grep -h '"version"' "$HOME/.claude/plugins/marketplaces/thedotmack/plugin/package.json"
           for f in $(find "$D" -maxdepth 2 -name '*auto-update*' -type f); do echo "== $f"; head -c 3000 "$f"; echo; done
           grep -rh "AUTO_UPDATE" "$D/logs" 2>/dev/null | cut -c1-420 | tail -30
-          npx --yes claude-mem@18.1.2 doctor < /dev/null 2>&1 | grep -iE "auto-update|version|worker" | head -12
-          npx --yes claude-mem@18.1.2 me film start green-bike < /dev/null 2>&1 | tail -4
+          npx --yes claude-mem@18.2.0 doctor < /dev/null 2>&1 | grep -iE "auto-update|version|worker" | head -12
+          npx --yes claude-mem@18.2.0 me film start green-bike < /dev/null 2>&1 | tail -4
           }; go 2>&1 | tee "$HOME/out/shots/log.txt"; exit 0
       - if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd "$HOME/out" && git init -q . && git config user.name look && git config user.email look@users.noreply.github.com
-          git add -f shots && git commit -qm "log" && git push -q -f "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}" HEAD:refs/heads/tmp/update-18.1.2-${{ matrix.from }}-${{ matrix.os }}
+          git add -f shots && git commit -qm "log" && git push -q -f "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}" HEAD:refs/heads/tmp/update-18.2.0-${{ matrix.from }}-${{ matrix.os }}
