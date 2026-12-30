@@ -4315,7 +4315,19 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     } else {
       try {
         const { finishTeamInstall } = await import('./teambrain-install.js');
-        await finishTeamInstall(approval, { alreadySaved: true, noShare: options.noShare, nonFatalMultiTeam: true });
+        await finishTeamInstall(approval, {
+          alreadySaved: true,
+          noShare: options.noShare,
+          nonFatalMultiTeam: true,
+          confirmShare: async (teamName) => {
+            if (!isInteractive) return false;
+            const answer = await p.confirm({
+              message: `Start sharing new work with ${teamName} in team folders now?`,
+              initialValue: false,
+            });
+            return !p.isCancel(answer) && answer === true;
+          },
+        });
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);
         log.warn(`Installation completed, but TeamBrain folder setup could not finish yet: ${detail}`);

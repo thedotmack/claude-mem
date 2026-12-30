@@ -79,7 +79,14 @@ export async function ensureTeamRuntime(ide?: string): Promise<void> {
   if (process.exitCode || (await workerHealth()).state !== 'running') throw new Error('TeamBrain needs a running local worker.');
 }
 
-type Options = { alreadySaved?: boolean; noShare?: boolean; team?: string; ide?: string; nonFatalMultiTeam?: boolean };
+type Options = {
+  alreadySaved?: boolean;
+  noShare?: boolean;
+  team?: string;
+  ide?: string;
+  nonFatalMultiTeam?: boolean;
+  confirmShare?: (teamName: string) => Promise<boolean>;
+};
 
 function matchesConnection(ready: TrialReadyResult) {
   const current = localSettings();
@@ -155,9 +162,11 @@ export async function finishTeamInstall(ready: TrialReadyResult, options: Option
     }
     throw new Error('Could not confirm the selected TeamBrain seat.');
   }
-  if (!options.alreadySaved) await ensureTeamRuntime(options.ide);
   const restart = !matchesConnection(ready);
+  // Save approved credentials before installing/starting the local runtime so a
+  // failed runtime step never spends a one-use invite without persisting them.
   saveApprovedSettings(team.id);
+  if (!options.alreadySaved) await ensureTeamRuntime(options.ide);
   const canonical = trimUrl(ready.hubUrl) === CANONICAL_CLOUD_SYNC_HUB_URL;
   const expectedAccount = canonical ? ready.userId : undefined;
   const restartWorkerIfNeeded = async () => {
@@ -179,7 +188,14 @@ export async function finishTeamInstall(ready: TrialReadyResult, options: Option
   if (!verified) {
     throw new Error('Cloud Sync has not confirmed this device. Check the worker and retry TeamBrain setup.');
   }
-  if (!options.noShare) {
+  let shouldShare = !options.noShare;
+  if (shouldShare && options.confirmShare) {
+    shouldShare = await options.confirmShare(relayedLine(team.name));
+    if (!shouldShare) {
+      log.info('Team sharing was left off. Run npx claude-mem teambrain share whenever you want to choose folders to share.');
+    }
+  }
+  if (shouldShare) {
     const result = await workerHttpRequest('/api/teambrain/sharing', {
       method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, timeoutMs: 30000,
       body: JSON.stringify({ teamId: team.id, userId: ready.userId, origin: host.url, defaults: 'join' }),

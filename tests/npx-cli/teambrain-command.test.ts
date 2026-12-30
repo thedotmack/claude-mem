@@ -423,6 +423,29 @@ describe('one-command TeamBrain install', () => {
     });
     expect(autostartOff.output).toContain('Joined Acme Eng');
   }, 30000);
+
+  it('install --teambrain saves redeemed credentials before runtime bootstrap even when runtime setup fails', async () => {
+    const closedPort = (() => {
+      const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('ok') });
+      const port = probe.port;
+      probe.stop(true);
+      return port;
+    })();
+    const failedRuntime = await runCli(
+      [...install, MOCK_INVITE_TOKEN],
+      { ...OWN_OBSERVER, CLAUDE_MEM_WORKER_AUTOSTART: 'false' },
+      { CLAUDE_MEM_WORKER_PORT: String(closedPort) },
+    );
+    expect(failedRuntime.exitCode).toBe(1);
+    expect(failedRuntime.output).toContain('externally managed worker');
+    expect(readSettingsFile()).toMatchObject({
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: MOCK_SEAT_SETUP_TOKEN,
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: MOCK_SEAT_USER_ID,
+      CLAUDE_MEM_PRO_PLAN: 'teambrain_seat',
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id,
+      CLAUDE_MEM_TEAMBRAIN_URL: server.origin,
+    });
+  }, 30000);
 });
 
 describe('npx claude-mem teambrain join', () => {
