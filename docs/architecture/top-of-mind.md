@@ -123,9 +123,10 @@ observer project alone.
   (`{graph, version, nodes, rules}`) to `POST /api/top-of-mind/import`. Running
   it twice writes nothing the second time; `--off` turns off what that graph
   added. A node or a rule may carry `pinned` and `dates`. A file that leaves
-  `pinned` out keeps a pin set by hand; one that names it puts it back. Neither
-  is part of the import hash, so a graph imported before they existed is still
-  unchanged. Nothing runs it by itself.
+  `pinned` out keeps a pin set by hand; one that names it puts it back. The
+  dates are the file's: without any, the entry has none. Neither is part of the
+  import hash, so a graph imported before they existed is still unchanged.
+  Nothing runs it by itself.
 
 ## The corpus (consecutive, append-only)
 

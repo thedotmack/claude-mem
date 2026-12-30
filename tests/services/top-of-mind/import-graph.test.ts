@@ -368,6 +368,14 @@ describe('dates and pins in a graph file', () => {
     expect(itemOf('bread')?.dates).toEqual([]);
   });
 
+  it('settles in one import on an entry that had dates before it, so the second changes nothing', () => {
+    markTopOfMind(store, { kind: 'how', node: 'apples', text: 'apples', title: 'apples', dates: ['2003'] }, NOW - 1);
+    const file = [{ key: 'apples', title: 'apples' }];
+    expect(bring(file)).toMatchObject({ updated: 1 });
+    expect(itemOf('apples')?.dates).toEqual([]);
+    expect(bring(file, [], NOW + 1)).toMatchObject({ updated: 0, unchanged: 1 });
+  });
+
   it('gives a graph imported before dates and pins the same hash it had', () => {
     bring([{ key: 'apples', title: 'apples' }]);
     // Written out, so a change to what the hash covers can't pass unseen: every graph out there would import again.

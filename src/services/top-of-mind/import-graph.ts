@@ -80,8 +80,8 @@ function checkUse(entry: Record<string, unknown>, where: string): string | null 
  * dates changed any other way since are put back.
  */
 function useOf(entry: Pick<TopOfMindGraphNode, 'pinned' | 'dates'>, existing: TopOfMindItem | undefined): { pinned?: boolean; dates?: string[] } {
-  // Dates that were taken out of the file go; a graph that never had any says nothing about them.
-  const dates = entry.dates ? [...new Set(entry.dates)].sort() : existing?.dates?.length && existing.importStamp ? [] : undefined;
+  // Only a graph file gives dates, so the file has the last word on them, as on the text: none in it is none.
+  const dates = entry.dates ? [...new Set(entry.dates)].sort() : existing?.dates?.length ? [] : undefined;
   return { ...(typeof entry.pinned === 'boolean' ? { pinned: entry.pinned } : {}), ...(dates ? { dates } : {}) };
 }
 
