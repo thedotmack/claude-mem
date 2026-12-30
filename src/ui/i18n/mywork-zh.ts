@@ -1,4 +1,5 @@
 export const myworkZh: Record<string, string> = {
+  "When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.": "当你与 {team} 共享时，所有者和管理员可以查看你的 Cloud Sync 状态和上次同步时间。",
   "Member activity": "成员动态",
   "Find a member or folder": "查找成员或文件夹",
   "Last sync": "上次同步",

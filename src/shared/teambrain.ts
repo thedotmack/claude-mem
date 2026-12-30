@@ -760,7 +760,11 @@ export async function fetchTeamActivity(
   if (result.ok) {
     const report = activitySchema.safeParse(result.value);
     if (!report.success || report.data.teamId !== teamId) return scopeMismatch();
-    return { ok: true, value: { ...report.data, partial: false } };
+    // Privacy defense-in-depth: only members currently sharing expose Cloud Sync telemetry.
+    const members = report.data.members.map(m => (
+      m.sharing === true ? m : { ...m, syncEnabled: null, lastSyncAt: null }
+    ));
+    return { ok: true, value: { teamId: report.data.teamId, members, partial: false } };
   }
   if (result.status !== 404 || result.kind !== 'http_error') return result;
   const page = await fetchTeamBrainMemories(connection, query, timeoutMs, requireLegacyTeamHeader);

@@ -146,7 +146,10 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
     <div className="flex flex-col gap-6">
       <WorkspacePicker teams={sharing.teams} current={sharing.team.id} disabled={saving} dirty={dirty} />
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="min-w-0 flex-1">{interpolate(t('Choose what {team} sees from this computer. You can change this anytime.'), team)}</p>
+        <div className="min-w-0 flex-1 space-y-1">
+          <p>{interpolate(t('Choose what {team} sees from this computer. You can change this anytime.'), team)}</p>
+          <p className="text-sm text-muted-foreground">{interpolate(t('When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.'), team)}</p>
+        </div>
         {sharing.workspaceUrl && (
           <a
             href={sharing.workspaceUrl}

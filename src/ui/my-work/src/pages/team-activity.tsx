@@ -59,6 +59,13 @@ function Report({ team }: { team: Team }) {
   const [attempt, refresh] = useState(0)
   useEffect(() => {
     let controller: AbortController | undefined
+    let timer: ReturnType<typeof setInterval> | undefined = setInterval(() => reload(false), 60_000)
+    function stopTimer() {
+      if (timer !== undefined) {
+        clearInterval(timer)
+        timer = undefined
+      }
+    }
     function reload(clearFirst: boolean) {
       controller?.abort()
       if (clearFirst || document.hidden) setReport(undefined)
@@ -68,7 +75,9 @@ function Report({ team }: { team: Team }) {
       const { signal } = controller
       read('?team_id=' + encodeURIComponent(team.id), signal, team.id).then((data: TeamActivity) => {
         if (data.teamId !== team.id || !Array.isArray(data.members)) throw new Error()
-        if (!signal.aborted) setReport(data)
+        if (signal.aborted) return
+        if (data.partial) stopTimer()
+        setReport(data)
       }).catch(() => {
         if (!signal.aborted) {
           setReport(undefined)
@@ -79,10 +88,9 @@ function Report({ team }: { team: Team }) {
     const onVisibility = () => reload(true)
     reload(true)
     document.addEventListener('visibilitychange', onVisibility)
-    const timer = setInterval(() => reload(false), 60_000)
     return () => {
       controller?.abort()
-      clearInterval(timer)
+      stopTimer()
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [team.id, attempt])
@@ -122,8 +130,8 @@ function Report({ team }: { team: Team }) {
                   {rows.slice(0, limit).map(m => <TableRow key={m.memberId}
                     className="max-md:grid max-md:grid-cols-2 max-md:py-3 max-md:[&_td]:h-auto max-md:[&_td]:px-0 max-md:[&_td]:whitespace-normal">
                     <TableCell className="col-span-2 font-medium wrap-anywhere"><bdi>{m.name}</bdi></TableCell>
-                    <TableCell>{field(1)}{flag(m.syncEnabled)}</TableCell>
-                    <TableCell>{field(2)}{stamp(m.lastSyncAt)}</TableCell>
+                    <TableCell>{field(1)}{m.sharing === false ? '—' : flag(m.syncEnabled)}</TableCell>
+                    <TableCell>{field(2)}{m.sharing === false ? '—' : stamp(m.lastSyncAt)}</TableCell>
                     <TableCell>{field(3)}{flag(m.sharing)}</TableCell>
                     <TableCell className="wrap-anywhere">{field(4)}
                       {!m.folders.length ? '—' : m.folders.map((folder, i) => (

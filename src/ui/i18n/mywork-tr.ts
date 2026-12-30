@@ -1,4 +1,5 @@
 export const myworkTr: Record<string, string> = {
+  "When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.": "{team} ile paylaşım yaptığınızda ekip sahipleri ve yöneticiler Cloud Sync durumunuzu ve son eşitleme zamanınızı görebilir.",
   "Member activity": "Üye etkinliği",
   "Find a member or folder": "Üye veya klasör ara",
   "Last sync": "Son eşitleme",

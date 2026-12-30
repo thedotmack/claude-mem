@@ -1,4 +1,5 @@
 export const myworkRu: Record<string, string> = {
+  "When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.": "Когда вы делитесь с {team}, владельцы и администраторы видят ваш статус Cloud Sync и время последней синхронизации.",
   "Member activity": "Активность участников",
   "Find a member or folder": "Найти участника или папку",
   "Last sync": "Последняя синхронизация",

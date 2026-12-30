@@ -1,4 +1,5 @@
 export const myworkKo: Record<string, string> = {
+  "When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.": "{team}와(과) 공유하면 소유자와 관리자가 내 Cloud Sync 상태와 마지막 동기화 시간을 볼 수 있습니다.",
   "Member activity": "멤버 활동",
   "Find a member or folder": "멤버 또는 폴더 찾기",
   "Last sync": "마지막 동기화",

@@ -1,4 +1,5 @@
 export const myworkJa: Record<string, string> = {
+  "When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.": "{team} と共有すると、オーナーと管理者はあなたの Cloud Sync の状態と最終同期時刻を確認できます。",
   "Member activity": "メンバーのアクティビティ",
   "Find a member or folder": "メンバーまたはフォルダーを検索",
   "Last sync": "最終同期",
