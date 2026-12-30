@@ -1331,6 +1331,8 @@ export const myworkFr: Record<string, string> = {
   "Comfortable": "Confortable",
   "TeamBrain sharing": "Partage TeamBrain",
   "What your team sees from this computer": "Ce que votre équipe voit depuis cet ordinateur",
+  "Choose a workspace": "Choisir un espace de travail",
+  "Discard unsaved changes and switch workspaces?": "Abandonner les modifications non enregistrées et changer d’espace de travail ?",
   "Choose what {team} sees from this computer. You can change this anytime.": "Choisissez ce que {team} voit depuis cet ordinateur. Vous pouvez le modifier à tout moment.",
   "Folders": "Dossiers",
   "All folders, including new ones": "Tous les dossiers, y compris les nouveaux",

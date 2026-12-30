@@ -138,6 +138,17 @@ describe('reading what a TeamBrain gets from this computer', () => {
     expect((await fetch(url)).status).toBe(404);
   });
 
+  it('offers workspace names without exposing other sharing choices or changing the default', async () => {
+    upstream.state.teams = [TEAM, { ...TEAM, id: 'team_2', name: 'Beta', broadcasting: true, projects: ['personal-site'] }];
+    const teams = [{ id: TEAM.id, name: TEAM.name }, { id: 'team_2', name: 'Beta' }];
+    expect(await read('team_2')).toMatchObject({ team: teams[1], teams, projects: ['personal-site'] });
+    expect(await read()).toMatchObject({ team: teams[0], projects: [] });
+    const missing = await fetch(url + '?team_id=gone');
+    expect(missing.status).toBe(404);
+    expect((await missing.json()).teams).toEqual(teams);
+    expect(upstream.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
+  });
+
   it('recovers only an implicit read with exactly one membership, never an explicit read or write', async () => {
     settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID = 'gone';
     expect((await read()).team?.id).toBe(TEAM.id);

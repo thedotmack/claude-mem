@@ -405,6 +405,13 @@ function onlyWhitespaceBetween(bytes: Uint8Array, start: number, end: number): b
   return true;
 }
 
+function previousLineEndsInComment(document: ScannedJsoncDocument, lineStart: number): boolean {
+  const { original, blanked } = document;
+  let index = lineStart - 2;
+  while (index >= 0 && original[index] !== LINE_FEED && isJsonWhitespace(original[index])) index--;
+  return index >= 0 && original[index] !== blanked[index];
+}
+
 /** The byte range that removes `member` (and the comma that joins it to its neighbors). */
 function memberRemovalRange(document: ScannedJsoncDocument, member: JsonObjectMember): { start: number; end: number; precedingCommaPosition: number } {
   const { original, blanked } = document;
@@ -432,8 +439,11 @@ function memberRemovalRange(document: ScannedJsoncDocument, member: JsonObjectMe
       // Nothing else on the line: the whole line goes, with its line end.
       start = lineStart;
       end = lineEnd;
+    } else if (previousLineEndsInComment(document, lineStart) && !blanked.subarray(afterMember, lineFeedAtOrAfter(document, afterMember)).every(isJsonWhitespace)) {
+      // More JSON follows on the line: joined to the line before, it would become part of the comment there.
+      end = afterMember;
     } else if (lineStart > 0) {
-      // A comment follows on the line: keep it, joined to the line before.
+      // What follows on the line stays, joined to the line before.
       start = lineStart - 1;
       if (start > 0 && original[start - 1] === CARRIAGE_RETURN) start--;
     }
