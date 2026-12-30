@@ -1,12 +1,16 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { spawn, type ChildProcess } from 'child_process';
+import { EventEmitter, once } from 'events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { OBSERVER_SESSIONS_DIR } from '../../src/shared/paths.js';
 import type { ProcessGroupMember } from '../../src/shared/kill-process-tree.js';
+import { __identityProbeCountForTesting } from '../../src/shared/process-identity.js';
+import { logger } from '../../src/utils/logger.js';
 import {
   createProcessRegistry,
+  ensureSdkProcessExit,
   isPidAlive,
   processGroupHasProcessesThatHaveNotExited,
   normalizeSpawnSdkArgs,
@@ -756,5 +760,90 @@ describeOnMacOsAndLinux('processGroupHasProcessesThatHaveNotExited, with the rea
 
     expect(await processGroupHasProcessesThatHaveNotExited(processGroupId, read)).toBe(false);
     expect(groupsAskedAbout).toHaveLength(0);
+  });
+});
+
+describe('ensureSdkProcessExit', () => {
+  const READY = 'process.stdin.resume(); console.log("ready");';
+  const isWin = process.platform === 'win32', itPosix = isWin ? it.skip : it;
+  const tracked = (c: ChildProcess, pid = c.pid!) => ({ pid, pgid: undefined, sessionDbId: 1, process: c });
+  type Spy = ReturnType<typeof spyOn>;
+  type Ctx = { warn: Spy; setT: Spy; clearT: Spy; atWarn: number[] };
+  async function withChild(code: string, run: (c: ChildProcess, ctx: Ctx) => Promise<void>) {
+    const c = spawn(process.execPath, ['-e', code], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const atWarn: number[] = [];
+    const warn = spyOn(logger, 'warn').mockImplementation((cat) => {
+      if (cat === 'PROCESS') atWarn.push(c.listenerCount('exit'));
+    });
+    const setT = spyOn(globalThis, 'setTimeout'), clearT = spyOn(globalThis, 'clearTimeout');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onExit = (ec: number | null, s: string | null) => reject(new Error(`early ${ec}/${s}`));
+        c.once('error', reject).once('exit', onExit);
+        c.stdout!.once('data', () => { c.off('error', reject).off('exit', onExit); resolve(); });
+      });
+      [setT, clearT].forEach((s) => s.mockClear());
+      await run(c, { warn, setT, clearT, atWarn });
+    } finally {
+      try { c.kill('SIGKILL'); } catch { /* already exited */ }
+      [warn, setT, clearT].forEach((s) => s.mockRestore());
+    }
+  }
+
+  itPosix('treats a SIGTERM exit during wait as exited without escalating', () =>
+    withChild(READY, async (c, { warn, setT, clearT }) => {
+      const probes = __identityProbeCountForTesting();
+      const pending = ensureSdkProcessExit(tracked(c), 5_000);
+      c.kill('SIGTERM'); await pending;
+      expect([c.signalCode, c.listenerCount('exit')]).toEqual(['SIGTERM', 0]);
+      expect([__identityProbeCountForTesting() - probes, warn.mock.calls.length]).toEqual([1, 0]);
+      expect(clearT).toHaveBeenCalledWith(setT.mock.results[0]!.value);
+    }), 15_000);
+
+  itPosix('returns immediately when the child already exited by SIGTERM', () =>
+    withChild(READY, async (c, { warn }) => {
+      const exited = once(c, 'exit');
+      c.kill('SIGTERM'); await exited;
+      const probes = __identityProbeCountForTesting();
+      await ensureSdkProcessExit(tracked(c), 5_000);
+      expect([c.signalCode, warn.mock.calls.length]).toEqual(['SIGTERM', 0]);
+      expect(__identityProbeCountForTesting() - probes).toBe(0);
+    }), 15_000);
+
+  it('clears the wait timer and exit listener on a normal exitCode 0 exit', () =>
+    withChild(`process.stdin.on("end", () => process.exit(0)); ${READY}`, async (c, { setT, clearT }) => {
+      const pending = ensureSdkProcessExit(tracked(c), 60_000);
+      c.stdin!.end(); await pending;
+      expect([c.exitCode, c.listenerCount('exit')]).toEqual([0, 0]);
+      expect(clearT).toHaveBeenCalledWith(setT.mock.results[0]!.value);
+    }), 60_000);
+
+  it('force-kills a hung child after timeout and removes exit listeners', () =>
+    withChild(`process.on("SIGTERM", () => {}); ${READY}`, async (c, { setT, clearT, atWarn }) => {
+      await ensureSdkProcessExit(tracked(c), 50);
+      const postKill = setT.mock.results.find((_, i) => setT.mock.calls[i]?.[1] === 1_000)?.value;
+      expect(atWarn).toEqual([0]);
+      expect([c.exitCode !== null || c.signalCode !== null, c.listenerCount('exit')]).toEqual([true, 0]);
+      if (postKill !== undefined) expect(clearT.mock.calls.some(([id]) => id === postKill)).toBe(true);
+      if (!isWin) expect([postKill !== undefined, isPidAlive(c.pid!)]).toEqual([true, false]);
+    }), 60_000);
+
+  it('handles omitted signalCode and skips post-kill wait if kill already exited', async () => {
+    const p = Object.assign(new EventEmitter(), { exitCode: null as number | null, kill: () => true });
+    const fake = tracked(p as unknown as ChildProcess, -1);
+    let settled = false;
+    const pending = ensureSdkProcessExit(fake, 5_000).then(() => { settled = true; });
+    await Promise.resolve();
+    expect([settled, p.listenerCount('exit')]).toEqual([false, 1]);
+    Object.assign(p, { exitCode: 0 }).emit('exit', 0, null); await pending;
+    expect([settled, p.listenerCount('exit')]).toEqual([true, 0]);
+    if (isWin) return;
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {}), setT = spyOn(globalThis, 'setTimeout');
+    const kill = () => (Object.assign(p, { signalCode: 'SIGKILL' }).emit('exit', null, 'SIGKILL'), true);
+    Object.assign(p, { exitCode: null, signalCode: null, kill });
+    try {
+      await ensureSdkProcessExit(fake, 0);
+      expect([setT.mock.calls.some(([, ms]) => ms === 1_000), p.listenerCount('exit')]).toEqual([false, 0]);
+    } finally { warn.mockRestore(); setT.mockRestore(); }
   });
 });
