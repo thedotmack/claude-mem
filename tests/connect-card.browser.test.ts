@@ -22,9 +22,19 @@ const card = Bun.file(join(REPOSITORY_ROOT, 'connect.js'));
     const page = await connectToPage(chrome, url);
     try {
       await page.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 1, mobile: true });
-      const seen = await withTimeout(page.evaluate(`(async () => {
-        // Chrome's first blank page is already 'complete', so wait for the card itself.
-        while (!document.querySelector('main > claude-mem-connect')?.shadowRoot) await new Promise(done => setTimeout(done, 10));
+      // Chrome can list the target while its initial about:blank document is still active.
+      // Poll from the runner so the readiness check survives that document being replaced.
+      const deadline = Date.now() + 15_000;
+      while (true) {
+        try {
+          if (await page.evaluate(`location.href === ${JSON.stringify(url)} && !!document.querySelector('main > claude-mem-connect')?.shadowRoot`)) break;
+        } catch (error) {
+          if (!(error instanceof Error && error.message.includes('Execution context was destroyed'))) throw error;
+        }
+        if (Date.now() >= deadline) throw new Error('The connect card page did not finish loading');
+        await Bun.sleep(20);
+      }
+      const seen = await withTimeout(page.evaluate(`(() => {
         let card = document.querySelector('main > claude-mem-connect'), root = card.shadowRoot;
         const open = () => root.querySelector('[aria-expanded=true] b')?.textContent;
         const find = text => { const box = root.querySelector('input'); box.value = text; box.dispatchEvent(new Event('input')); };
