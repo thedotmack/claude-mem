@@ -91,6 +91,7 @@ const markSchema = z.object({
   event: z.enum(TOP_OF_MIND_MARK_EVENTS).optional(),
   setBy: z.enum(CALLER_SET_BY).optional(),
   ruleId: z.string().max(200).nullable().optional(),
+  pinned: z.boolean().optional(),
   format: z.enum(['json', 'text']).optional(),
 }).passthrough();
 
@@ -454,7 +455,7 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       skill: strip(body.skill), status: body.status,
       event: body.event, setBy: body.setBy, ruleId: body.ruleId,
       node: body.node, parent: body.parent, links: body.links, sources: body.sources,
-      title: strip(body.title), narrative: strip(body.narrative),
+      title: strip(body.title), narrative: strip(body.narrative), pinned: body.pinned,
     });
     if (!result.ok) {
       if (body.format === 'text') res.status(400).type('text/plain').send(`Not saved: ${result.error}`);
@@ -467,7 +468,8 @@ export class TopOfMindRoutes extends BaseRouteHandler {
       const what = result.item.status === 'off' ? 'Taken out of top of mind'
         : result.created ? 'Marked as top of mind'
         : result.event === 'correction' ? 'Recorded a correction for'
-        : result.event === 'repeat' ? 'Recorded a repeat of' : 'Back in top of mind';
+        : result.event === 'repeat' ? 'Recorded a repeat of'
+        : body.pinned === undefined ? 'Back in top of mind' : body.pinned ? 'Now always kept up' : 'No longer always kept up';
       const link = result.item.kind === 'how' && result.item.node ? topOfMindNodeLink(result.item.node) : result.item.observation;
       res.type('text/plain').send(`${what}: [${result.item.kind}] ${result.item.text} (item ${result.item.itemId}${link ? `, ${link}` : ''}).`);
       return;
