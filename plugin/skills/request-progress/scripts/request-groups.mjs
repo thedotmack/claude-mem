@@ -564,6 +564,20 @@ var init_install_port = __esm({
   }
 });
 
+// src/shared/live-observer-handoff.ts
+function defaultLiveObserverHandoffTimeoutMs(platform = process.platform) {
+  return platform === "win32" ? WINDOWS_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS : POSIX_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS;
+}
+var POSIX_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS, WINDOWS_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS, LIVE_OBSERVER_HANDOFF_TIMEOUT_MS;
+var init_live_observer_handoff = __esm({
+  "src/shared/live-observer-handoff.ts"() {
+    "use strict";
+    POSIX_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS = 250;
+    WINDOWS_LIVE_OBSERVER_HANDOFF_TIMEOUT_MS = 1e3;
+    LIVE_OBSERVER_HANDOFF_TIMEOUT_MS = defaultLiveObserverHandoffTimeoutMs();
+  }
+});
+
 // src/shared/api-agent-limits.ts
 var DEFAULT_API_AGENT_LIMITS;
 var init_api_agent_limits = __esm({
@@ -1233,6 +1247,7 @@ var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
     init_hook_constants();
+    init_live_observer_handoff();
     init_api_agent_limits();
     init_atomic_json();
     init_openrouter_base_url();
@@ -1282,7 +1297,10 @@ var init_SettingsDefaultsManager = __esm({
       // 'false' saved by the "Redact sensitive text" switch or by hand stays. A
       // read-only load or a failed rewrite keeps the saved 'false', so the file
       // always says what the worker does.
-      { key: "CLAUDE_MEM_REDACT_ENABLED", legacy: "false", markerTag: "redaction-default-on-v1", unit: "", applyOnlyWhenSaved: true }
+      { key: "CLAUDE_MEM_REDACT_ENABLED", legacy: "false", markerTag: "redaction-default-on-v1", unit: "", applyOnlyWhenSaved: true },
+      // Seeded '250' until Windows hook start-up needed the longer default. POSIX
+      // keeps 250, so the loop skips this entry where the default did not change.
+      { key: "CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS", legacy: "250", markerTag: "hook-handoff-timeout-windows-v1", unit: "ms", applyOnlyWhenSaved: false }
     ];
     settingsMigrationFailuresReported = /* @__PURE__ */ new Set();
     SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
@@ -1324,7 +1342,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_API_TIMEOUT_MS: String(getTimeout(HOOK_TIMEOUTS.API_REQUEST)),
         CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS: String(defaultSessionInitRequestTimeoutMs()),
         // 10s; 7s on Windows, whose hook start-up the budget never sees
-        CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS: "250",
+        CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS: String(defaultLiveObserverHandoffTimeoutMs()),
         // Worker idle exit (opt-in; minimum 60): after this many seconds with no
         // session activity, no queued work, no open or recent requests and no AI
         // interaction, the worker shuts itself down through the graceful stop
@@ -2120,6 +2138,7 @@ var init_SettingsDefaultsManager = __esm({
           }
           for (const raised of CHANGED_SHIPPED_DEFAULTS) {
             if (existsSync6(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
+            if (this.DEFAULTS[raised.key] === raised.legacy) continue;
             if (flatSettings[raised.key] !== raised.legacy) {
               if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
               continue;
@@ -5219,40 +5238,43 @@ function isHumanActionRequest(value) {
   if (/[^\x00-\x7F]/.test(plain)) return new RegExp("\\p{L}.*\\p{L}", "u").test(plain);
   return !ENGLISH_WORDS.test(plain) && (plain.match(/\b[a-z]{3,}\b/gi) ?? []).length >= 2;
 }
+function firstPlainClause(line) {
+  if (line.includes("](")) line = line.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  if (line.includes("**")) line = line.replace(/\*\*([^*]+)\*\*/g, "$1");
+  const text6 = line.replace(/^#{1,6}\s*/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim();
+  const end = text6.search(CLAUSE_BREAK);
+  return end < 0 ? text6 : text6.slice(0, end);
+}
 function firstClauseFromLine(line) {
-  if (!line.includes("`")) return line.split(CLAUSE_BREAK)[0];
-  const runs = [...line.matchAll(/`+/g)], spans = [];
+  if (!line.includes("`")) return firstPlainClause(line);
+  const runs = [...line.matchAll(/`+/g)], literals = [];
+  const keep = (text6) => `\0${literals.push(text6) - 1}\0`;
+  const prose = (text6) => text6.includes("\0") ? text6.replace(/\0/g, keep) : text6;
+  const hasLinks = line.includes("](");
+  let masked = "", at = 0;
   for (let i = 0; i < runs.length; i++) {
-    const len = runs[i][0].length;
-    const close = runs.findIndex((run, idx) => idx > i && run[0].length === len);
-    if (close < 0) continue;
-    spans.push([runs[i].index, runs[close].index + len, len]);
+    const start = runs[i].index, len = runs[i][0].length;
+    const target = hasLinks ? line.lastIndexOf("](", start) : -1;
+    if (target >= at && line.indexOf(")", target) > start && line.lastIndexOf("[", target) >= 0) continue;
+    let close = i + 1;
+    while (close < runs.length && runs[close][0].length !== len) close++;
+    if (close === runs.length) continue;
+    masked += prose(line.slice(at, start)) + keep(line.slice(start + len, runs[close].index).trim());
+    at = runs[close].index + len;
     i = close;
   }
-  let end = line.length;
-  for (const m of line.matchAll(CLAUSE_BREAK)) if (!spans.some(([start, stop]) => m.index >= start && m.index < stop)) {
-    end = m.index;
-    break;
-  }
-  let out = "", at = 0;
-  for (const [start, stop, len] of spans) {
-    if (start >= end) break;
-    out += line.slice(at, start) + line.slice(start + len, stop - len).replace(/^ | $/g, "");
-    at = stop;
-  }
-  return (out + line.slice(at, end)).replace(/\s+/g, " ").trim();
+  return firstPlainClause(masked + prose(line.slice(at))).replace(/\0(\d+)\0/g, (_, index) => literals[index]).replace(/\s+/g, " ").trim();
 }
 function humanRequestTitle(original) {
   const text6 = requestText(typeof original === "string" ? original : original?.text);
   if (!text6) return "";
   const goal = text6.match(/(?:^|\n)\s*GOAL\s*:\s*([^\n]+)/i);
-  const wordLines = (value) => value.split(/\n+/).map((line2) => line2.trim()).filter((line2) => line2 && !/^`{3,}[^`]*$/.test(line2));
+  const wordLines = (value) => value.split(/\n+/).map((line) => line.trim()).filter((line) => line && !/^`{3,}[^`]*$/.test(line));
   const outsideCode = wordLines(text6.replace(/^[ \t]*(`{3,})[^`\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, ""));
   const lines = outsideCode.length ? outsideCode : wordLines(text6);
   const first = goal?.[1] ?? lines[0] ?? "";
   const nextQuotedLine = /\bcalled\s*$/i.test(first) && /^["“'‘]/.test(lines[1] ?? "") ? ` ${lines[1]}` : "";
-  const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/^#{1,6}\s*/, "").replace(/^(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+/g, " ").trim();
-  const clause = firstClauseFromLine(line);
+  const clause = firstClauseFromLine(`${first}${nextQuotedLine}`);
   if (clause.length <= 100) return clause;
   const cut = retainTextHeadTail(clause, 99, 0).head, boundary2 = cut.lastIndexOf(" ");
   return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}\u2026`;
@@ -6981,7 +7003,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync10 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "18.1.2";
+  if (true) return "18.2.0";
   try {
     return JSON.parse(readFileSync10(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -9276,7 +9298,7 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
     args.push(...memoryIds);
   }
   const hasCwd = safeRead(database, "PRAGMA table_info(sdk_sessions)").some((column) => column.name === "cwd");
-  const columns = "id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch" + (hasCwd ? ", cwd" : "");
+  const columns = `id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, ${asMs("started_at_epoch")} AS started_at_epoch, ${asMs("completed_at_epoch")} AS completed_at_epoch` + (hasCwd ? ", cwd" : "");
   const loaded = new Map((predicates.length ? safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE ${predicates.join(" OR ")}`, args) : []).map((session) => [session.id, session]));
   const since = now - REQUEST_WINDOW_MS;
   const recentAsks = safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE id IN (
