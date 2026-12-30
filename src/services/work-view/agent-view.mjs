@@ -9,6 +9,7 @@ import { agentStopFor, readAgentStops } from './agent-lifecycle.mjs';
 import { projectRoot, withDerivedProjects } from './session-project.mjs';
 import { observationMediaFromMetadata } from '../media/feed.js';
 import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { appliedLabel, workStateItems } from './work-state-labels.mjs';
 import { closeByIdFields, isClosedWorkStateStatus } from './work-state-status.mjs';
 import { GROK_BUILD_PLATFORM_SOURCE } from '../../shared/platform-source.js';
@@ -120,7 +121,8 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
   if (ids.length) { predicates.push(`id IN (${ids.map(() => '?')})`); args.push(...ids); }
   if (memoryIds.length) { predicates.push(`memory_session_id IN (${memoryIds.map(() => '?')})`); args.push(...memoryIds); }
   const hasCwd = safeRead(database, 'PRAGMA table_info(sdk_sessions)').some(column => column.name === 'cwd');
-  const columns = 'id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch' + (hasCwd ? ', cwd' : '');
+  // Session timestamps share the mixed-unit epoch rule: legacy rows stored seconds.
+  const columns = `id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, ${asMs('started_at_epoch')} AS started_at_epoch, ${asMs('completed_at_epoch')} AS completed_at_epoch` + (hasCwd ? ', cwd' : '');
   const loaded = new Map((predicates.length ? safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE ${predicates.join(' OR ')}`, args) : []).map((session) => [session.id, session]));
   // Keep both ranges searchable via idx_user_prompts_created, then rank sessions by instant.
   const since = now - REQUEST_WINDOW_MS;
@@ -671,5 +673,9 @@ export function readEvidence(database, kind, id) {
   };
   if (!queries[kind]) return null;
   const row = safeRead(database, queries[kind], [id])[0];
-  return row ? { kind, ...row } : null;
+  if (!row) return null;
+  // Legacy rows stored epoch seconds; report the same milliseconds as the lists.
+  if (typeof row.created_at_epoch === 'number') row.created_at_epoch = epochMs(row.created_at_epoch);
+  if (typeof row.started_at_epoch === 'number') row.started_at_epoch = epochMs(row.started_at_epoch);
+  return { kind, ...row };
 }
