@@ -163,6 +163,9 @@ let syncReply: { status: number; body: unknown } | null = null;
 let syncReads = 0;
 const folderRequests: unknown[] = [];
 const seatTeam = { id: 'seat-team', name: 'Acme' };
+let seatTeams: Array<{ id: string; name: string; role: string; broadcasting: boolean; projects: string[] | null }> = [
+  { ...seatTeam, role: 'member', broadcasting: false, projects: [] },
+];
 async function startFixtureWorker(): Promise<void> {
   if (worker) return;
   const routes = new WorkViewRoutes({
@@ -178,9 +181,7 @@ async function startFixtureWorker(): Promise<void> {
     if (!syncReply) { res.sendStatus(404); return; }
     res.status(syncReply.status).json(syncReply.body);
   });
-  app.get('/api/teambrain/cli/status', (_req, res) => res.json({
-    teams: [{ ...seatTeam, role: 'member', broadcasting: false, projects: [] }],
-  }));
+  app.get('/api/teambrain/cli/status', (_req, res) => res.json({ teams: seatTeams }));
   app.post('/api/teambrain/sharing', (req, res) => {
     folderRequests.push(req.body);
     res.json({ configured: true, team: seatTeam, projects: ['sample-category'] });
@@ -291,6 +292,7 @@ beforeEach(async () => {
   workerStartSettings.length = 0;
   providerMenus.length = 0;
   folderRequests.length = 0;
+  seatTeams = [{ ...seatTeam, role: 'member', broadcasting: false, projects: [] }];
   syncReads = 0;
   syncReply = null;
   backgroundPolls = 0; noCardWording = true;
@@ -551,6 +553,28 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(opened).toEqual([]);
   });
 
+  it('re-registers the new plugin version when teamBrainHost is existing on an upgrade', async () => {
+    const pluginsDir = join(process.env.CLAUDE_CONFIG_DIR!, 'plugins');
+    mkdirSync(pluginsDir, { recursive: true });
+    const installedPluginsFile = join(pluginsDir, 'installed_plugins.json');
+    writeFileSync(installedPluginsFile, JSON.stringify({
+      version: 2,
+      plugins: {
+        'claude-mem@thedotmack': [{
+          scope: 'user',
+          installPath: '/old/path',
+          version: '17.0.0',
+          installedAt: '2026-01-01T00:00:00.000Z',
+          lastUpdated: '2026-01-01T00:00:00.000Z',
+        }],
+      },
+    }));
+    await runInstallCommand({ teamBrainHost: 'existing' });
+    expect(workerStarts).toBe(1);
+    const updated = JSON.parse(readFileSync(installedPluginsFile, 'utf8'));
+    expect(updated.plugins['claude-mem@thedotmack'][0].version).toBe(packageVersion);
+  });
+
   it('uses a TeamBrain seat delivered during ordinary browser setup without a second pairing', async () => {
     syncReply = { status: 200, body: { configured: true, hub: { reachable: true } } };
     const install = runInstallCommand({});
@@ -569,6 +593,54 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(readSettings()).toMatchObject({ CLAUDE_MEM_PRO_PLAN: 'teambrain_seat', CLAUDE_MEM_TEAMBRAIN_TEAM_ID: seatTeam.id });
     expect(folderRequests).toEqual([{ defaults: 'join', userId: 'seat-user', origin: workerBase, teamId: seatTeam.id }]);
     expect(unexpected).toEqual([]);
+  });
+
+  it('does not fail ordinary install when a TeamBrain seat belongs to multiple teams', async () => {
+    syncReply = { status: 200, body: { configured: true, hub: { reachable: true } } };
+    seatTeams = [
+      { id: 'team-alpha', name: 'Alpha Team', role: 'member', broadcasting: false, projects: [] },
+      { id: 'team-beta', name: 'Beta Team', role: 'member', broadcasting: false, projects: [] },
+    ];
+    process.exitCode = 0;
+    const install = runInstallCommand({});
+    await waitForStage('waiting-for-choice');
+    pollAnswers.push({ status: 200, body: {
+      status: 'ready', plan: 'teambrain_seat', user_id: 'seat-user', teambrain_url: workerBase,
+      setup_token: 'fixture-only', hub_url: 'https://cmem.ai/api/sync',
+    } });
+    await browserPost('/api/setup/choice', {
+      branch: 'go', memoryBilling: 'existing', openCheckout: true, cloudSyncOffer: 'cloud_sync_monthly',
+    });
+    await waitForCheckout('paid');
+    await browserPost('/api/setup/complete', {});
+    await install;
+    expect(process.exitCode).toBe(0);
+    expect(readSettings()).toMatchObject({ CLAUDE_MEM_PRO_PLAN: 'teambrain_seat', CLAUDE_MEM_TEAMBRAIN_URL: workerBase });
+    expect(folderRequests).toEqual([]);
+    const out = lines.join('\n');
+    expect(out).toContain('Alpha Team (team-alpha)');
+    expect(out).toContain('Beta Team (team-beta)');
+    expect(out).toContain('npx claude-mem install --teambrain --team team-alpha');
+  });
+
+  it('does not fail ordinary install when a TeamBrain seat approves with --no-auto-start', async () => {
+    process.exitCode = 0;
+    const install = runInstallCommand({ setup: 'browser', noAutoStart: true });
+    await startFixtureWorker();
+    await waitForStage('waiting-for-choice');
+    pollAnswers.push({ status: 200, body: {
+      status: 'ready', plan: 'teambrain_seat', user_id: 'seat-user', teambrain_url: workerBase,
+      setup_token: 'fixture-only', hub_url: 'https://cmem.ai/api/sync',
+    } });
+    await browserPost('/api/setup/choice', {
+      branch: 'go', memoryBilling: 'existing', openCheckout: true, cloudSyncOffer: 'cloud_sync_monthly',
+    });
+    await waitForCheckout('paid');
+    await browserPost('/api/setup/complete', {});
+    await install;
+    expect(process.exitCode).toBe(0);
+    expect(folderRequests).toEqual([]);
+    expect(lines.join('\n')).toContain('npx claude-mem install --teambrain');
   });
 
   it('On The Go: the pairing starts only after the choice, checkout runs when the page asks, and setup finishes once paid', async () => {

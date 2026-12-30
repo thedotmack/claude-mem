@@ -126,10 +126,25 @@ function printable(value: string): string {
 
 export type InviteParse = { ok: true; token: string } | { ok: false; error: string };
 
+function isHostedTeamBrainHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (!host || host.startsWith('.') || host.includes('..')) return false;
+  return host === 'cmem.ai' || host.endsWith('.cmem.ai')
+    || host === 'teambrain.ai' || host.endsWith('.teambrain.ai')
+    || host === 'teambrain.dev' || host.endsWith('.teambrain.dev');
+}
+
+function isHostedTeamBrainOrigin(url: URL): boolean {
+  return url.protocol === 'https:' && !url.port && !url.username && !url.password && isHostedTeamBrainHostname(url.hostname);
+}
+
 /**
- * An invite link (`https://cmem.ai/teambrain/app#invite=<token>`) or the bare
- * token. A link must point at the host this install pairs with: the pairing,
- * and so the sync token it delivers, go to that host only.
+ * An invite link (`https://cmem.ai/teambrain/app#invite=<token>`,
+ * `https://<slug>.teambrain.dev/teambrain/join#invite=<token>`, or `?invite=…`)
+ * or the bare token. A link must point at the host this install pairs with (or
+ * a hosted TeamBrain invite alias when pairing with cmem.ai / teambrain.ai /
+ * teambrain.dev): the pairing, and so the sync token it delivers, always goes
+ * to `origin` only.
  */
 export function parseTeamBrainInvite(input: string | undefined, origin: string = cmemProOrigin()): InviteParse {
   const example = `${origin}/teambrain/app#invite=…`;
@@ -139,13 +154,17 @@ export function parseTeamBrainInvite(input: string | undefined, origin: string =
 
   const url = parseUrl(value);
   if (!url) return { ok: false, error: `That is not a TeamBrain invite link or token. Invite links look like ${example}` };
-  const token = new URLSearchParams(url.hash.replace(/^#/, '')).get('invite')?.trim() ?? '';
+  const hashToken = new URLSearchParams(url.hash.replace(/^#/, '')).get('invite')?.trim() ?? '';
+  const queryToken = url.searchParams.get('invite')?.trim() ?? '';
+  const token = hashToken || queryToken;
   if (!INVITE_TOKEN_SHAPE.test(token)) {
     return { ok: false, error: `That link carries no TeamBrain invite. Invite links look like ${example}` };
   }
   const expected = parseUrl(origin);
   if (!expected) return { ok: false, error: `CMEM_PRO_ORIGIN (${printable(origin)}) is not a valid URL.` };
-  if (url.origin !== expected.origin) {
+  const originMatches = url.origin === expected.origin
+    || (isHostedTeamBrainOrigin(expected) && isHostedTeamBrainOrigin(url));
+  if (!originMatches) {
     return {
       ok: false,
       error: `This invite is for ${url.origin}, but this install signs in to ${expected.origin}. `
@@ -689,10 +708,6 @@ async function runJoin(argv: string[]): Promise<number> {
     connection.teamId = team.id;
   }
 
-  // An invite is also an install link on a new computer.
-  const { ensureTeamRuntime } = await import('./teambrain-install.js');
-  await ensureTeamRuntime();
-
   const restartNeeded = syncConnectionChanged(effective, outcome);
   const joinUpdates = buildTeamBrainJoinSettings(outcome, saved, { teambrainUrl: connection.teambrainUrl, teamId: team.id });
   const previousUserAfterLeave = saved.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID.trim();
@@ -716,6 +731,19 @@ async function runJoin(argv: string[]): Promise<number> {
     return 1;
   }
   log.success(`Joined ${team.name}. Your memory stays private; you choose what the team sees.`);
+
+  // An invite is also an install link on a new local worker computer, but never
+  // fail or discard saved credentials on remote/server/autostart-off setups.
+  if (effective.CLAUDE_MEM_RUNTIME === 'worker' && !effective.CLAUDE_MEM_WORKER_URL.trim()) {
+    try {
+      const { ensureTeamRuntime } = await import('./teambrain-install.js');
+      await ensureTeamRuntime();
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? printable(error.message) : String(error);
+      log.warn(`Your TeamBrain credentials were saved, but the local worker runtime could not be prepared automatically: ${detail}`);
+    }
+  }
+
   if (restartNeeded) await restartWorkerForSyncChange(true, log);
 
   // With a local API token on, the page opens only from a link that carries it, so ask here instead.
@@ -1002,7 +1030,7 @@ async function runLeave(argv: string[]): Promise<number> {
   return settleInstallAfterLeave(connection, teamId, settings);
 }
 
-function canOpenBrowser(): boolean {
+export function canOpenBrowser(): boolean {
   return process.stdout.isTTY === true && !process.env.CI
     && !process.env.SSH_CONNECTION && !process.env.SSH_TTY
     && (process.platform !== 'linux' || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY));

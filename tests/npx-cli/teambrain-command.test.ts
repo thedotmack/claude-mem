@@ -31,9 +31,26 @@ const cliEntry = join(repoRoot, 'src', 'npx-cli', 'index.ts');
 describe('parseTeamBrainInvite', () => {
   const origin = 'https://cmem.ai';
 
-  it('takes the token from an invite link or as a bare token', () => {
+  it('takes the token from an invite link or as a bare token, including *.teambrain.dev and ?invite= links', () => {
     expect(parseTeamBrainInvite(`https://cmem.ai/teambrain/app#invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://cmem.ai/teambrain/join?invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://acme.teambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://acme.teambrain.dev/teambrain/join?invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://teambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://teambrain.ai/teambrain/join#invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
     expect(parseTeamBrainInvite(`  ${MOCK_INVITE_TOKEN}\n`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+  });
+
+  it('rejects plain http, lookalike hostnames, non-default ports, and teambrain.dev links against self-hosted origins', () => {
+    for (const bad of [
+      `http://acme.teambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`,
+      `https://evilteambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`,
+      `https://teambrain.dev.evil.com/teambrain/join#invite=${MOCK_INVITE_TOKEN}`,
+      `https://acme.teambrain.dev:8443/teambrain/join#invite=${MOCK_INVITE_TOKEN}`,
+    ]) {
+      expect(parseTeamBrainInvite(bad, origin).ok).toBe(false);
+    }
+    expect(parseTeamBrainInvite(`https://acme.teambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`, 'https://corp.example.com').ok).toBe(false);
   });
 
   it('refuses a link for another host, naming both', () => {
@@ -294,16 +311,75 @@ describe('one-command TeamBrain install', () => {
     expect(server.requestsTo('/api/installer/oauth/start')).toHaveLength(0);
   });
 
-  it('requires a choice for multiple teams and rejects cross-account and invalid invitations', async () => {
+  it('saves credentials on multi-team install, lists teams with --team <id>, and finishes on rerun without a second sign-in', async () => {
     delete server.state.readyBody.team;
-    server.state.teams.push({ ...server.state.teams[0], id: 'other' });
-    expect((await runCli(install, OWN_OBSERVER)).exitCode).toBe(1);
-    expect(readSettingsFile()).toEqual(OWN_OBSERVER);
+    server.state.teams.push({ ...server.state.teams[0], id: 'team_2', name: 'Beta Ops' });
+    const first = await runCli(install, OWN_OBSERVER);
+    expect(first.exitCode).toBe(1);
+    expect(first.output).toContain('Acme Eng (team_1)');
+    expect(first.output).toContain('Beta Ops (team_2)');
+    expect(first.output).toContain('npx claude-mem install --teambrain --team');
+    expect(first.output).not.toContain('Fatal error:');
+    const savedAfterFirst = readSettingsFile();
+    expect(savedAfterFirst).toMatchObject({
+      ...JOINED,
+      CLAUDE_MEM_PRO_PLAN: 'teambrain_seat',
+      CLAUDE_MEM_TEAMBRAIN_URL: server.origin,
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: '',
+    });
+    expect(saved()).toHaveLength(0);
+
+    // Follow-up command reuses saved credentials with zero new OAuth pairing, restarts worker, and completes.
+    server.requests.length = 0;
+    server.state.syncConfigured = false;
+    server.state.sharingSave = { body: { ...SHARING, team: { id: 'team_2', name: 'Beta Ops' }, projects: ['tb-sample'] } };
+    const second = await runCli([...install, '--team', 'team_2'], savedAfterFirst);
+    expect(second.exitCode, second.output).toBe(0);
+    expect(server.requestsTo('/api/installer/oauth/start')).toHaveLength(0);
+    expect(server.requestsTo('/api/admin/restart')).toHaveLength(1);
+    expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe('team_2');
+    expect(saved()).toEqual([{ defaults: 'join', userId: MOCK_SEAT_USER_ID, origin: server.origin, teamId: 'team_2' }]);
+  }, 30000);
+
+  it('rejects cross-account and invalid invitations without modifying settings', async () => {
     expect((await runCli([...install, MOCK_INVITE_TOKEN], { ...JOINED, CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'different' })).exitCode).toBe(1);
     expect(readSettingsFile().CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('different');
     expect((await runCli([...install, 'bad'], OWN_OBSERVER)).exitCode).toBe(1);
     expect((await runCli([...install, '--share-all'], OWN_OBSERVER)).exitCode).toBe(1);
     expect(saved()).toHaveLength(0);
+  }, 30000);
+
+  it('tolerates an older worker that rejects defaults on /api/teambrain/sharing (HTTP 400/404)', async () => {
+    for (const status of [400, 404]) {
+      server.state.sharing = status === 404 ? null : { body: SHARING };
+      server.state.sharingSave = status === 404 ? null : { status: 400, body: { error: 'Invalid request body' } };
+      const { exitCode, output } = await runCli([...install, MOCK_INVITE_TOKEN], OWN_OBSERVER);
+      expect(exitCode, output).toBe(0);
+      expect(output).toContain(`HTTP ${status}`);
+      expect(output).toContain('TeamBrain setup complete for Acme Eng');
+      expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe(MOCK_TEAM.id);
+    }
+  }, 30000);
+
+  it('verifies canonical https://sync.cmem.ai via POST /api/sync/setup/verify with UUID account', async () => {
+    const uuidUser = '11111111-1111-4111-8111-111111111111';
+    const prevExpected = server.state.expectedUserId;
+    server.state.expectedUserId = uuidUser;
+    server.state.readyBody = {
+      ...seatReadyBody(server.origin),
+      user_id: uuidUser,
+      hub_url: 'https://sync.cmem.ai',
+    };
+    try {
+      const { exitCode, output } = await runCli([...install, MOCK_INVITE_TOKEN], OWN_OBSERVER);
+      expect(exitCode, output).toBe(0);
+      const verifyCalls = server.requestsTo('/api/sync/setup/verify');
+      expect(verifyCalls).toHaveLength(1);
+      expect(verifyCalls[0].body).toEqual({ expectedAccount: uuidUser });
+      expect(readSettingsFile().CLAUDE_MEM_CLOUD_SYNC_HUB_URL).toBe('https://sync.cmem.ai');
+    } finally {
+      server.state.expectedUserId = prevExpected;
+    }
   }, 30000);
 
   it('never reports completion or enables sharing when the hub is unreachable', async () => {
@@ -312,6 +388,40 @@ describe('one-command TeamBrain install', () => {
     expect(exitCode).toBe(1);
     expect(output).not.toContain('TeamBrain setup complete');
     expect(saved()).toHaveLength(0);
+  }, 30000);
+
+  it('teambrain join saves redeemed credentials before runtime bootstrap on server/remote/autostart-off setups', async () => {
+    // 1. Server runtime
+    const serverRun = await runCli(
+      ['teambrain', 'join', MOCK_INVITE_TOKEN],
+      { ...OWN_OBSERVER, CLAUDE_MEM_RUNTIME: 'server' },
+    );
+    expect(serverRun.exitCode, serverRun.output).toBe(0);
+    expect(readSettingsFile()).toMatchObject({
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: MOCK_SEAT_SETUP_TOKEN,
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: MOCK_SEAT_USER_ID,
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id,
+    });
+
+    // 2. Autostart disabled + stopped worker (closed port)
+    const closedPort = (() => {
+      const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('ok') });
+      const port = probe.port;
+      probe.stop(true);
+      return port;
+    })();
+    const autostartOff = await runCli(
+      ['teambrain', 'join', MOCK_INVITE_TOKEN],
+      { ...OWN_OBSERVER, CLAUDE_MEM_WORKER_AUTOSTART: 'false' },
+      { CLAUDE_MEM_WORKER_PORT: String(closedPort) },
+    );
+    expect(autostartOff.exitCode, autostartOff.output).toBe(0);
+    expect(readSettingsFile()).toMatchObject({
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: MOCK_SEAT_SETUP_TOKEN,
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: MOCK_SEAT_USER_ID,
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id,
+    });
+    expect(autostartOff.output).toContain('Joined Acme Eng');
   }, 30000);
 });
 

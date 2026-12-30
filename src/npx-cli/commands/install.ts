@@ -3832,7 +3832,16 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   if (options.teamBrainHost) {
     // Use the same runtime tasks as browser setup, without leaving a deferred
     // wizard or asking the member to choose a second provider or paid plan.
-    if (options.teamBrainHost !== 'existing') await installSyncCaptureHost(options.teamBrainHost);
+    if (options.teamBrainHost === 'existing') {
+      const installedPlugins = readJsonSafe<Record<string, any>>(installedPluginsPath(), {});
+      const registered = installedPlugins.plugins?.['claude-mem@thedotmack'];
+      if (Array.isArray(registered) && registered.length > 0) {
+        registerMarketplace();
+        registerPlugin(version);
+      }
+    } else {
+      await installSyncCaptureHost(options.teamBrainHost);
+    }
     if (await startInstallWorker(version, summary, log.info) === 'dead') {
       throw new Error('Claude-Mem could not start the TeamBrain worker. Run npx claude-mem doctor.');
     }
@@ -4293,17 +4302,27 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
   }
 
+  const finalWorkerState = workerStartResult as WorkerStartResult;
+  const workerAlive = finalWorkerState !== 'dead' || workerReady;
+  const workerFailedToStart = !autoStartSkipped && !workerManagedExternally && !workerAlive;
+
   // Only a new device approval can introduce TeamBrain during ordinary
   // setup. An update, existing Cloud Sync settings or a trial alone cannot.
   const approval = browserApproval ?? (oauthPairing as InstallerOAuthPairing | null)?.delivered;
   if (!options.update && selectedRuntime === 'worker' && approval && (approval.team || approval.plan === 'teambrain_seat')) {
-    const { finishTeamInstall } = await import('./teambrain-install.js');
-    await finishTeamInstall(approval, { alreadySaved: true, noShare: options.noShare });
+    if (autoStartSkipped || !workerAlive) {
+      log.info('Your TeamBrain account is saved. Once the worker is running, finish team setup with: npx claude-mem install --teambrain');
+    } else {
+      try {
+        const { finishTeamInstall } = await import('./teambrain-install.js');
+        await finishTeamInstall(approval, { alreadySaved: true, noShare: options.noShare, nonFatalMultiTeam: true });
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error);
+        log.warn(`Installation completed, but TeamBrain folder setup could not finish yet: ${detail}`);
+        log.info('Run npx claude-mem install --teambrain to finish team setup.');
+      }
+    }
   }
-
-  const finalWorkerState = workerStartResult as WorkerStartResult;
-  const workerAlive = finalWorkerState !== 'dead' || workerReady;
-  const workerFailedToStart = !autoStartSkipped && !workerManagedExternally && !workerAlive;
   const workerBootFailure = workerFailedToStart ? getLastWorkerBootFailure() : undefined;
   const runtimeLabel = selectedRuntime === 'server' ? 'Server' : 'Worker';
   const runtimeStartCommand = selectedRuntime === 'server' ? 'npx claude-mem server start' : 'npx claude-mem start';
