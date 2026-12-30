@@ -1,3 +1,4 @@
+import { activityTeamId, managesTeam } from '../../../../shared/team-activity.js';
 import { fetchDefaultTeamBrief, recoverTeamDefault } from '../../../../shared/teambrain-default.js';
 import express, { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
@@ -6,6 +7,7 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
 import {
   fetchTeamBrief,
+  fetchTeamActivity,
   fetchTeamBrainBoard,
   fetchTeamBrainStatus,
   fetchTeamBrainMemories,
@@ -93,6 +95,7 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     app.get('/api/teambrain/memories', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleMemories.bind(this));
     app.get('/api/teambrain/board', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleBoard.bind(this));
     app.get('/api/teambrain/brief/scoped', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleScopedBrief.bind(this));
+    app.get('/api/teambrain/activity', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleActivity);
     app.get('/api/teambrain/brief', requireTeamBrainOrigin, this.handleBrief.bind(this));
     // The origin check runs before validation, so a foreign page gets 403, not 400.
     app.post('/api/teambrain/search', requireTeamBrainOrigin, validateBody(teamSearchSchema), this.handleSearch.bind(this));
@@ -280,6 +283,36 @@ export class TeamBrainRoutes extends BaseRouteHandler {
       this.sendUpstreamFailure(res, 'memories', result, read.bound); return;
     }
     if (read.scoped) res.setHeader(TEAM_ID_HEADER, teamId);
+    res.json(result.value);
+  });
+
+  private handleActivity = this.wrapHandler(async (req: Request, res: Response) => {
+    const id = activityTeamId.optional().safeParse(req.query.team_id);
+    if (!id.success) { this.badRequest(res, 'Invalid team.'); return; }
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    const status = await fetchTeamBrainStatus(read.connection, this.upstreamTimeoutMs, true);
+    if (!read.finish(false)) return;
+    if (!status.ok) { this.sendUpstreamFailure(res, 'status', status, read.bound); return; }
+    const teams = status.value.filter(t => managesTeam(t.role)).map(({ id, name }) => ({ id, name }));
+    if (!id.data) {
+      if (read.finish(true)) res.json({ teams });
+      return;
+    }
+    if (!teams.some(t => t.id === id.data)) { res.sendStatus(403); return; }
+    const result = await fetchTeamActivity(
+      read.connection,
+      id.data,
+      this.upstreamTimeoutMs,
+      status.scopedBrief === true,
+    );
+    if (!read.finish(result.ok)) return;
+    if (!result.ok) {
+      if (result.status === 403) { res.sendStatus(403); return; }
+      this.sendUpstreamFailure(res, 'activity', result, read.bound);
+      return;
+    }
+    res.setHeader(TEAM_ID_HEADER, id.data);
     res.json(result.value);
   });
 

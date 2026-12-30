@@ -1,4 +1,13 @@
 export const myworkRu: Record<string, string> = {
+  "When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.": "Когда вы делитесь с {team}, владельцы и администраторы видят ваш статус Cloud Sync и время последней синхронизации.",
+  "Member activity": "Активность участников",
+  "Find a member or folder": "Найти участника или папку",
+  "Last sync": "Последняя синхронизация",
+  "Delivered to": "Папки назначения",
+  "No results": "Нет результатов",
+  "This server only shows recent shared notes. Member status is unavailable.": "Сервер показывает только последние общие заметки. Статус участников недоступен.",
+  "Refresh": "Обновить",
+  "Cloud Sync": "Cloud Sync",
   "Use Cloud Sync": "Использовать Cloud Sync",
   "What would you like to try?": "Что хотите попробовать?",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "Выберите, когда запускать. Запланированным задачам нужен аккаунт-хост с планировщиком и доступом к Claude-Mem.",

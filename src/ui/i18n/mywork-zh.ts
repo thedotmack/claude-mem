@@ -1,4 +1,13 @@
 export const myworkZh: Record<string, string> = {
+  "When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.": "当你与 {team} 共享时，所有者和管理员可以查看你的 Cloud Sync 状态和上次同步时间。",
+  "Member activity": "成员动态",
+  "Find a member or folder": "查找成员或文件夹",
+  "Last sync": "上次同步",
+  "Delivered to": "送达文件夹",
+  "No results": "无结果",
+  "This server only shows recent shared notes. Member status is unavailable.": "此服务器仅显示最近共享的笔记。无法查看成员状态。",
+  "Refresh": "刷新",
+  "Cloud Sync": "Cloud Sync",
   "Use Cloud Sync": "使用 Cloud Sync",
   "What would you like to try?": "您想试试什么？",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "选择运行时间。您使用的智能体账号需要支持定时任务，并能够访问 Claude-Mem。",

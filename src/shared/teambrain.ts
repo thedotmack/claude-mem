@@ -21,6 +21,7 @@ import { readCappedBodyText, ResponseBodyTooLargeError } from './capped-error-bo
 import { MAX_SYNC_RESPONSE_BYTES } from '../services/sync/http-body.js';
 import { clipUtf16, relayedBlock, relayedLine } from './relayed-text.js';
 import type { SettingsDefaults } from './SettingsDefaultsManager.js';
+import { activitySchema, type ActivityMember, type TeamActivity } from './team-activity.js';
 import { logger } from '../utils/logger.js';
 
 /** The server caps the brief at this many characters; the client holds it to that many UTF-16 units, the unit the context budget counts. */
@@ -742,6 +743,54 @@ export function markTeamBrainDiscoveryNoticeShown(dataDir: string = paths.dataDi
     // The notice is a nicety and must never fail SessionStart; it shows again next session.
     logger.warn('HOOK', 'TeamBrain discovery marker could not be written', { dataDir }, error instanceof Error ? error : new Error(String(error)));
   }
+}
+
+/** Older hosts can prove only what this reader sees on the latest page.
+ * Observation time is neither the sync time nor the delivery time. */
+export async function fetchTeamActivity(
+  connection: TeamBrainConnection,
+  teamId: string,
+  timeoutMs: number,
+  requireLegacyTeamHeader = false,
+): Promise<TeamBrainResult<TeamActivity>> {
+  const query = new URLSearchParams({ team_id: teamId });
+  const result = await callTeamBrain(connection, {
+    method: 'GET', path: `/api/teambrain/cli/activity?${query}`, teamId, requireTeamHeader: true,
+  }, timeoutMs);
+  if (result.ok) {
+    const report = activitySchema.safeParse(result.value);
+    if (!report.success || report.data.teamId !== teamId) return scopeMismatch();
+    // Privacy defense-in-depth: only members currently sharing expose Cloud Sync telemetry.
+    const members = report.data.members.map(m => (
+      m.sharing === true ? m : { ...m, syncEnabled: null, lastSyncAt: null }
+    ));
+    return { ok: true, value: { teamId: report.data.teamId, members, partial: false } };
+  }
+  if (result.status !== 404 || result.kind !== 'http_error') return result;
+  const page = await fetchTeamBrainMemories(connection, query, timeoutMs, requireLegacyTeamHeader);
+  if (!page.ok) return page;
+  const authors = new Map<string, ActivityMember>();
+  for (const row of page.value.memories as JsonObject[]) {
+    if (typeof row.authorId !== 'string') continue;
+    const memberId = row.authorId.trim().slice(0, 256);
+    if (!memberId) continue;
+    const rawName = teamProjectKey(row.project as string);
+    const name = rawName ? rawName.trim().slice(0, 256) : '';
+    if (!name) continue;
+    const displayName = (typeof row.author === 'string' && row.author.trim()
+      ? row.author.trim()
+      : memberId).slice(0, 256);
+    const member: ActivityMember = authors.get(memberId) ?? {
+      memberId, name: displayName, syncEnabled: null,
+      lastSyncAt: null, sharing: null, folders: [],
+    };
+    const folder = member.folders.find(f => f.name === name);
+    if (folder) folder.count++;
+    else member.folders.push({ name, count: 1, lastDeliveryAt: null });
+    authors.set(memberId, member);
+  }
+  const report = activitySchema.safeParse({ teamId, members: [...authors.values()] });
+  return report.success ? { ok: true, value: { ...report.data, partial: true } } : scopeMismatch();
 }
 
 /** Structured observation search and stable-ID detail, separate from the prose MCP tool. */

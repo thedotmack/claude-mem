@@ -1,4 +1,13 @@
 export const myworkKo: Record<string, string> = {
+  "When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.": "{team}와(과) 공유하면 소유자와 관리자가 내 Cloud Sync 상태와 마지막 동기화 시간을 볼 수 있습니다.",
+  "Member activity": "멤버 활동",
+  "Find a member or folder": "멤버 또는 폴더 찾기",
+  "Last sync": "마지막 동기화",
+  "Delivered to": "전달된 폴더",
+  "No results": "결과 없음",
+  "This server only shows recent shared notes. Member status is unavailable.": "이 서버에는 최근 공유된 노트만 표시됩니다. 멤버 상태를 확인할 수 없습니다.",
+  "Refresh": "새로 고침",
+  "Cloud Sync": "클라우드 동기화",
   "Use Cloud Sync": "Cloud Sync 활용하기",
   "What would you like to try?": "무엇을 해 보고 싶으세요?",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "실행할 시각을 선택하세요. 사용하는 에이전트 계정에서 작업 예약을 지원하고 Claude-Mem에 접근할 수 있어야 합니다.",
