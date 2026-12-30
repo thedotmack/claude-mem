@@ -573,6 +573,20 @@ describe('where the person is', () => {
     }
   })
 
+  it('drops team unconditionally and drops team_id when leaving TeamBrain sharing so stale team params never leak or wedge on 404', () => {
+    const keptOnTeambrain = writeRoute(new URL('http://localhost/?view=teambrain&team_id=team_2&team=legacy'), { section: 'teambrain', openRequest: null, ...NO_PAGE_DETAILS })
+    assert.equal(keptOnTeambrain.href, 'http://localhost/?view=teambrain&team_id=team_2')
+
+    const leftForWorkspace = writeRoute(new URL('http://localhost/?view=teambrain&team_id=gone&team=gone'), { section: 'workspace', openRequest: null, ...NO_PAGE_DETAILS })
+    assert.equal(leftForWorkspace.href, 'http://localhost/?view=workspace')
+
+    const { store, urls } = testStore({ href: 'http://localhost/?view=teambrain&team=gone&team_id=gone' })
+    store.getState().goToPage('workspace')
+    assert.equal(urls.at(-1)?.href, 'http://localhost/?view=workspace')
+    store.getState().goToPage('teambrain')
+    assert.equal(urls.at(-1)?.href, 'http://localhost/?view=teambrain')
+  })
+
   it('Find work\'s words live in the address on its page only: written in place as they are typed, empty or elsewhere they read as none', () => {
     assert.equal(readRoute(new URL('http://localhost/?view=find&q=viewer')).findQuery, 'viewer')
     assert.equal(readRoute(new URL('http://localhost/?view=find&q=')).findQuery, null, 'empty words are none')

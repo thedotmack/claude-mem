@@ -116,5 +116,6 @@ export const TEAM_SHARING_VIEW = 'teambrain';
 
 export function teamSharingUrl(workerPort: number | string, teamId?: string): string {
   const page = `http://localhost:${workerPort}/?view=${TEAM_SHARING_VIEW}`;
-  return teamId ? `${page}&team_id=${encodeURIComponent(teamId)}` : page;
+  const trimmed = teamId?.trim();
+  return trimmed ? `${page}&team_id=${encodeURIComponent(trimmed)}` : page;
 }
