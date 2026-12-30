@@ -1,0 +1,34 @@
+  Non-interactive run: keeping the configured provider (claude).
+claude-mem update
+  claude-mem v18.1.2 · installed v18.1.0
+  Preparing plugin dependencies before switching versions…
+  Checking marketplace dependencies with npm…
+  Copying to marketplace directory...
+  Plugin files copied OK
+  Caching v18.1.2...
+  Plugin cached (v18.1.2) OK
+  Marketplace registered OK
+  Plugin registered OK
+  Keeping Claude Code plugin preferences
+  Checking Bun…
+  Checking the tree-sitter CLI…
+  Placing the claude-mem hook launcher on PATH…
+  Runtime ready (Bun 1.4.4) OK
+  claude-mem launcher already current at /Users/runner/work/_temp/homes/fixed-sleep/.local/bin/claude-mem
+  claude-mem PATH already configured in /Users/runner/work/_temp/homes/fixed-sleep/.bashrc
+  Claude Code: plugin registered OK
+  Skipping claude-mem login: keeping the existing account and claude configuration.
+  Spawning worker on port 38517...
+  Worker ready at http://127.0.0.1:38517 OK
+
+  Update Complete
+  Version:     18.1.2
+  Plugin dir:  /Users/runner/work/_temp/homes/fixed-sleep/.claude/plugins/marketplaces/thedotmack
+  Agents:      claude-code
+  Account:     Not required (local provider)
+  Cloud sync:  OFF (local)
+
+  Next Steps
+  ✓ Worker running at http://127.0.0.1:38517
+
+claude-mem updated successfully!
