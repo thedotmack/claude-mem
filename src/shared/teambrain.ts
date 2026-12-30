@@ -779,3 +779,16 @@ function isSharedMemoryPage(value: JsonObject): boolean {
     && Array.isArray(value.memories) && value.memories.every(isSharedMemory)
     && (value.next == null || typeof value.next === 'string');
 }
+
+export async function saveTeamFolders(
+  connection: TeamBrainConnection, teamId: string, catalog: FolderCatalog, timeoutMs: number,
+): Promise<TeamBrainResult<FolderCatalog>> {
+  const result = await callTeamBrain(connection, {
+    method: 'POST', path: '/api/teambrain/cli/folders', teamId, requireTeamHeader: true,
+    body: { team_id: teamId, catalog },
+  }, timeoutMs);
+  if (!result.ok) return result;
+  const saved = folderCatalogSchema.safeParse(result.value.catalog);
+  return saved.success && saved.data.revision === catalog.revision + 1
+    ? { ok: true, value: saved.data } : scopeMismatch();
+}

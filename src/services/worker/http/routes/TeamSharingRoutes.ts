@@ -3,6 +3,7 @@ import { recoverTeamDefault } from '../../../../shared/teambrain-default.js';
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { logger } from '../../../../utils/logger.js';
+import { starterFolders } from '../../../../shared/team-folder-catalog.js';
 import {
   clearTeamApps, heldSince, isTeamProject, mergeTeamAppChoices, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
 } from '../../../../shared/team-apps.js';
@@ -288,6 +289,8 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         }
       }
     }
+    const retiredCategoryPattern = /^tb-[0-9a-f]{16}-([a-z0-9-]+)$/i;
+    const starterIds = new Set(starterFolders.map(folder => folder.id));
     const sortedFolders: TeamSharingFolder[] = [...folders]
       .sort(([, a], [, b]) => {
         if (a.lastObservedAt !== null && b.lastObservedAt !== null && a.lastObservedAt !== b.lastObservedAt) {
@@ -297,13 +300,24 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         if (a.lastObservedAt === null && b.lastObservedAt !== null) return 1;
         return a.order - b.order;
       })
-      .map(([key, entry]) => ({
-        key,
-        label: entry.label,
-        ...(entry.project ? { project: entry.project } : {}),
-        ...(work.projectStats ? { observationCount: entry.observationCount, lastObservedAt: entry.lastObservedAt } : {}),
-        ...(isTempOrFixtureFolder(entry.label) ? { isTempOrFixture: true } : {}),
-      }));
+      .map(([key, entry]) => {
+        const catalogEntry = catalogByKey.get(key);
+        const categoryMatch = retiredCategoryPattern.exec(key);
+        const isCategoryKey = categoryMatch !== null;
+        const isLegacyStarter = !team.folderCatalog && categoryMatch !== null && starterIds.has(categoryMatch[1].toLowerCase());
+        const teamFolder = catalogEntry !== undefined || isCategoryKey;
+        const label = catalogEntry?.name
+          ?? (isLegacyStarter ? (categoryFolderName(key, team.folderCatalog) ?? entry.label)
+            : (isCategoryKey ? 'Removed team folder' : entry.label));
+        return {
+          key,
+          label,
+          project: teamFolder ? key : entry.label,
+          ...(teamFolder ? { teamFolder: true } : {}),
+          ...(work.projectStats ? { observationCount: entry.observationCount, lastObservedAt: entry.lastObservedAt } : {}),
+          ...(isTempOrFixtureFolder(entry.label) ? { isTempOrFixture: true } : {}),
+        };
+      });
     const answeredLocally = saved?.teams.includes(team.id) || Object.hasOwn(saved?.byTeam ?? {}, team.id);
     const suggestedProjects = catalogFolders.length > 0 && !team.broadcasting && !team.projects?.length && !answeredLocally
       ? catalogFolders.map(folder => folder.key)
@@ -314,6 +328,10 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       configured: true,
       ...(guardrails ? { guardrails } : {}),
       chosen: saved !== null,
+      ...(team.folderCatalog ? {
+        catalog: team.folderCatalog,
+        canEditFolders: !team.folderCatalogReadOnly && (team.role === 'owner' || team.role === 'admin'),
+      } : {}),
       team: { id: team.id, name: team.name },
       ...(teams.length > 1 ? { teams: teamLabels(teams) } : {}),
       projects: shared && [...new Set(shared.map(folderKeyOf))],

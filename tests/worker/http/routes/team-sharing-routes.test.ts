@@ -61,7 +61,12 @@ describe('reading what a TeamBrain gets from this computer', () => {
     expect(await read()).toEqual({
       configured: true, chosen: false, team: { id: 'team_1', name: 'Acme' }, projects: [],
       workspaceUrl: `${upstream.origin}/teambrain/app?team=team_1&view=projects`,
-      folders: [{ key: 'acme-web', label: 'acme-web' }, { key: 'acme-api', label: 'Acme-API' }, { key: 'personal-site', label: 'personal-site' }, { key: 'owner', label: 'owner/repo' }],
+      folders: [
+        { key: 'acme-web', label: 'acme-web', project: 'acme-web' },
+        { key: 'acme-api', label: 'Acme-API', project: 'Acme-API' },
+        { key: 'personal-site', label: 'personal-site', project: 'personal-site' },
+        { key: 'owner', label: 'owner/repo', project: 'owner/repo' },
+      ],
       apps: [
         { key: 'linear', label: 'Linear', projects: ['acme-web'], accounts: ['me@example.com'], local: false, category: 'dev', choice: null },
         { key: 'slack', label: 'slack', projects: ['acme-api'], accounts: [], local: false, category: 'other', choice: null },
@@ -97,9 +102,9 @@ describe('reading what a TeamBrain gets from this computer', () => {
       const port = (server.address() as { port: number }).port;
       const body = await (await fetch(`http://127.0.0.1:${port}/api/teambrain/sharing`)).json() as Extract<TeamSharing, { configured: true }>;
       expect(body.folders).toEqual([
-        { key: 'active-repo', label: 'active-repo', observationCount: 14, lastObservedAt: 5_000 },
-        { key: 'tmp-fixture-123', label: 'tmp-fixture-123', observationCount: 1, lastObservedAt: 2_000, isTempOrFixture: true },
-        { key: 'old-repo', label: 'old-repo', observationCount: 3, lastObservedAt: 1_000 },
+        { key: 'active-repo', label: 'active-repo', project: 'active-repo', observationCount: 14, lastObservedAt: 5_000 },
+        { key: 'tmp-fixture-123', label: 'tmp-fixture-123', project: 'tmp-fixture-123', observationCount: 1, lastObservedAt: 2_000, isTempOrFixture: true },
+        { key: 'old-repo', label: 'old-repo', project: 'old-repo', observationCount: 3, lastObservedAt: 1_000 },
       ]);
       expect(body.apps.map(a => [a.key, a.category, a.choice])).toEqual([
         ['github', 'dev', null],
@@ -163,6 +168,56 @@ describe('reading what a TeamBrain gets from this computer', () => {
     expect((await fetch(url, { headers: { 'sec-fetch-site': 'cross-site' } })).status).toBe(403);
     expect((await save({ teamId: 'team_1', projects: null }, { origin: 'http://localhost:9' })).status).toBe(403);
     expect(upstream.requests).toHaveLength(0);
+  });
+
+  it('keeps label-only catalogs read-only and hides the editor on unreadable catalogs instead of failing status', async () => {
+    const catalog = { revision: 0, folders: [{ id: 'decisions', name: 'Decisions' }, { id: 'product', name: 'Product' }] };
+    upstream.state.teams = [{ ...TEAM, role: 'owner', projects: [], folder_catalog: catalog }];
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    const result = await response.json() as { canEditFolders: boolean; catalog: { folders: { terms: string[] }[] } };
+    expect(result.canEditFolders).toBe(false);
+    expect(result.catalog.folders.every(f => f.terms.length === 0)).toBe(true);
+    upstream.state.teams = [
+      { ...TEAM, role: 'owner', projects: [], folder_catalog: {
+        revision: 0, folders: [catalog.folders[0], { ...catalog.folders[1], terms: null }],
+      } },
+      { ...TEAM, id: 'team_2', name: 'Beta', projects: [] },
+    ];
+    const degradedRes = await fetch(url);
+    expect(degradedRes.status).toBe(200);
+    const degraded = await degradedRes.json() as Extract<TeamSharing, { configured: true }>;
+    expect(degraded.catalog).toBeUndefined();
+    expect(degraded.canEditFolders).toBeUndefined();
+    expect(degraded.teams).toEqual([{ id: 'team_1', name: 'Acme' }, { id: 'team_2', name: 'Beta' }]);
+  });
+
+  it('labels retired team category keys gracefully while preserving the canonical key in project', async () => {
+    const retiredKey = 'tb-0123456789abcdef-retired';
+    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: [retiredKey] }];
+    const sharing = await read() as Extract<TeamSharing, { configured: true }>;
+    const retired = sharing.folders.find(f => f.key === retiredKey);
+    expect(retired).toEqual({ key: retiredKey, label: 'Removed team folder', project: retiredKey, teamFolder: true });
+  });
+
+  it('marks team folders with teamFolder: true even when renamed to match a member local repo', async () => {
+    folders.push('dotfiles');
+    try {
+      const catalog = {
+        revision: 1,
+        folders: [{ id: 'custom1', name: 'dotfiles', terms: ['partner'] }],
+      };
+      upstream.state.teams = [{ ...TEAM, role: 'member', broadcasting: true, projects: [], folder_catalog: catalog }];
+      const sharing = await read() as Extract<TeamSharing, { configured: true }>;
+      const teamFolderRow = sharing.folders.find(f => f.key.endsWith('-custom1'));
+      const localRepoRow = sharing.folders.find(f => f.key === 'dotfiles');
+      expect(teamFolderRow).toMatchObject({ label: 'dotfiles', teamFolder: true });
+      expect(teamFolderRow?.project).toBe(teamFolderRow?.key);
+      expect(localRepoRow).toEqual({ key: 'dotfiles', label: 'dotfiles', project: 'dotfiles' });
+      expect(localRepoRow?.teamFolder).toBeUndefined();
+    } finally {
+      folders.pop();
+    }
   });
 });
 
@@ -351,7 +406,7 @@ describe('team category defaults', () => {
     if (!described.configured) throw new Error('expected configured sharing');
     expect(described.projects).toEqual([]);
     expect(described.suggestedProjects).toHaveLength(6);
-    const categoryFolders = described.folders.filter(f => f.project !== undefined);
+    const categoryFolders = described.folders.filter(f => f.teamFolder === true);
     expect(categoryFolders.map(f => f.label)).toEqual(
       ['Decisions', 'Product', 'Engineering', 'Customers', 'Growth', 'Operations']);
     expect(categoryFolders.map(f => f.project)).toEqual(described.suggestedProjects);
@@ -380,11 +435,11 @@ describe('team category defaults', () => {
       upstream.state.teams = [{ ...TEAM, projects: [], ...extra }];
       const joinRes = await save(request());
       expect(joinRes.status).toBe(200);
-      const joinBody = await joinRes.json() as { projects: string[]; folders: Array<{ key: string; label: string; project?: string }> };
+      const joinBody = await joinRes.json() as { projects: string[]; folders: Array<{ key: string; label: string; project?: string; teamFolder?: boolean }> };
       expect(joinBody.projects.every(key => /^tb-[a-f0-9]{16}-[a-z0-9]+$/.test(key))).toBe(true);
       expect(joinBody.projects.map(key => key.split('-').at(-1))).toEqual(
         ['decisions', 'product', 'engineering', 'customers', 'growth', 'operations']);
-      expect(joinBody.folders.filter(f => f.project !== undefined).map(f => f.label)).toEqual(
+      expect(joinBody.folders.filter(f => f.teamFolder === true).map(f => f.label)).toEqual(
         ['Decisions', 'Product', 'Engineering', 'Customers', 'Growth', 'Operations']);
       expect(changes().map(hit => hit.body)).toEqual([{ team_id: TEAM.id, broadcasting: true, projects: joinBody.projects }]);
     }

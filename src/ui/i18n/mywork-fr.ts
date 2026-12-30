@@ -1392,4 +1392,9 @@ export const myworkFr: Record<string, string> = {
   "{count} team alert": "{count} alerte d’équipe",
   "{count} team alerts": "{count} alertes d’équipe",
   "Page {page} of {total}": "Page {page} sur {total}",
+  "Manage team folders": "Gérer les dossiers de l’équipe",
+  "Discard unsaved sharing changes and manage team folders?": "Abandonner les modifications de partage non enregistrées et gérer les dossiers de l’équipe ?",
+  "Matching phrases, separated by commas": "Expressions à rechercher, séparées par des virgules",
+  "Remove": "Retirer",
+  "Team folder": "Dossier d’équipe",
 };

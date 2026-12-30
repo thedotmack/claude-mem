@@ -5,6 +5,7 @@
 // itself: the team brief at session start, and CLAUDE.md files of recent work. Nothing changes until Save.
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ExternalLinkIcon } from 'lucide-react'
+import { TeamFolderEditor } from './team-folder-editor'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -131,6 +132,16 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
   }
   const { draft, dirty, saving, save } = form
   const sharedBeforeChoosing = !sharing.chosen && (sharing.projects === null || sharing.projects.length > 0)
+  const [editing, setEditing] = useState(false)
+  const catalog = sharing.canEditFolders && sharing.catalog
+  if (editing && catalog) {
+    return (
+      <div className="flex flex-col gap-4">
+        <Button className="self-start" variant="outline" onClick={() => setEditing(false)}>{t('Cancel')}</Button>
+        <TeamFolderEditor team={sharing.team} catalog={catalog} onSaved={() => window.location.reload()} />
+      </div>
+    )
+  }
   return (
     <div className="flex flex-col gap-6">
       <WorkspacePicker teams={sharing.teams} current={sharing.team.id} disabled={saving} dirty={dirty} />
@@ -152,6 +163,11 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
         <Alert variant="attention">
           <AlertDescription>{interpolate(t('You already share folders with {team}, including memories from every app used in them. Save to keep out the apps you don’t include.'), team)}</AlertDescription>
         </Alert>
+      )}
+      {catalog && (
+        <Button className="self-start" variant="outline" disabled={saving} onClick={() => {
+          if (!dirty || window.confirm(t('Discard unsaved sharing changes and manage team folders?'))) setEditing(true)
+        }}>{t('Manage team folders')}</Button>
       )}
       <Panel title={t('Give Guardrails')}>
         <p className="text-sm">{t('Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.')}</p>
@@ -232,7 +248,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
               onChange={(event) => setSearch(event.target.value)}
             />
           </div>
-          {visible.map(({ key, label, observationCount, isTempOrFixture }) => (
+          {visible.map(({ key, label, observationCount, isTempOrFixture, teamFolder }) => (
             <SwitchRow
               key={key}
               title={label}
@@ -244,6 +260,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
               state={
                 <>
                   <SharedState shared={draft.folders.has(key)} words={[t('Shared folder'), t('Not a shared folder')]} />
+                  {teamFolder && <Badge variant="secondary">{t('Team folder')}</Badge>}
                   {isTempOrFixture && <Badge variant="secondary">{t('Temp / worktree')}</Badge>}
                 </>
               }
@@ -288,11 +305,14 @@ function FolderContext({ sharing, draft, onChange }: {
         {t('For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.')}
       </p>
       {everywhere && <p className="mb-2 text-sm text-muted-foreground">{t('CLAUDE.md files are on for every folder in your settings.')}</p>}
-      {shown.map(({ key, label }) => {
+      {shown.map(({ key, label, teamFolder }) => {
         const answer = draft.context.get(key) ?? { files: false, brief: true }
         return (
           <div key={key} className="flex min-h-14 flex-wrap items-center gap-x-6 gap-y-2 border-b border-border py-3 last:border-b-0">
-            <span className="min-w-0 flex-1 break-words">{label}</span>
+            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words">
+              <span>{label}</span>
+              {teamFolder && <Badge variant="secondary">{t('Team folder')}</Badge>}
+            </span>
             <Label className="flex items-center gap-2 font-normal">
               {t('Team brief')}
               <Switch aria-label={interpolate(t('Start sessions in {folder} with the team brief'), { folder: label })}
