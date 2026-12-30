@@ -96,16 +96,15 @@ export function takeAccessRequests(
   const id = session.contentSessionId;
   const last = seenBySession.get(id);
   if (last?.promptNumber === session.promptNumber) return worded(last.requests);
-  const news = mine.filter(request => request.raisedAt > (last?.newest ?? 0)
+  const news = mine.filter(request => !answered.has(request.id) && request.raisedAt > (last?.newest ?? 0)
     && (request.raisedAt > seenByAny || (request.project !== null && isTeamProject([request.project], session.project))));
-  const text = worded(news);
-  if (!text) return '';
+  if (news.length === 0) return '';
   const newest = Math.max(...news.map(request => request.raisedAt));
   seenByAny = Math.max(seenByAny, newest);
   seenBySession.delete(id);
   seenBySession.set(id, { newest, promptNumber: session.promptNumber, requests: news });
   if (seenBySession.size > MAX_SESSIONS) seenBySession.delete(seenBySession.keys().next().value!);
-  return text;
+  return worded(news);
 }
 
 /** What a prompt says of these, without the ones answered since. */
