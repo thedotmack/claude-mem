@@ -407,7 +407,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 
   kotlin: `
 (secondary_constructor (function_value_parameters) @parameters "{"? @signature_body) @kotlin_ctor @native_signature
-(function_declaration (simple_identifier) @name (function_body)? @signature_body) @func @native_signature
+(function_declaration [(user_type) (nullable_type) (parenthesized_type)]? @overload_receiver (simple_identifier) @name (function_value_parameters)? @overload_parameters (function_body)? @signature_body) @func @native_signature
 (class_declaration (type_identifier) @name [(class_body) (enum_class_body)]? @signature_body) @cls @native_signature
 (object_declaration (type_identifier) @name (class_body)? @signature_body) @cls @native_signature
 (object_literal (class_body) @signature_body) @anonymous_class @native_signature
@@ -433,8 +433,11 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (deinit_declaration "deinit" @name body: (_) @signature_body) @method @native_signature
 (source_file (property_declaration (value_binding_pattern) . name: (pattern bound_identifier: (simple_identifier) @name) . (type_annotation)? . value: (lambda_literal (statements)? @signature_body) .) @const_func @native_signature)
 (class_body (property_declaration (value_binding_pattern) . name: (pattern bound_identifier: (simple_identifier) @name) . (type_annotation)? . value: (lambda_literal (statements)? @signature_body) .) @const_func @native_signature)
-(function_declaration "func" . name: _ @name body: (_) @signature_body) @func @native_signature
-(protocol_function_declaration "func" . name: _ @name) @method @native_signature @method_requirement
+(function_declaration "func" @swift_function . name: _ @name body: (_) @signature_body) @func @native_signature
+(protocol_function_declaration "func" @swift_function . name: _ @name) @method @native_signature @method_requirement
+[(function_declaration (parameter) @swift_parameter) (protocol_function_declaration (parameter) @swift_parameter)] @swift_parameters
+[(function_declaration (type_parameters) @swift_generics) (protocol_function_declaration (type_parameters) @swift_generics)] @swift_header
+[(function_declaration (type_constraints) @swift_constraints) (protocol_function_declaration (type_constraints) @swift_constraints)] @swift_header
 (class_declaration name: (type_identifier) @name) @cls
 (class_declaration declaration_kind: "extension" name: (_) @name) @impl_def
 (protocol_declaration name: (type_identifier) @name) @iface
@@ -475,8 +478,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 `,
 
   scala: `
-(function_definition name: (_) @name body: (_) @signature_body) @func @native_signature
-(function_declaration name: (_) @name) @method @native_signature @method_requirement
+(function_definition name: (_) @name (parameters)* @overload_parameters body: (_) @signature_body) @func @native_signature
+(function_declaration name: (_) @name (parameters)* @overload_parameters) @method @native_signature @method_requirement
 (class_definition name: (identifier) @name body: (_)? @signature_body) @cls @native_signature
 (object_definition name: (identifier) @name body: (_)? @signature_body) @cls @native_signature @scala_object
 (package_object name: (identifier) @name body: (_)? @signature_body) @cls @native_signature @scala_object
@@ -1306,6 +1309,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const implementedTraits = new Map<CodeSymbol, string>();
   const aliasedTypes = new Map<CodeSymbol, RawCapture>();
   const containers: SymbolContainer[] = [];
+  const swiftSignature = (key: string) => {
+    const header = swiftHeaders.get(key);
+    return `${header?.generics ?? ""}(${(swiftParameters.get(key) ?? []).join(", ")})${header?.constraints ? ` ${header.constraints}` : ""}`;
+  };
   const initializerBodies = new Map<string, RawCapture>();
   const initializerWrappers = new Map<string, RawCapture>();
 
@@ -1527,11 +1534,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       const parameters = match.captures.find(c => c.tag === "parameters");
       name = "constructor" + (parameters ? captureLines(lines, parameters).join(" ").replace(/\s+/g, " ").trim() : "");
     }
-    if (kindCapture.tag === "swift_init") {
-      const key = `${startRow}:${kindCapture.startCol}`;
-      const header = swiftHeaders.get(key);
-      name += `${header?.generics ?? ""}(${(swiftParameters.get(key) ?? []).join(", ")})${header?.constraints ? ` ${header.constraints}` : ""}`;
-    }
+    if (kindCapture.tag === "swift_init") name += swiftSignature(`${startRow}:${kindCapture.startCol}`);
     // These have only a type to go by, which already names a trait or class.
     if (match.captures.some(c => c.tag === "unnamed_given")) name = `given ${name}`;
     if (match.captures.some(c => c.tag === "extension")) name = `extension ${name}`;
@@ -1689,8 +1692,17 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       const declarator = namedDeclarators.get(nameCapture);
       if (declarator) cppDefinitionNames.set(sym, captureText(lines, declarator));
     }
-    const parameters = match.captures.find(c => c.tag === "overload_parameters");
-    if (parameters) callableNames.set(sym, name + captureText(lines, parameters).replace(/\s+/g, " "));
+    const parameters = match.captures.filter(c => c.tag === "overload_parameters");
+    if (parameters.length) {
+      // Kotlin extensions also overload across receivers, and one can read like a
+      // member of its receiver; Scala can take several lists.
+      const extended = match.captures.find(c => c.tag === "overload_receiver");
+      callableNames.set(sym, (extended ? `extension ${captureText(lines, extended)}.` : "") + name
+        + parameters.map(list => captureText(lines, list).replace(/\s+/g, " ")).join(""));
+    }
+    if (match.captures.some(c => c.tag === "swift_function")) {
+      callableNames.set(sym, name + swiftSignature(`${startRow}:${kindCapture.startCol}`));
+    }
     const trait = match.captures.find(c => c.tag === "implemented_trait");
     if (trait) implementedTraits.set(sym, captureText(lines, trait));
     ranges.set(sym, decoratedRanges.get(`${startRow}:${kindCapture.startCol}`) ?? kindCapture);
@@ -1999,7 +2011,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   }
   if (callableNames.size || cppDefinitionNames.size) {
     // Keep the existing bare name when it is unambiguous. Declarations and
-    // Java methods sharing a sibling name gain their native parameter spelling:
+    // functions sharing a sibling name gain their native parameter spelling:
     // overloads remain addressable, and a prototype cannot shadow the old
     // bare-name lookup of a function body in the same source file.
     const disambiguate = (siblings: CodeSymbol[]) => {
@@ -2020,12 +2032,21 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
           ? cppDefinitionNames.get(symbol) : undefined;
         const callableName = overloadedDefinition ?? callableNames.get(symbol);
         if (callableName && counts.get(symbol.name)! > 1) {
-          if (language === "java" || overloadedDefinition) symbol.shortName = symbol.name;
+          if ((language !== "c" && language !== "cpp") || overloadedDefinition) symbol.shortName = symbol.name;
           symbol.name = overloadedDefinition && declarationNames.has(callableName)
             ? `definition ${callableName}` : callableName;
         }
-        if (symbol.children) disambiguate(symbol.children);
       }
+      // A Swift type and its extensions share one owner path, so their members
+      // are counted together: a lone `Type.run` in an extension would otherwise
+      // take the bare name from the first `run`.
+      const members = new Map<string | CodeSymbol, CodeSymbol[]>();
+      for (const symbol of siblings) {
+        if (!symbol.children) continue;
+        const owner = language === "swift" ? symbol.name : symbol;
+        members.set(owner, [...(members.get(owner) ?? []), ...symbol.children]);
+      }
+      for (const group of members.values()) disambiguate(group);
       if (language === "java") {
         // Constructors already include parameters. A legal same-named method
         // can acquire that exact identity above; keep the constructor's name.
@@ -2043,9 +2064,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     // names. The object's plain name stays as an alias for its other members.
     const disambiguate = (siblings: CodeSymbol[]) => {
       const typeMembers = new Set(siblings.filter(symbol => !scalaObjects.has(symbol))
-        .flatMap(symbol => (symbol.children ?? []).map(member => `${symbol.name}.${member.name}`)));
+        .flatMap(symbol => (symbol.children ?? []).map(member => `${symbol.name}.${member.shortName ?? member.name}`)));
       for (const symbol of siblings) {
-        if (scalaObjects.has(symbol) && symbol.children?.some(member => typeMembers.has(`${symbol.name}.${member.name}`))) {
+        if (scalaObjects.has(symbol) && symbol.children?.some(member => typeMembers.has(`${symbol.name}.${member.shortName ?? member.name}`))) {
           symbol.shortName = symbol.name;
           symbol.name = `object ${symbol.name}`;
         }
@@ -2510,9 +2531,9 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
   // or TypeScript answers after every implementation.
   let skipInterfaces = ["go", "typescript", "tsx"].includes(file.language);
   const isInterface = (sym: CodeSymbol): boolean => sym.kind === "interface" || (file.language === "go" && sym.kind === "type");
-  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" = false, scopePath?: string): CodeSymbol | null => {
+  const findSymbol = (symbols: CodeSymbol[], qualified: boolean, parent?: string, shortAlias: boolean | "object" | "member" = false, scopePath?: string): CodeSymbol | null => {
     for (const sym of symbols) {
-      let name = shortAlias ? sym.shortName ?? sym.name : sym.name;
+      let name = shortAlias && !(shortAlias === "member" && sym.children) ? sym.shortName ?? sym.name : sym.name;
       if (file.language === "haskell") name = bareHaskellOperators(name);
       if (shortAlias === true && (sym.kind === "getter" || sym.kind === "setter")) name = name.slice(4);
       if (shortAlias === true && (file.language === "swift" || file.language === "scala")
@@ -2546,6 +2567,9 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
   // name still unfolds the first method with that leaf, as in other languages.
   const scopePath = symbolName.includes("::") ? symbolName.replaceAll("::", ".") : undefined;
   const symbol = findSymbol(file.symbols, true) ?? findSymbol(file.symbols, false)
+    // An overloaded member by its bare name, its owner as listed: `Color.mix` is
+    // the class's and `object Color.mix` the companion's, whichever comes first.
+    ?? findSymbol(file.symbols, true, undefined, "member")
     // A Scala object listed as `object Color` still answers for `Color`. Try that
     // before the aliases below, where a trait's requirement would come first.
     ?? findSymbol(file.symbols, true, undefined, "object")
