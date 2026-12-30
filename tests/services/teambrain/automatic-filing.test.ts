@@ -21,6 +21,7 @@ import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsMan
 import { clearTeamApps, readTeamApps, writeTeamApps } from '../../../src/shared/team-apps.js';
 import { teamCategories } from '../../../src/shared/team-categories.js';
 import { starterFolders } from '../../../src/shared/team-folder-catalog.js';
+import { fetchTeamBrainStatus } from '../../../src/shared/teambrain.js';
 import { startTeamBrainMock, MOCK_SEAT_SETUP_TOKEN, MOCK_SEAT_USER_ID, MOCK_TEAM } from '../../helpers/teambrain-mock-server.js';
 
 function allow(origin: string, repositories: string[], projects: string[] = [], id = MOCK_TEAM.id) {
@@ -484,4 +485,37 @@ it('requires both filters and matches full repository paths without prefix or su
   expect(matchesGuardrails(rule, 'Other', 'github.com/acme/app')).toBe(false);
   expect(matchesGuardrails(rule, 'Acme', null)).toBe(false);
   expect(matchesGuardrails({ projects: [], repositories: [] }, 'Acme', 'github.com/acme/app')).toBe(false);
+});
+
+it('treats an unreadable folder_catalog as absent instead of failing status for every team', async () => {
+  const hub = await startTeamBrainMock();
+  const connection = {
+    teambrainUrl: hub.origin,
+    syncToken: MOCK_SEAT_SETUP_TOKEN,
+    syncUserId: MOCK_SEAT_USER_ID,
+    teamId: MOCK_TEAM.id,
+  };
+  try {
+    for (const unreadable of [
+      { version: 99, items: [] },
+      { revision: 0, folders: [{ id: 'BAD ID!', name: 'Broken', terms: ['x'] }] },
+      { revision: 0, folders: [{ id: 'decisions', name: 'Decisions' }, { id: 'product', name: 'Product', terms: null }] },
+      'not-an-object',
+    ]) {
+      hub.state.teams = [
+        { ...MOCK_TEAM, role: 'owner', broadcasting: true, projects: [], folder_catalog: unreadable },
+        { id: 'team_2', name: 'Beta', role: 'member', broadcasting: true, projects: ['beta-app'] },
+      ];
+      const result = await fetchTeamBrainStatus(connection, 2_000);
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      expect(result.value).toHaveLength(2);
+      expect(result.value[0].id).toBe(MOCK_TEAM.id);
+      expect(result.value[0].folderCatalog).toBeUndefined();
+      expect(result.value[0].folderCatalogReadOnly).toBeUndefined();
+      expect(result.value[1].id).toBe('team_2');
+    }
+  } finally {
+    await hub.stop();
+  }
 });

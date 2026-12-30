@@ -486,7 +486,10 @@ function parseMembership(value: unknown): TeamBrainMembership | null {
     if (partial) raw = { ...raw, folders: raw.folders.map(f => isJsonObject(f) ? { terms: [], ...f } : f) };
   }
   const catalog = folderCatalogSchema.nullish().safeParse(raw);
-  if (!catalog.success) return null;
+  const folderCatalog = catalog.success ? catalog.data ?? undefined : undefined;
+  if (!catalog.success) {
+    logger.debug('HTTP', 'Ignoring unreadable TeamBrain folder_catalog in status response', { teamId: team.id });
+  }
   const projects = Array.isArray(value.projects)
     ? value.projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '')
     : null;
@@ -495,8 +498,8 @@ function parseMembership(value: unknown): TeamBrainMembership | null {
   return {
     ...team,
     role: relayedLine(typeof value.role === 'string' ? value.role : '') || 'member',
-    ...(catalog.data ? { folderCatalog: catalog.data } : {}),
-    ...(partial ? { folderCatalogReadOnly: true as const } : {}),
+    ...(folderCatalog ? { folderCatalog } : {}),
+    ...(folderCatalog && partial ? { folderCatalogReadOnly: true as const } : {}),
     broadcasting: value.broadcasting === true,
     projects,
     seatsUsed: count(value.seats_used),
