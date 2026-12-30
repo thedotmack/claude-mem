@@ -141,3 +141,35 @@ export function sharedSuggestionDescriptor(state: {
   records: Map<string, SharedRecord>; heads: Map<string, SharedRecord[]>;
   diagnostics: BatchDiagnostics & { conflicts: Array<{ kind: string; key: string; revision: string; writers: string[] }> };
 } | null, conversationKey: string): { hash: string | null; conflict: boolean; groupKeys: string[]; targetId?: string; suggestion?: JsonRecord };
+
+/** Optional, owner-visible information about one authorization. Dates are ISO 8601 instants. */
+export interface AgentConnection {
+  deviceLabel?: string;
+  connectedAt?: string;
+  lastUsedAt?: string;
+  /** Independent evidence from the capture service. Omit when not reported. */
+  captureVerified?: boolean;
+}
+/** Authentication and membership checks belong to the host. Only a personal grant has a null teamId. */
+export interface AgentGrant extends AgentConnection {
+  accountId: string;
+  teamId: string | null;
+  /** Public platform label or slug. Never pass an opaque client ID, session title or secret. */
+  platform: string;
+  /** Only a trusted registration can identify a platform for branding. */
+  verified: boolean;
+  active: boolean;
+}
+export interface ConnectedAgent {
+  /** One entry per active authorization, most recently used first. Not a device count. */
+  connections: AgentConnection[];
+  verified: boolean;
+  platform: string;
+  name: string;
+  /** Embedded data-URI mark for verified ChatGPT, Grok Bot, and Cursor grants; null for Claude Code, Codex, and Gemini (rendered as inline SVGs by callers) and for unverified or unrecognized platforms. */
+  icon: { src: string; background: string } | null;
+}
+export function connectedAgents(accountId: string, teamId: string, grants: readonly AgentGrant[]): {
+  personal: ConnectedAgent[];
+  workspace: ConnectedAgent[];
+};
