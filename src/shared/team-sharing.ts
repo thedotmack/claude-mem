@@ -87,6 +87,9 @@ export type TeamSharing =
     configured: true;
     /** False until this install has saved a choice about apps. */
     chosen: boolean;
+    catalog?: import('./team-folder-catalog.js').FolderCatalog;
+    canEditFolders?: boolean;
+    teamOptions?: { id: string; name: string }[];
     team: { id: string; name: string };
     /** Keys of the folders this team gets; null is every folder, including new ones. */
     projects: string[] | null;

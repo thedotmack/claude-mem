@@ -4,6 +4,7 @@
 // share it. Every app starts not included. For each shared folder it also asks whether claude-mem adds context there by
 // itself: the team brief at session start, and CLAUDE.md files of recent work. Nothing changes until Save.
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { TeamFolderEditor } from './team-folder-editor'
 import { ExternalLinkIcon } from 'lucide-react'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -37,15 +38,17 @@ export function TeamSharingPage() {
   const { t } = useI18n()
   const local = useStore((state) => state.work.sourceKind === 'local') && !isServedFromCloud(window.location.hostname)
   const [attempt, setAttempt] = useState(0)
+  const [teamId, setTeamId] = useState<string>()
+  const [editing, setEditing] = useState(false)
   const [read, setRead] = useState<Read>({ state: 'reading' })
   useEffect(() => {
     if (!local) return
     const controller = new AbortController()
-    readTeamSharing(controller.signal)
+    readTeamSharing(controller.signal, teamId)
       .then((sharing) => setRead({ state: 'read', sharing }))
       .catch((error: Error) => { if (!controller.signal.aborted) setRead({ state: 'failed', reason: error.message }) })
     return () => controller.abort()
-  }, [attempt, local])
+  }, [attempt, local, teamId])
 
   if (!local) return <p>{t('Sharing is chosen on each computer. Open My Work on the computer you want to share from.')}</p>
   if (read.state === 'reading') return <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />{t('Loading…')}</p>
@@ -65,7 +68,32 @@ export function TeamSharingPage() {
       </Panel>
     )
   }
-  return <SharingForm sharing={read.sharing} onSaved={(sharing) => setRead({ state: 'read', sharing })} />
+  const sharing = read.sharing
+  const admin = sharing.canEditFolders && sharing.catalog
+  return (
+    <div className="flex flex-col gap-4">
+      {sharing.teamOptions && !editing && (
+        <Label className="flex items-center gap-3">{t('Team')}
+          <select className="rounded-md border bg-background p-2" value={sharing.team.id} onChange={event => {
+            setRead({ state: 'reading' })
+            setTeamId(event.target.value)
+          }}>
+            {sharing.teamOptions.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
+          </select>
+        </Label>
+      )}
+      {admin && <Button className="self-start" variant="outline" onClick={() => setEditing(!editing)}>
+        {editing ? t('Back to my sharing') : t('Manage team folders')}
+      </Button>}
+      {admin && editing ? (
+        <TeamFolderEditor team={sharing.team} catalog={admin} onSaved={() => {
+          setEditing(false)
+          setRead({ state: 'reading' })
+          setAttempt(attempt + 1)
+        }} />
+      ) : <SharingForm sharing={sharing} onSaved={(saved) => setRead({ state: 'read', sharing: saved.configured ? { ...saved, teamOptions: sharing.teamOptions } : saved })} />}
+    </div>
+  )
 }
 
 type Save = { state: 'idle' | 'saving' | 'saved' } | { state: 'failed'; reason: string }

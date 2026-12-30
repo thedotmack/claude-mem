@@ -11,6 +11,7 @@ import {
   fetchTeamBrainMemories,
   formatTeamBrief,
   searchTeamBrain,
+  saveTeamFolders,
   teamBrainConnection,
   TEAM_BRIEF_HEADER,
   TEAM_BRIEF_SCOPED,
@@ -20,7 +21,8 @@ import {
   type TeamBrainSettings,
 } from '../../../../shared/teambrain.js';
 import { acknowledgeTeamViewer, sameTeamViewer, TEAM_VIEWER_HEADER } from './teambrain-viewer.js';
-import { workViewLoopbackOnly } from './WorkViewRoutes.js';
+import { folderCatalogSchema } from '../../../../shared/team-folder-catalog.js';
+import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
 
 /** An agent's tool call can wait longer than SessionStart's 2 s, but not indefinitely. */
@@ -64,6 +66,8 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   }
 
   setupRoutes(app: express.Application): void {
+    app.post('/api/teambrain/folders', workViewLoopbackOnly, requireWorkViewOrigin,
+      validateBody(z.object({ teamId: z.string().min(1), catalog: folderCatalogSchema }).strict()), this.handleFolders);
     app.get('/api/teambrain/status', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleStatus.bind(this));
     app.get('/api/teambrain/memories', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleMemories.bind(this));
     app.get('/api/teambrain/board', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleBoard.bind(this));
@@ -135,6 +139,26 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     if (result.scopedBrief) res.setHeader(TEAM_BRIEF_HEADER, TEAM_BRIEF_SCOPED);
     res.json({ configured: true, selectedTeamId: recoverTeamDefault(connection, result.value), teams: result.value, appUrl,
       scopedBrief: !read.bound || result.scopedBrief === true });
+  });
+
+  private handleFolders = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    const { teamId, catalog } = req.body;
+    const status = await fetchTeamBrainStatus(read.connection, this.upstreamTimeoutMs, true);
+    if (!read.finish(status.ok)) return;
+    const team = status.ok && status.value.find(t => t.id === teamId);
+    if (!team || !team.folderCatalog || !['admin', 'owner'].includes(team.role)) {
+      res.status(403).json({ error: 'Only an owner or admin of this team can edit its folders.' });
+      return;
+    }
+    const saved = await saveTeamFolders(read.connection, teamId, catalog, this.upstreamTimeoutMs);
+    if (!read.finish(saved.ok)) return;
+    if (!saved.ok) {
+      res.status(saved.status === 409 ? 409 : 502).json({ error: 'Could not confirm the folder changes. Reload before editing again.' });
+      return;
+    }
+    res.json(saved.value);
   });
 
   private handleBoard = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

@@ -124,8 +124,10 @@ async function answer(response: Response): Promise<TeamSharing> {
   return body
 }
 
-export const readTeamSharing = async (signal: AbortSignal) =>
-  answer(await fetch('/api/teambrain/sharing', { signal, cache: 'no-store' }))
+export const readTeamSharing = async (signal: AbortSignal, teamId?: string) => {
+  const query = teamId ? '?team_id=' + encodeURIComponent(teamId) : ''
+  return answer(await fetch('/api/teambrain/sharing' + query, { signal, cache: 'no-store' }))
+}
 
 export const saveTeamSharing = async (change: TeamSharingChange) =>
   answer(await fetch('/api/teambrain/sharing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) }))

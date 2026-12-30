@@ -15,6 +15,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { folderCatalogSchema, type FolderCatalog } from './team-folder-catalog.js';
 import { paths } from './paths.js';
 import { readCappedBodyText, ResponseBodyTooLargeError } from './capped-error-body.js';
 import { MAX_SYNC_RESPONSE_BYTES } from '../services/sync/http-body.js';
@@ -159,6 +160,7 @@ export interface TeamBrainSearch {
 }
 
 export interface TeamBrainMembership extends TeamBrainTeamRef {
+  folderCatalog?: FolderCatalog;
   role: string;
   broadcasting: boolean;
   /** null shares every project, including ones started later. */
@@ -473,6 +475,8 @@ export async function searchTeamBrain(
 function parseMembership(value: unknown): TeamBrainMembership | null {
   const team = parseTeamBrainTeamRef(value);
   if (!team || !isJsonObject(value)) return null;
+  const catalog = folderCatalogSchema.optional().safeParse(value.folder_catalog);
+  if (!catalog.success) return null;
   const projects = Array.isArray(value.projects)
     ? value.projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '')
     : null;
@@ -481,6 +485,7 @@ function parseMembership(value: unknown): TeamBrainMembership | null {
   return {
     ...team,
     role: relayedLine(typeof value.role === 'string' ? value.role : '') || 'member',
+    ...(catalog.data ? { folderCatalog: catalog.data } : {}),
     broadcasting: value.broadcasting === true,
     projects,
     seatsUsed: count(value.seats_used),
@@ -706,4 +711,17 @@ function isSharedMemoryPage(value: JsonObject): boolean {
       && typeof scope.author === 'string' && typeof scope.project === 'string')
     && Array.isArray(value.memories) && value.memories.every(isSharedMemory)
     && (value.next == null || typeof value.next === 'string');
+}
+
+export async function saveTeamFolders(
+  connection: TeamBrainConnection, teamId: string, catalog: FolderCatalog, timeoutMs: number,
+): Promise<TeamBrainResult<FolderCatalog>> {
+  const result = await callTeamBrain(connection, {
+    method: 'POST', path: '/api/teambrain/cli/folders', teamId, requireTeamHeader: true,
+    body: { team_id: teamId, catalog },
+  }, timeoutMs);
+  if (!result.ok) return result;
+  const saved = folderCatalogSchema.safeParse(result.value.catalog);
+  return saved.success && saved.data.revision === catalog.revision + 1
+    ? { ok: true, value: saved.data } : scopeMismatch();
 }

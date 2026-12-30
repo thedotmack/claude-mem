@@ -1,3 +1,5 @@
+import { teamCategories } from '../../../../shared/team-categories.js';
+import { starterFolders } from '../../../../shared/team-folder-catalog.js';
 import { recoverTeamDefault } from '../../../../shared/teambrain-default.js';
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
@@ -54,7 +56,11 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const connection = teamBrainConnection(this.readSettings());
     if (!connection) { res.json({ configured: false } satisfies TeamSharing); return; }
     const found = await this.findTeam(res, connection, BaseRouteHandler.firstString(req.query.team_id) || undefined);
-    if (found) res.json(this.describe(found.team, readTeamApps(), this.readLocalWork(), connection));
+    if (found) res.json({
+      ...this.describe(found.team, readTeamApps(), this.readLocalWork(), connection),
+      ...(found.teams.length > 1 && found.teams.some(t => t.folderCatalog)
+        ? { teamOptions: found.teams.map(({ id, name }) => ({ id, name })) } : {}),
+    });
   });
 
   private handleSave = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -171,7 +177,10 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     connection: TeamBrainConnection,
   ): TeamSharing {
     const shared = team.broadcasting ? team.projects : [];
-    const allNames = [...work.projects, ...(shared ?? [])];
+    const catalog = team.folderCatalog?.folders ?? starterFolders;
+    const keys = teamCategories(connection.teambrainUrl, team);
+    const labels = new Map(keys.map((key, i) => [key, catalog[i].name]));
+    const allNames = [...work.projects, ...(shared ?? []), ...(team.folderCatalog ? keys : [])];
     const knownSingleSegments = singleSegmentProjects(allNames);
     const folderKeyOf = (name: string): string => teamProjectFolderKey(name, knownSingleSegments);
     // Path-mode worktrees (<repo>/<worktree>) fold into <repo> when <repo> exists as a single-segment folder;
@@ -217,7 +226,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       })
       .map(([key, entry]) => ({
         key,
-        label: entry.label,
+        label: labels.get(key) ?? entry.label,
         ...(work.projectStats ? { observationCount: entry.observationCount, lastObservedAt: entry.lastObservedAt } : {}),
         ...(isTempOrFixtureFolder(entry.label) ? { isTempOrFixture: true } : {}),
       }));
@@ -226,6 +235,10 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     return {
       configured: true,
       chosen: saved !== null,
+      ...(team.folderCatalog ? {
+        catalog: team.folderCatalog,
+        canEditFolders: team.role === 'owner' || team.role === 'admin',
+      } : {}),
       team: { id: team.id, name: team.name },
       projects: shared && [...new Set(shared.map(folderKeyOf))],
       folders: sortedFolders,
