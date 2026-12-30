@@ -32,7 +32,9 @@ page. Over SSH, or on a machine with no browser, the command asks the same
 questions in the terminal.
 
 For a non-interactive join, sharing stays off unless you pass `--defaults` (for
-starter team folders), `--share api,web`, or `--share-all`. Each managed folder
+starter team folders), `--share api,web`, or `--share-all`. With `--defaults`,
+folders your team adds later are shared too; saving the sharing page shares only
+the folders you picked there. Each managed folder
 key derives from the host origin, team ID, and folder ID so renaming a team
 never orphans shares. No history, local checkouts, or connected apps are
 selected by default.

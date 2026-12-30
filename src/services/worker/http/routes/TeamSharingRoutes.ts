@@ -173,11 +173,11 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const catalogKeys = found.team.folderCatalog ? teamCategories(connection.teambrainUrl, found.team) : [];
     const savedCategoryKeys = Array.isArray(change.projects)
       && catalogKeys.some(key => change.projects!.includes(key));
-    const allCatalogSelected = Array.isArray(change.projects)
-      && catalogKeys.length > 0 && catalogKeys.every(key => change.projects!.includes(key));
     const result = await updateTeamBrainMembership(connection, {
       teamId: team.id, broadcasting, projects: change.projects,
-      followFolders: Boolean(found.team.folderCatalog) && (defaults || allCatalogSelected),
+      // Folders an admin adds later are shared only for a member who asked for the team's defaults.
+      // Saving the page shares the folders picked there and no others.
+      followFolders: Boolean(found.team.folderCatalog) && defaults,
     }, this.timeoutMs);
     if (result.ok) {
       if (defaults || savedCategoryKeys) this.enroll(after, connection, team);

@@ -363,12 +363,12 @@ describe('team category defaults', () => {
     if (!paused.configured) throw new Error('expected configured sharing');
     expect(paused.suggestedProjects).toBeUndefined();
 
-    // Saving the suggested starter folders from the sharing page shares them and subscribes to folder updates.
+    // Saving the suggested starter folders from the sharing page shares those, never folders the team adds later.
     upstream.state.teams = [{ ...TEAM, broadcasting: false, projects: [], folder_catalog: CATALOG }];
     const saved = await save({ teamId: TEAM.id, projects: described.suggestedProjects!, apps: {} });
     expect(saved.status).toBe(200);
     expect(changes().map(hit => hit.body)).toEqual([
-      { team_id: TEAM.id, broadcasting: true, projects: described.suggestedProjects, follow_folders: true },
+      { team_id: TEAM.id, broadcasting: true, projects: described.suggestedProjects },
     ]);
     expect(readTeamApps()?.categoryEnrollment?.[TEAM.id]?.name).toBe(TEAM.name);
   });
