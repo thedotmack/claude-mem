@@ -691,7 +691,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     await preview();
     await settle();
     const rows = await evaluate('Array.from(document.querySelectorAll(".settings-preset-diff li"), li => li.textContent)');
-    expect(rows).toEqual(['Sessions 10 → 5', 'Full observations count 5 → 0', 'Observer output cap 3.072e3 → 3,072']);
+    expect(rows).toEqual(['Sessions 10 → 5', 'Observer output cap 3.072e3 → 3,072']);
     expect(await evaluate('document.querySelector(".settings-changes").textContent')).toBe('1 unsaved change');
     await evaluate('document.querySelector(".inline-confirm-cancel").click()');
     await settle();
@@ -701,13 +701,10 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     await evaluate('document.querySelector(".inline-confirm-danger").click()');
     await settle();
     expect(posts).toEqual([]);
-    expect(await evaluate('document.querySelector(".settings-changes").textContent')).toBe('4 unsaved changes');
+    expect(await evaluate('document.querySelector(".settings-changes").textContent')).toBe('3 unsaved changes');
     await evaluate('document.querySelector(".save-btn").click()');
     await waitFor(page, '!!document.querySelector(".save-status .success")');
-    expect(posts).toEqual([{
-      [sessions]: '5', CLAUDE_MEM_CONTEXT_FULL_COUNT: '0',
-      [output]: '3072', CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: 'false',
-    }]);
+    expect(posts).toEqual([{ [sessions]: '5', [output]: '3072', CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: 'false' }]);
   }, { connect: connectLoadedSettings });
 }, 60_000);
 

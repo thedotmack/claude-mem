@@ -861,7 +861,7 @@ const childScript = `
   const sessionDbId = store.createSDKSession('content-e2e', primary, 'prompt');
   store.ensureMemorySessionIdRegistered(sessionDbId, 'memory-e2e');
   store.storeObservations('memory-e2e', primary, [{
-    type: 'discovery', title: 'FIRST_OBSERVATION', subtitle: 'sub', facts: ['Keep marker Indigo-42 in handoff.md'], narrative: 'narrative',
+    type: 'discovery', title: 'FIRST_OBSERVATION', subtitle: 'sub', facts: ['fact'], narrative: 'narrative',
     concepts: ['how-it-works'], files_read: [], files_modified: [],
   }], null, 1, 0, FIXED_NOW - 3_600_000);
   store.appendWorkStateEntry({ project: primary, listName: 'release', fields: { status: 'active' }, createdAtEpoch: FIXED_NOW - 2 * 3_600_000 });
@@ -1018,9 +1018,7 @@ describe('precomputed context end to end', () => {
     // The newest timeline row, a blank line, then the closing viewer line with the row count.
     const [bannerTimeline, bannerFooter] = result.hookSystemMessage.split(/\n\n(?=View Observations Live @)/);
     expect(bannerTimeline).toEndWith(result.liveColors.trim());
-    expect(bannerTimeline.split('\n').at(-2)).toContain('FIRST_OBSERVATION');
-    expect(bannerTimeline.split('\n').at(-1)).toContain('Keep marker Indigo-42 in handoff.md');
-    expect(result.hookContext).toContain('Keep marker Indigo-42 in handoff.md');
+    expect(bannerTimeline.split('\n').at(-1)).toContain('FIRST_OBSERVATION');
     expect(bannerFooter).toMatch(/^View Observations Live @ \S+ · 1 line$/);
     expect(result.hookSystemMessage).not.toContain('tokens of past research');
 

@@ -6,7 +6,6 @@ import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { queryObservationsMulti, querySummariesMulti } from '../../src/services/context/ObservationCompiler.js';
 import { renderContextFromRows } from '../../src/services/context/ContextBuilder.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
-import { loadContextConfig } from '../../src/services/context/ContextConfigLoader.js';
 import { paths } from '../../src/shared/paths.js';
 import { OBSERVER_HEALTH_FILENAME, OBSERVER_UNHEALTHY_FAILURE_THRESHOLD } from '../../src/shared/observer-health.js';
 import { MEMORY_PLUGIN_INSTRUCTIONS } from '../../src/shared/memory-instructions.js';
@@ -125,21 +124,22 @@ describe('agent SessionStart block layout', () => {
     }
   });
 
-  it.each(['codex', 'claude', 'cursor', 'devin', undefined])('delivers an exact fact and file at startup for %s unless opted out', platformSource => {
+  it.each(['codex', 'claude', 'cursor', 'devin', undefined])('delivers an exact fact and file at startup for %s when facts are on', platformSource => {
     store.storeObservations(memorySessionId, PROJECT, [{
       type: 'discovery', title: 'Recorded the handoff', subtitle: null,
       facts: ['Handoff code mint-fir-3107 is recorded in handoff.md.'], narrative: 'A separate description.',
       concepts: ['how-it-works'], files_read: [], files_modified: ['handoff.md'],
     }], null, 1, 50_000, NOW);
-    const defaults = loadContextConfig();
-    const text = render({ platformSource }, false, defaults);
+    const facts = { ...config, fullObservationCount: 5, fullObservationField: 'facts' as const };
+    const text = render({ platformSource }, false, facts);
     expect(text).toContain('mint-fir-3107');
     expect(text).toContain('handoff.md');
     expect(text).not.toContain('A separate description.');
-    const titles = render({ platformSource }, false, { ...defaults, fullObservationCount: 0 });
-    expect(titles).toContain('Recorded the handoff');
-    expect(titles).not.toContain('mint-fir-3107');
-    const narrative = render({ platformSource }, false, { ...defaults, fullObservationField: 'narrative' });
+    // Most settings files hold a zero that the first run wrote, so Cursor and Devin keep their one fact block.
+    const zero = render({ platformSource });
+    expect(zero).toContain('Recorded the handoff');
+    expect(zero.includes('mint-fir-3107')).toBe(platformSource === 'cursor' || platformSource === 'devin');
+    const narrative = render({ platformSource }, false, { ...facts, fullObservationField: 'narrative' });
     expect(narrative).toContain('A separate description.');
     expect(narrative).not.toContain('mint-fir-3107');
   });

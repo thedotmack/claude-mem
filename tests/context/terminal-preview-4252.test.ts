@@ -46,7 +46,6 @@ function generate(count: number, options: { narrative?: boolean; messageLength?:
   try {
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
       CLAUDE_MEM_CONTEXT_OBSERVATIONS: '50',
-      CLAUDE_MEM_CONTEXT_FULL_FIELD: 'narrative',
       CLAUDE_MEM_CONTEXT_FULL_COUNT: options.narrative ? '50' : '0',
       CLAUDE_MEM_CONTEXT_SESSION_COUNT: '0',
       CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: 'false',

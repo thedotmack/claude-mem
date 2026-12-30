@@ -101,8 +101,7 @@ describe('manual notes at SessionStart', () => {
     try {
       mode.loadMode('code');
       const defaults = loadContextConfig();
-      expect(defaults.fullObservationCount).toBe(5);
-      expect(defaults.fullObservationField).toBe('facts');
+      expect(defaults.fullObservationCount).toBe(0);
       const hidden = `<private>${'hidden'.repeat(15)}</private>`;
       const publicText = 'Public decision about storage. ' + 'Visible details. '.repeat(4) + 'End of narrative.';
       const derived = saveMemory(manager, 'notes', { text: hidden + publicText });
@@ -113,8 +112,8 @@ describe('manual notes at SessionStart', () => {
       saveMemory(manager, 'notes', { title: 'Private body only', text: `<private>hidden body</private>` });
       saveMemory(manager, 'notes', { title: hidden, text: 'Use the public body as the title.' });
 
-      for (const fullObservationCount of [0, 5]) {
-        const cfg = { ...defaults, fullObservationCount, fullObservationField: 'narrative' as const };
+      for (const fullObservationCount of [defaults.fullObservationCount, 5]) {
+        const cfg = { ...defaults, fullObservationCount };
         const observations = queryObservationsMulti(store, ['notes'], cfg);
         expect(observations).toHaveLength(3);
         expect(observations.find(row => row.id === derived.id)?.title).toBe(publicText.slice(0, 60).trim() + '...');
