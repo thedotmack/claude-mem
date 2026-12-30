@@ -156,6 +156,7 @@ export interface ConnectedAgent {
   verified: boolean;
   platform: string;
   name: string;
+  /** Embedded data-URI mark for verified ChatGPT, Grok Bot, and Cursor grants; null for Claude Code, Codex, and Gemini (rendered as inline SVGs by callers) and for unverified or unrecognized platforms. */
   icon: { src: string; background: string } | null;
 }
 export function connectedAgents(accountId: string, teamId: string, grants: readonly AgentGrant[]): {

@@ -17,4 +17,4 @@ Render **Personal connections** and **Workspace access** independently. Use each
 
 The helper groups active grants by platform and verification within each scope. An idle grant stays active until authorization actually ends. The local My Work panel uses recorded platforms for activity only. Neither a saved conversation nor local installation proves current access.
 
-ChatGPT and Grok Bot use the existing setup marks. Cursor uses the [official 2D cube](https://cursor.com/brand). The package embeds the marks so rendering requires no third-party request.
+ChatGPT and Grok Bot use the existing setup marks. Cursor uses the [official 2D cube](https://cursor.com/brand). The package embeds these three marks so rendering requires no third-party request; `icon` is `null` for `claude`, `codex`, and `gemini` (which callers render as inline SVGs) as well as unverified or unrecognized platforms.

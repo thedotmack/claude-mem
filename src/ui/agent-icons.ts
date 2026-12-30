@@ -9,7 +9,8 @@ const cursor = 'data:image/svg+xml,' + encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 466.73 532.09"><path d="${CURSOR_D}" fill="#26251e"/></svg>`,
 )
 
-// The transparent marks need contrasting backgrounds in both light and dark themes.
+// Embedded data-URI marks for platforms whose transparent assets need contrasting backgrounds in light and dark themes.
+// Claude Code, Codex, and Gemini are intentionally rendered as inline SVGs by callers (e.g. AgentMark in brand.tsx).
 export function agentIcon(tool: AgentTool) {
   switch (tool) {
     case 'cursor': return { src: cursor, background: '#fff' }

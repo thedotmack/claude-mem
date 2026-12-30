@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { connectedAgents, createSharedBatch, createSharedEntry, focusAreaRowFields, placementRowFields, groupIdFor, foldCloudBatch, renderCloudWorkView } from '../../../src/services/work-view/cloud-renderer.js';
 import { workViewRequestDetail } from '../../../src/services/work-view/overview.js';
@@ -271,5 +273,40 @@ describe('connected agents', () => {
     const result = connectedAgents('me', 'alpha', ['codex', 'grok-build', 'cursor-helper'].map(platform => ({ ...personal, platform })))
     expect(result.personal.map(row => row.icon)).toEqual([null, null, null])
     expect(result.personal.map(row => row.name)).toEqual(['Codex', 'grok-build', 'cursor-helper'])
+  })
+
+  test('skips null or non-string platform grants and deduplicates unverified platforms case-insensitively', () => {
+    const malformed = [
+      { ...personal, platform: null as unknown as string },
+      { ...personal, platform: undefined as unknown as string },
+      { ...personal, platform: 42 as unknown as string },
+      { ...personal, platform: '   ' },
+      { ...personal, platform: 'Cursor', verified: false },
+      { ...personal, platform: 'cursor', verified: false },
+      { ...personal, platform: 'MyBot', verified: true },
+      { ...personal, platform: 'mybot', verified: true },
+    ]
+    const result = connectedAgents('me', 'alpha', malformed)
+    expect(result.personal).toEqual([
+      { platform: 'Cursor', verified: false, name: 'Cursor', icon: null },
+      { platform: 'MyBot', verified: true, name: 'MyBot', icon: null },
+    ])
+  })
+
+  test('inlines webp and svg agent marks as data URIs in the built cloud-work-view bundle', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cmem-cloud-bundle-'))
+    const outfile = join(directory, 'cloud-work-view.mjs')
+    const script = resolve(import.meta.dir, '../../../scripts/build-cloud-work-view.mjs')
+    try {
+      execFileSync(process.execPath, [script, outfile], { stdio: 'pipe' })
+      const bundled = await import(pathToFileURL(outfile).href) as { connectedAgents: typeof connectedAgents }
+      const result = bundled.connectedAgents('me', 'alpha', clients)
+      expect(result.personal.map(row => row.platform)).toEqual(['chatgpt', 'grok-bot', 'cursor'])
+      expect(result.personal[0].icon?.src.startsWith('data:image/webp;base64,')).toBe(true)
+      expect(result.personal[1].icon?.src.startsWith('data:image/webp;base64,')).toBe(true)
+      expect(result.personal[2].icon?.src.startsWith('data:image/svg+xml,')).toBe(true)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
   })
 })

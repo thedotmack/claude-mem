@@ -8,15 +8,15 @@ export function connectedAgents(accountId: string, teamId: string, grants: reado
   const personal = new Map<string, ConnectedAgent>()
   const workspace = new Map<string, ConnectedAgent>()
   for (const grant of grants) {
-    if (!accountId || grant.accountId !== accountId || grant.active !== true) continue
+    if (!grant || !accountId || grant.accountId !== accountId || grant.active !== true) continue
     const rows = grant.teamId === null ? personal : teamId && grant.teamId === teamId ? workspace : null
     if (!rows) continue
-    const source = grant.platform.trim()
+    const source = typeof grant.platform === 'string' ? grant.platform.trim() : ''
     if (!source) continue
     const verified = grant.verified === true
     const tool = verified ? agentTool(source) : 'other'
     const platform = tool === 'other' ? source : tool
-    const key = JSON.stringify([verified, platform])
+    const key = JSON.stringify([verified, platform.toLowerCase()])
     if (!rows.has(key)) rows.set(key, { platform, verified, name: AGENT_TOOL_NAME[tool] ?? source, icon: agentIcon(tool) })
   }
   return { personal: [...personal.values()], workspace: [...workspace.values()] }
