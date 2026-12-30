@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### More installs finish
+
+- **Where GitHub can't be reached, the install now finishes.** Claude-Mem needs Bun, and Bun came only from GitHub's download servers, which often don't answer in China. When that download never arrives, the installer gets the same build from Bun's own npm package, through the npm registry you already use, and checks it before opening it. A download that is stuck gives way after 30 seconds. (#8584)
+- **On Windows, a security program that holds the new file no longer stops the install.** This happened most in South Korea and Brazil. (#8584)
+- While GitHub can't be reached, code search stays off, and the installer tells you how to add it later with `npx claude-mem repair`.
+
 ## [18.3.0] - 2026-12-30
 
 ### Connect Claude-Mem to another app without leaving the chat
