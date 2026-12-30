@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { canonicalJson, compareCanonicalDecimals } from '../sync/CanonicalContent.js';
 import { buildAgentView, DEFAULT_RECENT_ACTIVITY_MS } from './agent-view.mjs';
 import { projectWorkView } from './overview.js';
@@ -105,7 +106,9 @@ function cloudInput(documents, sessionIdentities, shared) {
     // The sync protocol accepts uint64 values. Work View's dates and prompt numbering have a smaller
     // range. Do not alias two prompts by rounding or let one unrepresentable row stall this owner.
     const promptNumber = document.payload.prompt_number == null ? null : Number(document.payload.prompt_number);
-    if (!Number.isFinite(new Date(document.created_at_epoch).getTime())
+    // Synced rows keep the writer's epoch units; legacy devices wrote seconds.
+    const createdEpoch = epochMs(document.created_at_epoch);
+    if (!Number.isFinite(new Date(createdEpoch).getTime())
       || (promptNumber !== null && (!Number.isSafeInteger(promptNumber) || promptNumber < 0))) {
       unsupported++;
       continue;
@@ -119,7 +122,7 @@ function cloudInput(documents, sessionIdentities, shared) {
     const row = { ...document.payload, id: document.numeric_id, session_db_id: sessionId,
       origin_device_id: document.origin_device_id, origin_local_id: document.origin_local_id,
       project: document.project, platform_source: platform, memory_session_id: document.memory_session_id,
-      content_session_id: document.content_session_id || null, created_at_epoch: document.created_at_epoch };
+      content_session_id: document.content_session_id || null, created_at_epoch: createdEpoch };
     if (promptNumber !== null) row.prompt_number = promptNumber;
     if (kind === 'observation' && row.metadata) row.media = observationMediaFromMetadata(JSON.stringify(row.metadata));
     if (kind === 'work-state') {
