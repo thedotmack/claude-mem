@@ -53,7 +53,7 @@ const realSetupStateSnapshot = { ...realSetupState };
 const calls: unknown[][] = [];
 let includeAllSources = false;
 let contextProjects = 'current';
-let excludedProjects = '';
+let excludedProjects: string | readonly string[] = '';
 /** 'reject' throws a non-transport error; 'worker-down' answers as a worker that never became ready. */
 let projectCatalog: string[] | 'reject' | 'worker-down' = ['other-project', 'repo-project', 'third-project'];
 let checkoutPathsByProject: Record<string, string[]> | undefined = {};
@@ -332,13 +332,26 @@ describe('contextHandler SessionStart path', () => {
       expect(first).toBe('alpha,zeta,parent-project,repo-project');
     });
 
-    it('drops catalog projects matched by CLAUDE_MEM_EXCLUDED_PROJECTS', async () => {
-      projectCatalog = ['alpha', 'secret-client', 'zeta'];
-      excludedProjects = 'secret-*';
-      try {
-        await runAll('catalog-excluded');
-        expect(injectedProjects()).toBe('alpha,zeta,parent-project,repo-project');
-      } finally { excludedProjects = ''; }
+    for (const [form, patterns] of [['text', 'secret-*'], ['a JSON list', ['secret-*']]] as const) {
+      it(`drops catalog projects matched by CLAUDE_MEM_EXCLUDED_PROJECTS saved as ${form}`, async () => {
+        projectCatalog = ['alpha', 'secret-client', 'zeta'];
+        excludedProjects = patterns;
+        try {
+          await runAll('catalog-excluded');
+          expect(injectedProjects()).toBe('alpha,zeta,parent-project,repo-project');
+        } finally { excludedProjects = ''; }
+      });
+    }
+
+    it('reads the stored catalog when the JSON list of exclusions is empty', async () => {
+      const { storedCatalogScope } = await import('../../../src/cli/handlers/context.js');
+      const checkout = ['repo-project'];
+      const scope = (excluded: unknown) => storedCatalogScope(
+        { CLAUDE_MEM_CONTEXT_PROJECTS: 'all', CLAUDE_MEM_EXCLUDED_PROJECTS: excluded as string }, checkout);
+      projectCatalog = ['alpha'];
+      await runAll('catalog-stored');
+      expect(scope([])).toEqual(['alpha', 'repo-project']);
+      expect(scope(['secret-*'])).toBeNull();
     });
 
     it('skips the timeline when exclusions are configured and the catalog is incomplete or unavailable', async () => {

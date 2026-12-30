@@ -1423,7 +1423,7 @@ describe('OMP Claude Mem hook', () => {
 
     // Server events never pass through the worker's ingest gates, so the hook
     // applies them itself (#6367 review).
-    function writeServerSettings(extra: Record<string, string> = {}): void {
+    function writeServerSettings(extra: Record<string, unknown> = {}): void {
       writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
         CLAUDE_MEM_RUNTIME: 'server',
         CLAUDE_MEM_SERVER_URL: 'https://mem.example.com',
@@ -1443,6 +1443,7 @@ describe('OMP Claude Mem hook', () => {
 
     for (const [label, configure, cwd = '/work/private/secret-app'] of [
       ['a CLAUDE_MEM_EXCLUDED_PROJECTS glob in settings.json', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/**' })],
+      ['the globs saved as a JSON list', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: ['other', '/work/private/**'] })],
       ['a folder-name pattern in the environment', () => {
         writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'nothing-matches' });
         process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = 'secret-*';
@@ -1539,8 +1540,11 @@ describe('OMP Claude Mem hook', () => {
       }
     });
 
-    it('drops tools listed in CLAUDE_MEM_SKIP_TOOLS, by OMP or mapped name, in any case', async () => {
-      writeServerSettings({ CLAUDE_MEM_SKIP_TOOLS: ' BASH , todo_write' });
+    it.each([
+      ['text', ' BASH , todo_write'],
+      ['a JSON list', [' BASH ', 'todo_write']],
+    ])('drops tools listed in CLAUDE_MEM_SKIP_TOOLS (%s), by OMP or mapped name, in any case', async (_form, skipTools) => {
+      writeServerSettings({ CLAUDE_MEM_SKIP_TOOLS: skipTools });
       const requests: CapturedRequest[] = [];
       installServerCapture(requests);
       const handlers = registerHook();

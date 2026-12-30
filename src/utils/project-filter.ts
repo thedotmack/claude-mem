@@ -123,15 +123,25 @@ export function matchesAnyGlob(folderPath: string, patterns: string[]): boolean 
   return false;
 }
 
-export function isProjectExcluded(projectPath: string, exclusionPatterns: string): boolean {
-  if (!exclusionPatterns || !exclusionPatterns.trim()) {
+/**
+ * CLAUDE_MEM_EXCLUDED_PROJECTS as comma-separated text. settings.json is
+ * hand-edited JSON and SettingsDefaultsManager passes a list through untouched,
+ * so `["~/a", "~/b"]` arrives as an array, which String() joins with commas.
+ */
+export function exclusionPatternText(setting: unknown): string {
+  return String(setting ?? '').trim();
+}
+
+export function isProjectExcluded(projectPath: string, exclusionPatterns: unknown): boolean {
+  const patternText = exclusionPatternText(exclusionPatterns);
+  if (!patternText) {
     return false;
   }
 
   const normalizedProjectPath = normalizePath(projectPath);
   const projectBasename = basename(normalizedProjectPath);
 
-  const patternList = exclusionPatterns
+  const patternList = patternText
     .split(',')
     .map(p => p.trim())
     .filter(Boolean);

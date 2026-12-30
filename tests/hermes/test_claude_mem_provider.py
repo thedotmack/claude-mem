@@ -754,6 +754,18 @@ class SettingsTest(unittest.TestCase):
         config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
         self.assertEqual(config.worker_base, "http://127.0.0.1:39123")
 
+    def test_excluded_projects_saved_as_a_json_list(self):
+        for saved, excluded in ((["other", " client-* "], True), (["other"], False), ([], False)):
+            with self.subTest(saved=saved):
+                directory = self.write_settings({"CLAUDE_MEM_EXCLUDED_PROJECTS": saved})
+                config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory})
+                self.assertEqual(client_module.is_project_excluded("/work/client-a", config.excluded_projects), excluded)
+
+    def test_skipped_tools_saved_as_a_json_list(self):
+        directory = self.write_settings({"CLAUDE_MEM_SKIP_TOOLS": ["terminal", " Read "]})
+        config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory, "CLAUDE_MEM_RUNTIME": "server"})
+        self.assertEqual(config.skip_tools, {"terminal", "read"})
+
     def test_environment_wins_over_settings(self):
         directory = self.write_settings({"CLAUDE_MEM_WORKER_PORT": "39123", "CLAUDE_MEM_WORKER_HOST": "::1"})
         config = client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory, "CLAUDE_MEM_WORKER_PORT": "39999"})

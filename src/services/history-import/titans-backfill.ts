@@ -7,6 +7,7 @@ import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { loadDocument } from '../../shared/settings-document.js';
 import { isObserverQuotaCooldownActive, isObserverUnhealthy, readObserverHealth } from '../../shared/observer-health.js';
 import { logger } from '../../utils/logger.js';
+import { exclusionPatternText } from '../../utils/project-filter.js';
 import { ModeManager } from '../domain/ModeManager.js';
 import type { ModeConfig } from '../domain/types.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
@@ -136,12 +137,12 @@ export class TitansBackfill {
     const result = counts();
     const initial = read();
     if (!titansBackfillEnabled(initial)) throw new Error('TITANS capture or archive disabled');
-    const excluded = initial.CLAUDE_MEM_EXCLUDED_PROJECTS;
+    const excluded = exclusionPatternText(initial.CLAUDE_MEM_EXCLUDED_PROJECTS);
     const account = this.deps.workspaceAccount?.();
     const allowed = () => {
       if (stop()) return false;
       const s = read();
-      return titansBackfillEnabled(s) && s.CLAUDE_MEM_EXCLUDED_PROJECTS === excluded
+      return titansBackfillEnabled(s) && exclusionPatternText(s.CLAUDE_MEM_EXCLUDED_PROJECTS) === excluded
         && this.deps.workspaceAccount?.() === account;
     };
     const mode = this.deps.mode?.() ?? ModeManager.getInstance().getActiveMode();

@@ -157,6 +157,11 @@ def setting(settings: Dict[str, Any], key: str, default: str = "",
         # The worker accepts a numeric JSON port as well as a string.
         if isinstance(value, int) and not isinstance(value, bool):
             return str(value)
+        # A comma-separated setting may be saved as a JSON list.
+        if isinstance(value, list):
+            joined = ",".join(str(item) for item in value if item is not None)
+            if joined.strip():
+                return joined
     return default
 
 

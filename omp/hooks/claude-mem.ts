@@ -193,6 +193,8 @@ function setting(settings: Record<string, unknown>, key: string, fallback: strin
   const fromFile = settings[key];
   // The worker accepts a numeric JSON port as well as a string.
   if (typeof fromFile === "number" && Number.isFinite(fromFile)) return String(fromFile);
+  // A comma-separated setting may be saved as a JSON list; String() joins it with commas.
+  if (Array.isArray(fromFile)) return String(fromFile) || fallback;
   return typeof fromFile === "string" && fromFile ? fromFile : fallback;
 }
 
