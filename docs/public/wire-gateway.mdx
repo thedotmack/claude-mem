@@ -341,7 +341,9 @@ changes nothing.
   follows the timeline as you sent it, numbered as its prompt's row names it.
 - A conversation an earlier version of Endless Mode changed is left alone. If
   the agent changes the history a fold went through (a compaction, a rewind),
-  the conversation is sent as the agent writes it from then on.
+  that fold is no longer used: the turns in its place are sent as the agent
+  writes them, and fold like any others. After a rewind that starts once the
+  conversation is past the point the old fold had reached.
 - If anything goes wrong, the request goes as your agent sent it. The relay
   checks every tool call still has its result before anything goes.
 
