@@ -1,7 +1,7 @@
 "use client";
 
 import type { ComponentType } from "react";
-import { HammerIcon } from "lucide-react";
+import { HammerIcon, MailIcon } from "lucide-react";
 import { LinearIcon, NotionIcon, SentryIcon } from "@/components/icons";
 import {
   DropdownMenu,
@@ -23,6 +23,7 @@ const CONNECTION_ITEMS: readonly ConnectionItem[] = [
   { key: "notion", label: "Notion", Icon: NotionIcon },
   { key: "linear", label: "Linear", Icon: LinearIcon },
   { key: "sentry", label: "Sentry", Icon: SentryIcon },
+  { key: "atomicmail", label: "Atomic Mail", Icon: MailIcon },
 ];
 
 export function IntegrationsMenu({
@@ -56,6 +57,7 @@ export function IntegrationsMenu({
         sideOffset={4}
       >
         {CONNECTION_ITEMS.map(({ Icon, key, label }) => {
+          if (key === "atomicmail" && !setupStatus.atomicMailAvailable) return null;
           const enabled = enabledConnections[key];
 
           return (

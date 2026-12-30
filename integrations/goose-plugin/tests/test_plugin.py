@@ -333,6 +333,51 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
             self._run_hook("SessionEnd", {"event": "SessionEnd", "session_id": "goose-session-end"}, tom_path)
             self.assertIn("Use PostgreSQL.", tom_path.read_text(encoding="utf-8"))
 
+    def test_generated_markdown_digest_is_removed_when_next_project_has_no_context(self) -> None:
+        original = RecordingHandler.context_body
+        self.addCleanup(setattr, RecordingHandler, "context_body", original)
+        with tempfile.TemporaryDirectory() as tmp:
+            tom_path = Path(tmp) / "tom.md"
+            RecordingHandler.context_body = "# Previous project\nUse PostgreSQL."
+            self._run_hook(
+                "SessionStart", {"session_id": "first", "working_dir": "/work/first"}, tom_path
+            )
+            self.assertIn("Use PostgreSQL.", tom_path.read_text(encoding="utf-8"))
+
+            RecordingHandler.context_body = ""
+            self._run_hook(
+                "UserPromptSubmit", {"session_id": "second", "working_dir": "/work/second", "message": "Hi"}, tom_path
+            )
+            self.assertFalse(tom_path.exists(), "The previous project's digest must not remain")
+
+    def test_too_small_budget_does_not_leave_an_unrecognizable_digest(self) -> None:
+        original = RecordingHandler.context_body
+        self.addCleanup(setattr, RecordingHandler, "context_body", original)
+        RecordingHandler.context_body = "Use PostgreSQL. " * 50
+        with tempfile.TemporaryDirectory() as tmp:
+            tom_path = Path(tmp) / "tom.md"
+            self._run_hook(
+                "SessionStart", {"session_id": "first", "working_dir": "/work/first"}, tom_path
+            )
+            self.assertTrue(tom_path.is_file())
+            self._run_hook(
+                "SessionStart", {"session_id": "second", "working_dir": "/work/second"}, tom_path,
+                extra_env={"CLAUDE_MEM_TOM_MAX_BYTES": "40"},
+            )
+            self.assertFalse(tom_path.exists(), "The budget cannot fit the digest's identifying header")
+
+    def test_empty_context_preserves_a_non_generated_tom_file(self) -> None:
+        original = RecordingHandler.context_body
+        self.addCleanup(setattr, RecordingHandler, "context_body", original)
+        RecordingHandler.context_body = ""
+        with tempfile.TemporaryDirectory() as tmp:
+            tom_path = Path(tmp) / "tom.md"
+            custom = "# Claude-Mem Project Digest notes\nMy own notes.\n"
+            tom_path.write_text(custom, encoding="utf-8")
+            self._run_hook("SessionStart", {"session_id": "first", "working_dir": "/work/first"}, tom_path)
+            self.assertTrue(tom_path.is_file())
+            self.assertEqual(tom_path.read_text(encoding="utf-8"), custom)
+
     def test_session_start_checks_health_and_does_not_record_a_prompt(self) -> None:
         result = self._run_hook(
             "SessionStart",

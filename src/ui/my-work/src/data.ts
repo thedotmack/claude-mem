@@ -1,4 +1,5 @@
 // Request types, the sample fixtures (SAMPLE_*) and pure request rules. The model every page reads is in the store (store/).
+import type { AgentTool } from '../../../shared/agent-platform.ts'
 import type { WorkModel } from './live/work-data-source.ts'
 import type { WorkViewFocusArea, WorkViewMediaManifest, WorkViewRequestMedia, WorkViewSubFocus } from './live/work-view-api-types.ts'
 import type { WorkViewFocusAction } from '../../../shared/work-view-focus-actions.ts'
@@ -8,7 +9,7 @@ import { SAMPLE_SUB_FOCUS_OF_REQUEST } from './data-sub-focuses.ts'
 
 export interface Device { id: string; name: string; syncedMinutesAgo: number; online: boolean }
 /** 'other' is any platform without its own mark (a neutral mark is shown). */
-export type AgentTool = 'claude' | 'codex' | 'gemini' | 'other'
+export type { AgentTool } from '../../../shared/agent-platform.ts'
 /** One running agent. Several can share a tool, so each also has a role and the machine it runs on (§13.2). */
 /**
  * `role` is the agent's own: its session's title or folder, or the mapper's "Recorded session". `status` is set only

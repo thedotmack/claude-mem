@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { AGENT_TOOL_NAME } from '../../../../shared/agent-platform.ts'
 import { assertConsistentRequest, EVIDENCE_KINDS } from '../data.ts'
 import { NEXT_STEP_NOT_RECORDED, NO_WORK_YET, UNNAMED_TOOL, cleanText, conversationToolWords, evidenceShown, nextStepShown, recordedStart, recordedTaskName, recordedWorkstreamTitle, toWorkModel } from './to-work-model.ts'
 import type { WorkViewHumanRequest, WorkViewItem, WorkViewSnapshot } from './work-view-api-types.ts'
@@ -88,7 +89,7 @@ for (const url of SNAPSHOT_FILES) {
   test(`${name}: agents, devices and the unlinked count come from the snapshot`, () => {
     assert.deepEqual(model.devices.map((device) => device.id), ['this-computer'])
     for (const request of model.requests) assert.ok(model.agents.some((agent) => agent.id === request.agentId))
-    for (const agent of model.agents) assert.ok(['claude', 'codex', 'gemini', 'other'].includes(agent.tool))
+    for (const agent of model.agents) assert.ok(Object.hasOwn(AGENT_TOOL_NAME, agent.tool))
     assert.equal(model.unlinkedWorkCount, snapshot.unlinkedWork.length)
   })
 }
@@ -889,4 +890,20 @@ test('cleanText keeps whole code points when there is no word boundary to cut at
 test('cleanText still cuts at a word boundary, and leaves text within the limit alone', () => {
   assert.equal(cleanText(`${'word '.repeat(40)}tail`, 30), 'word word word word word…')
   assert.equal(cleanText('Ship the retry fix', 140), 'Ship the retry fix')
+})
+
+test('ChatGPT, Grok Bot and Cursor keep their own identities in work and conversations', () => {
+  const platforms = ['chatgpt', 'grok-bot', 'cursor', 'GrokBot', 'ChatGPT Work', 'Cursor IDE', 'codex', 'grok-build', 'cursor-proxy']
+  const raw = syntheticRequest()
+  raw.conversationKeys = platforms.map(platform => JSON.stringify(['conversation', platform, 'session']))
+  const agents = platforms.map(platform => ({
+    id: platform, label: 'A custom title', platformSource: platform, sessionTitle: null, project: 'project', contentSessionId: 'session',
+  }))
+  raw.agentIds = ['chatgpt']
+  const model = toWorkModel(snapshotWith([raw], { agents }), Date.now())
+  assert.deepEqual(model.agents.map(agent => agent.tool),
+    ['chatgpt', 'grok-bot', 'cursor', 'grok-bot', 'chatgpt', 'cursor', 'codex', 'other', 'other'])
+  assert.deepEqual(model.requests[0].conversations.map(item => item.tool),
+    ['ChatGPT', 'Grok Bot', 'Cursor', 'Grok Bot', 'ChatGPT', 'Cursor', 'Codex', UNNAMED_TOOL, UNNAMED_TOOL])
+  assert.equal(model.agents[0].name, 'A custom title')
 })

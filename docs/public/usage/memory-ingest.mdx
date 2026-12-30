@@ -84,6 +84,12 @@ npx claude-mem memory ingest --all
   swapped for a symlink mid-scan is refused when opened and reported as
   `failed`. A source outside the projects directory, or one that does not
   exist, is a `400` from the worker.
+- Notes from projects matching
+  [`CLAUDE_MEM_EXCLUDED_PROJECTS`](/configuration) are never imported. They are
+  reported as `skipped (project-excluded)`. When a project's transcripts are
+  gone, only its `<encoded-cwd>` name is left to compare, and `/` and `-` look
+  the same there. A wildcard can then also skip a similarly named project:
+  `~/work/*` also covers `~/work-old`.
 - Only the memory notes are imported. A sibling transcript is read for its
   `cwd`, to key the project like live capture does; its content is never
   ingested.

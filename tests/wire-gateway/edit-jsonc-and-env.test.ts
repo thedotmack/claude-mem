@@ -94,6 +94,14 @@ describe('JSONC editor: byte-exact set → delete round trips', () => {
       .toBe('{\n  "s": {\n    "other": {}, // ours\n  },\n}\n');
   });
 
+  it('keeps the rest of the line when the key deleted is the first of several on it', () => {
+    // joined to the line above, "b" would end up inside its comment
+    expect(patchJsonc('{\n  // servers\n  "a": 1, "b": 2\n}\n', { delete: ['a'] })).toBe('{\n  // servers\n  "b": 2\n}\n');
+    expect(patchJsonc('{\r\n  "x": 0, // first\r\n  "a": 1, "b": 2 // second\r\n}\r\n', { delete: ['a'] }))
+      .toBe('{\r\n  "x": 0, // first\r\n  "b": 2 // second\r\n}\r\n');
+    expect(patchJsonc('{\n  // servers\n  "a": 1 }\n', { delete: ['a'] })).toBe('{\n  // servers\n  }\n');
+  });
+
   it('round-trips a key inserted before a comment on the opening brace line', () => {
     expectSetThenDeleteGivesBackOriginal('{ // top\n  "a": 1\n}\n', 'k', true);
   });

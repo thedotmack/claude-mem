@@ -23,10 +23,24 @@ npx claude-mem teambrain join '<invite-link>'
 ```
 
 Sign in and approve the device. The command then opens **TeamBrain sharing** in
-the local viewer, where you choose which folders and connected apps your team
-gets, and whether claude-mem adds context to those folders automatically. Your
-team gets nothing from this computer until you save that page. Over SSH, or on
-a machine with no browser, the command asks the same questions in the terminal.
+the local viewer (with your team’s starter folders—such as Decisions, Product,
+Engineering, Customers, Growth and Operations—pre-selected when your host
+advertises managed team folders), where you choose which folders and connected
+apps your team gets, and whether claude-mem adds context to those folders
+automatically. Your team gets nothing from this computer until you save that
+page. Over SSH, or on a machine with no browser, the command asks the same
+questions in the terminal.
+
+For a non-interactive join, sharing stays off unless you pass `--defaults` (for
+starter team folders), `--share api,web`, or `--share-all`. With `--defaults`,
+folders your team adds later are shared too; saving the sharing page shares only
+the folders you picked there. Each managed folder
+key derives from the host origin, team ID, and folder ID so renaming a team
+never orphans shares. No history, local checkouts, or connected apps are
+selected by default.
+
+Already joined with sharing off? Find your ID with `npx claude-mem teambrain status`,
+then run `npx claude-mem teambrain share --defaults --team <id>`.
 
 The command keeps your observer and provider settings. It does not switch an
 install that already syncs as a different account.
@@ -81,6 +95,61 @@ Limits:
 - If you joined before app choices existed, nothing changes until you save this
   page or choose apps in the terminal. Until then, every app used in a shared
   folder is part of it.
+
+## Automatic filing
+
+### Give Guardrails
+
+After joining, ask your agent “Only send this repository’s outcomes to Acme.
+Show me the rule first.” You can also ask for one named project, several
+repositories, or every repository directly under a Git owner. Automatic
+filing stays paused until you choose sources. Open **TeamBrain sharing** to
+see the saved choices for this team on this computer.
+
+1. Call `team_guardrails` without arguments to list memberships. Pass the
+   selected `team_id` to inspect the current checkout, enrollment and rule.
+2. Preview a replacement by including a `rule`. For example, to require both
+   a named project and one specific Git origin, use the following arguments.
+
+   ```json
+   {
+     "team_id": "<team-id>",
+     "rule": {
+       "projects": ["Acme"],
+       "repositories": ["github.com/acme/backend"]
+     }
+   }
+   ```
+
+3. Check the preview with the member. Call `team_set_guardrails` with the
+   same arguments and the returned `preview_id` only after approval.
+   Changing the account, team, rule or prior saved choice requires a new preview.
+
+Use `[]` for an unused filter. Two empty lists pause filing. Within each
+list, any entry matches. Project names refer to configured
+`CLAUDE_MEM_PROJECT_ENVIRONMENTS` and must match the working directory.
+Repository rules match the checkout's Git origin, including the host and
+full subgroup path. For example, `github.com/acme/*` includes direct
+repositories only. Team names, folder basenames and mentions in a note
+never qualify on their own. Missing working directories, mixed sources or
+more than one matching enrollment stop filing.
+
+Rules are local to one account, host, team and computer. A matching preview
+checks the source only. Filing also requires enrollment in team folders and
+a destination the team still receives. Direct folder sharing and backfills
+are separate. Check those settings before relying on a source restriction.
+
+The worker checks the current membership and scores the generated title and
+short subtitle against folder names and phrases. Longer phrases count more.
+With no phrase match, decisions go to Decisions, features to Product, and
+bug fixes and refactors to Engineering when those defaults are still present.
+Ties, disabled destinations, failed checks and possible
+delivery to another team all skip filing. After a connected app enters the observer context, the worker skips the rest of that active session. It also filters common sensitive patterns. Review your project scope
+before working with confidential information.
+
+The shared note contains the title, a short subtitle if present and the type.
+No transcript, tool input, file list or narrative is copied. This runs without
+an extra model call or manual save. It never backfills older observations.
 
 ## Add context to shared folders
 

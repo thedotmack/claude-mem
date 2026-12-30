@@ -210,4 +210,24 @@ describe('Cowork shim redacts every key shape the worker redacts', () => {
     expect(samples.filter(sample => body.includes(sample.secret ?? sample.text)).map(sample => sample.name)).toEqual([]);
     expect(body).toContain('[cmem-redacted]');
   });
+
+  // `grep --color=always` output: the color codes sit before the key, or inside it.
+  it('the worker and the Cowork shim redact keys in colored output', async () => {
+    const color = (text: string) => `\x1b[01;31m\x1b[K${text}\x1b[m\x1b[K`;
+    const github = 'ghp_' + rep('G', 36);
+    const aws = rep('w', 40);
+    const output = [
+      color(github), `GITHUB_TOKEN=${color(github)}`, `GITHUB_TOKEN=${color('ghp_')}${rep('G', 36)}`,
+      `AWS_${color('SECRET')}_ACCESS_KEY=${aws}`,
+      `token=${color('abc')} password="hunter2secret"`,
+    ].join('\n');
+    const worker = redactSensitive(JSON.stringify({ stdout: output }), WORKER_CONFIG);
+    expect(worker.counts).toEqual({ github_pat: 3, aws_secret_key: 1 });
+    const sent = await runShim(output);
+    expect(sent).not.toContain('hunter2secret');
+    for (const text of [worker.redacted, sent]) {
+      expect(text).not.toContain(rep('G', 36));
+      expect(text).not.toContain(aws);
+    }
+  });
 });

@@ -596,6 +596,64 @@ describe('redactSensitive built-in patterns', () => {
     }
   });
 
+  // `grep --color=always` and colored CLIs put `ESC[32m` or `ESC[K` right before a
+  // key, or inside it. JSON.stringify writes ESC as `\u001b`, and once more
+  // escaped when the output holds JSON of its own.
+  const E = '\x1b';
+  const grep = (text: string) => `${E}[01;31m${E}[K${text}${E}[m${E}[K`;
+  it.each(AFTER_NEWLINE_KEYS)('redacts a %s in colored output, raw and JSON-escaped', (name, key) => {
+    const marker = `<redacted type='${name}'/>`;
+    for (const [shown, stored] of [
+      [`${E}[32m${key}${E}[39m`, `${E}[32m${marker}${E}[39m`],
+      [grep(key), grep(marker)],
+      // grep matched only the first characters of the key, or only the last.
+      [grep(key.slice(0, 3)) + key.slice(3), `${E}[01;31m${E}[K${marker}`],
+      [key.slice(0, -4) + grep(key.slice(-4)), `${marker}${E}[m${E}[K`],
+    ]) {
+      const output = `Deployment ready: ${shown}\ndone`;
+      const redacted = `Deployment ready: ${stored}\ndone`;
+      expect(redactSensitive(output, cfg)).toEqual({ redacted, counts: { [name]: 1 }, oversize: false });
+      const json = redactSensitive(JSON.stringify({ stdout: output }), cfg).redacted;
+      expect(JSON.parse(json)).toEqual({ stdout: redacted });
+      const nested = redactSensitive(JSON.stringify({ text: JSON.stringify({ stdout: output }) }), cfg).redacted;
+      expect(JSON.parse(JSON.parse(nested).text)).toEqual({ stdout: redacted });
+    }
+  });
+
+  it('redacts an AWS secret when grep colors part of its key name', () => {
+    const line = `AWS_${grep('SECRET')}_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY12`;
+    expect(redactSensitive(line, cfg).redacted).toBe(`AWS_${grep('SECRET')}_ACCESS_KEY=<redacted type='aws_secret_key'/>`);
+  });
+
+  it('redacts both keys when only a color code stands between them, as in git diff --color-words', () => {
+    const [before, after] = ['np' + 'm_' + A36, 'np' + 'm_' + A36.toUpperCase()];
+    const line = `NPM_TOKEN=${E}[31m${before}${E}[m${E}[32m${after}${E}[m`;
+    const result = redactSensitive(line, cfg);
+    expect(result.counts).toEqual({ npm_token: 2 });
+    expect(result.redacted).toBe(`NPM_TOKEN=${E}[31m<redacted type='npm_token'/>${E}[m${E}[32m<redacted type='npm_token'/>${E}[m`);
+  });
+
+  it('still redacts a key that a color code separates from the next word', () => {
+    const key = 'np' + 'm_' + A36;
+    expect(redactSensitive(`${key}${E}[0mdone, then ${key}`, cfg).redacted)
+      .toBe(`<redacted type='npm_token'/>${E}[0mdone, then <redacted type='npm_token'/>`);
+  });
+
+  it('redacts a colored key in a field over the size cap', () => {
+    const key = 'gh' + 'p_' + A36;
+    const result = redactSensitive(`${'x '.repeat(600_000)}${grep('ghp_')}${A36} ${E}[32m${key}${E}[0m`, cfg);
+    expect(result.oversize).toBe(true);
+    expect(result.counts).toEqual({ github_pat: 2 });
+    expect(result.redacted).not.toContain(A36);
+  });
+
+  it('leaves color codes and colored text with no secret in it unchanged', () => {
+    const output = `${E}[32mPASS${E}[0m tests/a.test.ts`;
+    for (const text of [output, JSON.stringify({ stdout: output }), String.raw`const green = '\u001b[32m';`]) {
+      expect(redactSensitive(text, cfg)).toEqual({ redacted: text, counts: {}, oversize: false });
+    }
+  });
+
   it('still leaves a key-shaped run inside a longer word alone', () => {
     const word = 'xgh' + 'p_' + A36;
     expect(redactSensitive(word, cfg).redacted).toBe(word);

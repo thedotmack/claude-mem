@@ -3,6 +3,7 @@
 // Agents: the official marks the work-state monitor ships (apps/work-state-monitor/assets/agents, see its SOURCE-MANIFEST.json):
 // Anthropic Claude Spark, OpenAI Blossom, and the outline of the Gemini sparkle. Each can render in its brand color or in currentColor.
 import { useId, type CSSProperties } from 'react'
+import { agentIcon } from '../../../agent-icons'
 import { BotIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { AgentTool } from '@/data'
@@ -40,8 +41,10 @@ export function AgentMark({ tool, mono = false, className }: { tool: AgentTool; 
   const gradientId = `gemini-${useId().replace(/[^a-zA-Z0-9]/g, "")}`
   if (tool === 'claude') return <svg viewBox="0 0 94 94" aria-hidden="true" className={classes}><path d={CLAUDE_D} fill={mono ? 'currentColor' : '#D97757'} /></svg>
   if (tool === 'codex') return <svg viewBox="760 218 286 286" aria-hidden="true" className={classes}><path d={OPENAI_D} fill="currentColor" /></svg>
+  const icon = agentIcon(tool)
+  if (icon) return <img alt="" src={icon.src} className={cn(classes, 'rounded-sm object-contain p-px')} style={{ backgroundColor: icon.background }} />
   // Any other platform: a neutral mark, never a brand it isn't.
-  if (tool === 'other') return <BotIcon aria-hidden="true" className={cn(classes, 'text-muted-foreground')} />
+  if (tool !== 'gemini') return <BotIcon aria-hidden="true" className={cn(classes, 'text-muted-foreground')} />
   return (
     <svg viewBox="0 0 192 192" aria-hidden="true" className={classes}>
       {!mono && <defs><linearGradient id={gradientId} x1="0" y1="1" x2="1" y2="0"><stop offset="0" stopColor="#1C7DFF" /><stop offset=".55" stopColor="#3186FF" /><stop offset="1" stopColor="#A78BFA" /></linearGradient></defs>}

@@ -36,7 +36,7 @@ import {
 } from './connection.js';
 import { scopedProjects } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
-import { pageMatchingRows, streamRows } from './stream-rows.js';
+import { hydratePageById, pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 import type { DocKind } from '../vector/doc-kind.js';
@@ -44,7 +44,9 @@ import { eventLoopSlices } from '../vector/event-loop-slices.js';
 import { branchScopeSql } from '../git/branch-visibility.js';
 
 type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
-type ObservationFileEvidence = { id: number; files_read?: string | null; files_modified?: string | null };
+type ObservationFileEvidence<Id = number> = { id: Id; files_read?: string | null; files_modified?: string | null };
+type SummaryFileEvidence = { id: bigint; files_read: string | null; files_edited: string | null };
+const OBSERVATION_FILE_EVIDENCE = 'o.id, o.files_read, o.files_modified';
 
 // Records one read of a search scope covers. It takes about 1 ms, so a scope over
 // 735,000 records (0.2 s, or 0.5 s from a cold disk) can give other requests a turn.
@@ -1454,7 +1456,7 @@ export class SessionSearch {
       .map(row => SessionSearch.projectObservationRow(row, true));
   }
 
-  private hasDirectChildFile(obs: ObservationFileEvidence, folderPath: string): boolean {
+  private hasDirectChildFile(obs: ObservationFileEvidence<number | bigint>, folderPath: string): boolean {
     const checkFiles = (filesJson: string | null | undefined): boolean => {
       if (!filesJson) return false;
       try {
@@ -1471,7 +1473,7 @@ export class SessionSearch {
     return checkFiles(obs.files_modified) || checkFiles(obs.files_read);
   }
 
-  private hasDirectChildFileSession(session: SessionSummarySearchResult, folderPath: string): boolean {
+  private hasDirectChildFileSession(session: SummaryFileEvidence, folderPath: string): boolean {
     const checkFiles = (filesJson: string | null): boolean => {
       if (!filesJson) return false;
       try {
@@ -1572,7 +1574,7 @@ export class SessionSearch {
   /** Every matching observation id in date order, with exact folder matching, for ranking by meaning. */
   findFileObservationIds(filePath: string, options: SearchOptions): Set<number> {
     const { isFolder } = options;
-    const columns = isFolder ? 'o.id, o.files_read, o.files_modified' : 'o.id';
+    const columns = isFolder ? OBSERVATION_FILE_EVIDENCE : 'o.id';
     const { sql, params } = this.fileObservationQuery(filePath, options, columns);
     const statement = this.db.prepare(sql);
     try {
@@ -1586,25 +1588,36 @@ export class SessionSearch {
     }
   }
 
+  /**
+   * The path predicate skips nested descendants before counting the page.
+   * Sort only file evidence, then fetch the selected bodies in page order
+   * from the same snapshot.
+   */
+  private folderPage<Evidence extends { id: bigint }, Row>(
+    table: 'observations' | 'session_summaries',
+    sql: string,
+    params: any[],
+    matches: (row: Evidence) => boolean,
+    page: { limit: number; offset: number },
+  ): Row[] {
+    return this.db.transaction(() => {
+      const rows = pageMatchingRows(this.db.prepare(sql).safeIntegers(true), params, matches, page);
+      return hydratePageById<Row>(this.db, rows, { source: table, alias: table, projection: `${table}.*` });
+    })();
+  }
+
   findByFile(filePath: string, options: SearchOptions = {}): {
     observations: ObservationSearchResult[];
     sessions: SessionSummarySearchResult[];
   } {
     const { limit = 50, offset = 0, isFolder = false } = options;
-    const { sql, params } = this.fileObservationQuery(filePath, options, 'o.*, o.discovery_tokens');
-    // Folder matching removes nested descendants, so a folder query pages the
-    // matching rows (pageMatchingRows), not a guessed multiple of the broader
-    // SQL candidates.
-    const observationStatement = this.db.prepare(isFolder ? sql : `${sql} LIMIT ? OFFSET ?`);
-    if (!isFolder) params.push(limit, offset);
+    const columns = isFolder ? OBSERVATION_FILE_EVIDENCE : 'o.*, o.discovery_tokens';
+    const { sql, params } = this.fileObservationQuery(filePath, options, columns);
     const observations = (isFolder
-      ? pageMatchingRows<ObservationSearchResult & { metadata?: unknown }>(
-          observationStatement,
-          params,
-          obs => this.hasDirectChildFile(obs, filePath),
-          { limit, offset },
+      ? this.folderPage<ObservationFileEvidence<bigint>, ObservationSearchResult>(
+          'observations', sql, params, row => this.hasDirectChildFile(row, filePath), { limit, offset },
         )
-      : observationStatement.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>
+      : this.db.prepare(`${sql} LIMIT ? OFFSET ?`).all(...params, limit, offset) as ObservationSearchResult[]
     ).map(row => SessionSearch.projectObservationRow(row));
 
     return { observations, sessions: this.findFileSessions(filePath, options) };
@@ -1626,24 +1639,18 @@ export class SessionSearch {
     sessionParams.push(...pathPatterns, ...pathPatterns);
 
     const sessionsSql = `
-      SELECT s.*, s.discovery_tokens
+      SELECT ${isFolder ? 's.id, s.files_read, s.files_edited' : 's.*, s.discovery_tokens'}
       FROM session_summaries s
       WHERE ${baseConditions.join(' AND ')}
       ORDER BY ${asMs('s.created_at_epoch')} ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}, s.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}
       ${paginationSql}
     `;
 
-    if (!isFolder) sessionParams.push(limit, offset);
-
-    const sessionStatement = this.db.prepare(sessionsSql);
     return isFolder
-      ? pageMatchingRows<SessionSummarySearchResult>(
-          sessionStatement,
-          sessionParams,
-          row => this.hasDirectChildFileSession(row, filePath),
-          { limit, offset },
+      ? this.folderPage<SummaryFileEvidence, SessionSummarySearchResult>(
+          'session_summaries', sessionsSql, sessionParams, row => this.hasDirectChildFileSession(row, filePath), { limit, offset },
         )
-      : sessionStatement.all(...sessionParams) as SessionSummarySearchResult[];
+      : this.db.prepare(sessionsSql).all(...sessionParams, limit, offset) as SessionSummarySearchResult[];
   }
 
   findByType(
