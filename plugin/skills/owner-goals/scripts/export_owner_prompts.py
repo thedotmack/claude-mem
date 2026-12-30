@@ -95,6 +95,20 @@ def normalize(text):
     return re.sub(r"[\W_]+", " ", text.lower()).strip()
 
 
+def json_strings(text):
+    """Every complete string in a JSON text, decoded (the same rule as addJsonStringText in
+    src/services/prompt-import/readers.ts). The content of a decoded string is never decoded again."""
+    decoder = json.JSONDecoder(strict=False)
+    start = text.find('"')
+    while start != -1:
+        try:
+            value, end = decoder.raw_decode(text, start)
+        except ValueError:
+            return
+        yield value
+        start = text.find('"', end)
+
+
 def codex_fork_id(meta):
     """The rollout's own thread id when it starts with history copied from the thread it was forked from
     (the same rule as codexForkThreadId in src/services/prompt-import/readers.ts), else None."""
@@ -172,8 +186,15 @@ def read_owner_typed_prompts(cutoff_seconds):
 
 
 def read_agent_authored_text(cutoff_seconds):
-    """(epoch, normalized text) for everything an agent wrote: assistant text, tool inputs, Codex function calls."""
+    """(epoch, normalized text) for everything an agent wrote: assistant text, tool inputs, Codex function calls.
+    JSON tool inputs count as stored and, one by one, as the strings they hold."""
     chunks = []
+
+    def add_json_strings(timestamp, text):
+        for value in map(normalize, json_strings(text)):
+            if len(value) >= FINGERPRINT_LENGTH:  # a shorter one cannot hold a fingerprint
+                chunks.append((iso_to_epoch(timestamp), value))
+
     claude_paths = (recent_files(os.path.join(CLAUDE_PROJECTS, "*", "*.jsonl"), cutoff_seconds)
                     + recent_files(os.path.join(CLAUDE_PROJECTS, "*", "*", "subagents", "*.jsonl"), cutoff_seconds))
     for path in claude_paths:
@@ -186,13 +207,14 @@ def read_agent_authored_text(cutoff_seconds):
                 continue
             pieces = []
             for block in record.get("message", {}).get("content") or []:
-                if not isinstance(block, dict):
+                if not isinstance(block, dict) or not record.get("timestamp"):
                     continue
                 if block.get("type") == "text":
                     pieces.append(block.get("text", ""))
                 elif block.get("type") == "tool_use":
-                    pieces.append(json.dumps(block.get("input", {}), ensure_ascii=False).replace("\\n", "\n").replace('\\"', '"'))
-            if pieces and record.get("timestamp"):
+                    pieces.append(json.dumps(block.get("input", {}), ensure_ascii=False))
+                    add_json_strings(record["timestamp"], pieces[-1])
+            if pieces:
                 chunks.append((iso_to_epoch(record["timestamp"]), normalize(" ".join(pieces))))
     for path in recent_files(CODEX_SESSION_FILES, cutoff_seconds):
         for line in open(path, encoding="utf-8", errors="ignore"):
@@ -206,7 +228,9 @@ def read_agent_authored_text(cutoff_seconds):
             if payload.get("type") == "message" and payload.get("role") == "assistant":
                 text = " ".join(c.get("text", "") for c in payload.get("content") or [] if isinstance(c, dict))
             elif payload.get("type") in ("function_call", "custom_tool_call"):
-                text = str(payload.get("arguments") or payload.get("input") or "").replace("\\n", "\n").replace('\\"', '"')
+                text = str(payload.get("arguments") or payload.get("input") or "")
+                if payload["type"] == "function_call":  # a custom tool's input is plain text, not JSON
+                    add_json_strings(record["timestamp"], text)
             else:
                 continue
             chunks.append((iso_to_epoch(record["timestamp"]), normalize(text)))
