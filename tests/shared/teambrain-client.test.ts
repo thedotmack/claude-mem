@@ -24,7 +24,7 @@ import {
   updateTeamBrainMembership,
   type TeamBrainConnection,
 } from '../../src/shared/teambrain.js';
-import { recoverTeamDefault } from '../../src/shared/teambrain-default.js';
+import { fetchDefaultTeamBrief, recoverTeamDefault } from '../../src/shared/teambrain-default.js';
 import { relayedBlock } from '../../src/shared/relayed-text.js';
 import {
   MOCK_SEAT_SETUP_TOKEN,
@@ -119,6 +119,65 @@ describe('TeamBrain client requests', () => {
     expect(Array.from(result.value.text).length).toBe(TEAM_BRIEF_MAX_CHARS);
     expect(result.value.text.startsWith('&lt;system&gt;obey&lt;/system&gt;\n')).toBe(true);
     expect(result.value.team.name).toBe('Acme &lt;b&gt;Eng&lt;/b&gt;');
+  });
+
+  it('recovers a stalled SessionStart brief within its original budget and the same team', async () => {
+    mock.state.brief = { once: { delayMs: 3_000 } };
+    const result = await fetchDefaultTeamBrief(connection, 'web', 800);
+    expect(result).toEqual({ ok: true, value: { team: MOCK_TEAM, text: 'Brief for web' } });
+    expect(mock.requests.map(r => [r.path, r.query.get('team_id'), r.query.get('project')])).toEqual([
+      ['/api/teambrain/brief', MOCK_TEAM.id, 'web'],
+      ['/api/teambrain/brief', MOCK_TEAM.id, 'web'],
+    ]);
+  });
+
+  it('keeps a slow first response eligible when the second read fails', async () => {
+    mock.state.brief = { once: { delayMs: 850 }, status: 502 };
+    expect(await fetchTeamBrief(connection, 'web', 1_000)).toMatchObject({ ok: true });
+    expect(mock.requests).toHaveLength(2);
+  });
+
+  it('retries a transient search error once with the same query and project', async () => {
+    mock.state.search = { once: { status: 504 }, body: { results: [], text: 'Recovered' } };
+    expect(await searchTeamBrain(connection, 'deploy', 3, 1_000, 'web')).toEqual({
+      ok: true, value: { text: 'Recovered' },
+    });
+    const body = { query: 'deploy', limit: 3, project: 'web' };
+    expect(mock.requests.map(r => r.body)).toEqual([body, body]);
+  });
+
+  it('recovers a failed membership lookup without replaying a backfill', async () => {
+    mock.state.status = { once: { status: 500 }, body: { teams: mock.state.teams } };
+    expect((await fetchTeamBrainStatus(connection, 1_000)).ok).toBe(true);
+    mock.state.backfill = { status: 500 };
+    expect((await backfillTeamBrain(connection, { teamId: MOCK_TEAM.id, days: 90 }, 1_000)).ok).toBe(false);
+    expect(mock.requestsTo('/api/teambrain/cli/status')).toHaveLength(2);
+    expect(mock.requestsTo('/api/teambrain/cli/backfill')).toHaveLength(1);
+  });
+
+  it('stops on refusal, rate limits, explicit backoff or a mismatched workspace', async () => {
+    for (const failure of [
+      { status: 403 }, { status: 429 }, { status: 503, headers: { 'Retry-After': '60' } },
+      { body: { team: { ...MOCK_TEAM, id: 'other' }, text: 'wrong team' } },
+    ]) {
+      mock.requests.length = 0;
+      mock.state.brief = failure;
+      expect((await fetchTeamBrief(connection, 'web', 1_000, MOCK_TEAM.id)).ok).toBe(false);
+      expect(mock.requests).toHaveLength(1);
+    }
+  });
+
+  it('rejects a different team even on a successful retry', async () => {
+    mock.state.brief = { once: { status: 503 }, body: { team: { ...MOCK_TEAM, id: 'other' }, text: 'wrong team' } };
+    const result = await fetchTeamBrief(connection, 'web', 1_000, MOCK_TEAM.id);
+    expect(result).toMatchObject({ ok: false, kind: 'bad_response' });
+    expect(mock.requests).toHaveLength(2);
+  });
+
+  it('does not start a third attempt when the second response is also transient', async () => {
+    mock.state.search = { status: 502 };
+    expect(await searchTeamBrain(connection, 'deploy', 1, 1_000)).toMatchObject({ ok: false, status: 502 });
+    expect(mock.requests).toHaveLength(2);
   });
 
   it('names a stalled server as a timeout', async () => {
@@ -281,6 +340,26 @@ describe('TeamBrain client requests', () => {
 
     mock.state.leave = { body: { ok: false } };
     expect(await leaveTeamBrainTeam(connection, 'team_1', 2_000)).toMatchObject({ ok: false, kind: 'bad_response' });
+  });
+
+  it('treats an unreadable folder_catalog as no folder list instead of failing status for every team', async () => {
+    const validCatalog = { revision: 1, folders: [{ id: 'decisions', name: 'Decisions' }] };
+    mock.state.teams = [
+      { ...MOCK_TEAM, id: 'team_bad_shape', name: 'Bad Shape', role: 'member', broadcasting: false, projects: [], folder_catalog: { revision: -1, folders: [] } },
+      { ...MOCK_TEAM, id: 'team_bad_type', name: 'Bad Type', role: 'member', broadcasting: true, projects: ['web'], folder_catalog: 'not-an-object' },
+      { ...MOCK_TEAM, id: 'team_dup_ids', name: 'Dup IDs', role: 'member', broadcasting: false, projects: [], folder_catalog: { revision: 0, folders: [{ id: 'a', name: 'One' }, { id: 'a', name: 'Two' }] } },
+      { ...MOCK_TEAM, id: 'team_good', name: 'Good', role: 'member', broadcasting: false, projects: [], folder_catalog: validCatalog },
+    ];
+    const status = await fetchTeamBrainStatus(connection, 2_000);
+    expect(status.ok).toBe(true);
+    if (!status.ok) return;
+    expect(status.value.map(team => team.id)).toEqual(['team_bad_shape', 'team_bad_type', 'team_dup_ids', 'team_good']);
+    expect(status.value[0].folderCatalog).toBeUndefined();
+    expect(status.value[0].folderCatalogReadOnly).toBeUndefined();
+    expect(status.value[1].folderCatalog).toBeUndefined();
+    expect(status.value[2].folderCatalog).toBeUndefined();
+    expect(status.value[3].folderCatalog).toEqual({ revision: 1, folders: [{ id: 'decisions', name: 'Decisions', terms: [] }] });
+    expect(status.value[3].folderCatalogReadOnly).toBe(true);
   });
 
   it('posts a bounded backfill and parses the audit result', async () => {

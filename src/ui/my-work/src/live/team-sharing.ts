@@ -19,9 +19,12 @@ export interface SharingDraft {
 
 export function draftOf(sharing: JoinedSharing): SharingDraft {
   const context = sharing.context
+  const initialProjects = sharing.projects === null
+    ? null
+    : (sharing.projects.length > 0 ? sharing.projects : (sharing.suggestedProjects ?? []))
   return {
-    allFolders: sharing.projects === null,
-    folders: new Set(sharing.projects ?? []),
+    allFolders: initialProjects === null,
+    folders: new Set(initialProjects ?? []),
     apps: new Map(sharing.apps.flatMap((app) => app.choice === null ? [] : [[app.key, app.choice === 'included'] as const])),
     context: new Map(sharing.folders.map(({ key }) => [key, {
       files: context?.folderFiles.includes(key) ?? false,
@@ -79,8 +82,8 @@ export function partitionFolders(
 
 /** Newly chosen folders with no notes on this computer, visible or not. One the team already gets may live on another computer. */
 export const newlyChosenEmptyFolders = (sharing: JoinedSharing, draft: SharingDraft): TeamSharingFolder[] =>
-  draft.allFolders ? [] : sharedFoldersOf(sharing, draft).filter(({ key, observationCount }) =>
-    observationCount === 0 && !(sharing.projects?.includes(key) ?? true))
+  draft.allFolders ? [] : sharedFoldersOf(sharing, draft).filter(({ key, project, observationCount }) =>
+    project === undefined && observationCount === 0 && !(sharing.projects?.includes(key) ?? true))
 
 /** Separate suggested developer tools from general tools and personal apps (excluded by default). */
 export function partitionAppsByCategory(apps: readonly TeamSharingApp[]): {
@@ -109,7 +112,9 @@ export function changeOf(sharing: JoinedSharing, draft: SharingDraft): TeamShari
   for (const app of appsByUse(sharing, draft).used) apps[app.key] = draft.apps.get(app.key) ?? false
   return {
     teamId: sharing.team.id,
-    projects: draft.allFolders ? null : sharedFoldersOf(sharing, draft).map(({ label }) => label),
+    // Always submit the canonical project identifier (never the display-only label,
+    // which an admin can rename in a shared folder catalog).
+    projects: draft.allFolders ? null : sharedFoldersOf(sharing, draft).map((folder) => folder.project ?? folder.key),
     apps,
     // Each shared folder's context is answered by saving the page; a worker that does not ask leaves it out.
     ...(sharing.context ? {

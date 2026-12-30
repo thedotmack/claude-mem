@@ -9,6 +9,7 @@ import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsMana
 import { DATA_DIR, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { getProjectContext } from '../../../../utils/project-name.js';
 import { logger } from '../../../../utils/logger.js';
+import { redactJsonStrings } from '../../../../utils/redaction.js';
 import type { WorkStateFields } from '../../../sqlite/work-state.js';
 import { isMyRulesList } from '../../../work-view/my-rules.mjs';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
@@ -81,7 +82,10 @@ export class WorkStateRoutes extends BaseRouteHandler {
       res.status(403).json({ error: 'Work-state writes from a different localhost origin are not allowed' });
       return;
     }
-    const { cwd, list, fields } = req.body as z.infer<typeof workStateWriteSchema>;
+    const { cwd, list, fields: writtenFields } = req.body as z.infer<typeof workStateWriteSchema>;
+    // Redacted before anything reads them: the write guard, the stored row, which
+    // syncs and is shown at every SessionStart, and the reply all see this copy.
+    const fields = redactJsonStrings(writtenFields);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
 
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);

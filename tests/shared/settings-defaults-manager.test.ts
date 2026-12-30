@@ -8,6 +8,11 @@ import { getDefaultServerPort, getDefaultWorkerPort } from '../../src/shared/ins
 import { readFlatSettings } from '../../src/npx-cli/utils/settings.js';
 import { isTranscriptArchiveEnabled } from '../../src/shared/archived-turn.js';
 import { SETTING_KEYS } from '../../src/shared/settings-schema.js';
+import { shouldSkipAgentObservation } from '../../src/shared/should-skip-agent-observation.js';
+import { isShellCommandSkipped } from '../../src/shared/shell-command-skip.js';
+import { loadRedactionConfig } from '../../src/utils/redaction.js';
+import { buildWorkerOriginPolicy } from '../../src/services/worker/http/origin-policy.js';
+import { filterToActiveModeIds } from '../../src/services/context/ContextConfigLoader.js';
 import { defaultLiveObserverHandoffTimeoutMs } from '../../src/shared/live-observer-handoff.js';
 
 /** Run `run` and collect every console.warn line it printed (the migration log channel). */
@@ -420,6 +425,54 @@ describe('SettingsDefaultsManager', () => {
           const result = SettingsDefaultsManager.loadFromFile(settingsPath);
 
           expect(result.CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+        });
+      });
+
+      // The readers of these settings split text, so a list has to reach them as text.
+      describe('list settings saved as a JSON list', () => {
+        const load = (saved: Record<string, unknown>) => {
+          writeFileSync(settingsPath, JSON.stringify(saved));
+          return SettingsDefaultsManager.loadFromFile(settingsPath);
+        };
+
+        it('skips the listed subagent types', () => {
+          const settings = load({ CLAUDE_MEM_SKIP_AGENT_TYPES: ['Explore', 'Plan'] });
+          expect(shouldSkipAgentObservation('agent-1', 'Plan', settings).skip).toBe(true);
+          expect(shouldSkipAgentObservation('agent-1', 'reviewer', settings).skip).toBe(false);
+        });
+
+        it('skips a shell command that matches any of the listed patterns', () => {
+          const settings = load({ CLAUDE_MEM_SKIP_BASH_PATTERNS: ['^git (status|log)\\b', '^ls{1,2}$', ''] });
+          const skipped = (command: string) => isShellCommandSkipped('Bash', { command }, settings);
+          expect(['git status', 'ls', 'npm test', 'cat ls'].map(skipped)).toEqual([true, true, false, false]);
+        });
+
+        it('leaves only the listed built-in secret patterns off', () => {
+          const config = loadRedactionConfig({ ...load({ CLAUDE_MEM_REDACT_DISABLED_BUILTINS: ['jwt', 'slack_token'] }) });
+          expect(config).toMatchObject({ enabled: true, disabledBuiltinPatterns: ['jwt', 'slack_token'] });
+        });
+
+        it('allows the listed browser origins', () => {
+          const settings = load({ CLAUDE_MEM_ALLOWED_ORIGINS: ['https://a.example.com/', 'https://b.example.com'] });
+          expect(buildWorkerOriginPolicy(settings).allowedOrigins).toEqual(['https://a.example.com', 'https://b.example.com']);
+        });
+
+        it('keeps the listed observation types in the session-start context', () => {
+          const settings = load({ CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES: ['bugfix', 'decision'] });
+          const kept = filterToActiveModeIds('CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES',
+            settings.CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES, ['bugfix', 'feature', 'decision']);
+          expect([...kept]).toEqual(['bugfix', 'decision']);
+        });
+
+        it('reads an empty list as an empty setting and leaves the file as it was written', () => {
+          const saved = { CLAUDE_MEM_SKIP_BASH_PATTERNS: [], CLAUDE_MEM_ALLOWED_ORIGINS: [] };
+          expect(load(saved)).toMatchObject({ CLAUDE_MEM_SKIP_BASH_PATTERNS: '', CLAUDE_MEM_ALLOWED_ORIGINS: '' });
+          expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toEqual(saved);
+        });
+
+        it('leaves a list alone when its reader takes a JSON list itself', () => {
+          const saved = { CLAUDE_MEM_REDACT_CUSTOM_PATTERNS: [{ name: 'x', regex: 'x+' }], CLAUDE_MEM_FOLDER_MD_EXCLUDE: ['/a,b'] };
+          expect(load(saved)).toMatchObject(saved);
         });
       });
     });

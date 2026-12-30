@@ -59,7 +59,12 @@ export interface TeamSharingApp {
 export interface TeamSharingFolder {
   /** Matches TeamSharingApp.projects. */
   key: string;
+  /** Display-only label shown in the UI. Never submitted as the shared project identifier. */
   label: string;
+  /** Canonical project identifier submitted to POST /api/teambrain/sharing (e.g. `tb-...` key or local project name). */
+  project?: string;
+  /** True for shared team catalog folders (`tb-...` keys) so members can tell them apart from local repos with the same name. */
+  teamFolder?: boolean;
   observationCount?: number;
   lastObservedAt?: number | null;
   isTempOrFixture?: boolean;
@@ -94,12 +99,17 @@ export type TeamSharing =
     teams?: SharingTeam[];
     /** Keys of the folders this team gets; null is every folder, including new ones. */
     projects: string[] | null;
+    /** Starter folder keys pre-selected in the form draft until the member saves. */
+    suggestedProjects?: string[];
     folders: TeamSharingFolder[];
     apps: TeamSharingApp[];
     /** Absent from a worker that predates the context questions. */
     context?: TeamSharingContext;
     /** Direct link to this team's workspace sharing screen on cmem.ai / teambrain.dev. */
     workspaceUrl?: string;
+    catalog?: import('./team-folder-catalog.js').FolderCatalog;
+    canEditFolders?: boolean;
+    guardrails?: { projects: string[]; repositories: string[] };
   };
 
 export interface TeamSharingChange {

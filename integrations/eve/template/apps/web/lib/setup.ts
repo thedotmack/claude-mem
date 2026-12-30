@@ -63,13 +63,17 @@ function createSetupStatus({
   const fullEnvironmentReady = databaseConfigured && vercelAuthReady && rateLimitReady;
   const passwordReady = isPasswordConfigured();
   const localDevReady = isLocalDevelopment();
-  const connectionsAvailable = localDevReady || CONNECTION_ENV_KEYS.some(hasEnv);
+  const atomicMailAvailable =
+    fullEnvironmentReady && databaseReady && hasEnv("ATOMICMAIL_CONNECTOR");
+  const connectionsAvailable =
+    localDevReady || atomicMailAvailable || CONNECTION_ENV_KEYS.some(hasEnv);
 
   if (fullEnvironmentReady) {
     return {
       appReady: databaseReady,
       authMode: "vercel",
       authReady: vercelAuthReady,
+      atomicMailAvailable,
       connectionsAvailable,
       databaseConfigured,
       databaseReady,
@@ -85,6 +89,7 @@ function createSetupStatus({
       appReady: true,
       authMode: passwordReady ? "password" : "local-dev",
       authReady: true,
+      atomicMailAvailable,
       connectionsAvailable,
       databaseConfigured,
       databaseReady,
@@ -99,6 +104,7 @@ function createSetupStatus({
     appReady: false,
     authMode: "unconfigured",
     authReady: false,
+    atomicMailAvailable,
     connectionsAvailable,
     databaseConfigured,
     databaseReady,

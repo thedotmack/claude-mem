@@ -82,6 +82,7 @@ interface Session {
   excluded: boolean;
   queue: Promise<void>;
   lastAssistant: string;
+  replyFinished: boolean;
   needsSummary: boolean;
   entryId?: string;
   initialized: boolean;
@@ -271,7 +272,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     if (!id || !ctx.cwd) { current = undefined; return; }
     const session: Session = {
       id, cwd: ctx.cwd, anchored: false, excluded: false,
-      queue: Promise.resolve(), lastAssistant: '', needsSummary: false, initialized: false,
+      queue: Promise.resolve(), lastAssistant: '', replyFinished: false, needsSummary: false, initialized: false,
       pendingToolHints: new Map(), capturedToolResults: new Set(),
     };
     current = session;
@@ -494,8 +495,11 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     if (message?.role === 'assistant') {
       // An interrupted reply has no text; keep the last text the turn produced.
       session.lastAssistant = extractTextContent(message.content) || session.lastAssistant;
+      session.replyFinished = message.stopReason === 'stop';
       return;
     }
+    // Pi delivers a queued message in the same run, with no agent_end after the reply before it.
+    if (message?.role === 'user' && session.replyFinished) return summarize(event, ctx);
     if (message?.role !== 'toolResult' || message.isError !== true) return;
     if (!message.toolName || message.toolName.startsWith('mem_')) return;
     const toolCallId = normalizeToolCallId(message.toolCallId);

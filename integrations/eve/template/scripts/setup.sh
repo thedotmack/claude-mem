@@ -221,7 +221,7 @@ setup_optional_mcp_connector() {
       fi
       ;;
     *)
-      echo "  Skipped. The app falls back to a connector named \"$connector_name\" if $env_key is unset."
+      echo "  Skipped $label setup."
       ;;
   esac
 }
@@ -260,6 +260,7 @@ setup_optional_slack_connector
 setup_optional_mcp_connector "Notion" NOTION_CONNECTOR mcp.notion.com notion
 setup_optional_mcp_connector "Linear" LINEAR_CONNECTOR https://mcp.linear.app/mcp linear
 setup_optional_mcp_connector "Sentry" SENTRY_CONNECTOR https://mcp.sentry.dev/mcp sentry
+setup_optional_mcp_connector "Atomic Mail (read-only, requires Vercel sign-in)" ATOMICMAIL_CONNECTOR https://mcp.atomicmail.ai/mcp atomicmail
 
 # --- 7. Pull environment variables locally ----------------------------------
 step "Pulling environment variables to .env.local"

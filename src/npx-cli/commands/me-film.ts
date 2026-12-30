@@ -13,6 +13,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { join } from 'node:path';
 import { FILM_ID, FILMS, ignoreInGit } from '../../services/personal-ai/folder.js';
 import { DATA_DIR } from '../../shared/paths.js';
+import { commandInvocation } from '../../shared/spawn.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { findBunExecutablePath } from '../install/tool-path.js';
 import { npmPackagePluginDirectory } from '../utils/paths.js';
@@ -42,8 +43,13 @@ const plainEnv = (): NodeJS.ProcessEnv => Object.fromEntries(PLAIN_ENV.flatMap(n
 function runBun(args: string[], { cwd, tools }: { cwd: string; tools: string }, { network = false } = {}): Promise<number> {
   const bun = findBunExecutablePath();
   if (!bun) return Promise.reject(new Error('Bun is missing. Run npx claude-mem install, then try again.'));
+  // npm's Bun is a bun.cmd shim on Windows, which spawn cannot start by itself.
+  const invocation = commandInvocation(bun, args);
   return new Promise((done, failed) => {
-    const child = spawn(bun, args, { cwd, stdio: 'inherit', windowsHide: true, env: sanitizeEnv({ ...(network ? process.env : plainEnv()), FILM_TOOLS: tools }) });
+    const child = spawn(invocation.command, invocation.args, {
+      cwd, stdio: 'inherit', windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      env: sanitizeEnv({ ...(network ? process.env : plainEnv()), FILM_TOOLS: tools }),
+    });
     child.on('error', failed);
     child.on('exit', code => done(code ?? 1));
   });

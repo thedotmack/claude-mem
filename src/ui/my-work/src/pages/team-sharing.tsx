@@ -5,6 +5,7 @@
 // itself: the team brief at session start, and CLAUDE.md files of recent work. Nothing changes until Save.
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ExternalLinkIcon } from 'lucide-react'
+import { TeamFolderEditor } from './team-folder-editor'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -131,11 +132,24 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
   }
   const { draft, dirty, saving, save } = form
   const sharedBeforeChoosing = !sharing.chosen && (sharing.projects === null || sharing.projects.length > 0)
+  const [editing, setEditing] = useState(false)
+  const catalog = sharing.canEditFolders && sharing.catalog
+  if (editing && catalog) {
+    return (
+      <div className="flex flex-col gap-4">
+        <Button className="self-start" variant="outline" onClick={() => setEditing(false)}>{t('Cancel')}</Button>
+        <TeamFolderEditor team={sharing.team} catalog={catalog} onSaved={() => window.location.reload()} />
+      </div>
+    )
+  }
   return (
     <div className="flex flex-col gap-6">
       <WorkspacePicker teams={sharing.teams} current={sharing.team.id} disabled={saving} dirty={dirty} />
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="min-w-0 flex-1">{interpolate(t('Choose what {team} sees from this computer. You can change this anytime.'), team)}</p>
+        <div className="min-w-0 flex-1 space-y-1">
+          <p>{interpolate(t('Choose what {team} sees from this computer. You can change this anytime.'), team)}</p>
+          <p className="text-sm text-muted-foreground">{interpolate(t('When you share with {team}, owners and admins can see your Cloud Sync status and last sync time.'), team)}</p>
+        </div>
         {sharing.workspaceUrl && (
           <a
             href={sharing.workspaceUrl}
@@ -153,6 +167,21 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
           <AlertDescription>{interpolate(t('You already share folders with {team}, including memories from every app used in them. Save to keep out the apps you don’t include.'), team)}</AlertDescription>
         </Alert>
       )}
+      {catalog && (
+        <Button className="self-start" variant="outline" disabled={saving} onClick={() => {
+          if (!dirty || window.confirm(t('Discard unsaved sharing changes and manage team folders?'))) setEditing(true)
+        }}>{t('Manage team folders')}</Button>
+      )}
+      <Panel title={t('Give Guardrails')}>
+        <p className="text-sm">{t('Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.')}</p>
+        {sharing.guardrails && (sharing.guardrails.projects.length || sharing.guardrails.repositories.length) ? (
+          <div className="mt-3 space-y-2 text-sm">
+            {sharing.guardrails.projects.length > 0 && <p className="break-words">{interpolate(t('Allowed projects: {sources}'), { sources: sharing.guardrails.projects.join(', ') })}</p>}
+            {sharing.guardrails.repositories.length > 0 && <p className="break-all">{interpolate(t('Allowed repositories: {sources}'), { sources: sharing.guardrails.repositories.join(', ') })}</p>}
+            {sharing.guardrails.projects.length > 0 && sharing.guardrails.repositories.length > 0 && <p>{t('Both filters must match.')}</p>}
+          </div>
+        ) : <p className="mt-2 text-sm text-muted-foreground">{t('Automatic filing is paused.')}</p>}
+      </Panel>
       <Folders sharing={sharing} draft={draft} onChange={change} />
       <FolderContext sharing={sharing} draft={draft} onChange={(key, answer) => change((current) => ({ context: new Map(current.context).set(key, answer) }))} />
       <Apps sharing={sharing} draft={draft} onChange={(key, included) => change((current) => ({ apps: new Map(current.apps).set(key, included) }))} />
@@ -195,7 +224,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
   const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [showAll, setShowAll] = useState(false)
-  const [initialSelected] = useState(() => new Set(sharing.projects ?? []))
+  const [initialSelected] = useState(() => new Set(sharing.projects?.length ? sharing.projects : (sharing.suggestedProjects ?? [])))
   const { shown, all, hiddenCount } = useMemo(
     () => partitionFolders(sharing.folders, initialSelected, search, FOLDERS_SHOWN, draft.folders),
     [sharing.folders, initialSelected, search, draft.folders],
@@ -222,7 +251,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
               onChange={(event) => setSearch(event.target.value)}
             />
           </div>
-          {visible.map(({ key, label, observationCount, isTempOrFixture }) => (
+          {visible.map(({ key, label, observationCount, isTempOrFixture, teamFolder }) => (
             <SwitchRow
               key={key}
               title={label}
@@ -234,6 +263,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
               state={
                 <>
                   <SharedState shared={draft.folders.has(key)} words={[t('Shared folder'), t('Not a shared folder')]} />
+                  {teamFolder && <Badge variant="secondary">{t('Team folder')}</Badge>}
                   {isTempOrFixture && <Badge variant="secondary">{t('Temp / worktree')}</Badge>}
                 </>
               }
@@ -278,11 +308,14 @@ function FolderContext({ sharing, draft, onChange }: {
         {t('For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.')}
       </p>
       {everywhere && <p className="mb-2 text-sm text-muted-foreground">{t('CLAUDE.md files are on for every folder in your settings.')}</p>}
-      {shown.map(({ key, label }) => {
+      {shown.map(({ key, label, teamFolder }) => {
         const answer = draft.context.get(key) ?? { files: false, brief: true }
         return (
           <div key={key} className="flex min-h-14 flex-wrap items-center gap-x-6 gap-y-2 border-b border-border py-3 last:border-b-0">
-            <span className="min-w-0 flex-1 break-words">{label}</span>
+            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words">
+              <span>{label}</span>
+              {teamFolder && <Badge variant="secondary">{t('Team folder')}</Badge>}
+            </span>
             <Label className="flex items-center gap-2 font-normal">
               {t('Team brief')}
               <Switch aria-label={interpolate(t('Start sessions in {folder} with the team brief'), { folder: label })}

@@ -29,6 +29,7 @@ Important files:
 | `agent/connections/notion.ts`                    | Defines the Notion MCP connection through Vercel Connect.                                           |
 | `agent/connections/linear.ts`                    | Defines the Linear MCP connection through Vercel Connect.                                           |
 | `agent/connections/sentry.ts`                    | Defines the Sentry MCP connection through Vercel Connect.                                           |
+| `agent/connections/atomicmail.ts`                | Offers read-only email search to individually signed-in web users when configured.                 |
 | `agent/instructions.md`                          | Defines the agent's behavior and long-term-memory rules.                                            |
 | `agent/memory/claude-mem.ts`                     | Connects the owner's claude-mem memory and limits it to the owner.                                  |
 | `vercel.ts`                                      | Composes the peer Next.js and eve services for Vercel.                                              |
@@ -483,23 +484,13 @@ settlement events or abandons the session locally.
 The composer footer contains `ComposerFooterControls`, which renders
 `IntegrationsMenu`.
 
-Right now the only user-visible connection toggle is Notion. The toggle state is
-kept in `AgentChatShell` as:
+The menu has toggles for Notion, Linear, and Sentry. Atomic Mail starts off
+and appears only when the project has an `ATOMICMAIL_CONNECTOR` and is ready
+for individual Vercel sign-in. Each user's OAuth grant belongs to that user.
 
-```ts
-enabledConnections = { notion: true };
-```
-
-When a message is sent, the app passes a natural-language `clientContext` to
-eve:
-
-```ts
-createConnectionClientContext(enabledConnections);
-```
-
-If a connection is enabled, the context tells eve which of Notion, Linear, and
-Sentry the user enabled for this turn. Disabled connections are called out so
-the model does not use them unless the user enables them first.
+`AgentChatShell` keeps the selections. When a message is sent,
+`createConnectionClientContext` tells eve which available connections are
+enabled and which to skip for this turn.
 
 This toggle does not provision, create, or revoke a Vercel Connect connector. It
 only controls per-turn agent behavior.

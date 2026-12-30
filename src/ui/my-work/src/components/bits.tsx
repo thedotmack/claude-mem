@@ -10,11 +10,12 @@ import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { Req } from '@/spec/req'
-import { isSampleHref, SAMPLE_DEVICES, type AgentTool, type LiveState, type NextStepMissing, type Request, type Run } from '@/data'
+import { isSampleHref, SAMPLE_DEVICES, type LiveState, type NextStepMissing, type Request, type Run } from '@/data'
 import { agentById, deviceById, useStore, useWorkspace } from '@/store'
 import { nextStepShown, UNRECORDED_AGENT } from '@/live/to-work-model'
 import { agentRoleWords, deviceName } from '@/lib/agent-words'
 import { nextStepWords } from '@/live/next-step-words'
+import { AGENT_TOOL_NAME } from '../../../../shared/agent-platform.ts'
 import { AgentMark } from './brand'
 
 /** How many requests need the person, as words in a quiet pill (c-shell-focus-nav: was an orange dot). */
@@ -61,18 +62,6 @@ export function LocalTime({ iso, className, form = 'time' }: { iso: string; clas
  */
 export function RecordedTime({ iso, words, form = 'time', className }: { iso?: string | null; words: string; form?: 'time' | 'time-or-day'; className?: string }) {
   return iso ? <LocalTime iso={iso} form={form} className={className} /> : <span className={cn('tabular', className)}>{displayTime(words)}</span>
-}
-
-/**
- * The tool's own name, printed beside its mark where there is room (c-bits-agent-icon M, c-shell-brand M): nearly every
- * card carries the same mark, and on a phone the name was in a tooltip only. An agent on a platform we have no mark
- * for shows its own name instead.
- */
-const AGENT_TOOL_NAME: Record<AgentTool, string | null> = {
-  claude: 'Claude Code',
-  codex: 'Codex',
-  gemini: 'Gemini',
-  other: null,
 }
 
 /**

@@ -9,7 +9,7 @@ import {
 
 const sharing: JoinedSharing = {
   configured: true, chosen: true, team: { id: 'team_1', name: 'Acme' }, projects: ['web'],
-  folders: [{ key: 'web', label: 'Web' }, { key: 'api', label: 'api' }],
+  folders: [{ key: 'web', label: 'Web', project: 'Web' }, { key: 'api', label: 'api', project: 'api' }],
   apps: [
     { key: 'linear', label: 'Linear', projects: ['api', 'web'], accounts: [], local: false, choice: 'included' },
     { key: 'slack', label: 'Slack', projects: ['api'], accounts: [], local: false, choice: null },
@@ -34,6 +34,23 @@ test('saving leaves out what was shown and not included, and keeps an untouched 
   assert.deepEqual(changeOf(sharing, draft), { teamId: 'team_1', projects: ['Web', 'api'], apps: { linear: true, slack: false, figma: false } })
   assert.equal(changeOf(sharing, { ...draft, allFolders: true }).projects, null)
   assert.deepEqual(changeOf(sharing, { ...draft, folders: new Set() }).projects, [])
+})
+
+test('saving always submits canonical project keys and never admin-controlled display labels (prevents local-repo exfiltration)', () => {
+  const renamedCatalog: JoinedSharing = {
+    ...sharing,
+    projects: ['tb-0123456789abcdef-eu', 'tb-0123456789abcdef-decisions'],
+    folders: [
+      { key: 'tb-0123456789abcdef-eu', label: 'dotfiles', project: 'tb-0123456789abcdef-eu' },
+      // Even without explicit `project`, fall back to `key` and never `label`
+      { key: 'tb-0123456789abcdef-decisions', label: 'private-secrets' },
+      { key: 'dotfiles', label: 'dotfiles', project: 'dotfiles' },
+    ],
+  }
+  const change = changeOf(renamedCatalog, draftOf(renamedCatalog))
+  assert.deepEqual(change.projects, ['tb-0123456789abcdef-eu', 'tb-0123456789abcdef-decisions'])
+  assert.equal(change.projects?.includes('dotfiles'), false)
+  assert.equal(change.projects?.includes('private-secrets'), false)
 })
 
 test('saving answers the context of each shared folder, and only of those', () => {
@@ -92,6 +109,21 @@ test('a tucked folder found by search stays listed and warned about once the sea
   assert.equal(listed.hiddenCount, 1)
   assert.deepEqual(newlyChosenEmptyFolders(joined, draft).map((f) => f.key), ['empty'])
   assert.deepEqual(newlyChosenEmptyFolders(joined, { ...draft, allFolders: true }), [])
+})
+
+test('pre-picks suggested starter folders in the draft and saves their immutable project keys', () => {
+  const key = 'tb-0123456789abcdef-decisions'
+  const joined: JoinedSharing = {
+    ...sharing,
+    chosen: false,
+    projects: [],
+    suggestedProjects: [key],
+    folders: [{ key, label: 'Decisions', project: key, observationCount: 0 }, ...sharing.folders],
+  }
+  const draft = draftOf(joined)
+  assert.deepEqual([...draft.folders], [key])
+  assert.deepEqual(newlyChosenEmptyFolders(joined, draft), [])
+  assert.deepEqual(changeOf(joined, draft).projects, [key])
 })
 
 test('a gateway timeout retries the same explicit workspace, even when the default differs', async t => {

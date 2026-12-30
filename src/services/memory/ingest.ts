@@ -38,10 +38,12 @@ import { basename, dirname, isAbsolute, join, relative } from 'path';
 import { StringDecoder } from 'node:string_decoder';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
-import { CLAUDE_CONFIG_DIR } from '../../shared/paths.js';
+import { CLAUDE_CONFIG_DIR, USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { expandHome } from '../../shared/expand-home.js';
 import { cwdToDashed } from '../context/ObservationCompiler.js';
 import { getProjectContext } from '../../utils/project-name.js';
+import { isEncodedPathExcluded, isProjectExcluded } from '../../utils/project-filter.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { getRedactionConfig, redactSensitive } from '../../utils/redaction.js';
 import { TAG_NAMES, removeTagBlocks, stripMemoryTags } from '../../utils/tag-stripping.js';
@@ -294,6 +296,8 @@ export interface MemoryDirRef {
   cwd?: string;
   /** Project key — MUST match live capture's getProjectContext so recall merges. */
   project: string;
+  /** The project matches CLAUDE_MEM_EXCLUDED_PROJECTS: its notes are reported, never stored. */
+  excluded: boolean;
   /** Non-index topic files (the ingestable knowledge). */
   files: MemoryFileRef[];
   /** The MEMORY.md index, recorded for reporting but never ingested. */
@@ -309,6 +313,8 @@ export interface ScanOptions {
   all?: boolean;
   /** The directory every source must stay inside. Defaults to claudeProjectsDir(). */
   root?: string;
+  /** CLAUDE_MEM_EXCLUDED_PROJECTS patterns. Defaults to the configured value. */
+  excludedProjects?: unknown;
 }
 
 /** Read the first JSONL line that carries a `cwd` from a sibling transcript. */
@@ -379,13 +385,18 @@ function fallbackProject(cwd: string | undefined, encodedName: string): string {
   return segs.length ? segs[segs.length - 1] : encodedName;
 }
 
-async function readMemoryDir(memoryDir: string): Promise<MemoryDirRef> {
+async function readMemoryDir(memoryDir: string, excludedProjects: unknown): Promise<MemoryDirRef> {
   const projectDir = dirname(memoryDir);
   const encodedName = basename(projectDir);
   const cwd = await sniffCwd(projectDir);
   const project = fallbackProject(cwd, encodedName);
 
-  const ref: MemoryDirRef = { memoryDir, encodedName, cwd, project, files: [], unreadable: [], skipped: [] };
+  // Claude Code deletes old transcripts but keeps memory/, so an excluded
+  // project may have only its encoded folder name left to check.
+  const excluded = isProjectExcluded(project, excludedProjects)
+    || (cwd ? isProjectExcluded(cwd, excludedProjects) : isEncodedPathExcluded(encodedName, excludedProjects));
+
+  const ref: MemoryDirRef = { memoryDir, encodedName, cwd, project, excluded, files: [], unreadable: [], skipped: [] };
 
   for (const name of readdirSync(memoryDir)) {
     if (!name.endsWith(MD_EXT)) continue;
@@ -469,6 +480,8 @@ function hasMemorySubdir(dir: string): boolean {
  */
 export async function scanMemorySource(source: string, options: ScanOptions = {}): Promise<MemoryDirRef[]> {
   const { resolved, rootReal } = resolveSourceWithinRoot(source, options.root ?? claudeProjectsDir());
+  const excludedProjects = options.excludedProjects ?? process.env.CLAUDE_MEM_EXCLUDED_PROJECTS
+    ?? SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }).CLAUDE_MEM_EXCLUDED_PROJECTS;
 
   if (options.all) {
     const refs: MemoryDirRef[] = [];
@@ -481,12 +494,13 @@ export async function scanMemorySource(source: string, options: ScanOptions = {}
         continue;
       }
       try {
-        refs.push(await readMemoryDir(memoryDir));
+        refs.push(await readMemoryDir(memoryDir, excludedProjects));
       } catch (error: unknown) {
         refs.push({
           memoryDir,
           encodedName: name,
           project: name,
+          excluded: false,
           files: [],
           unreadable: [{ fileName: MEMORY_SUBDIR, reason: errorMessage(error) }],
           skipped: [],
@@ -506,7 +520,7 @@ export async function scanMemorySource(source: string, options: ScanOptions = {}
     throw new MemorySourceError(`memory ingest reads only Claude Code's projects directory; ${memoryDir} leads outside it`);
   }
   try {
-    return [await readMemoryDir(memoryDir)];
+    return [await readMemoryDir(memoryDir, excludedProjects)];
   } catch (error: unknown) {
     throw new MemorySourceError(`memory ingest source cannot be read: ${errorMessage(error)}`);
   }
@@ -514,6 +528,7 @@ export async function scanMemorySource(source: string, options: ScanOptions = {}
 
 /** Apply the same exclusions before counting a note or sending it to storage. */
 function memorySkipReason(ref: MemoryDirRef, file: MemoryFileRef, options: MemoryIngestOptions): string | undefined {
+  if (ref.excluded) return 'project-excluded';
   if (options.requireCwd && !ref.cwd) return 'cwd-unresolved';
   if (!file.body.trim()) return 'empty-body';
 }
@@ -525,6 +540,8 @@ export interface MemoryDirCounts {
   project: string;
   cwd?: string;
   cwdResolved: boolean;
+  /** Matches CLAUDE_MEM_EXCLUDED_PROJECTS, so none of its notes are stored. */
+  excluded: boolean;
   files: number;
   observations: number;
   indexSkipped: boolean;
@@ -565,6 +582,7 @@ export async function dryRunMemorySource(source: string, options: MemoryIngestOp
       project: ref.project,
       cwd: ref.cwd,
       cwdResolved: !!ref.cwd,
+      excluded: ref.excluded,
       files: ref.files.length,
       observations: notes.length,
       indexSkipped: !!ref.indexFile,
@@ -584,7 +602,7 @@ export async function dryRunMemorySource(source: string, options: MemoryIngestOp
       files: dirs.reduce((n, d) => n + d.files, 0),
       observations: dirs.reduce((n, d) => n + d.observations, 0),
       bytes: dirs.reduce((n, d) => n + d.bytes, 0),
-      cwdUnresolved: dirs.filter(d => !d.cwdResolved).length,
+      cwdUnresolved: dirs.filter(d => !d.cwdResolved && !d.excluded).length,
       unreadable: dirs.reduce((n, d) => n + d.unreadable, 0),
       skipped: dirs.reduce((n, d) => n + d.skipped, 0),
     },
@@ -609,7 +627,8 @@ export function formatMemoryDryRunReport(report: MemoryDryRunReport): string {
     const cwdTag = d.cwdResolved ? d.project : `${d.project} (cwd UNRESOLVED)`;
     lines.push(
       `${cwdTag}: ${d.files} files → ${d.observations} obs, ${proseBytes(d.bytes)}` +
-        (d.indexSkipped ? ', index skipped' : '')
+        (d.indexSkipped ? ', index skipped' : '') +
+        (d.excluded ? ', excluded by CLAUDE_MEM_EXCLUDED_PROJECTS' : '')
     );
   }
   lines.push('');
@@ -744,7 +763,7 @@ export async function ingestMemorySource(
   options: MemoryIngestOptions,
   deps: MemoryIngestDeps
 ): Promise<MemoryIngestReport> {
-  const refs = await scanMemorySource(source, { all: options.all, root: options.root });
+  const refs = await scanMemorySource(source, options);
 
   const report: MemoryIngestReport = {
     source: expandHome(source),
@@ -755,7 +774,7 @@ export async function ingestMemorySource(
     deduped: 0,
     skipped: 0,
     failed: 0,
-    cwdUnresolvedDirs: refs.filter(r => !r.cwd).length,
+    cwdUnresolvedDirs: refs.filter(r => !r.cwd && !r.excluded).length,
     files: [],
   };
 
