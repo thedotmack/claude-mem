@@ -472,7 +472,8 @@ describe('Endless Mode: one growing timeline, per protocol', () => {
       // The covered call's batch stored two observations: both are rows.
       observe(covered.id, 301, 304);
       observe(parallelA.id, 302);
-      const conversation = new Conversation(protocolCase).add(protocolCase.user(`${tag}: do it all`));
+      const prompt = protocolCase.user(`${tag}: do it all`);
+      const conversation = new Conversation(protocolCase).add(prompt);
       await sendAndSettle(protocolCase, conversation.body(), session);
       conversation
         .add(protocolCase.calls([skipped], true)).add(protocolCase.results([skipped]))
@@ -484,14 +485,14 @@ describe('Endless Mode: one growing timeline, per protocol', () => {
       const nextPrompt = protocolCase.user(`${tag}: next`);
       conversation.add(reply).add(nextPrompt);
       const turn2 = await sendAndSettle(protocolCase, conversation.body(), session);
-      // Turn 1 folds through the covered call; the parallel message (b has no observation) and the rest of the turn stay
+      // Turn 1 folds through the covered call; its prompt, the parallel message (b has no observation) and the rest stay
       // (Anthropic: with their thinking cut, as every turn start cuts the thinking before it).
       expect(timelineBlocksOf(protocolCase, turn2).slice(1, -1)).toEqual([blockOfRows(`U: ${tag}: do it all`, rowOf(301), rowOf(304))]);
       const thinkingCut = (items: unknown[]) => protocolCase.protocol !== 'anthropic' ? items : items.map(item => {
         const message = item as { role: string; content: unknown };
         return Array.isArray(message.content) ? { ...message, content: message.content.filter((block: { type: string }) => block.type !== 'thinking') } : item;
       });
-      expectTailIs(protocolCase, turn2, [...thinkingCut([...parallelItems, ...reply]), ...nextPrompt]);
+      expectTailIs(protocolCase, turn2, [...prompt, ...thinkingCut([...parallelItems, ...reply]), ...nextPrompt]);
       expectPairsWhole(protocolCase, conversation.body(), turn2);
 
       // b's observation arrives; the next turn start folds the rest of turn 1 and turn 2.
@@ -736,6 +737,101 @@ describe('Endless Mode: one growing timeline, per protocol', () => {
       const sent = await send(anthropicCase, conversation.body(), session);
       expect(timelineBlocksOf(anthropicCase, sent).at(-2)).toBe(blockOfRows('U: migrate the table', rowOf(801), 'U: STOP: never touch the migrations folder', rowOf(802), 'A: left it alone'));
     });
+
+    // A turn folded in part keeps its prompt raw: what stood beside it gets its rows when the turn folds further.
+    const projectNote = '<system-reminder>\nContents of /repo/CLAUDE.md:\n\nNever push to main.\n</system-reminder>';
+    const laterNote = '<system-reminder>\nThe deploy key is read only.\n</system-reminder>';
+    const occurrences = (sent: string, text: string) => sent.split(JSON.stringify(text).slice(1, -1)).length - 1;
+    /** A prompt with the project's instructions in front of it and a picture after it, in one message. */
+    function promptWithNotes(protocolCase: ProtocolCase, words: string, data: string): unknown[] {
+      const [message] = protocolCase.user(words) as Array<Record<string, unknown>>;
+      const partsKey = protocolCase.protocol === 'gemini' ? 'parts' : 'content';
+      const textPartOf = (text: string) => protocolCase.protocol === 'gemini' ? { text } : { type: protocolCase.protocol === 'openai-responses' ? 'input_text' : 'text', text };
+      const picture = JSON.parse(JSON.stringify(pictures[protocolCase.protocol]).replace('AAAA', data)) as unknown;
+      return [{ ...message, [partsKey]: [textPartOf(projectNote), textPartOf(words), picture] }];
+    }
+    /** A note in a message of its own between the prompt and the first call, as each agent sends one. */
+    const noteAfterPrompt: Record<WireProtocol, unknown> = {
+      anthropic: { role: 'system', content: laterNote },
+      'openai-chat': { role: 'user', content: laterNote },
+      'openai-responses': { type: 'message', role: 'user', content: [{ type: 'input_text', text: laterNote }] },
+      gemini: { role: 'user', parts: [{ text: laterNote }] },
+    };
+
+    for (const protocolCase of protocolCases) {
+      for (const reasoning of [false, true]) {
+        it(`${protocolCase.protocol}: the notes beside a prompt stay, once each, when its turn folds ${reasoning ? 'whole at once' : 'in part first'}`, async () => {
+          fetcherMode = 'table';
+          const tag = `notes-${protocolCase.protocol}-${reasoning}`;
+          const session = nextSession(tag);
+          const calls = ['a', 'b', 'c'].map(name => ({ id: `call_${tag}_${name}` }));
+          for (const [index, call] of calls.entries()) observe(call.id, 850 + index);
+          const conversation = new Conversation(protocolCase).add(promptWithNotes(protocolCase, 'fix the bug', 'AAAA')).add([noteAfterPrompt[protocolCase.protocol]]);
+          const sent = [await sendAndSettle(protocolCase, conversation.body(), session)];
+          for (const call of calls) {
+            conversation.add(protocolCase.calls([call], reasoning)).add(protocolCase.results([call]));
+            sent.push(await sendAndSettle(protocolCase, conversation.body(), session));
+          }
+          conversation.add(protocolCase.final('done', reasoning)).add(promptWithNotes(protocolCase, 'now push it', 'BBBB'));
+          sent.push(await send(protocolCase, conversation.body(), session));
+          expect(foldsOf(protocolCase.agentId, session).map(fold => fold.throughCallId)).toEqual(reasoning ? [null, null] : [null, calls[0].id, calls[1].id, null]);
+          // The second prompt brings the same instructions again: the timeline's copy and the raw one.
+          for (const body of sent) expect([occurrences(body, laterNote), occurrences(body, 'AAAA')]).toEqual([1, 1]);
+          expect(sent.map(body => occurrences(body, projectNote))).toEqual([1, 1, 1, 1, 2]);
+          for (let index = 1; index < sent.length; index++) expectGrowsOnlyAfterTimelineEnd(protocolCase.protocol, sent[index - 1], sent[index]);
+          const rows = foldsOf(protocolCase.agentId, session).flatMap(fold => fold.rows as string[]);
+          const promptRow = 'U: fix the bug\n[picture or file 1]';
+          // Responses reads the prompt and the note after it as one message, whose words' row follows its notes.
+          const asSent = protocolCase.protocol === 'openai-responses' ? [projectNote, laterNote, promptRow] : [projectNote, promptRow, laterNote];
+          expect(rows).toEqual(reasoning
+            ? [...asSent, rowOf(850), rowOf(851), rowOf(852), 'A: done']
+            : [promptRow, rowOf(850), rowOf(851), projectNote, laterNote, rowOf(852), 'A: done']);
+        });
+      }
+    }
+
+    // The observer skips the first turn's last call, so that turn folds further only with a later turn's work.
+    for (const reasoning of [false, true]) {
+      it(`anthropic: a turn ${reasoning ? 'whose user typed more while a tool ran waits, in order, and' : 'folded in part while current and completed later'} writes its notes and prompt once, and pictures keep their numbers`, async () => {
+        fetcherMode = 'table';
+        const tag = `skipped-last-${reasoning}`;
+        const session = nextSession(tag);
+        const [first, skipped, third, fourth] = ['a', 'b', 'c', 'd'].map(name => ({ id: `call_${tag}_${name}` }));
+        observe(first.id, 860);
+        observe(third.id, 861);
+        observe(fourth.id, 862);
+        const conversation = new Conversation(anthropicCase);
+        const sent: string[] = [];
+        const step = async (items: unknown[]) => sent.push(await sendAndSettle(anthropicCase, conversation.add(items).body(), session));
+        const toolStep = (call: Call) => step([...anthropicCase.calls([call], reasoning), ...anthropicCase.results([call])]);
+        await step(promptWithNotes(anthropicCase, 'fix the bug', 'AAAA'));
+        // Words typed while the first tool ran: no fold takes them out in front of the prompt that came before them.
+        const typed = 'leave the migrations alone';
+        if (reasoning) {
+          const [result] = anthropicCase.results([first]) as Array<{ content: unknown[] }>;
+          await step([...anthropicCase.calls([first], reasoning), { role: 'user', content: [...result.content, { type: 'text', text: typed }] }]);
+        } else {
+          await toolStep(first);
+        }
+        await toolStep(skipped);
+        await step([...anthropicCase.final('done', reasoning), ...promptWithNotes(anthropicCase, 'now look', 'BBBB')]);
+        await toolStep(third);
+        await toolStep(fourth);
+        await step([...anthropicCase.final('looked', reasoning), ...anthropicCase.user('thanks')]);
+        const last = sent.at(-1)!;
+        // Never without the instructions, also while the finished turn waits for its last call; the second prompt brings its own copy.
+        expect(sent.map(body => occurrences(body, projectNote))).toEqual([1, 1, 1, 2, 2, 2, 1]);
+        if (reasoning) for (const body of sent.slice(1)) expect(body.lastIndexOf('fix the bug')).toBeLessThan(body.indexOf(typed));
+        const rows = foldsOf(anthropicCase.agentId, session).flatMap(fold => fold.rows as string[]);
+        const [firstPrompt, secondPrompt] = ['U: fix the bug\n[picture or file 1]', 'U: now look\n[picture or file 2]'];
+        expect(rows).toEqual([
+          ...(reasoning ? [projectNote, firstPrompt, rowOf(860), `U: ${typed}`, 'A: done'] : [firstPrompt, rowOf(860), projectNote, 'A: done']),
+          secondPrompt, rowOf(861), rowOf(862), 'A: looked',
+        ]);
+        expect([occurrences(last, projectNote), occurrences(last, 'AAAA'), occurrences(last, 'BBBB')]).toEqual([1, 1, 1]);
+        expect(last).toContain('[picture or file 2, sent with the prompt of that name in the timeline]');
+      });
+    }
   });
 
   it('gemini: a turn whose calls have only position ids folds whole, never through one of them', async () => {

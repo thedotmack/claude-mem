@@ -262,11 +262,12 @@ function userMediaName(number: number): string {
 /**
  * What folding the request at `frontier` removes; a reason string when the
  * history does not allow it. Finished turns fold whole (foldedRowsOf says what
- * becomes a row);
- * the current turn keeps its prompt and folds only the run from its first
- * call through `throughCallId`'s result, which may hold only tool work,
- * reasoning, the model's text and the harness's notes inside the run. A run
- * keeps every call with its result. Nothing the parser skipped is ever
+ * becomes a row). A turn folded in part, finished since or not, keeps its
+ * prompt and the notes sent with it (their rows come when it folds whole), and
+ * folds only the run from its first call through `throughCallId`'s result,
+ * which may hold only tool work, reasoning, the model's text and the harness's
+ * notes inside the run: words typed since the prompt never go in front of it.
+ * A run keeps every call with its result. Nothing the parser skipped is ever
  * folded; a context item (a Codex developer note, compaction or web search)
  * stays, in order, in the tail.
  */
@@ -279,7 +280,7 @@ function foldRegionOf(
 ): FoldRegion | string {
   const latestTurn = turns[turns.length - 1];
   const removed = new Set<number>();
-  // Messages of the current turn's run: removed only under the strict rules.
+  // Messages of the run of a turn folded in part: removed only under the strict rules.
   let strictRun: { firstIndex: number; lastIndex: number } | null = null;
   if (frontier.turnOrdinal > latestTurn.ordinal) return `turn ${frontier.turnOrdinal} is not in the history`;
   for (const turn of turns) {
@@ -297,11 +298,11 @@ function foldRegionOf(
     const endLimit = turn === latestTurn ? latestAssistantIndex : turn.endIndex;
     if (resultIndex < 0 || resultIndex >= endLimit) return `call ${through.callId} has no result before the in-flight loop`;
     if (request.messages[resultIndex].role === 'assistant') return 'a run ends on a message that is not the model\'s';
-    const firstIndex = turn === latestTurn ? calls[0].messageIndex : turn.startIndex;
-    if (turn === latestTurn) strictRun = { firstIndex, lastIndex: resultIndex };
+    const firstIndex = calls[0].messageIndex;
+    strictRun = { firstIndex, lastIndex: resultIndex };
     for (let messageIndex = firstIndex; messageIndex <= resultIndex; messageIndex++) {
-      if (strictRun && request.messages[messageIndex].role === 'system' && !isHarnessNoteInsideRun(request, messageIndex, firstIndex, resultIndex)) {
-        return 'a system message inside the current turn\'s run is not a note about the run';
+      if (request.messages[messageIndex].role === 'system' && !isHarnessNoteInsideRun(request, messageIndex, firstIndex, resultIndex)) {
+        return 'a system message inside a run is not a note about it';
       }
       removed.add(messageIndex);
     }
@@ -348,9 +349,9 @@ function foldRegionOf(
     for (const { part, message, messageIndex } of parts) {
       const inRun = run !== null && messageIndex >= run.firstIndex && messageIndex <= run.lastIndex;
       if (part.kind === 'context') return `an element holds a ${part.name ?? 'context'} item beside other parts`;
-      if (inRun && part.kind === 'text' && message.role === 'user') return 'the current turn\'s run holds a user text part';
+      if (inRun && part.kind === 'text' && message.role === 'user') return 'a run holds a user text part';
       if ((part.kind === 'image' || part.kind === 'file') && mayHoldUserMedia(message)) {
-        if (inRun) return 'the current turn\'s run holds a picture or file of the user\'s';
+        if (inRun) return 'a run holds a picture or file of the user\'s';
         userMediaSpans.push(part.span);
       }
     }
