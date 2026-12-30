@@ -1352,6 +1352,7 @@ export const myworkJa: Record<string, string> = {
   '{count} team alerts': 'チームアラート {count} 件',
   'Page {page} of {total}': '{page} / {total} ページ',
   "Manage team folders": "チームフォルダーを管理",
+  "Discard unsaved sharing changes and manage team folders?": "保存していない共有設定の変更を破棄して、チームフォルダーを管理しますか？",
   "Matching phrases, separated by commas": "一致する語句（カンマ区切り）",
   "Remove": "解除",
 };

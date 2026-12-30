@@ -1385,6 +1385,7 @@ export const myworkZh: Record<string, string> = {
   '{count} team alerts': '{count} 条团队提醒',
   'Page {page} of {total}': '第 {page} / {total} 页',
   "Manage team folders": "管理团队文件夹",
+  "Discard unsaved sharing changes and manage team folders?": "要放弃未保存的共享设置更改并管理团队文件夹吗？",
   "Matching phrases, separated by commas": "匹配短语，用逗号分隔",
   "Remove": "移除",
 };

@@ -1365,6 +1365,7 @@ export const myworkTr: Record<string, string> = {
   "{count} team alerts": "{count} ekip uyarısı",
   "Page {page} of {total}": "Sayfa {page} / {total}",
   "Manage team folders": "Ekip klasörlerini yönet",
+  "Discard unsaved sharing changes and manage team folders?": "Paylaşım ayarlarında kaydedilmemiş değişiklikler silinip ekip klasörleri yönetimine geçilsin mi?",
   "Matching phrases, separated by commas": "Eşleşen ifadeleri virgülle ayırın",
   "Remove": "Kaldır",
 };

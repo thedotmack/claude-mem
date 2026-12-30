@@ -1384,6 +1384,7 @@ export const myworkRu: Record<string, string> = {
   '{count} team alerts': 'Оповещений команды: {count}',
   'Page {page} of {total}': 'Страница {page} из {total}',
   "Manage team folders": "Управление папками команды",
+  "Discard unsaved sharing changes and manage team folders?": "Отменить несохранённые изменения настроек общего доступа и перейти к управлению папками команды?",
   "Matching phrases, separated by commas": "Ключевые фразы через запятую",
   "Remove": "Убрать",
 };
