@@ -109,7 +109,9 @@ export function changeOf(sharing: JoinedSharing, draft: SharingDraft): TeamShari
   for (const app of appsByUse(sharing, draft).used) apps[app.key] = draft.apps.get(app.key) ?? false
   return {
     teamId: sharing.team.id,
-    projects: draft.allFolders ? null : sharedFoldersOf(sharing, draft).map(({ label }) => label),
+    // Always submit the canonical project identifier (never the display-only label,
+    // which an admin can rename in a shared folder catalog).
+    projects: draft.allFolders ? null : sharedFoldersOf(sharing, draft).map((folder) => folder.project ?? folder.key),
     apps,
     // Each shared folder's context is answered by saving the page; a worker that does not ask leaves it out.
     ...(sharing.context ? {

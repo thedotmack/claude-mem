@@ -21,7 +21,7 @@ import {
   type TeamBrainSettings,
 } from '../../../../shared/teambrain.js';
 import { acknowledgeTeamViewer, sameTeamViewer, TEAM_VIEWER_HEADER } from './teambrain-viewer.js';
-import { folderCatalogSchema } from '../../../../shared/team-folder-catalog.js';
+import { folderCatalogSchema, type FolderCatalog } from '../../../../shared/team-folder-catalog.js';
 import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
 
@@ -42,6 +42,11 @@ export function requireTeamBrainOrigin(req: Request, res: Response, next: NextFu
   }
   next();
 }
+
+const teamFoldersSchema = z.object({
+  teamId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
+  catalog: folderCatalogSchema,
+}).strict();
 
 const teamSearchSchema = z.object({
   query: z.string().trim().min(1).max(500),
@@ -67,7 +72,7 @@ export class TeamBrainRoutes extends BaseRouteHandler {
 
   setupRoutes(app: express.Application): void {
     app.post('/api/teambrain/folders', workViewLoopbackOnly, requireWorkViewOrigin,
-      validateBody(z.object({ teamId: z.string().min(1), catalog: folderCatalogSchema }).strict()), this.handleFolders);
+      validateBody(teamFoldersSchema), this.handleFolders);
     app.get('/api/teambrain/status', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleStatus.bind(this));
     app.get('/api/teambrain/memories', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleMemories.bind(this));
     app.get('/api/teambrain/board', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleBoard.bind(this));
@@ -144,10 +149,14 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   private handleFolders = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const read = this.beginRead(req, res);
     if (!read) return;
-    const { teamId, catalog } = req.body;
+    const { teamId, catalog } = req.body as { teamId: string; catalog: FolderCatalog };
     const status = await fetchTeamBrainStatus(read.connection, this.upstreamTimeoutMs, true);
     if (!read.finish(status.ok)) return;
-    const team = status.ok && status.value.find(t => t.id === teamId);
+    if (!status.ok) {
+      this.sendUpstreamFailure(res, 'folders', status, read.bound);
+      return;
+    }
+    const team = status.value.find(t => t.id === teamId);
     if (!team || !team.folderCatalog || !['admin', 'owner'].includes(team.role)) {
       res.status(403).json({ error: 'Only an owner or admin of this team can edit its folders.' });
       return;
@@ -155,7 +164,20 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     const saved = await saveTeamFolders(read.connection, teamId, catalog, this.upstreamTimeoutMs);
     if (!read.finish(saved.ok)) return;
     if (!saved.ok) {
-      res.status(saved.status === 409 ? 409 : 502).json({ error: 'Could not confirm the folder changes. Reload before editing again.' });
+      if (saved.status === 400 || saved.status === 401 || saved.status === 403 || saved.status === 404 || saved.status === 409) {
+        const message = saved.status === 409
+          ? 'Could not confirm the folder changes. Reload before editing again.'
+          : saved.status === 403
+            ? 'Only an owner or admin of this team can edit its folders.'
+            : saved.status === 401
+              ? 'TeamBrain credentials were refused.'
+              : saved.status === 400
+                ? 'Invalid folder catalog.'
+                : 'Team not found.';
+        res.status(saved.status).json({ error: message });
+        return;
+      }
+      this.sendUpstreamFailure(res, 'folders', saved, read.bound);
       return;
     }
     res.json(saved.value);
@@ -264,17 +286,19 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   }
 
   /** Native readers must see denials, even on a single-team brief. Preserve headerless tool behavior. */
-  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories', failure: TeamBrainFailure, bound = false): void {
+  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories' | 'folders', failure: TeamBrainFailure, bound = false): void {
     logger.warn('HTTP', `TeamBrain ${what} failed`, { kind: failure.kind, status: failure.status });
     if (failure.kind === 'scope_mismatch') {
       res.status(bound ? 403 : 502).json({ error: failure.reason });
       return;
     }
-    const preserveDenial = ['status', 'board', 'memories', 'scoped brief'].includes(what)
+    const preserveDenial = ['status', 'board', 'memories', 'scoped brief', 'folders'].includes(what)
       || (what === 'brief' && bound);
     const status = failure.kind === 'timeout' ? 504
       : failure.kind === 'not_a_member' ? (preserveDenial ? (failure.status ?? 404) : 404)
-      : failure.kind === 'refused' && preserveDenial ? (failure.status ?? 403) : 502;
+      : failure.kind === 'refused' && preserveDenial ? (failure.status ?? 403)
+      : what === 'folders' && failure.status === 503 ? 503
+      : 502;
     res.status(status).json({
       error: bound ? `TeamBrain ${what} unavailable.` : `TeamBrain ${what} unavailable: ${failure.reason}`,
       ...(failure.kind === 'not_a_member' || failure.kind === 'no_credentials'

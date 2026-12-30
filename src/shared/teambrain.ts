@@ -475,7 +475,7 @@ export async function searchTeamBrain(
 function parseMembership(value: unknown): TeamBrainMembership | null {
   const team = parseTeamBrainTeamRef(value);
   if (!team || !isJsonObject(value)) return null;
-  const catalog = folderCatalogSchema.optional().safeParse(value.folder_catalog);
+  const catalog = folderCatalogSchema.nullish().safeParse(value.folder_catalog);
   if (!catalog.success) return null;
   const projects = Array.isArray(value.projects)
     ? value.projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '')

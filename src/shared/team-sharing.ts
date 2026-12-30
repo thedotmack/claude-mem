@@ -59,7 +59,10 @@ export interface TeamSharingApp {
 export interface TeamSharingFolder {
   /** Matches TeamSharingApp.projects. */
   key: string;
+  /** Display-only label shown in the UI. Never submitted as the shared project identifier. */
   label: string;
+  /** Canonical project identifier submitted to POST /api/teambrain/sharing (e.g. `tb-...` key or local project name). */
+  project?: string;
   observationCount?: number;
   lastObservedAt?: number | null;
   isTempOrFixture?: boolean;

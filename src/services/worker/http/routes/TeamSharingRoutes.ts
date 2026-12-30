@@ -215,6 +215,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         }
       }
     }
+    const retiredCategoryPattern = /^tb-[0-9a-f]{16}-[a-z0-9-]+$/i;
     const sortedFolders: TeamSharingFolder[] = [...folders]
       .sort(([, a], [, b]) => {
         if (a.lastObservedAt !== null && b.lastObservedAt !== null && a.lastObservedAt !== b.lastObservedAt) {
@@ -224,12 +225,17 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         if (a.lastObservedAt === null && b.lastObservedAt !== null) return 1;
         return a.order - b.order;
       })
-      .map(([key, entry]) => ({
-        key,
-        label: labels.get(key) ?? entry.label,
-        ...(work.projectStats ? { observationCount: entry.observationCount, lastObservedAt: entry.lastObservedAt } : {}),
-        ...(isTempOrFixtureFolder(entry.label) ? { isTempOrFixture: true } : {}),
-      }));
+      .map(([key, entry]) => {
+        const catalogLabel = labels.get(key);
+        const retiredLabel = !catalogLabel && retiredCategoryPattern.test(entry.label) ? 'Removed team folder' : undefined;
+        return {
+          key,
+          label: catalogLabel ?? retiredLabel ?? entry.label,
+          project: entry.label,
+          ...(work.projectStats ? { observationCount: entry.observationCount, lastObservedAt: entry.lastObservedAt } : {}),
+          ...(isTempOrFixtureFolder(entry.label) ? { isTempOrFixture: true } : {}),
+        };
+      });
     const teamChoices = saved?.byTeam?.[team.id]
       ?? (saved?.teams.includes(team.id) && !saved.byTeam ? saved.apps : undefined);
     return {

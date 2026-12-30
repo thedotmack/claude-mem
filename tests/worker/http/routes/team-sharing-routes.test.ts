@@ -61,7 +61,12 @@ describe('reading what a TeamBrain gets from this computer', () => {
     expect(await read()).toEqual({
       configured: true, chosen: false, team: { id: 'team_1', name: 'Acme' }, projects: [],
       workspaceUrl: `${upstream.origin}/teambrain/app?team=team_1&view=projects`,
-      folders: [{ key: 'acme-web', label: 'acme-web' }, { key: 'acme-api', label: 'Acme-API' }, { key: 'personal-site', label: 'personal-site' }, { key: 'owner', label: 'owner/repo' }],
+      folders: [
+        { key: 'acme-web', label: 'acme-web', project: 'acme-web' },
+        { key: 'acme-api', label: 'Acme-API', project: 'Acme-API' },
+        { key: 'personal-site', label: 'personal-site', project: 'personal-site' },
+        { key: 'owner', label: 'owner/repo', project: 'owner/repo' },
+      ],
       apps: [
         { key: 'linear', label: 'Linear', projects: ['acme-web'], accounts: ['me@example.com'], local: false, category: 'dev', choice: null },
         { key: 'slack', label: 'slack', projects: ['acme-api'], accounts: [], local: false, category: 'other', choice: null },
@@ -97,9 +102,9 @@ describe('reading what a TeamBrain gets from this computer', () => {
       const port = (server.address() as { port: number }).port;
       const body = await (await fetch(`http://127.0.0.1:${port}/api/teambrain/sharing`)).json() as Extract<TeamSharing, { configured: true }>;
       expect(body.folders).toEqual([
-        { key: 'active-repo', label: 'active-repo', observationCount: 14, lastObservedAt: 5_000 },
-        { key: 'tmp-fixture-123', label: 'tmp-fixture-123', observationCount: 1, lastObservedAt: 2_000, isTempOrFixture: true },
-        { key: 'old-repo', label: 'old-repo', observationCount: 3, lastObservedAt: 1_000 },
+        { key: 'active-repo', label: 'active-repo', project: 'active-repo', observationCount: 14, lastObservedAt: 5_000 },
+        { key: 'tmp-fixture-123', label: 'tmp-fixture-123', project: 'tmp-fixture-123', observationCount: 1, lastObservedAt: 2_000, isTempOrFixture: true },
+        { key: 'old-repo', label: 'old-repo', project: 'old-repo', observationCount: 3, lastObservedAt: 1_000 },
       ]);
       expect(body.apps.map(a => [a.key, a.category, a.choice])).toEqual([
         ['github', 'dev', null],
@@ -152,6 +157,14 @@ describe('reading what a TeamBrain gets from this computer', () => {
     expect((await fetch(url, { headers: { 'sec-fetch-site': 'cross-site' } })).status).toBe(403);
     expect((await save({ teamId: 'team_1', projects: null }, { origin: 'http://localhost:9' })).status).toBe(403);
     expect(upstream.requests).toHaveLength(0);
+  });
+
+  it('labels retired team category keys gracefully while preserving the canonical key in project', async () => {
+    const retiredKey = 'tb-0123456789abcdef-retired';
+    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: [retiredKey] }];
+    const sharing = await read() as Extract<TeamSharing, { configured: true }>;
+    const retired = sharing.folders.find(f => f.key === retiredKey);
+    expect(retired).toEqual({ key: retiredKey, label: 'Removed team folder', project: retiredKey });
   });
 });
 
