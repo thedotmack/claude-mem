@@ -29,7 +29,9 @@ export function isWorkerClientRefusal(failureText: string): boolean {
 
 function readFailureText(state: Record<string, unknown> | null): string {
   if (!state) return '';
-  if (typeof state.error === 'string' && state.error.trim().length > 0) return state.error;
+  const error = state.error;
+  const message = error && typeof error === 'object' && 'message' in error ? error.message : error;
+  if (typeof message === 'string' && message.trim().length > 0) return message;
   if (typeof state.output === 'string' && state.output.trim().length > 0) return state.output;
   return '';
 }
@@ -181,7 +183,9 @@ export function scanOpenCodeWorkStateCalls(options: RecoverySourceScanOptions = 
           continue;
         }
 
-        const toolName = typeof parsed.tool === 'string' ? parsed.tool : '';
+        // OpenCode 2 records the tool in name, both inline and in session_part.
+        const name = 'tool' in parsed ? parsed.tool : parsed.name;
+        const toolName = typeof name === 'string' ? name : '';
         if (!WORK_STATE_WRITE_TOOL.test(toolName)) {
           incrementCountedSkip(
             countedSkips,
@@ -260,6 +264,10 @@ export function scanOpenCodeWorkStateCalls(options: RecoverySourceScanOptions = 
     } finally {
       statement.finalize();
     }
+
+    // Overlapping sessions can call tools in a different order than their messages started.
+    // Keep the query's message and part order for writes at the same instant.
+    candidates.sort((a, b) => a.sourceEventEpoch - b.sourceEventEpoch);
 
     return {
       source: 'opencode',

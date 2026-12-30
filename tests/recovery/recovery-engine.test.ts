@@ -500,6 +500,56 @@ cat | grep -q '"alias-seed"' && echo '{"allowed":false,"reason":"blocked via ali
     }
   });
 
+  test('overlapping sessions replay writes in tool time order before checking the guard', async () => {
+    const dir = createTempDir();
+    const dbPath = join(dir, 'opencode.db');
+    const writeGuardPath = join(dir, 'guard.json');
+    writeFileSync(writeGuardPath, JSON.stringify({
+      version: 1, scopes: [{ project: 'demo-proj', list: 'sprint' }],
+      command: [process.execPath, '-e', `
+        const { fields, current } = JSON.parse(await Bun.stdin.text());
+        console.log(JSON.stringify({ allowed: fields.status !== 'done' || current.status === 'doing', reason: 'start first' }));
+      `],
+    }));
+
+    // OpenCode 2 stores the same tool shape inline and in session_part.
+    const write = (status: string, ran: number, message = 'worker offline') => ({
+      type: 'tool', name: 'claude_mem_work_state_write', time: { ran },
+      state: {
+        status: 'error', input: { list: 'sprint', fields: { task: 'ship', status } },
+        error: { type: 'tool.execution', message },
+      },
+    });
+    seedDirectWorkStateCalls(dbPath, []);
+    const host = new Database(dbPath);
+    try {
+      // The first message starts earlier but calls the tool last.
+      const finish = write('done', 1_700_000_005_000);
+      host.prepare('UPDATE session_message SET data = ?').run(JSON.stringify({ content: [finish] }));
+      host.run("INSERT INTO session_v2 VALUES ('other', '/workspace/demo-proj', NULL, NULL, 1700000001500)");
+      host.run("INSERT INTO session_message VALUES ('start', 'other', 'assistant', 1700000002000, '{}')");
+      const part = host.prepare("INSERT INTO session_part VALUES ('start', ?, 'tool', ?)");
+      part.run(0, JSON.stringify(write('todo', 1_700_000_002_500, 'Not saved: blocked by write guard')));
+      part.run(1, JSON.stringify(write('doing', 1_700_000_003_000)));
+    } finally {
+      host.close();
+    }
+
+    const store = new SessionStore(join(dir, 'claude-mem.db'));
+    try {
+      for (const apply of [false, true]) {
+        const report = await runWorkStateRecovery({ source: 'opencode', dbPath, store, writeGuardPath, apply });
+        expect(report.skipsByReason).toEqual({ refused_at_write: 1 });
+        const writes = report.outcomes.flatMap(item => item.kind === 'skipped' ? [] : [item.fields.status]);
+        expect(writes).toEqual(['doing', 'done']);
+      }
+      const folded = foldWorkStateList(store.getWorkStateEntries(['demo-proj']));
+      expect(folded.tasks.get('ship')?.fields.status).toBe('done');
+    } finally {
+      store.close();
+    }
+  });
+
   test('respects_limit_and_project_override', async () => {
     const dir = createTempDir();
     const hostDb = join(dir, 'opencode.db');
