@@ -4870,13 +4870,19 @@ export class SessionStore {
   listHookRecordedPrompts(sinceEpochMs: number): Array<{
     id: number; platformSource: string; contentSessionId: string; project: string; cwd: string | null; promptText: string; createdAtEpoch: number;
   }> {
+    // user_prompts.created_at_epoch holds seconds on legacy rows and milliseconds
+    // on current rows. Probe each unit range so the epoch index still serves the
+    // window, then normalize the returned instant and ordering.
     return this.db.prepare(`SELECT up.id, COALESCE(NULLIF(s.platform_source, ''), ?) AS platformSource,
-        s.content_session_id AS contentSessionId, s.project, s.cwd, up.prompt_text AS promptText, up.created_at_epoch AS createdAtEpoch
+        s.content_session_id AS contentSessionId, s.project, s.cwd, up.prompt_text AS promptText,
+        ${asMs('up.created_at_epoch')} AS createdAtEpoch
       FROM user_prompts up JOIN sdk_sessions s ON s.id = up.session_db_id
-      WHERE up.created_at_epoch >= ? AND s.project != ?
+      WHERE (up.created_at_epoch >= ${MILLIS_EPOCH_FLOOR} AND up.created_at_epoch >= ?
+        OR up.created_at_epoch < ${MILLIS_EPOCH_FLOOR} AND up.created_at_epoch >= ?)
+        AND s.project != ?
         AND (up.native_prompt_id IS NULL OR up.native_prompt_id NOT LIKE 'transcript:%')
-      ORDER BY up.created_at_epoch, up.id`)
-      .all(DEFAULT_PLATFORM_SOURCE, sinceEpochMs, OBSERVER_SESSIONS_PROJECT) as Array<{
+      ORDER BY ${asMs('up.created_at_epoch')}, up.id`)
+      .all(DEFAULT_PLATFORM_SOURCE, sinceEpochMs, sinceEpochMs / 1000, OBSERVER_SESSIONS_PROJECT) as Array<{
         id: number; platformSource: string; contentSessionId: string; project: string; cwd: string | null; promptText: string; createdAtEpoch: number;
       }>;
   }
