@@ -71,6 +71,20 @@ describe('file context recency', () => {
     }).map(row => row.id)).toEqual([latest]);
   });
 
+  it('reads full observation bodies only for the selected file history', () => {
+    seed({ at: epoch - 1 });
+    const latest = seed({ paths: ['src/main.ts', '/checkout/src/main.ts'] });
+    // A computed column makes reading the older body fail, without timing the query.
+    store.db.exec(`
+      CREATE TEMP VIEW observations AS
+      SELECT *, CASE WHEN id <> ${latest} THEN json('unselected body') END AS body_probe
+      FROM main.observations
+    `);
+    const paths = ['/checkout/src/main.ts', 'src/main.ts'];
+    const rows = getObservationsByFilePath(store.db, paths, { limit: 1 });
+    expect(rows.map(row => row.id)).toEqual([latest]);
+  });
+
   it('keeps the timestamp as the primary ordering key', () => {
     const newer = seed({ at: epoch + 1 });
     seed({ at: epoch - 1 });

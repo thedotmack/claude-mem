@@ -71,20 +71,23 @@ export function getObservationsByFilePath(
   if (branchFilter) params.push(...branchFilter.params);
   params.push(limit);
 
-  // observation_files holds one row per path an observation reads or modifies,
-  // so this is an index seek on the primary key instead of json_each over every
-  // observation. The LEFT JOIN to sdk_sessions stays only for the platform filter.
+  // Several path aliases can match the same observation. Deduplicate and
+  // rank just IDs and timestamps, then load bodies for the selected rows.
   const stmt = db.prepare(`
-    SELECT DISTINCT o.*
-    FROM observation_files f
-    JOIN observations o ON o.id = f.observation_id
-    LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
-    WHERE f.path IN (${pathPlaceholders})
-    ${projectClause}
-    ${platformClause}
-    ${branchFilter ? `AND ${branchFilter.sql}` : ''}
-    ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC
-    LIMIT ?
+    WITH recent AS (
+      SELECT DISTINCT o.id, ${asMs('o.created_at_epoch')} AS created_ms
+      FROM observation_files f
+      JOIN observations o ON o.id = f.observation_id
+      LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
+      WHERE f.path IN (${pathPlaceholders})
+      ${projectClause}
+      ${platformClause}
+      ${branchFilter ? `AND ${branchFilter.sql}` : ''}
+      ORDER BY created_ms DESC, o.id DESC
+      LIMIT ?
+    )
+    SELECT o.* FROM recent JOIN observations o ON o.id = recent.id
+    ORDER BY recent.created_ms DESC, recent.id DESC
   `);
 
   return stmt.all(...params) as ObservationRecord[];
