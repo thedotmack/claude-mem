@@ -495,18 +495,23 @@ export function getToolUsesByIds(
 
   if (numericIds.length === 0 && stringIds.length === 0) return [];
 
-  const idClauses: string[] = [];
+  // One subquery per column: a rowid seek, and a read of the identity index. An OR
+  // over both columns makes SQLite read the whole table, tool bodies included. So
+  // does a plain UNION, which it merges in rowid order.
+  const idQueries: string[] = [];
   const params: Array<string | number> = [];
   if (numericIds.length > 0) {
-    idClauses.push(`id IN (${numericIds.map(() => '?').join(',')})`);
+    idQueries.push(`SELECT id AS hit FROM tool_uses WHERE id IN (${numericIds.map(() => '?').join(',')})`);
     params.push(...numericIds);
   }
   if (stringIds.length > 0) {
-    idClauses.push(`tool_use_id IN (${stringIds.map(() => '?').join(',')})`);
-    params.push(...stringIds);
+    const session = options.contentSessionId ? [options.contentSessionId] : [];
+    idQueries.push(`SELECT id AS hit FROM tool_uses
+      WHERE tool_use_id IN (${stringIds.map(() => '?').join(',')}) ${session.length ? 'AND content_session_id = ?' : ''}`);
+    params.push(...stringIds, ...session);
   }
 
-  const conditions = [`(${idClauses.join(' OR ')})`];
+  const conditions = ['id = hit'];
 
   const projects = scopedProjects(options);
   if (projects.length) {
@@ -526,7 +531,7 @@ export function getToolUsesByIds(
   const rowLimit = options.limit && options.limit > 0 ? Math.floor(options.limit) : TOOL_USES_BATCH_DEFAULT_ROWS;
 
   return db.prepare(`
-    SELECT * FROM tool_uses
+    SELECT tool_uses.* FROM (SELECT DISTINCT hit FROM (${idQueries.join(' UNION ALL ')})) CROSS JOIN tool_uses
     WHERE ${conditions.join(' AND ')}
     ORDER BY ${asMs('created_at_epoch')} DESC, id DESC
     LIMIT ${rowLimit}
