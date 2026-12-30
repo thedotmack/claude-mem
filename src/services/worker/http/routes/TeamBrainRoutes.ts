@@ -273,13 +273,13 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   }
 
   /** Native readers must see denials, even on a single-team brief. Preserve headerless tool behavior. */
-  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories' | 'activity', failure: TeamBrainFailure, bound = false): void {
+  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories' | 'folders' | 'activity', failure: TeamBrainFailure, bound = false): void {
     logger.warn('HTTP', `TeamBrain ${what} failed`, { kind: failure.kind, status: failure.status });
     if (failure.kind === 'scope_mismatch') {
       res.status(bound ? 403 : 502).json({ error: failure.reason });
       return;
     }
-    const preserveDenial = ['status', 'board', 'memories', 'scoped brief', 'activity'].includes(what)
+    const preserveDenial = ['status', 'board', 'memories', 'scoped brief', 'folders', 'activity'].includes(what)
       || (what === 'brief' && bound);
     const status = failure.kind === 'timeout' ? 504
       : failure.kind === 'not_a_member' ? (preserveDenial ? (failure.status ?? 404) : 404)
