@@ -539,6 +539,9 @@ function parseMembership(value: unknown): TeamBrainMembership | null {
   }
   const catalog = folderCatalogSchema.nullish().safeParse(raw);
   const folderCatalog = catalog.success ? catalog.data ?? undefined : undefined;
+  if (!catalog.success) {
+    logger.debug('HTTP', 'Ignoring unreadable TeamBrain folder_catalog in status response', { teamId: team.id });
+  }
   const projects = Array.isArray(value.projects)
     ? value.projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '')
     : null;

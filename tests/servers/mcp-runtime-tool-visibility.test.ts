@@ -32,6 +32,8 @@ const allTools = [
   { name: 'work_state_read', description: '', inputSchema: {} },
   { name: 'team_brief', description: '', inputSchema: {} },
   { name: 'team_search', description: '', inputSchema: {} },
+  { name: 'team_guardrails', description: '', inputSchema: {} },
+  { name: 'team_set_guardrails', description: '', inputSchema: {} },
   { name: 'repo_index_trace', description: '', inputSchema: {} },
   { name: 'top_of_mind', description: '', inputSchema: {} },
   { name: 'top_of_mind_mark', description: '', inputSchema: {} },
