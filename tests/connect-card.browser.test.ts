@@ -23,7 +23,8 @@ const card = Bun.file(join(REPOSITORY_ROOT, 'connect.js'));
     try {
       await page.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 1, mobile: true });
       const seen = await withTimeout(page.evaluate(`(async () => {
-        while (document.readyState !== 'complete') await new Promise(done => setTimeout(done, 10));
+        // Chrome's first blank page is already 'complete', so wait for the card itself.
+        while (!document.querySelector('main > claude-mem-connect')?.shadowRoot) await new Promise(done => setTimeout(done, 10));
         let card = document.querySelector('main > claude-mem-connect'), root = card.shadowRoot;
         const open = () => root.querySelector('[aria-expanded=true] b')?.textContent;
         const find = text => { const box = root.querySelector('input'); box.value = text; box.dispatchEvent(new Event('input')); };

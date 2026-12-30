@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Connect Claude-Mem to another app without leaving the chat
+
+- **One line draws the connect card inside a chat.** Paste it into any chat that can draw a widget: `<script src="https://unpkg.com/claude-mem/connect.js"></script>`. Pick your app and press one button.
+- Claude, Cursor and VS Code open with everything filled in. ChatGPT, Gemini, Grok and Perplexity get the address copied and open at the right page. Apps on your computer get one command to copy.
+- The card follows the chat's light or dark colors. It sends nothing anywhere and holds no codes or keys. [How to use it](https://docs.claude-mem.ai/usage/connect-card) (#8540)
+
+### Recent facts stay in new sessions
+
+- When the startup context runs over its limit, the newest facts now stay in. Going over by one character used to drop them all. (#8541, thanks @Screddyice)
+
+### Notes land where the work happened
+
+- Resume a Claude Code conversation from a worktree, and its notes go to that worktree's project. (#8537, thanks @GGGODLIN)
+- A timeline with a date range now starts from a note inside that range. (#8535, thanks @fireheartjerry)
+
+### Privacy
+
+- Folders in `CLAUDE_MEM_EXCLUDED_PROJECTS` are left out when the setting is written as a list, not only as comma-separated text. (#8536, thanks @Aman4563)
+
+### Faster file history
+
+- Looking up what happened to a file reads far less from the database when it has a long history. (#8542, thanks @ramizwebti)
+
+### Flatkey
+
+- The setup page and the key hint now show the right key prefix. (#8538, #8539, thanks @AM-young-fun)
+
 ## [18.2.0] - 2026-12-30
 
 ### More Macs finish updating
