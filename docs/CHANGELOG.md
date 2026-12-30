@@ -25,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - Folders in `CLAUDE_MEM_EXCLUDED_PROJECTS` are left out when the setting is written as a list, not only as comma-separated text. (#8536, thanks @Aman4563)
 
+### Faster file history
+
+- Looking up what happened to a file reads far less from the database when it has a long history. (#8542, thanks @ramizwebti)
+
 ### Flatkey
 
 - The setup page and the key hint now show the right key prefix. (#8538, #8539, thanks @AM-young-fun)
