@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { countQuarantinedDocuments, loadVectorMatrix } from '../../../src/services/sqlite/search-vectors.js';
+import {
+  countQuarantinedDocuments, loadVectorMatrix, writeDocumentVectors,
+} from '../../../src/services/sqlite/search-vectors.js';
 import { createMeaningSearchIndex, VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
 import { textHash } from '../../../src/services/vector/search-documents.js';
 import { VectorCache } from '../../../src/services/vector/VectorCache.js';
@@ -565,3 +567,84 @@ it('recovers from non-busy storage failures after retryMs or on explicit start()
     nowSpy.mockRestore();
   }
 });
+
+type BusyDb = { lock(): void; unlock(): void; calls(): number;
+  make(m?: string, batchSize?: number, onEmbed?: (n: number) => unknown): VectorSearchStrategy };
+async function withBusyDb(run: (ctx: BusyDb) => Promise<void>): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'vector-indexer-busy-')), file = join(dir, 'test.db');
+  const prev = store, { db } = (store = new SessionStore(file));
+  store.ensureMemorySessionIdRegistered(store.createSDKSession('c', 'project', 'p'), 'memory');
+  db.run('PRAGMA busy_timeout = 0');
+  const other = new Database(file);
+  let locked = false, calls = 0;
+  const lock = () => { other.run('BEGIN IMMEDIATE'); locked = true; };
+  const unlock = () => { if (locked) { other.run('ROLLBACK'); locked = false; } };
+  const make: BusyDb['make'] = (m = model, batchSize, onEmbed) => {
+    const e = { async embedDocuments(t: string[]) {
+      await onEmbed?.(++calls); return fakeEmbeddings().embedDocuments(t);
+    } };
+    indexer = new VectorIndexer(db, e, m, { batchSize, debounceMs: 1, pauseRatio: 0, retryMs: 60_000 });
+    const embeddings = { embedQuery: async () => Float32Array.of(1, 0), state: () => 'ready' as const,
+      onStateChange: () => () => {}, unavailableReason: () => undefined };
+    return new VectorSearchStrategy({ cache: new VectorCache(db, m), model: m, indexer, embeddings });
+  };
+  try { await run({ lock, unlock, calls: () => calls, make }); } finally {
+    unlock(); other.close(); await indexer?.stop(); indexer = undefined;
+    store.close(); store = prev; rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+it('clears SQLITE_BUSY on the first committed batch mid-backfill', () =>
+  withBusyDb(async ({ lock, unlock, calls, make }) => {
+    seedObservation('First', 'Body'); seedObservation('Second', 'Body');
+    const batch2 = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    try {
+      const search = make(model, 1, async n => {
+        if (n === 1) lock(); else if (n === 2) { batch2.resolve(); await release.promise; }
+      });
+      indexer!.start();
+      await waitFor(() => Boolean(indexer!.unavailableReason()));
+      expect(search.status()).toMatchObject({ state: 'unavailable', indexed: 0, total: 2 });
+      unlock();
+      await batch2.promise;
+      expect(calls()).toBe(2);
+      expect(indexer!.unavailableReason()).toBeUndefined();
+      expect(search.status()).toMatchObject({ state: 'loading', indexed: 1, total: 2 });
+      expect(await search.searchByMeaning('query', { kinds: ['observation'] }, 5)).toHaveLength(1);
+    } finally { release.resolve(); }
+  }));
+
+it('expires SQLITE_BUSY after retryMs without dropping unsaved vectors', () =>
+  withBusyDb(async ({ lock, unlock, calls, make }) => {
+    seedObservation('Pending', 'Body');
+    let now = 1_000_000;
+    const nowSpy = spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const search = make(model, undefined, n => { if (n === 1) lock(); });
+      indexer!.start();
+      await waitFor(() => Boolean(indexer!.unavailableReason()));
+      unlock(); now += 59_999;
+      expect(indexer!.unavailableReason()).toContain('locked');
+      now += 1;
+      expect(indexer!.unavailableReason()).toBeUndefined();
+      expect(await search.searchByMeaning('query', { kinds: ['observation'] }, 5)).toBeArray();
+      await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+      expect(calls()).toBe(1);
+    } finally { nowSpy.mockRestore(); }
+  }));
+
+it('resumes post-index model cleanup via progress() after SQLITE_BUSY', () =>
+  withBusyDb(async ({ lock, unlock, make }) => {
+    const id = seedObservation('Title', 'Body'), hash = textHash('Title\nBody');
+    writeDocumentVectors(store.db, 'observation', id, model, hash, [Float32Array.of(1, 0)]);
+    writeDocumentVectors(store.db, 'observation', id, nextModel, hash, [Float32Array.of(1, 0)]);
+    lock();
+    const search = make(nextModel); indexer!.observeChanges();
+    await waitFor(() => Boolean(indexer!.unavailableReason()));
+    expect(search.status()).toMatchObject({ state: 'unavailable', indexed: 1, total: 1 });
+    expect(loadVectorMatrix(store.db, model).ids).toHaveLength(1);
+    unlock();
+    await waitFor(() => search.status().state === 'ready');
+    expect(indexer!.unavailableReason()).toBeUndefined();
+    expect(loadVectorMatrix(store.db, model).ids).toHaveLength(0);
+  }));

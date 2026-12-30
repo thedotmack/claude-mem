@@ -106,7 +106,7 @@ export class VectorIndexer {
     })();
     // CLI imports commit through a different connection. Observe their
     // committed text on demand once search by meaning has been activated.
-    if (this.activated && indexed + quarantined < total) this.noteDocumentsChanged();
+    if (this.activated && (indexed + quarantined < total || this.failure?.busy)) this.noteDocumentsChanged();
     return { indexed, quarantined, total, running: this.active !== undefined };
   }
 
@@ -126,7 +126,7 @@ export class VectorIndexer {
 
   /** A full disk or another write error can clear without a restart, so let the next demand try again, as EmbeddingService does. */
   private expireFailure(): void {
-    if (this.failure && !this.failure.busy && Date.now() - this.failure.at >= this.retryMs) {
+    if (this.failure && Date.now() - this.failure.at >= this.retryMs) {
       this.failure = undefined;
     }
   }
@@ -213,6 +213,7 @@ export class VectorIndexer {
       });
     }).immediate();
     this.unsaved = undefined;
+    this.failure = undefined;
   }
 
   private async backfill(): Promise<void> {
