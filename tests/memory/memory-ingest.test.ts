@@ -348,6 +348,75 @@ describe('ingestMemorySource (fake deps)', () => {
   );
 });
 
+describe('CLAUDE_MEM_EXCLUDED_PROJECTS', () => {
+  let root: string;
+
+  /** One project folder with one note. Without a transcript its cwd cannot be resolved. */
+  function addProject(cwd: string, { transcript = true } = {}): void {
+    const projectDir = join(root, cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(join(projectDir, 'memory'), { recursive: true });
+    writeFileSync(join(projectDir, 'memory', 'note.md'), `# Note\n\nfrom ${cwd}`);
+    if (transcript) writeFileSync(join(projectDir, 's.jsonl'), JSON.stringify({ type: 'user', cwd }) + '\n');
+  }
+
+  async function ingestAll(excludedProjects?: unknown) {
+    const stored: string[] = [];
+    const report = await ingestMemorySource(root, { root, all: true, excludedProjects }, {
+      storeMemoryObservation: async obs => {
+        stored.push(obs.narrative.split('from ')[1]);
+        return { id: stored.length, deduped: false };
+      },
+    });
+    return { report, stored: stored.sort() };
+  }
+
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'memexcluded-')); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('never stores the notes of an excluded project and says why', async () => {
+    addProject('/srv/clients/secret');
+    addProject('/srv/open/app');
+
+    const { report, stored } = await ingestAll('/srv/clients/**');
+    expect(stored).toEqual(['/srv/open/app']);
+    expect(report).toMatchObject({ found: 2, stored: 1, skipped: 1 });
+    expect(report.files.find(f => f.project === 'secret')).toMatchObject({ status: 'skipped', reason: 'project-excluded' });
+  });
+
+  it('reads the setting when the caller passes none, as the worker and the CLI do', async () => {
+    addProject('/srv/clients/secret');
+    addProject('/srv/open/app');
+
+    const previous = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+    process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = '/srv/clients/**';
+    try {
+      expect((await ingestAll()).stored).toEqual(['/srv/open/app']);
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_MEM_EXCLUDED_PROJECTS;
+      else process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = previous;
+    }
+  });
+
+  it('still excludes a project whose transcripts Claude Code has deleted', async () => {
+    addProject('/srv/clients/secret_plan', { transcript: false });
+    addProject('/srv/open/app', { transcript: false });
+
+    expect((await ingestAll(['/srv/clients/**'])).stored).toEqual(['/srv/open/app']);
+    expect((await ingestAll('secret_plan')).stored).toEqual(['/srv/open/app']);
+  });
+
+  it('counts an excluded project as nothing to store in the dry run', async () => {
+    addProject('/srv/clients/secret', { transcript: false });
+    addProject('/srv/open/app');
+
+    const report = await dryRunMemorySource(root, { root, all: true, excludedProjects: '/srv/clients/**' });
+    expect(report.totals).toMatchObject({ files: 2, observations: 1, cwdUnresolved: 0 });
+    const text = formatMemoryDryRunReport(report);
+    expect(text).toContain('1 files → 0 obs, 0 B, excluded by CLAUDE_MEM_EXCLUDED_PROJECTS');
+    expect(text).not.toContain('WARNING');
+  });
+});
+
 describe('formatMemoryDryRunReport', () => {
   const report = (bytes: number): MemoryDryRunReport => ({
     source: '/home/u/.claude/projects',
@@ -358,6 +427,7 @@ describe('formatMemoryDryRunReport', () => {
         encodedName: '-home-u-code-x',
         project: 'x',
         cwdResolved: true,
+        excluded: false,
         files: 3,
         observations: 3,
         indexSkipped: true,
