@@ -16,6 +16,7 @@ const realWorkerUtilsSnapshot = { ...realWorkerUtils };
 
 mock.module('../../../src/shared/SettingsDefaultsManager.js', () => ({
   SettingsDefaultsManager: {
+    getAllDefaults: () => realSettingsSnapshot.SettingsDefaultsManager.getAllDefaults(),
     get: (key: string) => {
       if (key === 'CLAUDE_MEM_DATA_DIR') return join(homedir(), '.claude-mem');
       return '';

@@ -840,6 +840,7 @@ export class SessionManager {
     cwd?: string,
     gitHead?: { branch: string | null; commitSha: string } | null,
     userRequest?: string,
+    turnProject?: string,
   ): number {
     let session = this.sessions.get(sessionDbId);
     if (!session) {
@@ -855,7 +856,7 @@ export class SessionManager {
       // Stop may already name a different checkout from the active prompt.
       ...(session.platformSource === 'codex' ? {
         captureProject: cwd?.trim() ? getProjectContext(cwd).primary : session.project,
-      } : {}),
+      } : turnProject ? { captureProject: turnProject } : {}),
       // Carry the checkout like an observation does: the generator resolves
       // the host/project model from the message's cwd, and a summary-only turn
       // has no observation to inherit one from.
