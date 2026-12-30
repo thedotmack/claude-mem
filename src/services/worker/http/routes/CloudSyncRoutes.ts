@@ -3,6 +3,7 @@ import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { importWorkspacePrompts } from '../../../prompt-import/workspace-sync.js';
 import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
+import { isForeignBrowserRead } from './SettingsRoutes.js';
 import { planAllowsSyncSetup } from '../../../../shared/cloud-sync-plans.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { DATA_DIR, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
@@ -135,7 +136,16 @@ export class CloudSyncRoutes extends BaseRouteHandler {
     res.json(body);
   });
 
-  private handleGetStatus = this.wrapHandler(async (_req: Request, res: Response): Promise<void> => {
+  private handleGetStatus = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    // The status carries this device's sync id and hub diagnostics, and an
+    // authenticated hub probe runs per call, so a co-resident localhost page
+    // (worker CORS admits every http://localhost:* page) must not read it —
+    // the sibling /api/sync/bar refuses browser pages for the same reason.
+    // Origin-less callers (the CLI, the cloud-sync skill's curl) keep working.
+    if (isForeignBrowserRead(req)) {
+      res.status(403).json({ error: 'Cloud sync status is only available to the worker\'s own viewer' });
+      return;
+    }
     const cloudSync = this.dbManager.getCloudSync();
     if (!cloudSync) {
       logger.debug('CLOUD_SYNC', 'Status requested but cloud sync is not configured');
