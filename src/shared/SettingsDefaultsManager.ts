@@ -472,6 +472,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: string;
   CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: string;
   CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: string;
+  CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE: string;
+  CLAUDE_MEM_SEARCH_RERANK_ENABLED: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: string;
   CLAUDE_MEM_RULES_INJECT_MODE: string;
@@ -578,6 +580,11 @@ export interface SettingsDefaults {
   CLAUDE_MEM_DREX_API_KEY: string;
   CLAUDE_MEM_DREX_MODEL: string;
   CLAUDE_MEM_DREX_BASE_URL: string;
+  CLAUDE_MEM_DECISION_PROVIDER: string;
+  CLAUDE_MEM_DECISION_API_KEY: string;
+  CLAUDE_MEM_DECISION_MODEL: string;
+  CLAUDE_MEM_DECISION_BASE_URL: string;
+  CLAUDE_MEM_DECISION_TIMEOUT_MS: string;
   CLAUDE_MEM_WORK_VIEW_AGENT: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: string;
@@ -898,6 +905,8 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: '0',
     CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: 'narrative',  // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
     CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: '', // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY)
+    CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE: '0', // Decision retrieval leaves out memories scored below this (0-1)
+    CLAUDE_MEM_SEARCH_RERANK_ENABLED: 'false', // Rerank /api/search results with an HTTP reranker or the decision model
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: '',
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: '',
     CLAUDE_MEM_RULES_INJECT_MODE: 'file',            // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
@@ -991,6 +1000,11 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_DREX_API_KEY: '', // Drex key from console.nace.ai; used when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER or CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL is 'drex'
     CLAUDE_MEM_DREX_MODEL: 'drex-latest', // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
     CLAUDE_MEM_DREX_BASE_URL: '', // Empty = https://console.nace.ai/v1
+    CLAUDE_MEM_DECISION_PROVIDER: '', // drex, jev, gemini, openai-logprobs (alias local)
+    CLAUDE_MEM_DECISION_API_KEY: '',
+    CLAUDE_MEM_DECISION_MODEL: '',
+    CLAUDE_MEM_DECISION_BASE_URL: '',
+    CLAUDE_MEM_DECISION_TIMEOUT_MS: '5000',
     CLAUDE_MEM_WORK_VIEW_AGENT: '', // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
     CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: '', // #5164 — model for every My Work refresh step on Claude Code (an alias like 'haiku'); empty keeps haiku/sonnet per step
     CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: '', // #8040 — effort for My Work refresh steps on Claude Code and its card summaries; empty sends none, except 'low' for summaries on explicit Opus/Sonnet 5.5 and 5.6 model IDs

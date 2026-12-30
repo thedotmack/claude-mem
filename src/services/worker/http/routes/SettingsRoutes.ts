@@ -127,6 +127,12 @@ export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   // point it elsewhere over HTTP would choose where those are written and what
   // the page reads back.
   'CLAUDE_MEM_PERSONAL_AI_DIR',
+  // Where memory text and a key go for decision scoring and reranking.
+  'CLAUDE_MEM_DECISION_PROVIDER',
+  'CLAUDE_MEM_DECISION_API_KEY',
+  'CLAUDE_MEM_DECISION_MODEL',
+  'CLAUDE_MEM_DECISION_BASE_URL',
+  'CLAUDE_MEM_SEARCH_RERANK_ENABLED',
 ]);
 
 // The GET mask set, derived: schema-flagged secrets (incl. the rotation
