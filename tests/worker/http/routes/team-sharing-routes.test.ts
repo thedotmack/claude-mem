@@ -318,3 +318,27 @@ describe('saving what a TeamBrain gets', () => {
     expect(readTeamApps()).toBeNull();
   });
 });
+
+it('shows only the signed-in owner’s active Cloud Sync and selected workspace grants', async () => {
+  const personal = { accountId: MOCK_SEAT_USER_ID, teamId: null, active: true, verified: true, platform: 'ChatGPT Work' };
+  const teams = [TEAM, { ...TEAM, id: 'second' }];
+  const grants = [personal, { ...personal, platform: 'chatgpt' }, { ...personal, teamId: TEAM.id, platform: 'GrokBot' },
+    { ...personal, teamId: 'second', platform: 'Cursor IDE' }, { ...personal, accountId: 'other', platform: 'Codex' },
+    { ...personal, active: false, platform: 'Claude' }, { ...personal, verified: false, platform: 'Cursor', extra: 'private' }];
+  upstream.state.status = { body: { teams, agentGrants: grants } };
+  const first = await read(TEAM.id);
+  if (!first.configured) throw new Error('missing membership');
+  expect(first.connectedAgents).toEqual({
+    personal: [{ platform: 'chatgpt', name: 'ChatGPT', verified: true }, { platform: 'Cursor', name: 'Cursor', verified: false }],
+    workspace: [{ platform: 'grok-bot', name: 'Grok Bot', verified: true }],
+  });
+  const second = await read('second');
+  if (!second.configured) throw new Error('missing membership');
+  expect(second.connectedAgents?.workspace.map(row => row.name)).toEqual(['Cursor']);
+  upstream.state.status = { body: { teams, agentGrants: [] } };
+  expect(await read()).toMatchObject({ connectedAgents: { personal: [], workspace: [] } });
+  for (const agentGrants of [undefined, null, [{ platform: 'cursor' }]]) {
+    upstream.state.status = { body: { teams, agentGrants } };
+    expect(await read()).not.toHaveProperty('connectedAgents');
+  }
+});

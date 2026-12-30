@@ -183,7 +183,7 @@ function FocusAreaRows({ reveal, loading, workLoading, incomplete, emptyMessage,
 }
 
 /** The first payoff is the same saved focus areas as My Work. Areas and their work land independently. */
-export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recentPrompts, hostedNotice, scanComplete = false, installedAgentCount = 0, skipped = false, back, onContinue, onStartTrial, busy, noCardWording = false }: {
+export function RevealScreen({ teambrainSeat, agents, reveal, extraction, uploadedAgents, recentPrompts, hostedNotice, scanComplete = false, installedAgentCount = 0, skipped = false, back, onContinue, onStartTrial, busy, noCardWording = false }: {
   agents: SetupScanAgent[]; reveal: RevealSets; extraction: SetupExtraction | null; uploadedAgents: string[] | null; recentPrompts: SetupRecentPrompt[]; hostedNotice?: string | null
   scanComplete?: boolean
   installedAgentCount?: number
@@ -191,6 +191,7 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
   skipped?: boolean
   back?: SetupBack | null
   onContinue: () => void
+  teambrainSeat?: boolean
   onStartTrial?: () => void
   busy?: boolean
   /** cmem.ai can switch off saying that the trial needs no card (shared/trial-offer.ts). */
@@ -228,6 +229,7 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
     </div>
   ) : (
     <SetupActions back={back} className="is-bar">
+      {teambrainSeat && <p>{t('Cloud Sync is included with TeamBrain')}</p>}
       <SetupButton onClick={onContinue}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
     </SetupActions>
   )

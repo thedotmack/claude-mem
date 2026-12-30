@@ -14,7 +14,7 @@ import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { RowWords } from '@/components/page-controls'
-import { AgentPlatforms } from '@/components/agent-platforms'
+import { ConnectedAgents } from '@/components/connected-agents'
 import { Panel } from '@/components/panel'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { isServedFromCloud } from '@/live/served-from'
@@ -36,35 +36,19 @@ type Read = { state: 'reading' } | { state: 'failed'; reason: string } | { state
 
 export function TeamSharingPage() {
   const { t } = useI18n()
-  const agents = useStore(state => state.work.load.state === 'loaded' ? state.work.load.model.agents : null)
-  const local = useStore(state => state.work.sourceKind === 'local') && !isServedFromCloud(window.location.hostname)
-  if (!local) return <p>{t('Sharing is chosen on each computer. Open My Work on the computer you want to share from.')}</p>
-  return (
-    <div className="flex flex-col gap-6">
-      <Panel title={t('Agents in your work')}>
-        <AgentPlatforms sources={agents?.map(agent => agent.tool) ?? []} />
-        <a className="mt-2 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary underline"
-          href="https://cmem.ai/connect" target="_blank" rel="noopener noreferrer">
-          {t('Manage connected agents')} <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
-        </a>
-      </Panel>
-      <SharingSettings />
-    </div>
-  )
-}
-
-function SharingSettings() {
-  const { t } = useI18n()
+  const local = useStore((state) => state.work.sourceKind === 'local') && !isServedFromCloud(window.location.hostname)
   const [attempt, setAttempt] = useState(0)
   const [read, setRead] = useState<Read>({ state: 'reading' })
   useEffect(() => {
+    if (!local) return
     const controller = new AbortController()
     readTeamSharing(controller.signal)
       .then((sharing) => setRead({ state: 'read', sharing }))
       .catch((error: Error) => { if (!controller.signal.aborted) setRead({ state: 'failed', reason: error.message }) })
     return () => controller.abort()
-  }, [attempt])
+  }, [attempt, local])
 
+  if (!local) return <p>{t('Sharing is chosen on each computer. Open My Work on the computer you want to share from.')}</p>
   if (read.state === 'reading') return <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />{t('Loading…')}</p>
   if (read.state === 'failed') {
     return (
@@ -121,6 +105,7 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
           </a>
         )}
       </div>
+      <ConnectedAgents key={sharing.team.id} sharing={sharing} />
       {sharedBeforeChoosing && (
         <Alert variant="attention">
           <AlertDescription>{interpolate(t('You already share folders with {team}, including memories from every app used in them. Save to keep out the apps you don’t include.'), team)}</AlertDescription>

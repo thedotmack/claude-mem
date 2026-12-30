@@ -36,11 +36,12 @@ const OFFER_LABELS: Record<SetupCloudSyncOffer, string> = {
  * Step 3: At Home / On The Go (PROTO #route-choice). People already on Pro arrive with On The Go selected. The cards
  * are real radio buttons with four plain looks (E13: rest, hover, keyboard focus, selected), so the pointer light is gone.
  */
-export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, alreadyPro = false, saving = false, back, onChoose, noCardWording = false }: { branch: MemoryBranch; cloudSyncOffer?: SetupCloudSyncOffer; alreadyPro?: boolean; saving?: boolean; back?: SetupBack | null; onChoose: (branch: MemoryBranch, cloudSyncOffer: SetupCloudSyncOffer) => void; noCardWording?: boolean }) {
+export function ChoiceScreen({ teambrainSeat, needsConnection, branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, alreadyPro = false, saving = false, back, onChoose, noCardWording = false }: { teambrainSeat?: boolean; needsConnection?: boolean; branch: MemoryBranch; cloudSyncOffer?: SetupCloudSyncOffer; alreadyPro?: boolean; saving?: boolean; back?: SetupBack | null; onChoose: (branch: MemoryBranch, cloudSyncOffer: SetupCloudSyncOffer) => void; noCardWording?: boolean }) {
   const { t } = useI18n()
   const [selected, setSelected] = useState<MemoryBranch>(branch)
   const [offer, setOffer] = useState<SetupCloudSyncOffer>(cloudSyncOffer)
-  const submit = (event: FormEvent) => { event.preventDefault(); onChoose(selected, offer) }
+  const connectFirst = selected === 'go' && needsConnection
+  const submit = (event: FormEvent) => { event.preventDefault(); if (!connectFirst) onChoose(selected, offer) }
   const goTools = interpolate(t('Also works with {names} and {count} more'), { names: ORBIT.slice(0, ORBIT_NAMED).map(([name]) => name).join(', '), count: ORBIT.length - ORBIT_NAMED })
   return (
     <section aria-labelledby="choice-title">
@@ -59,7 +60,7 @@ export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER
             </span>
             <span className="card-copy">
               <span className="card-title">{t(BRANCH_NAMES.go)}</span>
-              <span className="card-price">{alreadyPro ? t('Keep your existing plan') : offer === 'cloud_sync_annual'
+              <span className="card-price">{teambrainSeat ? t('Cloud Sync is included with TeamBrain') : alreadyPro ? t('Keep your existing plan') : offer === 'cloud_sync_annual'
                 ? t('$99 today · $99/year · No trial')
                 : interpolate(t(noCardWording ? '30 days free · {amount}/month if you continue' : '30 days free, then {amount}/month'), { amount: money(CLOUD_SYNC_OFFER_TERMS.cloud_sync_monthly.cents) })}</span>
               <span className="card-gets">
@@ -93,8 +94,9 @@ export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER
           </label>)}
           {noCardWording && offer === 'cloud_sync_monthly' && <p>{t('No card needed for your first trial.')}</p>}
         </fieldset>}
+        {connectFirst && <p role="status">{t('Connect this computer, then reload this page.')} <code>npx claude-mem sync setup</code></p>}
         <SetupActions back={saving ? null : back}>
-          <SetupButton type="submit" busy={saving}>{selected === 'go' && !alreadyPro ? t(offer === 'cloud_sync_monthly' ? 'Try Cloud Sync free for 30 days' : 'Get annual Cloud Sync for $99') : t(selected === 'home' ? 'Use this computer' : 'Continue with my plan')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
+          <SetupButton type="submit" busy={saving} disabled={connectFirst}>{selected === 'go' && !alreadyPro ? t(offer === 'cloud_sync_monthly' ? 'Try Cloud Sync free for 30 days' : 'Get annual Cloud Sync for $99') : t(selected === 'home' ? 'Use this computer' : 'Continue with my plan')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
         </SetupActions>
       </form>
     </section>

@@ -44,7 +44,7 @@ export interface WorkViewOfferFacts {
 
 /** When the Cloud Sync offer becomes due, or null when the choice gives no time to count from. */
 export function cloudSyncOfferDueAt(choice: WorkViewOfferFacts['choice']): number | null {
-  if (!choice || choice.branch !== 'home') return null
+  if (!choice || choice.branch !== 'home' || choice.teambrainSeat) return null
   const chosenAt = Date.parse(choice.chosenAt)
   return Number.isFinite(chosenAt) ? chosenAt + CLOUD_SYNC_OFFER_DELAY_MS : null
 }

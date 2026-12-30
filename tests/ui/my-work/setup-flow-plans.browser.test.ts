@@ -304,3 +304,27 @@ for (const branch of ['home', 'go']) {
     }, worker);
   }, 30_000);
 }
+
+for (const configured of [false, true]) {
+  (chromeExecutablePath ? it : it.skip)(`TeamBrain includes Cloud Sync without a trial (configured: ${configured})`, async () => {
+    const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: configured, teambrainSeat: true });
+    await withSetupPage('', { width: 1280, height: 800, phone: false }, async page => {
+      await page.atStep('reveal');
+      const text = () => page.browser.evaluate<string>('document.body.innerText');
+      expect(await text()).not.toContain('30 days');
+      expect(await text()).toContain('Cloud Sync is included with TeamBrain');
+      await page.press('.setup-actions .primary', 'Continue');
+      await page.atStep('choice');
+      expect(await text()).not.toMatch(/30 days|\$12|\$99/);
+      if (configured) {
+        await page.press('.setup-actions .primary', 'Continue with my plan');
+        await page.atStep('finish-setup');
+        expect(worker.posts()).toEqual(['/api/setup/choice']);
+      } else {
+        expect(await text()).toContain('npx claude-mem sync setup');
+        expect(worker.posts()).toEqual([]);
+      }
+      expect(await page.browser.evaluate('window.trialTabs')).toEqual([]);
+    }, worker);
+  }, 30_000);
+}

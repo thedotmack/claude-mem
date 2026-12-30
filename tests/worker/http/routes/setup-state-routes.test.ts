@@ -509,6 +509,15 @@ describe('setup state endpoints', () => {
     expect(response.status).toBe(500);
   });
 
+  it('rejects trial requests from stale tabs when a TeamBrain seat includes sync', async () => {
+    writeFileSync(settingsPath, JSON.stringify({ env: { CLAUDE_MEM_PRO_PLAN: 'teambrain_seat' } }));
+    await start();
+    expect((await state()).teambrainSeat).toBe(true);
+    expect((await post('/api/setup/choice', { branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', openCheckout: true })).status).toBe(409);
+    expect((await post('/api/setup/checkout', {})).status).toBe(409);
+    expect((await state()).checkout).toBeNull();
+  });
+
   it('report an existing CMEM Pro configuration so On The Go is pre-selected', async () => {
     writeFileSync(settingsPath, JSON.stringify({ env: {
       CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'token', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user', CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://hub.example',

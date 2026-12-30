@@ -138,8 +138,14 @@ export class TeamSharingRoutes extends BaseRouteHandler {
   }
 
   private async findTeam(res: Response, connection: TeamBrainConnection, requestedId?: string) {
-    const status = await fetchTeamBrainStatus(connection, this.timeoutMs);
+    const status = await fetchTeamBrainStatus(connection, this.timeoutMs, false, { includeConnections: true });
     if (!status.ok) { this.refuse(res, status); return null; }
+    const current = teamBrainConnection(this.readSettings());
+    if (!current || connection.syncUserId !== current.syncUserId || connection.teambrainUrl !== current.teambrainUrl
+        || connection.syncToken !== current.syncToken || connection.teamId !== current.teamId) {
+      res.status(409).json({ error: 'The account or workspace changed. Reload before continuing.' });
+      return null;
+    }
     const teams = status.value;
     const teamId = requestedId ?? recoverTeamDefault(connection, teams);
     const team = teamId ? teams.find(candidate => candidate.id === teamId) : teams.length === 1 ? teams[0] : undefined;
@@ -225,6 +231,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       ?? (saved?.teams.includes(team.id) && !saved.byTeam ? saved.apps : undefined);
     return {
       configured: true,
+      ...(team.connectedAgents ? { connectedAgents: team.connectedAgents } : {}),
       chosen: saved !== null,
       team: { id: team.id, name: team.name },
       projects: shared && [...new Set(shared.map(folderKeyOf))],

@@ -92,6 +92,8 @@ export type TeamSharing =
     projects: string[] | null;
     folders: TeamSharingFolder[];
     apps: TeamSharingApp[];
+    /** Omitted if the host does not report active personal and workspace grants. */
+    connectedAgents?: import('./connected-agents.js').AgentConnections;
     /** Absent from a worker that predates the context questions. */
     context?: TeamSharingContext;
     /** Direct link to this team's workspace sharing screen on cmem.ai / teambrain.dev. */

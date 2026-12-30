@@ -1242,8 +1242,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const now = new Date().toISOString();
     // Older installers can have an applied choice with no checkout request yet.
     let checkout = sameChoice ? state.checkout : null;
-    if (openCheckout && !checkout && !this.setupStateView(state).alreadyPro) {
-      checkout = { state: 'requested', requests: 1, error: null, updatedAt: now };
+    if (openCheckout && !checkout) {
+      const view = this.setupStateView(state);
+      if (view.teambrainSeat) {
+        res.status(409).json({ error: 'Cloud Sync is included with TeamBrain. Reload setup to use your plan.' });
+        return;
+      }
+      if (!view.alreadyPro) checkout = { state: 'requested', requests: 1, error: null, updatedAt: now };
     }
     if (locked && checkout === state.checkout) { res.setHeader('Cache-Control', 'no-store'); res.json(this.setupStateView(state)); return; }
     const choice = locked ? state.choice : {
@@ -1272,6 +1277,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private requestCheckout = (_req: Request, res: Response): void => {
     const state = readSetupState(this.setupStatePath);
     if (state.checkout?.state === 'paid') { res.setHeader('Cache-Control', 'no-store'); res.json(this.setupStateView(state)); return; }
+    if (this.setupStateView(state).teambrainSeat) {
+      res.status(409).json({ error: 'Cloud Sync is included with TeamBrain. Reload setup to use your plan.' });
+      return;
+    }
     if (state.choice?.branch !== 'go' || state.installer?.stage !== 'go-awaiting-checkout') {
       res.status(409).json({ error: 'Checkout opens once the terminal has started your CMEM Pro sign-in.', state: this.setupStateView(state) });
       return;
