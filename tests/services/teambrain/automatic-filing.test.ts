@@ -1,4 +1,5 @@
 import { afterEach, expect, it, spyOn } from 'bun:test';
+import { fileTeamOutcomes } from '../../../src/services/teambrain/automatic-filing.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionManager } from '../../../src/services/worker/SessionManager.js';
 import type { DatabaseManager } from '../../../src/services/worker/DatabaseManager.js';
@@ -84,6 +85,22 @@ it('files new observer outcomes without a tool call, follows folder edits and st
     enroll(Date.now() + 10000);
     await turn(['Approved release']);
     expect(rows()).toHaveLength(9);
+
+    // Observe the sync handoff independently of the source project's own
+    // notifications. Only newly committed, shareable rows should wake sync.
+    enroll(1);
+    const notifications: unknown[] = [];
+    const syncDb = { getSessionStore: () => store, getCloudSync: () => ({
+      notify: () => notifications.push(rows().at(-1)),
+    }) } as unknown as DatabaseManager;
+    const file = (title: string) => fileTeamOutcomes(syncDb, 'acme-eng/repo', 'claude-code', [
+      { type: 'observation', tool_name: 'Edit', _persistentId: 1, _originalTimestamp: Date.now() },
+    ], [{ title, type: 'decision', subtitle: null, narrative: null, concepts: [], facts: [], files_read: [], files_modified: [] }]);
+    await file('Approved launch schedule');
+    await file('Approved launch schedule');
+    hub.state.teams = [{ ...member, broadcasting: false, projects: [] }];
+    await file('Approved revised launch');
+    expect(notifications).toEqual([{ project: projects[0], title: 'Approved launch schedule', narrative: null }]);
     expect(store.db.query("SELECT title FROM observations WHERE title='Revised roadmap'").get()).toBeTruthy();
   } finally {
     await messages.return(undefined);
