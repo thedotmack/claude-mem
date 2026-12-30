@@ -43,6 +43,7 @@
     "./modes/*": "./plugin/modes/*"
   },
   "files": [
+    "connect.js",
     "dist",
     ".agents/plugins/marketplace.json",
     ".claude-plugin",

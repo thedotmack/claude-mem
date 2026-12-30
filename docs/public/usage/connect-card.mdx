@@ -1,0 +1,47 @@
+---
+title: "Connect card"
+sidebarTitle: "Connect card"
+description: Show a card inside an AI chat or on a web page that connects Claude-Mem to another app
+icon: plug
+---
+
+The connect card adds your memories to another app without leaving the chat. Pick the app and press one button.
+
+- **Claude, Cursor and VS Code:** open with everything filled in.
+- **ChatGPT, Gemini, Grok and Perplexity:** the address is copied, and the right page opens.
+- **Apps on your computer:** one command to copy into a terminal.
+
+## If Claude-Mem is already connected
+
+Ask for it in the chat: *"Connect my memories to another app."* Claude-Mem MCP shows the card in chats that can draw one. Everywhere else you get a link to [cmem.ai/connect](https://cmem.ai/connect).
+
+## In any other chat
+
+Paste this into a chat that can draw a page or a widget, such as Claude:
+
+```text
+Show me this exactly as it is, as an inline widget:
+<script src="https://unpkg.com/claude-mem/connect.js"></script>
+```
+
+## On your own page
+
+One line draws the card where you put it:
+
+```html
+<script src="https://unpkg.com/claude-mem/connect.js"></script>
+```
+
+To choose the spot yourself, or open one app first, add the element:
+
+```html
+<claude-mem-connect app="cursor"></claude-mem-connect>
+<script src="https://unpkg.com/claude-mem/connect.js"></script>
+```
+
+| Attribute | What it does |
+| --- | --- |
+| `app` | Opens this app first, for example `chatgpt` or `cursor` |
+| `connected` | Marks apps that are already done, for example `claude,chatgpt` |
+
+The card follows the light or dark colors of the chat or page. It loads nothing else, sends nothing anywhere, and holds no codes or keys. Signing in happens in the app you connect.
