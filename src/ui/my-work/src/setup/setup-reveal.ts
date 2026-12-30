@@ -5,7 +5,9 @@ import type { WorkViewRefreshState, WorkViewSnapshot } from '../live/work-view-a
 import { nextStepShown, toWorkModel } from '../live/to-work-model.ts'
 import { nextStepWords } from '../live/next-step-words.ts'
 import type { FocusArea, Request } from '../data.ts'
-import { agentTool, type AgentTool } from '../../../../shared/agent-platform.ts'
+
+/** data.ts AgentTool, spelled out so this file (and its node test) needs no app alias. */
+type AgentTool = 'claude' | 'codex' | 'gemini' | 'other'
 
 /** One overall request. New installs have no progress readings, so `progressPercent` is absent and no bar shows. */
 export interface RevealWork { id: string; title: string; agent: AgentTool; lastActiveAt: string; progressPercent?: number }
@@ -55,6 +57,9 @@ export function promptStamp(at: string | number | null | undefined): string {
 /** Goal stamps are already the typed minute, `YYYY-MM-DD HH:MM` or a bare day. */
 const goalStamp = (at: string | null) => (at && /^\d{4}-\d{2}-\d{2}/.test(at) ? at.slice(5) : '')
 
+const toolFor = (platformSource: string | null | undefined): AgentTool =>
+  platformSource === 'claude' ? 'claude' : platformSource === 'codex' ? 'codex' : platformSource?.startsWith('gemini') ? 'gemini' : 'other'
+
 const RULE_SHOWN_STATUSES = new Set(['on', 'suggested'])
 
 export function revealFromSnapshot(snapshot: SnapshotWithSetup): RevealSets {
@@ -76,7 +81,7 @@ export function revealFromSnapshot(snapshot: SnapshotWithSetup): RevealSets {
     ? groups.slice(0, SHOWN).map((group) => ({
       id: group.groupId,
       title: group.title,
-      agent: group.platform?.startsWith('gemini') ? 'gemini' : agentTool(group.platform),
+      agent: toolFor(group.platform),
       lastActiveAt: promptStamp(group.lastActiveAt),
       // A review without evidence (every new install) has no percent: no bar.
       ...(group.progressPercent !== null ? { progressPercent: group.progressPercent } : {}),

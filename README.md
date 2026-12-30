@@ -352,7 +352,6 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 - **[Usage Guide](https://docs.claude-mem.ai/usage/getting-started)** - How Claude-Mem works automatically
 - **[Search Tools](https://docs.claude-mem.ai/usage/search-tools)** - Query your project history with natural language
 - **[Cloud Sync](https://docs.claude-mem.ai/cloud-sync)** - Back up your memory to cmem.ai — no daemon, the worker syncs on write
-  - TeamBrain seats include Cloud Sync. In My Work, **Connected agents** separates active personal Cloud Sync connections from access to the selected workspace. Expand an app to see each authorization, device label and last use when available. Connected apps may be offline. Hosts without [connection reporting](integrations/cloud-work-view/connected-agents.md) link to [account settings](https://cmem.ai/connect). Local activity never counts as a connection. Hosted apps can import the [responsive dropdown styles](integrations/cloud-work-view/connected-agents.md#connect-your-agent-form) for **Connect your agent**.
   - Already on CMEM Pro (paid, trial or complimentary) or a TeamBrain seat, but this computer has no Pro settings yet? Choose Cloud Sync in setup: it connects through your plan and keeps your current memory provider.
 
 ### Best Practices

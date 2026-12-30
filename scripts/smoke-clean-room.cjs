@@ -314,22 +314,6 @@ function checkPackageCompleteness(failures) {
     // Skip wildcard subpaths (e.g. "./modes/*") — there's no single concrete
     // file to existence-check.
     if (key.includes('*')) continue;
-    // Resolve CSS from the fresh consumer through the public export map. Node
-    // cannot import stylesheets as JavaScript, so bundle them as a host would.
-    if (key.endsWith('.css')) {
-      const specifier = installedPkg.name + key.slice(1);
-      try {
-        const { outputFiles } = require('esbuild').buildSync({
-          stdin: { contents: `@import ${JSON.stringify(specifier)};`, loader: 'css', resolveDir: tmpPkg },
-          bundle: true, write: false, minify: true, logLevel: 'silent',
-        });
-        if (!outputFiles[0].text.trim()) throw new Error('empty stylesheet');
-        log(`  Bundled installed stylesheet ${specifier}.`);
-      } catch (error) {
-        failures.push(`published stylesheet ${specifier} failed to bundle: ${error.message}`);
-      }
-      continue;
-    }
     let rel;
     if (typeof value === 'string') rel = value;
     else if (value && value.import) rel = value.import;

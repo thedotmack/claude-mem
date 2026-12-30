@@ -143,9 +143,3 @@ describe('Cloud Sync from the live feed', () => {
     assert.equal(cloudSyncConfiguredIn(presentSync(status(true), null, 1)), true)
   })
 })
-
-it('never schedules a Cloud Sync trial for a TeamBrain seat that chose local storage', () => {
-  const seat = { ...home, choice: { ...home.choice!, teambrainSeat: true } }
-  assert.equal(workViewOffer(seat, none), null)
-  assert.equal(nextOfferCheckAt(seat, none), Infinity)
-})

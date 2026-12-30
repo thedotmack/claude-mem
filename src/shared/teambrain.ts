@@ -16,7 +16,6 @@
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { paths } from './paths.js';
-import { connectedAgentRows, isAgentGrantList, type AgentConnections } from './connected-agents.js';
 import { readCappedBodyText, ResponseBodyTooLargeError } from './capped-error-body.js';
 import { MAX_SYNC_RESPONSE_BYTES } from '../services/sync/http-body.js';
 import { clipUtf16, relayedBlock, relayedLine } from './relayed-text.js';
@@ -166,8 +165,6 @@ export interface TeamBrainMembership extends TeamBrainTeamRef {
   projects: string[] | null;
   seatsUsed: number | null;
   seatLimit: number | null;
-  /** Only requested for the owner's local sharing page. Never part of ordinary status or brief reads. */
-  connectedAgents?: AgentConnections;
 }
 
 export type TeamBoardValue = string | number | boolean | null;
@@ -500,7 +497,6 @@ export async function fetchTeamBrainStatus(
   connection: TeamBrainConnection,
   timeoutMs: number,
   bound = false,
-  options: { includeConnections?: boolean } = {},
 ): Promise<TeamBrainFailure | { ok: true; value: TeamBrainMembership[]; scopedBrief?: boolean }> {
   const result = await callTeamBrain(connection, { method: 'GET', path: '/api/teambrain/cli/status' }, timeoutMs);
   if (!result.ok) return result;
@@ -523,11 +519,9 @@ export async function fetchTeamBrainStatus(
   const teams = result.value.teams.map(parseMembership);
   const ids = new Set<string>();
   const memberships: TeamBrainMembership[] = [];
-  const grants = options.includeConnections && isAgentGrantList(result.value.agentGrants) ? result.value.agentGrants : null;
   for (const team of teams) {
     if (!team || ids.has(team.id.toLowerCase())) return unexpected(result.host, 'status');
     ids.add(team.id.toLowerCase());
-    if (grants) team.connectedAgents = connectedAgentRows(connection.syncUserId, team.id, grants);
     memberships.push(team);
   }
   return { ok: true, value: memberships, ...(bound ? { scopedBrief: result.briefCapability === TEAM_BRIEF_SCOPED } : {}) };

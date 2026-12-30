@@ -174,11 +174,9 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const historyAvailable = !!data.history && data.history.observations > 0
   // A paid receipt keeps the new customer on the Cloud path. A resumed installer can also
   // confirm existing credentials before it clears an interrupted checkout request.
-  // A seat covers the plan even while this computer still needs to connect.
-  const seat = data.teambrainSeat === true
-  const alreadyPro = seat || (data.installer?.stage === 'go-kept-existing-pro'
+  const alreadyPro = data.installer?.stage === 'go-kept-existing-pro'
     ? data.checkout?.state !== 'paid'
-    : data.installer?.stage !== 'go-awaiting-checkout' && !data.checkout && data.alreadyPro)
+    : data.installer?.stage !== 'go-awaiting-checkout' && !data.checkout && data.alreadyPro
   if (flow.scanComplete !== scanComplete || flow.alreadyPro !== alreadyPro) {
     setFlow((current) => ({ ...current, scanComplete, alreadyPro, branch: alreadyPro && !data.choice && !choiceEdited.current ? 'go' : current.branch }))
   }
@@ -273,7 +271,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     choiceEdited.current = true
     setSavingChoice(true)
     const selected = { ...flow, branch, cloudSyncOffer, memoryBilling: 'existing' as const, choiceContinued: true, checkoutReviewed: false }
-    const offer = seat ? undefined : setupCloudSyncOffer(selected)
+    const offer = setupCloudSyncOffer(selected)
     const next = nextAfterChoice(selected)
     // The installer starts this computer's device link and opens the trial with it attached. cmem.ai starts the
     // trial first either way (account-first), then goes straight on to connecting this computer, so a failed or
@@ -345,7 +343,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     // No "Try again" of its own: the "Retry setup" button right above it sends the same requests.
     await handOff(async () => {
       await source.resume()
-      const offer = seat ? undefined : setupCloudSyncOffer(flow)
+      const offer = setupCloudSyncOffer(flow)
       await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}) }, !!offer && !flow.alreadyPro)
     }, 'choice_failed', 'Couldn’t restart setup.')
     setRetryingSetup(false)
@@ -373,12 +371,12 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       onSkip={() => { if (!retryPending.current) update({ scanSkipped: true }, 'reveal') }}
       onContinueScan={() => void continueScan()} continueError={continueError} continuing={continuing}
       onContinue={() => update({ scanReview: false }, 'reveal')} />,
-    reveal: () => <RevealScreen teambrainSeat={seat} noCardWording={noCardWording} agents={data.scan.agents} reveal={data.reveal} extraction={data.extraction} uploadedAgents={data.scan.uploadedAgents} recentPrompts={data.recentPrompts} hostedNotice={data.scan.hostedNotice}
+    reveal: () => <RevealScreen noCardWording={noCardWording} agents={data.scan.agents} reveal={data.reveal} extraction={data.extraction} uploadedAgents={data.scan.uploadedAgents} recentPrompts={data.recentPrompts} hostedNotice={data.scan.hostedNotice}
       scanComplete={scanComplete} installedAgentCount={data.install?.status === 'ready' ? data.install.selection?.agents.length : undefined}
       skipped={flow.scanSkipped && !scanComplete} back={savingChoice ? null : back} busy={savingChoice}
-      onStartTrial={!alreadyPro && !data.choice && data.install !== undefined ? () => void submitChoice('go', DEFAULT_CLOUD_SYNC_OFFER) : undefined}
+      onStartTrial={!flow.alreadyPro && !data.choice ? () => void submitChoice('go', DEFAULT_CLOUD_SYNC_OFFER) : undefined}
       onContinue={() => update({ revealContinued: true }, 'choice')} />,
-    choice: () => <ChoiceScreen teambrainSeat={seat} needsConnection={seat && !data.alreadyPro} noCardWording={noCardWording} branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} saving={savingChoice} back={back} onChoose={(branch, offer) => void submitChoice(branch, offer)} />,
+    choice: () => <ChoiceScreen noCardWording={noCardWording} branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} saving={savingChoice} back={back} onChoose={(branch, offer) => void submitChoice(branch, offer)} />,
     // A paid checkout reached by Back goes on to Finish Setup without asking for checkout again.
     checkout: () => <CheckoutScreen noCardWording={noCardWording} checkout={data.checkout} cloudSyncOffer={flow.cloudSyncOffer} legacyHosted={flow.memoryBilling === 'hosted'} setupFlowId={setupFlowId} asked={checkoutAsked} installerStopped={installerFailed} back={back}
       onOpen={() => void openCheckout()} onContinue={() => setRequested('finish-setup')} />,

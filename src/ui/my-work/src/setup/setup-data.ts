@@ -125,7 +125,6 @@ export interface SetupData {
   /** `null` until an installer reports. */
   installer: SetupInstallerView | null
   alreadyPro: boolean
-  teambrainSeat?: boolean
   /** Finish Setup tool ids found on this machine; they come pre-ticked. */
   detectedTools: string[]
   /** claude-mem observation history that could be imported. `null` for new installs. */
@@ -219,7 +218,7 @@ interface WorkerHistoryImport {
 interface WorkerSetupState {
   choice?: SetupData['choice']
   install?: SetupInstallState | null
-  status: SetupStatus; alreadyPro: boolean; teambrainSeat?: boolean
+  status: SetupStatus; alreadyPro: boolean
   /** `deviceCodeWaiting`: the code itself is read from the origin-guarded route (readDeviceCode). */
   checkout?: { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; deviceCodeWaiting?: true } | null
   installer?: SetupInstallerView | null
@@ -371,7 +370,6 @@ export const localSetupSource: SetupSource = {
       choice: state.choice ?? null,
       install: state.install ?? null,
       alreadyPro: state.alreadyPro,
-      teambrainSeat: state.teambrainSeat === true,
       checkout: state.checkout ? { state: state.checkout.state, error: state.checkout.error, ...(state.checkout.failure ? { failure: state.checkout.failure } : {}), userCode, expiresAt } : null,
       installer: state.installer ? { stage: state.installer.stage, error: state.installer.error } : null,
       // Nothing to bring along on a new install: the import offer stays hidden.

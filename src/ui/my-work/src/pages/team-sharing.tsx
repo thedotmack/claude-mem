@@ -14,7 +14,6 @@ import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { RowWords } from '@/components/page-controls'
-import { ConnectedAgents } from '@/components/connected-agents'
 import { Panel } from '@/components/panel'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { isServedFromCloud } from '@/live/served-from'
@@ -105,7 +104,6 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
           </a>
         )}
       </div>
-      <ConnectedAgents key={sharing.team.id} sharing={sharing} />
       {sharedBeforeChoosing && (
         <Alert variant="attention">
           <AlertDescription>{interpolate(t('You already share folders with {team}, including memories from every app used in them. Save to keep out the apps you don’t include.'), team)}</AlertDescription>

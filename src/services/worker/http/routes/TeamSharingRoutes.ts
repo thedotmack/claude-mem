@@ -12,7 +12,7 @@ import {
 import { folderContextOf, saveFolderContext } from '../../../../shared/folder-context.js';
 import type { SettingsDefaults } from '../../../../shared/SettingsDefaultsManager.js';
 import {
-  fetchTeamBrainStatus as readTeamStatus, singleSegmentProjects, teamBrainConnection, teamProjectFolderKey, teamProjectKey, updateTeamBrainMembership,
+  fetchTeamBrainStatus, singleSegmentProjects, teamBrainConnection, teamProjectFolderKey, teamProjectKey, updateTeamBrainMembership,
   type TeamBrainConnection, type TeamBrainFailure, type TeamBrainMembership, type TeamBrainSettings,
 } from '../../../../shared/teambrain.js';
 import { connectedApps, type ConnectedApp, type LocalTeamWork } from '../../../teambrain/connected-apps.js';
@@ -30,11 +30,6 @@ const changeSchema = z.object({
 
 const NOTHING_CHOSEN: TeamApps = { version: 1, teams: [], projects: [], checkedAt: 0, apps: {}, asks: {} };
 
-// Only the signed-in owner's sharing page requests connection grants.
-function fetchTeamBrainStatus(connection: TeamBrainConnection, timeoutMs: number, bound = false) {
-  return readTeamStatus(connection, timeoutMs, bound, { includeConnections: true });
-}
-
 /** The one place that decides which folders and apps a TeamBrain gets: the page and the CLI both use it. */
 export class TeamSharingRoutes extends BaseRouteHandler {
   /** One save at a time, so this computer and cmem.ai end on the same one. */
@@ -49,19 +44,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     super();
   }
 
-  // Refresh authorization without scanning local projects or changing the sharing draft.
-  private handleConnections = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
-    res.setHeader('Cache-Control', 'no-store');
-    const connection = teamBrainConnection(this.readSettings());
-    if (!connection) { res.status(409).json({ configured: false }); return; }
-    const teamId = BaseRouteHandler.firstString(req.query.team_id);
-    if (!teamId) { res.status(400).json({ error: 'Choose a workspace.' }); return; }
-    const found = await this.findTeam(res, connection, teamId);
-    if (found) res.json({ teamId: found.team.id, connectedAgents: found.team.connectedAgents });
-  });
-
   setupRoutes(app: express.Application): void {
-    app.get('/api/teambrain/connections', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleConnections);
     app.get('/api/teambrain/sharing', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleRead);
     app.post('/api/teambrain/sharing', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(changeSchema), this.handleSave);
   }
@@ -157,12 +140,6 @@ export class TeamSharingRoutes extends BaseRouteHandler {
   private async findTeam(res: Response, connection: TeamBrainConnection, requestedId?: string) {
     const status = await fetchTeamBrainStatus(connection, this.timeoutMs);
     if (!status.ok) { this.refuse(res, status); return null; }
-    const current = teamBrainConnection(this.readSettings());
-    if (!current || connection.syncUserId !== current.syncUserId || connection.teambrainUrl !== current.teambrainUrl
-        || connection.syncToken !== current.syncToken || connection.teamId !== current.teamId) {
-      res.status(409).json({ error: 'The account or workspace changed. Reload before continuing.' });
-      return null;
-    }
     const teams = status.value;
     const teamId = requestedId ?? recoverTeamDefault(connection, teams);
     const team = teamId ? teams.find(candidate => candidate.id === teamId) : teams.length === 1 ? teams[0] : undefined;
@@ -248,7 +225,6 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       ?? (saved?.teams.includes(team.id) && !saved.byTeam ? saved.apps : undefined);
     return {
       configured: true,
-      ...(team.connectedAgents ? { connectedAgents: team.connectedAgents } : {}),
       chosen: saved !== null,
       team: { id: team.id, name: team.name },
       projects: shared && [...new Set(shared.map(folderKeyOf))],

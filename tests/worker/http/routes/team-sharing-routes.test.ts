@@ -56,49 +56,6 @@ const slack = { key: 'slack', label: 'slack' };
 const kept: TeamApps = { version: 1, teams: ['team_1'], projects: ['acme-web'], checkedAt: 1, asks: {},
   apps: { linear: { label: 'Linear', included: true } } };
 
-it('requires a local request and an explicit current membership for connection refreshes', async () => {
-  const endpoint = url.replace('/sharing', '/connections');
-  expect((await fetch(endpoint)).status).toBe(400);
-  expect((await fetch(endpoint + '?team_id=team_1', { headers: { origin: 'https://elsewhere.example' } })).status).toBe(403);
-  expect((await fetch(endpoint + '?team_id=not-a-member')).status).toBe(404);
-  settings = {};
-  expect((await fetch(endpoint + '?team_id=team_1')).status).toBe(409);
-});
-
-it('shows only the signed-in owner’s active Cloud Sync and selected workspace grants', async () => {
-  const personal = { accountId: MOCK_SEAT_USER_ID, teamId: null, active: true, verified: true, platform: 'ChatGPT Work', deviceLabel: 'Laptop' };
-  const teams = [TEAM, { ...TEAM, id: 'second' }];
-  const grants = [personal, { ...personal, platform: 'chatgpt' }, { ...personal, teamId: TEAM.id, platform: 'GrokBot' },
-    { ...personal, teamId: 'second', platform: 'Cursor IDE' }, { ...personal, accountId: 'other', platform: 'Codex' },
-    { ...personal, active: false, platform: 'Claude' }, { ...personal, verified: false, platform: 'Cursor', extra: 'private' }];
-  upstream.state.status = { body: { teams, agentGrants: grants } };
-  const first = await read(TEAM.id);
-  if (!first.configured) throw new Error('missing membership');
-  expect(first.connectedAgents).toEqual({
-    personal: [{ platform: 'chatgpt', name: 'ChatGPT', verified: true, connections: [{ deviceLabel: 'Laptop' }, { deviceLabel: 'Laptop' }] },
-      { platform: 'Cursor', name: 'Cursor', verified: false, connections: [{ deviceLabel: 'Laptop' }] }],
-    workspace: [{ platform: 'grok-bot', name: 'Grok Bot', verified: true, connections: [{ deviceLabel: 'Laptop' }] }],
-  });
-  const refresh = () => fetch(url.replace('/sharing', '/connections') + '?team_id=second');
-  const initial = await refresh();
-  expect(initial.headers.get('cache-control')).toBe('no-store');
-  expect(await initial.json()).toEqual({ teamId: 'second', connectedAgents: {
-    personal: first.connectedAgents!.personal,
-    workspace: [{ platform: 'cursor', name: 'Cursor', verified: true, connections: [{ deviceLabel: 'Laptop' }] }],
-  } });
-  const second = await read('second');
-  if (!second.configured) throw new Error('missing membership');
-  expect(second.connectedAgents?.workspace.map(row => row.name)).toEqual(['Cursor']);
-  upstream.state.status = { body: { teams, agentGrants: [] } };
-  expect(await (await refresh()).json()).toEqual({ teamId: 'second', connectedAgents: { personal: [], workspace: [] } });
-  expect(await read()).toMatchObject({ connectedAgents: { personal: [], workspace: [] } });
-  for (const agentGrants of [undefined, null, [{ platform: 'cursor' }]]) {
-    upstream.state.status = { body: { teams, agentGrants } };
-    expect(await read()).not.toHaveProperty('connectedAgents');
-    expect(await (await refresh()).json()).toEqual({ teamId: 'second' });
-  }
-});
-
 describe('reading what a TeamBrain gets from this computer', () => {
   it('lists each folder once and each app with the folders it was used in, none chosen', async () => {
     expect(await read()).toEqual({
