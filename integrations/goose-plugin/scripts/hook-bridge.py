@@ -32,6 +32,7 @@ PLATFORM_SOURCE = "goose"
 WORKER_TIMEOUT_SECONDS = 1.5
 GOOSE_TOM_MAX_BYTES = 65_536
 DEFAULT_TOM_MAX_BYTES = 8_192
+TOM_DIGEST_HEADER = "# Claude-Mem Project Digest"
 WORKER_PORT_BASE = 37700
 LOCAL_API_TOKEN_HEADER = "X-Claude-Mem-Token"
 LEGACY_WINDOWS_WORKER_PORT = 37777
@@ -415,8 +416,10 @@ def render_tom_digest(cwd: str, max_bytes: int) -> str:
     cleaned = strip_private_spans(text).strip()
     if not cleaned:
         return ""
-    header = "# Claude-Mem Project Digest\n"
-    body = (cleaned if cleaned.startswith("#") else header + cleaned) + "\n"
+    # The first line identifies files we own, even when the worker returns Markdown.
+    if cleaned.splitlines()[0] != TOM_DIGEST_HEADER:
+        cleaned = TOM_DIGEST_HEADER + "\n" + cleaned
+    body = cleaned + "\n"
     encoded = body.encode("utf-8")
     budget = min(max_bytes, GOOSE_TOM_MAX_BYTES)
     if len(encoded) <= budget:
@@ -426,7 +429,8 @@ def render_tom_digest(cwd: str, max_bytes: int) -> str:
     if cut <= 0:
         return ""
     prefix = encoded[:cut].decode("utf-8", errors="ignore").rstrip()
-    return prefix + suffix if prefix else ""
+    # Never write a fragment that a later project cannot recognize and remove.
+    return prefix + suffix if prefix and prefix.splitlines()[0] == TOM_DIGEST_HEADER else ""
 
 
 def write_tom_digest_if_changed(tom_path: Path, content: str) -> bool:
@@ -485,9 +489,8 @@ def handle_hook(
             tom_updated = write_tom_digest_if_changed(tom_path, digest)
         elif tom_path.is_file():
             try:
-                generated = tom_path.read_text(encoding="utf-8", errors="ignore").startswith(
-                    "# Claude-Mem Project Digest"
-                )
+                with tom_path.open(encoding="utf-8", errors="ignore") as handle:
+                    generated = handle.readline().rstrip("\r\n") == TOM_DIGEST_HEADER
             except OSError:
                 generated = False
             if generated:
