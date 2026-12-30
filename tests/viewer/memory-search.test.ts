@@ -54,8 +54,13 @@ it('keeps the same 190 code points around matches in long rows', () => {
   expect(run(long)).toBe('📁'.repeat(190) + '…');
 });
 
-it('finds composed and decomposed matches without changing the stored text', () => {
-  for (const [query, stored] of [['café', 'cafe\u0301'], ['cafe\u0301', 'café']]) {
+it('finds equivalent spellings without changing the stored text', () => {
+  for (const [query, stored] of [
+    ['café', 'cafe\u0301'], ['cafe\u0301', 'café'],
+    ['istemci', 'İstemci'], ['İSTEMCİ', 'istemci'],
+    ['istemci', 'I\u0307stemci'], ['I\u0307stemci', 'İstemci'],
+    ['i\u0307\u0301', 'í'],
+  ]) {
     const item: FeedItem = {
       itemType: 'summary', id: 4, project: 'notes', session_id: 'a', platform_source: 'claude',
       created_at_epoch: 0, learned: 'Unrelated context', completed: `Reviewed ${stored} plans.`,
@@ -70,6 +75,8 @@ it('finds composed and decomposed matches without changing the stored text', () 
   }
   expect(highlightMatches('cafe\u0301', 'cafe café')).toEqual([{ text: 'cafe\u0301', match: true }]);
   expect(highlightMatches('cafe', 'café')).toEqual([{ text: 'cafe', match: false }]);
+  expect(highlightMatches('I\u0307ı', 'i')).toEqual([{ text: 'I\u0307', match: true }, { text: 'ı', match: false }]);
+  expect(highlightMatches('is', 'İ is')).toEqual([{ text: 'is', match: true }]);
 });
 
 it('centers a bounded excerpt on a match from a summary section', () => {
@@ -117,6 +124,8 @@ it('excerpts and highlights Windows file paths for both forward-slash and backsl
     ['C:/repo/src/api/report.ts', 'C:/repo/src/api/report.ts', ['C:/repo/src/api/report.ts']],
     ['repo/src/api/report.ts', 'C:/repo/src/api/report.ts', ['repo/src/api/report.ts']],
     ['src/api/report.ts', 'C:/repo/src/api/report.ts', ['src/api/report.ts']],
+    ['src/APİ/report.ts', 'C:/repo/src/api/report.ts', ['src/api/report.ts']],
+    ['src/APİ C:\\repo', read, ['C:\\repo']],
     ['docs/guide.md', 'C:/repo/docs/guide.md', ['docs/guide.md']],
     ['C:/repo report.ts', 'C:/repo/src/api/report.ts', ['C:/repo', 'report.ts']],
     ['report.ts C:/repo', 'C:/repo/src/api/report.ts', ['C:/repo', 'report.ts']],

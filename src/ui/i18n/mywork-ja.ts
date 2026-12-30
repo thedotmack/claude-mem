@@ -1302,6 +1302,8 @@ export const myworkJa: Record<string, string> = {
   "Automatic filing is paused.": "自動分類は一時停止中です。",
   'TeamBrain sharing': 'TeamBrain の共有',
   'What your team sees from this computer': 'このコンピューターからチームに見える内容',
+  "Choose a workspace": "ワークスペースを選択",
+  "Discard unsaved changes and switch workspaces?": "未保存の変更を破棄してワークスペースを切り替えますか？",
   'Choose what {team} sees from this computer. You can change this anytime.': 'このコンピューターから {team} に見せる内容を選びます。いつでも変更できます。',
   'Folders': 'フォルダー',
   'All folders, including new ones': '新しいものも含むすべてのフォルダー',

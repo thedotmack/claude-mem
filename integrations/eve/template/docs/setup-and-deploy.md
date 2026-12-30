@@ -295,6 +295,26 @@ If a chat requires MCP authorization, use the Connect card in the chat UI. If yo
 
 See [Deploy Button integrations](https://vercel.com/docs/integrations/deploy-button/integrations) for how storage products are declared in the deploy URL.
 
+### Search email with Atomic Mail
+
+This optional connection needs **Sign in with Vercel**. Password sessions
+share one identity, so eve keeps the connection unavailable in that mode.
+Run the setup script or create and attach the [hosted MCP server](https://docs.atomicmail.ai/mcp-remote)
+manually in the linked project:
+
+```bash
+vercel connect create https://mcp.atomicmail.ai/mcp --name atomicmail
+vercel connect attach <connector-uid> --yes
+printf '%s' "<connector-uid>" | vercel env add ATOMICMAIL_CONNECTOR production
+```
+
+Redeploy, sign in, and enable **Atomic Mail** in the chat's Connections menu.
+Ask “Find the latest deploy notification in my agent inbox and show its subject.”
+Use the Connect card to choose a mailbox and grant read access (`mail.read`).
+Only `search_messages` and `read_message` are available. Turning the toggle off
+tells eve to skip mail for that turn. Revoke the grant in Atomic Mail to remove access.
+
+
 ## Deploy
 
 Build locally before deploying:

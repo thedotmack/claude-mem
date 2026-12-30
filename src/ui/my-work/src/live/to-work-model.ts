@@ -1,7 +1,8 @@
 // The one pure mapper from a WorkViewSnapshot (local worker today, cmem.ai later) to the WorkModel the screens use.
 // It follows the plan's mapping table. Where the snapshot has no value, the field takes the table's "missing" value;
 // nothing is estimated or made up (spec §12). Relative imports with .ts extensions so `node --test` can load it.
-import { assertConsistentRequest, EVIDENCE_KINDS, type WorkProductKind, type Agent, type AgentTool, type CurrentPeriod, type Device, type EvidenceKind, type NextStep, type NextStepMissing, type PastPeriod, type Request, type SkillRun } from '../data.ts'
+import { assertConsistentRequest, EVIDENCE_KINDS, type WorkProductKind, type Agent, type CurrentPeriod, type Device, type EvidenceKind, type NextStep, type NextStepMissing, type PastPeriod, type Request, type SkillRun } from '../data.ts'
+import { AGENT_TOOL_NAME, agentTool } from '../../../../shared/agent-platform.ts'
 import { createFocusAreaResolver, toFocusModel, type MinedGoalItem } from './to-focus-model.ts'
 import { currentOwnerMove, isCompletedItemStatus, normalizeRequestStatus, presentStatus, reviewIsNewerThanLifecycle, STALE_AFTER_MS, type NormalizedStatus } from './status-normalization.ts'
 import type { MappedWorkModel, RequestReadError, TeamBoardMemberColumn, TeamBoardSnapshot } from './work-data-source.ts'
@@ -134,8 +135,6 @@ export function nextStepShown(next: Partial<NextStep> | null | undefined): Shown
   }
   return { kind: 'step', who, step: next?.kind === 'unblock' ? 'unblock' : 'recorded', text }
 }
-const KNOWN_TOOLS: AgentTool[] = ['claude', 'codex', 'gemini']
-const PLATFORM_LABEL: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' }
 /**
  * The tool a conversation names when its platform has no name of its own above: the catalog word "Agent". A tool's
  * own name is a name and shows as written; this word the screens say in the reader's language (conversationToolWords).
@@ -278,7 +277,7 @@ function recordedConversation(key: string | null | undefined): { latestRecordCon
  * added by toWorkModel only where two main agents would read the same (sessionsThatTellAgentsApart).
  */
 export function toAgent(agent: WorkViewAgent, parentId?: string): Agent {
-  const tool = KNOWN_TOOLS.includes(agent.platformSource as AgentTool) ? agent.platformSource as AgentTool : 'other'
+  const tool = agentTool(agent.platformSource)
   const mapped: Agent = { id: agent.id, tool, name: agent.label, role: agent.sessionTitle ?? lastPathSegment(agent.project) ?? RECORDED_SESSION_ROLE, deviceId: THIS_COMPUTER.id }
   if (!agent.isSubagent) return mapped
   const finished = agent.presence?.status === 'finished'
@@ -500,7 +499,7 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
       const [, platform, sessionId] = parseRecordKey(key)
       const session = agents.find((agent) => agent.platformSource === platform && agent.contentSessionId === sessionId && agent.sessionTitle)
       return {
-        tool: PLATFORM_LABEL[platform] ?? UNNAMED_TOOL,
+        tool: AGENT_TOOL_NAME[agentTool(platform)] ?? UNNAMED_TOOL,
         at: key === raw.id && raw.original.atEpoch ? formatDateTime(raw.original.atEpoch) : TIME_NOT_RECORDED,
         ...(key === raw.id && raw.original.atEpoch ? { atIso: isoOf(raw.original.atEpoch) } : {}),
         // Its session's own title, or null when none is recorded: the screens word that ("{tool} conversation", R2).

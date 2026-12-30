@@ -71,6 +71,16 @@ it('rejects unrelated observations, stale IDs, mixed sessions and out-of-scope w
   expect(db.query('SELECT COUNT(*) AS n FROM transcript_meta_events').get()).toEqual({ n: 0 });
 });
 
+it('excludes only the turn used to locate a finding and still scopes every citation', () => {
+  createTranscriptMetaSchema(db);
+  const saved = saveMetaObservation(db, note);
+  const excludeTurn = { sessionDbId: 1, promptNumber: 2 };
+  expect(searchMetaObservations(db, { ...query, excludeTurn })).toEqual([saved]);
+  expect(searchMetaObservations(db, { ...query, excludeTurn, dateEnd: 199 })).toEqual([]);
+  expect(searchMetaObservations(db, { ...query, excludeTurn: { sessionDbId: 1, promptNumber: 1 } })).toEqual([]);
+  expect(searchMetaObservations(db, { ...query, excludeTurn: { sessionDbId: 2, promptNumber: 1 } })).toEqual([saved]);
+});
+
 it('scopes FTS matches by project, platform and the dates of every source', () => {
   createTranscriptMetaSchema(db);
   const saved = saveMetaObservation(db, note);

@@ -34,7 +34,7 @@ describe('folder pages count direct children', () => {
     const prepare = store.db.prepare.bind(store.db);
     const spy = spyOn(store.db, 'prepare').mockImplementation((sql: string) => {
       const statement = prepare(sql);
-      if (sql.includes('json_each') && sql.includes('SELECT o.*')) {
+      if (sql.includes('json_each') && sql.includes('FROM observations o')) {
         const iterate = statement.iterate.bind(statement);
         statement.iterate = function* (...params: any[]) {
           for (const row of iterate(...params)) { yielded++; yield row; }
@@ -73,6 +73,37 @@ describe('folder pages count direct children', () => {
     expect(() => search.findByFile('src', { project: 'project', isFolder: true, limit: 1, offset: 0.5 })).toThrow('offset must be an integer');
     expect(() => search.findByFile('src', { project: 'project', isFolder: true, limit: 1.5 })).toThrow('limit must be a non-negative integer');
     expect(search.findByFile('src', { project: 'project', isFolder: true, limit: 1, offset: 2 })).toEqual({ observations: [], sessions: [] });
+  });
+  it('reads bodies only for direct children on the requested page', () => {
+    store = new SessionStore(':memory:'); const search = new SessionSearch(store.db);
+    seed('src/later-page.ts', 100);
+    const wanted = seed('src/direct.ts', 101);
+    seed('src/nested/file.ts', 102);
+    seed('src/earlier-page.ts', 103);
+    // Evaluating any discarded body raises a SQLite error, even during the sort.
+    store.db.exec(`
+      CREATE TEMP VIEW observations AS
+        SELECT *, CASE WHEN id <> ${wanted.observation} THEN json('discarded') END AS body_probe
+        FROM main.observations;
+      CREATE TEMP VIEW session_summaries AS
+        SELECT *, CASE WHEN id <> ${wanted.summary} THEN json('discarded') END AS body_probe
+        FROM main.session_summaries;
+    `);
+    const page = search.findByFile('src', { project: 'project', isFolder: true, limit: 1, offset: 1 });
+    expect(page.observations.map(row => row.narrative)).toEqual(['memory-101']);
+    expect(page.sessions.map(row => row.request)).toEqual(['memory-101']);
+  });
+  it('keeps row ids precise when fetching the selected bodies', () => {
+    store = new SessionStore(':memory:'); const search = new SessionSearch(store.db);
+    seed('other/file.ts', 100);
+    // These adjacent SQLite ids round to the same JavaScript number.
+    store.db.exec(`
+      INSERT INTO observations (id, memory_session_id, project, type, narrative, files_read, created_at, created_at_epoch)
+      VALUES (9007199254740992, 'memory-100', 'other',   'discovery', 'other',  '["src/a.ts"]', '2026-01-01', 101),
+             (9007199254740993, 'memory-100', 'project', 'discovery', 'wanted', '["src/b.ts"]', '2026-01-01', 102);
+    `);
+    const page = search.findByFile('src', { project: 'project', isFolder: true, limit: 1 });
+    expect(page.observations.map(row => row.narrative)).toEqual(['wanted']);
   });
   it('releases both folder queries once their page is full', () => {
     store = new SessionStore(':memory:'); const search = new SessionSearch(store.db);

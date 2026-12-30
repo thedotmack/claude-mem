@@ -72,10 +72,10 @@ export function parseLogText(text: string): ParsedLogLine[] {
     } else {
       line = { key: `orphan:${index}`, raw };
     }
-    // Two identical records in one millisecond would share a key; number the repeats.
+    // A raw line cannot contain a newline, so a repeat suffix never collides with a message ending in #1.
     const repeats = seen.get(line.key) ?? 0;
     seen.set(line.key, repeats + 1);
-    if (repeats) line.key = `${line.key}#${repeats}`;
+    if (repeats) line.key = `${line.key}\n#${repeats}`;
     return line;
   });
 }

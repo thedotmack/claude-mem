@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { stableDocumentId } from '../../../src/services/sync/CanonicalContent.js';
-import { readArchivedTurn, saveArchivedTurn } from '../../../src/services/sqlite/transcript-archive.js';
+import { readArchivedTurn, saveArchivedTurn, saveMetaObservation } from '../../../src/services/sqlite/transcript-archive.js';
 import {
   appendTopOfMindMiss, markTopOfMind, readTopOfMindItems, readTopOfMindRecord, topOfMindHowItemId,
   type TopOfMindMiss,
@@ -375,6 +375,34 @@ describe('the page', () => {
     await runLayer3(deps(), turn(), miss('rotate the signing key'));
     expect(handed[0].toolResponse.events.some(event => event.promptNumber === 5 && event.text.includes('--env staging'))).toBe(true);
   });
+
+  it.each(['separate', 'shared'])(
+    'keeps the earlier action when the two turns have %s findings', async scenario => {
+      const projects = ['proj'];
+      const archive = (promptNumber: number, text: string) => {
+        store.saveUserPrompt(CONTENT, promptNumber, 'job', sessionDbId);
+        saveArchivedTurn(store.db, { sessionDbId, promptNumber, events: [{ role: 'assistant', text }] });
+        return readArchivedTurn(store.db, { projects, sessionDbId, promptNumber }).events[0].eventId;
+      };
+      const earlier = archive(4, 'Run the monthly export before publishing.');
+      const current = archive(5, 'The statement is available.');
+      const save = (text: string, ...sourceEventIds: number[]) =>
+        saveMetaObservation(store.db, { projects, text, sourceEventIds, sourceObservationIds: [] });
+
+      // Only the findings contain the search terms.
+      if (scenario === 'shared') {
+        save('Reconcile invoices', current, earlier);
+      } else {
+        // The two shorter findings rank first but point back to the missed turn.
+        save('Reconcile invoices against the monthly customer statement.', earlier);
+        save('Reconcile invoices', current);
+        save('Reconcile invoices again', current);
+      }
+
+      await runLayer3(deps(), turn(5), miss('reconcile invoices', 5));
+      expect(handed[0].toolResponse.events.map(event => event.eventId)).toEqual([current, earlier]);
+    }
+  );
 
   it('finds an earlier turn even when the missed turn alone has more than 12 matching events', async () => {
     saveArchivedTurn(store.db, { sessionDbId, promptNumber: 3, events: Array.from({ length: 14 }, (_, n) => ({

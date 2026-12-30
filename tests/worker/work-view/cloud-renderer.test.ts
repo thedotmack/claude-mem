@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { createSharedBatch, createSharedEntry, focusAreaRowFields, placementRowFields, groupIdFor, foldCloudBatch, renderCloudWorkView } from '../../../src/services/work-view/cloud-renderer.js';
+import { connectedAgents, createSharedBatch, createSharedEntry, focusAreaRowFields, placementRowFields, groupIdFor, foldCloudBatch, renderCloudWorkView } from '../../../src/services/work-view/cloud-renderer.js';
 import { workViewRequestDetail } from '../../../src/services/work-view/overview.js';
 import { WorkStateSource } from '../../../src/services/work-view/data-source.mjs';
 import type { CloudWorkDocument } from '../../../src/services/work-view/cloud-renderer-core.mjs';
@@ -227,3 +229,107 @@ describe('shared Cloud Work View rendering', () => {
     expect(foldCloudBatch([...tied, ...previous]).members).toHaveLength(2);
   });
 });
+
+describe('connected agents', () => {
+  const personal = { accountId: 'me', teamId: null, active: true, verified: true }
+  const clients = [
+    { ...personal, platform: 'ChatGPT Work' },
+    { ...personal, platform: 'grokbot' },
+    { ...personal, platform: 'Cursor IDE' },
+  ]
+
+  test('personal grants stay visible with no team grants and never confer team access', () => {
+    const result = connectedAgents('me', 'alpha', clients)
+    expect(result.personal.map(row => row.name)).toEqual(['ChatGPT', 'Grok Bot', 'Cursor'])
+    expect(result.workspace).toEqual([])
+    expect(new Set(result.personal.map(row => row.icon?.src)).size).toBe(3)
+    for (const row of result.personal) expect(row.icon).toBeTruthy()
+  })
+
+  test('filters owner, workspace and inactive grants before grouping by platform within each scope', () => {
+    const grants = [
+      ...clients,
+      { ...personal, platform: 'chatgpt' },
+      { ...personal, platform: 'cursor', teamId: 'alpha' },
+      { ...personal, platform: 'grok-bot', teamId: 'beta' },
+      { ...personal, platform: 'codex', accountId: 'someone else' },
+      { ...personal, platform: 'claude', active: false },
+    ]
+    const result = connectedAgents('me', 'alpha', grants)
+    expect(result.personal).toHaveLength(3)
+    expect(result.workspace.map(row => row.name)).toEqual(['Cursor'])
+    expect(connectedAgents('me', 'beta', grants).workspace.map(row => row.name)).toEqual(['Grok Bot'])
+    expect(connectedAgents('me', 'alpha', grants.map(g => ({ ...g, active: false })))).toEqual({ personal: [], workspace: [] })
+  })
+
+  test('a client claiming a platform name cannot borrow a verified mark', () => {
+    const rows = connectedAgents('me', 'alpha', [{ ...personal, platform: 'cursor', verified: false }, clients[2]])
+    expect(rows.personal).toHaveLength(2)
+    expect(rows.personal[0]).toMatchObject({ verified: false, icon: null })
+    expect(rows.personal[1].icon).toBeTruthy()
+  })
+
+  test('keeps individual authorizations, separates Claude from Claude Code and never guesses capture', () => {
+    const web = { ...personal, platform: 'Claude', deviceLabel: 'Browser', lastUsedAt: '2026-12-12T10:00:00Z' }
+    const result = connectedAgents('me', 'alpha', [
+      web, { ...web, platform: 'claude-code' }, { ...web, deviceLabel: 'Laptop', lastUsedAt: '2026-12-18T12:00:00Z', captureVerified: false },
+      { ...web, teamId: 'alpha', captureVerified: true }, { ...web, accountId: 'other' }, { ...web, active: false },
+    ])
+    expect(result.personal.map(row => row.name)).toEqual(['Claude', 'Claude Code'])
+    expect(result.personal[0].connections).toEqual([
+      { deviceLabel: 'Laptop', lastUsedAt: '2026-12-18T12:00:00.000Z', captureVerified: false },
+      { deviceLabel: 'Browser', lastUsedAt: '2026-12-12T10:00:00.000Z' },
+    ])
+    expect(result.workspace[0].connections).toEqual([{ deviceLabel: 'Browser', lastUsedAt: '2026-12-12T10:00:00.000Z', captureVerified: true }])
+    expect(result.personal[1].platform).toBe('claude-code')
+  })
+
+  test('only public display fields reach connection details, even with legacy or malformed metadata', () => {
+    const extra = { ...clients[0], deviceLabel: ' Browser ', connectedAt: '2026-12-19T01:00:00+01:00',
+      lastUsedAt: 'recent', internal: 'never relay', captureVerified: 'yes' as unknown as boolean }
+    const invalid = { ...clients[0], deviceLabel: 'a\nb', connectedAt: 'not-a-date' }
+    const row = connectedAgents('me', 'alpha', [extra, invalid, clients[0]]).personal[0]
+    expect(row.connections).toEqual([{ deviceLabel: 'Browser', connectedAt: '2026-12-19T00:00:00.000Z' }, {}, {}])
+  })
+
+  test('never brands an unrelated client as a known platform', () => {
+    const result = connectedAgents('me', 'alpha', ['codex', 'grok-build', 'cursor-helper'].map(platform => ({ ...personal, platform })))
+    expect(result.personal.map(row => row.icon)).toEqual([null, null, null])
+    expect(result.personal.map(row => row.name)).toEqual(['Codex', 'grok-build', 'cursor-helper'])
+  })
+
+  test('skips null or non-string platform grants and deduplicates unverified platforms case-insensitively', () => {
+    const malformed = [
+      { ...personal, platform: null as unknown as string },
+      { ...personal, platform: undefined as unknown as string },
+      { ...personal, platform: 42 as unknown as string },
+      { ...personal, platform: '   ' },
+      { ...personal, platform: 'Cursor', verified: false },
+      { ...personal, platform: 'cursor', verified: false },
+      { ...personal, platform: 'MyBot', verified: true },
+      { ...personal, platform: 'mybot', verified: true },
+    ]
+    const result = connectedAgents('me', 'alpha', malformed)
+    expect(result.personal).toEqual([
+      { platform: 'Cursor', verified: false, name: 'Cursor', icon: null, connections: [{}, {}] },
+      { platform: 'MyBot', verified: true, name: 'MyBot', icon: null, connections: [{}, {}] },
+    ])
+  })
+
+  test('inlines webp and svg agent marks as data URIs in the built cloud-work-view bundle', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cmem-cloud-bundle-'))
+    const outfile = join(directory, 'cloud-work-view.mjs')
+    const script = resolve(import.meta.dir, '../../../scripts/build-cloud-work-view.mjs')
+    try {
+      execFileSync(process.execPath, [script, outfile], { stdio: 'pipe' })
+      const bundled = await import(pathToFileURL(outfile).href) as { connectedAgents: typeof connectedAgents }
+      const result = bundled.connectedAgents('me', 'alpha', clients)
+      expect(result.personal.map(row => row.platform)).toEqual(['chatgpt', 'grok-bot', 'cursor'])
+      expect(result.personal[0].icon?.src.startsWith('data:image/webp;base64,')).toBe(true)
+      expect(result.personal[1].icon?.src.startsWith('data:image/webp;base64,')).toBe(true)
+      expect(result.personal[2].icon?.src.startsWith('data:image/svg+xml,')).toBe(true)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+})

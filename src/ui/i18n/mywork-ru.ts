@@ -1334,6 +1334,8 @@ export const myworkRu: Record<string, string> = {
   "Automatic filing is paused.": "Автоматическая сортировка приостановлена.",
   'TeamBrain sharing': 'Общий доступ TeamBrain',
   'What your team sees from this computer': 'Что ваша команда видит с этого компьютера',
+  "Choose a workspace": "Выберите рабочее пространство",
+  "Discard unsaved changes and switch workspaces?": "Отменить несохранённые изменения и сменить рабочее пространство?",
   'Choose what {team} sees from this computer. You can change this anytime.': 'Выберите, что {team} видит с этого компьютера. Это можно изменить в любой момент.',
   'Folders': 'Папки',
   'All folders, including new ones': 'Все папки, включая новые',

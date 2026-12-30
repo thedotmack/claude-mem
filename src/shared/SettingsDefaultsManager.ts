@@ -73,6 +73,41 @@ export function coercePersistedSettingValue(value: unknown): unknown {
   return typeof value === 'boolean' ? String(value) : value;
 }
 
+/** Comma-separated settings whose readers expect text. The other list settings take a JSON list themselves. */
+const COMMA_SEPARATED_SETTINGS: ReadonlySet<keyof SettingsDefaults> = new Set<keyof SettingsDefaults>([
+  'CLAUDE_MEM_ALLOWED_ORIGINS',
+  'CLAUDE_MEM_SKIP_AGENT_TYPES',
+  'CLAUDE_MEM_REDACT_DISABLED_BUILTINS',
+  'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES',
+  'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS',
+  'CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES',
+  'CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
+  'CLAUDE_MEM_TELEGRAM_TRIGGER_TYPES',
+  'CLAUDE_MEM_TELEGRAM_TRIGGER_CONCEPTS',
+  'CLAUDE_MEM_GROK_BOT_AWARENESS_AGENT_IDS',
+  'CLAUDE_MEM_GROK_BOT_AWARENESS_TRIGGER_TYPES',
+  'CLAUDE_MEM_GROK_BOT_AWARENESS_TRIGGER_CONCEPTS',
+  'CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS',
+  'CLAUDE_MEM_CCS_ALIGN_VIEWER_IDS',
+  'CLAUDE_MEM_CCS_ALIGN_TRIGGER_TYPES',
+  'CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS',
+]);
+
+/**
+ * A list saved as a JSON list (`["a", "b"]`), as the text its readers split.
+ * CLAUDE_MEM_SKIP_BASH_PATTERNS is one regular expression, so its entries
+ * become alternatives.
+ */
+function listSettingAsText(key: keyof SettingsDefaults, value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  if (COMMA_SEPARATED_SETTINGS.has(key)) return value.join(',');
+  if (key !== 'CLAUDE_MEM_SKIP_BASH_PATTERNS') return value;
+  const patterns = value.filter(entry => typeof entry === 'string' && entry.trim());
+  return patterns.map(pattern => `(?:${pattern.trim()})`).join('|');
+}
+
 // Model policy: claude-mem never pins a dated Claude model id. Defaults use
 // Claude Code's aliases (`haiku`, `sonnet`, `opus`), which resolve to the
 // newest model of that tier, because each new Anthropic release is cheaper or
@@ -1491,7 +1526,7 @@ export class SettingsDefaultsManager {
       const result: SettingsDefaults = { ...defaults };
       for (const key of Object.keys(defaults) as Array<keyof SettingsDefaults>) {
         if (flatSettings[key] !== undefined) {
-          result[key] = coercePersistedSettingValue(flatSettings[key]) as string;
+          result[key] = listSettingAsText(key, coercePersistedSettingValue(flatSettings[key])) as string;
         }
       }
       return finalize(result);

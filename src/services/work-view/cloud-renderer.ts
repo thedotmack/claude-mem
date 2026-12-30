@@ -1,5 +1,6 @@
 // Portable Work View server entry. All inputs belong to one previously authenticated account.
 // The build includes only projection code and the canonical codecs, never a viewer worker.
+export { connectedAgents } from './connected-agents.js';
 export { foldCloudBatch, renderCloudWorkView, applyGroupDecisions } from './cloud-renderer-core.mjs';
 export { createSharedEntry, createSharedBatch } from './shared-records.mjs';
 export { focusAreaRowFields, placementRowFields, subFocusRowFields, subFocusPlacementRowFields, navWordIn } from './my-focus.mjs';

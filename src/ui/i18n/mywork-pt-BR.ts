@@ -1304,6 +1304,8 @@ export const myworkPtBr: Record<string, string> = {
   "Automatic filing is paused.": "A classificação automática está pausada.",
   "TeamBrain sharing": "Compartilhamento do TeamBrain",
   "What your team sees from this computer": "O que sua equipe vê deste computador",
+  "Choose a workspace": "Escolha um espaço de trabalho",
+  "Discard unsaved changes and switch workspaces?": "Descartar as alterações não salvas e trocar de espaço de trabalho?",
   "Choose what {team} sees from this computer. You can change this anytime.": "Escolha o que {team} vê deste computador. Você pode mudar isso quando quiser.",
   "Folders": "Pastas",
   "All folders, including new ones": "Todas as pastas, inclusive as novas",

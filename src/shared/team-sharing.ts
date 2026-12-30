@@ -60,6 +60,8 @@ export interface TeamSharingFolder {
   /** Matches TeamSharingApp.projects. */
   key: string;
   label: string;
+  /** Exact project key saved to TeamBrain when different from `label` (managed team folders). */
+  project?: string;
   observationCount?: number;
   lastObservedAt?: number | null;
   isTempOrFixture?: boolean;
@@ -81,15 +83,21 @@ export interface TeamSharingContext {
   briefLeftOut: string[];
 }
 
+export type SharingTeam = { id: string; name: string };
+
 export type TeamSharing =
   | { configured: false }
   | {
     configured: true;
     /** False until this install has saved a choice about apps. */
     chosen: boolean;
-    team: { id: string; name: string };
+    team: SharingTeam;
+    /** Membership labels for the workspace picker, without other teams' sharing preferences. */
+    teams?: SharingTeam[];
     /** Keys of the folders this team gets; null is every folder, including new ones. */
     projects: string[] | null;
+    /** Starter folder keys pre-selected in the form draft until the member saves. */
+    suggestedProjects?: string[];
     folders: TeamSharingFolder[];
     apps: TeamSharingApp[];
     /** Absent from a worker that predates the context questions. */
@@ -111,6 +119,8 @@ export interface TeamSharingChange {
 /** My Work's sharing page (WORK_VIEW_SECTIONS). */
 export const TEAM_SHARING_VIEW = 'teambrain';
 
-export function teamSharingUrl(workerPort: number | string): string {
-  return `http://localhost:${workerPort}/?view=${TEAM_SHARING_VIEW}`;
+export function teamSharingUrl(workerPort: number | string, teamId?: string): string {
+  const page = `http://localhost:${workerPort}/?view=${TEAM_SHARING_VIEW}`;
+  const trimmed = teamId?.trim();
+  return trimmed ? `${page}&team_id=${encodeURIComponent(trimmed)}` : page;
 }
