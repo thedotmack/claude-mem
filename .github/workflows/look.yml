@@ -63,12 +63,12 @@ jobs:
           fi
           if [ "$HOW" = locked ]; then (pwsh -NoProfile -File .github/lock.ps1 > lock.txt 2>&1 &) ; sleep 4; fi
           mkdir -p "$HOME/empty"; cd "$HOME/empty"
-          for which in old new; do
+          for which in old new; do [ "$HOW$RUNNER_OS" = blockedLinux ] && [ $which = old ] && continue
             [ "$HOW" = normal ] && [ $which = old ] && continue
             echo; echo "=== $which"
             C="npx --yes claude-mem@18.2.0"; [ $which = new ] && C="npx --yes --package=$(cd "$W/out" && (pwd -W 2>/dev/null || pwd))/new.tgz claude-mem"
             rm -rf "$HOME/.bun" "$HOME/.local/bin/uv"* "$HOME/.claude/plugins" "$HOME/.claude-mem"
-            s=$SECONDS; timeout 600 $C install --ide claude-code --provider claude < /dev/null > log.txt 2>&1; x=$?
+            s=$SECONDS; $C install --ide claude-code --provider claude < /dev/null > log.txt 2>&1; x=$?
             grep -vE "^\s*$" log.txt | tail -22; echo "$which EXIT $x after $((SECONDS-s))s"
             "$HOME/.bun/bin/bun" --version; "$HOME/.local/bin/uv" --version; ls -la "$HOME/.bun/bin" "$HOME/.local/bin" 2>/dev/null
           done
