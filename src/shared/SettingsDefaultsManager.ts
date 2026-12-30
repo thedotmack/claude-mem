@@ -585,6 +585,10 @@ export interface SettingsDefaults {
   CLAUDE_MEM_DECISION_MODEL: string;
   CLAUDE_MEM_DECISION_BASE_URL: string;
   CLAUDE_MEM_DECISION_TIMEOUT_MS: string;
+  CLAUDE_MEM_SANITIZE_PAYLOADS: string;
+  CLAUDE_MEM_WRITE_TRIAGE_RULES: string;
+  CLAUDE_MEM_WRITE_TRIAGE_MODEL: string;
+  CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD: string;
   CLAUDE_MEM_WORK_VIEW_AGENT: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: string;
@@ -1005,6 +1009,10 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_DECISION_MODEL: '',
     CLAUDE_MEM_DECISION_BASE_URL: '',
     CLAUDE_MEM_DECISION_TIMEOUT_MS: '5000',
+    CLAUDE_MEM_SANITIZE_PAYLOADS: 'true',
+    CLAUDE_MEM_WRITE_TRIAGE_RULES: 'false',
+    CLAUDE_MEM_WRITE_TRIAGE_MODEL: 'false',
+    CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD: '0.4',
     CLAUDE_MEM_WORK_VIEW_AGENT: '', // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
     CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: '', // #5164 — model for every My Work refresh step on Claude Code (an alias like 'haiku'); empty keeps haiku/sonnet per step
     CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: '', // #8040 — effort for My Work refresh steps on Claude Code and its card summaries; empty sends none, except 'low' for summaries on explicit Opus/Sonnet 5.5 and 5.6 model IDs

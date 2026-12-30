@@ -16,8 +16,9 @@ function observation(m: PendingMessageWithId) {
   return { id: m._persistentId, tool_name: m.tool_name!, tool_input: JSON.stringify(m.tool_input),
     tool_output: JSON.stringify(m.tool_response), created_at_epoch: m._originalTimestamp, cwd: m.cwd };
 }
-function harness(count = 8, chars = 32000, backlog = 0) {
+function harness(count = 8, chars = 32000, backlog = 0, sanitize = 'true') {
   SettingsDefaultsManager.loadFromFile = (() => ({ ...SettingsDefaultsManager.getAllDefaults(),
+    CLAUDE_MEM_SANITIZE_PAYLOADS: sanitize,
     CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: String(backlog),
     CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: String(count), CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: String(chars),
   })) as any;
@@ -94,8 +95,11 @@ describe('Codex observation batching', () => {
     }
   });
 
-  it('can bound a live backlog without extra calls and confirms only what fits', async () => {
-    const h = harness(8, 54000, 4);
+  it.each([
+    { sanitize: 'false', cap: 54000 },
+    { sanitize: 'true', cap: 42000 },
+  ])('confirms only what fits in a live backlog with sanitization $sanitize', async ({ sanitize, cap }) => {
+    const h = harness(8, cap, 4, sanitize);
     const sends: string[] = [];
     h.provider.query = async (history: any[]) => {
       sends.push(history.at(-1).content);
@@ -106,7 +110,8 @@ describe('Codex observation batching', () => {
     }
     await h.process(h.first());
     expect(sends).toHaveLength(1);
-    expect(sends[0]!.length).toBeLessThanOrEqual(54000);
+    expect(sends[0]!.length).toBeLessThanOrEqual(cap);
+    expect(sends[0]!.match(/chars from middle/g) ?? []).toHaveLength(sanitize === 'true' ? 3 : 0);
     expect(sends[0]).toContain('end-of-output');
     expect(sends[0]).toContain('"toolUseId":"three"');
     expect(sends[0]).not.toContain('"toolUseId":"four"');

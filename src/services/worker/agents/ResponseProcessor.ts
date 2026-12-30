@@ -540,7 +540,7 @@ function releaseQuotaBreaker(session: ActiveSession): void {
 }
 
 /** End a turn without a memory row, keeping its source and any existing receipts. */
-async function confirmWithoutStorage(
+export async function confirmWithoutStorage(
   session: ActiveSession,
   context: ResponseContext,
   dbManager: DatabaseManager,
@@ -1328,6 +1328,10 @@ export async function processAgentResponse(
   // telemetry and integration side effects below, so an exception in any of
   // them cannot replay an already-stored batch as duplicate observations.
   await confirmClaimedFor(session, sessionManager);
+  if (!session.isTransientRecovery) {
+    const obsCount = claimedMessages.filter(m => m.type === 'observation').length;
+    if (obsCount > 0) sessionManager.recordTriageSummarized?.(obsCount);
+  }
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
 

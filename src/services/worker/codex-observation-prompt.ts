@@ -1,3 +1,4 @@
+import { queuedObservationFields } from './observation-batch.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { buildObservationPrompt, renderObservationPrompt, type ObservationPromptParts } from '../../sdk/prompts.js';
 import { logger } from '../../utils/logger.js';
@@ -15,10 +16,9 @@ export function observationMetadata(message: PendingMessageWithId): string {
     agentId: message.agentId, agentType: message.agentType, toolUseId: message.toolUseId })}\n`;
 }
 
-export function queuedObservationPrompt(message: PendingMessageWithId, fieldMaxChars?: number): string {
+export function queuedObservationPrompt(message: PendingMessageWithId, fieldMaxChars: number, sanitize: boolean): string {
   return observationMetadata(message) + buildObservationPrompt({ id: message._persistentId,
-    tool_name: message.tool_name!, tool_input: JSON.stringify(message.tool_input),
-    tool_output: JSON.stringify(message.tool_response), created_at_epoch: message._originalTimestamp,
+    tool_name: message.tool_name!, ...queuedObservationFields(message, fieldMaxChars, sanitize), created_at_epoch: message._originalTimestamp,
     cwd: message.cwd }, fieldMaxChars);
 }
 
