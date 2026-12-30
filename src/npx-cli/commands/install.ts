@@ -2552,6 +2552,13 @@ function readyForPairing(pairing: InstallerOAuthPairing, ready: TrialReadyResult
  * The hub's independent work_state capability still gates every reserved record.
  */
 function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResult): boolean {
+  if (result.team || result.plan === 'teambrain_seat') {
+    const owners = [readPersistedInstallerSettings().CLAUDE_MEM_CLOUD_SYNC_USER_ID, process.env.CLAUDE_MEM_CLOUD_SYNC_USER_ID];
+    if (owners.some(owner => typeof owner === 'string' && owner.trim() && owner.trim() !== result.userId)) {
+      log.error('This installation syncs a different account. Sign in with its owner to set up TeamBrain.');
+      return false;
+    }
+  }
   // Callers pass readyForPairing's result, so on a Cloud-only pairing this is a sync connection with no hosted
   // memory key: Cloud Sync itself, or a Pro, trial or TeamBrain seat plan that includes it.
   const selectedWorkView = pairing.cloudSyncOffer && pairing.shareWorkView && !result.memory
@@ -2931,6 +2938,9 @@ export function providerNeedsAccount(provider: InstallOptions['provider']): bool
 }
 
 export interface InstallOptions {
+  /** TeamBrain uses one approval for the local runtime and its included sync connection. */
+  teamBrainHost?: string;
+  noShare?: boolean;
   /** Agent shells can open human setup now, or leave it pending for the first GUI visit. */
   setup?: SetupMode;
   /** Internal command purpose: updates keep configured choices and ask only for missing requirements. */
@@ -3547,7 +3557,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   const resumeSetup = options.setup === 'resume';
   const defaultDeferredSetup = !isInteractive && !options.update && !options.provider && !options.ide && !options.noAutoStart
     && (!options.runtime || options.runtime === 'worker') && !isInstallRunByAutoUpdate();
-  const deferSetup = options.setup === 'defer' || (!options.setup && defaultDeferredSetup);
+  const deferSetup = !!options.teamBrainHost || options.setup === 'defer' || (!options.setup && defaultDeferredSetup);
   if (!deferSetup && options.setup !== 'browser' && !resumeSetup) validateNonInteractiveProvider(options, summary);
   // Captured by the runtime-setup task below; reported on install_completed
   // so funnel dropoff can be sliced by toolchain versions.
@@ -3819,6 +3829,16 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
   }
 
+  if (options.teamBrainHost) {
+    // Use the same runtime tasks as browser setup, without leaving a deferred
+    // wizard or asking the member to choose a second provider or paid plan.
+    if (options.teamBrainHost !== 'existing') await installSyncCaptureHost(options.teamBrainHost);
+    if (await startInstallWorker(version, summary, log.info) === 'dead') {
+      throw new Error('Claude-Mem could not start the TeamBrain worker. Run npx claude-mem doctor.');
+    }
+    return;
+  }
+
   if (deferSetup) {
     writeSetupState({ ...INITIAL_SETUP_STATE, install: { status: 'waiting', catalog: installCatalog!, selection: null, error: null } });
     if (!options.noAutoStart) {
@@ -3896,6 +3916,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // setup state with no time limit. Login happens only if the page picks On
   // The Go. Everything else keeps the terminal flow below unchanged.
   let oauthPairing: InstallerOAuthPairing | null = null;
+  let browserApproval: TrialReadyResult | undefined;
   let browserCloudSyncOffer: SetupCloudSyncOffer | undefined;
   let shareWorkView: true | undefined;
   let browserProvider: ProviderId = (getSetting('CLAUDE_MEM_PROVIDER') as ProviderId) || 'claude';
@@ -3908,6 +3929,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     complete: async (pairing, opened, superseded) => {
       const delivered = await completeCmemTrialPairing(pairing, version, { opened, superseded });
       if (!delivered) return false;
+      browserApproval = delivered;
       if (!browserCloudSyncOffer) browserProvider = activateBrowserEnrollment(delivered) ?? browserProvider;
       return true;
     },
@@ -4167,7 +4189,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // persisted claude/host provider holds no claude-mem account at all, so it
   // reports "not required" rather than a kept account.
   // Approval saves credentials before we can check the worker. Never infer a connection from settings alone.
-  const cloudSyncApproved = Boolean(browserOutcome?.checkoutPaid && browserCloudSyncOffer);
+  const cloudSyncApproved = Boolean(browserOutcome?.checkoutPaid && (browserCloudSyncOffer || browserApproval?.plan === 'teambrain_seat'));
   const browserAccountStatus = browserOutcome?.checkoutPaid
     ? cloudSyncApproved ? 'Device approved for Cloud Sync' : `CMEM Pro connected`
     : browserOutcome?.stage === 'go-awaiting-checkout'
@@ -4269,6 +4291,14 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       if (sync?.configured === false) await restartWorkerToPickUpCloudSync({ log, managedExternally: workerManagedExternally });
       else if (sync || cloudSyncApproved) reportWorkerSyncConnection(sync, log);
     }
+  }
+
+  // Only a new device approval can introduce TeamBrain during ordinary
+  // setup. An update, existing Cloud Sync settings or a trial alone cannot.
+  const approval = browserApproval ?? (oauthPairing as InstallerOAuthPairing | null)?.delivered;
+  if (!options.update && selectedRuntime === 'worker' && approval && (approval.team || approval.plan === 'teambrain_seat')) {
+    const { finishTeamInstall } = await import('./teambrain-install.js');
+    await finishTeamInstall(approval, { alreadySaved: true, noShare: options.noShare });
   }
 
   const finalWorkerState = workerStartResult as WorkerStartResult;

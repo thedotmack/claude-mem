@@ -10,6 +10,25 @@ with member and project attribution and linked findings about overlapping work.
 My Work remains free and local. Opening the team view does not turn on sharing,
 change the memory provider, or merge shared work into your private review queue.
 
+## Install with a TeamBrain seat
+
+Run one command and approve this computer with the account invited to your team.
+
+```bash
+npx claude-mem@latest install --teambrain '<invite-link>'
+```
+
+Already accepted the invitation? Omit the link. If you belong to several
+teams, use `--team <id>` to select one. On a fresh installation the command
+sets up the calling Codex CLI or Cursor agent when detected, otherwise Claude
+Code. Pass `--ide <agent>` to specify a different supported host.
+
+Your seat includes personal Cloud Sync. The installer keeps your existing
+memory provider. It verifies the worker connection before setting up sharing
+for new organization work. Add `--no-share` to skip team sharing setup.
+Personal sync can include existing records. This command never imports
+transcripts or backfills the team feed.
+
 ## Set up or join a team
 
 Choose **Set up TeamBrain** to see the current team plan and checkout at

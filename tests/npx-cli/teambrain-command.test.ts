@@ -256,6 +256,65 @@ const SHARING = {
 };
 const saved = () => server.requestsTo('/api/teambrain/sharing').filter(request => request.method === 'POST').map(request => request.body);
 
+describe('one-command TeamBrain install', () => {
+  const install = ['install', '--teambrain'];
+  it('pairs once, loads included sync and provisions just the approved team without a separate checkout', async () => {
+    const { exitCode, output } = await runCli([...install, MOCK_INVITE_TOKEN], OWN_OBSERVER);
+    expect(exitCode, output).toBe(0);
+    expect(server.requestsTo('/api/installer/oauth/start')).toHaveLength(1);
+    expect(server.requestsTo('/api/installer/oauth/start')[0].body).toMatchObject({ source: 'teambrain_join', team_invite: MOCK_INVITE_TOKEN });
+    expect(server.requestsTo('/api/pro/trial/poll')).toHaveLength(1);
+    expect(readSettingsFile()).toMatchObject({ ...JOINED, CLAUDE_MEM_PRO_PLAN: 'teambrain_seat',
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id, CLAUDE_MEM_TEAMBRAIN_URL: server.origin });
+    expect(server.requestsTo('/api/admin/restart')).toHaveLength(1);
+    expect(server.requestsTo('/api/sync/status').length).toBeGreaterThan(0);
+    expect(saved()).toEqual([{ defaults: 'join', userId: MOCK_SEAT_USER_ID, origin: server.origin, teamId: MOCK_TEAM.id }]);
+    expect(server.requestsTo('/api/sync/setup/import-prompts')).toHaveLength(0);
+    expect(output).not.toContain(MOCK_INVITE_TOKEN);
+    expect(output).not.toContain(MOCK_SEAT_SETUP_TOKEN);
+  }, 30000);
+
+  it('discovers the sole active membership for a previously accepted seat with no new invite', async () => {
+    delete server.state.readyBody.team;
+    const { exitCode, output } = await runCli(install, OWN_OBSERVER);
+    expect(exitCode, output).toBe(0);
+    expect(output).not.toContain('trial=7');
+    expect(readSettingsFile()).toMatchObject({ ...JOINED, CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id });
+    expect(saved()).toHaveLength(1);
+  }, 30000);
+
+  it('keeps cloud sync and device identity with --no-share and does not change a configured provider', async () => {
+    server.state.syncConfigured = true;
+    const original = { ...JOINED, CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'existing', CLAUDE_MEM_PRO_PLAN: 'teambrain_seat' };
+    const { exitCode, output } = await runCli([...install, '--no-share'], original);
+    expect(exitCode, output).toBe(0);
+    expect(readSettingsFile()).toMatchObject(original);
+    expect(saved()).toHaveLength(0);
+    expect(server.requestsTo('/api/admin/restart')).toHaveLength(0);
+    expect(server.requestsTo('/api/installer/oauth/start')).toHaveLength(0);
+  });
+
+  it('requires a choice for multiple teams and rejects cross-account and invalid invitations', async () => {
+    delete server.state.readyBody.team;
+    server.state.teams.push({ ...server.state.teams[0], id: 'other' });
+    expect((await runCli(install, OWN_OBSERVER)).exitCode).toBe(1);
+    expect(readSettingsFile()).toEqual(OWN_OBSERVER);
+    expect((await runCli([...install, MOCK_INVITE_TOKEN], { ...JOINED, CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'different' })).exitCode).toBe(1);
+    expect(readSettingsFile().CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('different');
+    expect((await runCli([...install, 'bad'], OWN_OBSERVER)).exitCode).toBe(1);
+    expect((await runCli([...install, '--share-all'], OWN_OBSERVER)).exitCode).toBe(1);
+    expect(saved()).toHaveLength(0);
+  }, 30000);
+
+  it('never reports completion or enables sharing when the hub is unreachable', async () => {
+    server.state.syncStatus = { body: { configured: true, hub: { reachable: false } } };
+    const { exitCode, output } = await runCli([...install, MOCK_INVITE_TOKEN], OWN_OBSERVER);
+    expect(exitCode).toBe(1);
+    expect(output).not.toContain('TeamBrain setup complete');
+    expect(saved()).toHaveLength(0);
+  }, 30000);
+});
+
 describe('npx claude-mem teambrain join', () => {
   for (const status of [403, 500]) {
     it(`activates the saved sync connection even when optional sharing returns HTTP ${status}`, async () => {

@@ -142,6 +142,8 @@
 
 ## Quick Start
 
+**Joining a TeamBrain?** Run `npx claude-mem@latest install --teambrain '<invite-link>'` and approve this computer once. If you already accepted the invite, run `npx claude-mem@latest install --teambrain`. Your seat includes Cloud Sync. The installer keeps your memory provider and sets up sharing for new organization work. Add `--no-share` to skip sharing setup.
+
 **Installing for someone as an AI agent?** If the user is available, run `npx claude-mem install --setup browser` on their computer and keep it running. In an interactive terminal, they can enter a work email and an optional message, or press Enter to skip. An unattended terminal skips both prompts. The installer prepares the local runtime, then opens the browser for the user to choose agents, integrations, skills, model, and usage analytics. If the page doesn't open, give them the printed URL. If the user is away, run `npx claude-mem install --setup defer` to prepare the runtime and leave setup waiting for their first visit. Their next session shows them the link. Don't make their choices for them.
 
 ```bash

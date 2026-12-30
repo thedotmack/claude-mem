@@ -689,6 +689,10 @@ async function runJoin(argv: string[]): Promise<number> {
     connection.teamId = team.id;
   }
 
+  // An invite is also an install link on a new computer.
+  const { ensureTeamRuntime } = await import('./teambrain-install.js');
+  await ensureTeamRuntime();
+
   const restartNeeded = syncConnectionChanged(effective, outcome);
   const joinUpdates = buildTeamBrainJoinSettings(outcome, saved, { teambrainUrl: connection.teambrainUrl, teamId: team.id });
   const previousUserAfterLeave = saved.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID.trim();
