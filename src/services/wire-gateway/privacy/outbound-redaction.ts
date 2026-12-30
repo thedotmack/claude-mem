@@ -575,6 +575,10 @@ export class OutboundRedactionPlaceholders {
     let eventType = '';
     const result = rewriteJsonStringsInText(body, (path, key, value) => {
       if (path === 'type') eventType = value;
+      // A kept key is never masked and is left alone on restore, like the
+      // streamed path: a placeholder that lands in one (url, model, id, ...)
+      // stays a placeholder instead of becoming the secret again.
+      if (isKeptReplyString(path, key, value)) return value;
       return this.restore(value, valueHoldsJson(key, eventType));
     });
     return result.ok ? result.text : this.restore(body, false);
