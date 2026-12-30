@@ -201,7 +201,7 @@
       if (app.ide) {
         go = make('button', 'go', 'Copy command');
         go.type = 'button';
-        go.addEventListener('click', function () { self.copy(text, code, 'Copied. Paste it into your terminal.'); });
+        go.addEventListener('click', function () { self.touched = true; self.copy(text, code, 'Copied. Paste it into your terminal.'); });
       } else {
         var label = (app.paste ? 'Copy and open ' : 'Add to ') + app.name;
         go = make('a', 'go', label);
