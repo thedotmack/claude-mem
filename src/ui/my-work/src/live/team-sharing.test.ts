@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  appsByUse, changeOf, chosenFoldersOf, draftOf, newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders, type JoinedSharing,
+  readTeamSharing, saveTeamSharing, appsByUse, changeOf, chosenFoldersOf, draftOf, newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders, type JoinedSharing,
 } from './team-sharing.ts'
 
 const sharing: JoinedSharing = {
@@ -89,4 +89,46 @@ test('a tucked folder found by search stays listed and warned about once the sea
   assert.equal(listed.hiddenCount, 1)
   assert.deepEqual(newlyChosenEmptyFolders(joined, draft).map((f) => f.key), ['empty'])
   assert.deepEqual(newlyChosenEmptyFolders(joined, { ...draft, allFolders: true }), [])
+})
+
+test('a gateway timeout retries the same explicit workspace, even when the default differs', async t => {
+  const urls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url)
+    return urls.length === 1 ? Response.json({ error: 'timeout' }, { status: 504 }) : Response.json(sharing)
+  })
+  const read = await readTeamSharing(new AbortController().signal, new URLSearchParams('team_id=team_1'))
+  assert.deepEqual(read, sharing)
+  assert.deepEqual(urls, Array(2).fill('/api/teambrain/sharing?team_id=team_1'))
+})
+
+test('a team link cannot silently open a different workspace', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json(sharing))
+  await assert.rejects(readTeamSharing(new AbortController().signal, new URLSearchParams('team=other')), /workspace/i)
+})
+
+test('repeated timeouts stop, and neither membership refusals nor saves retry', async t => {
+  const calls: string[] = []
+  let status = 504
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url)
+    return Response.json({ error: 'unavailable' }, { status })
+  })
+  const signal = new AbortController().signal
+  await assert.rejects(readTeamSharing(signal, new URLSearchParams()), /unavailable/)
+  assert.deepEqual(calls, ['/api/teambrain/sharing', '/api/teambrain/sharing'])
+  await assert.rejects(saveTeamSharing(changeOf(sharing, draftOf(sharing))), /unavailable/)
+  status = 403
+  await assert.rejects(readTeamSharing(signal, new URLSearchParams()), /unavailable/)
+  assert.equal(calls.length, 4)
+})
+
+test('leaving the page cancels a retry', async t => {
+  const controller = new AbortController()
+  const request = t.mock.method(globalThis, 'fetch', async () => {
+    controller.abort()
+    return new Response(null, { status: 504 })
+  })
+  await assert.rejects(readTeamSharing(controller.signal, new URLSearchParams()), { name: 'AbortError' })
+  assert.equal(request.mock.callCount(), 1)
 })

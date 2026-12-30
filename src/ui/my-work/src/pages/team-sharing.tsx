@@ -19,11 +19,11 @@ import { interpolate, useI18n } from '@/lib/i18n'
 import { isServedFromCloud } from '@/live/served-from'
 import {
   appsByUse, changeOf, chosenFoldersOf, draftOf, newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders,
-  readTeamSharing, saveTeamSharing, sharedFoldersOf, type JoinedSharing, type SharingDraft,
+  readTeamSharing, saveTeamSharing, WorkspaceUnavailable, sharedFoldersOf, type JoinedSharing, type SharingDraft,
 } from '@/live/team-sharing'
 import { useStore } from '@/store'
 import {
-  classifyTeamApp, type FolderContextAnswer, type TeamSharing, type TeamSharingApp, type TeamSharingFolder,
+  classifyTeamApp, type FolderContextAnswer, type SharingTeam, type TeamSharing, type TeamSharingApp, type TeamSharingFolder,
 } from '../../../../shared/team-sharing.ts'
 
 const JOIN_COMMAND = 'npx claude-mem teambrain join <invite-link>'
@@ -31,7 +31,32 @@ const JOIN_COMMAND = 'npx claude-mem teambrain join <invite-link>'
 const FOLDERS_SHOWN = 8
 const FOLDER_NAMES_SHOWN = 3
 
-type Read = { state: 'reading' } | { state: 'failed'; reason: string } | { state: 'read'; sharing: TeamSharing }
+function WorkspacePicker({ teams, current = '', disabled, dirty }: {
+  teams?: SharingTeam[]; current?: string; disabled?: boolean; dirty?: boolean
+}) {
+  const { t } = useI18n()
+  if (!teams?.length) return null
+  const choose = (id: string) => {
+    if (dirty && !window.confirm(t('Discard unsaved changes and switch workspaces?'))) return
+    // Navigate to a fresh form. A draft (including answers about folder context) belongs only to its team.
+    const url = new URL(window.location.href)
+    url.searchParams.delete('team')
+    url.searchParams.set('team_id', id)
+    window.location.assign(url)
+  }
+  return (
+    <label className="flex flex-wrap items-center gap-3 text-sm">
+      {t('Workspace')}
+      <select className="min-h-10 max-w-full rounded-md border border-control-edge bg-card px-2"
+        value={current} disabled={disabled} onChange={event => choose(event.target.value)}>
+        {!current && <option disabled value="">{t('Choose a workspace')}</option>}
+        {teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
+      </select>
+    </label>
+  )
+}
+
+type Read = { state: 'reading' } | { state: 'failed'; reason: string; teams?: SharingTeam[] } | { state: 'read'; sharing: TeamSharing }
 
 export function TeamSharingPage() {
   const { t } = useI18n()
@@ -41,9 +66,13 @@ export function TeamSharingPage() {
   useEffect(() => {
     if (!local) return
     const controller = new AbortController()
-    readTeamSharing(controller.signal)
-      .then((sharing) => setRead({ state: 'read', sharing }))
-      .catch((error: Error) => { if (!controller.signal.aborted) setRead({ state: 'failed', reason: error.message }) })
+    readTeamSharing(controller.signal, new URLSearchParams(window.location.search))
+      .then((sharing) => { if (!controller.signal.aborted) setRead({ state: 'read', sharing }) })
+      .catch((error: Error) => {
+        if (!controller.signal.aborted) setRead({
+          state: 'failed', reason: error.message, teams: error instanceof WorkspaceUnavailable ? error.teams : undefined,
+        })
+      })
     return () => controller.abort()
   }, [attempt, local])
 
@@ -53,6 +82,7 @@ export function TeamSharingPage() {
     return (
       <Alert variant="destructive" role="alert">
         <AlertDescription>{t('Couldn’t read what you share.')} {read.reason}</AlertDescription>
+        <WorkspacePicker teams={read.teams} />
         <AlertAction><Button variant="outline" size="sm" onClick={() => { setRead({ state: 'reading' }); setAttempt(attempt + 1) }}>{t('Try again')}</Button></AlertAction>
       </Alert>
     )
@@ -73,14 +103,16 @@ type Save = { state: 'idle' | 'saving' | 'saved' } | { state: 'failed'; reason: 
 function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (sharing: TeamSharing) => void }) {
   const { t } = useI18n()
   const [draft, setDraft] = useState(() => draftOf(sharing))
+  const [dirty, setDirty] = useState(false)
   const [save, setSave] = useState<Save>({ state: 'idle' })
   const team = { team: sharing.team.name }
-  const change = (next: Partial<SharingDraft>) => { setDraft({ ...draft, ...next }); setSave({ state: 'idle' }) }
+  const change = (next: Partial<SharingDraft>) => { setDirty(true); setDraft({ ...draft, ...next }); setSave({ state: 'idle' }) }
   const submit = async () => {
     setSave({ state: 'saving' })
     try {
       const saved = await saveTeamSharing(changeOf(sharing, draft))
       if (saved.configured) setDraft(draftOf(saved))
+      setDirty(false)
       onSaved(saved)
       setSave({ state: 'saved' })
     } catch (error) {
@@ -90,6 +122,7 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
   const sharedBeforeChoosing = !sharing.chosen && (sharing.projects === null || sharing.projects.length > 0)
   return (
     <div className="flex flex-col gap-6">
+      <WorkspacePicker teams={sharing.teams} current={sharing.team.id} disabled={save.state === 'saving'} dirty={dirty} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-0 flex-1">{interpolate(t('Choose what {team} sees from this computer. You can change this anytime.'), team)}</p>
         {sharing.workspaceUrl && (

@@ -673,7 +673,7 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     expect(exitCode, output).toBe(0);
     expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, projects: ['proj-a'], apps: { linear: true, slack: false } }]);
     expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
-    expect(output).toContain(`http://localhost:${server.port}/?view=teambrain`);
+    expect(output).toContain(`http://localhost:${server.port}/?view=teambrain&team_id=${MOCK_TEAM.id}`);
   }, 30_000);
 
   it('share without --apps leaves the app choices of someone who already shares as they are', async () => {

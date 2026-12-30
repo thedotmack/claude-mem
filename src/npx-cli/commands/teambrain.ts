@@ -527,7 +527,7 @@ async function applyShareChoice(
     ? `Not sharing any projects with ${team.name}.`
     : `Sharing ${describeChoice(choice)} with ${team.name}.`);
   if (broadcasting && sharing) {
-    log.info(`See and change which connected apps are part of them: ${teamSharingUrl(getWorkerPort())}`);
+    log.info(`See and change which connected apps are part of them: ${teamSharingUrl(getWorkerPort(), team.id)}`);
   } else if (broadcasting) {
     log.warn('The running claude-mem worker did not say which connected apps are part of them, so all of them may be. Restart it with npx claude-mem restart, then run: npx claude-mem teambrain share');
   }
@@ -721,7 +721,7 @@ async function runJoin(argv: string[]): Promise<number> {
   const choice = shareFlags.choice ?? prompted?.choice ?? null;
   const context = prompted ? await promptFolderContext(team.name, prompted.folders, readEffectiveSettings()) : {};
   if (openPage) {
-    const page = teamSharingUrl(getWorkerPort());
+    const page = teamSharingUrl(getWorkerPort(), team.id);
     log.info(`Choose which folders and connected apps ${team.name} sees: ${page}`);
     openBrowser(page);
     log.info('Nothing is shared until you save that page. To choose here instead: npx claude-mem teambrain share');

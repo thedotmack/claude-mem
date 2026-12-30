@@ -2,7 +2,7 @@
 // Plain, with .ts imports, so the tests load it.
 import {
   classifyTeamApp,
-  type FolderContextAnswer, type TeamSharing, type TeamSharingApp, type TeamSharingChange, type TeamSharingFolder,
+  type FolderContextAnswer, type SharingTeam, type TeamSharing, type TeamSharingApp, type TeamSharingChange, type TeamSharingFolder,
 } from '../../../../shared/team-sharing.ts'
 
 export type JoinedSharing = Extract<TeamSharing, { configured: true }>
@@ -118,14 +118,43 @@ export function changeOf(sharing: JoinedSharing, draft: SharingDraft): TeamShari
   }
 }
 
+export class WorkspaceUnavailable extends Error {
+  teams: SharingTeam[]
+  constructor(message: string, teams: SharingTeam[]) {
+    super(message)
+    this.teams = teams
+  }
+}
+
 async function answer(response: Response): Promise<TeamSharing> {
-  const body = await response.json().catch(() => null) as (TeamSharing & { error?: unknown }) | null
-  if (!response.ok || !body) throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`)
+  const body = await response.json().catch(() => null) as (TeamSharing & { error?: unknown; teams?: SharingTeam[] }) | null
+  if (!response.ok || !body) {
+    const message = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`
+    if (response.status === 404 && body?.teams?.length) throw new WorkspaceUnavailable(message, body.teams)
+    throw new Error(message)
+  }
   return body
 }
 
-export const readTeamSharing = async (signal: AbortSignal) =>
-  answer(await fetch('/api/teambrain/sharing', { signal, cache: 'no-store' }))
+export async function readTeamSharing(signal: AbortSignal, params: URLSearchParams): Promise<TeamSharing> {
+  const team = params.get('team_id') || params.get('team')
+  const url = '/api/teambrain/sharing' + (team ? `?team_id=${encodeURIComponent(team)}` : '')
+  // The worker bounds each membership lookup at 10s. Allow one fresh read after a gateway
+  // timeout, with a single deadline covering both attempts and reading the response.
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)])
+  const read = () => fetch(url, { signal: deadline, cache: 'no-store' })
+  let response = await read()
+  if (response.status === 504) {
+    deadline.throwIfAborted()
+    response = await read()
+  }
+  const result = await answer(response)
+  deadline.throwIfAborted()
+  if (team && result.configured && result.team.id !== team) {
+    throw new Error('The worker returned a different workspace. Reload before making changes.')
+  }
+  return result
+}
 
 export const saveTeamSharing = async (change: TeamSharingChange) =>
   answer(await fetch('/api/teambrain/sharing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) }))
