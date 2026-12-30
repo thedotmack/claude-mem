@@ -1,0 +1,43 @@
+no bun or uv here before
+GitHub blocked: curl says 28
+
+=== new
+  Cloud sync:  OFF (local)
+  Auto-memory: left enabled (native Claude Code memory preserved)
+  Warnings & remediation:
+    • [tree-sitter-cli-cache] tree-sitter-cli provisioning failed in /home/runner/.claude/plugins/cache/thedotmack/claude-mem/18.3.0: timed out
+Command failed: /opt/hostedtoolcache/node/24.22.3/x64/bin/node /home/runner/.claude/plugins/cache/thedotmack/claude-mem/18.3.0/node_modules/tree-sitter-cli/install.js
+stdout: Downloading https://github.com/tree-sitter/tree-sitter/releases/download/v0.26.9/tree-sitter-linux-x64.gz
+      → smart_search and smart_outline stay disabled until the tree-sitter CLI is provisioned: run `npx claude-mem repair`.
+  Next Steps
+  ! Worker autostart skipped — start it manually with npx claude-mem start
+  ! One thing left: Claude Code isn't on this computer, and Claude-Mem writes its notes with it.
+  Pick one:
+    - Install Claude Code (npm install -g @anthropic-ai/claude-code), then sign in with claude auth login
+    - Another model: choose Codex, OpenRouter or Gemini in Claude-Mem's settings at http://127.0.0.1:39777/viewer#/settings
+  Then run npx claude-mem restart, and npx claude-mem doctor to check it.
+  Then start working. Memory builds passively from your first prompt — observations stream in as your agent reads, edits, and runs commands.
+  To watch them live, once the worker is running, keep http://127.0.0.1:39777 open in a browser.
+  Memory injection starts on your second session in a project.
+  Everything stays in ~/.claude-mem on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; setup also checks the current trial offer there, which sends nothing about you; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).
+  Try Cloud Sync and private Work View free for 30 days. https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal
+  Optional: /learn-codebase ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works
+  AGENT: Tell the user this before you say setup is done. Let them add the key themselves: don't ask for it in the chat, and don't copy it from their shell or settings.
+claude-mem installed successfully!
+new EXIT 0 after 167s
+1.5.0
+/home/runner/work/_temp/165dddad-b745-4b6d-b4cf-3a2ffd4ec842.sh: line 18: /home/runner/.local/bin/uv: No such file or directory
+/home/runner/.bun/bin:
+total 155480
+drwxr-xr-x 2 runner runner      4096 Dec 30 22:22 .
+drwxr-xr-x 4 runner runner      4096 Dec 30 22:22 ..
+-rwxr-xr-x 1 runner runner 159201928 Dec 30 22:22 bun
+
+/home/runner/.local/bin:
+total 157392
+drwxr-xr-x 2 runner runner      4096 Dec 30 22:24 .
+drwxr-xr-x 3 runner runner      4096 Dec 30 22:24 ..
+-rwxr-xr-x 1 runner runner 161159696 Dec 30 22:24 claude-mem
+{"continue":true,"status":"ready","suppressOutput":true}
+READY after 1s
+health 200
