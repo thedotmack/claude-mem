@@ -138,5 +138,31 @@ export function fitContextToBudget<T>(
     }
   }
 
+  // Fit the timeline and handoff first. Restore as many complete fact blocks
+  // as fit, newest first. If even one needs room, trade at most half the
+  // remaining titles for it so one oversized fact cannot erase the timeline.
+  if (config.fullObservationField === 'facts' && config.fullObservationCount > 0
+      && currentConfig.fullObservationCount === 0 && currentCount > 0) {
+    const tryFacts = (count: number, rows: number): boolean => {
+      const candidate = { ...currentConfig, fullObservationCount: count };
+      const block = render(observations.slice(0, rows), candidate);
+      if (block.length > limit) return false;
+      currentConfig = candidate;
+      currentCount = rows;
+      text = block;
+      return true;
+    };
+    const allRows = currentCount;
+    const keepAll = tryFacts(1, allRows);
+    let low = keepAll ? 2 : Math.ceil(allRows / 2);
+    let high = keepAll ? Math.min(config.fullObservationCount, allRows) : allRows - 1;
+    while (low <= high) {
+      const mid = low + Math.floor((high - low) / 2);
+      const fits = keepAll ? tryFacts(mid, allRows) : tryFacts(1, mid);
+      if (fits) low = mid + 1;
+      else high = mid - 1;
+    }
+  }
+
   return { text, config: currentConfig, observationCount: currentCount, reductions, overBudget: false };
 }

@@ -1123,7 +1123,9 @@ Control how observations appear in the context:
 | **Full observations count** | 0 | 0-20 | How many observations show expanded details |
 | **Field** | narrative | narrative, facts | Which field to expand |
 
-The most recent observations selected by **Full observations count** show their full narrative or facts. Remaining observations show only title, type, and token counts in a compact table format.
+The most recent observations selected by **Full observations count** show their full narrative or facts. Remaining observations show only title, type, and token counts in a compact table format. To start sessions with the saved facts of five recent observations, set `CLAUDE_MEM_CONTEXT_FULL_COUNT` to `"5"` and `CLAUDE_MEM_CONTEXT_FULL_FIELD` to `"facts"`. With the count at zero, Cursor and Devin still show the newest observation's facts.
+
+When facts are on and space is tight, Claude-Mem keeps the newest complete facts that fit. It can omit up to half the remaining observation titles to make room for the newest fact block. If that block is still too large, the timeline keeps the titles.
 
 **Token Economics** (toggles):
 | Setting | Default | Description |

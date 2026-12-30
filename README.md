@@ -471,6 +471,8 @@ Claude Code hooks do not need Git Bash. Each hook runs `claude-mem` directly, an
 
 Settings are managed in `~/.claude-mem/settings.json` (auto-created with defaults on first run). Configure AI model, worker port, data directory, log level, and context injection settings.
 
+To include saved facts in new sessions, set `"CLAUDE_MEM_CONTEXT_FULL_FIELD": "facts"` and choose a positive `CLAUDE_MEM_CONTEXT_FULL_COUNT`. When space is tight, Claude-Mem keeps the newest complete facts that fit.
+
 To include observations from every harness in Claude Code and Codex SessionStart context, set `"CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES": "true"` in that file, or enable **Include all sources at session start** in the viewer settings. The default is `"false"`, which limits startup context to the current harness. The observation count limit still applies across the selected sources.
 
 See the **[Configuration Guide](https://docs.claude-mem.ai/configuration)** for all available settings and examples.
