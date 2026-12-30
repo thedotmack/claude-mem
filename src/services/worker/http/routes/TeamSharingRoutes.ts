@@ -37,6 +37,8 @@ const changeSchema = z.object({
   context: z.record(z.string().trim().min(1), z.object({ files: z.boolean(), brief: z.boolean() }).strict()).optional(),
 }).strict();
 
+const teamLabels = (teams: TeamBrainMembership[]) => teams.map(({ id, name }) => ({ id, name }));
+
 const NOTHING_CHOSEN: TeamApps = { version: 1, teams: [], projects: [], checkedAt: 0, apps: {}, asks: {} };
 
 /** The one place that decides which folders and apps a TeamBrain gets: the page and the CLI both use it. */
@@ -63,7 +65,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const connection = teamBrainConnection(this.readSettings());
     if (!connection) { res.json({ configured: false } satisfies TeamSharing); return; }
     const found = await this.findTeam(res, connection, BaseRouteHandler.firstString(req.query.team_id) || undefined);
-    if (found) res.json(this.describe(found.team, readTeamApps(), this.readLocalWork(), connection));
+    if (found) res.json(this.describe(found.team, found.teams, readTeamApps(), this.readLocalWork(), connection));
   });
 
   private handleSave = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -107,18 +109,18 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         next.teamProjects = Object.fromEntries(teams.filter(t => t.broadcasting).map(t => [t.id, t.projects]));
         this.enroll(next, connection, team);
         writeTeamApps(next);
-        res.json(this.describe(team, next, work, connection));
+        res.json(this.describe(team, teams, next, work, connection));
         return;
       }
       if (request.defaults === 'join' && !team.folderCatalog) {
         // Only auto-enable category defaults on invite join when the host advertises
         // managed team folders (folder_catalog); otherwise keep sharing off until opt-in.
-        res.json(this.describe(team, before, work, connection));
+        res.json(this.describe(team, teams, before, work, connection));
         return;
       }
       const activelySharing = team.broadcasting && team.projects?.length !== 0;
       if (activelySharing || (request.defaults === 'join' && (team.broadcasting || team.projects?.length || answered))) {
-        res.json(this.describe(team, before, work, connection));
+        res.json(this.describe(team, teams, before, work, connection));
         return;
       }
       if (teams.some(other => other.broadcasting && projects.some(key => isTeamProject(other.projects, key)))) {
@@ -188,7 +190,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         res.status(500).json({ error: `The folders were shared, but which of them get context automatically was not saved: ${context.reason}` });
         return;
       }
-      res.json(this.describe(team, readTeamApps(), work, connection));
+      res.json(this.describe(team, updatedTeams, readTeamApps(), work, connection));
       return;
     }
     if (keep) {
@@ -212,7 +214,10 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const teams = status.value;
     const teamId = requestedId ?? recoverTeamDefault(connection, teams);
     const team = teamId ? teams.find(candidate => candidate.id === teamId) : teams.length === 1 ? teams[0] : undefined;
-    if (!team) { res.status(404).json({ error: 'This account is not in that TeamBrain team.' }); return null; }
+    if (!team) {
+      res.status(404).json({ error: 'This account is not in that TeamBrain team.', teams: teamLabels(teams) });
+      return null;
+    }
     return { team, teams };
   }
 
@@ -235,6 +240,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
 
   private describe(
     team: TeamBrainMembership,
+    teams: TeamBrainMembership[],
     saved: TeamApps | null,
     work: LocalTeamWork,
     connection: TeamBrainConnection,
@@ -296,6 +302,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       configured: true,
       chosen: saved !== null,
       team: { id: team.id, name: team.name },
+      ...(teams.length > 1 ? { teams: teamLabels(teams) } : {}),
       projects: shared && [...new Set(shared.map(folderKeyOf))],
       folders: sortedFolders,
       workspaceUrl: `${connection.teambrainUrl}/teambrain/app?team=${encodeURIComponent(team.id)}&view=projects`,

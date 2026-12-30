@@ -613,7 +613,7 @@ async function startCategories(connection: TeamBrainConnection, team: TeamBrainT
       if (projects === null || (Array.isArray(projects) && projects.every(key => typeof key === 'string'))) {
         if (projects?.length === 0) log.info('Sharing remains off. ' + retry);
         else {
-          const edit = readLocalApiToken() ? 'npx claude-mem teambrain share' : teamSharingUrl(getWorkerPort());
+          const edit = readLocalApiToken() ? 'npx claude-mem teambrain share' : teamSharingUrl(getWorkerPort(), team.id);
           log.success(`Sharing ${projects ? describeProjects(projects) : 'all projects'} with ${team.name}. Change folders and apps: ${edit}`);
         }
         return 0;
