@@ -1,0 +1,113 @@
+{"schemaVersion":1,"promotedVersion":"18.3.1"}
+  Version:     18.3.0
+claude-mem installed successfully!
+INSTALL EXIT 0
+{"continue":true,"status":"ready","suppressOutput":true}
+BEFORE "version":"18.3.0"
+backups
+claude-mem.db
+claude-mem.db-shm
+claude-mem.db-wal
+corpora
+logs
+settings.json
+state
+supervisor.json
+work-view
+work-view-reviews.db
+worker-heartbeat.json
+worker.pid
+after 15s: "version":"18.3.0"
+after 360s: "version":"18.3.1"
+AFTER "version":"18.3.1"
+me 200
+api/me/state 200
+api/readiness 200
+18.3.0
+18.3.1
+  "version": "18.3.1",
+== /c/Users/runneradmin/.claude-mem/auto-update-state.json
+{
+  "lastNetworkCheckAt": 1798673296241,
+  "lastSeenPromotedVersion": "18.3.1",
+  "busyDeferralStartedAt": null,
+  "busyDeferralObservedBusyMs": 0,
+  "busyDeferralLastBusyObservationAt": null,
+  "inFlightAttempt": null,
+  "lastAttemptOutcome": {
+    "result": "applied",
+    "targetVersion": "18.3.1",
+    "previousVersion": "18.3.0",
+    "finishedAt": 1798673362838,
+    "message": "Updated 18.3.0 → 18.3.1: the installer exited 0, the install resolves to 18.3.1, and a worker on it finished starting (pid 6828)."
+  },
+  "versionsThatFailedToApply": [],
+  "lastCheckError": null,
+  "networkRetryAt": null,
+  "networkRetryCount": 0,
+  "claudeCodeBackgroundUpdateTurnedOffAt": 1798673296241,
+  "promotedFileAndNpmMetadataReadAt": 1798673296241,
+  "claudeCodeBackgroundUpdateLeftOnReason": null,
+  "lastDecision": {
+    "decision": "apply",
+    "reason": "installing 18.3.1 (from 18.3.0)",
+    "decidedAt": 1798673296241
+  }
+}
+
+== /c/Users/runneradmin/.claude-mem/logs/auto-update-1798673296434.log
+[auto-update 2026-12-30T23:28:16.687Z] Auto-update hop started
+[auto-update 2026-12-30T23:28:16.688Z] Auto-update hop is spawning the supervisor
+
+[auto-update 2026-12-30T23:28:17.024Z] running: C:\Windows\system32\cmd.exe /d /s /c ""C:\hostedtoolcache\windows\node\24.24.0\x64\npx.cmd" "--yes" "--no-workspaces" "--package=claude-mem@18.3.1" "claude-mem" "update"" in C:\Users\runneradmin\.claude-mem\auto-update-installer\1798673296434-18.3.1 (deadline 1846 s)
+  Non-interactive run: keeping the configured provider (claude).
+claude-mem update
+  claude-mem v18.3.1 · installed v18.3.0
+  Preparing plugin dependencies before switching versions…
+  Checking marketplace dependencies with npm…
+(node:8172) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+  Stopped running worker before configuration cutover.
+  Copying to marketplace directory...
+  Plugin files copied OK
+  Caching v18.3.1...
+  Plugin cached (v18.3.1) OK
+  Marketplace registered OK
+  Plugin registered OK
+  Keeping Claude Code plugin preferences
+  Checking Bun…
+  Checking the tree-sitter CLI…
+  Placing the claude-mem hook launcher on PATH…
+  Runtime ready (Bun 1.5.0) OK
+  claude-mem launcher already current at C:\Users\runneradmin\AppData\Local\claude-mem\bin\claude-mem.exe
+  Claude Code: plugin registered OK
+  Skipping claude-mem login: keeping the existing account and claude configuration.
+  Spawning worker on port 37777...
+  Worker ready at http://127.0.0.1:37777 OK
+
+  Update Complete
+  Version:     18.3.1
+  Plugin dir:  C:\Users\runneradmin\.claude\plugins\marketplaces\thedotmack
+  Agents:      claude-code
+  Account:     Not required (local provider)
+  Cloud sync:  OFF (local)
+
+  Next Steps
+  ✓ Worker running at http://127.0.0.1:37777
+
+claude-mem updated successfully!
+[auto-update 2026-12-30T23:29:22.825Z] installer exited (code 0, signal none)
+
+[2026-12-30 23:28:16.248] [INFO ] [AUTO_UPDATE] Left Claude Code's background update on: claude-mem's updater has not yet read both the promoted file and npm's metadata for the promoted version on this machine, so Claude Code's background update of the thedotmack marketplace stays on until it has {knownMarketplaces=C:\Users\runneradmin\.claude\plugins\known_marketplaces.json}
+[2026-12-30 23:28:16.426] [INFO ] [AUTO_UPDATE] Turned off Claude Code's background update of the thedotmack marketplace (autoUpdate true → false in its known_marketplaces.json): claude-mem installs the release the owner promotes, and Claude Code's update would install main at a random time into the same cache folders {marketplace=thedotmack, knownMarketplaces=C:\Users\runneradmin\.claude\plugins\known_marketplaces
+[2026-12-30 23:28:16.434] [INFO ] [AUTO_UPDATE] Auto-update decision: apply {targetVersion=18.3.1, previousVersion=18.3.0, applyReason=quiet}
+[2026-12-30 23:28:16.692] [INFO ] [AUTO_UPDATE] Auto-update hop started the supervisor and exits {targetVersion=18.3.1, previousVersion=18.3.0, hopPid=3692, supervisorPid=8804}
+[2026-12-30 23:28:16.701] [INFO ] [AUTO_UPDATE] Auto-update supervisor launched: 18.3.0 → 18.3.1 {targetVersion=18.3.1, previousVersion=18.3.0, attemptStartedAt=2026-12-30T23:28:16.434Z, hopPid=3692, logPath=C:\Users\runneradmin\.claude-mem\logs\auto-update-1798673296434.log}
+[2026-12-30 23:28:16.951] [INFO ] [AUTO_UPDATE] Auto-update supervisor started: 18.3.0 → 18.3.1 {targetVersion=18.3.1, previousVersion=18.3.0, attemptStartedAt=2026-12-30T23:28:16.434Z, supervisorPid=8804}
+[2026-12-30 23:29:22.845] [INFO ] [AUTO_UPDATE] Auto-update attempt finished: applied {targetVersion=18.3.1, previousVersion=18.3.0, attemptStartedAt=2026-12-30T23:28:16.434Z, result=applied, failureStage=undefined, outcomeMessage=Updated 18.3.0 → 18.3.1: the installer exited 0, the install resolves to 18.3.1, and a worker on it finished starting (pid 6828).}
+  ✓ Auto-update            On: updated to 18.3.1 at 12/30/2026, 11:29:22 PM
+                           plugin cache: 2 versions (18.3.1, 18.3.0, 1.09 GiB)
+                           multiple claude-mem versions in the npx cache: run `npx claude-mem prune --npx --dry-run` to preview cleanup.
+  ✓ Worker daemon          healthy at http://127.0.0.1:37777
+  ✓ Claude Code version    not detected (claude not on PATH)
+There is no story called green-bike in C:\Users\runneradmin\personal-ai\stories.json.
