@@ -1,7 +1,7 @@
-name: Install 18.2.0 from npm on clean machines
+name: Install 18.3.1 from npm on clean machines
 on:
   push:
-    branches: ['tmp/install-18.2.0']
+    branches: ['tmp/install-18.3.1']
 permissions:
   contents: write
 jobs:
@@ -29,7 +29,7 @@ jobs:
           mkdir -p shots; set +e; go() {
           W="$PWD"; mkdir -p "$HOME/empty"; cd "$HOME/empty"
           T="${RUNNER_TEMP//\\//}/look"; export CLAUDE_MEM_PERSONAL_AI_DIR="$T/me"; mkdir -p "$T"
-          C="npx --yes claude-mem@18.2.0"
+          C="npx --yes claude-mem@18.3.1"
           echo "LATEST $(npm view claude-mem@latest version)"
           $C install --ide claude-code --provider claude < /dev/null 2>&1 | tail -25; echo "INSTALL EXIT ${PIPESTATUS[0]}"
           export PATH="$HOME/.bun/bin:$PATH"; which bun || echo "bun not on PATH"
@@ -41,7 +41,7 @@ jobs:
           $C start < /dev/null 2>&1 | tail -3
           for i in $(seq 1 60); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "READY after ${i}s"
           for p in api/health me api/me/state; do echo "$p $(curl -s -o o.txt -w '%{http_code}' http://localhost:39777/$p) $(head -c 200 o.txt | tr '\n' ' ')"; done
-          cd "$W"; export F="npx --yes claude-mem@18.2.0"
+          cd "$W"; export F="npx --yes claude-mem@18.3.1"
           time $F me film make missing-sock < /dev/null; echo "FILM MAKE $?"
           bun .look/film.mjs shots chrome 1280 860
           ls -la "$T/me/films"; curl -s -o /dev/null -w 'FILM ROUTE %{http_code} %{size_download} %{content_type}\n' http://localhost:39777/api/me/films/missing-sock
@@ -50,4 +50,4 @@ jobs:
       - if: always()
         run: |
           git config user.name look && git config user.email look@users.noreply.github.com
-          git checkout -q --orphan shots && git rm -rqf --cached . && git add -f shots && git commit -qm "pictures" && git push -q -f origin HEAD:refs/heads/tmp/install-18.2.0-${{ matrix.os }}
+          git checkout -q --orphan shots && git rm -rqf --cached . && git add -f shots && git commit -qm "pictures" && git push -q -f origin HEAD:refs/heads/tmp/install-18.3.1-${{ matrix.os }}

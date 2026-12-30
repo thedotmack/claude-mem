@@ -1,0 +1,62 @@
+name: Install 18.3.1 with GitHub blocked or the new file locked
+on:
+  push:
+    branches: ['tmp/install-18.3.1']
+permissions:
+  contents: write
+jobs:
+  look:
+    if: github.event.head_commit.author.name == 'Claude'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, how: blocked }
+          - { os: windows-2025, how: locked }
+          - { os: macos-15, how: blocked }
+          - { os: ubuntu-24.04, how: blocked }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      CLAUDE_MEM_TELEMETRY: '0'
+      DO_NOT_TRACK: '1'
+      CLAUDE_MEM_WORKER_PORT: '39777'
+      HOW: ${{ matrix.how }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: |
+          mkdir -p shots; set +e; go() {
+          W="$PWD"; H=/etc/hosts; [ "$RUNNER_OS" = Windows ] && H=/c/Windows/System32/drivers/etc/hosts
+          cp "$H" hosts.bak; which bun uv || echo "no bun or uv here before"
+          if [ "$HOW" = blocked ]; then
+            for h in github.com objects.githubusercontent.com release-assets.githubusercontent.com raw.githubusercontent.com codeload.github.com; do echo "10.255.255.1 $h"; done > add.txt
+            if [ "$RUNNER_OS" = Windows ]; then cat add.txt >> "$H"; ipconfig //flushdns >/dev/null; else sudo sh -c "cat add.txt >> $H"; fi
+            curl -s -m 5 -o /dev/null https://github.com/; echo "GitHub blocked: curl says $?"
+          fi
+          if [ "$HOW" = locked ]; then (pwsh -NoProfile -File .github/lock.ps1 > lock.txt 2>&1 &) ; sleep 4; fi
+          mkdir -p "$HOME/empty"; cd "$HOME/empty"
+          for which in old new; do [ "$HOW$RUNNER_OS" = blockedLinux ] && [ $which = old ] && continue
+            [ "$HOW" = normal ] && [ $which = old ] && continue
+            echo; echo "=== $which"
+            C="npx --yes claude-mem@18.3.0"; [ $which = new ] && C="npx --yes claude-mem@18.3.1"
+            rm -rf "$HOME/.bun" "$HOME/.local/bin/uv"* "$HOME/.claude/plugins" "$HOME/.claude-mem"
+            s=$SECONDS; $C install --ide claude-code --provider claude < /dev/null > log.txt 2>&1; x=$?
+            grep -vE "^\s*$" log.txt | tail -22; echo "$which EXIT $x after $((SECONDS-s))s"
+            "$HOME/.bun/bin/bun" --version; "$HOME/.local/bin/uv" --version; ls -la "$HOME/.bun/bin" "$HOME/.local/bin" 2>/dev/null
+          done
+          PATH="$HOME/.bun/bin:$PATH"; $C start < /dev/null 2>&1 | tail -3
+          for i in $(seq 1 60); do curl -sf http://localhost:39777/api/readiness >/dev/null && break; sleep 1; done; echo "READY after ${i}s"
+          curl -s -o /dev/null -w 'health %{http_code}\n' http://localhost:39777/api/health
+          cd "$W"; cat lock.txt 2>/dev/null
+          if [ "$RUNNER_OS" = Windows ]; then cat hosts.bak > "$H"; ipconfig //flushdns >/dev/null; else sudo cp hosts.bak "$H"; fi
+          }; go 2>&1 | tee shots/log.txt; exit 0
+      - if: always()
+        run: |
+          git config user.name look && git config user.email look@users.noreply.github.com
+          git checkout -q --orphan shots && git rm -rqf --cached . && git add -f shots && git commit -qm "log" && git push -q -f origin HEAD:refs/heads/tmp/install-18.3.1-${{ matrix.how }}-${{ matrix.os }}
