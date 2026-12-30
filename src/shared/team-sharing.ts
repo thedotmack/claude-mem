@@ -63,6 +63,8 @@ export interface TeamSharingFolder {
   label: string;
   /** Canonical project identifier submitted to POST /api/teambrain/sharing (e.g. `tb-...` key or local project name). */
   project?: string;
+  /** True for shared team catalog folders (`tb-...` keys) so members can tell them apart from local repos with the same name. */
+  teamFolder?: boolean;
   observationCount?: number;
   lastObservedAt?: number | null;
   isTempOrFixture?: boolean;

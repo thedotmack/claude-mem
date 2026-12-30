@@ -1388,4 +1388,5 @@ export const myworkZh: Record<string, string> = {
   "Discard unsaved sharing changes and manage team folders?": "要放弃未保存的共享设置更改并管理团队文件夹吗？",
   "Matching phrases, separated by commas": "匹配短语，用逗号分隔",
   "Remove": "移除",
+  "Team folder": "团队文件夹",
 };

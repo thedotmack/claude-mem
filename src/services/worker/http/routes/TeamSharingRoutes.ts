@@ -230,10 +230,12 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       .map(([key, entry]) => {
         const catalogLabel = labels.get(key);
         const retiredLabel = !catalogLabel && retiredCategoryPattern.test(entry.label) ? 'Removed team folder' : undefined;
+        const teamFolder = catalogLabel !== undefined || retiredLabel !== undefined;
         return {
           key,
           label: catalogLabel ?? retiredLabel ?? entry.label,
           project: entry.label,
+          ...(teamFolder ? { teamFolder: true } : {}),
           ...(work.projectStats ? { observationCount: entry.observationCount, lastObservedAt: entry.lastObservedAt } : {}),
           ...(isTempOrFixtureFolder(entry.label) ? { isTempOrFixture: true } : {}),
         };

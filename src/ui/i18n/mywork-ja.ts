@@ -1355,4 +1355,5 @@ export const myworkJa: Record<string, string> = {
   "Discard unsaved sharing changes and manage team folders?": "保存していない共有設定の変更を破棄して、チームフォルダーを管理しますか？",
   "Matching phrases, separated by commas": "一致する語句（カンマ区切り）",
   "Remove": "解除",
+  "Team folder": "チームフォルダー",
 };

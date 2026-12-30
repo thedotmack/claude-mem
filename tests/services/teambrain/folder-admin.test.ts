@@ -1,14 +1,101 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import express from 'express';
-import { TeamFolderHost, type Membership } from '../../../src/server/teambrain/TeamFolderHost.js';
+import express, { type Express, type Request } from 'express';
+import { z } from 'zod';
 import { TeamBrainRoutes } from '../../../src/services/worker/http/routes/TeamBrainRoutes.js';
 import { TeamSharingRoutes } from '../../../src/services/worker/http/routes/TeamSharingRoutes.js';
 import { clearTeamApps } from '../../../src/shared/team-apps.js';
 import { teamCategories } from '../../../src/shared/team-categories.js';
-import { starterFolders } from '../../../src/shared/team-folder-catalog.js';
+import { folderCatalogSchema, starterFolders, type FolderCatalog } from '../../../src/shared/team-folder-catalog.js';
 import type { TeamBrainSettings } from '../../../src/shared/teambrain.js';
 import { changeOf, draftOf, type JoinedSharing } from '../../../src/ui/my-work/src/live/team-sharing.js';
+
+type Seat = { id: string; name: string; role: string; active?: boolean };
+type Membership = Seat & {
+  broadcasting: boolean;
+  projects: string[] | null;
+  follow_folders?: boolean;
+  catalog_version?: number;
+};
+
+const changeSchema = z.object({
+  team_id: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  catalog: folderCatalogSchema,
+}).strict();
+
+/** Minimal in-test TeamBrain host stub for exercising client & worker folder-admin flows. */
+class StubTeamFolderHost {
+  constructor(private db: Database, private origin: string) {
+    db.run('CREATE TABLE IF NOT EXISTS team_folder_catalog (team_id TEXT PRIMARY KEY, catalog TEXT NOT NULL)');
+  }
+
+  read(teamId: string): FolderCatalog {
+    const row = this.db.query('SELECT catalog FROM team_folder_catalog WHERE team_id = ?').get(teamId) as { catalog: string } | null;
+    return row ? folderCatalogSchema.parse(JSON.parse(row.catalog)) : { revision: 0, folders: starterFolders };
+  }
+
+  withCatalog<T extends Membership>(team: T): T & { folder_catalog: FolderCatalog } {
+    return { ...team, folder_catalog: this.read(team.id) };
+  }
+
+  materializeForSubscribers<T extends Membership>(members: readonly T[], teamId: string, catalog: FolderCatalog = this.read(teamId)): T[] {
+    const nextProjects = teamCategories(this.origin, { id: teamId, folderCatalog: catalog });
+    return members.map(member =>
+      member.id === teamId && member.broadcasting && member.follow_folders === true
+        ? { ...member, projects: [...nextProjects] }
+        : member,
+    );
+  }
+
+  follows(team: Membership): 'follow' | 'manual' | 'stale' {
+    if (team.follow_folders !== true) return 'manual';
+    if (!team.broadcasting || !Array.isArray(team.projects)) return 'stale';
+    const catalog = this.read(team.id);
+    if (team.catalog_version !== undefined && team.catalog_version !== catalog.revision) return 'stale';
+    const keys = teamCategories(this.origin, { id: team.id, folderCatalog: catalog });
+    return team.projects.length === keys.length && keys.every(k => team.projects!.includes(k)) ? 'follow' : 'stale';
+  }
+
+  validateMembershipWrite(team: Membership) {
+    const decision = this.follows(team);
+    if (decision === 'stale') return { ok: false as const, status: 409 as const, error: 'Folder catalog changed; reload before subscribing.' };
+    return { ok: true as const, follow_folders: decision === 'follow', projects: team.projects };
+  }
+
+  register(
+    app: Express,
+    seatFor: (req: Request, teamId: string) => Promise<Seat | null>,
+    options: { onCatalogSaved?: (event: { teamId: string; catalog: FolderCatalog; projects: string[] }) => void } = {},
+  ) {
+    app.post('/api/teambrain/cli/folders', async (req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        if (!req.is('application/json')) { res.status(415).json({ error: 'Content-Type must be application/json.' }); return; }
+        const parsed = changeSchema.safeParse(req.body);
+        if (!parsed.success) { res.status(400).json({ error: 'Invalid team_id or folder catalog.' }); return; }
+        const { team_id: id, catalog } = parsed.data;
+        const seat = await seatFor(req, id);
+        if (!seat || seat.id !== id || seat.active === false || !['owner', 'admin'].includes(seat.role)) {
+          res.status(403).json({ error: 'Only an owner or admin of an active team can edit its folders.' });
+          return;
+        }
+        const saved = this.db.transaction(() => {
+          const previous = this.read(id);
+          if (catalog.revision !== previous.revision) return null;
+          const folders = catalog.folders.map(f => previous.folders.some(old => old.id === f.id)
+            ? f : { ...f, id: crypto.randomUUID().replaceAll('-', '') });
+          const result: FolderCatalog = { revision: previous.revision + 1, folders };
+          this.db.run('INSERT OR REPLACE INTO team_folder_catalog (team_id, catalog) VALUES (?, ?)', [id, JSON.stringify(result)]);
+          options.onCatalogSaved?.({ teamId: id, catalog: result, projects: teamCategories(this.origin, { id, folderCatalog: result }) });
+          return result;
+        }).immediate();
+        if (!saved) { res.status(409).json({ error: 'Folder catalog revision conflict.' }); return; }
+        res.setHeader('X-CMEM-Team-Id', id);
+        res.json({ team_id: id, catalog: saved });
+      } catch (error) { next(error); }
+    });
+  }
+}
 
 afterEach(clearTeamApps);
 
@@ -18,13 +105,13 @@ async function listen(app: express.Express) {
   return { origin: 'http://127.0.0.1:' + (server.address() as { port: number }).port, close: () => server.close() };
 }
 
-describe('TeamFolderHost and folder admin security/architecture', () => {
+describe('TeamBrain folder admin security/architecture', () => {
   it('checks roles on both sides, materializes subscriber projects on save, distinguishes manual vs stale (409), and prevents admin-rename local-repo exfiltration', async () => {
     const db = new Database(':memory:');
     const app = express();
     app.use(express.json());
     const hub = await listen(app);
-    const host = new TeamFolderHost(db, hub.origin);
+    const host = new StubTeamFolderHost(db, hub.origin);
 
     const initialKeys = teamCategories(hub.origin, { id: 'one', name: 'North Star' });
     // Immutable keys must NOT embed team name
@@ -168,8 +255,12 @@ describe('TeamFolderHost and folder admin security/architecture', () => {
       config.CLAUDE_MEM_CLOUD_SYNC_TOKEN = 'gamma';
       const memberView = await read();
       const renamedFolder = memberView.folders.find(f => f.key === key);
+      const localDotfiles = memberView.folders.find(f => f.key === 'dotfiles');
       expect(renamedFolder?.label).toBe('dotfiles');
       expect(renamedFolder?.project).toBe(key);
+      expect(renamedFolder?.teamFolder).toBe(true);
+      expect(localDotfiles?.label).toBe('dotfiles');
+      expect(localDotfiles?.teamFolder).toBeUndefined();
 
       const savePayload = changeOf(memberView, draftOf(memberView));
       expect(savePayload.projects).toContain(key);
@@ -184,7 +275,7 @@ describe('TeamFolderHost and folder admin security/architecture', () => {
       expect(membershipPosts[0].projects).not.toContain('dotfiles');
 
       // Catalog persistence & rollback to starterFolders
-      expect(new TeamFolderHost(db, hub.origin).read('one').folders[6].terms).toEqual(['partner']);
+      expect(new StubTeamFolderHost(db, hub.origin).read('one').folders[6].terms).toEqual(['partner']);
       expect(host.read('other').revision).toBe(0);
       config.CLAUDE_MEM_CLOUD_SYNC_TOKEN = 'beta';
       expect((await post({ revision: 2, folders: starterFolders })).status).toBe(200);
@@ -257,6 +348,23 @@ describe('TeamFolderHost and folder admin security/architecture', () => {
       const statusJson = await statusRes.json() as { teams: Array<{ id: string; folderCatalog?: unknown }> };
       expect(statusJson.teams).toHaveLength(1);
       expect(statusJson.teams[0].folderCatalog).toBeUndefined();
+
+      // Unreadable folder_catalog hides the editor (403 on write, no catalog in status) without failing status for all teams
+      statusBehavior = {
+        status: 200,
+        body: {
+          teams: [
+            { id: 'one', name: 'North Star', role: 'owner', broadcasting: true, projects: [], folder_catalog: { version: 99, folders: 'invalid' } },
+            { id: 'two', name: 'Second Team', role: 'member', broadcasting: true, projects: ['beta'] },
+          ],
+        },
+      };
+      const degradedStatusRes = await fetch(local.origin + '/api/teambrain/status');
+      expect(degradedStatusRes.status).toBe(200);
+      const degradedStatus = await degradedStatusRes.json() as { teams: Array<{ id: string; folderCatalog?: unknown }> };
+      expect(degradedStatus.teams.map(t => t.id)).toEqual(['one', 'two']);
+      expect(degradedStatus.teams[0].folderCatalog).toBeUndefined();
+      expect((await postFolders()).status).toBe(403);
 
       // Upstream folders save 403 / 400 / 409 / 404 preserved accurately (NOT masked as 502)
       statusBehavior = { status: 200 };

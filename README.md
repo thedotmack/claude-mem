@@ -527,10 +527,6 @@ See the **[Development Guide](https://docs.claude-mem.ai/development)** for buil
 
 ---
 
-## TeamBrain folder settings
-
-On a [compatible TeamBrain host](src/server/teambrain/TeamFolderHost.ts), open **My Work → TeamBrain sharing → Manage team folders** as an owner or admin. Add folders and edit the names and phrases used to sort new team notes. Each member can still choose which folders to share.
-
 ## Troubleshooting
 
 Start with `npx claude-mem doctor`. It checks Bun, the hook launcher and the worker, and tells you what to fix.

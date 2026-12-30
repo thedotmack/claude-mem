@@ -1387,4 +1387,5 @@ export const myworkRu: Record<string, string> = {
   "Discard unsaved sharing changes and manage team folders?": "Отменить несохранённые изменения настроек общего доступа и перейти к управлению папками команды?",
   "Matching phrases, separated by commas": "Ключевые фразы через запятую",
   "Remove": "Убрать",
+  "Team folder": "Папка команды",
 };

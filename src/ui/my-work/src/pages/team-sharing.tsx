@@ -238,7 +238,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
               onChange={(event) => setSearch(event.target.value)}
             />
           </div>
-          {visible.map(({ key, label, observationCount, isTempOrFixture }) => (
+          {visible.map(({ key, label, observationCount, isTempOrFixture, teamFolder }) => (
             <SwitchRow
               key={key}
               title={label}
@@ -250,6 +250,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
               state={
                 <>
                   <SharedState shared={draft.folders.has(key)} words={[t('Shared folder'), t('Not a shared folder')]} />
+                  {teamFolder && <Badge variant="secondary">{t('Team folder')}</Badge>}
                   {isTempOrFixture && <Badge variant="secondary">{t('Temp / worktree')}</Badge>}
                 </>
               }
@@ -294,11 +295,14 @@ function FolderContext({ sharing, draft, onChange }: {
         {t('For each folder you share, choose whether its agent sessions start with the team brief, and whether claude-mem keeps a CLAUDE.md of recent work in its subfolders. These choices apply to this computer only.')}
       </p>
       {everywhere && <p className="mb-2 text-sm text-muted-foreground">{t('CLAUDE.md files are on for every folder in your settings.')}</p>}
-      {shown.map(({ key, label }) => {
+      {shown.map(({ key, label, teamFolder }) => {
         const answer = draft.context.get(key) ?? { files: false, brief: true }
         return (
           <div key={key} className="flex min-h-14 flex-wrap items-center gap-x-6 gap-y-2 border-b border-border py-3 last:border-b-0">
-            <span className="min-w-0 flex-1 break-words">{label}</span>
+            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-2 break-words">
+              <span>{label}</span>
+              {teamFolder && <Badge variant="secondary">{t('Team folder')}</Badge>}
+            </span>
             <Label className="flex items-center gap-2 font-normal">
               {t('Team brief')}
               <Switch aria-label={interpolate(t('Start sessions in {folder} with the team brief'), { folder: label })}

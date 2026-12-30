@@ -159,7 +159,7 @@ describe('reading what a TeamBrain gets from this computer', () => {
     expect(upstream.requests).toHaveLength(0);
   });
 
-  it('keeps label-only catalogs read-only and rejects malformed rules', async () => {
+  it('keeps label-only catalogs read-only and hides the editor on unreadable catalogs instead of failing status', async () => {
     const catalog = { revision: 0, folders: [{ id: 'decisions', name: 'Decisions' }, { id: 'product', name: 'Product' }] };
     upstream.state.teams = [{ ...TEAM, role: 'owner', projects: [], folder_catalog: catalog }];
     const response = await fetch(url);
@@ -167,10 +167,18 @@ describe('reading what a TeamBrain gets from this computer', () => {
     const result = await response.json() as { canEditFolders: boolean; catalog: { folders: { terms: string[] }[] } };
     expect(result.canEditFolders).toBe(false);
     expect(result.catalog.folders.every(f => f.terms.length === 0)).toBe(true);
-    upstream.state.teams = [{ ...TEAM, projects: [], folder_catalog: {
-      revision: 0, folders: [catalog.folders[0], { ...catalog.folders[1], terms: null }],
-    } }];
-    expect((await fetch(url)).status).toBe(502);
+    upstream.state.teams = [
+      { ...TEAM, role: 'owner', projects: [], folder_catalog: {
+        revision: 0, folders: [catalog.folders[0], { ...catalog.folders[1], terms: null }],
+      } },
+      { ...TEAM, id: 'team_2', name: 'Beta', projects: [] },
+    ];
+    const degradedRes = await fetch(url);
+    expect(degradedRes.status).toBe(200);
+    const degraded = await degradedRes.json() as Extract<TeamSharing, { configured: true }>;
+    expect(degraded.catalog).toBeUndefined();
+    expect(degraded.canEditFolders).toBeUndefined();
+    expect(degraded.teams).toEqual([{ id: 'team_1', name: 'Acme' }, { id: 'team_2', name: 'Beta' }]);
   });
 
   it('labels retired team category keys gracefully while preserving the canonical key in project', async () => {
@@ -178,7 +186,27 @@ describe('reading what a TeamBrain gets from this computer', () => {
     upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: [retiredKey] }];
     const sharing = await read() as Extract<TeamSharing, { configured: true }>;
     const retired = sharing.folders.find(f => f.key === retiredKey);
-    expect(retired).toEqual({ key: retiredKey, label: 'Removed team folder', project: retiredKey });
+    expect(retired).toEqual({ key: retiredKey, label: 'Removed team folder', project: retiredKey, teamFolder: true });
+  });
+
+  it('marks team folders with teamFolder: true even when renamed to match a member local repo', async () => {
+    folders.push('dotfiles');
+    try {
+      const catalog = {
+        revision: 1,
+        folders: [{ id: 'custom1', name: 'dotfiles', terms: ['partner'] }],
+      };
+      upstream.state.teams = [{ ...TEAM, role: 'member', broadcasting: true, projects: [], folder_catalog: catalog }];
+      const sharing = await read() as Extract<TeamSharing, { configured: true }>;
+      const teamFolderRow = sharing.folders.find(f => f.key.endsWith('-custom1'));
+      const localRepoRow = sharing.folders.find(f => f.key === 'dotfiles');
+      expect(teamFolderRow).toMatchObject({ label: 'dotfiles', teamFolder: true });
+      expect(teamFolderRow?.project).toBe(teamFolderRow?.key);
+      expect(localRepoRow).toEqual({ key: 'dotfiles', label: 'dotfiles', project: 'dotfiles' });
+      expect(localRepoRow?.teamFolder).toBeUndefined();
+    } finally {
+      folders.pop();
+    }
   });
 });
 

@@ -1368,4 +1368,5 @@ export const myworkTr: Record<string, string> = {
   "Discard unsaved sharing changes and manage team folders?": "Paylaşım ayarlarında kaydedilmemiş değişiklikler silinip ekip klasörleri yönetimine geçilsin mi?",
   "Matching phrases, separated by commas": "Eşleşen ifadeleri virgülle ayırın",
   "Remove": "Kaldır",
+  "Team folder": "Ekip klasörü",
 };

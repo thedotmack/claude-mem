@@ -1367,4 +1367,5 @@ export const myworkKo: Record<string, string> = {
   "Discard unsaved sharing changes and manage team folders?": "저장하지 않은 공유 설정 변경 사항을 버리고 팀 폴더를 관리할까요?",
   "Matching phrases, separated by commas": "일치하는 문구를 쉼표로 구분",
   "Remove": "제거",
+  "Team folder": "팀 폴더",
 };
