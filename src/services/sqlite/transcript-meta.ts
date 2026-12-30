@@ -157,6 +157,7 @@ export function metaForTurn(db: Database, sessionDbId: number, promptNumber: num
 
 export function searchMetaObservations(db: Database, options: {
   projects: string[]; platformSource?: string; match: string; limit: number; dateStart?: number; dateEnd?: number;
+  excludeTurn?: { sessionDbId: number; promptNumber: number };
 }): MetaObservation[] {
   if (!options.projects.length || !options.match.trim() || !Number.isSafeInteger(options.limit) || options.limit < 1 || !hasGraph(db)) return [];
   const scope = ['s.project COLLATE NOCASE IN (SELECT value FROM json_each(?))'];
@@ -164,6 +165,14 @@ export function searchMetaObservations(db: Database, options: {
   if (options.platformSource !== undefined) { scope.push('s.platform_source = ?'); params.push(options.platformSource); }
   if (options.dateStart !== undefined) { scope.push('e.created_at_epoch >= ?'); params.push(options.dateStart); }
   if (options.dateEnd !== undefined) { scope.push('e.created_at_epoch <= ?'); params.push(options.dateEnd); }
+  if (options.excludeTurn) {
+    // searchArchivedEvents uses sourceEventIds[0] (the lowest event ID) as the hit.
+    // Skip that turn before LIMIT, but keep earlier hits that also cite the missed turn.
+    scope.push(`NOT (e.session_db_id = ? AND e.prompt_number = ? AND e.id = (
+      SELECT MIN(event_id) FROM transcript_meta_events WHERE meta_id = m.id
+    ))`);
+    params.push(options.excludeTurn.sessionDbId, options.excludeTurn.promptNumber);
+  }
   // A cross-turn synthesis can describe all its sources. Require all of them
   // to be visible, even when the query matches only a word in the note.
   return db.query<MetaRow, (string | number)[]>(`
