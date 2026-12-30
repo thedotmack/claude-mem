@@ -2,7 +2,7 @@ import { SQLiteError, type Database, type SQLQueryBindings } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { checkAndRaiseSchemaWriterStampInTransaction, LATEST_SCHEMA_VERSION } from './connection.js';
 import { buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
-import { pageMatchingRows } from './stream-rows.js';
+import { hydratePageById, pageMatchingRows, type PageSource } from './stream-rows.js';
 
 const TEXT_COLUMNS = ['title', 'subtitle', 'narrative', 'text'];
 const DETAIL_LIST_COLUMNS = ['facts', 'concepts'];
@@ -299,12 +299,9 @@ export function foldedSubstringMatch(query: string, columns: string[]): MemorySu
   };
 }
 
-interface MatchPageQuery {
+interface MatchPageQuery extends PageSource {
   idsSql: string;
   params: SQLQueryBindings[];
-  source: string;
-  alias: string;
-  projection: string;
   existenceProbe?: { sql: string; params: SQLQueryBindings[] };
 }
 
@@ -316,7 +313,7 @@ interface MatchCandidate {
 export function pageMemorySubstringMatches<T>(
   db: Database, query: MatchPageQuery, match: MemorySubstringMatch, limit: number, offset: number,
 ): { rows: T[]; hasMatches: boolean } {
-  const { idsSql, params, source, alias, projection, existenceProbe } = query;
+  const { idsSql, params, source, alias, existenceProbe } = query;
   const byId = `FROM ${source} WHERE ${alias}.id = ?`;
   // Candidate selection, rechecks and page hydration share one read snapshot.
   return db.transaction(() => {
@@ -348,18 +345,7 @@ export function pageMemorySubstringMatches<T>(
       }
     }
     if (limit === 0 || candidates.length === 0) return { rows: [], hasMatches };
-    const ids = JSON.stringify(candidates.map(({ id }) => String(id)));
-    const page = db.query<T & { page_index?: number }, [string]>(`
-      SELECT ${projection}, page.key AS page_index
-      FROM json_each(?) page CROSS JOIN ${source}
-      WHERE ${alias}.id = CAST(page.value AS INTEGER)
-    `).all(ids);
-    const rows: T[] = [];
-    for (const row of page) {
-      rows[row.page_index!] = row;
-      delete row.page_index;
-    }
-    return { rows, hasMatches };
+    return { rows: hydratePageById<T>(db, candidates, query), hasMatches };
   })();
 }
 
