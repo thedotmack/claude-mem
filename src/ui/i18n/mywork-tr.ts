@@ -1,4 +1,12 @@
 export const myworkTr: Record<string, string> = {
+  "Member activity": "Üye etkinliği",
+  "Find a member or folder": "Üye veya klasör ara",
+  "Last sync": "Son eşitleme",
+  "Delivered to": "Hedef klasörler",
+  "No results": "Sonuç yok",
+  "This server only shows recent shared notes. Member status is unavailable.": "Bu sunucuda yalnızca yakın zamanda paylaşılan notlar görünür. Üye durumu kullanılamıyor.",
+  "Refresh": "Yenile",
+  "Cloud Sync": "Cloud Sync",
   "Use Cloud Sync": "Cloud Sync’i kullanın",
   "What would you like to try?": "Ne denemek istersiniz?",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "Çalıştırma saatini seçin. Ajan hesabınızın görev zamanlamayı desteklemesi ve Claude-Mem’e erişebilmesi gerekir.",

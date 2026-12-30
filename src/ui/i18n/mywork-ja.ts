@@ -1,4 +1,12 @@
 export const myworkJa: Record<string, string> = {
+  "Member activity": "メンバーのアクティビティ",
+  "Find a member or folder": "メンバーまたはフォルダーを検索",
+  "Last sync": "最終同期",
+  "Delivered to": "配信先",
+  "No results": "結果なし",
+  "This server only shows recent shared notes. Member status is unavailable.": "このサーバーでは最近共有されたノートのみ表示されます。メンバーの状態は確認できません。",
+  "Refresh": "更新",
+  "Cloud Sync": "Cloud Sync",
   'Use Cloud Sync': 'Cloud Sync を使う',
   'What would you like to try?': '何を試しますか？',
   'Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.': '実行する時刻を選んでください。予約実行には、スケジュール機能があり claude-mem にアクセスできるサービスのアカウントが必要です。',

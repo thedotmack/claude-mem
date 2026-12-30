@@ -531,6 +531,8 @@ See the **[Development Guide](https://docs.claude-mem.ai/development)** for buil
 
 Start with `npx claude-mem doctor`. It checks Bun, the hook launcher and the worker, and tells you what to fix.
 
+Owners and admins can open **My Work → Workspace → TeamBrain sharing → Member activity** on their computer. Choose a team to see Cloud Sync, the last successful sync, current sharing and where notes have actually arrived. Counts include only notes you can read. A seat alone does not establish a sync connection. Older hosts show recent visible contributions with unknown member status.
+
 See the **[Troubleshooting Guide](https://docs.claude-mem.ai/troubleshooting)** for common issues and solutions.
 
 ---

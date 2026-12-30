@@ -1,4 +1,12 @@
 export const myworkPtBr: Record<string, string> = {
+  "Member activity": "Atividade dos membros",
+  "Find a member or folder": "Buscar membro ou pasta",
+  "Last sync": "Última sincronização",
+  "Delivered to": "Entregue em",
+  "No results": "Nenhum resultado",
+  "This server only shows recent shared notes. Member status is unavailable.": "Este servidor só exibe notas compartilhadas recentes. O status dos membros está indisponível.",
+  "Refresh": "Atualizar",
+  "Cloud Sync": "Cloud Sync",
   "Use Cloud Sync": "Usar o Cloud Sync",
   "What would you like to try?": "O que você gostaria de experimentar?",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "Escolha o horário de execução. A conta do agente precisa oferecer agendamento de tarefas e ter acesso ao Claude-Mem.",
