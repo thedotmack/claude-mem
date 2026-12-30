@@ -283,6 +283,26 @@ describe('TeamBrain client requests', () => {
     expect(await leaveTeamBrainTeam(connection, 'team_1', 2_000)).toMatchObject({ ok: false, kind: 'bad_response' });
   });
 
+  it('treats an unreadable folder_catalog as no folder list instead of failing status for every team', async () => {
+    const validCatalog = { revision: 1, folders: [{ id: 'decisions', name: 'Decisions' }] };
+    mock.state.teams = [
+      { ...MOCK_TEAM, id: 'team_bad_shape', name: 'Bad Shape', role: 'member', broadcasting: false, projects: [], folder_catalog: { revision: -1, folders: [] } },
+      { ...MOCK_TEAM, id: 'team_bad_type', name: 'Bad Type', role: 'member', broadcasting: true, projects: ['web'], folder_catalog: 'not-an-object' },
+      { ...MOCK_TEAM, id: 'team_dup_ids', name: 'Dup IDs', role: 'member', broadcasting: false, projects: [], folder_catalog: { revision: 0, folders: [{ id: 'a', name: 'One' }, { id: 'a', name: 'Two' }] } },
+      { ...MOCK_TEAM, id: 'team_good', name: 'Good', role: 'member', broadcasting: false, projects: [], folder_catalog: validCatalog },
+    ];
+    const status = await fetchTeamBrainStatus(connection, 2_000);
+    expect(status.ok).toBe(true);
+    if (!status.ok) return;
+    expect(status.value.map(team => team.id)).toEqual(['team_bad_shape', 'team_bad_type', 'team_dup_ids', 'team_good']);
+    expect(status.value[0].folderCatalog).toBeUndefined();
+    expect(status.value[0].folderCatalogReadOnly).toBeUndefined();
+    expect(status.value[1].folderCatalog).toBeUndefined();
+    expect(status.value[2].folderCatalog).toBeUndefined();
+    expect(status.value[3].folderCatalog).toEqual({ revision: 1, folders: [{ id: 'decisions', name: 'Decisions', terms: [] }] });
+    expect(status.value[3].folderCatalogReadOnly).toBe(true);
+  });
+
   it('posts a bounded backfill and parses the audit result', async () => {
     mock.state.backfill = { body: { ok: true, run_id: 42, copied: 3, truncated: true, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
     expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({

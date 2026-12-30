@@ -22,16 +22,20 @@ With an invitation, run:
 npx claude-mem teambrain join '<invite-link>'
 ```
 
-When your host advertises managed team folders, device approval sets up your team’s folders
-(starting with Decisions, Product, Engineering, Customers, Growth and Operations). Otherwise
-sharing stays off until you choose projects or run `npx claude-mem teambrain share --defaults --team <id>`.
-Each folder key derives from the host origin, team ID, and folder ID so renaming a team never orphans shares.
-Use `--no-share` to skip automatic setup or `--share api,web` to choose projects.
-Existing shares and stops saved here are respected. On a new computer use
-`--no-share` to keep sharing off.
+Sign in and approve the device. The command then opens **TeamBrain sharing** in
+the local viewer (with your team’s starter folders—such as Decisions, Product,
+Engineering, Customers, Growth and Operations—pre-selected when your host
+advertises managed team folders), where you choose which folders and connected
+apps your team gets, and whether claude-mem adds context to those folders
+automatically. Your team gets nothing from this computer until you save that
+page. Over SSH, or on a machine with no browser, the command asks the same
+questions in the terminal.
 
-No history, local checkouts or connected apps are selected by default.
-Use **TeamBrain sharing** to change or stop sharing.
+For a non-interactive join, sharing stays off unless you pass `--defaults` (for
+starter team folders), `--share api,web`, or `--share-all`. Each managed folder
+key derives from the host origin, team ID, and folder ID so renaming a team
+never orphans shares. No history, local checkouts, or connected apps are
+selected by default.
 
 Already joined with sharing off? Find your ID with `npx claude-mem teambrain status`,
 then run `npx claude-mem teambrain share --defaults --team <id>`.

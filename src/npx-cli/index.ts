@@ -120,7 +120,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
 
 ${styleText('bold', 'TeamBrain')} (one shared brain for your team; your own memory stays private):
   ${styleText('cyan', 'npx claude-mem teambrain start')}                Create a team on cmem.ai
-  ${styleText('cyan', 'npx claude-mem teambrain join <invite-link>')}   Join and share new work in team categories (--no-share to skip)
+  ${styleText('cyan', 'npx claude-mem teambrain join <invite-link>')}   Join a team, then choose which projects to share
   ${styleText('cyan', 'npx claude-mem teambrain status|share|leave')}   Check your teams, change what you share, or leave
   ${styleText('cyan', 'npx claude-mem teambrain backfill --days 30')}   Copy recent shared observations into the team feed (1–90 days)
 

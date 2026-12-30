@@ -334,17 +334,53 @@ describe('team category defaults', () => {
   const request = () => ({ teamId: TEAM.id, userId: MOCK_SEAT_USER_ID, origin: upstream.origin, defaults: 'join' });
   const changes = () => upstream.requestsTo('/api/teambrain/cli/membership');
 
-  it('keeps sharing off on join when host does not advertise folder_catalog (including null), while explicit enable still works', async () => {
+  it('suggests starter folders with human labels on GET /api/teambrain/sharing without sharing until saved', async () => {
+    upstream.state.teams = [{ ...TEAM, broadcasting: false, projects: [], folder_catalog: CATALOG }];
+    const described = await read();
+    if (!described.configured) throw new Error('expected configured sharing');
+    expect(described.projects).toEqual([]);
+    expect(described.suggestedProjects).toHaveLength(6);
+    const categoryFolders = described.folders.filter(f => f.project !== undefined);
+    expect(categoryFolders.map(f => f.label)).toEqual(
+      ['Decisions', 'Product', 'Engineering', 'Customers', 'Growth', 'Operations']);
+    expect(categoryFolders.map(f => f.project)).toEqual(described.suggestedProjects);
+    expect(changes()).toHaveLength(0);
+
+    // Paused sharing on another computer (broadcasting: false with retained projects) does not suggest defaults.
+    upstream.state.teams = [{ ...TEAM, broadcasting: false, projects: ['old-proj'], folder_catalog: CATALOG }];
+    const paused = await read();
+    if (!paused.configured) throw new Error('expected configured sharing');
+    expect(paused.suggestedProjects).toBeUndefined();
+
+    // Saving the suggested starter folders from the sharing page shares them and subscribes to folder updates.
+    upstream.state.teams = [{ ...TEAM, broadcasting: false, projects: [], folder_catalog: CATALOG }];
+    const saved = await save({ teamId: TEAM.id, projects: described.suggestedProjects!, apps: {} });
+    expect(saved.status).toBe(200);
+    expect(changes().map(hit => hit.body)).toEqual([
+      { team_id: TEAM.id, broadcasting: true, projects: described.suggestedProjects, follow_folders: true },
+    ]);
+    expect(readTeamApps()?.categoryEnrollment?.[TEAM.id]?.name).toBe(TEAM.name);
+  });
+
+  it('enables starter folders on explicit join --defaults and share --defaults even without folder_catalog, omitting follow_folders', async () => {
     for (const extra of [{}, { folder_catalog: null }]) {
       upstream.requests.length = 0;
       clearTeamApps();
       upstream.state.teams = [{ ...TEAM, projects: [], ...extra }];
       const joinRes = await save(request());
       expect(joinRes.status).toBe(200);
-      expect((await joinRes.json() as { projects: string[] }).projects).toEqual([]);
-      expect(changes()).toHaveLength(0);
+      const joinBody = await joinRes.json() as { projects: string[]; folders: Array<{ key: string; label: string; project?: string }> };
+      expect(joinBody.projects.every(key => /^tb-[a-f0-9]{16}-[a-z0-9]+$/.test(key))).toBe(true);
+      expect(joinBody.projects.map(key => key.split('-').at(-1))).toEqual(
+        ['decisions', 'product', 'engineering', 'customers', 'growth', 'operations']);
+      expect(joinBody.folders.filter(f => f.project !== undefined).map(f => f.label)).toEqual(
+        ['Decisions', 'Product', 'Engineering', 'Customers', 'Growth', 'Operations']);
+      expect(changes().map(hit => hit.body)).toEqual([{ team_id: TEAM.id, broadcasting: true, projects: joinBody.projects }]);
     }
 
+    upstream.requests.length = 0;
+    clearTeamApps();
+    upstream.state.teams = [{ ...TEAM, projects: [] }];
     const enableRes = await save({ ...request(), defaults: 'enable' });
     expect(enableRes.status).toBe(200);
     const { projects } = await enableRes.json() as { projects: string[] };

@@ -41,7 +41,8 @@ export function TeamSharingPage() {
   useEffect(() => {
     if (!local) return
     const controller = new AbortController()
-    readTeamSharing(controller.signal)
+    const teamId = new URLSearchParams(window.location.search).get('team_id')
+    readTeamSharing(controller.signal, teamId)
       .then((sharing) => setRead({ state: 'read', sharing }))
       .catch((error: Error) => { if (!controller.signal.aborted) setRead({ state: 'failed', reason: error.message }) })
     return () => controller.abort()
@@ -151,7 +152,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
   const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [showAll, setShowAll] = useState(false)
-  const [initialSelected] = useState(() => new Set(sharing.projects ?? []))
+  const [initialSelected] = useState(() => new Set(sharing.projects?.length ? sharing.projects : (sharing.suggestedProjects ?? [])))
   const { shown, all, hiddenCount } = useMemo(
     () => partitionFolders(sharing.folders, initialSelected, search, FOLDERS_SHOWN, draft.folders),
     [sharing.folders, initialSelected, search, draft.folders],

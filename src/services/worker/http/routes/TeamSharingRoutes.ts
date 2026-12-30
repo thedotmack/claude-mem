@@ -1,4 +1,4 @@
-import { teamCategories } from '../../../../shared/team-categories.js';
+import { categoryFolderName, teamCategories, teamCategoryFolders } from '../../../../shared/team-categories.js';
 import { recoverTeamDefault } from '../../../../shared/teambrain-default.js';
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
@@ -112,12 +112,6 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         res.json(this.describe(team, teams, next, work, connection));
         return;
       }
-      if (request.defaults === 'join' && !team.folderCatalog) {
-        // Only auto-enable category defaults on invite join when the host advertises
-        // managed team folders (folder_catalog); otherwise keep sharing off until opt-in.
-        res.json(this.describe(team, teams, before, work, connection));
-        return;
-      }
       const activelySharing = team.broadcasting && team.projects?.length !== 0;
       if (activelySharing || (request.defaults === 'join' && (team.broadcasting || team.projects?.length || answered))) {
         res.json(this.describe(team, teams, before, work, connection));
@@ -176,12 +170,17 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     };
     during.heldSince = cutoff(during, duringTeamChoices);
     if (keep) writeTeamApps(during);
+    const catalogKeys = found.team.folderCatalog ? teamCategories(connection.teambrainUrl, found.team) : [];
+    const savedCategoryKeys = Array.isArray(change.projects)
+      && catalogKeys.some(key => change.projects!.includes(key));
+    const allCatalogSelected = Array.isArray(change.projects)
+      && catalogKeys.length > 0 && catalogKeys.every(key => change.projects!.includes(key));
     const result = await updateTeamBrainMembership(connection, {
       teamId: team.id, broadcasting, projects: change.projects,
-      followFolders: defaults && Boolean(found.team.folderCatalog),
+      followFolders: Boolean(found.team.folderCatalog) && (defaults || allCatalogSelected),
     }, this.timeoutMs);
     if (result.ok) {
-      if (defaults) this.enroll(after, connection, team);
+      if (defaults || savedCategoryKeys) this.enroll(after, connection, team);
       if (!broadcasting && after.categoryEnrollment) delete after.categoryEnrollment[team.id];
       if (keep) writeTeamApps(withAsksSince(after));
       // Which folders get context is this computer's own choice, saved once the team has the folders.
@@ -246,12 +245,14 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     connection: TeamBrainConnection,
   ): TeamSharing {
     const shared = team.broadcasting ? team.projects : [];
-    const allNames = [...work.projects, ...(shared ?? [])];
+    const catalogFolders = team.folderCatalog ? teamCategoryFolders(connection.teambrainUrl, team) : [];
+    const catalogByKey = new Map(catalogFolders.map(folder => [folder.key, folder]));
+    const allNames = [...work.projects, ...(shared ?? []), ...catalogFolders.map(folder => folder.key)];
     const knownSingleSegments = singleSegmentProjects(allNames);
     const folderKeyOf = (name: string): string => teamProjectFolderKey(name, knownSingleSegments);
     // Path-mode worktrees (<repo>/<worktree>) fold into <repo> when <repo> exists as a single-segment folder;
     // git-remote slugs (<owner>/<repo>) remain distinct unless they match the legacy claude-mem alias.
-    const folders = new Map<string, { label: string; observationCount: number; lastObservedAt: number | null; order: number }>();
+    const folders = new Map<string, { label: string; project?: string; observationCount: number; lastObservedAt: number | null; order: number }>();
     let order = 0;
     const seenNames = new Set<string>();
     for (const name of allNames) {
@@ -259,18 +260,22 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       seenNames.add(name);
       const key = folderKeyOf(name);
       if (!key) continue;
+      const catalogEntry = catalogByKey.get(key);
+      const categoryLabel = catalogEntry?.name ?? categoryFolderName(key, team.folderCatalog);
+      const displayLabel = categoryLabel ?? name;
       const existing = folders.get(key);
       const repository = name.split('/')[0].trim();
       const stat = work.projectStats?.[name];
       if (!existing) {
         folders.set(key, {
-          label: name,
+          label: displayLabel,
+          ...(categoryLabel ? { project: key } : {}),
           observationCount: stat?.observationCount ?? 0,
           lastObservedAt: stat?.lastObservedAt ?? null,
           order: order++,
         });
       } else {
-        if (existing.label !== name && (name.trim().toLowerCase() === key || teamProjectKey(repository) === key)) {
+        if (!categoryLabel && existing.label !== name && (name.trim().toLowerCase() === key || teamProjectKey(repository) === key)) {
           existing.label = name.trim().toLowerCase() === key ? name : repository;
         }
         if (stat) {
@@ -293,9 +298,14 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       .map(([key, entry]) => ({
         key,
         label: entry.label,
+        ...(entry.project ? { project: entry.project } : {}),
         ...(work.projectStats ? { observationCount: entry.observationCount, lastObservedAt: entry.lastObservedAt } : {}),
         ...(isTempOrFixtureFolder(entry.label) ? { isTempOrFixture: true } : {}),
       }));
+    const answeredLocally = saved?.teams.includes(team.id) || Object.hasOwn(saved?.byTeam ?? {}, team.id);
+    const suggestedProjects = catalogFolders.length > 0 && !team.broadcasting && !team.projects?.length && !answeredLocally
+      ? catalogFolders.map(folder => folder.key)
+      : undefined;
     const teamChoices = saved?.byTeam?.[team.id]
       ?? (saved?.teams.includes(team.id) && !saved.byTeam ? saved.apps : undefined);
     return {
@@ -304,6 +314,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       team: { id: team.id, name: team.name },
       ...(teams.length > 1 ? { teams: teamLabels(teams) } : {}),
       projects: shared && [...new Set(shared.map(folderKeyOf))],
+      ...(suggestedProjects ? { suggestedProjects } : {}),
       folders: sortedFolders,
       workspaceUrl: `${connection.teambrainUrl}/teambrain/app?team=${encodeURIComponent(team.id)}&view=projects`,
       apps: this.apps(saved, work, team.id).map(app => {

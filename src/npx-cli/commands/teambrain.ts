@@ -47,6 +47,7 @@ import {
   type TeamBrainTeamRef,
 } from '../../shared/teambrain.js';
 import { backfillDays, clearTeamApps, isCutoffSaved, readTeamApps } from '../../shared/team-apps.js';
+import { categoryFolderName, teamCategoryFolders } from '../../shared/team-categories.js';
 import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { teamSharingUrl } from '../../shared/team-sharing.js';
 import { getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
@@ -107,8 +108,9 @@ const TEAMBRAIN_OFF: Record<string, string> = {
 
 const USAGE = [
   `Usage: ${styleText('bold', 'npx claude-mem teambrain <command>')}`,
-  '  join <invite-link>  Approve this device and start sharing new work in team categories',
-  '                      (--no-share to skip, or --share <a,b> or --share-all, --apps <a,b>, --switch-account)',
+  '  join <invite-link>  Join a team: sign in, approve this device on the page, then choose which projects and',
+  '                      connected apps to share, and whether context is added to those folders automatically',
+  '                      (without a terminal: --defaults, --share <a,b> or --share-all, --no-share, --apps <a,b>, --switch-account)',
   '  start               Create a team on cmem.ai (opens the browser)',
   '  status              Show your teams and what this install shares (the default)',
   '  share               Choose again which projects you share (--defaults, --share <a,b>, --share-all, --team <id>)',
@@ -340,21 +342,41 @@ function startFailureMessage(): string {
   }
 }
 
-function describeProjects(projects: readonly string[]): string {
-  return projects.map(printable).join(', ');
+function describeProjectName(
+  project: string,
+  labels?: ReadonlyMap<string, string>,
+  catalog?: TeamBrainMembership['folderCatalog'],
+): string {
+  const fromWorker = labels?.get(project);
+  if (fromWorker && fromWorker !== project) return printable(fromWorker);
+  const categoryName = categoryFolderName(project, catalog);
+  if (categoryName) return printable(categoryName);
+  return printable(project);
+}
+
+function describeProjects(
+  projects: readonly string[],
+  labels?: ReadonlyMap<string, string>,
+  catalog?: TeamBrainMembership['folderCatalog'],
+): string {
+  return projects.map(project => describeProjectName(project, labels, catalog)).join(', ');
 }
 
 function describeSharing(team: TeamBrainMembership): string {
   if (!team.broadcasting) return 'not sharing';
   if (team.projects === null) return 'sharing all projects';
   if (team.projects.length === 0) return 'sharing no projects';
-  return `sharing ${describeProjects(team.projects)}`;
+  return `sharing ${describeProjects(team.projects, undefined, team.folderCatalog)}`;
 }
 
-function describeChoice(choice: ShareChoice): string {
+function describeChoice(
+  choice: ShareChoice,
+  labels?: ReadonlyMap<string, string>,
+  catalog?: TeamBrainMembership['folderCatalog'],
+): string {
   if (choice.kind === 'all') return 'all projects (including new ones)';
   if (choice.kind === 'none') return 'no projects';
-  return describeProjects(choice.projects);
+  return describeProjects(choice.projects, labels, catalog);
 }
 
 function describeTeam(team: TeamBrainMembership, isInstallTeam: boolean): string {
@@ -462,25 +484,43 @@ function describeSyncBacklog(backlog: SyncBacklog): string {
 async function promptShareChoice(
   teamName: string,
   current: TeamBrainMembership | null,
+  origin?: string,
 ): Promise<{ choice: ShareChoice; folders: string[] } | null> {
   const checkout = checkoutProjects();
   const listed = await listLocalProjects();
   if (!listed.ok) {
     log.warn(`Could not read your project list from the claude-mem worker (${listed.reason}); listing this checkout's projects only.`);
   }
+  const catalogFolders = origin && current?.folderCatalog ? teamCategoryFolders(origin, current) : [];
+  const catalogByKey = new Map(catalogFolders.map(folder => [folder.key, folder.name]));
   const sharedNow = current?.broadcasting && current.projects ? current.projects : [];
-  const projects = [...new Set([...checkout, ...sharedNow, ...(listed.ok ? listed.projects.slice(0, MAX_LISTED_PROJECTS) : [])])];
+  const projects = [
+    ...new Set([
+      ...catalogFolders.map(folder => folder.key),
+      ...checkout,
+      ...sharedNow,
+      ...(listed.ok ? listed.projects.slice(0, MAX_LISTED_PROJECTS) : []),
+    ]),
+  ];
   const initialValues = current?.broadcasting
     ? (current.projects === null ? [SHARE_ALL_OPTION] : current.projects)
-    : checkout;
+    : (current?.projects && current.projects.length > 0)
+      ? []
+      : catalogFolders.length > 0
+        ? catalogFolders.map(folder => folder.key)
+        : checkout;
 
   const picked = await p.multiselect<string>({
     message: `Share which projects with ${teamName}? Teammates see observations from them, from now on.`,
     options: [
       { value: SHARE_ALL_OPTION, label: 'All projects, including new ones' },
-      ...projects.map(project => (checkout.includes(project)
-        ? { value: project, label: printable(project), hint: 'this checkout' }
-        : { value: project, label: printable(project) })),
+      ...projects.map(project => {
+        const label = describeProjectName(project, catalogByKey, current?.folderCatalog);
+        if (catalogByKey.has(project)) return { value: project, label, hint: 'team folder' };
+        return checkout.includes(project)
+          ? { value: project, label, hint: 'this checkout' }
+          : { value: project, label };
+      }),
     ],
     initialValues,
     required: false,
@@ -515,7 +555,12 @@ async function applyShareChoice(
   connection: TeamBrainConnection,
   team: TeamBrainTeamRef,
   choice: ShareChoice,
-  { appsFlag, ask, sharedBefore }: { appsFlag: string | undefined; ask: boolean; sharedBefore: boolean },
+  { appsFlag, ask, sharedBefore, catalog }: {
+    appsFlag: string | undefined;
+    ask: boolean;
+    sharedBefore: boolean;
+    catalog?: TeamBrainMembership['folderCatalog'];
+  },
 ): Promise<boolean> {
   const { broadcasting, projects } = membershipForChoice(choice);
   const sharing = await readWorkerSharing(team.id, TEAMBRAIN_REQUEST_TIMEOUT_MS);
@@ -541,11 +586,12 @@ async function applyShareChoice(
     log.error(`Could not update what you share with ${team.name}: ${result.reason}`);
     return false;
   }
+  const labels = sharing ? new Map(sharing.folders.map(folder => [folder.key, folder.label])) : undefined;
   log.success(choice.kind === 'none'
     ? `Not sharing any projects with ${team.name}.`
-    : `Sharing ${describeChoice(choice)} with ${team.name}.`);
+    : `Sharing ${describeChoice(choice, labels, catalog)} with ${team.name}.`);
   if (broadcasting && sharing) {
-    log.info(`See and change which connected apps are part of them: ${teamSharingUrl(getWorkerPort())}`);
+    log.info(`See and change which connected apps are part of them: ${teamSharingUrl(getWorkerPort(), team.id)}`);
   } else if (broadcasting) {
     log.warn('The running claude-mem worker did not say which connected apps are part of them, so all of them may be. Restart it with npx claude-mem restart, then run: npx claude-mem teambrain share');
   }
@@ -598,7 +644,24 @@ function parseFlags<T>(parse: () => T): T | null {
   }
 }
 
-async function startCategories(connection: TeamBrainConnection, team: TeamBrainTeamRef, defaults: 'join' | 'enable'): Promise<number> {
+function folderLabelsFromResult(result: Record<string, unknown> | null): Map<string, string> {
+  const labels = new Map<string, string>();
+  if (!Array.isArray(result?.folders)) return labels;
+  for (const folder of result.folders) {
+    if (folder && typeof folder === 'object' && typeof (folder as { key?: unknown }).key === 'string'
+        && typeof (folder as { label?: unknown }).label === 'string') {
+      labels.set((folder as { key: string }).key, (folder as { label: string }).label);
+    }
+  }
+  return labels;
+}
+
+async function startCategories(
+  connection: TeamBrainConnection,
+  team: TeamBrainTeamRef,
+  defaults: 'join' | 'enable',
+  catalog?: TeamBrainMembership['folderCatalog'],
+): Promise<number> {
   const retryCmd = `npx claude-mem teambrain share --defaults --team ${printable(team.id)}`;
   const retry = `Check npx claude-mem teambrain status or run ${retryCmd}.`;
   try {
@@ -614,13 +677,14 @@ async function startCategories(connection: TeamBrainConnection, team: TeamBrainT
         if (projects?.length === 0) log.info('Sharing remains off. ' + retry);
         else {
           const edit = readLocalApiToken() ? 'npx claude-mem teambrain share' : teamSharingUrl(getWorkerPort(), team.id);
-          log.success(`Sharing ${projects ? describeProjects(projects) : 'all projects'} with ${team.name}. Change folders and apps: ${edit}`);
+          const labels = folderLabelsFromResult(result);
+          log.success(`Sharing ${projects ? describeProjects(projects, labels, catalog) : 'all projects'} with ${team.name}. Change folders and apps: ${edit}`);
         }
         return 0;
       }
     }
     if (defaults === 'join' && (response.status === 404 || response.status === 400)) {
-      log.warn(`Your running claude-mem worker does not support automatic team folder setup yet (HTTP ${response.status}). Update and restart it with npx claude-mem update, then run: ${retryCmd}`);
+      log.warn(`Your running claude-mem worker does not support starter team folders yet (HTTP ${response.status}). Update and restart it with npx claude-mem update, then run: ${retryCmd}`);
       return 0;
     }
     const reason = typeof result?.error === 'string' ? printable(result.error) : 'Update and restart the claude-mem worker.';
@@ -630,7 +694,7 @@ async function startCategories(connection: TeamBrainConnection, team: TeamBrainT
       const detail = isConnectionRefusedError(error)
         ? 'the local claude-mem worker is not running. Start it with npx claude-mem start'
         : 'could not reach the local claude-mem worker. Start or restart it with npx claude-mem start';
-      log.warn(`Could not set up default team folders because ${detail}, then run: ${retryCmd}`);
+      log.warn(`Could not set up starter team folders because ${detail}, then run: ${retryCmd}`);
       return 0;
     }
     log.error('Could not confirm category sharing with the worker. ' + retry);
@@ -642,6 +706,7 @@ async function runJoin(argv: string[]): Promise<number> {
   const parsed = parseFlags(() => parseArgs({
     args: argv,
     options: {
+      defaults: { type: 'boolean' },
       share: { type: 'string' },
       'share-all': { type: 'boolean' },
       apps: { type: 'string' },
@@ -662,6 +727,10 @@ async function runJoin(argv: string[]): Promise<number> {
     log.error(shareFlags.error);
     return 1;
   }
+  if (parsed.values.defaults && (shareFlags.choice || parsed.values['no-share'] || parsed.values.apps !== undefined)) {
+    log.error('Use --defaults by itself.');
+    return 1;
+  }
   if ((parsed.values['no-share'] && shareFlags.choice) || (parsed.values.apps !== undefined && !shareFlags.choice)) {
     log.error('Use --no-share by itself. To include apps, specify --share or --share-all.');
     return 1;
@@ -673,10 +742,6 @@ async function runJoin(argv: string[]): Promise<number> {
     return 1;
   }
   await warnMismatchedHookStack();
-
-  if (!shareFlags.choice && !parsed.values['no-share']) {
-    log.info('When this host supports managed team folders, approval sets up default team folders for new work. Connected apps and history stay out. To skip setup, run with --no-share.');
-  }
 
   const pairing = await startInstallerOAuthPairing({ source: 'teambrain_join', teamInvite: invite.token });
   if (!pairing) {
@@ -747,10 +812,12 @@ async function runJoin(argv: string[]): Promise<number> {
     teamId: outcome.team?.id ?? '',
   };
   let team: TeamBrainTeamRef | null = outcome.team;
+  let membership: TeamBrainMembership | null = null;
   if (!team) {
     const chosen = await chooseTeam(connection, undefined);
     if (!chosen) return 1;
     team = chosen.team;
+    membership = chosen.team;
     connection.teamId = team.id;
   }
 
@@ -776,15 +843,42 @@ async function runJoin(argv: string[]): Promise<number> {
     log.error(`${writeProblem}. ${team.name} counts you as a member, but this install did not save the connection; fix the file and run the join again.`);
     return 1;
   }
-  log.success(`Joined ${team.name}.`);
+  log.success(`Joined ${team.name}. Your memory stays private; you choose what the team sees.`);
   if (restartNeeded) await restartWorkerForSyncChange(true, log);
 
   if (shareFlags.choice) {
     if (!await applyShareChoice(connection, team, shareFlags.choice, { appsFlag: parsed.values.apps, ask: false, sharedBefore: false })) return 1;
-  } else if (parsed.values['no-share'] || !outcome.team) {
-    log.info('Sharing settings unchanged. To set up team folders: npx claude-mem teambrain share --defaults');
-  } else if (await startCategories(connection, team, 'join') !== 0) {
-    return 1;
+  } else if (parsed.values.defaults) {
+    if (await startCategories(connection, team, 'join', membership?.folderCatalog) !== 0) return 1;
+  } else if (parsed.values['no-share']) {
+    log.info('Not sharing any projects yet. Choose them with: npx claude-mem teambrain share');
+  } else {
+    // With a local API token on, the page opens only from a link that carries it, so ask here instead.
+    const openPage = isInteractive && canOpenBrowser() && !readLocalApiToken()
+      && await readWorkerSharing(team.id, TEAMBRAIN_REQUEST_TIMEOUT_MS) !== null;
+    if (openPage) {
+      const page = teamSharingUrl(getWorkerPort(), team.id);
+      log.info(`Choose which folders and connected apps ${team.name} sees: ${page}`);
+      openBrowser(page);
+      log.info('Nothing is shared until you save that page. To choose here instead: npx claude-mem teambrain share');
+    } else if (isInteractive) {
+      if (!membership) {
+        const status = await fetchTeamBrainStatus(connection, TEAMBRAIN_REQUEST_TIMEOUT_MS);
+        if (status.ok) membership = status.value.find(candidate => candidate.id === team.id) ?? null;
+      }
+      const prompted = await promptShareChoice(team.name, membership, connection.teambrainUrl);
+      const context = prompted ? await promptFolderContext(team.name, prompted.folders, readEffectiveSettings()) : {};
+      if (prompted && context) {
+        if (!await applyShareChoice(connection, team, prompted.choice, {
+          appsFlag: parsed.values.apps, ask: true, sharedBefore: false, catalog: membership?.folderCatalog,
+        })) return 1;
+        if (!saveContextAnswers(team.name, context)) return 1;
+      } else {
+        log.info('Not sharing any projects yet. Choose them with: npx claude-mem teambrain share');
+      }
+    } else {
+      log.info('Not sharing any projects yet. Choose them with: npx claude-mem teambrain share (or pass --defaults to share starter folders).');
+    }
   }
 
   log.info('Your next session starts with the team brief, and agents can use the team_search tool. Check anytime: npx claude-mem teambrain status');
@@ -818,15 +912,20 @@ async function runShare(argv: string[]): Promise<number> {
   const chosen = await chooseTeam(connection, parsed.values.team);
   if (!chosen) return 1;
 
-  if (parsed.values.defaults) return startCategories(connection, chosen.team, 'enable');
-  const prompted = shareFlags.choice ? null : await promptShareChoice(chosen.team.name, chosen.team);
+  if (parsed.values.defaults) return startCategories(connection, chosen.team, 'enable', chosen.team.folderCatalog);
+  const prompted = shareFlags.choice ? null : await promptShareChoice(chosen.team.name, chosen.team, connection.teambrainUrl);
   const choice = shareFlags.choice ?? prompted?.choice;
   const context = choice && prompted ? await promptFolderContext(chosen.team.name, prompted.folders, readEffectiveSettings()) : {};
   if (!choice || !context) {
     log.info('Nothing changed.');
     return 0;
   }
-  const apps = { appsFlag: parsed.values.apps, ask: !shareFlags.choice, sharedBefore: chosen.team.broadcasting && chosen.team.projects?.length !== 0 };
+  const apps = {
+    appsFlag: parsed.values.apps,
+    ask: !shareFlags.choice,
+    sharedBefore: chosen.team.broadcasting && chosen.team.projects?.length !== 0,
+    catalog: chosen.team.folderCatalog,
+  };
   if (!await applyShareChoice(connection, chosen.team, choice, apps)) return 1;
   return saveContextAnswers(chosen.team.name, context) ? 0 : 1;
 }
