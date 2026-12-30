@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
@@ -648,3 +648,54 @@ it('resumes post-index model cleanup via progress() after SQLITE_BUSY', () =>
     expect(indexer!.unavailableReason()).toBeUndefined();
     expect(loadVectorMatrix(store.db, model).ids).toHaveLength(0);
   }));
+
+it('passes worker settings to the embedding host and uses the same dimensions for the index', async () => {
+  const savedModel = process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL;
+  const savedDims = process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS;
+  const suffix = process.arch === 'x64' ? ':x64-precise' : '';
+  const settings = { CLAUDE_MEM_WORKER_EMBEDDING_MODEL: 'embeddinggemma-2', CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: '512' };
+  try {
+    delete process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL;
+    delete process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS;
+    const defaults = createMeaningSearchIndex(store.db, 'true')!;
+    expect(defaults.model).toBe('granite-embedding-97m-multilingual-r2' + suffix);
+    await defaults.embeddings.dispose();
+
+    const configured = createMeaningSearchIndex(store.db, 'true', undefined, settings)!;
+    expect(configured.model).toBe('embeddinggemma-2@512' + suffix);
+    expect(configured.embeddings['options']).toMatchObject({ model: 'embeddinggemma-2', truncateDims: 512 });
+    await configured.embeddings.dispose();
+
+    process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL = model;
+    expect(createMeaningSearchIndex(store.db, 'true', undefined, settings)).toBeNull();
+    process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS = '256';
+    const overridden = createMeaningSearchIndex(store.db, 'true', undefined, settings)!;
+    expect(overridden.model).toBe(model + '@256' + suffix);
+    await overridden.embeddings.dispose();
+    process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL = 'unknown';
+    expect(createMeaningSearchIndex(store.db, 'true', undefined, settings)).toBeNull();
+
+    // Remote embedder takes precedence and must not fail on local-only truncation/model settings.
+    const remoteDir = mkdtempSync(join(tmpdir(), 'cmem-remote-'));
+    try {
+      const remoteFile = join(remoteDir, 'remote-embeddings.json');
+      writeFileSync(remoteFile, JSON.stringify({
+        enabled: true, provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:8080/v1',
+        model: 'text-embedding-3-large', dimensions: 1536, truncateDimensions: 512,
+      }), { mode: 0o600 });
+      chmodSync(remoteFile, 0o600);
+      process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS = '1024';
+      const remoteIndex = createMeaningSearchIndex(store.db, 'true', undefined, settings, remoteDir)!;
+      expect(remoteIndex).not.toBeNull();
+      expect(remoteIndex.model.startsWith('openai-compatible:')).toBe(true);
+      await remoteIndex.embeddings.dispose();
+    } finally {
+      rmSync(remoteDir, { recursive: true, force: true });
+    }
+  } finally {
+    if (savedModel === undefined) delete process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL;
+    else process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL = savedModel;
+    if (savedDims === undefined) delete process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS;
+    else process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS = savedDims;
+  }
+});
