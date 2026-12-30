@@ -1,0 +1,71 @@
+which: no bun in (/ucrt64/bin:/usr/bin:/c/Users/runneradmin/bin:/c/hostedtoolcache/windows/node/24.24.0/x64:/c/Program Files/MongoDB/Server/7.0/bin:/c/vcpkg:/c/tools/zstd:/c/hostedtoolcache/windows/stack/3.11.1/x64:/c/cabal/bin:/c/ghcup/bin:/c/mingw64/bin:/c/Program Files/dotnet:/c/Program Files/MySQL/MySQL Server 8.4/bin:/c/Program Files/R/R-4.6.2/bin/x64:/c/SeleniumWebDrivers/GeckoDriver:/c/SeleniumWebDrivers/EdgeDriver:/c/SeleniumWebDrivers/ChromeDriver:/c/Program Files (x86)/sbt/bin:/c/Program Files (x86)/GitHub CLI:/bin:/c/Program Files (x86)/pipx_bin:/c/npm/prefix:/c/hostedtoolcache/windows/go/1.26.12/x64/bin:/c/hostedtoolcache/windows/Python/3.12.10/x64/Scripts:/c/hostedtoolcache/windows/Python/3.12.10/x64:/c/hostedtoolcache/windows/Ruby/3.3.14/x64/bin:/c/Program Files/OpenSSL/bin:/c/tools/kotlinc/bin:/c/hostedtoolcache/windows/Java_Temurin-Hotspot_jdk/17.0.21-100000002/x64/bin:/c/Program Files/ImageMagick-7.1.2-Q16-HDRI:/c/Program Files/Microsoft SDKs/Azure/CLI2/wbin:/c/ProgramData/kind:/c/ProgramData/Chocolatey/bin:/c/Windows/system32:/c/Windows:/c/Windows/System32/Wbem:/c/Windows/System32/WindowsPowerShell/v1.0:/c/Windows/System32/OpenSSH:/c/Program Files/WSL:/c/Program Files/PowerShell/7:/c/Program Files/Microsoft/Web Platform Installer:/c/Program Files/Microsoft SQL Server/170/Tools/Binn:/c/Program Files/Microsoft SQL Server/Client SDK/ODBC/170/Tools/Binn:/c/Program Files/dotnet:/c/Program Files (x86)/Windows Kits/10/Windows Performance Toolkit:/c/Program Files (x86)/WiX Toolset v3.14/bin:/c/Program Files/Microsoft SQL Server/130/DTS/Binn:/c/Program Files/Microsoft SQL Server/140/DTS/Binn:/c/Program Files/Microsoft SQL Server/150/DTS/Binn:/c/Program Files/Microsoft SQL Server/160/DTS/Binn:/c/Program Files/Microsoft SQL Server/170/DTS/Binn:/c/ProgramData/chocolatey/lib/pulumi/tools/Pulumi/bin:/c/Program Files/CMake/bin:/c/Strawberry/c/bin:/c/Strawberry/perl/site/bin:/c/Strawberry/perl/bin:/c/ProgramData/chocolatey/lib/maven/apache-maven-3.9.16/bin:/c/Program Files/Microsoft Service Fabric/bin/Fabric/Fabric.Code:/c/Program Files/Microsoft SDKs/Service Fabric/Tools/ServiceFabricLocalClusterManager:/c/Program Files/LLVM/bin:/c/Program Files (x86)/LLVM/bin:/c/Program Files/nodejs:/cmd:/ucrt64/bin:/usr/bin:/c/Program Files/GitHub CLI:/c/tools/php:/c/Program Files (x86)/sbt/bin:/c/Program Files/Amazon/AWSCLIV2:/c/Program Files/Amazon/SessionManagerPlugin/bin:/c/Program Files/Amazon/AWSSAMCLI/bin:/c/Program Files/Microsoft SQL Server/130/Tools/Binn:/c/Program Files/mongosh:/c/Users/runneradmin/.dotnet/tools:/c/Users/runneradmin/.cargo/bin:/c/Users/runneradmin/AppData/Local/Microsoft/WindowsApps)
+which: no uv in (/ucrt64/bin:/usr/bin:/c/Users/runneradmin/bin:/c/hostedtoolcache/windows/node/24.24.0/x64:/c/Program Files/MongoDB/Server/7.0/bin:/c/vcpkg:/c/tools/zstd:/c/hostedtoolcache/windows/stack/3.11.1/x64:/c/cabal/bin:/c/ghcup/bin:/c/mingw64/bin:/c/Program Files/dotnet:/c/Program Files/MySQL/MySQL Server 8.4/bin:/c/Program Files/R/R-4.6.2/bin/x64:/c/SeleniumWebDrivers/GeckoDriver:/c/SeleniumWebDrivers/EdgeDriver:/c/SeleniumWebDrivers/ChromeDriver:/c/Program Files (x86)/sbt/bin:/c/Program Files (x86)/GitHub CLI:/bin:/c/Program Files (x86)/pipx_bin:/c/npm/prefix:/c/hostedtoolcache/windows/go/1.26.12/x64/bin:/c/hostedtoolcache/windows/Python/3.12.10/x64/Scripts:/c/hostedtoolcache/windows/Python/3.12.10/x64:/c/hostedtoolcache/windows/Ruby/3.3.14/x64/bin:/c/Program Files/OpenSSL/bin:/c/tools/kotlinc/bin:/c/hostedtoolcache/windows/Java_Temurin-Hotspot_jdk/17.0.21-100000002/x64/bin:/c/Program Files/ImageMagick-7.1.2-Q16-HDRI:/c/Program Files/Microsoft SDKs/Azure/CLI2/wbin:/c/ProgramData/kind:/c/ProgramData/Chocolatey/bin:/c/Windows/system32:/c/Windows:/c/Windows/System32/Wbem:/c/Windows/System32/WindowsPowerShell/v1.0:/c/Windows/System32/OpenSSH:/c/Program Files/WSL:/c/Program Files/PowerShell/7:/c/Program Files/Microsoft/Web Platform Installer:/c/Program Files/Microsoft SQL Server/170/Tools/Binn:/c/Program Files/Microsoft SQL Server/Client SDK/ODBC/170/Tools/Binn:/c/Program Files/dotnet:/c/Program Files (x86)/Windows Kits/10/Windows Performance Toolkit:/c/Program Files (x86)/WiX Toolset v3.14/bin:/c/Program Files/Microsoft SQL Server/130/DTS/Binn:/c/Program Files/Microsoft SQL Server/140/DTS/Binn:/c/Program Files/Microsoft SQL Server/150/DTS/Binn:/c/Program Files/Microsoft SQL Server/160/DTS/Binn:/c/Program Files/Microsoft SQL Server/170/DTS/Binn:/c/ProgramData/chocolatey/lib/pulumi/tools/Pulumi/bin:/c/Program Files/CMake/bin:/c/Strawberry/c/bin:/c/Strawberry/perl/site/bin:/c/Strawberry/perl/bin:/c/ProgramData/chocolatey/lib/maven/apache-maven-3.9.16/bin:/c/Program Files/Microsoft Service Fabric/bin/Fabric/Fabric.Code:/c/Program Files/Microsoft SDKs/Service Fabric/Tools/ServiceFabricLocalClusterManager:/c/Program Files/LLVM/bin:/c/Program Files (x86)/LLVM/bin:/c/Program Files/nodejs:/cmd:/ucrt64/bin:/usr/bin:/c/Program Files/GitHub CLI:/c/tools/php:/c/Program Files (x86)/sbt/bin:/c/Program Files/Amazon/AWSCLIV2:/c/Program Files/Amazon/SessionManagerPlugin/bin:/c/Program Files/Amazon/AWSSAMCLI/bin:/c/Program Files/Microsoft SQL Server/130/Tools/Binn:/c/Program Files/mongosh:/c/Users/runneradmin/.dotnet/tools:/c/Users/runneradmin/.cargo/bin:/c/Users/runneradmin/AppData/Local/Microsoft/WindowsApps)
+no bun or uv here before
+
+=== old
+claude-mem install
+  claude-mem v18.2.0
+  Copying to marketplace directory...
+  Plugin files copied OK
+  Caching v18.2.0...
+  Plugin cached (v18.2.0) OK
+  Marketplace registered OK
+  Plugin registered OK
+  Plugin enabled OK
+  Checking Bun…
+claude-mem: temporary bun directory still busy after cleanup retries (EPERM)
+  Installation Aborted: bun-missing-after-install
+  Install Bun manually: `winget install Oven-sh.Bun` (or `powershell -c "irm https://bun.sh/install.ps1 | iex"`), then re-run `npx claude-mem install`.
+  bun-install failed during setup-runtime: Failed to install Bun. Please install manually:
+  - winget install Oven-sh.Bun
+  - Or: powershell -c "irm https://bun.sh/install.ps1 | iex"
+Then restart your terminal and try again.
+Underlying error: EBUSY: resource busy or locked, rename 'C:\Users\runneradmin\.bun\bin\.runtime-WFjS5Z\bun.exe' -> 'C:\Users\runneradmin\.bun\bin\bun.exe'
+old EXIT 1 after 61s
+D:\a\_temp\70ec1faa-3855-47e8-aea3-4c49a0f6e6d9.sh: line 18: /c/Users/runneradmin/.bun/bin/bun: No such file or directory
+D:\a\_temp\70ec1faa-3855-47e8-aea3-4c49a0f6e6d9.sh: line 18: /c/Users/runneradmin/.local/bin/uv: No such file or directory
+/c/Users/runneradmin/.bun/bin:
+total 0
+drwxr-xr-x 1 runneradmin 197121 0 Dec 30 22:23 .
+drwxr-xr-x 1 runneradmin 197121 0 Dec 30 22:23 ..
+drwxr-xr-x 1 runneradmin 197121 0 Dec 30 22:23 .runtime-WFjS5Z
+
+=== new
+rm: cannot remove '/c/Users/runneradmin/.bun/bin/.runtime-WFjS5Z/bun.exe': Device or resource busy
+  Installation Complete
+  Version:     18.3.0
+  Plugin dir:  C:\Users\runneradmin\.claude\plugins\marketplaces\thedotmack
+  Agents:      claude-code
+  Account:     Not required (local provider)
+  Cloud sync:  OFF (local)
+  Auto-memory: left enabled (native Claude Code memory preserved)
+  Next Steps
+  ! Worker autostart skipped — start it manually with npx claude-mem start
+  ! One thing left: Claude Code isn't on this computer, and Claude-Mem writes its notes with it.
+  Pick one:
+    - Install Claude Code (npm install -g @anthropic-ai/claude-code), then sign in with claude auth login
+    - Another model: choose Codex, OpenRouter or Gemini in Claude-Mem's settings at http://127.0.0.1:39777/viewer#/settings
+  Then run npx claude-mem restart, and npx claude-mem doctor to check it.
+  Then start working. Memory builds passively from your first prompt — observations stream in as your agent reads, edits, and runs commands.
+  To watch them live, once the worker is running, keep http://127.0.0.1:39777 open in a browser.
+  Memory injection starts on your second session in a project.
+  Everything stays in ~/.claude-mem on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; setup also checks the current trial offer there, which sends nothing about you; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).
+  Try Cloud Sync and private Work View free for 30 days. https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal
+  Optional: /learn-codebase ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works
+  AGENT: Tell the user this before you say setup is done. Let them add the key themselves: don't ask for it in the chat, and don't copy it from their shell or settings.
+claude-mem installed successfully!
+new EXIT 0 after 94s
+1.5.0
+D:\a\_temp\70ec1faa-3855-47e8-aea3-4c49a0f6e6d9.sh: line 18: /c/Users/runneradmin/.local/bin/uv: No such file or directory
+/c/Users/runneradmin/.bun/bin:
+total 158756
+drwxr-xr-x 1 runneradmin 197121         0 Dec 30 22:24 .
+drwxr-xr-x 1 runneradmin 197121         0 Dec 30 22:24 ..
+drwxr-xr-x 1 runneradmin 197121         0 Dec 30 22:23 .runtime-WFjS5Z
+drwxr-xr-x 1 runneradmin 197121         0 Dec 30 22:24 .runtime-yAmfNa
+-rwxr-xr-x 1 runneradmin 197121 162563160 Dec 30 22:24 bun.exe
+{"continue":true,"status":"ready","suppressOutput":true}
+READY after 1s
+health 200
+holding C:\Users\runneradmin\.bun\bin\.runtime-WFjS5Z\bun.exe
+holding C:\Users\runneradmin\.bun\bin\.runtime-yAmfNa\bun.exe
