@@ -100,26 +100,32 @@ function queryTerms(query: string, includeRuns = false): string[] {
   const terms = query.trim().split(/\s+/u).filter(Boolean);
   // The worker can match 部署+配置 or SQLite索引 across separate words.
   if (includeRuns && UNSEGMENTED_SCRIPT.test(query)) terms.push(...substringTerms(query));
-  const spellings = terms.flatMap(term => [term, term.normalize('NFC'), term.normalize('NFD')]);
+  const spellings = terms.flatMap(term => {
+    // Fold dotted I before ranking terms so its combining dot doesn't affect length or path match counts.
+    const word = term.replace(/[iI]\u0307?|İ/gu, 'i');
+    return [word, word.normalize('NFC'), word.normalize('NFD')];
+  });
   return [...new Set(spellings)].sort((a, b) => b.length - a.length);
 }
 
-function escapeRegExp(term: string): string {
-  return term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function termPattern(term: string): string {
+  // Match the original spelling, including any combining dot, without shifting offsets in the stored text.
+  const literal = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return literal.replace(/[iI]/g, '(?:i\u0307?|İ)');
 }
 
 function matchPattern(query: string, includeRuns = false): RegExp | undefined {
   const id = viewerRecordIdText(query);
   if (id !== undefined) return new RegExp(`#${id}(?![0-9])`, 'gu');
-  const escaped = queryTerms(query, includeRuns).map(escapeRegExp);
-  return escaped.length ? new RegExp(escaped.join('|'), 'giu') : undefined;
+  const patterns = queryTerms(query, includeRuns).map(termPattern);
+  return patterns.length ? new RegExp(patterns.join('|'), 'giu') : undefined;
 }
 
 /** Use the Files section's forward-slash spelling when it matches more query terms than the stored Windows path. */
 function excerptFiles(raw: string | null, query: string): string[] {
   const paths = parseStoredStringList(raw);
   if (viewerRecordIdText(query) !== undefined || !paths.some(path => path.includes('\\'))) return paths;
-  const termPatterns = queryTerms(query).map(term => new RegExp(escapeRegExp(term), 'iu'));
+  const termPatterns = queryTerms(query).map(term => new RegExp(termPattern(term), 'iu'));
   if (!termPatterns.length) return paths;
   const matchCount = (text: string) => termPatterns.filter(term => term.test(text)).length;
   return paths.map(path => {
