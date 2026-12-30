@@ -24,6 +24,7 @@ import {
 } from '../../types/database.js';
 import type { ObservationSearchResult, SessionSummarySearchResult } from './types.js';
 import { computeObservationContentHash, computeLegacyObservationContentHash, computeObservationDetailsHash, hasStorableTitle, type ObservationDetails } from './observations/store.js';
+import { SUPERSEDE_TYPES } from './observations/supersede.js';
 import { parseFileList, parseIndexedFilePaths, replaceObservationFileIndex } from './observations/files.js';
 import { seedReinforcement, reinforceObservation } from '../reinforcement/persist.js';
 import {
@@ -430,6 +431,7 @@ export class SessionStore {
     this.ensureBranchScopeColumns();
     this.ensureSyncAccountExclusionsTable();
     this.ensureObservationAccessColumn();
+    this.ensureObservationSupersededColumn();
     this.ensureObservationOpensTable();
     ensureMediaSchema(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
@@ -450,6 +452,23 @@ export class SessionStore {
       this.db.run('ALTER TABLE observations ADD COLUMN last_accessed_at_epoch INTEGER');
     }
   }
+
+  // Row IDs are device-local. Like last_accessed_at_epoch, this nullable column
+  // stays unstamped for rollback and outside the CanonicalContent, CloudSync
+  // and SyncApply allowlists.
+  private ensureObservationSupersededColumn(): void {
+    const columns = this.db.query('PRAGMA table_info(observations)').all() as TableColumnInfo[];
+    if (!columns.some(col => col.name === 'superseded_by')) {
+      this.db.run('ALTER TABLE observations ADD COLUMN superseded_by INTEGER');
+    }
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_observations_superseded_by
+      ON observations(superseded_by) WHERE superseded_by IS NOT NULL`);
+    this.db.run(`CREATE TRIGGER IF NOT EXISTS clear_superseded_by_on_delete
+      AFTER DELETE ON observations BEGIN
+        UPDATE observations SET superseded_by = NULL WHERE superseded_by = OLD.id;
+      END`);
+  }
+
   /**
    * One append-only row per observation an agent opened, in the order opened:
    * the timeline of opens that relevance_count and last_accessed_at_epoch
@@ -3868,6 +3887,47 @@ export class SessionStore {
     return stmt.all(...params) as SessionObservationRow[];
   }
 
+  markObservationSuperseded(olderId: number, newerId: number): boolean {
+    if (!(olderId < newerId)) return false;
+    // During scoring, deletion can remove the replacement and deduplication
+    // can widen either row to all branches. Recheck scope in the same write.
+    return this.db.query(`
+      UPDATE observations SET superseded_by = ?
+      WHERE id = ? AND superseded_by IS NULL
+        AND EXISTS (
+          SELECT 1 FROM observations newer WHERE newer.id = ?
+            AND newer.project COLLATE NOCASE = observations.project
+            AND newer.branch IS observations.branch
+        )
+    `).run(newerId, olderId, newerId).changes === 1;
+  }
+
+  findSupersedeCandidates(input: {
+    project: string;
+    excludeId: number;
+    maxId: number;
+    maxCreatedAtEpoch: number;
+    branch?: string | null;
+    filesModified?: string[];
+    title?: string | null;
+    limit: number;
+  }): ObservationRecord[] {
+    if (!Number.isSafeInteger(input.limit) || input.limit <= 0) return [];
+    const epoch = asMs('o.created_at_epoch');
+    // IS matches NULL only to NULL. Unstamped observations cannot cross branches.
+    return this.db.query(`
+      SELECT o.* FROM observations o
+      WHERE o.project COLLATE NOCASE = ? AND o.branch IS ?
+        AND o.superseded_by IS NULL AND o.id <> ? AND o.id < ? AND ${epoch} <= ?
+      ORDER BY o.id IN (
+        SELECT observation_id FROM observation_files WHERE path IN (SELECT value FROM json_each(?))
+      ) DESC, (o.title COLLATE NOCASE IS ?) DESC,
+        o.type IN (${SUPERSEDE_TYPES.map(() => '?').join(', ')}) DESC, ${epoch} DESC, o.id DESC
+      LIMIT ?
+    `).all(input.project, input.branch || null, input.excludeId, input.maxId, input.maxCreatedAtEpoch,
+      JSON.stringify(input.filesModified ?? []), input.title ?? '', ...SUPERSEDE_TYPES, input.limit) as ObservationRecord[];
+  }
+
   getObservationById(id: number, platformSource?: string): ObservationRecord | null {
     if (!platformSource) {
       const stmt = this.db.prepare(`
@@ -4023,7 +4083,7 @@ export class SessionStore {
 
   getObservationsByIds(
     ids: number[],
-    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[]; hasToolError?: boolean; omitMetadata?: boolean; branchScope?: BranchScope | null } = {}
+    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[]; hasToolError?: boolean; omitMetadata?: boolean; branchScope?: BranchScope | null; excludeSuperseded?: boolean } = {}
   ): ObservationSearchResult[] {
     if (ids.length === 0) return [];
 
@@ -4038,6 +4098,7 @@ export class SessionStore {
     // Keep one native ID membership query, with filters/order/limit applied once.
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];
+    if (options.excludeSuperseded) additionalConditions.push('o.superseded_by IS NULL');
 
     // Opening by id is never narrowed by the default exclusion (top of mind's records open by id).
     const scope = searchProjectScopeSql('o', { ...options, defaultExclusion: options.viewerSearch === true }, { includeMerged: true });

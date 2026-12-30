@@ -81,6 +81,27 @@ describe('/api/context/semantic and /api/search with a decision provider', () =>
     expect(Object.values<any>(sent[0].questions)[0].instructions).toContain('gotcha');
   });
 
+  it('omits superseded keyword matches and other superseded notes from decision requests', async () => {
+    selectGemini();
+    process.env.CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL = 'decision';
+    const sent = stubDecisions();
+    const { store, ask } = open();
+    const successor = store.storeObservation('memory-db', PROJECT, {
+      type: 'discovery', title: 'Current deploy policy', subtitle: null, facts: [], narrative: null,
+      concepts: [], files_read: [], files_modified: [],
+    }, 2).id;
+    const obsolete = 'Nightly deploy log reviewed 0';
+    for (const title of [obsolete, ANSWER]) {
+      const row = store.db.query<{ id: number }, [string]>('SELECT id FROM observations WHERE title = ?').get(title)!;
+      expect(store.markObservationSuperseded(row.id, successor)).toBe(true);
+    }
+    await ask();
+    const requests = JSON.stringify(sent);
+    expect(requests).toContain('Current deploy policy');
+    expect(requests).not.toContain(obsolete);
+    expect(requests).not.toContain(ANSWER);
+  });
+
   it('injects nothing, not search results, when every memory is under the minimum score', async () => {
     selectGemini();
     process.env.CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL = 'gemini';

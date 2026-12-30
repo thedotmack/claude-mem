@@ -115,7 +115,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|^read_file$|^Bash$|^Grep$|^Glob$|^memory_search$|^memory$|^mcp__.+__memory_search$",
+        "matcher": "Read|^read_file$|^Bash$|^Grep$|^Glob$|^memory_search$|^memory$|^mcp__.+__memory_search$|^(Edit|Write|MultiEdit)$",
         "hooks": [
           {
             "type": "command",

@@ -22,6 +22,7 @@ import type {
 } from './types.js';
 import { SUMMARY_LOOKAHEAD } from './types.js';
 import { CONCEPT_ARRAY_JSON_SQL } from '../sqlite/concept-array-sql.js';
+import { hasSupersededByColumn } from '../sqlite/observations/supersede.js';
 import { projectReadKeys } from '../sqlite/project-read-keys.js';
 import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { branchScopeSql, type BranchScope } from '../git/branch-visibility.js';
@@ -188,7 +189,9 @@ export function queryObservationsNewest(
   // Match the keyword reader: legacy concepts can be plain or JSON strings.
   // Normalize before json_each so malformed JSON cannot fail the whole query.
   const branchFilter = branchScopeSql('o.commit_sha', options.branchScope);
+  const supersededFilter = hasSupersededByColumn(db.db) ? 'AND o.superseded_by IS NULL' : '';
   const filterSql = `(? IS NULL OR s.platform_source = ?)
+      ${supersededFilter}
       ${agentFilter}
       ${branchFilter ? `AND ${branchFilter.sql}` : ''}
       AND (${allManual} (

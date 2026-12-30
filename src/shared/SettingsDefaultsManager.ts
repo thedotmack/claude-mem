@@ -441,6 +441,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_AUTO_CLEAR_PERCENT: string;
   CLAUDE_MEM_ENDLESS_MODE_ENABLED: string;
   CLAUDE_MEM_FILE_READ_GATE_ENABLED: string;
+  CLAUDE_MEM_PRE_TOOL_GUARD: string;
+  CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS: string;
   CLAUDE_MEM_LINE_ANCHORS_ENABLED: string;
   CLAUDE_MEM_PI_TOOL_HINT_ENABLED: string;
   CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: string;
@@ -589,6 +591,9 @@ export interface SettingsDefaults {
   CLAUDE_MEM_WRITE_TRIAGE_RULES: string;
   CLAUDE_MEM_WRITE_TRIAGE_MODEL: string;
   CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD: string;
+  CLAUDE_MEM_MEMORY_SUPERSEDE: string;
+  CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD: string;
+  CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES: string;
   CLAUDE_MEM_WORK_VIEW_AGENT: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: string;
@@ -871,6 +876,8 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_AUTO_CLEAR_PERCENT: '40',    // Context window use (1-95) that starts the auto-clear. 40: the maintainer's choice (raised from 33 on 2026-11-17); src/mods/auto-clear/settings.ts keeps the same value
     CLAUDE_MEM_ENDLESS_MODE_ENABLED: 'false', // Claude Code mod (src/mods/endless-mode, in plugin/hooks/hooks-module.js): after a turn, tool calls that have an observation leave the conversation and the observations' timeline rows stand in their place. Off unless set to 'true'. The Wire Gateway's Endless Mode is CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE
     CLAUDE_MEM_FILE_READ_GATE_ENABLED: 'true',  // 'false' = never block a full-file Read; the file's observation timeline is still added as context
+    CLAUDE_MEM_PRE_TOOL_GUARD: 'false',
+    CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS: '300',
     CLAUDE_MEM_LINE_ANCHORS_ENABLED: 'false',  // #4943, opt-in: the worker records line anchors in observation metadata and the file-context timeline shows where that code is now (@L123) or "(code changed since)". Only 'true' turns it on
     CLAUDE_MEM_PI_TOOL_HINT_ENABLED: 'false',  // opt-in: inject a bounded allowlisted one-shot <claude-mem-tool-hint> block into Pi's next turn after a rejected tool validation error
     CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
@@ -1013,6 +1020,9 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_WRITE_TRIAGE_RULES: 'false',
     CLAUDE_MEM_WRITE_TRIAGE_MODEL: 'false',
     CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD: '0.4',
+    CLAUDE_MEM_MEMORY_SUPERSEDE: 'false',
+    CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD: '0.75',
+    CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES: '5',
     CLAUDE_MEM_WORK_VIEW_AGENT: '', // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
     CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: '', // #5164 — model for every My Work refresh step on Claude Code (an alias like 'haiku'); empty keeps haiku/sonnet per step
     CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: '', // #8040 — effort for My Work refresh steps on Claude Code and its card summaries; empty sends none, except 'low' for summaries on explicit Opus/Sonnet 5.5 and 5.6 model IDs

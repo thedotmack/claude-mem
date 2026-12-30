@@ -416,6 +416,10 @@ export class SessionSearch {
   ): string {
     const conditions: string[] = [];
 
+    if (tableAlias === 'o' && filters.excludeSuperseded === true) {
+      conditions.push('o.superseded_by IS NULL');
+    }
+
     if (filters.recordId !== undefined) {
       conditions.push(`${tableAlias}.id = ?`);
       params.push(filters.recordId);
