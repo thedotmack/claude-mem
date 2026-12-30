@@ -1,3 +1,4 @@
+import type { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
 
 /** The part of a bun:sqlite prepared statement these helpers read rows through. */
@@ -81,4 +82,31 @@ export function pageMatchingRows<T>(
   } finally {
     statement.finalize();
   }
+}
+
+export interface PageSource {
+  source: string;
+  alias: string;
+  projection: string;
+}
+
+/** Bind one array of exact SQLite row ids and restore page order without sorting bodies. */
+export function hydratePageById<T>(
+  db: Database,
+  candidates: { id: bigint }[],
+  { source, alias, projection }: PageSource,
+): T[] {
+  if (candidates.length === 0) return [];
+  const ids = JSON.stringify(candidates.map(({ id }) => String(id)));
+  const page = db.query<T & { page_index?: number }, [string]>(`
+    SELECT ${projection}, page.key AS page_index
+    FROM json_each(?) page CROSS JOIN ${source}
+    WHERE ${alias}.id = CAST(page.value AS INTEGER)
+  `).all(ids);
+  const rows: T[] = [];
+  for (const row of page) {
+    rows[row.page_index!] = row;
+    delete row.page_index;
+  }
+  return rows;
 }
