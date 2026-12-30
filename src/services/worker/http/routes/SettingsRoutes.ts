@@ -397,7 +397,14 @@ export class SettingsRoutes extends BaseRouteHandler {
     res.json(metadata);
   });
 
-  private handleGetDependencyHealth = this.wrapHandler((_req: Request, res: Response): void => {
+  private handleGetDependencyHealth = this.wrapHandler((req: Request, res: Response): void => {
+    // The snapshot names executable paths and recorded failure messages, so a
+    // page other than the worker's own viewer must not read it (worker CORS
+    // admits every http://localhost:* page). Origin-less callers keep working.
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Dependency health is only available to the worker\'s own viewer' });
+      return;
+    }
     res.json(snapshotDependencyHealth());
   });
 

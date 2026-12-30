@@ -580,6 +580,8 @@ export class WorkerService implements WorkerRef {
       // Browser access: same-host and CLAUDE_MEM_ALLOWED_ORIGINS for CORS, plus
       // the DNS-rebinding Host check. Read once at boot; restart to change it.
       originPolicy: this.originPolicy,
+      // Trusted like the other read routes' own-viewer check (admin routes).
+      publicViewerUrl: workerSettings.CLAUDE_MEM_PUBLIC_URL,
     });
 
     this.publicViewerUrl = workerSettings.CLAUDE_MEM_PUBLIC_URL;
