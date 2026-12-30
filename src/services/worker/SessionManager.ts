@@ -801,6 +801,7 @@ export class SessionManager {
       type: 'observation',
       ...(data.captureProject ? { captureProject: data.captureProject } : {}),
       tool_name: data.tool_name,
+      ...(data.mcpToolName ? { mcpToolName: data.mcpToolName } : {}),
       tool_input: data.tool_input,
       tool_response: data.tool_response,
       prompt_number: data.prompt_number,

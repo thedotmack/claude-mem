@@ -82,6 +82,28 @@ Limits:
   page or choose apps in the terminal. Until then, every app used in a shared
   folder is part of it.
 
+## Automatic filing
+
+On a computer enrolled in team folder defaults, Claude-Mem checks new observations
+after saving them locally. The project's first segment must match exactly one
+team name, ignoring case and punctuation. For example, `acme-eng/backend` matches
+Acme Eng. For repositories with unrelated names, use
+`CLAUDE_MEM_PROJECT_ENVIRONMENTS` to group the organization's directories under
+its name. A mention of the organization in a different project never qualifies.
+
+The worker checks the current membership and scores the generated title and
+short subtitle against folder names and phrases. Longer phrases count more.
+With no phrase match, decisions go to Decisions, features to Product, and
+bug fixes and refactors to Engineering when those defaults are still present.
+Ties, disabled destinations, duplicate team names, failed checks and possible
+delivery to another team all skip filing. The worker skips connected app
+batches and filters common sensitive patterns. Review your project scope
+before working with confidential information.
+
+The shared note contains the title, a short subtitle if present and the type.
+No transcript, tool input, file list or narrative is copied. This runs without
+an extra model call or manual save. It never backfills older observations.
+
 ## Add context to shared folders
 
 For each folder you share, the sharing page (or the terminal, right after you
