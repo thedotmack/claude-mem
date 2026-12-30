@@ -16,6 +16,8 @@ Before:  curl -H "Authorization: Bearer sk-abc123def456..." …
 After:   curl -H "Authorization: Bearer <redacted type='openai_key'/>" …
 ```
 
+Color codes in terminal output, such as those `grep --color=always` adds before or inside a key, do not hide the key.
+
 When a payload contains a marker, the observer prompt tells the model to treat it as a placeholder and not to infer the literal value. Prompts without markers are unchanged, so redaction adds no tokens when it finds nothing.
 
 ## On by default

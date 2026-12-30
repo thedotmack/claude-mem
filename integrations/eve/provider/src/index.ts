@@ -443,12 +443,56 @@ function redactUriCredentials(text: string): string {
   });
 }
 
+// Terminal color and erase codes, raw or JSON-escaped.
+const COLOR_CODE_RE = /(?:\x1b|(?<!\\)\\+u001[bB])\[[0-9;:]*[mK]/g;
+// KEYVALUE_RE ends a value at `;`, also inside a color code (`ESC[01;31m`). The
+// start of that code goes back, so redactColored still sees a whole code.
+const CUT_COLOR_CODE_RE = /(?:\x1b|(?<!\\)\\+u001[bB])\[[0-9:]*$/;
+
+// Secrets that color codes hide, as in the worker's collectColoredSpans
+// (src/utils/redaction.ts). A code ends in a letter, so a key printed right
+// after one has no word boundary: match with each code read as `<`, which no
+// key contains. `grep --color=always` also puts codes inside a key: match the
+// text without them too.
+// Runs after every other step, so it only ever removes more.
+function redactColored(text: string): string {
+  const separated = text.replace(COLOR_CODE_RE, (code) => "<".repeat(code.length));
+  if (separated === text) return text;
+  let visible = "";
+  const positions: number[] = [];
+  let cursor = 0;
+  const keepUntil = (end: number) => {
+    visible += text.slice(cursor, end);
+    for (; cursor < end; cursor++) positions.push(cursor);
+  };
+  for (const code of text.matchAll(COLOR_CODE_RE)) {
+    keepUntil(code.index);
+    cursor += code[0].length;
+  }
+  keepUntil(text.length);
+  const spansIn = (view: string) => SECRET_PATTERNS.flatMap((re) =>
+    Array.from(view.matchAll(re), (match) => ({ start: match.index, end: match.index + match[0].length })));
+  const spans = [
+    ...spansIn(separated),
+    ...spansIn(visible).map(({ start, end }) => ({ start: positions[start], end: positions[end - 1] + 1 }))
+  ].sort((a, b) => a.start - b.start);
+  let out = "";
+  let done = 0;
+  for (const { start, end } of spans) {
+    if (start >= done) out += text.slice(done, start) + REDACTED;
+    done = Math.max(done, end);
+  }
+  return out + text.slice(done);
+}
+
 function redactSecrets(text: string): string {
   let out = text;
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, REDACTED);
   out = redactUriCredentials(out);
   out = out.replace(COOKIE_RE, `$1$2${REDACTED}`);
-  return out.replace(KEYVALUE_RE, `$1${REDACTED}`);
+  out = out.replace(KEYVALUE_RE, (match: string, key: string) =>
+    key + REDACTED + (CUT_COLOR_CODE_RE.exec(match)?.[0] ?? ""));
+  return redactColored(out);
 }
 
 // ---------- privacy tags ----------
