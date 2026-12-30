@@ -32,8 +32,8 @@ type Settings = Partial<TeamBrainSettings>;
 
 let open: { account: string; requests: AccessRequest[]; checkedAt: number } = { account: '', requests: [], checkedAt: 0 };
 let refreshing: Promise<void> | null = null;
-/** The newest request each session was given, and the newest any was, by TeamBrain's clock. A retried prompt gets its text again. */
-const seenBySession = new Map<string, { newest: number; promptNumber: number; text: string }>();
+/** The newest request each session was given, and the newest any was, by TeamBrain's clock. A retried prompt gets the same ones again. */
+const seenBySession = new Map<string, { newest: number; promptNumber: number; requests: AccessRequest[] }>();
 /** Closed from here: a check that was already under way can still list them. */
 const answered = new Set<string>();
 let seenByAny = 0;
@@ -95,17 +95,22 @@ export function takeAccessRequests(
 
   const id = session.contentSessionId;
   const last = seenBySession.get(id);
-  if (last?.promptNumber === session.promptNumber) return last.text;
-  const news = mine.filter(request => !answered.has(request.id) && request.raisedAt > (last?.newest ?? 0)
+  if (last?.promptNumber === session.promptNumber) return worded(last.requests);
+  const news = mine.filter(request => request.raisedAt > (last?.newest ?? 0)
     && (request.raisedAt > seenByAny || (request.project !== null && isTeamProject([request.project], session.project))));
-  if (news.length === 0) return '';
+  const text = worded(news);
+  if (!text) return '';
   const newest = Math.max(...news.map(request => request.raisedAt));
-  const text = formatAccessRequests(news, ACCESS_REQUESTS_PROMPT_MAX_CHARS);
   seenByAny = Math.max(seenByAny, newest);
   seenBySession.delete(id);
-  seenBySession.set(id, { newest, promptNumber: session.promptNumber, text });
+  seenBySession.set(id, { newest, promptNumber: session.promptNumber, requests: news });
   if (seenBySession.size > MAX_SESSIONS) seenBySession.delete(seenBySession.keys().next().value!);
   return text;
+}
+
+/** What a prompt says of these, without the ones answered since. */
+function worded(requests: readonly AccessRequest[]): string {
+  return formatAccessRequests(requests.filter(request => !answered.has(request.id)), ACCESS_REQUESTS_PROMPT_MAX_CHARS);
 }
 
 /** An answered request is not shown again. */

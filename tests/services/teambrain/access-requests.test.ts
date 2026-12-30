@@ -153,6 +153,8 @@ describe('giving a request to an agent', () => {
     const first = take('new', 'claude-mem-pro', 1);
     expect(first).toContain('claude mem pro repo');
     expect(take('new', 'claude-mem-pro', 1)).toBe(first);
+    forgetAccessRequest(id(1));
+    expect(take('new', 'claude-mem-pro', 1)).toBe('');
     expect(take('new', 'claude-mem-pro', 2)).toBe('');
   });
 
