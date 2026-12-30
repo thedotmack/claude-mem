@@ -47,8 +47,14 @@ describe('TeamFolderHost and folder admin security/architecture', () => {
       return members.find(m => m.token === token) ?? null;
     }
 
+    let labelsOnly = false;
     app.get('/api/teambrain/cli/status', (req, res) => {
       const m = memberFor(req);
+      if (m && labelsOnly) {
+        const folders = starterFolders.map(({ id, name }) => ({ id, name }));
+        res.json({ teams: [{ ...m, folder_catalog: { revision: 0, folders } }] });
+        return;
+      }
       res.json({ teams: m ? [host.withCatalog(m)] : [] });
     });
     app.post('/api/teambrain/cli/membership', (req, res) => {
@@ -124,6 +130,11 @@ describe('TeamFolderHost and folder admin security/architecture', () => {
       config.CLAUDE_MEM_CLOUD_SYNC_TOKEN = 'alpha';
       expect((await post(start.catalog, {}, 'one\r\nX-Evil: 1')).status).toBe(400);
       expect((await post(start.catalog, {}, 'bad/team')).status).toBe(400);
+      // Even an owner cannot overwrite rules missing from an older host's status response.
+      labelsOnly = true;
+      expect((await read()).canEditFolders).toBe(false);
+      expect((await post(start.catalog)).status).toBe(403);
+      labelsOnly = false;
       expect((await read()).canEditFolders).toBe(true);
 
       const change = { revision: 0, folders: [...starterFolders, { id: 'new', name: 'Partnerships', terms: ['resellers'] }] };
