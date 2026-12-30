@@ -1,0 +1,46 @@
+claude 2.1.358 (Claude Code)
+_mach_absolute_time
+_mach_continuous_time
+_mach_host_self
+_mach_make_memory_entry_64
+_mach_port_deallocate
+_mach_task_self_
+_mach_thread_self
+_mach_timebase_info
+_mach_vm_map
+_mach_vm_remap
+_pthread_mach_thread_np
+1.52.1
+ 67 pass
+ 0 fail
+ 46 pass
+ 0 fail
+ 26 pass
+ 0 fail
+ 5 pass
+ 0 fail
+ 1358 pass
+ 0 fail
+[published quiet] 18.1.0 install exit 0
+[published quiet] other marketplace exit 0
+[published quiet] RESULT exit 0, registered 18.1.2, times refreshed or paused 0, other marketplace kept true, file 996895d9 -> 0913b2fe
+[fixed quiet] 18.1.0 install exit 0
+[fixed quiet] other marketplace exit 0
+[fixed quiet] RESULT exit 0, registered 18.1.2, times refreshed or paused 0, other marketplace kept true, file 8719d4ab -> 0d91aa26
+[published refresh] 18.1.0 install exit 0
+[published refresh] other marketplace exit 0
+[published refresh] RESULT exit 1, registered 18.1.0, times refreshed or paused 12, other marketplace kept true, file fff2de12 -> 35f119c4
+Fatal error: The plugin installation changed while the automatic update was preparing. Leaving it alone.
+[fixed refresh] 18.1.0 install exit 0
+[fixed refresh] other marketplace exit 0
+[fixed refresh] RESULT exit 0, registered 18.1.2, times refreshed or paused 17, other marketplace kept true, file d9b97f70 -> 8092b7de
+[published sleep] 18.1.0 install exit 0
+[published sleep] other marketplace exit 0
+[published sleep] paused during bun install (13981):        3 processes
+[published sleep] RESULT exit 1, registered 18.1.0, times refreshed or paused 1, other marketplace kept true, file 9525a68c -> 9525a68c
+Fatal error: bun install failed in /Users/runner/work/_temp/homes/published-sleep/.claude/plugins/cache/thedotmack/claude-mem/.cm-EB6q74/new
+Command failed: bun install --frozen-lockfile --ignore-scripts --filter claude-mem-plugin
+[fixed sleep] 18.1.0 install exit 0
+[fixed sleep] other marketplace exit 0
+[fixed sleep] paused during bun install (16972):        3 processes
+[fixed sleep] RESULT exit 0, registered 18.1.2, times refreshed or paused 1, other marketplace kept true, file bde7da89 -> 3d9284e3

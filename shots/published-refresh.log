@@ -1,0 +1,6 @@
+  Non-interactive run: keeping the configured provider (claude).
+claude-mem update
+  claude-mem v18.1.2 · installed v18.1.0
+  Preparing plugin dependencies before switching versions…
+  Checking marketplace dependencies with npm…
+Fatal error: The plugin installation changed while the automatic update was preparing. Leaving it alone.

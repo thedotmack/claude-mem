@@ -1,0 +1,8 @@
+  Non-interactive run: keeping the configured provider (claude).
+claude-mem update
+  claude-mem v18.1.2 · installed v18.1.0
+  Preparing plugin dependencies before switching versions…
+Fatal error: bun install failed in /Users/runner/work/_temp/homes/published-sleep/.claude/plugins/cache/thedotmack/claude-mem/.cm-EB6q74/new
+Command failed: bun install --frozen-lockfile --ignore-scripts --filter claude-mem-plugin
+
+stdout: bun install v1.4.4 (38afee6c8)
