@@ -70,6 +70,8 @@ export type ConversationObservationSkip =
 export interface ConversationTurn {
   sessionDbId: number;
   promptNumber: number;
+  /** The project that sent the Stop when the host can move between checkouts. */
+  captureProject?: string;
   /** The same validated checkout as the summary, captured at Stop. */
   gitHead?: { branch: string | null; commitSha: string } | null;
   /** The reply as the summary path cleaned it; the user's words come from the stored transcript. */
@@ -139,6 +141,7 @@ export async function observeConversationTurn(
   // Observations hang off the observer's own session id; a session whose
   // observer has not answered yet has none, and its first turn goes unobserved.
   if (!session.memory_session_id) return skip('no_memory_session');
+  const project = turn.captureProject ?? session.project;
 
   const assistantText = turn.assistantText?.trim() ?? '';
   const userText = getTranscriptText(deps.store.db, turn.sessionDbId, turn.promptNumber, 'user').trim();
@@ -166,7 +169,7 @@ export async function observeConversationTurn(
       reply = await deps.observer({
         sessionDbId: turn.sessionDbId,
         contentSessionId: session.content_session_id,
-        project: session.project,
+        project,
         platformSource: session.platform_source,
         promptNumber: turn.promptNumber,
         prompt,
@@ -184,7 +187,7 @@ export async function observeConversationTurn(
 
     const stored = deps.store.storeObservations(
       session.memory_session_id,
-      session.project,
+      project,
       observations.map(({ attachments: _attachments, ...observation }) => ({
         ...observation,
         agent_type: null,
