@@ -721,7 +721,7 @@ async function runJoin(argv: string[]): Promise<number> {
   const choice = shareFlags.choice ?? prompted?.choice ?? null;
   const context = prompted ? await promptFolderContext(team.name, prompted.folders, readEffectiveSettings()) : {};
   if (openPage) {
-    const page = teamSharingUrl(getWorkerPort(), team.id);
+    const page = teamSharingUrl(getWorkerPort());
     log.info(`Choose which folders and connected apps ${team.name} sees: ${page}`);
     openBrowser(page);
     log.info('Nothing is shared until you save that page. To choose here instead: npx claude-mem teambrain share');
