@@ -35,6 +35,7 @@
       "types": "./dist/cloud-work-view.d.mts",
       "import": "./dist/cloud-work-view.mjs"
     },
+    "./cloud-work-view/agent-form.css": "./integrations/cloud-work-view/agent-form.css",
     "./eve": {
       "types": "./dist/eve/index.d.ts",
       "import": "./dist/eve/index.js",
@@ -45,6 +46,7 @@
   "files": [
     "connect.js",
     "dist",
+    "integrations/cloud-work-view/agent-form.css",
     ".agents/plugins/marketplace.json",
     ".claude-plugin",
     ".codex-plugin",

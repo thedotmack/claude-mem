@@ -1,0 +1,48 @@
+/* TeamBrain – Connect your agent. Keep the native select and keyboard handling. */
+.tb-columns > section:has(> label.tb-row > select[aria-label="Agent"]) {
+  container: agent-form / inline-size;
+}
+
+@container agent-form (min-width: 0px) {
+  label.tb-row:has(> select) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 17rem;
+    grid-template-areas: "title field";
+    align-items: center;
+    gap: 8px 12px;
+  }
+  label.tb-row:has(> select) > strong { grid-area: title; }
+  label.tb-row > select {
+    grid-area: field;
+    width: 100%;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 10px 14px;
+    line-height: 1.25;
+  }
+  @media (forced-colors: none) {
+    label.tb-row > select {
+      appearance: none;
+      padding-inline-end: 40px;
+    }
+    label.tb-row:has(> select)::after {
+      content: "";
+      grid-area: field;
+      justify-self: end;
+      margin-inline-end: 17px;
+      width: 8px;
+      height: 8px;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      transform: translateY(-2px) rotate(45deg);
+      pointer-events: none;
+    }
+  }
+}
+
+@container agent-form (max-width: 25rem) {
+  label.tb-row:has(> select) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "title" "field";
+  }
+}

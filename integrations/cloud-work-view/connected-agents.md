@@ -26,3 +26,15 @@ The authenticated `GET /api/teambrain/cli/status` response may include an option
 Send an empty array only after both lookups succeed with no connections. Omit the field when either lookup fails or is unsupported. The local viewer shows that connection data is unavailable and links to account settings. It refreshes when the user returns. The worker filters by owner, active authorization and the selected workspace and sends only display fields to the sharing page.
 
 The invitation recipient must see their own connections after joining, including through an existing `/teambrain/join#invite=…` email link. No invitation or recorded session grants an agent access.
+
+## Connect your agent form
+
+Import the stylesheet after the hosted TeamBrain styles in the page that renders **Connect your agent**.
+
+```ts
+import 'claude-mem/cloud-work-view/agent-form.css'
+```
+
+The stylesheet targets the existing `.tb-columns > section` containing a `label.tb-row` with `select[aria-label="Agent"]`. Keep the field name in a `strong` followed by the native `select` in each row. Agent, Access role and Expiration share a 17rem column with a minimum height of 44px. When the form column is 25rem wide or narrower, each menu fills the row beneath its label.
+
+Hosts that vendor the renderer can copy [agent-form.css](./agent-form.css) alongside it. Import the CSS separately, even when the server already uses `connectedAgents`.
