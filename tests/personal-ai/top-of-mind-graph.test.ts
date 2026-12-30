@@ -119,6 +119,42 @@ describe('me.md as a how-to graph', () => {
     expect(nodesOf('')).toEqual([]);
   });
 
+  it('carries the dates an entry came up, as exact as the line is, and the important mark as a pin', () => {
+    const text = setImportant(`## Food
+
+- **Tea:** yes. <!-- id: tea -->
+  - April 9, 2006: "tea." I said it.
+  - September 2019: again.
+  - August 3 and November 20, 2026: twice.
+  - 2011: all year.
+  - 2024-02-29, on the phone: a leap day.
+  - December 30, 2021 and January 2, 2022: across a year.
+  - 2013 and 2015: two years.
+  - Spring 2017: planted some.
+  - March 3rd, 2018: more.
+  - You may ask about 2019: no date of its own.
+  - February 30, 2020: no such day.
+  - Since 2008, on and off: no date of its own.
+  - Next: ask in 2027.
+- **Rice:** 2005 to 2009. <!-- id: rice -->
+
+## People across the years
+
+- **Theo:** constant, 2005 to 2008. <!-- id: theo -->
+  - May 14, 2008: a letter.
+- **Ana:** 1999-2001, then ${new Date().getFullYear() - 1} to now. <!-- id: ana -->
+`, 'tea', true, day);
+    const nodes = nodesOf(text), of = (key: string) => nodes.find(node => node.key === key);
+    // The line that marks it important is dated January 4, 2027 and isn't one of them.
+    expect(of('me/tea')).toMatchObject({ pinned: true, dates: ['2006-04-09', '2011', '2013', '2015', '2017', '2018-03-03', '2019-09', '2021-12-30', '2022-01-02', '2024-02-29', '2026-08-03', '2026-11-20'] });
+    expect(of('me/rice')).toMatchObject({ pinned: null, dates: [] }); // It says nothing of a pin.
+    expect(nodesOf(setImportant(text, 'tea', false, day)).find(node => node.key === 'me/tea')?.pinned).toBe(false);
+    const year = new Date().getFullYear();
+    expect(of('me/ana')?.dates).toEqual(['1999', '2000', '2001', String(year - 1), String(year)]);
+    expect(of('me/theo')?.dates).toEqual(['2005', '2006', '2007', '2008', '2008-05-14']);
+    expect(of('me/food')).not.toHaveProperty('dates');
+  });
+
   it('cuts what is too long', () => {
     nodesOf(`## ${'Long heading '.repeat(40)}\n\n- **${'name '.repeat(100)}:** ${'word '.repeat(1000)}\n  - ${'more '.repeat(5000)}\n`);
   });
