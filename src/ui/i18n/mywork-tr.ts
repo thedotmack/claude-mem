@@ -1309,6 +1309,8 @@ export const myworkTr: Record<string, string> = {
   "Comfortable": "Rahat",
   "TeamBrain sharing": "TeamBrain paylaşımı",
   "What your team sees from this computer": "Ekibinizin bu bilgisayardan gördükleri",
+  "Choose a workspace": "Bir çalışma alanı seçin",
+  "Discard unsaved changes and switch workspaces?": "Kaydedilmemiş değişiklikler silinip çalışma alanı değiştirilsin mi?",
   "Choose what {team} sees from this computer. You can change this anytime.": "{team} ekibinin bu bilgisayardan ne göreceğini seçin. Bunu istediğiniz zaman değiştirebilirsiniz.",
   "Folders": "Klasörler",
   "All folders, including new ones": "Yeniler dahil tüm klasörler",

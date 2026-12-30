@@ -159,6 +159,20 @@ describe('reading what a TeamBrain gets from this computer', () => {
     expect(upstream.requests).toHaveLength(0);
   });
 
+  it('keeps label-only catalogs read-only and rejects malformed rules', async () => {
+    const catalog = { revision: 0, folders: [{ id: 'decisions', name: 'Decisions' }, { id: 'product', name: 'Product' }] };
+    upstream.state.teams = [{ ...TEAM, role: 'owner', projects: [], folder_catalog: catalog }];
+    const response = await fetch(url);
+    expect(response.status).toBe(200);
+    const result = await response.json() as { canEditFolders: boolean; catalog: { folders: { terms: string[] }[] } };
+    expect(result.canEditFolders).toBe(false);
+    expect(result.catalog.folders.every(f => f.terms.length === 0)).toBe(true);
+    upstream.state.teams = [{ ...TEAM, projects: [], folder_catalog: {
+      revision: 0, folders: [catalog.folders[0], { ...catalog.folders[1], terms: null }],
+    } }];
+    expect((await fetch(url)).status).toBe(502);
+  });
+
   it('labels retired team category keys gracefully while preserving the canonical key in project', async () => {
     const retiredKey = 'tb-0123456789abcdef-retired';
     upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: [retiredKey] }];

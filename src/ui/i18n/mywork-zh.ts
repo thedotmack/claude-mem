@@ -1329,6 +1329,8 @@ export const myworkZh: Record<string, string> = {
   "Comfortable": "舒适",
   'TeamBrain sharing': 'TeamBrain 共享',
   'What your team sees from this computer': '团队能从这台电脑看到的内容',
+  "Choose a workspace": "选择工作区",
+  "Discard unsaved changes and switch workspaces?": "要放弃未保存的更改并切换工作区吗？",
   'Choose what {team} sees from this computer. You can change this anytime.': '选择 {team} 能从这台电脑看到的内容。你可以随时更改。',
   'Folders': '文件夹',
   'All folders, including new ones': '所有文件夹，包括新建的',

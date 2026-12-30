@@ -1308,6 +1308,8 @@ export const myworkKo: Record<string, string> = {
   "Comfortable": "넉넉하게",
   'TeamBrain sharing': 'TeamBrain 공유',
   'What your team sees from this computer': '이 컴퓨터에서 팀이 보는 내용',
+  "Choose a workspace": "작업 공간 선택",
+  "Discard unsaved changes and switch workspaces?": "저장하지 않은 변경 사항을 버리고 작업 공간을 전환할까요?",
   'Choose what {team} sees from this computer. You can change this anytime.': '이 컴퓨터에서 {team}이(가) 볼 내용을 선택하세요. 언제든지 바꿀 수 있습니다.',
   'Folders': '폴더',
   'All folders, including new ones': '새 폴더를 포함한 모든 폴더',

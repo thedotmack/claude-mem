@@ -84,16 +84,17 @@ export interface TeamSharingContext {
   briefLeftOut: string[];
 }
 
+export type SharingTeam = { id: string; name: string };
+
 export type TeamSharing =
   | { configured: false }
   | {
     configured: true;
     /** False until this install has saved a choice about apps. */
     chosen: boolean;
-    catalog?: import('./team-folder-catalog.js').FolderCatalog;
-    canEditFolders?: boolean;
-    teamOptions?: { id: string; name: string }[];
-    team: { id: string; name: string };
+    team: SharingTeam;
+    /** Membership labels for the workspace picker, without other teams' sharing preferences. */
+    teams?: SharingTeam[];
     /** Keys of the folders this team gets; null is every folder, including new ones. */
     projects: string[] | null;
     folders: TeamSharingFolder[];
@@ -102,6 +103,8 @@ export type TeamSharing =
     context?: TeamSharingContext;
     /** Direct link to this team's workspace sharing screen on cmem.ai / teambrain.dev. */
     workspaceUrl?: string;
+    catalog?: import('./team-folder-catalog.js').FolderCatalog;
+    canEditFolders?: boolean;
   };
 
 export interface TeamSharingChange {
