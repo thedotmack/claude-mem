@@ -1,5 +1,5 @@
 
-import { fileTeamOutcomes } from '../../teambrain/automatic-filing.js';
+import { enqueueTeamOutcomes } from '../../teambrain/automatic-filing.js';
 import { logger } from '../../../utils/logger.js';
 import { hasStorableTitle } from '../../sqlite/observations/store.js';
 import { hasUnfinishedObservationBlock, parseAgentXml, type ParsedObservation, type ParsedSummary } from '../../../sdk/parser.js';
@@ -1517,15 +1517,6 @@ export async function processAgentResponse(
     insertedObservations.push(observation);
     insertedIds.push(observationId);
   });
-  // The original batch has committed and been confirmed. A denied or
-  // unavailable team never changes its outcome or starts another inference.
-  if (!session.isTransientRecovery && result.insertedObservationIds?.length) {
-    try {
-      await fileTeamOutcomes(dbManager, context.project, session.platformSource, claimedMessages, insertedObservations);
-    } catch {
-      logger.warn('DB', 'Could not file TeamBrain outcomes. Original observations were saved.');
-    }
-  }
   notifyGbrain({
     observations: insertedObservations,
     observationIds: insertedIds,
@@ -1560,6 +1551,13 @@ export async function processAgentResponse(
     worker,
     registeredMemorySessionId
   );
+
+  // The original batch has committed and been broadcast. File into TeamBrain
+  // asynchronously in a bounded background queue so slow/offline status checks
+  // never stall the observer response pipeline or SSE delivery.
+  if (!session.isTransientRecovery && result.insertedObservationIds?.length) {
+    enqueueTeamOutcomes(dbManager, context.project, session.platformSource, claimedMessages, insertedObservations);
+  }
 
   if (result.summaryId) {
     if (!session.isTransientRecovery) {
