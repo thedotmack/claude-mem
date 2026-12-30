@@ -3635,12 +3635,14 @@ export class SessionStore {
         // DISTINCT in each arm: the UNION merge sorts each arm's output, so
         // reduce it to distinct (source, target) pairs first instead of
         // sorting one row per merged observation or summary.
+        // `>= ''` is every stored target, as IS NOT NULL is, but SQLite can seek to it:
+        // most rows were never merged, and IS NOT NULL reads all of them.
         projectMerges: this.db.query<ProjectExclusionCatalog['projectMerges'][number], []>(`
           SELECT DISTINCT project AS source, merged_into_project AS target FROM observations
-          WHERE merged_into_project COLLATE NOCASE IS NOT NULL
+          WHERE merged_into_project COLLATE NOCASE >= ''
           UNION
           SELECT DISTINCT project, merged_into_project FROM session_summaries
-          WHERE merged_into_project COLLATE NOCASE IS NOT NULL
+          WHERE merged_into_project COLLATE NOCASE >= ''
         `).all(),
       }),
       projectsBySource: Object.fromEntries(

@@ -86,7 +86,7 @@ export function projectReadKeys(
 function mergeStamps(db: Database, table: 'observations' | 'session_summaries'): Array<{ source: string; target: string | null }> {
   return db.query<{ source: string; target: string | null }, []>(`
     WITH RECURSIVE targets(target) AS (
-      SELECT (SELECT merged_into_project FROM ${table} WHERE merged_into_project COLLATE NOCASE IS NOT NULL
+      SELECT (SELECT merged_into_project FROM ${table} WHERE merged_into_project COLLATE NOCASE >= ''
         ORDER BY merged_into_project COLLATE NOCASE LIMIT 1)
       UNION ALL
       SELECT (SELECT merged_into_project FROM ${table} WHERE merged_into_project COLLATE NOCASE > targets.target
