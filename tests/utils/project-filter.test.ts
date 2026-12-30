@@ -14,6 +14,27 @@ describe('Project Filter', () => {
       });
     });
 
+    describe('saved in settings.json as a JSON list', () => {
+      it('excludes what the comma-separated text excludes', () => {
+        for (const patterns of [['/tmp/secret', ' client-* '], ['/tmp/secret, client-*'], '/tmp/secret, client-*']) {
+          expect(isProjectExcluded('/tmp/secret', patterns)).toBe(true);
+          expect(isProjectExcluded('/work/client-a', patterns)).toBe(true);
+          expect(isProjectExcluded('/work/app', patterns)).toBe(false);
+        }
+      });
+
+      it('excludes a folder whose name was written as a number', () => {
+        expect(isProjectExcluded('/work/2024', [2024])).toBe(true);
+        expect(isProjectExcluded('/work/app', [2024])).toBe(false);
+      });
+
+      it('excludes nothing for a list without patterns or a missing setting', () => {
+        for (const patterns of [[], [''], [null], null, undefined]) {
+          expect(isProjectExcluded('/work/app', patterns)).toBe(false);
+        }
+      });
+    });
+
     describe('with Windows path casing', () => {
       it('excludes the same folder when the host reports another casing', () => {
         expect(isProjectExcluded('c:\\work\\secret', 'C:\\work\\secret')).toBe(true);

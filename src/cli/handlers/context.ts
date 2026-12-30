@@ -27,7 +27,7 @@ import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { isCompactionNoteEnabled } from '../../shared/compaction-note.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { ensureRepositoryWatcher } from '../../shared/repository-recall.js';
-import { isProjectExcluded } from '../../utils/project-filter.js';
+import { exclusionPatternText, isProjectExcluded } from '../../utils/project-filter.js';
 import { readStaleMarker } from '../../shared/oauth-token.js';
 import { clipUtf16 } from '../../shared/relayed-text.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
@@ -509,7 +509,7 @@ export function storedCatalogScope(
   settings: { CLAUDE_MEM_CONTEXT_PROJECTS?: string; CLAUDE_MEM_EXCLUDED_PROJECTS?: string },
   checkoutProjects: string[],
 ): string[] | null {
-  if (settings.CLAUDE_MEM_CONTEXT_PROJECTS !== 'all' || settings.CLAUDE_MEM_EXCLUDED_PROJECTS?.trim()) return null;
+  if (settings.CLAUDE_MEM_CONTEXT_PROJECTS !== 'all' || exclusionPatternText(settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return null;
   const stored = readContextProjectCatalog();
   return stored ? allProjectScope(stored, checkoutProjects) : null;
 }
@@ -549,7 +549,7 @@ export async function resolveSessionStartProjects(
     logger.debug('HOOK', 'CLAUDE_MEM_CONTEXT_PROJECTS=all is not supported in server runtime');
     return scope(checkoutProjects);
   }
-  const excludedPatterns = settings.CLAUDE_MEM_EXCLUDED_PROJECTS?.trim();
+  const excludedPatterns = exclusionPatternText(settings.CLAUDE_MEM_EXCLUDED_PROJECTS);
   const fallback = (timelineSkip: SessionStartTimelineSkip, detail: Record<string, unknown>): SessionStartProjectScope => {
     if (!excludedPatterns) {
       logger.debug('HOOK', 'Project catalog unavailable; SessionStart reads this checkout live', detail);

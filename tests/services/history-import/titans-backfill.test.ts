@@ -246,6 +246,17 @@ test('one failed window or receipt rolls back the whole turn', async () => {
   expect((await make().run({ apply: true }, no)).stored).toBe(1);
 });
 
+test('exclusions saved as a JSON list neither stop a run nor lose their folders', async () => {
+  add(1);
+  // Every read parses settings.json again, so the list is a new array each time.
+  const excluding = (...patterns: string[]) => make({
+    settings: () => ({ ...settings, CLAUDE_MEM_EXCLUDED_PROJECTS: [...patterns] as never }),
+  });
+  expect((await excluding('orchard').run({ apply: true }, no)).eligible).toBe(0);
+  expect(paid).toBe(0);
+  expect(await excluding('meadow').run({ apply: true }, no)).toMatchObject({ calls: 1, stored: 1, stopped: false });
+});
+
 test('an optional request limit reserves complete windows; cooldown, ill health and the off switch stop before any request; no retry', async () => {
   add(1, 'long', 'z'.repeat(9000)); add(2); add(3);
   for (const options of [{ apply: false, maxPaidSends: 1 }, { apply: true, maxPaidSends: 51 },
