@@ -726,15 +726,9 @@ async function runJoin(argv: string[]): Promise<number> {
     joinUpdates.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID = '';
   }
   const writeProblem = writeSettings(joinUpdates);
-  if (writeProblem) {
-    log.error(`${writeProblem}. ${team.name} counts you as a member, but this install did not save the connection; fix the file and run the join again.`);
-    return 1;
-  }
-  log.success(`Joined ${team.name}. Your memory stays private; you choose what the team sees.`);
-
   // An invite is also an install link on a new local worker computer, but never
   // fail or discard saved credentials on remote/server/autostart-off setups.
-  if (effective.CLAUDE_MEM_RUNTIME === 'worker' && !effective.CLAUDE_MEM_WORKER_URL.trim()) {
+  if (!writeProblem && effective.CLAUDE_MEM_RUNTIME === 'worker' && !effective.CLAUDE_MEM_WORKER_URL.trim()) {
     try {
       const { ensureTeamRuntime } = await import('./teambrain-install.js');
       await ensureTeamRuntime();
@@ -744,6 +738,11 @@ async function runJoin(argv: string[]): Promise<number> {
     }
   }
 
+  if (writeProblem) {
+    log.error(`${writeProblem}. ${team.name} counts you as a member, but this install did not save the connection; fix the file and run the join again.`);
+    return 1;
+  }
+  log.success(`Joined ${team.name}. Your memory stays private; you choose what the team sees.`);
   if (restartNeeded) await restartWorkerForSyncChange(true, log);
 
   // With a local API token on, the page opens only from a link that carries it, so ask here instead.
