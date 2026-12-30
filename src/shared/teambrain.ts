@@ -676,7 +676,10 @@ export function markTeamBrainDiscoveryNoticeShown(dataDir: string = paths.dataDi
 /** Older hosts can prove only what this reader sees on the latest page.
  * Observation time is neither the sync time nor the delivery time. */
 export async function fetchTeamActivity(
-  connection: TeamBrainConnection, teamId: string, timeoutMs: number,
+  connection: TeamBrainConnection,
+  teamId: string,
+  timeoutMs: number,
+  requireLegacyTeamHeader = false,
 ): Promise<TeamBrainResult<TeamActivity>> {
   const query = new URLSearchParams({ team_id: teamId });
   const result = await callTeamBrain(connection, {
@@ -688,21 +691,27 @@ export async function fetchTeamActivity(
     return { ok: true, value: { ...report.data, partial: false } };
   }
   if (result.status !== 404 || result.kind !== 'http_error') return result;
-  const page = await fetchTeamBrainMemories(connection, query, timeoutMs, true);
+  const page = await fetchTeamBrainMemories(connection, query, timeoutMs, requireLegacyTeamHeader);
   if (!page.ok) return page;
   const authors = new Map<string, ActivityMember>();
   for (const row of page.value.memories as JsonObject[]) {
     if (typeof row.authorId !== 'string') continue;
-    const name = teamProjectKey(row.project as string);
+    const memberId = row.authorId.trim().slice(0, 256);
+    if (!memberId) continue;
+    const rawName = teamProjectKey(row.project as string);
+    const name = rawName ? rawName.trim().slice(0, 256) : '';
     if (!name) continue;
-    const member: ActivityMember = authors.get(row.authorId) ?? {
-      memberId: row.authorId, name: row.author as string, syncEnabled: null,
+    const displayName = (typeof row.author === 'string' && row.author.trim()
+      ? row.author.trim()
+      : memberId).slice(0, 256);
+    const member: ActivityMember = authors.get(memberId) ?? {
+      memberId, name: displayName, syncEnabled: null,
       lastSyncAt: null, sharing: null, folders: [],
     };
     const folder = member.folders.find(f => f.name === name);
     if (folder) folder.count++;
     else member.folders.push({ name, count: 1, lastDeliveryAt: null });
-    authors.set(row.authorId, member);
+    authors.set(memberId, member);
   }
   const report = activitySchema.safeParse({ teamId, members: [...authors.values()] });
   return report.success ? { ok: true, value: { ...report.data, partial: true } } : scopeMismatch();

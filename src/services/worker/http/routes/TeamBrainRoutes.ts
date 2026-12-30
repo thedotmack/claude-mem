@@ -194,16 +194,25 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     if (!read) return;
     const status = await fetchTeamBrainStatus(read.connection, this.upstreamTimeoutMs, true);
     if (!read.finish(false)) return;
-    if (!status.ok) { res.sendStatus(502); return; }
+    if (!status.ok) { this.sendUpstreamFailure(res, 'status', status, read.bound); return; }
     const teams = status.value.filter(t => managesTeam(t.role)).map(({ id, name }) => ({ id, name }));
     if (!id.data) {
       if (read.finish(true)) res.json({ teams });
       return;
     }
     if (!teams.some(t => t.id === id.data)) { res.sendStatus(403); return; }
-    const result = await fetchTeamActivity(read.connection, id.data, this.upstreamTimeoutMs);
+    const result = await fetchTeamActivity(
+      read.connection,
+      id.data,
+      this.upstreamTimeoutMs,
+      status.scopedBrief === true,
+    );
     if (!read.finish(result.ok)) return;
-    if (!result.ok) { res.sendStatus(result.status === 403 ? 403 : 502); return; }
+    if (!result.ok) {
+      if (result.status === 403) { res.sendStatus(403); return; }
+      this.sendUpstreamFailure(res, 'activity', result, read.bound);
+      return;
+    }
     res.setHeader(TEAM_ID_HEADER, id.data);
     res.json(result.value);
   });
@@ -264,13 +273,13 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   }
 
   /** Native readers must see denials, even on a single-team brief. Preserve headerless tool behavior. */
-  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories', failure: TeamBrainFailure, bound = false): void {
+  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories' | 'activity', failure: TeamBrainFailure, bound = false): void {
     logger.warn('HTTP', `TeamBrain ${what} failed`, { kind: failure.kind, status: failure.status });
     if (failure.kind === 'scope_mismatch') {
       res.status(bound ? 403 : 502).json({ error: failure.reason });
       return;
     }
-    const preserveDenial = ['status', 'board', 'memories', 'scoped brief'].includes(what)
+    const preserveDenial = ['status', 'board', 'memories', 'scoped brief', 'activity'].includes(what)
       || (what === 'brief' && bound);
     const status = failure.kind === 'timeout' ? 504
       : failure.kind === 'not_a_member' ? (preserveDenial ? (failure.status ?? 404) : 404)

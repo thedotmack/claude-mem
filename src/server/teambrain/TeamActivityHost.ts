@@ -24,8 +24,11 @@ interface Snapshot {
   }>;
 }
 
-function latest(a: string | null, b: string | null) {
-  return !a || (b && Date.parse(b) > Date.parse(a)) ? b : a;
+function latest(a: string | null, b: string | null): string | null {
+  const ta = a ? Date.parse(a) : Number.NaN;
+  const tb = b ? Date.parse(b) : Number.NaN;
+  if (Number.isFinite(tb) && (!Number.isFinite(ta) || tb > ta)) return b;
+  return Number.isFinite(ta) ? a : null;
 }
 
 /** Mount behind the host's sync authentication. Resolve the current active
@@ -36,6 +39,7 @@ export function registerTeamActivity(app: Express, source: {
 }) {
   app.get('/api/teambrain/cli/activity', async (req, res, next) => {
     res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Vary', 'Authorization');
     try {
       const team = activityTeamId.safeParse(req.query.team_id);
       if (!team.success) return res.sendStatus(400);

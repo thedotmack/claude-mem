@@ -10,9 +10,10 @@ import type { TeamActivity } from '../../../../shared/team-activity.ts'
 
 type Team = { id: string; name: string }
 
-async function read(path: string, signal: AbortSignal) {
+async function read(path: string, signal: AbortSignal, expectedTeamId?: string) {
   const response = await fetch('/api/teambrain/activity' + path, { signal, cache: 'no-store', redirect: 'error' })
   if (!response.ok) throw new Error()
+  if (expectedTeamId && response.headers.get('X-CMEM-Team-Id') !== expectedTeamId) throw new Error()
   return response.json()
 }
 
@@ -58,31 +59,41 @@ function Report({ team }: { team: Team }) {
   const [attempt, refresh] = useState(0)
   useEffect(() => {
     let controller: AbortController | undefined
-    function reload() {
+    function reload(clearFirst: boolean) {
       controller?.abort()
-      setReport(undefined)
+      if (clearFirst || document.hidden) setReport(undefined)
       setFailed(false)
       if (document.hidden) return
       controller = new AbortController()
       const { signal } = controller
-      read('?team_id=' + encodeURIComponent(team.id), signal).then((data: TeamActivity) => {
+      read('?team_id=' + encodeURIComponent(team.id), signal, team.id).then((data: TeamActivity) => {
         if (data.teamId !== team.id || !Array.isArray(data.members)) throw new Error()
         if (!signal.aborted) setReport(data)
-      }).catch(() => { if (!signal.aborted) setFailed(true) })
+      }).catch(() => {
+        if (!signal.aborted) {
+          setReport(undefined)
+          setFailed(true)
+        }
+      })
     }
-    reload()
-    document.addEventListener('visibilitychange', reload)
-    const timer = setInterval(reload, 60_000)
+    const onVisibility = () => reload(true)
+    reload(true)
+    document.addEventListener('visibilitychange', onVisibility)
+    const timer = setInterval(() => reload(false), 60_000)
     return () => {
       controller?.abort()
       clearInterval(timer)
-      document.removeEventListener('visibilitychange', reload)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [team.id, attempt])
 
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
-  const stamp = (value: string | null) => value
-    ? <time dateTime={value} title={value}>{date.format(new Date(value))}</time> : t('Unknown')
+  const stamp = (value: string | null) => {
+    if (!value) return t('Unknown')
+    const parsed = new Date(value)
+    if (Number.isNaN(parsed.getTime())) return t('Unknown')
+    return <time dateTime={value} title={value}>{date.format(parsed)}</time>
+  }
   const flag = (value: boolean | null) => value === null ? t('Unknown')
     : <Badge variant={value ? 'default' : 'outline'}>{value ? t('On') : t('Off')}</Badge>
   const labels = [t('Name'), t('Cloud Sync'), t('Last sync'), t('Sharing'), t('Delivered to')]

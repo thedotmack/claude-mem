@@ -15,14 +15,21 @@ host.get('/api/teambrain/cli/status', (_, res) => res.json({ teams: [
   { id: 'south', name: 'South', role: 'member', projects: [], broadcasting: false },
 ] }));
 host.get('/api/teambrain/cli/activity', (_, res, next) => {
-  if (mode === 'old') return res.sendStatus(404);
+  if (mode === 'old' || mode === 'old-no-header' || mode === 'old-wrong-header') return res.sendStatus(404);
+  if (mode === 'unauth') return res.sendStatus(401);
   if (mode === 'wrong') return res.set(TEAM_ID_HEADER, 'south').json({ teamId, members: [] });
   next();
 });
-host.get('/api/teambrain/cli/memories', (_, res) => res.set(TEAM_ID_HEADER, teamId).json({
-  scopes: [], memories: [{ id: '1', authorId: 'a', author: 'Ana', project: 'engineering/web',
-    title: 'Private text', observedAt: later }],
-}));
+host.get('/api/teambrain/cli/memories', (_, res) => {
+  if (mode === 'old-wrong-header') res.set(TEAM_ID_HEADER, 'south');
+  else if (mode !== 'old-no-header') res.set(TEAM_ID_HEADER, teamId);
+  res.json({
+    scopes: [], memories: [
+      { id: '1', authorId: 'a', author: mode === 'old-no-header' ? '   ' : 'Ana', project: 'engineering/web',
+        title: 'Private text', observedAt: later },
+    ],
+  });
+});
 registerTeamActivity(host, {
   async activeSeat(req, id) {
     if (id !== teamId || req.get('Authorization') !== 'Bearer fixture') return null;
@@ -102,4 +109,21 @@ test('a legacy host returns only visible destinations with unknown telemetry', a
     memberId: 'a', name: 'Ana', sharing: null, syncEnabled: null, lastSyncAt: null,
     folders: [{ name: 'engineering', count: 1, lastDeliveryAt: null }],
   }] });
+});
+
+test('a legacy host without X-CMEM-Team-Id header or blank author still renders safely, while wrong team header fails closed', async () => {
+  mode = 'old-no-header';
+  const res = await read();
+  expect(res.ok).toBe(true);
+  expect(await res.json()).toEqual({ teamId, partial: true, members: [{
+    memberId: 'a', name: 'a', sharing: null, syncEnabled: null, lastSyncAt: null,
+    folders: [{ name: 'engineering', count: 1, lastDeliveryAt: null }],
+  }] });
+  mode = 'old-wrong-header';
+  expect((await read()).ok).toBe(false);
+});
+
+test('upstream 401 auth failure is preserved instead of flattened to 502', async () => {
+  mode = 'unauth';
+  expect((await read()).status).toBe(401);
 });
