@@ -15,8 +15,8 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { connectedAgentRows, isAgentGrantList, type AgentConnections } from './connected-agents.js';
 import { paths } from './paths.js';
+import { connectedAgentRows, isAgentGrantList, type AgentConnections } from './connected-agents.js';
 import { readCappedBodyText, ResponseBodyTooLargeError } from './capped-error-body.js';
 import { MAX_SYNC_RESPONSE_BYTES } from '../services/sync/http-body.js';
 import { clipUtf16, relayedBlock, relayedLine } from './relayed-text.js';
@@ -160,14 +160,14 @@ export interface TeamBrainSearch {
 }
 
 export interface TeamBrainMembership extends TeamBrainTeamRef {
-  /** Only requested for the owner's local sharing page. Never part of ordinary status or brief reads. */
-  connectedAgents?: AgentConnections;
   role: string;
   broadcasting: boolean;
   /** null shares every project, including ones started later. */
   projects: string[] | null;
   seatsUsed: number | null;
   seatLimit: number | null;
+  /** Only requested for the owner's local sharing page. Never part of ordinary status or brief reads. */
+  connectedAgents?: AgentConnections;
 }
 
 export type TeamBoardValue = string | number | boolean | null;

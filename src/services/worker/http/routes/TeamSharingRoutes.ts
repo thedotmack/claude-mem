@@ -12,7 +12,7 @@ import {
 import { folderContextOf, saveFolderContext } from '../../../../shared/folder-context.js';
 import type { SettingsDefaults } from '../../../../shared/SettingsDefaultsManager.js';
 import {
-  fetchTeamBrainStatus, singleSegmentProjects, teamBrainConnection, teamProjectFolderKey, teamProjectKey, updateTeamBrainMembership,
+  fetchTeamBrainStatus as readTeamStatus, singleSegmentProjects, teamBrainConnection, teamProjectFolderKey, teamProjectKey, updateTeamBrainMembership,
   type TeamBrainConnection, type TeamBrainFailure, type TeamBrainMembership, type TeamBrainSettings,
 } from '../../../../shared/teambrain.js';
 import { connectedApps, type ConnectedApp, type LocalTeamWork } from '../../../teambrain/connected-apps.js';
@@ -29,6 +29,11 @@ const changeSchema = z.object({
 }).strict();
 
 const NOTHING_CHOSEN: TeamApps = { version: 1, teams: [], projects: [], checkedAt: 0, apps: {}, asks: {} };
+
+// Only the signed-in owner's sharing page requests connection grants.
+function fetchTeamBrainStatus(connection: TeamBrainConnection, timeoutMs: number, bound = false) {
+  return readTeamStatus(connection, timeoutMs, bound, { includeConnections: true });
+}
 
 /** The one place that decides which folders and apps a TeamBrain gets: the page and the CLI both use it. */
 export class TeamSharingRoutes extends BaseRouteHandler {
@@ -138,7 +143,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
   }
 
   private async findTeam(res: Response, connection: TeamBrainConnection, requestedId?: string) {
-    const status = await fetchTeamBrainStatus(connection, this.timeoutMs, false, { includeConnections: true });
+    const status = await fetchTeamBrainStatus(connection, this.timeoutMs);
     if (!status.ok) { this.refuse(res, status); return null; }
     const current = teamBrainConnection(this.readSettings());
     if (!current || connection.syncUserId !== current.syncUserId || connection.teambrainUrl !== current.teambrainUrl
