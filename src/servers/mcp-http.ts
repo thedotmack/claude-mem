@@ -39,7 +39,9 @@ import { isLocalhost } from '../server/middleware/request-auth-helpers.js';
 import { isOwnPageOrigin, type WorkerOriginPolicy } from '../services/worker/http/origin-policy.js';
 import { extractLocalApiToken, safeEqualSecret } from '../shared/local-api-token.js';
 import { logger } from '../utils/logger.js';
-import { MAX_MCP_ROOTS_ATTEMPTS, MCP_ROOTS_TIMEOUT_MS, normalizeCwd, resolveMcpProjectCwd } from './mcp-project-cwd.js';
+import {
+  cwdFromRoots, MAX_MCP_ROOTS_ATTEMPTS, MCP_ROOTS_TIMEOUT_MS, normalizeCwd, resolveMcpProjectCwd,
+} from './mcp-project-cwd.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from '../shared/worker-http-limits.js';
 export { cwdFromRoots, normalizeCwd } from './mcp-project-cwd.js';
 
@@ -292,6 +294,7 @@ export async function startMcpHttpServer(options: StartMcpHttpOptions): Promise<
     pluginRoot: options.pluginRoot,
   });
   const defaultCwd = defaultCwdResolution.cwd;
+  const defaultCwdSource: CwdSource = defaultCwdResolution.source === 'pwd' ? 'pwd' : 'default';
   if (defaultCwdResolution.source === 'pwd') {
     logger.info('SYSTEM', 'MCP HTTP working directory resolved from PWD because process.cwd() is inside the plugin root');
   }
@@ -316,18 +319,17 @@ export async function startMcpHttpServer(options: StartMcpHttpOptions): Promise<
     try {
       const { roots } = await session.server.listRoots(undefined, { timeout: MCP_ROOTS_TIMEOUT_MS });
       if (revision !== session.rootsRevision) return;
-      const resolution = resolveMcpProjectCwd({
-        roots,
-        fallbackCwd: session.cwd,
-        pwd: process.env.PWD,
-        pluginRoot: options.pluginRoot,
-      });
-      session.rootsStale = false;
       // The header may have arrived while we waited for the client's answer.
-      if ((session.cwdSource as CwdSource) !== 'header' && (resolution.source === 'roots' || resolution.source === 'pwd')) {
-        session.cwd = resolution.cwd;
-        session.cwdSource = resolution.source;
-        logger.info('SYSTEM', `MCP HTTP working directory resolved from ${resolution.source}`);
+      if ((session.cwdSource as CwdSource) === 'header') return;
+      const rootsCwd = cwdFromRoots(roots);
+      const nextCwd = rootsCwd ?? defaultCwd;
+      const nextSource: CwdSource = rootsCwd ? 'roots' : defaultCwdSource;
+      session.rootsStale = false;
+      const changed = session.cwd !== nextCwd || session.cwdSource !== nextSource;
+      session.cwd = nextCwd;
+      session.cwdSource = nextSource;
+      if (changed) {
+        logger.info('SYSTEM', `MCP HTTP working directory resolved from ${nextSource}`);
       }
     } catch (error) {
       if (revision !== session.rootsRevision) return;
@@ -366,7 +368,7 @@ export async function startMcpHttpServer(options: StartMcpHttpOptions): Promise<
   const createSession = (req: IncomingMessage): Session => {
     const session = {
       cwd: defaultCwd,
-      cwdSource: (defaultCwdResolution.source === 'pwd' ? 'pwd' : 'default') as CwdSource,
+      cwdSource: defaultCwdSource,
       lastSeen: Date.now(),
       rootsAttempts: 0,
       rootsStale: false,

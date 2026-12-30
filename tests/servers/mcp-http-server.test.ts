@@ -84,6 +84,24 @@ async function connect(
   return client;
 }
 
+async function connectRoots(listRoots: () => Promise<{ roots: Array<{ uri: string }> }>) {
+  let sseReady!: () => void;
+  const sseOpened = new Promise<void>((r) => { sseReady = r; });
+  const client = new Client({ name: 't', version: '0' }, { capabilities: { roots: { listChanged: true } } });
+  client.setRequestHandler(ListRootsRequestSchema, listRoots);
+  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${open.port}/mcp`), {
+    fetch: async (url, init) => {
+      const res = await fetch(url, init);
+      if (init?.method === 'GET') sseReady();
+      return res;
+    },
+  });
+  await client.connect(transport);
+  clients.push(client);
+  await sseOpened;
+  return { client, sessionId: transport.sessionId! };
+}
+
 async function whoami(client: Client): Promise<string> {
   const result = await client.callTool({ name: 'whoami', arguments: {} });
   return (result.content as Array<{ text: string }>)[0].text;
@@ -386,5 +404,69 @@ describe('mcp http server', () => {
 
     expect(racing.sessionCount()).toBe(0);
     expect(closed).toBe(1);
+  });
+
+  it('reverts to the default cwd when roots clear, and picks up a new root later', async () => {
+    let roots = [{ uri: pathToFileURL(projectA).href }];
+    const { client } = await connectRoots(async () => ({ roots }));
+    expect(await whoami(client)).toBe(resolve(projectA));
+    roots = [];
+    await client.sendRootsListChanged();
+    expect(await whoami(client)).toBe(resolve(process.cwd()));
+    roots = [{ uri: pathToFileURL(projectB).href }];
+    await client.sendRootsListChanged();
+    expect(await whoami(client)).toBe(resolve(projectB));
+  });
+
+  it('reverts to the default cwd when the reported root directory is deleted', async () => {
+    const ephemeral = join(temp, 'ephemeral-root');
+    mkdirSync(ephemeral);
+    const uri = pathToFileURL(ephemeral).href;
+    const { client } = await connectRoots(async () => ({ roots: [{ uri }] }));
+    expect(await whoami(client)).toBe(resolve(ephemeral));
+    rmSync(ephemeral, { recursive: true, force: true });
+    await client.sendRootsListChanged();
+    expect(await whoami(client)).toBe(resolve(process.cwd()));
+  });
+
+  it('keeps the last good root when a subsequent roots/list request fails', async () => {
+    let fail = false;
+    const { client } = await connectRoots(async () => {
+      if (fail) throw new Error('roots unavailable');
+      return { roots: [{ uri: pathToFileURL(projectA).href }] };
+    });
+    expect(await whoami(client)).toBe(resolve(projectA));
+    fail = true;
+    await client.sendRootsListChanged();
+    expect(await whoami(client)).toBe(resolve(projectA));
+  });
+
+  it('does not let an in-flight empty roots/list overwrite a concurrent cwd header', async () => {
+    let markRequested!: () => void;
+    let releaseEmpty!: () => void;
+    const requested = new Promise<void>((r) => { markRequested = r; });
+    const emptyGate = new Promise<void>((r) => { releaseEmpty = r; });
+    let calls = 0;
+    const { client, sessionId } = await connectRoots(async () => {
+      if (++calls === 1) return { roots: [{ uri: pathToFileURL(projectA).href }] };
+      markRequested();
+      await emptyGate;
+      return { roots: [] };
+    });
+    expect(await whoami(client)).toBe(resolve(projectA));
+    await client.sendRootsListChanged();
+    const pendingCall = whoami(client);
+    await requested;
+    try {
+      const res = await raw(open, {
+        headers: { 'Mcp-Session-Id': sessionId, [CWD_HEADER]: projectB },
+        body: { jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'whoami', arguments: {} } },
+      });
+      expect(parseRpc(res.body).result.content[0].text).toBe(resolve(projectB));
+    } finally {
+      releaseEmpty();
+    }
+    expect(await pendingCall).toBe(resolve(projectB));
+    expect(await whoami(client)).toBe(resolve(projectB));
   });
 });
