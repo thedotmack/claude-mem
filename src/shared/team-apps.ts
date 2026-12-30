@@ -39,6 +39,10 @@ const teamAppsSchema = z.object({
   byTeam: z.record(z.string(), teamAppChoicesSchema).optional(),
   /** Per-team shared projects so multi-team holds check every sharing team covering a folder. */
   teamProjects: z.record(z.string(), z.array(z.string()).nullable()).optional(),
+  /** Only approved category setup can enroll a source. Ordinary project names never opt in. */
+  categoryEnrollment: z.record(z.string(), z.object({
+    user: z.string(), origin: z.string(), name: z.string(), since: z.number(),
+  })).optional(),
   /** Apps used in a shared folder with no choice yet. `told` once the person was asked. */
   asks: z.record(z.string(), z.object({ label: z.string(), project: z.string(), told: z.boolean() })),
 });

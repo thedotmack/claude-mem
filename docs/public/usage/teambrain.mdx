@@ -22,15 +22,14 @@ With an invitation, run:
 npx claude-mem teambrain join '<invite-link>'
 ```
 
-Device approval sets up Decisions, Product, Engineering, Customers, Growth
-and Operations for your team. Each folder key includes a team identifier.
+Device approval sets up your team’s folders. The starting set is Decisions,
+Product, Engineering, Customers, Growth and Operations. Each folder key includes a team identifier.
 Use `--no-share` to skip setup or `--share api,web` to choose projects.
 Existing shares and stops saved here are respected. On a new computer use
 `--no-share` to keep sharing off.
 
-Worker agents following the `save_memory` instructions file short outcomes
-for clearly identified team work. The worker checks the destination before
-saving. No history, local checkouts or connected apps are selected by default.
+No history, local checkouts or connected apps are selected by default.
+Use **TeamBrain sharing** to change or stop sharing.
 
 Already joined with sharing off? Find your ID with `npx claude-mem teambrain status`,
 then run `npx claude-mem teambrain share --defaults --team <id>`.

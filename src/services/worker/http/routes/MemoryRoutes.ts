@@ -1,4 +1,3 @@
-import { categoryEnabled, isTeamCategory } from '../../../../shared/team-categories.js';
 import { posix, win32 } from 'node:path';
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
@@ -103,12 +102,6 @@ export class MemoryRoutes extends BaseRouteHandler {
         res.status(400).json({ error: 'Shorten the project name or note before saving.' });
         return;
       }
-    }
-    const project = input.project?.trim() || rawProject;
-    if (isTeamCategory(project) && !await categoryEnabled(project, () =>
-      SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }))) {
-      res.status(409).json({ error: 'Team folder access changed or could not be verified. No note saved.' });
-      return;
     }
     const result = saveMemory(this.dbManager, this.defaultProject, input);
     logger.debug('HTTP', 'Explicit memory request completed', { id: result.id });

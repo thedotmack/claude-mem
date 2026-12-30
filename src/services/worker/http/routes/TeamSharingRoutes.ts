@@ -95,11 +95,22 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       }
       const { team, teams } = found;
       const answered = before?.teams.includes(team.id) || Object.hasOwn(before?.byTeam ?? {}, team.id);
+      const projects = teamCategories(connection.teambrainUrl, team);
+      const attach = team.broadcasting && team.projects?.some(key => projects.includes(key));
+      if (attach && !before?.categoryEnrollment?.[team.id]) {
+        // A second computer needs the local app hold too. Preserve the hosted subset.
+        const next = withMemberships(before ?? NOTHING_CHOSEN, teams);
+        next.byTeam = { ...next.byTeam, [team.id]: next.byTeam?.[team.id] ?? {} };
+        next.teamProjects = Object.fromEntries(teams.filter(t => t.broadcasting).map(t => [t.id, t.projects]));
+        this.enroll(next, connection, team);
+        writeTeamApps(next);
+        res.json(this.describe(team, next, work, connection));
+        return;
+      }
       if (team.broadcasting || team.projects?.length || (request.defaults === 'join' && answered)) {
         res.json(this.describe(team, before, work, connection));
         return;
       }
-      const projects = teamCategories(connection.teambrainUrl, team);
       if (teams.some(other => other.broadcasting && projects.some(key => isTeamProject(other.projects, key)))) {
         res.status(409).json({ error: 'Another team would receive these folders. Review sharing first.' });
         return;
@@ -155,6 +166,8 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     if (keep) writeTeamApps(during);
     const result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects: change.projects }, this.timeoutMs);
     if (result.ok) {
+      if (defaults) this.enroll(after, connection, team);
+      if (!broadcasting && after.categoryEnrollment) delete after.categoryEnrollment[team.id];
       if (keep) writeTeamApps(withAsksSince(after));
       // Which folders get context is this computer's own choice, saved once the team has the folders.
       const context = change.context ? this.saveContext(change.context) : { ok: true as const };
@@ -172,6 +185,12 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       else clearTeamApps();
     }
     this.refuse(res, result);
+  }
+
+  private enroll(apps: TeamApps, connection: TeamBrainConnection, team: TeamBrainMembership) {
+    apps.categoryEnrollment = { ...apps.categoryEnrollment, [team.id]: {
+      user: connection.syncUserId, origin: connection.teambrainUrl, name: team.name, since: Date.now(),
+    } };
   }
 
   private async findTeam(res: Response, connection: TeamBrainConnection, requestedId?: string, bound = false) {

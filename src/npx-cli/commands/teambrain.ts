@@ -649,7 +649,7 @@ async function runJoin(argv: string[]): Promise<number> {
     return 1;
   }
   if (!shareFlags.choice && !parsed.values['no-share']) {
-    log.info('Approval starts sharing new organization work in six team folders. Connected apps and history stay out. To skip setup, cancel and run again with --no-share.');
+    log.info('Approval starts sharing new organization work in team folders. Connected apps and history stay out. To skip setup, cancel and run again with --no-share.');
   }
   log.info(`Sign in, then approve this device on the page to join the team: ${pairing.authorizationUrl}`);
   noteDeviceCode(pairing, 'Approving this device on the page, which names the team, joins it.');
