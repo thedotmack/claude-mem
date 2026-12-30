@@ -593,13 +593,14 @@ async function postExpectingOk(
 /** POST /api/teambrain/cli/membership: start, change or stop sharing projects with a team. */
 export function updateTeamBrainMembership(
   connection: TeamBrainConnection,
-  change: { teamId: string; broadcasting: boolean; projects: string[] | null },
+  change: { teamId: string; broadcasting: boolean; projects: string[] | null; followFolders?: boolean },
   timeoutMs: number,
 ): Promise<TeamBrainResult<null>> {
   return postExpectingOk(connection, '/api/teambrain/cli/membership', 'membership', {
     team_id: change.teamId,
     broadcasting: change.broadcasting,
     projects: change.projects,
+    ...(change.followFolders ? { follow_folders: true } : {}),
   }, timeoutMs);
 }
 

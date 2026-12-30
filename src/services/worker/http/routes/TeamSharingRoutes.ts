@@ -164,7 +164,10 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     };
     during.heldSince = cutoff(during, duringTeamChoices);
     if (keep) writeTeamApps(during);
-    const result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects: change.projects }, this.timeoutMs);
+    const result = await updateTeamBrainMembership(connection, {
+      teamId: team.id, broadcasting, projects: change.projects,
+      followFolders: defaults && 'folderCatalog' in found.team,
+    }, this.timeoutMs);
     if (result.ok) {
       if (defaults) this.enroll(after, connection, team);
       if (!broadcasting && after.categoryEnrollment) delete after.categoryEnrollment[team.id];
