@@ -66,6 +66,12 @@ describe('logs page: reading the log text', () => {
     expect(new Set(twice.map(line => line.key)).size).toBe(2);
   });
 
+  it('keeps a numbered repeat distinct from a message ending in #1', () => {
+    const entry = record('18:00:00.000', 'INFO', 'DB', 'step');
+    const lines = parseLogText([entry, entry, `${entry}#1`].join('\n'));
+    expect(new Set(lines.map(line => line.key)).size).toBe(lines.length);
+  });
+
   it('counts entries per level over every loaded line, not the stack lines under them and not only the shown ones', () => {
     expect(countLevels(parseLogText(TEXT))).toEqual({ DEBUG: 1, INFO: 1, WARN: 1, ERROR: 1 });
   });
