@@ -244,8 +244,10 @@ describe('what an agent gets from the how-to graph', () => {
 
   it('shows the steps under a job by use, pinned first, and when lines must go the least used go first', async () => {
     const nodes = ['a', 'b', 'c', 'd'].map(step => `trip/${step}`);
-    markTopOfMind(store, { kind: 'how', node: 'trip', text: 'plan a trip' });
-    for (const node of nodes) markTopOfMind(store, { kind: 'how', node, parent: 'trip', text: `${node} step` });
+    // All marked in one moment: two that nobody used then go by key, not by which was written a millisecond later.
+    const yesterday = Date.now() - 86_400_000;
+    markTopOfMind(store, { kind: 'how', node: 'trip', text: 'plan a trip' }, yesterday);
+    for (const node of nodes) markTopOfMind(store, { kind: 'how', node, parent: 'trip', text: `${node} step` }, yesterday);
     markTopOfMind(store, { kind: 'how', node: 'trip/c', text: 'trip/c step' });
     const pinned = await (await post('/api/top-of-mind/mark', { kind: 'how', node: 'trip/d', pinned: true, format: 'text' })).text();
     expect(pinned).toStartWith('Now always kept up: [how] trip/d step');
