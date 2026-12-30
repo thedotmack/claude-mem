@@ -26,6 +26,7 @@ import {
   ServerClientError,
   isServerClientError,
 } from '../../src/services/hooks/server-client.js';
+import { _resetRedactionConfigCache } from '../../src/utils/redaction.js';
 
 interface CapturedRequest {
   url: string;
@@ -307,5 +308,37 @@ describe('ServerClient', () => {
     });
     expect(JSON.stringify(sessionBody)).not.toContain('hunter2');
     expect(sessionBody.metadata).toEqual({ project: 'demo', prompt: 'fix the bug' });
+  });
+
+  it('sanitizes addObservation payloads and rejects private-only content before HTTP', async () => {
+    const prev = process.env.CLAUDE_MEM_REDACT_ENABLED;
+    process.env.CLAUDE_MEM_REDACT_ENABLED = 'true';
+    _resetRedactionConfigCache();
+    try {
+      installFetch(async () => new Response(JSON.stringify({ memory: { id: 'm1' } }), { status: 201 }));
+      const c = new ServerClient({ serverBaseUrl: 'http://x', apiKey: 'k' });
+      const priv = '<private>x</private>';
+      expect(c.buildAddObservationPayload({ projectId: 'p', content: priv }).content).toBe('');
+      const err = await c.addObservation({ projectId: 'p', content: `  ${priv}  ` }).catch(e => e);
+      expect([err instanceof Error, isServerClientError(err), captured.length]).toEqual([true, false, 0]);
+      const tok = `ghp_${'A'.repeat(36)}`;
+      const clean = { title: '  clean  ', n: 3, ok: true, v: null, a: ['x'] };
+      expect(c.buildAddObservationPayload({ projectId: 'p', content: '  keep  ', platformSource: null,
+        metadata: clean })).toEqual({ projectId: 'p', kind: 'manual', content: '  keep  ',
+        title: '  clean  ', platformSource: null, metadata: clean });
+      const input = { projectId: 'p', platformSource: 'Claude Code', content: `note ${priv} ${tok}`,
+        metadata: { title: priv, tok } };
+      await c.addObservation(input);
+      expect(captured[0]?.body).toEqual({ projectId: 'p', kind: 'manual', platformSource: 'claude',
+        content: "note  <redacted type='github_pat'/>",
+        metadata: { title: '', tok: "<redacted type='github_pat'/>" } });
+      expect(input.metadata).toEqual({ title: priv, tok });
+      expect(c.buildAddObservationPayload({ projectId: 'p', content: 'ok',
+        metadata: { title: `T ${priv} ${tok}` } }).title).toBe("T  <redacted type='github_pat'/>");
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDE_MEM_REDACT_ENABLED;
+      else process.env.CLAUDE_MEM_REDACT_ENABLED = prev;
+      _resetRedactionConfigCache();
+    }
   });
 });

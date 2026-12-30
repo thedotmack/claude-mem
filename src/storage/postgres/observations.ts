@@ -12,6 +12,8 @@ import {
   toJsonObject
 } from './utils.js';
 import { normalizePlatformSourceOrNull } from '../../shared/platform-source.js';
+import { stripMemoryTagsFromJsonStrings } from '../../utils/tag-stripping.js';
+import { redactJsonStrings } from '../../utils/redaction.js';
 import { LIKE_METACHARACTER, serverSearchTokens, UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 import { RRF_K } from '../../shared/reciprocal-rank-fusion.js';
 import { bm25Order, usesBm25Index } from './schema.js';
@@ -293,9 +295,9 @@ export class PostgresObservationRepository {
         input.teamId,
         input.serverSessionId ?? null,
         input.kind ?? 'observation',
-        input.content,
+        redactJsonStrings(stripMemoryTagsFromJsonStrings(input.content)),
         input.generationKey ?? null,
-        JSON.stringify(input.metadata ?? {}),
+        JSON.stringify(redactJsonStrings(stripMemoryTagsFromJsonStrings(input.metadata ?? {}))),
         input.embedding == null ? null : JSON.stringify(input.embedding),
         input.createdByJobId ?? null
       ]
