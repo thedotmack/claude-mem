@@ -290,7 +290,60 @@ function parseJsonBody(raw: string, context: { host: string; status: number }): 
 }
 
 /**
- * One authenticated request to the TeamBrain API. The timer covers the body
+ * A stalled connection can outlast the entire SessionStart budget. Give a stalled
+ * read one more chance after 70% of the wait, without discarding a slow but
+ * healthy first response. Both requests and the winning body share one deadline.
+ * Only these read-only endpoints qualify, including search despite its POST.
+ */
+async function fetchTeamBrainResponse(
+  url: URL, init: RequestInit, deadline: AbortSignal, timeoutMs: number,
+): Promise<Response> {
+  const read = init.method === 'GET'
+    ? url.pathname === '/api/teambrain/brief' || url.pathname === '/api/teambrain/cli/status'
+    : init.method === 'POST' && url.pathname === '/api/teambrain/search';
+  if (!read) return fetch(url, { ...init, signal: deadline });
+
+  const attempt = () => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([deadline, controller.signal]);
+    const result = fetch(url, { ...init, signal }).then(
+      response => ({ controller, response }),
+      (error: unknown) => ({ controller, error }),
+    );
+    return { controller, result };
+  };
+  const first = attempt();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const slow = new Promise<null>(resolve => {
+    timer = setTimeout(() => resolve(null), timeoutMs * 0.7);
+  });
+  const early = await Promise.race([first.result, slow]);
+  clearTimeout(timer);
+  const transient = (response: Response) =>
+    [500, 502, 503, 504].includes(response.status) && !response.headers.has('retry-after');
+  if (early) {
+    if ('error' in early) throw early.error;
+    if (!transient(early.response) || deadline.aborted) return early.response;
+    first.controller.abort();
+    return fetch(url, { ...init, signal: deadline });
+  }
+
+  deadline.throwIfAborted();
+  const second = attempt();
+  const winner = await Promise.race([first.result, second.result]);
+  const other = winner.controller === first.controller ? second : first;
+  if ('response' in winner && !transient(winner.response)) {
+    other.controller.abort();
+    return winner.response;
+  }
+  winner.controller.abort();
+  const remaining = await other.result;
+  if ('error' in remaining) throw remaining.error;
+  return remaining.response;
+}
+
+/**
+ * An authenticated call to the TeamBrain API. The timer covers the body
  * too, so a server that stalls mid-answer is a timeout, not a hang. Redirects
  * are not followed: the bearer token goes to the configured host only.
  */
@@ -320,7 +373,6 @@ async function callTeamBrain(
     },
     ...(request.body ? { body: JSON.stringify(request.body) } : {}),
     redirect: 'manual',
-    signal: controller.signal,
   };
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let status: number | null = null;
@@ -328,7 +380,7 @@ async function callTeamBrain(
   let headers: Headers;
   let raw: string;
   try {
-    const response = await fetch(url, init);
+    const response = await fetchTeamBrainResponse(url, init, controller.signal, timeoutMs);
     ({ status, ok, headers } = response);
     raw = await readCappedBodyText(response, MAX_TEAM_BRAIN_RESPONSE_BYTES);
   } catch (error: unknown) {

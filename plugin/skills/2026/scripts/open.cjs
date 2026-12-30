@@ -46,6 +46,9 @@ function findBun() {
     join(homedir(), '.bun', 'bin', name),
     ...(!windows ? ['/usr/local/bin/bun', '/opt/homebrew/bin/bun', '/home/linuxbrew/.linuxbrew/bin/bun'] : []),
     ...viaPath(name),
+    // `npm install -g bun` puts only a .cmd shim on PATH. Run the executable
+    // behind it: a shim would need a shell.
+    ...(windows ? viaPath(join('node_modules', 'bun', 'bin', name)) : []),
   ]);
 }
 

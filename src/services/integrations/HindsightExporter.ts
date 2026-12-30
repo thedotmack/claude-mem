@@ -114,10 +114,13 @@ export function normalizeHindsightBankId(value: string): string | null {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw) ? raw : null;
 }
 
-/** Tag values share the same conservative shape as bank ids, minus the leading digit rule. */
+/**
+ * Tags travel in the JSON body, not the URL path, so letters of any script are
+ * kept: dropping them would give every project with a non-Latin name one tag.
+ */
 function tagValue(value: string): string {
-  const cleaned = value.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+/, '').slice(0, 100);
-  return cleaned || 'unknown';
+  const cleaned = value.normalize('NFC').trim().replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '-').replace(/^[-.]+/, '');
+  return retainTextHeadTail(cleaned, 100, 0).head || 'unknown';
 }
 
 export function hindsightDocumentId(sourceId: string, observationId: number): string {

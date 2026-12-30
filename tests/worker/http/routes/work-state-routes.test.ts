@@ -20,6 +20,7 @@ import { getProjectContext } from '../../../../src/utils/project-name.js';
 import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
 import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
 import { logger } from '../../../../src/utils/logger.js';
+import { _resetRedactionConfigCache } from '../../../../src/utils/redaction.js';
 
 let server: Server | undefined;
 let port = 0;
@@ -815,5 +816,59 @@ describe('WorkStateRoutes cloud sync', () => {
     expect(response.status).toBe(400);
     expect(store.getWorkStateEntries([project])).toEqual([]);
     expect((await write({ cwd: checkout, list: 'release', fields: { ratio: 0.5, count: 9007199254740991 } })).status).toBe(200);
+  });
+});
+
+describe('WorkStateRoutes secret redaction', () => {
+  // Built at runtime so secret scanners do not flag this file.
+  const key = `sk-ant-${'a1B2'.repeat(10)}`;
+  const marker = "<redacted type='anthropic_key'/>";
+  let previous: string | undefined;
+
+  beforeEach(() => {
+    previous = process.env.CLAUDE_MEM_REDACT_ENABLED;
+    process.env.CLAUDE_MEM_REDACT_ENABLED = 'true';
+    _resetRedactionConfigCache();
+  });
+  afterEach(() => {
+    if (previous === undefined) delete process.env.CLAUDE_MEM_REDACT_ENABLED;
+    else process.env.CLAUDE_MEM_REDACT_ENABLED = previous;
+    _resetRedactionConfigCache();
+  });
+
+  it('stores and shows a marker instead of a secret, and keeps the other fields', async () => {
+    const response = await write({
+      cwd: checkout, list: 'deploy',
+      fields: { task: 'Rotate the key', status: 'doing', note: `old key is ${key}`, tries: 2, blocked: false },
+    });
+
+    expect(await response.text()).not.toContain(key);
+    expect(store.getWorkStateEntries([project]).map(entry => entry.fields)).toEqual([
+      { task: 'Rotate the key', status: 'doing', note: `old key is ${marker}`, tries: 2, blocked: false },
+    ]);
+  });
+
+  it('closes a task whose name held a secret, by the name as first written or as shown', async () => {
+    for (const [list, name] of [['written', `Revoke ${key}`], ['shown', `Revoke ${marker}`]] as const) {
+      await write({ cwd: checkout, list, fields: { task: `Revoke ${key}`, status: 'todo' } });
+      const response = await write({ cwd: checkout, list, fields: { task: name, status: 'done' } });
+      expect(await response.text()).toBe(`Saved to "${list}" in ${project}. Nothing in it is open now.`);
+    }
+  });
+
+  it('never hands the secret to a configured write guard', async () => {
+    guard(`
+      const input = require('node:fs').readFileSync(0, 'utf8');
+      console.log(JSON.stringify({ allowed: !input.includes(${JSON.stringify(key)}), reason: 'saw the secret' }));
+    `);
+    const response = await write({ cwd: checkout, list: 'guarded', fields: { task: 'Rotate', status: 'todo', note: key } });
+    expect(response.status).toBe(200);
+  });
+
+  it('keeps the text as sent when redaction is off', async () => {
+    process.env.CLAUDE_MEM_REDACT_ENABLED = 'false';
+    _resetRedactionConfigCache();
+    await write({ cwd: checkout, list: 'deploy', fields: { note: key } });
+    expect(store.getWorkStateEntries([project])[0].fields).toEqual({ note: key });
   });
 });

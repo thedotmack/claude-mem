@@ -404,7 +404,7 @@ export function AgentChatSession({
           turnPolicy: activeTurn(agent.view) !== undefined ? "steer" : undefined,
           clientContext: createConnectionClientContext(
             enabledConnections,
-            setupStatus.connectionsAvailable,
+            setupStatus,
           ),
         });
       } catch (error) {
@@ -427,7 +427,7 @@ export function AgentChatSession({
       prepareSend,
       requestSignIn,
       setLocalPendingUserMessage,
-      setupStatus.connectionsAvailable,
+      setupStatus,
       persist,
       storageMode,
       onPendingUserMessageSettled,
@@ -768,6 +768,7 @@ function usePendingUserMessage() {
 }
 
 const CONNECTION_LABELS = {
+  atomicmail: "Atomic Mail",
   linear: "Linear",
   notion: "Notion",
   sentry: "Sentry",
@@ -775,13 +776,15 @@ const CONNECTION_LABELS = {
 
 function createConnectionClientContext(
   enabledConnections: EnabledConnections,
-  connectionsAvailable: boolean,
+  setupStatus: SetupStatus,
 ) {
-  if (!connectionsAvailable) {
+  if (!setupStatus.connectionsAvailable) {
     return "No external connections are configured. Do not search or call connection tools.";
   }
 
-  const entries = Object.entries(CONNECTION_LABELS) as [keyof EnabledConnections, string][];
+  const entries = (Object.entries(CONNECTION_LABELS) as [keyof EnabledConnections, string][]).filter(
+    ([key]) => key !== "atomicmail" || setupStatus.atomicMailAvailable,
+  );
   const enabled = entries
     .filter(([connection]) => enabledConnections[connection])
     .map(([, label]) => label);

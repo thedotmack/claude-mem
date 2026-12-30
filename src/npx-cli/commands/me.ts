@@ -12,6 +12,7 @@ import { personalAiDir } from '../../services/personal-ai/folder.js';
 import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { commandInvocation } from '../../shared/spawn.js';
 import { ensureWorkerRunning, getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { findBunExecutablePath } from '../install/tool-path.js';
@@ -69,8 +70,11 @@ async function openPage(url: string): Promise<void> {
 function hideInvitation(): boolean {
   const bun = findBunExecutablePath();
   const script = join(npmPackagePluginDirectory(), 'skills', '2026', 'scripts', 'hide-personal-ai.mjs');
-  return bun !== null && spawnSync(bun, ['--no-env-file', script], {
+  if (bun === null) return false;
+  const invocation = commandInvocation(bun, ['--no-env-file', script]);
+  return spawnSync(invocation.command, invocation.args, {
     env: sanitizeEnv(process.env), stdio: 'ignore', windowsHide: true, timeout: 10_000,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
   }).status === 0;
 }
 

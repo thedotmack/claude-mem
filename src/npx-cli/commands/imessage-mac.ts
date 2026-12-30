@@ -15,9 +15,10 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { DATA_DIR } from '../../shared/paths.js';
+import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { emitter, workerStatus } from './imessage-output.js';
 import { recordMessageWindow, recordMessages, recordMessagesChecked, selectionProperties } from './imessage-telemetry.js';
 
@@ -35,7 +36,7 @@ const statePath = () => join(observerDir(), 'chats.json');
 
 function readJson<T>(path: string, fallback: T): T {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as T;
+    return readJsonFileWithBom<T>(path);
   } catch {
     return fallback;
   }

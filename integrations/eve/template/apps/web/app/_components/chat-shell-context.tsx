@@ -4,6 +4,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { ChatListItem, SetupStatus, Viewer } from "@/lib/chat/types";
 
 export type EnabledConnections = {
+  readonly atomicmail: boolean;
   readonly linear: boolean;
   readonly notion: boolean;
   readonly sentry: boolean;

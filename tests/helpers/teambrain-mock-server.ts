@@ -29,6 +29,8 @@ export interface RecordedRequest {
 }
 
 export interface MockReply {
+  /** Override just the next response, then resume normal replies. */
+  once?: MockReply;
   status?: number;
   headers?: Record<string, string>;
   body?: unknown;
@@ -105,6 +107,11 @@ function json(body: unknown, status = 200): Response {
 }
 
 async function reply(answer: MockReply, fallback: unknown): Promise<Response> {
+  if (answer.once) {
+    const first = answer.once;
+    delete answer.once;
+    return reply(first, fallback);
+  }
   if (answer.delayMs) await new Promise(resolve => setTimeout(resolve, answer.delayMs));
   const response = answer.raw !== undefined ? new Response(answer.raw, { status: answer.status ?? 200 })
     : json(answer.body ?? fallback, answer.status ?? 200);

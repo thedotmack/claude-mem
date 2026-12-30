@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -65,4 +65,48 @@ test.skipIf(process.platform === 'win32')(
       rmSync(base, { recursive: true, force: true });
     }
   },
+);
+
+// npm's global folder holds bun.cmd, with the executable under node_modules.
+test.if(process.platform === 'win32')(
+  'a Bun installed with npm is found, but not one inside the project',
+  () => {
+    const base = mkdtempSync(join(tmpdir(), 'review npm bun '));
+    try {
+      const data = join(base, 'data'),
+        project = join(base, 'project'),
+        prefix = join(base, 'npm prefix');
+      fill(data, 10);
+      for (const root of [project, prefix]) {
+        const bin = join(root, 'node_modules', 'bun', 'bin');
+        mkdirSync(bin, { recursive: true });
+        copyFileSync(process.execPath, join(bin, 'bun.exe'));
+        writeFileSync(join(root, 'bun.cmd'), '@"%~dp0node_modules\\bun\\bin\\bun.exe" %*\r\n');
+      }
+      const launch = (path) =>
+        spawnSync(Bun.which('node'), [join(process.cwd(), 'plugin/skills/2026/scripts/open.cjs')], {
+          cwd: project,
+          env: {
+            SystemRoot: process.env.SystemRoot,
+            USERPROFILE: base,
+            TEMP: base,
+            CLAUDE_MEM_DATA_DIR: data,
+            CMEM_REVIEW_NO_OPEN: '1',
+            PATH: path,
+          },
+          encoding: 'utf8',
+        });
+      const found = launch(prefix);
+      expect(found.stderr).toBe('');
+      expect(found.stdout).toContain('Your 2026 recap is ready.');
+      const planted = launch(project);
+      expect(planted.status).toBe(1);
+      expect(planted.stderr).toContain('needs Bun');
+    } finally {
+      // The fixture's prepared statements keep the database open until collected.
+      Bun.gc(true);
+      rmSync(base, { recursive: true, force: true });
+    }
+  },
+  60_000,
 );

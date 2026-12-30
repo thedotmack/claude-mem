@@ -33,6 +33,7 @@ export type SetupStatus = {
   readonly appReady: boolean;
   readonly authMode: AuthMode;
   readonly authReady: boolean;
+  readonly atomicMailAvailable: boolean;
   readonly connectionsAvailable: boolean;
   readonly databaseConfigured: boolean;
   readonly databaseReady: boolean;

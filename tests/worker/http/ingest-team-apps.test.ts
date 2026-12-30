@@ -212,7 +212,9 @@ describe('connected apps in folders shared with a TeamBrain', () => {
     writeTeamApps(apps({ checkedAt: 0 }));
     upstream.state.status = { status: 500 };
     expect(await use('mcp__slack__read')).toMatchObject({ reason: 'team_app_left_out' });
+    // One check, tried twice on a server error. The second tool call does not check again.
+    expect(upstream.requestsTo('/api/teambrain/cli/status')).toHaveLength(2);
     expect(await use('mcp__slack__read', other)).toMatchObject(SAVED);
-    expect(upstream.requestsTo('/api/teambrain/cli/status')).toHaveLength(1);
+    expect(upstream.requestsTo('/api/teambrain/cli/status')).toHaveLength(2);
   });
 });
