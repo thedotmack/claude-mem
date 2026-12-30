@@ -20,6 +20,8 @@ export interface ConversationMessage {
 export type SessionModeSource = 'project' | 'gstack';
 
 export interface ActiveSession {
+  /** Observer context can carry earlier app results into an ordinary edit. */
+  teamFilingBlocked?: boolean;
   sessionDbId: number;
   contentSessionId: string;      
   memorySessionId: string | null; 
@@ -320,6 +322,7 @@ export interface ActiveSession {
 }
 
 export interface PendingMessage {
+  mcpToolName?: string;
   /** Captured project, frozen before a live session can change checkout. */
   captureProject?: string;
   /** Privacy-checked at ingest, before a newer prompt can replace session.userPrompt. */
@@ -349,6 +352,7 @@ export interface PendingMessageWithId extends PendingMessage {
 }
 
 export interface ObservationData {
+  mcpToolName?: string;
   captureProject?: string;
   userRequest?: string;
   mediaRefs?: MediaAttachmentRef[];

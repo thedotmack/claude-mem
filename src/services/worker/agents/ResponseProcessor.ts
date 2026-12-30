@@ -1,4 +1,5 @@
 
+import { enqueueTeamOutcomes } from '../../teambrain/automatic-filing.js';
 import { logger } from '../../../utils/logger.js';
 import { hasStorableTitle } from '../../sqlite/observations/store.js';
 import { hasUnfinishedObservationBlock, parseAgentXml, type ParsedObservation, type ParsedSummary } from '../../../sdk/parser.js';
@@ -1504,22 +1505,21 @@ export async function processAgentResponse(
     createdAtEpoch: result.createdAtEpoch,
   });
 
-  // Optional gbrain export (off unless CLAUDE_MEM_GBRAIN_ENABLED). Only rows
-  // this turn inserted: an exact duplicate reuses an earlier id and is not a
-  // new observation. Queues and returns; page writes never fail capture.
+  // Both exports need just the rows this turn inserted. An exact duplicate
+  // reuses an earlier id and is not a new observation.
   const insertedObservationIds = new Set(result.insertedObservationIds ?? []);
-  const gbrainObservations: typeof fresh.observations = [];
-  const gbrainObservationIds: number[] = [];
+  const insertedObservations: typeof fresh.observations = [];
+  const insertedIds: number[] = [];
   fresh.observations.forEach((observation, index) => {
     const observationId = fresh.observationIds[index];
     if (observationId === undefined) return;
     if (result.insertedObservationIds && !insertedObservationIds.has(observationId)) return;
-    gbrainObservations.push(observation);
-    gbrainObservationIds.push(observationId);
+    insertedObservations.push(observation);
+    insertedIds.push(observationId);
   });
   notifyGbrain({
-    observations: gbrainObservations,
-    observationIds: gbrainObservationIds,
+    observations: insertedObservations,
+    observationIds: insertedIds,
     project: context.project,
     memorySessionId: registeredMemorySessionId,
     createdAtEpoch: result.createdAtEpoch,
@@ -1551,6 +1551,13 @@ export async function processAgentResponse(
     worker,
     registeredMemorySessionId
   );
+
+  // The original batch has committed and been broadcast. File into TeamBrain
+  // asynchronously in a bounded background queue so slow/offline status checks
+  // never stall the observer response pipeline or SSE delivery.
+  if (!session.isTransientRecovery && !session.teamFilingBlocked && result.insertedObservationIds?.length) {
+    enqueueTeamOutcomes(dbManager, context.project, session.platformSource, claimedMessages, insertedObservations);
+  }
 
   if (result.summaryId) {
     if (!session.isTransientRecovery) {

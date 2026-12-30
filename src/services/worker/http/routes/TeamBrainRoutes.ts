@@ -22,6 +22,10 @@ import {
 } from '../../../../shared/teambrain.js';
 import { acknowledgeTeamViewer, sameTeamViewer, TEAM_VIEWER_HEADER } from './teambrain-viewer.js';
 import { folderCatalogSchema, type FolderCatalog } from '../../../../shared/team-folder-catalog.js';
+import { guardrailSource } from '../../../teambrain/automatic-filing.js';
+import { matchesGuardrails, previewId, readGuardrails, ruleSchema, saveGuardrails } from '../../../teambrain/guardrails.js';
+import { readTeamApps } from '../../../../shared/team-apps.js';
+import { teamCategories } from '../../../../shared/team-categories.js';
 import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
 
@@ -46,6 +50,14 @@ export function requireTeamBrainOrigin(req: Request, res: Response, next: NextFu
 const teamFoldersSchema = z.object({
   teamId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/),
   catalog: folderCatalogSchema,
+}).strict();
+
+const teamId = z.string().trim().min(1).max(128);
+const guardrailPreview = z.object({
+  cwd: z.string().max(4096), team_id: teamId.optional(), rule: ruleSchema.optional(),
+}).strict().refine(input => !input.rule || input.team_id, 'Choose a team before previewing a rule.');
+const guardrailSave = z.object({
+  cwd: z.string().max(4096), team_id: teamId, rule: ruleSchema, preview_id: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 
 const teamSearchSchema = z.object({
@@ -73,6 +85,10 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   setupRoutes(app: express.Application): void {
     app.post('/api/teambrain/folders', workViewLoopbackOnly, requireWorkViewOrigin,
       validateBody(teamFoldersSchema), this.handleFolders);
+    app.post('/api/teambrain/guardrails', workViewLoopbackOnly, requireTeamBrainOrigin, requireWorkViewOrigin,
+      validateBody(guardrailPreview), this.handleGuardrails);
+    app.post('/api/teambrain/guardrails/save', workViewLoopbackOnly, requireTeamBrainOrigin, requireWorkViewOrigin,
+      validateBody(guardrailSave), this.handleGuardrails);
     app.get('/api/teambrain/status', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleStatus.bind(this));
     app.get('/api/teambrain/memories', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleMemories.bind(this));
     app.get('/api/teambrain/board', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleBoard.bind(this));
@@ -132,6 +148,43 @@ export class TeamBrainRoutes extends BaseRouteHandler {
       },
     };
   }
+
+  private handleGuardrails = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    const { connection } = read;
+    const input = req.body as z.infer<typeof guardrailPreview> | z.infer<typeof guardrailSave>;
+    const status = await fetchTeamBrainStatus(connection, this.upstreamTimeoutMs, true);
+    if (!read.finish(status.ok)) return;
+    if (!status.ok) { this.sendUpstreamFailure(res, 'status', status); return; }
+    if (!input.team_id) {
+      res.json({ teams: status.value.map(({ id, name }) => ({ id, name })) });
+      return;
+    }
+    const team = status.value.find(t => t.id === input.team_id);
+    if (!team) { res.status(403).json({ error: 'Choose a current TeamBrain membership.' }); return; }
+    const apps = readTeamApps();
+    const enrollment = apps?.categoryEnrollment?.[team.id];
+    const destinations = teamCategories(connection.teambrainUrl, team);
+    const enrolled = enrollment?.user === connection.syncUserId && enrollment.origin === connection.teambrainUrl
+      && team.broadcasting && !!team.projects?.some(key => destinations.includes(key));
+    const directSharing = team.broadcasting && (team.projects === null || team.projects.some(key => !destinations.includes(key)));
+    const current = readGuardrails(connection, team.id)?.rule ?? null;
+    const rule = input.rule ?? current;
+    const source = guardrailSource(input.cwd, this.readSettings());
+    const matches = !!rule && !!source && matchesGuardrails(rule, source.project, source.repository);
+    const saving = 'preview_id' in input;
+    if (saving && !saveGuardrails(connection, team.id, input.rule, input.preview_id)) {
+      res.status(409).json({ error: 'The team, rule or saved settings changed. Preview again.' });
+      return;
+    }
+    res.json({
+      team: { id: team.id, name: team.name }, enrolled, directSharing,
+      current: saving ? rule : current, checkout: source, matches, saved: saving,
+      ...(input.rule && !saving ? { proposed: input.rule, preview_id: previewId(connection, team.id, input.rule) } : {}),
+      scope: 'Automatic filing on this computer only. Both nonempty lists must match. Two empty lists pause filing. Sharing folders directly is separate.',
+    });
+  });
 
   private handleStatus = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const read = this.beginRead(req, res, true);

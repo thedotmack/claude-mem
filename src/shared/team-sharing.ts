@@ -99,6 +99,8 @@ export type TeamSharing =
     teams?: SharingTeam[];
     /** Keys of the folders this team gets; null is every folder, including new ones. */
     projects: string[] | null;
+    /** Starter folder keys pre-selected in the form draft until the member saves. */
+    suggestedProjects?: string[];
     folders: TeamSharingFolder[];
     apps: TeamSharingApp[];
     /** Absent from a worker that predates the context questions. */
@@ -107,6 +109,7 @@ export type TeamSharing =
     workspaceUrl?: string;
     catalog?: import('./team-folder-catalog.js').FolderCatalog;
     canEditFolders?: boolean;
+    guardrails?: { projects: string[]; repositories: string[] };
   };
 
 export interface TeamSharingChange {
@@ -121,6 +124,8 @@ export interface TeamSharingChange {
 /** My Work's sharing page (WORK_VIEW_SECTIONS). */
 export const TEAM_SHARING_VIEW = 'teambrain';
 
-export function teamSharingUrl(workerPort: number | string): string {
-  return `http://localhost:${workerPort}/?view=${TEAM_SHARING_VIEW}`;
+export function teamSharingUrl(workerPort: number | string, teamId?: string): string {
+  const page = `http://localhost:${workerPort}/?view=${TEAM_SHARING_VIEW}`;
+  const trimmed = teamId?.trim();
+  return trimmed ? `${page}&team_id=${encodeURIComponent(trimmed)}` : page;
 }

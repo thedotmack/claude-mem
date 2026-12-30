@@ -107,8 +107,10 @@ function resolveGrammarPath(language: string): string | null {
 
 // Function-valued variables keep their binding through parentheses and erased
 // TypeScript expressions. Index native wrapper edges instead of limiting the
-// query to one nesting depth; calls and other expressions are not unwrapped.
-const JS_INITIALIZER_VALUES = '(arrow_function) (function_expression) (generator_function) (parenthesized_expression)';
+// query to one nesting depth. The only calls unwrapped are React's `forwardRef`
+// and `memo`, which return the component they are given; the result of any
+// other call is not the function passed to it.
+const JS_INITIALIZER_VALUES = '(arrow_function) (function_expression) (generator_function) (parenthesized_expression) (call_expression)';
 const TS_INITIALIZER_VALUES = `${JS_INITIALIZER_VALUES} (as_expression) (satisfies_expression) (non_null_expression) (instantiation_expression)`;
 
 function functionInitializerBindings(values: string): string {
@@ -125,6 +127,14 @@ const FUNCTION_INITIALIZERS_QUERY = `
   (generator_function body: (_) @initializer_body)
 ] @initializer_function
 (parenthesized_expression (expression) @wrapped_initializer) @initializer_wrapper
+((call_expression
+  function: (_) @react_wrapper
+  arguments: (arguments . (expression) @wrapped_initializer)) @initializer_wrapper
+  (#match? @react_wrapper "^(React[.])?(forwardRef|memo)$"))
+((call_expression
+  function: (_) @react_wrapper
+  arguments: (arguments . (comment) . (expression) @wrapped_initializer)) @initializer_wrapper
+  (#match? @react_wrapper "^(React[.])?(forwardRef|memo)$"))
 `;
 
 // A pointer or array typedef nests its name one level per `*` or `[]`. Function

@@ -43,6 +43,8 @@ const rep = (char: string, count: number) => char.repeat(count);
 const SAMPLES = [
   'printed: sk_live_' + rep('S', 24),
   'printed:\\nghp_' + rep('G', 36),
+  'GITHUB_TOKEN=\x1b[01;31m\x1b[Kghp_\x1b[m\x1b[K' + rep('G', 36) + '\nDB_\x1b[01;31mPASSWORD\x1b[m=hunter2',
+  'colored: \x1b[32mghp_' + rep('G', 36) + '\x1b[0m and \\u001b[01;31m\\u001b[Kghp_\\u001b[m\\u001b[K' + rep('G', 36),
   '-----BEGIN RSA PRIVATE KEY-----\nMIIEbody\n-----END RSA PRIVATE KEY-----',
   'DATABASE_URL=postgres://app:hunter2@db.internal:5432/prod',
   'Cookie: sessionid=abc123def456ghi789',

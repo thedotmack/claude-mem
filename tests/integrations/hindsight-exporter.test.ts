@@ -200,6 +200,18 @@ describe('hindsight content and item', () => {
     expect((item.metadata as Record<string, string>).project).toBe('My Weird/Project:Name');
   });
 
+  it('gives projects named in any script their own tag', () => {
+    const tag = (project: string) => (buildHindsightItem(record({ project }), SOURCE_ID).tags as string[])[1];
+    expect(tag('Мой проект')).toBe('project:Мой-проект');
+    expect(tag('Учёба')).toBe('project:Учёба');
+    expect(tag('買い物リスト')).toBe('project:買い物リスト');
+    expect(tag('हिन्दी')).toBe('project:हिन्दी');
+    // macOS can report a folder name in decomposed form; the tag must not depend on it.
+    expect(tag('Café'.normalize('NFD'))).toBe(tag('Café'.normalize('NFC')));
+    // The length cap must not split a surrogate pair.
+    expect(tag('x'.repeat(99) + '𠮷')).toBe(`project:${'x'.repeat(99)}`);
+  });
+
   it('keeps the same document id across repeats so a retry replaces instead of duplicating', () => {
     expect(buildHindsightItem(record(), SOURCE_ID).document_id)
       .toBe(buildHindsightItem(record(), SOURCE_ID).document_id);

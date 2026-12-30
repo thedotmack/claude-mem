@@ -169,6 +169,16 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
           if (!dirty || window.confirm(t('Discard unsaved sharing changes and manage team folders?'))) setEditing(true)
         }}>{t('Manage team folders')}</Button>
       )}
+      <Panel title={t('Give Guardrails')}>
+        <p className="text-sm">{t('Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.')}</p>
+        {sharing.guardrails && (sharing.guardrails.projects.length || sharing.guardrails.repositories.length) ? (
+          <div className="mt-3 space-y-2 text-sm">
+            {sharing.guardrails.projects.length > 0 && <p className="break-words">{interpolate(t('Allowed projects: {sources}'), { sources: sharing.guardrails.projects.join(', ') })}</p>}
+            {sharing.guardrails.repositories.length > 0 && <p className="break-all">{interpolate(t('Allowed repositories: {sources}'), { sources: sharing.guardrails.repositories.join(', ') })}</p>}
+            {sharing.guardrails.projects.length > 0 && sharing.guardrails.repositories.length > 0 && <p>{t('Both filters must match.')}</p>}
+          </div>
+        ) : <p className="mt-2 text-sm text-muted-foreground">{t('Automatic filing is paused.')}</p>}
+      </Panel>
       <Folders sharing={sharing} draft={draft} onChange={change} />
       <FolderContext sharing={sharing} draft={draft} onChange={(key, answer) => change((current) => ({ context: new Map(current.context).set(key, answer) }))} />
       <Apps sharing={sharing} draft={draft} onChange={(key, included) => change((current) => ({ apps: new Map(current.apps).set(key, included) }))} />
@@ -211,7 +221,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
   const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [showAll, setShowAll] = useState(false)
-  const [initialSelected] = useState(() => new Set(sharing.projects ?? []))
+  const [initialSelected] = useState(() => new Set(sharing.projects?.length ? sharing.projects : (sharing.suggestedProjects ?? [])))
   const { shown, all, hiddenCount } = useMemo(
     () => partitionFolders(sharing.folders, initialSelected, search, FOLDERS_SHOWN, draft.folders),
     [sharing.folders, initialSelected, search, draft.folders],

@@ -1022,6 +1022,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     });
   }
   const queuedMessageId = sessionManager.queueObservation(sessionDbId, {
+    ...(payload.mcpToolName ? { mcpToolName: payload.mcpToolName } : {}),
     captureProject: platformSource === 'openclaw' || (platformSource === 'codex' && projectContext?.primary) ? captureProject : payload.turnProject,
     tool_name: payload.toolName,
     tool_input: cleanedToolInput,

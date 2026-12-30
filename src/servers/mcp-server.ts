@@ -200,13 +200,17 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
     // A remote worker cannot enforce this client's local-only policy before
     // receiving a question or note. Check the destination before sending.
     const reobserve = endpoint === '/api/transcript/reobserve';
+    const guardrails = endpoint.startsWith('/api/teambrain/guardrails');
+    if (guardrails && (selectRuntime() !== 'worker' || !isLoopbackHostname(new URL(getWorkerBaseUrl()).hostname))) {
+      return mcpTextResult('TeamBrain guardrails require a local worker. No request was sent.', true);
+    }
     const archive = reobserve || endpoint === '/api/transcript/turn' || endpoint === '/api/transcript/meta';
     if (archive && !isLoopbackHostname(new URL(getWorkerBaseUrl()).hostname)) {
       return mcpTextResult('Transcript archives require a local worker. No request was sent.', true);
     }
     response = await workerHttpRequest(endpoint, {
       method: 'POST',
-      ...(archive && { redirect: 'error' as const }),
+      ...((archive || guardrails) && { redirect: 'error' as const }),
       // An applied replay makes several observer requests and can take minutes. Preview keeps the normal deadline.
       ...(reobserve && opts.body.apply === true && { timeoutMs: 10 * 60_000 }),
       headers: { 'Content-Type': 'application/json', ...(opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}) },
@@ -556,6 +560,15 @@ async function ensureWorkerConnection(): Promise<boolean> {
 // smart_unfold and get_observations, so those must work in plan mode too.
 // Tools that write (work_state_write, observation_add, the corpus builders and
 // query_corpus, which appends to the corpus session) keep prompting.
+const sourceRuleSchema = {
+  type: 'object', additionalProperties: false, required: ['projects', 'repositories'],
+  description: 'Both populated lists must match. Use [] for an unused filter, or two empty lists to pause.',
+  properties: {
+    projects: { type: 'array', maxItems: 32, items: { type: 'string' }, description: 'Exact names from CLAUDE_MEM_PROJECT_ENVIRONMENTS.' },
+    repositories: { type: 'array', maxItems: 32, items: { type: 'string' }, description: 'Git origins as github.com/org/repo or github.com/org/* for direct repos only. Use full subgroup paths.' },
+  },
+};
+
 const READ_ONLY_TOOL_ANNOTATIONS = { readOnlyHint: true } as const;
 
 // The local worker scopes reads by `project` and does not apply `projectId`, so
@@ -1109,6 +1122,29 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         format: 'text',
       },
       text: true,
+    }),
+  },
+  {
+    name: 'team_guardrails',
+    description: 'Give Guardrails for TeamBrain automatic filing on this computer. List teams with no arguments. Supply team_id to inspect this checkout and the saved rule, or include rule to preview a replacement. Show the team, both lists and any separate direct sharing to the member before saving.',
+    inputSchema: {
+      type: 'object', properties: { team_id: { type: 'string' }, rule: sourceRuleSchema }, additionalProperties: false,
+    },
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    handler: async (args: any) => callWorker('/api/teambrain/guardrails', {
+      body: { ...args, cwd: getRequestCwd() }, text: true,
+    }),
+  },
+  {
+    name: 'team_set_guardrails',
+    description: 'Replace this member’s local TeamBrain filing rule only after they confirm the preview. Use the same team_id, rule and preview_id from team_guardrails. Does not enable sharing, backfill, or change direct folder shares.',
+    inputSchema: {
+      type: 'object', properties: { team_id: { type: 'string' }, rule: sourceRuleSchema, preview_id: { type: 'string' } },
+      required: ['team_id', 'rule', 'preview_id'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    handler: async (args: any) => callWorker('/api/teambrain/guardrails/save', {
+      body: { ...args, cwd: getRequestCwd() }, text: true,
     }),
   },
   {

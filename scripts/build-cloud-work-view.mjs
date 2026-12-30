@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const outfile = process.argv[2] ? resolve(process.argv[2]) : resolve(root, 'dist/cloud-work-view.mjs');
 await build({
   absWorkingDir: root, entryPoints: ['src/services/work-view/cloud-renderer.ts'], outfile,
+  loader: { '.webp': 'dataurl' },
   bundle: true, platform: 'node', format: 'esm', target: 'node20', charset: 'utf8',
   banner: { js: '// Generated from claude-mem/scripts/build-cloud-work-view.mjs.' },
 });
