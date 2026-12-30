@@ -1,0 +1,65 @@
+no bun or uv here before
+GitHub blocked: curl says 28
+
+=== old
+claude-mem install
+  claude-mem v18.2.0
+  Copying to marketplace directory...
+  Plugin files copied OK
+  Caching v18.2.0...
+  Plugin cached (v18.2.0) OK
+  Marketplace registered OK
+  Plugin registered OK
+  Plugin enabled OK
+  Checking Bun…
+  Installation Aborted: bun-missing-after-install
+  Install Bun manually: `curl -fsSL https://bun.sh/install | bash` (or `brew install oven-sh/bun/bun`), then re-run `npx claude-mem install`.
+  bun-install failed during setup-runtime: Failed to install Bun. Please install manually:
+  - curl -fsSL https://bun.sh/install | bash
+  - Or: brew install oven-sh/bun/bun
+Then restart your terminal and try again.
+Underlying error: fetch failed
+old EXIT 1 after 31s
+/Users/runner/work/_temp/0f1a2d9f-b129-4184-a14e-a91add5f7713.sh: line 18: /Users/runner/.bun/bin/bun: No such file or directory
+/Users/runner/work/_temp/0f1a2d9f-b129-4184-a14e-a91add5f7713.sh: line 18: /Users/runner/.local/bin/uv: No such file or directory
+
+=== new
+  syscall: 'connect',
+  address: '10.255.255.1',
+  port: 443
+}
+Node.js v24.24.0
+stdout: Downloading https://github.com/tree-sitter/tree-sitter/releases/download/v0.26.9/tree-sitter-macos-arm64.gz
+      → smart_search and smart_outline stay disabled until the tree-sitter CLI is provisioned: run `npx claude-mem repair`.
+  Next Steps
+  ! Worker autostart skipped — start it manually with npx claude-mem start
+  ! One thing left: Claude Code isn't on this computer, and Claude-Mem writes its notes with it.
+  Pick one:
+    - Install Claude Code (npm install -g @anthropic-ai/claude-code), then sign in with claude auth login
+    - Another model: choose Codex, OpenRouter or Gemini in Claude-Mem's settings at http://127.0.0.1:39777/viewer#/settings
+  Then run npx claude-mem restart, and npx claude-mem doctor to check it.
+  Then start working. Memory builds passively from your first prompt — observations stream in as your agent reads, edits, and runs commands.
+  To watch them live, once the worker is running, keep http://127.0.0.1:39777 open in a browser.
+  Memory injection starts on your second session in a project.
+  Everything stays in ~/.claude-mem on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; setup also checks the current trial offer there, which sends nothing about you; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).
+  Try Cloud Sync and private Work View free for 30 days. https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal
+  Optional: /learn-codebase ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works
+  AGENT: Tell the user this before you say setup is done. Let them add the key themselves: don't ask for it in the chat, and don't copy it from their shell or settings.
+claude-mem installed successfully!
+new EXIT 0 after 123s
+1.5.0
+/Users/runner/work/_temp/0f1a2d9f-b129-4184-a14e-a91add5f7713.sh: line 18: /Users/runner/.local/bin/uv: No such file or directory
+/Users/runner/.bun/bin:
+total 270912
+drwxr-xr-x  3 runner  staff         96 Dec 30 22:23 .
+drwxr-xr-x  4 runner  staff        128 Dec 30 22:23 ..
+-rwxr-xr-x  1 runner  staff  138704976 Dec 30 22:23 bun
+
+/Users/runner/.local/bin:
+total 272496
+drwxr-xr-x  3 runner  staff         96 Dec 30 22:24 .
+drwxr-xr-x  5 runner  staff        160 Dec 30 22:24 ..
+-rwxr-xr-x  1 runner  staff  139514784 Dec 30 22:24 claude-mem
+{"continue":true,"status":"ready","suppressOutput":true}
+READY after 1s
+health 200
