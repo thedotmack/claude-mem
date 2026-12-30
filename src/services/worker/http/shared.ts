@@ -671,6 +671,12 @@ export interface ObservationPayload {
    */
   project?: string;
   /**
+   * The project the turn runs in, as the host's hook resolved it. A
+   * conversation can be resumed in another checkout, so neither the project it
+   * started in nor the one a later prompt moved the live session to names it.
+   */
+  turnProject?: string;
+  /**
    * Receipt join keys (frozen 2026-09-06). Both nullable and both pass-through:
    * Claude-Mem never derives them, it only echoes what a stamper supplied, so
    * `tool_uses` can be joined to an OpenRouter spend line. No cost field here —
@@ -1016,7 +1022,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     });
   }
   const queuedMessageId = sessionManager.queueObservation(sessionDbId, {
-    ...(platformSource === 'openclaw' || (platformSource === 'codex' && projectContext?.primary) ? { captureProject } : {}),
+    captureProject: platformSource === 'openclaw' || (platformSource === 'codex' && projectContext?.primary) ? captureProject : payload.turnProject,
     tool_name: payload.toolName,
     tool_input: cleanedToolInput,
     tool_response: cleanedToolResponse,
@@ -1095,6 +1101,8 @@ export interface SummarizePayload {
   observerClaudeConfigDir?: string | null;
   /** The checkout, from hosts that cannot check exclusions themselves. */
   cwd?: string;
+  /** The project the turn ran in; see ObservationPayload.turnProject. */
+  turnProject?: string;
   /** When the hook saw the Stop (hook spool entries only); see ObservationPayload. */
   enqueuedAtEpochMs?: number;
   /** Checkout branch and HEAD commit at the Stop (branch-scoped memory); validated before use. */
@@ -1208,7 +1216,7 @@ export async function ingestSummarize(
   }
   const gitHead = sanitizeGitHeadFields(payload.branch, payload.commitSha);
   const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd,
-    gitHead, privacy.prompt);
+    gitHead, privacy.prompt, payload.turnProject);
   if (queuedMessageId === 0) return { status: 'skipped', reason: 'live_buffer_limit' };
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();
@@ -1218,7 +1226,7 @@ export async function ingestSummarize(
   const observe = shouldObserveConversation(settings);
   const captureProject = observe && platformSource === 'codex'
     ? (requestCwd ? getProjectContext(payload.cwd).primary : sessionManager.getSession?.(sessionDbId)?.project)
-    : undefined;
+    : payload.turnProject;
 
   await ensureGeneratorRunning?.(sessionDbId, 'summarize');
 
