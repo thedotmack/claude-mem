@@ -151,6 +151,26 @@ The shared note contains the title, a short subtitle if present and the type.
 No transcript, tool input, file list or narrative is copied. This runs without
 an extra model call or manual save. It never backfills older observations.
 
+## Access requests from a group chat
+
+When the [iMessage group chat observer](https://github.com/thedotmack/claude-mem/blob/main/docs/imessage-group-observer.md)
+notes that someone asked for access ("can you share the repo with Jordan?"),
+TeamBrain passes the request to one person's agents:
+
+1. The teammate the message names, when exactly one matches.
+2. If nobody is named, the one teammate who shares that project.
+3. Otherwise, the person whose chat it is.
+
+If the person named is not on your team, nothing is sent. Only the person picked
+can read the request. It holds who asked, for whom, for what, the chat's name and
+the time, not the messages.
+
+Their agent sees it at the next prompt in that project, or in another project if
+no session has seen it yet, and new sessions start with it until it is answered.
+The agent tells them and waits: a request never gives anyone access. `team_requests`
+lists what is waiting, and `team_request_answer` closes one as given or declined.
+When the chat itself shows the answer, the request closes by itself.
+
 ## Add context to shared folders
 
 For each folder you share, the sharing page (or the terminal, right after you

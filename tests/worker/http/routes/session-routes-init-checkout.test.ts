@@ -1,6 +1,8 @@
 // Gate P1-2: the session-init route records the checkout the hook resolved the
 // project from, with how that key was derived, so a session that never reports
 // an observation still leaves evidence for worktree adoption.
+import { resetAccessRequests, settleAccessRequests } from '../../../../src/services/teambrain/access-requests.js';
+import { MOCK_SEAT_SETUP_TOKEN, MOCK_SEAT_USER_ID, startTeamBrainMock } from '../../../helpers/teambrain-mock-server.js';
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import type { Server } from 'node:http';
@@ -604,5 +606,39 @@ describe('session-init asks about an app first used in a shared folder', () => {
     expect(await asks({})).toBeUndefined();
     expect(await asks({ canNotify: true })).toEqual(['Granola']);
     expect(await asks({ canNotify: true })).toBeUndefined();
+  });
+});
+
+describe('session-init hands over TeamBrain access requests', () => {
+  const keys = ['CLAUDE_MEM_TEAMBRAIN_URL', 'CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID'];
+  afterEach(() => { keys.forEach(key => delete process.env[key]); resetAccessRequests(); });
+
+  it('only to a hook that can put them in the agent\'s context, never to a subagent', async () => {
+    const hub = await startTeamBrainMock();
+    try {
+      Object.assign(process.env, {
+        CLAUDE_MEM_TEAMBRAIN_URL: hub.origin, CLAUDE_MEM_CLOUD_SYNC_TOKEN: MOCK_SEAT_SETUP_TOKEN, CLAUDE_MEM_CLOUD_SYNC_USER_ID: MOCK_SEAT_USER_ID,
+      });
+      hub.state.accessRequests = { body: { requests: [{
+        id: '22222222-2222-4222-8222-222222222222', asked_by: 'AJ', for: 'shawn', thing: 'the claude mem pro repo', chat: 'AGI IRL',
+        project: 'acme-web', raised_at: '2026-12-30T22:50:00.000Z' }] } };
+      let turn = 0;
+      const given = async (body: object) => (await (await postInit({
+        contentSessionId: 'init-access', project: 'acme-web', platformSource: 'claude', prompt: `turn ${++turn}`, ...body })).json()).accessRequests;
+      expect(await given({ canAddContext: true })).toBeUndefined();
+      await settleAccessRequests();
+      expect(await given({})).toBeUndefined();
+      expect(await given({ canAddContext: true, agentId: 'sub-1' })).toBeUndefined();
+      // The first prompt left what was open then to the team brief; one raised later is new.
+      hub.state.accessRequests.body = { requests: [{ ...(hub.state.accessRequests.body as any).requests[0], raised_at: new Date(Date.now() + 5_000).toISOString() }] };
+      resetAccessRequests();
+      await given({ canAddContext: true });
+      await settleAccessRequests();
+      expect(await given({ canAddContext: true })).toContain('AJ asked for the claude mem pro repo, for shawn');
+      expect(await given({ canAddContext: true })).toBeUndefined();
+    } finally {
+      await settleAccessRequests();
+      await hub.stop();
+    }
   });
 });

@@ -23,6 +23,7 @@ import { clipUtf16, relayedBlock, relayedLine } from './relayed-text.js';
 import type { SettingsDefaults } from './SettingsDefaultsManager.js';
 import { activitySchema, type ActivityMember, type TeamActivity } from './team-activity.js';
 import { logger } from '../utils/logger.js';
+import type { AccessAsk, AccessRequest, AccessRequestAnswer } from './access-requests.js';
 
 /** The server caps the brief at this many characters; the client holds it to that many UTF-16 units, the unit the context budget counts. */
 export const TEAM_BRIEF_MAX_CHARS = 2_500;
@@ -840,4 +841,52 @@ export async function saveTeamFolders(
   const saved = folderCatalogSchema.safeParse(result.value.catalog);
   return saved.success && saved.data.revision === catalog.revision + 1
     ? { ok: true, value: saved.data } : scopeMismatch();
+}
+
+const ACCESS_REQUESTS_PATH = '/api/teambrain/cli/requests';
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Hand one ask from an observed chat to TeamBrain, which picks whose agents get it. `forYou`: this member's own. */
+export async function raiseAccessRequest(
+  connection: TeamBrainConnection, ask: AccessAsk & { chat: string; askedAt: number }, timeoutMs: number,
+): Promise<TeamBrainResult<{ raised: boolean; forYou: boolean; reason: string | null }>> {
+  const result = await callTeamBrain(connection, {
+    method: 'POST', path: ACCESS_REQUESTS_PATH,
+    body: {
+      action: 'raise', asked_by: ask.askedBy, asked_of: ask.askedOf, for: ask.forWhom, thing: ask.thing, chat: ask.chat,
+      state: ask.state, asked_at: new Date(ask.askedAt).toISOString(), ...(connection.teamId ? { team_id: connection.teamId } : {}),
+    },
+  }, timeoutMs);
+  if (!result.ok) return result;
+  const { raised, for_you: forYou, reason } = result.value;
+  return { ok: true, value: { raised: raised === true, forYou: forYou === true, reason: typeof reason === 'string' ? relayedLine(reason) : null } };
+}
+
+/** The open requests this account can answer, newest first. */
+export async function fetchAccessRequests(connection: TeamBrainConnection, timeoutMs: number): Promise<TeamBrainResult<AccessRequest[]>> {
+  const result = await callTeamBrain(connection, { method: 'GET', path: ACCESS_REQUESTS_PATH }, timeoutMs);
+  if (!result.ok) return result;
+  if (!Array.isArray(result.value.requests)) return unexpected(result.host, 'access requests');
+  return {
+    ok: true,
+    value: result.value.requests.flatMap((row): AccessRequest[] => {
+      if (!isJsonObject(row) || typeof row.id !== 'string' || !REQUEST_ID.test(row.id)
+        || typeof row.asked_by !== 'string' || typeof row.for !== 'string' || typeof row.thing !== 'string') return [];
+      const raisedAt = Date.parse(String(row.raised_at));
+      return [{
+        id: row.id, askedBy: row.asked_by, forWhom: row.for, thing: row.thing,
+        chat: typeof row.chat === 'string' && row.chat.trim() ? row.chat : null,
+        project: typeof row.project === 'string' && row.project.trim() ? row.project : null,
+        raisedAt: Number.isFinite(raisedAt) ? raisedAt : 0,
+      }];
+    }),
+  };
+}
+
+/** Close one of this account's own requests with what the person decided. It gives no access. */
+export async function answerAccessRequest(
+  connection: TeamBrainConnection, id: string, state: AccessRequestAnswer, timeoutMs: number,
+): Promise<TeamBrainResult<true>> {
+  const result = await callTeamBrain(connection, { method: 'POST', path: ACCESS_REQUESTS_PATH, body: { action: 'answer', id, state } }, timeoutMs);
+  return result.ok ? { ok: true, value: true } : result;
 }

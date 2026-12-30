@@ -60,6 +60,9 @@ export interface TeamBrainMockState {
   brief: MockReply;
   rejectedTeamId?: string;
   search: MockReply;
+  /** The open access requests (GET cli/requests), and the answer to a POST there. */
+  accessRequests: MockReply;
+  accessRequestSave: MockReply;
   board: MockReply;
   memories: MockReply;
   membership: MockReply;
@@ -196,6 +199,8 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
           }
           return reply(state.brief, { team: MOCK_TEAM, text: `Brief for ${url.searchParams.get('project')}` });
         }
+        if (route === 'GET /api/teambrain/cli/requests') return reply(state.accessRequests, { requests: [] });
+        if (route === 'POST /api/teambrain/cli/requests') return reply(state.accessRequestSave, { ok: true, raised: true, for_you: true });
         if (route === 'POST /api/teambrain/search') return reply(state.search, { results: [], text: '' });
       }
 
@@ -249,6 +254,8 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     teams: [{ ...MOCK_TEAM, role: 'member', broadcasting: false, projects: null, seats_used: 2, seat_limit: 5 }],
     brief: {},
     search: {},
+    accessRequests: {},
+    accessRequestSave: {},
     board: {},
     memories: {},
     membership: {},

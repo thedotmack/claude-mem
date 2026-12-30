@@ -1,5 +1,6 @@
 
 import { enqueueTeamOutcomes } from '../../teambrain/automatic-filing.js';
+import { enqueueAccessRequests } from '../../teambrain/access-requests.js';
 import { logger } from '../../../utils/logger.js';
 import { hasStorableTitle } from '../../sqlite/observations/store.js';
 import { hasUnfinishedObservationBlock, parseAgentXml, type ParsedObservation, type ParsedSummary } from '../../../sdk/parser.js';
@@ -26,6 +27,7 @@ import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
 import { updateFolderClaudeMdFiles } from '../../../utils/claude-md-utils.js';
 import { folderFilesOn } from '../../../shared/folder-context.js';
+import { ACCESS_REQUEST_TYPE } from '../../../shared/access-requests.js';
 import { getWorkerPort } from '../../../shared/worker-utils.js';
 import { recordObserverFailure, recordObserverSuccess } from '../../../shared/observer-health.js';
 import {
@@ -1557,6 +1559,10 @@ export async function processAgentResponse(
   // never stall the observer response pipeline or SSE delivery.
   if (!session.isTransientRecovery && !session.teamFilingBlocked && result.insertedObservationIds?.length) {
     enqueueTeamOutcomes(dbManager, context.project, session.platformSource, claimedMessages, insertedObservations);
+  }
+  // A new access request from an observed chat goes to the agents of whoever was asked.
+  if (!session.isTransientRecovery && session.platformSource === 'imessage' && insertedObservations.some(note => note.type === ACCESS_REQUEST_TYPE)) {
+    enqueueAccessRequests(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), session.platformSource, claimedMessages, insertedObservations);
   }
 
   if (result.summaryId) {

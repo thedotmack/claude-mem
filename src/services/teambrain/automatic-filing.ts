@@ -45,7 +45,7 @@ const BLOCKED_HOST_SERVERS = new Set([
 ]);
 
 const ECHO_OR_PERSONAL_TOOLS = new Set([
-  'team_guardrails', 'team_set_guardrails', 'team_search', 'team_brief', 'top_of_mind', 'top_of_mind_mark',
+  'team_guardrails', 'team_set_guardrails', 'team_search', 'team_brief', 'team_requests', 'team_request_answer', 'top_of_mind', 'top_of_mind_mark',
   'work_state_read', 'work_state_write', 'save_memory',
   'teambrain_ask', 'teambrain_standup', 'teambrain_inbox',
   'teambrain_memory_search', 'teambrain_memory_detail', 'teambrain_team_pulse',

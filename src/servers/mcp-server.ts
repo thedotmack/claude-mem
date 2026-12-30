@@ -91,6 +91,7 @@ import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { ProgressiveSearchError, progressiveSearchToolError } from '../shared/progressive-search.js';
 import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
 import { getRequestCwd, runWithCwd } from './request-context.js';
+import { ACCESS_REQUEST_ANSWERS } from '../shared/access-requests.js';
 import { TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_STATUSES } from '../services/work-view/top-of-mind-lists.mjs';
 import { readBranchHead } from '../utils/git-head.js';
 import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOptions } from './mcp-http.js';
@@ -1185,6 +1186,28 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       },
       text: true,
     }),
+  },
+  {
+    name: 'team_requests',
+    description: 'List the TeamBrain access requests waiting on the person you work for: who asked, for whom and for what, as seen in a chat they or a teammate has observed. No params.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    handler: async () => callWorker('/api/teambrain/requests', { query: {}, text: true }),
+  },
+  {
+    name: 'team_request_answer',
+    description: 'Close a TeamBrain access request once the person you work for has answered it. Records their answer only: it gives nobody access. Params: id (from team_requests), outcome (given or declined).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The request id shown with it' },
+        outcome: { type: 'string', enum: [...ACCESS_REQUEST_ANSWERS], description: 'given: they gave the access themselves or told you to; declined: they said no' },
+      },
+      required: ['id', 'outcome'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    handler: async (args: any) => callWorker('/api/teambrain/requests/answer', { body: { id: args?.id, outcome: args?.outcome }, text: true }),
   },
   {
     name: 'session_start_context',
