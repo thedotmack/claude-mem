@@ -84,14 +84,14 @@ const story = (entry: MeEntry): string | null => entry.lines
   .filter(Boolean).join('\n').slice(0, MAX_NARRATIVE_CHARS).trim() || null;
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-/** A date as it's written: `2005-06-07`, `June 7, 2005`, `June 7`, `June 2005`, `June` or `2005`. */
+/** A date as it's written: `2006-04-09`, `April 9, 2006`, `April 9`, `April 2006`, `April` or `2006`. */
 const WRITTEN_DATE = new RegExp(`\\b(?:(\\d{4}-\\d\\d(?:-\\d\\d)?)|(${MONTHS.join('|')})(?: (\\d{1,2})(?:st|nd|rd|th)?\\b)?(?:,? ((?:19|20)\\d\\d))?|((?:19|20)\\d\\d))\\b`, 'g');
 const YEARS = /\b((?:19|20)\d\d) ?(?:to|-|–) ?(?:((?:19|20)\d\d)|now|today)\b/g;
 const two = (n: number): string => String(n).padStart(2, '0');
 
 /**
- * When an entry came up, as top of mind takes it: `2005-06-07`, `2005-06` or
- * `2005`. A dated line says it before its colon ("June 7, 2005:", "August 3 and
+ * When an entry came up, as top of mind takes it: `2006-04-09`, `2006-04` or
+ * `2006`. A dated line says it before its colon ("April 9, 2006:", "August 3 and
  * May 4, 2026:", "2011:"). People are known by their years, so "2005 to 2012"
  * or "2005 to now" on a person's first line is one a year. A line that only
  * says the entry was marked important is the pin, not a use.

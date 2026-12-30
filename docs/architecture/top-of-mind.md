@@ -51,7 +51,7 @@ shared contract it copies) first and tell the other side.
 | `key` | string or null | The stable key an import wrote a rule or tool under |
 | `import` | `{graph, version, hash}` or null | Set by the import |
 | `pinned` | boolean, optional | `true`: always keep it up. Written only by a write that sets it. A record without it changes nothing: the reader carries the last value forward, so a write from a version that doesn't know pins can't drop one |
-| `dates` | string[], optional | When it came up before it was marked: `2005-06-07`, `2005-06` or `2005`. Written and carried forward like `pinned`; a write that has it replaces the whole list |
+| `dates` | string[], optional | When it came up before it was marked: `2006-04-09`, `2006-04` or `2006`. Written and carried forward like `pinned`; a write that has it replaces the whole list |
 | `job` | string | Miss only: the job in a few words, ≤ 200 chars |
 | `content_session_id`, `prompt_number`, `source_project`, `platform_source` | | Miss only |
 | `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`reobserved`, `learned`, `nothing_found`, `failed`, `turned_off_sources`; `turned_off_cap` is only read, from builds before the learned-node cap was removed), `miss_event_ids`, `tool_use_id` (the re-observation in the observer's queue), `learned_item_id`; a `reobserved` record also has `content_session_id`, `platform_source`, `source_event_ids` and `source_turns`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `tool_use_id` |

@@ -27,7 +27,7 @@ export interface TopOfMindGraphNode {
   sources?: string[];
   /** Always keep it up (true) or stop (false). Left out, a pin set by hand stays. */
   pinned?: boolean | null;
-  /** When it came up before this import: `2005-06-07`, `2005-06` or `2005`. Each counts like a repeat then. */
+  /** When it came up before this import: `2006-04-09`, `2006-04` or `2006`. Each counts like a repeat then. */
   dates?: string[] | null;
 }
 
@@ -69,7 +69,7 @@ const keyList = (value: unknown, valid: (entry: unknown) => boolean): boolean =>
 /** What is wrong with an entry's pin or dates, or null. */
 function checkUse(entry: Record<string, unknown>, where: string): string | null {
   if (entry.pinned !== undefined && entry.pinned !== null && typeof entry.pinned !== 'boolean') return `${where}.pinned must be true or false.`;
-  if (!keyList(entry.dates, isTopOfMindDate)) return `${where}.dates must be days, months or years, like 2005-06-07, 2005-06 or 2005.`;
+  if (!keyList(entry.dates, isTopOfMindDate)) return `${where}.dates must be days, months or years, like 2006-04-09, 2006-04 or 2006.`;
   return null;
 }
 

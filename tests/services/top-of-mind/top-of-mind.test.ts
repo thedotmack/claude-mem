@@ -501,8 +501,8 @@ describe('layer 3 records (a learned how node and a run record)', () => {
 describe('dates an item came up before it was marked', () => {
   // NOW is January 15, 2027.
   it('takes a day, a month or a year, and nothing else', () => {
-    for (const date of ['2005-06-07', '2024-02-29', '2005-06', '2005']) expect(isTopOfMindDate(date)).toBe(true);
-    for (const date of ['2005-6-7', '2005-02-30', '2005-13', '0050', '2005-06-07T10:00:00Z', 'June 2005', '', 2005, null]) expect(isTopOfMindDate(date)).toBe(false);
+    for (const date of ['2006-04-09', '2024-02-29', '2006-04', '2005']) expect(isTopOfMindDate(date)).toBe(true);
+    for (const date of ['2005-6-7', '2005-02-30', '2005-13', '0050', '2006-04-09T10:00:00Z', 'April 2006', '', 2005, null]) expect(isTopOfMindDate(date)).toBe(false);
   });
 
   it('counts each like a repeat then: a day at its noon, a month and a year at their middle', () => {

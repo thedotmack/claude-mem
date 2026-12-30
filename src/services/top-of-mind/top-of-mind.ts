@@ -836,7 +836,7 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
   if (input.kind !== 'how' && !target && !key) {
     return { ok: false, error: 'A rule or tool needs the observation it marks (observation:<43> or a local id).' };
   }
-  if (input.dates && !input.dates.every(isTopOfMindDate)) return { ok: false, error: 'dates must be days, months or years, like 2005-06-07, 2005-06 or 2005.' };
+  if (input.dates && !input.dates.every(isTopOfMindDate)) return { ok: false, error: 'dates must be days, months or years, like 2006-04-09, 2006-04 or 2006.' };
   const title = nullable(input.title ?? null, TITLE_MAX_CHARS);
   const itemId = input.kind === 'how' ? topOfMindHowItemId(node!) : key ? topOfMindKeyedItemId(input.kind, key) : topOfMindItemId(input.kind, target!);
   const items = readTopOfMindItems(store.db, store.getLocalSyncDeviceId());

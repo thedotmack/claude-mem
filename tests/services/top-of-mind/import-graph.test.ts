@@ -386,7 +386,7 @@ describe('dates and pins in a graph file', () => {
   });
 
   it('refuses a pin or a date it cannot read, before anything is written', () => {
-    expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', title: 'a', dates: ['June 2005'] }] })).toMatchObject({ ok: false, error: expect.stringContaining('nodes[0].dates') });
+    expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', title: 'a', dates: ['April 2006'] }] })).toMatchObject({ ok: false, error: expect.stringContaining('nodes[0].dates') });
     expect(validateTopOfMindGraph({ graph: 'g', version: 1, rules: [{ key: 'a', text: 'a', pinned: 'yes' }] })).toMatchObject({ ok: false, error: expect.stringContaining('rules[0].pinned') });
     expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', title: 'a', dates: null, pinned: null }] }).ok).toBe(true);
   });

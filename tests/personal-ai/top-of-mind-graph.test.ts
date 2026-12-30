@@ -123,9 +123,9 @@ describe('me.md as a how-to graph', () => {
     const text = setImportant(`## Food
 
 - **Tea:** yes. <!-- id: tea -->
-  - June 7, 2005: "tea." I said it.
-  - October 2019: again.
-  - August 3 and December 13, 2026: twice.
+  - April 9, 2006: "tea." I said it.
+  - September 2019: again.
+  - August 3 and November 20, 2026: twice.
   - 2011: all year.
   - 2024-02-29, on the phone: a leap day.
   - December 30, 2021 and January 2, 2022: across a year.
@@ -141,17 +141,17 @@ describe('me.md as a how-to graph', () => {
 ## People across the years
 
 - **Theo:** constant, 2005 to 2008. <!-- id: theo -->
-  - December 25, 2008: a song.
+  - May 14, 2008: a letter.
 - **Ana:** 1999-2001, then ${new Date().getFullYear() - 1} to now. <!-- id: ana -->
 `, 'tea', true, day);
     const nodes = nodesOf(text), of = (key: string) => nodes.find(node => node.key === key);
     // The line that marks it important is dated January 4, 2027 and isn't one of them.
-    expect(of('me/tea')).toMatchObject({ pinned: true, dates: ['2005-06-07', '2011', '2013', '2015', '2017', '2018-03-03', '2019-10', '2021-12-30', '2022-01-02', '2024-02-29', '2026-08-03', '2026-12-13'] });
+    expect(of('me/tea')).toMatchObject({ pinned: true, dates: ['2006-04-09', '2011', '2013', '2015', '2017', '2018-03-03', '2019-09', '2021-12-30', '2022-01-02', '2024-02-29', '2026-08-03', '2026-11-20'] });
     expect(of('me/rice')).toMatchObject({ pinned: null, dates: [] }); // It says nothing of a pin.
     expect(nodesOf(setImportant(text, 'tea', false, day)).find(node => node.key === 'me/tea')?.pinned).toBe(false);
     const year = new Date().getFullYear();
     expect(of('me/ana')?.dates).toEqual(['1999', '2000', '2001', String(year - 1), String(year)]);
-    expect(of('me/theo')?.dates).toEqual(['2005', '2006', '2007', '2008', '2008-12-25']);
+    expect(of('me/theo')?.dates).toEqual(['2005', '2006', '2007', '2008', '2008-05-14']);
     expect(of('me/food')).not.toHaveProperty('dates');
   });
 

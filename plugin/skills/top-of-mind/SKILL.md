@@ -58,6 +58,6 @@ A miss is a prompt that asked for a job the graph does not cover, a `top_of_mind
 
 ## Importing a graph
 
-A whole graph can be imported from a JSON file with `npx claude-mem top-of-mind import <path>`. Importing the same file again changes only what changed, and `--off` takes out what that file added. An entry can say when it came up before with `"dates": ["2005-06-07", "2019-10", "2021"]`, which gives it its first place in the order, and `"pinned": true` always keeps it up. Import a graph only when the user asks for it.
+A whole graph can be imported from a JSON file with `npx claude-mem top-of-mind import <path>`. Importing the same file again changes only what changed, and `--off` takes out what that file added. An entry can say when it came up before with `"dates": ["2006-04-09", "2019-09", "2021"]`, which gives it its first place in the order, and `"pinned": true` always keeps it up. Import a graph only when the user asks for it.
 
 Top of mind syncs through Cloud Sync, so a mark made here reaches their other computers and cmem.ai. Installs from before how-to steps arrived don't receive them.

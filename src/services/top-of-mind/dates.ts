@@ -5,7 +5,7 @@
  */
 const MS_PER_DAY = 86_400_000;
 
-/** A day (`2005-06-07`), a month (`2005-06`) or a year (`2005`): as exact as the source is. */
+/** A day (`2006-04-09`), a month (`2006-04`) or a year (`2006`): as exact as the source is. */
 const TOP_OF_MIND_DATE = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
 
 /** The first moment of a date (UTC) and the first moment after it, or null when there is no such date. */
