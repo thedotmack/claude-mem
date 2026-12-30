@@ -26,6 +26,8 @@ import { PostgresObservationEmbeddingsRepository } from '../../../storage/postgr
 import { PostgresProjectsRepository } from '../../../storage/postgres/projects.js';
 import { isValidAdvertisedHost } from '../../middleware/request-auth-helpers.js';
 import { logger } from '../../../utils/logger.js';
+import { stripMemoryTagsFromJsonStrings } from '../../../utils/tag-stripping.js';
+import { redactJsonStrings } from '../../../utils/redaction.js';
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
   SEMANTIC_CONTEXT_MIN_QUERY_CHARS,
@@ -989,6 +991,17 @@ export class ServerV1PostgresRoutes implements RouteHandler {
         const teamId = this.requireTeamId(req, res);
         if (!teamId) return;
         if (!this.ensureProjectAllowed(req, res, body.projectId)) return;
+        const content = redactJsonStrings(stripMemoryTagsFromJsonStrings(body.content));
+        if (content.trim().length === 0) {
+          res.status(400).json({
+            error: 'ValidationError',
+            message: 'Observation content must not be empty after removing private tags',
+          });
+          return;
+        }
+        const metadata = body.metadata !== undefined
+          ? redactJsonStrings(stripMemoryTagsFromJsonStrings(body.metadata))
+          : undefined;
         const linkedSessionId = await this.resolveMemorySessionLink({
           serverSessionId: body.serverSessionId ?? null,
           contentSessionId: body.contentSessionId ?? null,
@@ -1005,11 +1018,11 @@ export class ServerV1PostgresRoutes implements RouteHandler {
           teamId,
           serverSessionId: linkedSessionId,
           kind: body.kind ?? 'manual',
-          content: body.content,
+          content,
           // A manual memory can arrive without any session to carry its
           // platform. Keep the supplied source on the row for scoped recall.
           metadata: {
-            ...body.metadata,
+            ...metadata,
             ...(body.platformSource == null ? {} : {
               platformSource: normalizePlatformSource(body.platformSource),
             }),

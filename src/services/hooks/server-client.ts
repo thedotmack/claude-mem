@@ -297,11 +297,11 @@ export class ServerClient {
   async addObservation(
     input: ServerAddObservationRequest,
   ): Promise<ServerAddObservationResponse> {
-    return this.request<ServerAddObservationResponse>(
-      'POST',
-      '/v1/memories',
-      this.buildAddObservationPayload(input),
-    );
+    const payload = this.buildAddObservationPayload(input);
+    if (typeof payload.content === 'string' && payload.content.trim().length === 0) {
+      throw new Error('Observation content is empty after removing private tags');
+    }
+    return this.request<ServerAddObservationResponse>('POST', '/v1/memories', payload);
   }
 
   // Phase 8 — MCP `observation_search`. Routes to the FTS-backed REST
@@ -400,9 +400,14 @@ export class ServerClient {
     // Observed on a live `server` runtime: every MCP `observation_add`
     // returned 400 ValidationError "path":["content"], so the direct-write
     // surface was unusable rather than merely untested.
-    const content = input.content;
+    const content = redactJsonStrings(stripMemoryTagsFromJsonStrings(input.content));
+    const metadata = input.metadata !== undefined
+      ? redactJsonStrings(stripMemoryTagsFromJsonStrings(input.metadata))
+      : undefined;
     const kind = input.kind ?? 'manual';
-    const metadataTitle = typeof input.metadata?.title === 'string' ? input.metadata.title : undefined;
+    const metadataTitle = typeof metadata?.title === 'string' && metadata.title.trim().length > 0
+      ? metadata.title
+      : undefined;
     return {
       projectId: input.projectId,
       kind,
@@ -412,8 +417,10 @@ export class ServerClient {
       // Forward the in-session identifiers so the server can resolve the
       // server_sessions row itself; without these the memory lands unlinked.
       ...(input.contentSessionId !== undefined ? { contentSessionId: input.contentSessionId } : {}),
-      ...(input.platformSource !== undefined ? { platformSource: input.platformSource } : {}),
-      ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+      ...(input.platformSource !== undefined
+        ? { platformSource: normalizePlatformSourceField(input.platformSource) }
+        : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
     };
   }
 
