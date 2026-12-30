@@ -277,7 +277,7 @@ export function topOfMindLayer3Properties(input: TopOfMindLayer3Telemetry): Reco
 export const MCP_TOOL_FEATURES = [
   'work_state_write', 'dumb_search', 'save_memory', 'important_workflow', 'search', 'timeline',
   'get_observations', 'get_tool_uses', 'get_review_stack', 'import_review_cards', 'work_state_read',
-  'team_brief', 'team_search', 'session_start_context', 'observation_add', 'observation_record_event',
+  'team_brief', 'team_search', 'team_requests', 'team_request_answer', 'session_start_context', 'observation_add', 'observation_record_event',
   'observation_search', 'observation_context', 'observation_generation_status', 'smart_search',
   'smart_unfold', 'smart_outline', 'build_corpus', 'list_corpora', 'prime_corpus', 'query_corpus',
   'rebuild_corpus', 'reprime_corpus', 'repo_index_trace', 'top_of_mind', 'top_of_mind_mark',
@@ -364,6 +364,8 @@ export function workerFeature(method: string, path: string): string | null {
   if (verb === 'POST' && route === '/api/processing') return 'processing_repair';
   if (verb === 'POST' && route === '/api/teambrain/search') return 'team_search';
   if (verb === 'GET' && route === '/api/teambrain/brief') return 'team_brief';
+  if (verb === 'GET' && route === '/api/teambrain/requests') return 'team_requests';
+  if (verb === 'POST' && route === '/api/teambrain/requests/answer') return 'team_request_answer';
   if (verb === 'GET' && (route === '/api/timeline' || route === '/api/timeline/by-query')) return 'timeline';
   if (verb === 'POST' && route === '/api/dumb-search') return 'dumb_search';
   if (verb === 'POST' && route === '/api/observations/batch') return 'observations_read';

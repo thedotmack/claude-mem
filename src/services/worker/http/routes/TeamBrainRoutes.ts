@@ -5,7 +5,11 @@ import { z } from 'zod';
 import { logger } from '../../../../utils/logger.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
+import { ACCESS_REQUEST_ANSWERS, ACCESS_REQUEST_STATE_WORDS, formatAccessRequests } from '../../../../shared/access-requests.js';
+import { forgetAccessRequest } from '../../../teambrain/access-requests.js';
 import {
+  answerAccessRequest,
+  fetchAccessRequests,
   fetchTeamBrief,
   fetchTeamActivity,
   fetchTeamBrainBoard,
@@ -62,6 +66,8 @@ const guardrailSave = z.object({
   cwd: z.string().max(4096), team_id: teamId, rule: ruleSchema, preview_id: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 
+const accessRequestAnswer = z.object({ id: z.string().uuid(), outcome: z.enum(ACCESS_REQUEST_ANSWERS) }).strict();
+
 const teamSearchSchema = z.object({
   query: z.string().trim().min(1).max(500),
   limit: z.number().int().min(1).max(50).optional(),
@@ -97,7 +103,9 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     app.get('/api/teambrain/brief/scoped', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleScopedBrief.bind(this));
     app.get('/api/teambrain/activity', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleActivity);
     app.get('/api/teambrain/brief', requireTeamBrainOrigin, this.handleBrief.bind(this));
+    app.get('/api/teambrain/requests', requireTeamBrainOrigin, this.handleAccessRequests);
     // The origin check runs before validation, so a foreign page gets 403, not 400.
+    app.post('/api/teambrain/requests/answer', requireTeamBrainOrigin, validateBody(accessRequestAnswer), this.handleAccessAnswer);
     app.post('/api/teambrain/search', requireTeamBrainOrigin, validateBody(teamSearchSchema), this.handleSearch.bind(this));
   }
 
@@ -350,6 +358,33 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     res.send(formatTeamBrief(result.value) || `TeamBrain (${result.value.team.name}) has nothing for ${project} right now.`);
   });
 
+  private handleAccessRequests = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    const result = await fetchAccessRequests(read.connection, this.upstreamTimeoutMs);
+    if (!read.finish(result.ok)) return;
+    if (!result.ok) { this.sendUpstreamFailure(res, 'access requests', result, read.bound); return; }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(formatAccessRequests(result.value) || 'No TeamBrain access requests are waiting on you.');
+  });
+
+  /** Records what the person decided. It gives nobody access. */
+  private handleAccessAnswer = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const { id, outcome } = req.body as z.infer<typeof accessRequestAnswer>;
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    const result = await answerAccessRequest(read.connection, id, outcome, this.upstreamTimeoutMs);
+    if (!read.finish(result.ok)) return;
+    if (!result.ok) {
+      if (result.status === 404) { res.status(404).json({ error: 'No open access request of yours has that id.' }); return; }
+      this.sendUpstreamFailure(res, 'access requests', result, read.bound);
+      return;
+    }
+    forgetAccessRequest(id);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(`Closed: ${ACCESS_REQUEST_STATE_WORDS[outcome]}. This only records the answer.`);
+  });
+
   private handleSearch = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const { query, limit, project } = req.body as z.infer<typeof teamSearchSchema>;
     const connection = teamBrainConnection(this.readSettings());
@@ -372,7 +407,7 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   }
 
   /** Native readers must see denials, even on a single-team brief. Preserve headerless tool behavior. */
-  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories' | 'folders' | 'activity', failure: TeamBrainFailure, bound = false): void {
+  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories' | 'folders' | 'activity' | 'access requests', failure: TeamBrainFailure, bound = false): void {
     logger.warn('HTTP', `TeamBrain ${what} failed`, { kind: failure.kind, status: failure.status });
     if (failure.kind === 'scope_mismatch') {
       res.status(bound ? 403 : 502).json({ error: failure.reason });

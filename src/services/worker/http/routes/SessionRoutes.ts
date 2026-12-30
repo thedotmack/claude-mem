@@ -23,6 +23,7 @@ import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsMana
 import { isObserverCaptureEnabled } from '../../../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH, ensureObserverSessionsDir } from '../../../../shared/paths.js';
 import { takeTeamAppAsks } from '../../../../shared/team-apps.js';
+import { takeAccessRequests } from '../../../teambrain/access-requests.js';
 import { teamBrainConnection } from '../../../../shared/teambrain.js';
 import { startGeneratorWithProvider } from '../../session/GeneratorRunner.js';
 import { SessionCompletionHandler } from '../../session/SessionCompletionHandler.js';
@@ -868,6 +869,7 @@ export class SessionRoutes extends BaseRouteHandler {
     projectMode: z.string().max(128).nullable().optional().catch(undefined),
     // The hook can show the person a line, so this is the moment to ask about a new app.
     canNotify: z.boolean().optional().catch(undefined),
+    canAddContext: z.boolean().optional().catch(undefined),
   }).passthrough();
 
   private static readonly observationsByClaudeIdSchema = z.object({
@@ -1066,6 +1068,8 @@ export class SessionRoutes extends BaseRouteHandler {
           reason: 'duplicate',
           ...(outcome.nativePromptId ? { nativePromptId: outcome.nativePromptId, nativePromptCurrent: outcome.nativePromptCurrent } : {}),
           contextInjected: outcome.contextInjected,
+          // A retry whose first answer was lost.
+          ...this.accessRequests(req, { project: req.body.project ?? '', promptNumber: outcome.promptNumber }),
         });
         return;
       case 'initialized':
@@ -1076,11 +1080,23 @@ export class SessionRoutes extends BaseRouteHandler {
           ...(outcome.nativePromptId ? { nativePromptId: outcome.nativePromptId, nativePromptCurrent: outcome.nativePromptCurrent } : {}),
           contextInjected: outcome.contextInjected,
           ...this.teamAppAsks(req.body.canNotify === true, outcome.project),
+          ...this.accessRequests(req, outcome),
           status: 'initialized',
         });
         return;
     }
   });
+
+  /** TeamBrain access requests for this install's person, when the caller can put them in the agent's context. */
+  private accessRequests(req: Request, outcome: { project: string; promptNumber: number }): { accessRequests?: string } {
+    if (req.body.canAddContext !== true || req.body.agentId) return {};
+    const accessRequests = takeAccessRequests(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), {
+      contentSessionId: req.body.contentSessionId,
+      project: outcome.project,
+      promptNumber: outcome.promptNumber,
+    });
+    return accessRequests ? { accessRequests } : {};
+  }
 
   /** Connected apps first used in a folder this install shares with a TeamBrain, each returned once. */
   private teamAppAsks(canNotify: boolean, project: string): { teamAppAsks?: string[] } {
