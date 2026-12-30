@@ -1547,6 +1547,25 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
+  /**
+   * The same test for one file, read from observation_files, which holds every
+   * path of both observation lists. Each distinct path is tested once, instead of
+   * parsing the lists of every observation. A folder matches too many rows for
+   * that to pay off: its page fills sooner in date order. Bind every pattern once.
+   */
+  private static indexedFileClause(patternCount: number): string {
+    const anyPattern = Array.from({ length: patternCount }, () => "replace(paths.path, '\\', '/') LIKE ? ESCAPE '\\'").join(' OR ');
+    return `o.id IN (
+      WITH RECURSIVE paths(path) AS (
+        SELECT MIN(path) FROM observation_files
+        UNION ALL
+        SELECT (SELECT MIN(f.path) FROM observation_files f WHERE f.path > paths.path) FROM paths WHERE path IS NOT NULL
+      )
+      SELECT f.observation_id FROM paths CROSS JOIN observation_files f ON f.path = paths.path
+      WHERE ${anyPattern}
+    )`;
+  }
+
   private fileObservationQuery(filePath: string, options: SearchOptions, columns: string): { sql: string; params: any[] } {
     const params: any[] = [];
     const { orderBy = 'date_desc', isFolder = false, ...filters } = options;
@@ -1555,10 +1574,12 @@ export class SessionSearch {
 
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
     const filterClause = this.buildFilterClause(filters, params, 'o');
-    params.push(...pathPatterns, ...pathPatterns);
+    params.push(...pathPatterns, ...(isFolder ? pathPatterns : []));
     const whereClause = [
       filterClause,
-      SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length),
+      isFolder
+        ? SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length)
+        : SessionSearch.indexedFileClause(pathPatterns.length),
     ].filter(Boolean).join(' AND ');
     const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
 

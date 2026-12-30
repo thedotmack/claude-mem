@@ -1,6 +1,7 @@
 import { afterEach, expect, it, mock, spyOn } from 'bun:test';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
+import { replaceObservationFileIndex } from '../../../../src/services/sqlite/observations/files.js';
 import { HybridSearchStrategy } from '../../../../src/services/worker/search/strategies/HybridSearchStrategy.js';
 import { MeaningSearchUnavailableError } from '../../../../src/services/worker/search/errors.js';
 import { fixedVectorSearch, rankedHits } from '../../../helpers/vector-search.js';
@@ -51,6 +52,7 @@ it('rechecks the file scope when a matching row is edited during embedding', asy
   const vectors = fixedVectorSearch();
   vectors.searchByMeaning = async () => {
     store.db.run("UPDATE observations SET files_read = '[]' WHERE id = 1");
+    replaceObservationFileIndex(store.db, 1, '[]', '[]');
     return rankedHits('observation', [1, 2]);
   };
   const strategy = new HybridSearchStrategy(vectors, store, search);
