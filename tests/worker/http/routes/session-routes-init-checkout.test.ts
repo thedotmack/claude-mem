@@ -629,12 +629,10 @@ describe('session-init hands over TeamBrain access requests', () => {
       await settleAccessRequests();
       expect(await given({})).toBeUndefined();
       expect(await given({ canAddContext: true, agentId: 'sub-1' })).toBeUndefined();
-      // The first prompt left what was open then to the team brief; one raised later is new.
-      hub.state.accessRequests.body = { requests: [{ ...(hub.state.accessRequests.body as any).requests[0], raised_at: new Date(Date.now() + 5_000).toISOString() }] };
-      resetAccessRequests();
-      await given({ canAddContext: true });
-      await settleAccessRequests();
-      expect(await given({ canAddContext: true })).toContain('AJ asked for the claude mem pro repo, for shawn');
+      const first = await given({ canAddContext: true, prompt: 'carry on' });
+      expect(first).toContain('AJ asked for the claude mem pro repo, for shawn');
+      // The hook sends the same prompt again when the first answer never arrived.
+      expect(await given({ canAddContext: true, prompt: 'carry on' })).toBe(first);
       expect(await given({ canAddContext: true })).toBeUndefined();
     } finally {
       await settleAccessRequests();

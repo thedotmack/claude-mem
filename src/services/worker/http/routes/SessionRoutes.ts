@@ -1068,6 +1068,8 @@ export class SessionRoutes extends BaseRouteHandler {
           reason: 'duplicate',
           ...(outcome.nativePromptId ? { nativePromptId: outcome.nativePromptId, nativePromptCurrent: outcome.nativePromptCurrent } : {}),
           contextInjected: outcome.contextInjected,
+          // A retry whose first answer was lost.
+          ...this.accessRequests(req, { project: req.body.project ?? '', promptNumber: outcome.promptNumber }),
         });
         return;
       case 'initialized':
@@ -1091,7 +1093,6 @@ export class SessionRoutes extends BaseRouteHandler {
     const accessRequests = takeAccessRequests(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), {
       contentSessionId: req.body.contentSessionId,
       project: outcome.project,
-      platformSource: this.getPlatformSourceFromRequest(req),
       promptNumber: outcome.promptNumber,
     });
     return accessRequests ? { accessRequests } : {};

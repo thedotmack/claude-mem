@@ -159,14 +159,14 @@ TeamBrain passes the request to one person's agents:
 
 1. The teammate the message names, when exactly one matches.
 2. If nobody is named, the one teammate who shares that project.
-3. Otherwise, the person whose chat it is.
+3. Otherwise, or when a name could be two teammates, the person whose chat it is.
 
 If the person named is not on your team, nothing is sent. Only the person picked
 can read the request. It holds who asked, for whom, for what, the chat's name and
 the time, not the messages.
 
 Their agent sees it at the next prompt in that project, or in another project if
-no session has seen it yet, and new sessions start with it until it is answered.
+no session has seen it yet, and every new session starts with it until it is answered.
 The agent tells them and waits: a request never gives anyone access. `team_requests`
 lists what is waiting, and `team_request_answer` closes one as given or declined.
 When the chat itself shows the answer, the request closes by itself.

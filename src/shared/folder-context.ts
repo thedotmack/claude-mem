@@ -17,7 +17,7 @@ import type { FolderContextAnswer, TeamSharingContext } from './team-sharing.js'
 import { singleSegmentProjects, teamProjectFolderKey, teamProjectKey } from './teambrain.js';
 import { logger } from '../utils/logger.js';
 
-export type FolderContextSettings = Pick<
+type FolderContextSettings = Pick<
   SettingsDefaults,
   'CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED' | 'CLAUDE_MEM_FOLDER_MD_PROJECTS' | 'CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE'
 >;

@@ -76,8 +76,22 @@ function accessRequestLine(request: AccessRequest): string {
     + `${request.chat ? ` (chat: ${relayedLine(request.chat)})` : ''}`;
 }
 
-/** The requests as an agent reads them, or '' for none. */
-export function formatAccessRequests(requests: readonly AccessRequest[]): string {
+/** The most a prompt carries: the host drops a hook's whole context past its limit. */
+export const ACCESS_REQUESTS_PROMPT_MAX_CHARS = 2_000;
+
+/** The requests as an agent reads them, or '' for none. Past `maxChars`, a count and the tool that lists the rest. */
+export function formatAccessRequests(requests: readonly AccessRequest[], maxChars = Infinity): string {
   if (requests.length === 0) return '';
-  return [ACCESS_REQUESTS_HEADING, ACCESS_REQUESTS_NOTE, ...requests.map(r => `- ${accessRequestLine(r)} [id ${r.id}]`)].join('\n');
+  const lines = [ACCESS_REQUESTS_HEADING, ACCESS_REQUESTS_NOTE];
+  let chars = lines.join('\n').length;
+  for (const [index, request] of requests.entries()) {
+    const line = `- ${accessRequestLine(request)} [id ${request.id}]`;
+    chars += line.length + 1;
+    if (chars > maxChars && index > 0) {
+      lines.push(`- and ${requests.length - index} more: team_requests lists them`);
+      break;
+    }
+    lines.push(line);
+  }
+  return lines.join('\n');
 }

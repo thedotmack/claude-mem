@@ -3,7 +3,7 @@ import {
   enqueueAccessRequests, forgetAccessRequest, resetAccessRequests, settleAccessRequests, takeAccessRequests,
 } from '../../../src/services/teambrain/access-requests.js';
 import {
-  ACCESS_REQUEST_STATES, ACCESS_REQUEST_STATE_WORDS, ACCESS_REQUESTS_HEADING, formatAccessRequests, readAccessAsk,
+  ACCESS_REQUEST_STATES, ACCESS_REQUEST_STATE_WORDS, ACCESS_REQUESTS_HEADING, ACCESS_REQUESTS_PROMPT_MAX_CHARS, formatAccessRequests, readAccessAsk,
 } from '../../../src/shared/access-requests.js';
 import type { ParsedObservation } from '../../../src/sdk/parser.js';
 import type { PendingMessageWithId } from '../../../src/services/worker-types.js';
@@ -53,8 +53,9 @@ const waiting = (n: number, raisedAt: number, over: Record<string, unknown> = {}
   id: id(n), team: MOCK_TEAM, asked_by: 'AJ', for: 'shawn', thing: 'the claude mem pro repo', chat: 'AGI IRL', project: 'claude-mem-pro',
   asked_at: new Date(raisedAt - 60_000).toISOString(), raised_at: new Date(raisedAt).toISOString(), ...over,
 });
-const take = (contentSessionId: string, project: string, promptNumber = 2, platformSource = 'claude') =>
-  takeAccessRequests(settings, { contentSessionId, project, platformSource, promptNumber });
+let turn = 100;
+const take = (contentSessionId: string, project: string, promptNumber = ++turn) =>
+  takeAccessRequests(settings, { contentSessionId, project, promptNumber });
 const posts = () => hub.requestsTo(PATH).filter(request => request.method === 'POST').map(request => request.body);
 
 describe('reading the ask in a note', () => {
@@ -147,14 +148,20 @@ describe('giving a request to an agent', () => {
     expect(next).not.toContain('claude mem pro repo');
   });
 
-  it('leaves the first prompt to the team brief, which already lists it', async () => {
-    await open(waiting(1, Date.now() - 1_000));
-    expect(take('new', 'claude-mem-pro', 1)).toBe('');
+  it('gives a retried prompt the same text again, and a session its first prompt too', async () => {
+    await open(waiting(1, 1_000));
+    const first = take('new', 'claude-mem-pro', 1);
+    expect(first).toContain('claude mem pro repo');
+    expect(take('new', 'claude-mem-pro', 1)).toBe(first);
     expect(take('new', 'claude-mem-pro', 2)).toBe('');
-    // Where no brief is shown, the prompt is the first place to say it.
-    expect(take('cursor', 'claude-mem-pro', 1, 'cursor')).toContain('claude mem pro repo');
-    settings.CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE = '["claude-mem-pro"]';
-    expect(take('no-brief', 'claude-mem-pro', 1)).toContain('claude mem pro repo');
+  });
+
+  it('keeps a long list inside what a prompt can carry, and says how many more there are', async () => {
+    const many = Array.from({ length: 30 }, (_, i) => waiting(i + 1, 1_000 + i, { thing: `folder ${i} ${'x'.repeat(140)}` }));
+    await open(...many);
+    const text = take('a', 'claude-mem-pro');
+    expect(text.length).toBeLessThan(ACCESS_REQUESTS_PROMPT_MAX_CHARS + 100);
+    expect(text).toMatch(/- and \d+ more: team_requests lists them$/);
   });
 
   it('never waits for TeamBrain, and stays quiet when it is down or older than this', async () => {
@@ -180,6 +187,9 @@ describe('giving a request to an agent', () => {
   it('drops an answered one, and another account never sees it', async () => {
     await open(waiting(1, 1_000), waiting(2, 1_500, { thing: 'staging' }));
     forgetAccessRequest(id(1));
+    // A check that was already under way still lists it.
+    enqueueAccessRequests(settings, 'imessage', batch, [note()]);
+    await settleAccessRequests();
     const text = take('a', 'claude-mem-pro');
     expect(text).toContain('staging');
     expect(text).not.toContain('claude mem pro repo');
