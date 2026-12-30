@@ -1,0 +1,18 @@
+TeamBrain · {{workspace_name}}
+
+Ask your first question
+
+Open an agent connected to {{workspace_name}} and try this prompt.
+
+“What did the team decide this week? Show me the notes behind each decision.”
+
+Open shared feed
+{{feed_url}}
+
+Compare the answer with the original notes in TeamBrain.
+
+What your agent can read
+Your agent can read the team notes available to you. Your personal Cloud Sync stays private.
+
+TeamBrain by Claude-Mem
+support@cmem.ai · https://cmem.ai/privacy

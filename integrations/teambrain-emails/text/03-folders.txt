@@ -1,0 +1,16 @@
+TeamBrain · {{workspace_name}}
+
+What are you sharing?
+
+Your computer is connected. Open My sharing in {{workspace_name}} to see which folders you’re sharing with the team.
+
+Review sharing
+{{sharing_url}}
+
+You can change your choices or stop sharing at any time.
+
+Your private notes
+You can keep syncing your own notes across devices even when team sharing is off.
+
+TeamBrain by Claude-Mem
+support@cmem.ai · https://cmem.ai/privacy

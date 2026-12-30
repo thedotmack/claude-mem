@@ -1,0 +1,17 @@
+TeamBrain · Workspace invitation
+
+Join {{workspace_name}}
+
+{{inviter_name}} invited you to the team’s shared workspace. Ask your agent about past decisions and see the notes behind them.
+
+Review invitation
+{{invite_url}}
+
+Sign in with {{invited_email}}.
+Expires {{expires_at}}.
+
+Personal Cloud Sync is included
+Your seat covers sync across your devices. You can keep personal notes private while sharing work with your team.
+
+TeamBrain by Claude-Mem
+support@cmem.ai · https://cmem.ai/privacy

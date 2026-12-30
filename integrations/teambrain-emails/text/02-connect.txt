@@ -1,0 +1,17 @@
+TeamBrain · {{workspace_name}}
+
+Welcome to {{workspace_name}}
+
+You’re in. Open TeamBrain on the computer you work from, then follow the steps to connect Claude-Mem.
+
+Set up Claude-Mem
+{{setup_url}}
+
+Your seat includes personal Cloud Sync.
+You don’t need a separate subscription.
+
+Before you approve
+If your team uses managed folders, setup can start sharing new work that matches them. You can skip sharing and choose folders later.
+
+TeamBrain by Claude-Mem
+support@cmem.ai · https://cmem.ai/privacy

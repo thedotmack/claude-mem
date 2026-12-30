@@ -1,0 +1,113 @@
+[
+  {
+    "name": "01-invitation",
+    "label": "Invitation",
+    "subject": "{{inviter_name}} invited you to {{workspace_name}} on TeamBrain",
+    "preheader": "Use your invited email address to join. Your seat includes personal Cloud Sync.",
+    "trigger": "When a workspace invitation is issued. Use the current invitation URL and expiration supplied by the server.",
+    "html": "html/01-invitation.html",
+    "text": "text/01-invitation.txt",
+    "variables": [
+      "inviter_name",
+      "workspace_name",
+      "invite_url",
+      "invited_email",
+      "expires_at"
+    ],
+    "attachments": [
+      {
+        "filename": "mark.png",
+        "path": "assets/mark.png",
+        "cid": "teambrain-mark@cmem.ai",
+        "contentType": "image/png"
+      },
+      {
+        "filename": "invitation.png",
+        "path": "assets/invitation.png",
+        "cid": "teambrain-invitation@cmem.ai",
+        "contentType": "image/png"
+      }
+    ]
+  },
+  {
+    "name": "02-connect",
+    "label": "Welcome & setup",
+    "subject": "Welcome to {{workspace_name}} on TeamBrain",
+    "preheader": "Your seat includes Cloud Sync. Connect your computer to get started.",
+    "trigger": "After the invitation is accepted, if this member still needs to connect a computer. Suppress once connected.",
+    "html": "html/02-connect.html",
+    "text": "text/02-connect.txt",
+    "variables": [
+      "workspace_name",
+      "setup_url"
+    ],
+    "attachments": [
+      {
+        "filename": "mark.png",
+        "path": "assets/mark.png",
+        "cid": "teambrain-mark@cmem.ai",
+        "contentType": "image/png"
+      },
+      {
+        "filename": "connect.png",
+        "path": "assets/connect.png",
+        "cid": "teambrain-connect@cmem.ai",
+        "contentType": "image/png"
+      }
+    ]
+  },
+  {
+    "name": "03-folders",
+    "label": "Sharing settings",
+    "subject": "Review what you share with {{workspace_name}}",
+    "preheader": "Check which folders your team can see and adjust your choices.",
+    "trigger": "Once this member has connected a computer. Only send if sharing review is still needed.",
+    "html": "html/03-folders.html",
+    "text": "text/03-folders.txt",
+    "variables": [
+      "workspace_name",
+      "sharing_url"
+    ],
+    "attachments": [
+      {
+        "filename": "mark.png",
+        "path": "assets/mark.png",
+        "cid": "teambrain-mark@cmem.ai",
+        "contentType": "image/png"
+      },
+      {
+        "filename": "folders.png",
+        "path": "assets/folders.png",
+        "cid": "teambrain-folders@cmem.ai",
+        "contentType": "image/png"
+      }
+    ]
+  },
+  {
+    "name": "04-question",
+    "label": "First question",
+    "subject": "Ask your agent about {{workspace_name}}",
+    "preheader": "Try a question about a recent decision, then check the original notes.",
+    "trigger": "Optional. Send once when the member has an active workspace agent grant and readable team notes. Suppress if they already asked a question.",
+    "html": "html/04-question.html",
+    "text": "text/04-question.txt",
+    "variables": [
+      "workspace_name",
+      "feed_url"
+    ],
+    "attachments": [
+      {
+        "filename": "mark.png",
+        "path": "assets/mark.png",
+        "cid": "teambrain-mark@cmem.ai",
+        "contentType": "image/png"
+      },
+      {
+        "filename": "question.png",
+        "path": "assets/question.png",
+        "cid": "teambrain-question@cmem.ai",
+        "contentType": "image/png"
+      }
+    ]
+  }
+]
