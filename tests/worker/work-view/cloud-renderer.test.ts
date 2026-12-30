@@ -269,6 +269,29 @@ describe('connected agents', () => {
     expect(rows.personal[1].icon).toBeTruthy()
   })
 
+  test('keeps individual authorizations, separates Claude from Claude Code and never guesses capture', () => {
+    const web = { ...personal, platform: 'Claude', deviceLabel: 'Browser', lastUsedAt: '2026-12-12T10:00:00Z' }
+    const result = connectedAgents('me', 'alpha', [
+      web, { ...web, platform: 'claude-code' }, { ...web, deviceLabel: 'Laptop', lastUsedAt: '2026-12-18T12:00:00Z', captureVerified: false },
+      { ...web, teamId: 'alpha', captureVerified: true }, { ...web, accountId: 'other' }, { ...web, active: false },
+    ])
+    expect(result.personal.map(row => row.name)).toEqual(['Claude', 'Claude Code'])
+    expect(result.personal[0].connections).toEqual([
+      { deviceLabel: 'Laptop', lastUsedAt: '2026-12-18T12:00:00.000Z', captureVerified: false },
+      { deviceLabel: 'Browser', lastUsedAt: '2026-12-12T10:00:00.000Z' },
+    ])
+    expect(result.workspace[0].connections).toEqual([{ deviceLabel: 'Browser', lastUsedAt: '2026-12-12T10:00:00.000Z', captureVerified: true }])
+    expect(result.personal[1].platform).toBe('claude-code')
+  })
+
+  test('only public display fields reach connection details, even with legacy or malformed metadata', () => {
+    const extra = { ...clients[0], deviceLabel: ' Browser ', connectedAt: '2026-12-19T01:00:00+01:00',
+      lastUsedAt: 'recent', internal: 'never relay', captureVerified: 'yes' as unknown as boolean }
+    const invalid = { ...clients[0], deviceLabel: 'a\nb', connectedAt: 'not-a-date' }
+    const row = connectedAgents('me', 'alpha', [extra, invalid, clients[0]]).personal[0]
+    expect(row.connections).toEqual([{ deviceLabel: 'Browser', connectedAt: '2026-12-19T00:00:00.000Z' }, {}, {}])
+  })
+
   test('never brands an unrelated client as a known platform', () => {
     const result = connectedAgents('me', 'alpha', ['codex', 'grok-build', 'cursor-helper'].map(platform => ({ ...personal, platform })))
     expect(result.personal.map(row => row.icon)).toEqual([null, null, null])
@@ -288,8 +311,8 @@ describe('connected agents', () => {
     ]
     const result = connectedAgents('me', 'alpha', malformed)
     expect(result.personal).toEqual([
-      { platform: 'Cursor', verified: false, name: 'Cursor', icon: null },
-      { platform: 'MyBot', verified: true, name: 'MyBot', icon: null },
+      { platform: 'Cursor', verified: false, name: 'Cursor', icon: null, connections: [{}, {}] },
+      { platform: 'MyBot', verified: true, name: 'MyBot', icon: null, connections: [{}, {}] },
     ])
   })
 

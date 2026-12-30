@@ -49,7 +49,19 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     super();
   }
 
+  // Refresh authorization without scanning local projects or changing the sharing draft.
+  private handleConnections = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    const connection = teamBrainConnection(this.readSettings());
+    if (!connection) { res.status(409).json({ configured: false }); return; }
+    const teamId = BaseRouteHandler.firstString(req.query.team_id);
+    if (!teamId) { res.status(400).json({ error: 'Choose a workspace.' }); return; }
+    const found = await this.findTeam(res, connection, teamId);
+    if (found) res.json({ teamId: found.team.id, connectedAgents: found.team.connectedAgents });
+  });
+
   setupRoutes(app: express.Application): void {
+    app.get('/api/teambrain/connections', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleConnections);
     app.get('/api/teambrain/sharing', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleRead);
     app.post('/api/teambrain/sharing', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(changeSchema), this.handleSave);
   }
