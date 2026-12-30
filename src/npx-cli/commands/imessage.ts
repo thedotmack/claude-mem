@@ -10,11 +10,12 @@
  */
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { DATA_DIR } from '../../shared/paths.js';
+import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { commandInvocation, lookupWindowsCommand, type CommandInvocation } from '../../shared/spawn.js';
 import type { PhotonModule } from '../../integrations/imessage-observer/photon-source.js';
 import { emitter, workerStatus } from './imessage-output.js';
@@ -53,7 +54,7 @@ const statePath = () => join(observerDir(), 'chats.json');
 
 function readJson<T>(path: string, fallback: T): T {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as T;
+    return readJsonFileWithBom<T>(path);
   } catch {
     return fallback;
   }
