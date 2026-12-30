@@ -527,7 +527,7 @@ async function applyShareChoice(
     ? `Not sharing any projects with ${team.name}.`
     : `Sharing ${describeChoice(choice)} with ${team.name}.`);
   if (broadcasting && sharing) {
-    log.info(`See and change which connected apps are part of them: ${teamSharingUrl(getWorkerPort())}`);
+    log.info(`See and change which connected apps are part of them: ${teamSharingUrl(getWorkerPort(), team.id)}`);
   } else if (broadcasting) {
     log.warn('The running claude-mem worker did not say which connected apps are part of them, so all of them may be. Restart it with npx claude-mem restart, then run: npx claude-mem teambrain share');
   }

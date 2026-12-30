@@ -218,7 +218,7 @@ export function readRoute(url: URL): Route {
   }
 }
 
-/** The same URL with the route's params; every other param (`source`, `theme`) is kept, and an old home anchor dropped. */
+/** The same URL with the route's params; every other param (`source`, `theme`) is kept, and an old home anchor or off-page team param dropped. */
 export function writeRoute(url: URL, view: RoutePlace): URL {
   const next = new URL(url)
   const set = (name: string, value: string | null) => { if (value) next.searchParams.set(name, value); else next.searchParams.delete(name) }
@@ -239,6 +239,8 @@ export function writeRoute(url: URL, view: RoutePlace): URL {
   const request = requestDetailsShown(view.openRequest !== null, view)
   set('part', request.requestPart)
   set('session', request.requestSession)
+  next.searchParams.delete('team')
+  if (view.section !== 'teambrain') next.searchParams.delete('team_id')
   next.hash = ''
   return next
 }

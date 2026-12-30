@@ -3,7 +3,7 @@
 // shows every connected app with the chosen folders it was used in, so the person sees what is in the folder before they
 // share it. Every app starts not included. For each shared folder it also asks whether claude-mem adds context there by
 // itself: the team brief at session start, and CLAUDE.md files of recent work. Nothing changes until Save.
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ExternalLinkIcon } from 'lucide-react'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -18,12 +18,13 @@ import { Panel } from '@/components/panel'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { isServedFromCloud } from '@/live/served-from'
 import {
-  appsByUse, changeOf, chosenFoldersOf, draftOf, newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders,
-  readTeamSharing, saveTeamSharing, sharedFoldersOf, type JoinedSharing, type SharingDraft,
+  appsByUse, changeOf, chosenFoldersOf, editSharingForm, failSharingSave, finishSharingSave, initialSharingFormState,
+  newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders, readTeamSharing, saveTeamSharing,
+  sharedFoldersOf, startSharingSave, WorkspaceUnavailable, type JoinedSharing, type SharingDraft,
 } from '@/live/team-sharing'
 import { useStore } from '@/store'
 import {
-  classifyTeamApp, type FolderContextAnswer, type TeamSharing, type TeamSharingApp, type TeamSharingFolder,
+  classifyTeamApp, type FolderContextAnswer, type SharingTeam, type TeamSharing, type TeamSharingApp, type TeamSharingFolder,
 } from '../../../../shared/team-sharing.ts'
 
 const JOIN_COMMAND = 'npx claude-mem teambrain join <invite-link>'
@@ -31,7 +32,32 @@ const JOIN_COMMAND = 'npx claude-mem teambrain join <invite-link>'
 const FOLDERS_SHOWN = 8
 const FOLDER_NAMES_SHOWN = 3
 
-type Read = { state: 'reading' } | { state: 'failed'; reason: string } | { state: 'read'; sharing: TeamSharing }
+function WorkspacePicker({ teams, current = '', disabled, dirty }: {
+  teams?: SharingTeam[]; current?: string; disabled?: boolean; dirty?: boolean
+}) {
+  const { t } = useI18n()
+  if (!teams?.length) return null
+  const choose = (id: string) => {
+    if (dirty && !window.confirm(t('Discard unsaved changes and switch workspaces?'))) return
+    // Navigate to a fresh form. A draft (including answers about folder context) belongs only to its team.
+    const url = new URL(window.location.href)
+    url.searchParams.delete('team')
+    url.searchParams.set('team_id', id)
+    window.location.assign(url)
+  }
+  return (
+    <label className="flex flex-wrap items-center gap-3 text-sm">
+      {t('Workspace')}
+      <select className="min-h-10 max-w-full rounded-md border border-control-edge bg-card px-2"
+        value={current} disabled={disabled} onChange={event => choose(event.target.value)}>
+        {!current && <option disabled value="">{t('Choose a workspace')}</option>}
+        {teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
+      </select>
+    </label>
+  )
+}
+
+type Read = { state: 'reading' } | { state: 'failed'; reason: string; teams?: SharingTeam[] } | { state: 'read'; sharing: TeamSharing }
 
 export function TeamSharingPage() {
   const { t } = useI18n()
@@ -41,9 +67,13 @@ export function TeamSharingPage() {
   useEffect(() => {
     if (!local) return
     const controller = new AbortController()
-    readTeamSharing(controller.signal)
-      .then((sharing) => setRead({ state: 'read', sharing }))
-      .catch((error: Error) => { if (!controller.signal.aborted) setRead({ state: 'failed', reason: error.message }) })
+    readTeamSharing(controller.signal, new URLSearchParams(window.location.search))
+      .then((sharing) => { if (!controller.signal.aborted) setRead({ state: 'read', sharing }) })
+      .catch((error: Error) => {
+        if (!controller.signal.aborted) setRead({
+          state: 'failed', reason: error.message, teams: error instanceof WorkspaceUnavailable ? error.teams : undefined,
+        })
+      })
     return () => controller.abort()
   }, [attempt, local])
 
@@ -51,10 +81,13 @@ export function TeamSharingPage() {
   if (read.state === 'reading') return <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner />{t('Loading…')}</p>
   if (read.state === 'failed') {
     return (
-      <Alert variant="destructive" role="alert">
-        <AlertDescription>{t('Couldn’t read what you share.')} {read.reason}</AlertDescription>
-        <AlertAction><Button variant="outline" size="sm" onClick={() => { setRead({ state: 'reading' }); setAttempt(attempt + 1) }}>{t('Try again')}</Button></AlertAction>
-      </Alert>
+      <div className="flex flex-col gap-4">
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>{t('Couldn’t read what you share.')} {read.reason}</AlertDescription>
+          <AlertAction><Button variant="outline" size="sm" onClick={() => { setRead({ state: 'reading' }); setAttempt(attempt + 1) }}>{t('Try again')}</Button></AlertAction>
+        </Alert>
+        <WorkspacePicker teams={read.teams} />
+      </div>
     )
   }
   if (!read.sharing.configured) {
@@ -65,31 +98,42 @@ export function TeamSharingPage() {
       </Panel>
     )
   }
-  return <SharingForm sharing={read.sharing} onSaved={(sharing) => setRead({ state: 'read', sharing })} />
+  return <SharingForm key={read.sharing.team.id} sharing={read.sharing} onSaved={(sharing) => setRead({ state: 'read', sharing })} />
 }
-
-type Save = { state: 'idle' | 'saving' | 'saved' } | { state: 'failed'; reason: string }
 
 function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (sharing: TeamSharing) => void }) {
   const { t } = useI18n()
-  const [draft, setDraft] = useState(() => draftOf(sharing))
-  const [save, setSave] = useState<Save>({ state: 'idle' })
+  const [form, setForm] = useState(() => initialSharingFormState(sharing))
+  const savingRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => () => { mountedRef.current = false }, [])
   const team = { team: sharing.team.name }
-  const change = (next: Partial<SharingDraft>) => { setDraft({ ...draft, ...next }); setSave({ state: 'idle' }) }
+  const change = (update: Partial<SharingDraft> | ((current: SharingDraft) => Partial<SharingDraft>)) => {
+    setForm((current) => editSharingForm(current, typeof update === 'function' ? update(current.draft) : update))
+  }
   const submit = async () => {
-    setSave({ state: 'saving' })
+    if (savingRef.current) return
+    savingRef.current = true
+    const sentRevision = form.revision
+    const payload = changeOf(sharing, form.draft)
+    setForm(startSharingSave)
     try {
-      const saved = await saveTeamSharing(changeOf(sharing, draft))
-      if (saved.configured) setDraft(draftOf(saved))
+      const saved = await saveTeamSharing(payload)
+      if (!mountedRef.current) return
       onSaved(saved)
-      setSave({ state: 'saved' })
+      setForm((current) => finishSharingSave(current, sentRevision, saved))
     } catch (error) {
-      setSave({ state: 'failed', reason: error instanceof Error ? error.message : String(error) })
+      if (!mountedRef.current) return
+      setForm((current) => failSharingSave(current, error instanceof Error ? error.message : String(error)))
+    } finally {
+      savingRef.current = false
     }
   }
+  const { draft, dirty, saving, save } = form
   const sharedBeforeChoosing = !sharing.chosen && (sharing.projects === null || sharing.projects.length > 0)
   return (
     <div className="flex flex-col gap-6">
+      <WorkspacePicker teams={sharing.teams} current={sharing.team.id} disabled={saving} dirty={dirty} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-0 flex-1">{interpolate(t('Choose what {team} sees from this computer. You can change this anytime.'), team)}</p>
         {sharing.workspaceUrl && (
@@ -110,11 +154,11 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
         </Alert>
       )}
       <Folders sharing={sharing} draft={draft} onChange={change} />
-      <FolderContext sharing={sharing} draft={draft} onChange={(key, answer) => change({ context: new Map(draft.context).set(key, answer) })} />
-      <Apps sharing={sharing} draft={draft} onChange={(key, included) => change({ apps: new Map(draft.apps).set(key, included) })} />
+      <FolderContext sharing={sharing} draft={draft} onChange={(key, answer) => change((current) => ({ context: new Map(current.context).set(key, answer) }))} />
+      <Apps sharing={sharing} draft={draft} onChange={(key, included) => change((current) => ({ apps: new Map(current.apps).set(key, included) }))} />
       <div className="flex flex-wrap items-center gap-4">
-        <Button onClick={submit} disabled={save.state === 'saving'}>
-          {save.state === 'saving' && <Spinner data-icon="inline-start" />}{save.state === 'saving' ? t('Saving…') : t('Save')}
+        <Button onClick={submit} disabled={saving}>
+          {saving && <Spinner data-icon="inline-start" />}{saving ? t('Saving…') : t('Save')}
         </Button>
         <p role="status" className="text-sm">{save.state === 'saved' && interpolate(t('Saved. This is what {team} gets from now on.'), team)}</p>
       </div>

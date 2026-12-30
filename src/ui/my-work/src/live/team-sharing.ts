@@ -2,7 +2,7 @@
 // Plain, with .ts imports, so the tests load it.
 import {
   classifyTeamApp,
-  type FolderContextAnswer, type TeamSharing, type TeamSharingApp, type TeamSharingChange, type TeamSharingFolder,
+  type FolderContextAnswer, type SharingTeam, type TeamSharing, type TeamSharingApp, type TeamSharingChange, type TeamSharingFolder,
 } from '../../../../shared/team-sharing.ts'
 
 export type JoinedSharing = Extract<TeamSharing, { configured: true }>
@@ -118,14 +118,87 @@ export function changeOf(sharing: JoinedSharing, draft: SharingDraft): TeamShari
   }
 }
 
-async function answer(response: Response): Promise<TeamSharing> {
-  const body = await response.json().catch(() => null) as (TeamSharing & { error?: unknown }) | null
-  if (!response.ok || !body) throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`)
+export type SharingSaveStatus = { state: 'idle' | 'saved' } | { state: 'failed'; reason: string }
+
+/** Form state for SharingForm. Keeping `saving` and `revision` separate from `save` prevents edits during an in-flight
+ * save from unlocking workspace switching, permitting double-submit, or letting an older response wipe newer edits. */
+export interface SharingFormState {
+  draft: SharingDraft
+  dirty: boolean
+  saving: boolean
+  revision: number
+  save: SharingSaveStatus
+}
+
+export function initialSharingFormState(sharing: JoinedSharing): SharingFormState {
+  return { draft: draftOf(sharing), dirty: false, saving: false, revision: 0, save: { state: 'idle' } }
+}
+
+export function editSharingForm(state: SharingFormState, next: Partial<SharingDraft>): SharingFormState {
+  return { ...state, draft: { ...state.draft, ...next }, dirty: true, revision: state.revision + 1, save: { state: 'idle' } }
+}
+
+export function startSharingSave(state: SharingFormState): SharingFormState {
+  return state.saving ? state : { ...state, saving: true, save: { state: 'idle' } }
+}
+
+export function finishSharingSave(state: SharingFormState, sentRevision: number, saved: TeamSharing): SharingFormState {
+  if (state.revision !== sentRevision) return { ...state, saving: false }
+  return {
+    ...state,
+    draft: saved.configured ? draftOf(saved) : state.draft,
+    dirty: false,
+    saving: false,
+    save: { state: 'saved' },
+  }
+}
+
+export function failSharingSave(state: SharingFormState, reason: string): SharingFormState {
+  return { ...state, saving: false, save: { state: 'failed', reason } }
+}
+
+export class WorkspaceUnavailable extends Error {
+  teams: SharingTeam[]
+  constructor(message: string, teams: SharingTeam[]) {
+    super(message)
+    this.teams = teams
+  }
+}
+
+async function answer(response: Response, signal?: AbortSignal): Promise<TeamSharing> {
+  const body = await response.json().catch((error: unknown) => {
+    signal?.throwIfAborted()
+    if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error
+    return null
+  }) as (TeamSharing & { error?: unknown; teams?: SharingTeam[] }) | null
+  signal?.throwIfAborted()
+  if (!response.ok || !body) {
+    const message = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`
+    if (response.status === 404 && body?.teams?.length) throw new WorkspaceUnavailable(message, body.teams)
+    throw new Error(message)
+  }
   return body
 }
 
-export const readTeamSharing = async (signal: AbortSignal) =>
-  answer(await fetch('/api/teambrain/sharing', { signal, cache: 'no-store' }))
+export async function readTeamSharing(signal: AbortSignal, params: URLSearchParams): Promise<TeamSharing> {
+  const team = params.get('team_id')?.trim() || params.get('team')?.trim() || ''
+  const url = '/api/teambrain/sharing' + (team ? `?team_id=${encodeURIComponent(team)}` : '')
+  // The worker bounds each membership lookup at 10s. Allow one fresh read after a gateway
+  // timeout, with a single deadline covering both attempts and reading the response.
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)])
+  const read = () => fetch(url, { signal: deadline, cache: 'no-store' })
+  let response = await read()
+  if (response.status === 504) {
+    await response.body?.cancel().catch(() => {})
+    deadline.throwIfAborted()
+    response = await read()
+  }
+  const result = await answer(response, deadline)
+  if (team && result.configured && result.team.id !== team) {
+    throw new Error('The worker returned a different workspace. Reload before making changes.')
+  }
+  return result
+}
 
 export const saveTeamSharing = async (change: TeamSharingChange) =>
   answer(await fetch('/api/teambrain/sharing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) }))

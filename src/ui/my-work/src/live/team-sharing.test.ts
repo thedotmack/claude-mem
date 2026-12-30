@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { teamSharingUrl } from '../../../../shared/team-sharing.ts'
 import {
-  appsByUse, changeOf, chosenFoldersOf, draftOf, newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders, type JoinedSharing,
+  readTeamSharing, saveTeamSharing, appsByUse, changeOf, chosenFoldersOf, draftOf,
+  editSharingForm, failSharingSave, finishSharingSave, initialSharingFormState,
+  newlyChosenEmptyFolders, partitionAppsByCategory, partitionFolders, startSharingSave, type JoinedSharing,
 } from './team-sharing.ts'
 
 const sharing: JoinedSharing = {
@@ -89,4 +92,148 @@ test('a tucked folder found by search stays listed and warned about once the sea
   assert.equal(listed.hiddenCount, 1)
   assert.deepEqual(newlyChosenEmptyFolders(joined, draft).map((f) => f.key), ['empty'])
   assert.deepEqual(newlyChosenEmptyFolders(joined, { ...draft, allFolders: true }), [])
+})
+
+test('a gateway timeout retries the same explicit workspace, even when the default differs', async t => {
+  const urls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url)
+    return urls.length === 1 ? Response.json({ error: 'timeout' }, { status: 504 }) : Response.json(sharing)
+  })
+  const read = await readTeamSharing(new AbortController().signal, new URLSearchParams('team_id=team_1'))
+  assert.deepEqual(read, sharing)
+  assert.deepEqual(urls, Array(2).fill('/api/teambrain/sharing?team_id=team_1'))
+})
+
+test('a team link cannot silently open a different workspace', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json(sharing))
+  await assert.rejects(readTeamSharing(new AbortController().signal, new URLSearchParams('team=other')), /workspace/i)
+})
+
+test('repeated timeouts stop, and neither membership refusals nor saves retry', async t => {
+  const calls: string[] = []
+  let status = 504
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(url)
+    return Response.json({ error: 'unavailable' }, { status })
+  })
+  const signal = new AbortController().signal
+  await assert.rejects(readTeamSharing(signal, new URLSearchParams()), /unavailable/)
+  assert.deepEqual(calls, ['/api/teambrain/sharing', '/api/teambrain/sharing'])
+  await assert.rejects(saveTeamSharing(changeOf(sharing, draftOf(sharing))), /unavailable/)
+  status = 403
+  await assert.rejects(readTeamSharing(signal, new URLSearchParams()), /unavailable/)
+  assert.equal(calls.length, 4)
+})
+
+test('leaving the page cancels a retry', async t => {
+  const controller = new AbortController()
+  const request = t.mock.method(globalThis, 'fetch', async () => {
+    controller.abort()
+    return new Response(null, { status: 504 })
+  })
+  await assert.rejects(readTeamSharing(controller.signal, new URLSearchParams()), { name: 'AbortError' })
+  assert.equal(request.mock.callCount(), 1)
+})
+
+test('cancels a 504 response body before retrying', async t => {
+  let cancelled = false
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls += 1
+    if (calls === 1) {
+      const body = new ReadableStream({
+        cancel() { cancelled = true },
+      })
+      return new Response(body, { status: 504 })
+    }
+    return Response.json(sharing)
+  })
+  const read = await readTeamSharing(new AbortController().signal, new URLSearchParams())
+  assert.deepEqual(read, sharing)
+  assert.equal(cancelled, true)
+  assert.equal(calls, 2)
+})
+
+test('aborting while reading an HTTP 200 body throws the abort error instead of HTTP 200', async t => {
+  const controller = new AbortController()
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true,
+    status: 200,
+    json: async () => {
+      controller.abort()
+      throw new DOMException('Aborted', 'AbortError')
+    },
+  }) as unknown as Response)
+  await assert.rejects(readTeamSharing(controller.signal, new URLSearchParams()), { name: 'AbortError' })
+})
+
+test('timing out while reading an HTTP 200 body throws TimeoutError instead of HTTP 200', async t => {
+  const timeoutError = new DOMException('The operation timed out', 'TimeoutError')
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true,
+    status: 200,
+    json: async () => { throw timeoutError },
+  }) as unknown as Response)
+  await assert.rejects(readTeamSharing(new AbortController().signal, new URLSearchParams()), { name: 'TimeoutError' })
+})
+
+test('trims team_id and ignores whitespace-only team params without triggering workspace mismatch', async t => {
+  const urls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url)
+    return Response.json(sharing)
+  })
+  const signal = new AbortController().signal
+  assert.deepEqual(await readTeamSharing(signal, new URLSearchParams('team_id=%20')), sharing)
+  assert.deepEqual(await readTeamSharing(signal, new URLSearchParams('team_id=%20team_1%20')), sharing)
+  assert.deepEqual(await readTeamSharing(signal, new URLSearchParams('team_id=%20&team=team_1')), sharing)
+  assert.deepEqual(urls, [
+    '/api/teambrain/sharing',
+    '/api/teambrain/sharing?team_id=team_1',
+    '/api/teambrain/sharing?team_id=team_1',
+  ])
+  assert.equal(teamSharingUrl(37777, '  '), 'http://localhost:37777/?view=teambrain')
+  assert.equal(teamSharingUrl(37777, ' team_1 '), 'http://localhost:37777/?view=teambrain&team_id=team_1')
+})
+
+test('editing during an in-flight save keeps saving locked and preserves newer edits when the save finishes', () => {
+  const initial = initialSharingFormState(sharing)
+  const edited = editSharingForm(initial, { allFolders: true })
+  assert.equal(edited.dirty, true)
+  assert.equal(edited.saving, false)
+
+  const saving = startSharingSave(edited)
+  assert.equal(saving.saving, true)
+  assert.equal(startSharingSave(saving), saving, 'concurrent start while saving is a no-op')
+  const sentRevision = saving.revision
+
+  // User toggles another switch while the save is still in flight.
+  const midSaveEdit = editSharingForm(saving, { allFolders: false, folders: new Set(['web', 'api']) })
+  assert.equal(midSaveEdit.saving, true, 'mid-save edit must not unlock WorkspacePicker or Save')
+  assert.equal(midSaveEdit.dirty, true)
+  assert.notEqual(midSaveEdit.revision, sentRevision)
+
+  // Older save completes with the earlier snapshot: newer draft and dirty flag must survive.
+  const afterStaleSave = finishSharingSave(midSaveEdit, sentRevision, { ...sharing, projects: null })
+  assert.equal(afterStaleSave.saving, false)
+  assert.equal(afterStaleSave.dirty, true)
+  assert.equal(afterStaleSave.draft.allFolders, false)
+  assert.deepEqual([...afterStaleSave.draft.folders], ['web', 'api'])
+  assert.deepEqual(afterStaleSave.save, { state: 'idle' })
+
+  // A subsequent save with no mid-save edits settles cleanly and clears dirty.
+  const savingAgain = startSharingSave(afterStaleSave)
+  const savedClean = finishSharingSave(savingAgain, savingAgain.revision, { ...sharing, projects: ['web', 'api'] })
+  assert.equal(savedClean.saving, false)
+  assert.equal(savedClean.dirty, false)
+  assert.deepEqual(savedClean.save, { state: 'saved' })
+  assert.deepEqual([...savedClean.draft.folders], ['web', 'api'])
+
+  // A failed save keeps the draft and dirty state while re-enabling Save.
+  const failed = failSharingSave(startSharingSave(editSharingForm(savedClean, { allFolders: true })), 'network error')
+  assert.equal(failed.saving, false)
+  assert.equal(failed.dirty, true)
+  assert.equal(failed.draft.allFolders, true)
+  assert.deepEqual(failed.save, { state: 'failed', reason: 'network error' })
 })

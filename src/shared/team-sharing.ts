@@ -81,13 +81,17 @@ export interface TeamSharingContext {
   briefLeftOut: string[];
 }
 
+export type SharingTeam = { id: string; name: string };
+
 export type TeamSharing =
   | { configured: false }
   | {
     configured: true;
     /** False until this install has saved a choice about apps. */
     chosen: boolean;
-    team: { id: string; name: string };
+    team: SharingTeam;
+    /** Membership labels for the workspace picker, without other teams' sharing preferences. */
+    teams?: SharingTeam[];
     /** Keys of the folders this team gets; null is every folder, including new ones. */
     projects: string[] | null;
     folders: TeamSharingFolder[];
@@ -110,6 +114,8 @@ export interface TeamSharingChange {
 /** My Work's sharing page (WORK_VIEW_SECTIONS). */
 export const TEAM_SHARING_VIEW = 'teambrain';
 
-export function teamSharingUrl(workerPort: number | string): string {
-  return `http://localhost:${workerPort}/?view=${TEAM_SHARING_VIEW}`;
+export function teamSharingUrl(workerPort: number | string, teamId?: string): string {
+  const page = `http://localhost:${workerPort}/?view=${TEAM_SHARING_VIEW}`;
+  const trimmed = teamId?.trim();
+  return trimmed ? `${page}&team_id=${encodeURIComponent(trimmed)}` : page;
 }
