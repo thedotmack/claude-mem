@@ -416,14 +416,17 @@ def render_tom_digest(cwd: str, max_bytes: int) -> str:
     if not cleaned:
         return ""
     header = "# Claude-Mem Project Digest\n"
-    body = cleaned if cleaned.startswith("#") else header + cleaned
+    body = (cleaned if cleaned.startswith("#") else header + cleaned) + "\n"
     encoded = body.encode("utf-8")
     budget = min(max_bytes, GOOSE_TOM_MAX_BYTES)
     if len(encoded) <= budget:
-        return body if body.endswith("\n") else body + "\n"
+        return body
     suffix = "\n... (truncated to tom budget)\n"
-    cut = max(0, budget - len(suffix.encode("utf-8")))
-    return encoded[:cut].decode("utf-8", errors="ignore").rstrip() + suffix
+    cut = budget - len(suffix.encode("utf-8"))
+    if cut <= 0:
+        return ""
+    prefix = encoded[:cut].decode("utf-8", errors="ignore").rstrip()
+    return prefix + suffix if prefix else ""
 
 
 def write_tom_digest_if_changed(tom_path: Path, content: str) -> bool:

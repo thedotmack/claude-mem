@@ -428,6 +428,33 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
                 self.assertEqual(tom_path.stat().st_size, stored)
         RecordingHandler.context_body = "Saved note: use PostgreSQL for billing."
 
+    def test_digest_byte_budget_includes_newline_and_truncation_marker(self) -> None:
+        context = "# Claude-Mem Project Digest\n" + "猫" * 40
+        original = RecordingHandler.context_body
+        self.addCleanup(setattr, RecordingHandler, "context_body", original)
+        RecordingHandler.context_body = context
+        full_bytes = len((context + "\n").encode("utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            for budget in (0, 1, 29, 31, 90, full_bytes - 1, full_bytes):
+                with self.subTest(budget=budget):
+                    tom_path = Path(tmp) / f"tom-{budget}.md"
+                    result = self._run_hook(
+                        "SessionStart",
+                        {"session_id": "goose-session-budget", "working_dir": "/work/repo-alpha"},
+                        tom_path,
+                        extra_env={"CLAUDE_MEM_TOM_MAX_BYTES": str(budget)},
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    digest = tom_path.read_bytes() if tom_path.exists() else b""
+                    self.assertLessEqual(len(digest), budget)
+                    digest.decode("utf-8")
+                    if budget == full_bytes:
+                        self.assertEqual(digest, (context + "\n").encode("utf-8"))
+                    elif budget >= 90:
+                        self.assertIn(b"truncated to tom budget", digest)
+                    else:
+                        self.assertEqual(digest, b"")
+
     def test_missing_session_id_does_not_post(self) -> None:
         result = self._run_hook(
             "UserPromptSubmit",
