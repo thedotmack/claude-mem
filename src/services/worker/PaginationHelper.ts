@@ -7,7 +7,7 @@ import { hiddenDisplayProjectsSql } from '../../shared/hidden-projects.js';
 import { withObservationMedia } from '../media/feed.js';
 import { projectObservationProvenance } from '../../shared/observation-provenance.js';
 import { projectToolErrorQualification } from '../../shared/tool-error-qualification.js';
-import { projectScopeSql } from '../sqlite/project-read-keys.js';
+import { projectRowScopeSql, projectScopeSql } from '../sqlite/project-read-keys.js';
 import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { VISIBLE_USER_PROMPT_SQL } from '../sqlite/user-prompt-visibility.js';
 import type { PaginatedResult, Observation, Summary, UserPrompt } from '../worker-types.js';
@@ -240,7 +240,7 @@ export class PaginationHelper {
     const conditions: string[] = [];
 
     if (project) {
-      const scope = projectScopeSql('o', projectReadKeysFor(store, project, undefined), { includeMerged: true });
+      const scope = projectRowScopeSql(db, 'observations', 'o', projectReadKeysFor(store, project, undefined));
       conditions.push(scope.sql);
       params.push(...scope.params);
     } else {
@@ -283,7 +283,7 @@ export class PaginationHelper {
     const conditions: string[] = [];
 
     if (project) {
-      const scope = projectScopeSql('ss', projectReadKeysFor(store, project, undefined), { includeMerged: true });
+      const scope = projectRowScopeSql(db, 'session_summaries', 'ss', projectReadKeysFor(store, project, undefined));
       conditions.push(scope.sql);
       params.push(...scope.params);
     } else {
