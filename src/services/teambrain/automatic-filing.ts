@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { ParsedObservation } from '../../sdk/parser.js';
 import { teamCategories } from '../../shared/team-categories.js';
@@ -20,7 +20,7 @@ import { isTopOfMindReobservation } from '../../shared/top-of-mind-reobserve.js'
 import { findSecretSpans, getRedactionConfig, hasRedactionMarker, redactSensitive } from '../../utils/redaction.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { matchProjectEnvironment, parseProjectEnvironments } from '../../utils/project-environments.js';
-import { parseOriginUrlToSlug } from '../../utils/project-name.js';
+import { gitHosts, matchesGuardrails, readGuardrails } from './guardrails.js';
 import { locateGitRepository } from '../../utils/git-head.js';
 import { logger } from '../../utils/logger.js';
 import { mcpNames } from './team-app-gate.js';
@@ -34,11 +34,7 @@ const STATUS_CACHE_TTL_MS = 20_000;
 const MAX_QUEUED_FILING_JOBS = 64;
 const MAX_REMOTE_CACHE_ENTRIES = 256;
 
-const CANONICAL_GIT_HOSTS = new Set([
-  'github.com', 'gitlab.com', 'bitbucket.org', 'dev.azure.com', 'ssh.dev.azure.com', 'codeberg.org',
-]);
-
-const BLOCKED_ORG_WORDS = new Set([
+const BLOCKED_PROJECT_NAMES = new Set([
   'private', 'personal', 'unknown', 'unknown project', 'home', 'default',
   'my work', 'top of mind', 'dev', 'test', 'tests', 'work', 'docs', 'notes', 'scratch', 'tmp', 'temp',
 ]);
@@ -49,7 +45,7 @@ const BLOCKED_HOST_SERVERS = new Set([
 ]);
 
 const ECHO_OR_PERSONAL_TOOLS = new Set([
-  'team_search', 'team_brief', 'top_of_mind', 'top_of_mind_mark',
+  'team_guardrails', 'team_set_guardrails', 'team_search', 'team_brief', 'top_of_mind', 'top_of_mind_mark',
   'work_state_read', 'work_state_write', 'save_memory',
   'teambrain_ask', 'teambrain_standup', 'teambrain_inbox',
   'teambrain_memory_search', 'teambrain_memory_detail', 'teambrain_team_pulse',
@@ -88,11 +84,13 @@ export function parseCanonicalGitRemote(url: string): CanonicalGitRemote | null 
   const scpMatch = urlMatch ? null : cleaned.match(/^(?:[^/@\s]+@)?(\[[^\]/\s]+\]|[^:/\s[\]]+):(?!\/\/)(.+)$/);
   const rawHost = (urlMatch?.[1] ?? scpMatch?.[1])?.toLowerCase();
   const pathPart = urlMatch?.[2] ?? scpMatch?.[2];
-  if (!rawHost || !pathPart) return null;
+  if (!rawHost || !pathPart || /[?#\\\r\n]|%2f|%5c/i.test(pathPart)) return null;
 
   let segments = pathPart.split('/').map(segment => {
     try { return decodeURIComponent(segment).trim(); } catch { return segment.trim(); }
-  }).filter(segment => segment && segment !== '_git');
+  });
+  if (segments.some(s => !s || s === '.' || s === '..')) return null;
+  if (rawHost === 'dev.azure.com' && segments.at(-2) === '_git') segments.splice(-2, 1);
 
   if (rawHost === 'ssh.dev.azure.com' && segments[0]?.toLowerCase() === 'v3') {
     segments = segments.slice(1);
@@ -110,12 +108,8 @@ function isInternalOrBlockedProject(name: string): boolean {
   if (isTempOrFixtureFolder(trimmed)) return true;
   const segments = trimmed.split('/').filter(Boolean);
   if (segments.some(seg => /^__.*__$/.test(seg) || seg.startsWith('__'))) return true;
-  if (BLOCKED_ORG_WORDS.has(words(trimmed))) return true;
+  if (BLOCKED_PROJECT_NAMES.has(words(trimmed))) return true;
   return false;
-}
-
-function normalizeOrgPath(value: string): string {
-  return value.split('/').map(words).filter(Boolean).join('/');
 }
 
 const remoteUrlCache = new Map<string, { stamp: string | null; url: string | null }>();
@@ -133,10 +127,10 @@ function readGitOriginUrl(cwd: string): string | null {
   }
   const cacheKey = repo.commonDir;
   const cached = remoteUrlCache.get(cacheKey);
-  if (cached && cached.stamp === stamp) return cached.url;
+  if (stamp && cached && cached.stamp === stamp) return cached.url;
   let url: string | null = null;
   try {
-    url = execFileSync('git', ['remote', 'get-url', 'origin'], {
+    url = execFileSync('git', ['config', '--file', path.join(repo.commonDir, 'config'), '--get-all', 'remote.origin.url'], {
       cwd: expanded, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true, timeout: GIT_PROBE_TIMEOUT_MS, killSignal: 'SIGKILL',
     }).trim() || null;
@@ -150,83 +144,42 @@ function readGitOriginUrl(cwd: string): string | null {
   return url;
 }
 
-/**
- * Require explicit verified org scope before automatic filing can match a team:
- * 1) Explicit CLAUDE_MEM_PROJECT_ENVIRONMENTS match for the project/cwds, OR
- * 2) Verified git-remote mode with canonical host + full org/subgroup path.
- * Bare local folder basenames in default 'path' mode never match.
- */
-function resolveVerifiedOrg(
-  source: string,
-  batch: PendingMessageWithId[],
-  config: SettingsDefaults,
-): string | null {
-  if (isInternalOrBlockedProject(source)) return null;
-  const cwds = [...new Set(batch.map(m => m.cwd?.trim()).filter((c): c is string => Boolean(c)))];
+// A team name, project label or mention in generated prose cannot authorize a source.
+export function guardrailSource(cwd: string, config: Partial<SettingsDefaults>) {
+  const dir = expandHome(cwd);
+  if (!path.isAbsolute(dir) || !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return null;
+  const physical = realpathSync(dir);
+  const envs = parseProjectEnvironments(process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS ?? config.CLAUDE_MEM_PROJECT_ENVIRONMENTS);
+  const project = matchProjectEnvironment(physical, envs)?.name ?? null;
+  const url = readGitOriginUrl(physical);
+  const parsed = url ? parseCanonicalGitRemote(url) : null;
+  const repository = parsed && gitHosts.has(parsed.host)
+    ? [parsed.host, parsed.ownerPath, parsed.repo].join('/') : null;
+  return { project, repository };
+}
 
-  // 1) Explicit CLAUDE_MEM_PROJECT_ENVIRONMENTS declaration.
-  const rawEnvs = process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS ?? config.CLAUDE_MEM_PROJECT_ENVIRONMENTS;
-  const envs = parseProjectEnvironments(rawEnvs);
-  if (envs.length > 0) {
-    const matchingEnv = envs.find(env => env.name === source);
-    if (matchingEnv) {
-      const cwdsMatchEnv = cwds.length === 0
-        || cwds.every(cwd => matchProjectEnvironment(expandHome(cwd), [matchingEnv]) !== null);
-      if (cwdsMatchEnv) {
-        const parts = source.split('/').filter(Boolean);
-        const orgCandidate = parts.length >= 2 ? parts.slice(0, -1).map(words).join('/') : words(source);
-        return orgCandidate && !BLOCKED_ORG_WORDS.has(orgCandidate) ? orgCandidate : null;
-      }
-    }
+function eligibleSources(source: string, batch: PendingMessageWithId[], config: SettingsDefaults,
+  local: TeamApps, connection: TeamBrainConnection) {
+  if (isInternalOrBlockedProject(source) || batch.some(m => !m.cwd?.trim())) return [];
+  const candidates = Object.entries(local.categoryEnrollment ?? {}).filter(([, e]) =>
+    e.origin === connection.teambrainUrl && e.user === connection.syncUserId);
+  if (!candidates.length) return [];
+  const sources = [...new Set(batch.map(m => m.cwd!))].map(dir => guardrailSource(dir, config));
+  const first = sources[0];
+  if (!first || (first.project && first.project !== source) ||
+      sources.some(s => s?.project !== first.project || s?.repository !== first.repository)) return [];
+  // In remote-name mode, a stale or conflicting capture label must not be
+  // routed using a newer origin. Named environments take precedence.
+  const mode = process.env.CLAUDE_MEM_PROJECT_NAME_SOURCE ?? config.CLAUDE_MEM_PROJECT_NAME_SOURCE;
+  if (!first.project && mode === 'git-remote') {
+    const parts = first.repository?.split('/');
+    if (!parts || ![first.repository, parts.slice(1).join('/'), parts.slice(-2).join('/')].includes(source)) return [];
   }
-
-  // 2) Verified git-remote mode only — never match bare folder names in default 'path' mode.
-  const mode = String(process.env.CLAUDE_MEM_PROJECT_NAME_SOURCE ?? config.CLAUDE_MEM_PROJECT_NAME_SOURCE ?? 'path')
-    .trim().toLowerCase();
-  if (mode !== 'git-remote') return null;
-  if (!source.includes('/')) return null;
-
-  if (cwds.length > 0) {
-    let verifiedHost: string | null = null;
-    let verifiedOwner: string | null = null;
-    for (const cwd of cwds) {
-      const remoteUrl = readGitOriginUrl(cwd);
-      const parsed = remoteUrl ? parseCanonicalGitRemote(remoteUrl) : null;
-      if (!parsed || !CANONICAL_GIT_HOSTS.has(parsed.host)) return null;
-      const derivedSlug = parseOriginUrlToSlug(remoteUrl!);
-      const fullSlug = `${parsed.ownerPath}/${parsed.repo}`;
-      const lowerSource = source.toLowerCase();
-      if (derivedSlug?.toLowerCase() !== lowerSource
-        && fullSlug.toLowerCase() !== lowerSource
-        && `${parsed.host}/${fullSlug}`.toLowerCase() !== lowerSource) {
-        return null;
-      }
-      const ownerKey = parsed.ownerSegments.map(words).join('/');
-      if (!ownerKey || parsed.ownerSegments.some(seg => !words(seg)) || BLOCKED_ORG_WORDS.has(ownerKey)) return null;
-      if (verifiedHost === null) {
-        verifiedHost = parsed.host;
-        verifiedOwner = ownerKey;
-      } else if (verifiedHost !== parsed.host || verifiedOwner !== ownerKey) {
-        return null;
-      }
-    }
-    return verifiedOwner;
-  }
-
-  // When cwd is absent in git-remote mode, still require an explicit org/repo slug
-  // (never a bare basename) and preserve any host/subgroup prefix without truncating.
-  const segments = source.split('/').filter(Boolean);
-  if (segments.length < 2) return null;
-  let ownerSegments: string[];
-  if (segments.length >= 3 && segments[0].includes('.')) {
-    if (!CANONICAL_GIT_HOSTS.has(segments[0].toLowerCase())) return null;
-    ownerSegments = segments.slice(1, -1);
-  } else {
-    ownerSegments = segments.slice(0, -1);
-  }
-  if (!ownerSegments.length || ownerSegments.some(seg => !words(seg))) return null;
-  const orgKey = ownerSegments.map(words).join('/');
-  return orgKey && !BLOCKED_ORG_WORDS.has(orgKey) ? orgKey : null;
+  return candidates.flatMap(([id, enrollment]) => {
+    const saved = readGuardrails(connection, id);
+    if (!saved || !matchesGuardrails(saved.rule, first.project, first.repository)) return [];
+    return [{ id, enrollment, saved }];
+  });
 }
 
 export function isDisallowedAutoFilingTool(toolName: string, platform: string): boolean {
@@ -367,14 +320,11 @@ export async function fileTeamOutcomes(
   const connection = teamBrainConnection(start);
   if (!connection || isBatchExcluded(source, batch, start.CLAUDE_MEM_EXCLUDED_PROJECTS)) return;
 
-  const org = resolveVerifiedOrg(source, batch, start);
-  if (!org) return;
-
-  const eligible = Object.entries(local.categoryEnrollment).filter(([, e]) =>
-    e.origin === connection.teambrainUrl && e.user === connection.syncUserId && normalizeOrgPath(e.name) === org);
+  const eligible = eligibleSources(source, batch, start, local, connection);
   if (eligible.length !== 1) return;
-  const [id, enrollment] = eligible[0];
-  if (!local.teamProjects?.[id]?.length || batch.some(m => !(m._originalTimestamp >= enrollment.since))) return;
+  const [{ id, enrollment, saved }] = eligible;
+  const since = Math.max(enrollment.since, saved.since);
+  if (!local.teamProjects?.[id]?.length || batch.some(m => !(m._originalTimestamp >= since))) return;
 
   const status = await cachedTeamBrainStatus(connection, local.checkedAt);
   if (!status.ok) return;
@@ -386,13 +336,16 @@ export async function fileTeamOutcomes(
     || current.teambrainUrl !== connection.teambrainUrl || isBatchExcluded(source, batch, finish.CLAUDE_MEM_EXCLUDED_PROJECTS)
     || !latest?.checkedAt || latest.categoryEnrollment?.[id]?.since !== enrollment.since || !latest.teamProjects?.[id]?.length) return;
 
+  // A member may have paused, changed sources or added an overlapping rule during the status read.
+  const confirmed = eligibleSources(source, batch, finish, latest, current);
+  if (confirmed.length !== 1 || confirmed[0].id !== id || JSON.stringify(confirmed[0].saved) !== JSON.stringify(saved)) return;
+
   const team = status.value.find(t => t.id === id);
   if (!team || !team.broadcasting || !team.projects?.length) {
     pruneCategoryEnrollment(id, enrollment.since);
     return;
   }
-  const ambiguous = status.value.some(t => t.id !== id && normalizeOrgPath(t.name) === org);
-  if (ambiguous || status.value.some(t => t.broadcasting && isTeamProject(t.projects, source))) return;
+  if (status.value.some(t => t.broadcasting && isTeamProject(t.projects, source))) return;
 
   const folders = team.folderCatalog?.folders ?? starterFolders;
   const keys = teamCategories(connection.teambrainUrl, team);

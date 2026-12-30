@@ -96,6 +96,7 @@ export type TeamSharing =
     context?: TeamSharingContext;
     /** Direct link to this team's workspace sharing screen on cmem.ai / teambrain.dev. */
     workspaceUrl?: string;
+    guardrails?: { projects: string[]; repositories: string[] };
   };
 
 export interface TeamSharingChange {

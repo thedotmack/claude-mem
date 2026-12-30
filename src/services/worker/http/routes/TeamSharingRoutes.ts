@@ -15,6 +15,7 @@ import {
   fetchTeamBrainStatus, singleSegmentProjects, teamBrainConnection, teamProjectFolderKey, teamProjectKey, updateTeamBrainMembership,
   type TeamBrainConnection, type TeamBrainFailure, type TeamBrainMembership, type TeamBrainSettings,
 } from '../../../../shared/teambrain.js';
+import { readGuardrails } from '../../../teambrain/guardrails.js';
 import { connectedApps, type ConnectedApp, type LocalTeamWork } from '../../../teambrain/connected-apps.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
@@ -170,6 +171,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     work: LocalTeamWork,
     connection: TeamBrainConnection,
   ): TeamSharing {
+    const guardrails = readGuardrails(connection, team.id)?.rule;
     const shared = team.broadcasting ? team.projects : [];
     const allNames = [...work.projects, ...(shared ?? [])];
     const knownSingleSegments = singleSegmentProjects(allNames);
@@ -225,6 +227,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       ?? (saved?.teams.includes(team.id) && !saved.byTeam ? saved.apps : undefined);
     return {
       configured: true,
+      ...(guardrails ? { guardrails } : {}),
       chosen: saved !== null,
       team: { id: team.id, name: team.name },
       projects: shared && [...new Set(shared.map(folderKeyOf))],

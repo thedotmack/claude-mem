@@ -20,6 +20,8 @@ export interface ConversationMessage {
 export type SessionModeSource = 'project' | 'gstack';
 
 export interface ActiveSession {
+  /** Observer context can carry earlier app results into an ordinary edit. */
+  teamFilingBlocked?: boolean;
   sessionDbId: number;
   contentSessionId: string;      
   memorySessionId: string | null; 

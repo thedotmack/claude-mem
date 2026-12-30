@@ -109,6 +109,16 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
           <AlertDescription>{interpolate(t('You already share folders with {team}, including memories from every app used in them. Save to keep out the apps you don’t include.'), team)}</AlertDescription>
         </Alert>
       )}
+      <Panel title={t('Give Guardrails')}>
+        <p className="text-sm">{t('Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.')}</p>
+        {sharing.guardrails && (sharing.guardrails.projects.length || sharing.guardrails.repositories.length) ? (
+          <div className="mt-3 space-y-2 text-sm">
+            {sharing.guardrails.projects.length > 0 && <p className="break-words">{interpolate(t('Allowed projects: {sources}'), { sources: sharing.guardrails.projects.join(', ') })}</p>}
+            {sharing.guardrails.repositories.length > 0 && <p className="break-all">{interpolate(t('Allowed repositories: {sources}'), { sources: sharing.guardrails.repositories.join(', ') })}</p>}
+            {sharing.guardrails.projects.length > 0 && sharing.guardrails.repositories.length > 0 && <p>{t('Both filters must match.')}</p>}
+          </div>
+        ) : <p className="mt-2 text-sm text-muted-foreground">{t('Automatic filing is paused.')}</p>}
+      </Panel>
       <Folders sharing={sharing} draft={draft} onChange={change} />
       <FolderContext sharing={sharing} draft={draft} onChange={(key, answer) => change({ context: new Map(draft.context).set(key, answer) })} />
       <Apps sharing={sharing} draft={draft} onChange={(key, included) => change({ apps: new Map(draft.apps).set(key, included) })} />

@@ -732,6 +732,7 @@ async function runJoin(argv: string[]): Promise<number> {
     log.info('Not sharing any projects yet. Choose them with: npx claude-mem teambrain share');
   }
 
+  log.info('Give Guardrails: ask your agent to use team_guardrails to choose projects or Git repositories for automatic filing on this computer. Direct folder sharing is separate.');
   log.info('Your next session starts with the team brief, and agents can use the team_search tool. Check anytime: npx claude-mem teambrain status');
   return 0;
 }

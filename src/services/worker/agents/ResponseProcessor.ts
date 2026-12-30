@@ -1555,7 +1555,7 @@ export async function processAgentResponse(
   // The original batch has committed and been broadcast. File into TeamBrain
   // asynchronously in a bounded background queue so slow/offline status checks
   // never stall the observer response pipeline or SSE delivery.
-  if (!session.isTransientRecovery && result.insertedObservationIds?.length) {
+  if (!session.isTransientRecovery && !session.teamFilingBlocked && result.insertedObservationIds?.length) {
     enqueueTeamOutcomes(dbManager, context.project, session.platformSource, claimedMessages, insertedObservations);
   }
 

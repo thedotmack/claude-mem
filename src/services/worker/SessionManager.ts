@@ -1,3 +1,4 @@
+import { mcpAppFromTool } from '../../shared/mcp-app.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
@@ -818,6 +819,9 @@ export class SessionManager {
     };
 
     const messageId = this.buffer.enqueue(sessionDbId, message, enqueuedAtEpochMs);
+    if (messageId && (data.mcpToolName || mcpAppFromTool(data.tool_name, undefined, session.platformSource))) {
+      session.teamFilingBlocked = true;
+    }
     const queueDepth = this.buffer.getPendingCount(sessionDbId);
     const toolSummary = logSafeToolSummary(data.tool_name, data.tool_input);
     if (messageId === 0) {

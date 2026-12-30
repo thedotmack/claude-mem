@@ -1,3 +1,4 @@
+import { matchesGuardrails, readGuardrails, previewId, saveGuardrails } from '../../../src/services/teambrain/guardrails.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,13 @@ import { clearTeamApps, readTeamApps, writeTeamApps } from '../../../src/shared/
 import { teamCategories } from '../../../src/shared/team-categories.js';
 import { starterFolders } from '../../../src/shared/team-folder-catalog.js';
 import { startTeamBrainMock, MOCK_SEAT_SETUP_TOKEN, MOCK_SEAT_USER_ID, MOCK_TEAM } from '../../helpers/teambrain-mock-server.js';
+
+function allow(origin: string, repositories: string[], projects: string[] = [], id = MOCK_TEAM.id) {
+  const c = { syncToken: MOCK_SEAT_SETUP_TOKEN, syncUserId: MOCK_SEAT_USER_ID, teambrainUrl: origin, teamId: id };
+  const rule = { projects, repositories };
+  expect(saveGuardrails(c, id, rule, previewId(c, id, rule))).toBe(true);
+  return c;
+}
 
 afterEach(async () => {
   await flushTeamOutcomes();
@@ -68,6 +76,8 @@ describe('automatic-filing unit checks', () => {
       host: 'ssh.dev.azure.com', ownerSegments: ['other-client', 'Beige AI'], ownerPath: 'other-client/Beige AI', repo: 'secret',
     });
     expect(parseCanonicalGitRemote('file:///tmp/beige-ai/repo')).toBeNull();
+    expect(parseCanonicalGitRemote('https://github.com/acme/../other/repo')).toBeNull();
+    expect(parseCanonicalGitRemote('https://github.com/acme%2frepo/app')).toBeNull();
   });
 
   it('blocks built-in secrets, formatted PII, NFKC homoglyphs, and narrative/facts redaction markers while allowing clean code titles and CJK', () => {
@@ -116,6 +126,10 @@ describe('automatic-filing unit checks', () => {
 
 it('files new observer outcomes asynchronously, follows folder edits, prunes remote-off enrollment, and handles folder_catalog: null', async () => {
   const hub = await startTeamBrainMock();
+  const cwd = mkdtempSync(path.join(tmpdir(), 'cmem-outcomes-'));
+  execFileSync('git', ['init', '-q', cwd]);
+  execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'git@github.com:acme-eng/repo.git']);
+  allow(hub.origin, ['github.com/acme-eng/repo']);
   const config = spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => ({
     ...SettingsDefaultsManager.getAllDefaults(),
     CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
@@ -152,7 +166,7 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
   session.memorySessionId = 'memory';
   const messages = manager.getMessageIterator(sid);
   const turn = async (titles: string[], tool = 'Edit', source = session.project, subtitle = '', mcpToolName?: string) => {
-    manager.queueObservation(sid, { tool_name: tool, mcpToolName, tool_input: {}, tool_response: 'ok', prompt_number: 1, captureProject: source });
+    manager.queueObservation(sid, { cwd, tool_name: tool, mcpToolName, tool_input: {}, tool_response: 'ok', prompt_number: 1, captureProject: source });
     await messages.next();
     await processAgentResponse(titles.map(title => `<observation><type>discovery</type><title>${title}</title>
       <subtitle>${subtitle}</subtitle><narrative>Private details</narrative></observation>`).join(''), session, db, manager, undefined, 0, null, 'SDK');
@@ -190,14 +204,6 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
     expect(store.db.query("SELECT project, subtitle, narrative FROM observations WHERE project=? ORDER BY id DESC LIMIT 1")
       .get(custom[6])).toEqual({ project: custom[6], subtitle: 'Confirmed the autumn summit', narrative: null });
 
-    // Connected apps, echoed TeamBrain tools, browser extension tools, sensitive subtitles
-    await turn(['New support ticket'], 'mcp__gmail__search');
-    await turn(['Another support ticket'], 'Search', session.project, '', 'mcp__gmail__search');
-    await turn(['Another summit update'], 'mcp__claude-mem__team_search');
-    await turn(['Personal summit reminder'], 'mcp__claude-mem__top_of_mind');
-    await turn(['Browser summit note'], 'mcp__claude-in-chrome__navigate');
-    await turn(['Scheduled summit'], 'Edit', session.project, 'Private transcript');
-
     hub.state.status = { status: 503 };
     resetTeamOutcomeStatusCache();
     await turn(['Confirmed summit speakers']);
@@ -206,7 +212,7 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
     await turn(['Revised sales plan'], 'Edit', 'private');
     await turn(['Personal customer details', 'API password changed', 'No match', 'Marketing hiring']);
 
-    // Ambiguous team name
+    // Another team already receives all projects
     hub.state.teams.push({ ...member, id: 'other', projects: null });
     resetTeamOutcomeStatusCache();
     await turn(['New API build']);
@@ -227,6 +233,20 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
     await turn(['Approved release']);
     expect(rows()).toHaveLength(9);
 
+    enroll(1);
+    // Connected apps, echoed TeamBrain tools, browser extension tools, sensitive subtitles
+    await turn(['New support ticket'], 'mcp__gmail__search');
+    await turn(['Another support ticket'], 'Search', session.project, '', 'mcp__gmail__search');
+    await turn(['Another summit update'], 'mcp__claude-mem__team_search');
+    await turn(['Personal summit reminder'], 'mcp__claude-mem__top_of_mind');
+    await turn(['Browser summit note'], 'mcp__claude-in-chrome__navigate');
+    await turn(['Scheduled summit'], 'Edit', session.project, 'Private transcript');
+
+    // A later plain edit may still summarize a previously seen app result.
+    await turn(['Approved follow-up from ordinary edit']);
+    expect(rows()).toHaveLength(9);
+    expect(store.db.query("SELECT title FROM observations WHERE title='Approved follow-up from ordinary edit'").get()).toBeTruthy();
+
     // Cloud Sync notify wakes once per batch (even with multiple inserted notes) and not on duplicates
     enroll(1);
     let notifyCount = 0;
@@ -235,7 +255,7 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
       getCloudSync: () => ({ notify: () => { notifyCount += 1; } }),
     } as unknown as DatabaseManager;
     const fileBatch = (batchNotes: ReturnType<typeof obs>[]) => fileTeamOutcomes(syncDb, 'acme-eng/repo', 'claude-code', [
-      { type: 'observation', tool_name: 'Edit', _persistentId: 1, _originalTimestamp: Date.now() },
+      { type: 'observation', cwd, tool_name: 'Edit', _persistentId: 1, _originalTimestamp: Date.now() },
     ], batchNotes);
     await fileBatch([obs({ title: 'Approved launch schedule', type: 'decision' }), obs({ title: 'Shipped new UX feature', type: 'feature' })]);
     expect(notifyCount).toBe(1);
@@ -261,6 +281,7 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
     store.close();
     Object.assign(mode, { activeMode, activeModeId });
     config.mockRestore();
+    rmSync(cwd, { recursive: true, force: true });
     await hub.stop();
   }
 }, 15000);
@@ -316,6 +337,19 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
   try {
     writeEnrollment();
 
+    const batch = [{ type: 'observation' as const, tool_name: 'Edit', cwd: validGithubRepo, _persistentId: 1, _originalTimestamp: Date.now() }];
+    const attempt = (title: string, items = batch) => fileTeamOutcomes(db, 'acme-eng/backend', 'claude-code', items, [obs({ title, type: 'decision' })]);
+    await attempt('No member choice');
+    const connection = allow(hub.origin, ['github.com/acme-eng/*']);
+    expect(readGuardrails({ ...connection, syncUserId: 'another' }, member.id)).toBeNull();
+    expect(readGuardrails(connection, 'another')).toBeNull();
+    await attempt('Old work', [{ ...batch[0], _originalTimestamp: 1 }]);
+    await attempt('Mixed checkout', [...batch, { ...batch[0], cwd: noRemoteRepo }]);
+    await attempt('Missing checkout', [{ ...batch[0], cwd: '' }]);
+    await attempt('Mixed missing checkout', [{ ...batch[0], _originalTimestamp: Date.now() }, { ...batch[0], cwd: '', _originalTimestamp: Date.now() }]);
+    expect(countFiled()).toBe(0);
+    expect(hub.requests).toHaveLength(0);
+
     // 1. Default 'path' mode: bare local folder named after the team MUST NOT file
     settingsOverride = { CLAUDE_MEM_PROJECT_NAME_SOURCE: 'path' };
     await fileTeamOutcomes(db, 'acme-eng', 'claude-code', [
@@ -364,6 +398,23 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
     await fileTeamOutcomes(db, 'acme-eng/backend', 'claude-code', [
       { type: 'observation', tool_name: 'Edit', cwd: validGithubRepo, _persistentId: 6, _originalTimestamp: Date.now() },
     ], [obs({ title: 'Approved canonical GitHub repo', type: 'decision' })]);
+    await fileTeamOutcomes(db, 'other/backend', 'claude-code', [
+      { type: 'observation', tool_name: 'Edit', cwd: validGithubRepo, _persistentId: 7, _originalTimestamp: Date.now() },
+    ], [obs({ title: 'Approved mismatched repo label', type: 'decision' })]);
+    expect(countFiled()).toBe(1);
+
+    const current = readTeamApps()!;
+    allow(hub.origin, ['github.com/acme-eng/backend'], [], 'second');
+    writeTeamApps({ ...current, categoryEnrollment: { ...current.categoryEnrollment, second: current.categoryEnrollment![member.id] } });
+    const fresh = () => [{ ...batch[0], _originalTimestamp: Date.now() }];
+    await attempt('Ambiguous routing', fresh());
+    expect(countFiled()).toBe(1);
+    writeEnrollment();
+    hub.state.status = { delayMs: 100, body: { teams: [member] } };
+    const pending = attempt('Paused during lookup', fresh());
+    allow(hub.origin, []);
+    await pending;
+    hub.state.status = null;
     expect(countFiled()).toBe(1);
 
     // 6. Explicit CLAUDE_MEM_PROJECT_ENVIRONMENTS match works even in path mode (and rejects mismatched cwd)
@@ -371,6 +422,7 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
       CLAUDE_MEM_PROJECT_NAME_SOURCE: 'path',
       CLAUDE_MEM_PROJECT_ENVIRONMENTS: JSON.stringify([{ name: 'acme-eng/custom', patterns: [`${envDir}/**`] }]),
     };
+    allow(hub.origin, [], ['acme-eng/custom']);
     await fileTeamOutcomes(db, 'acme-eng/custom', 'claude-code', [
       { type: 'observation', tool_name: 'Edit', cwd: foreignHostRepo, _persistentId: 7, _originalTimestamp: Date.now() },
     ], [obs({ title: 'Approved outside env dir', type: 'decision' })]);
@@ -380,6 +432,7 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
     ], [obs({ title: 'Approved inside env dir', type: 'decision' })]);
     expect(countFiled()).toBe(2);
 
+    allow(hub.origin, ['github.com/acme-eng/backend']);
     // 7. processAgentResponse does NOT block on slow /api/teambrain/cli/status
     settingsOverride = { CLAUDE_MEM_PROJECT_NAME_SOURCE: 'git-remote', CLAUDE_MEM_PROJECT_ENVIRONMENTS: '' };
     resetTeamOutcomeStatusCache();
@@ -422,3 +475,13 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
     await hub.stop();
   }
 }, 15000);
+
+it('requires both filters and matches full repository paths without prefix or subgroup leakage', () => {
+  const rule = { projects: ['Acme'], repositories: ['github.com/acme/*'] };
+  expect(matchesGuardrails(rule, 'Acme', 'github.com/acme/app')).toBe(true);
+  expect(matchesGuardrails(rule, 'Acme', 'github.com/acme-old/app')).toBe(false);
+  expect(matchesGuardrails(rule, 'Acme', 'github.com/acme/sub/app')).toBe(false);
+  expect(matchesGuardrails(rule, 'Other', 'github.com/acme/app')).toBe(false);
+  expect(matchesGuardrails(rule, 'Acme', null)).toBe(false);
+  expect(matchesGuardrails({ projects: [], repositories: [] }, 'Acme', 'github.com/acme/app')).toBe(false);
+});
