@@ -656,29 +656,38 @@ export function getSdkProcessForSession(sessionDbId: number): TrackedSdkProcess 
   };
 }
 
+function hasChildExited(proc: Pick<ChildProcess, 'exitCode' | 'signalCode'>): boolean {
+  return proc.exitCode !== null || proc.signalCode != null;
+}
+
+function waitForChildExit(proc: ChildProcess, timeoutMs: number): Promise<void> {
+  if (hasChildExited(proc)) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      proc.off('exit', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    proc.once('exit', finish);
+  });
+}
+
 export async function ensureSdkProcessExit(
   tracked: TrackedSdkProcess,
   timeoutMs: number = 5000
 ): Promise<void> {
   const { pid, pgid, process: proc } = tracked;
 
-  if (proc.exitCode !== null) return;
+  if (hasChildExited(proc)) return;
 
   // Captured BEFORE the exit race below. That race waits up to timeoutMs, and
   // a PID that exits inside it can be reissued before the force-kill runs.
   const expectedStartToken = captureProcessStartToken(pid);
 
-  const exitPromise = new Promise<void>((resolve) => {
-    proc.once('exit', () => resolve());
-  });
+  await waitForChildExit(proc, timeoutMs);
 
-  const timeoutPromise = new Promise<void>((resolve) => {
-    setTimeout(resolve, timeoutMs);
-  });
-
-  await Promise.race([exitPromise, timeoutPromise]);
-
-  if (proc.exitCode !== null) return;
+  if (hasChildExited(proc)) return;
 
   logger.warn('PROCESS', `PID ${pid} did not exit after ${timeoutMs}ms, sending SIGKILL to process group`, {
     pid, pgid, timeoutMs,
@@ -719,13 +728,7 @@ export async function ensureSdkProcessExit(
     }
   }
 
-  const sigkillExit = new Promise<void>((resolve) => {
-    proc.once('exit', () => resolve());
-  });
-  const sigkillTimeout = new Promise<void>((resolve) => {
-    setTimeout(resolve, 1000);
-  });
-  await Promise.race([sigkillExit, sigkillTimeout]);
+  await waitForChildExit(proc, 1000);
 }
 
 export const TOTAL_PROCESS_HARD_CAP = 10;
