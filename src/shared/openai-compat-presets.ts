@@ -346,7 +346,7 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     // is high volume. Ids are unprefixed and passed verbatim.
     defaultModel: 'deepseek-v4-1-flash-1214',
     requiresApiKey: true,
-    hint: 'Key (sk-fk-...) from console.flatkey.ai/keys; model ids such as deepseek-v4-1-flash-1214 or glm-5.4, listed with prices at flatkey.ai/models.',
+    hint: 'Key (sk-...) from console.flatkey.ai/keys; model ids such as deepseek-v4-1-flash-1214 or glm-5.4, listed with prices at flatkey.ai/models.',
     // The default model keeps thinking on `reasoning: { enabled: false }`;
     // `reasoning_effort: "none"` turns it off there.
     reasoningOff: 'effort-none',
