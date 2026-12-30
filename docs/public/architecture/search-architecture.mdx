@@ -166,6 +166,7 @@ NEVER fetch full details without filtering first: an index row is ~50-100 tokens
 - `depth_before` - Number of observations before anchor (default: 3)
 - `depth_after` - Number of observations after anchor (default: 3)
 - `project` - Filter by project name
+- `dateStart`, `dateEnd` - Limit which observations can anchor a query-based timeline. The surrounding records still follow `depth_before` and `depth_after`.
 
 **Returns:** Chronological view showing what happened before/during/after
 

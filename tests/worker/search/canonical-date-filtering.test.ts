@@ -182,4 +182,26 @@ describe('semantic date filtering against current SQLite rows', () => {
       expect(windows).toEqual([100]);
     });
   }
+
+  it.each([[false], [true]])('honors explicit timeline dates with keyword fallback=%s', async keywordFallback => {
+    const now = Date.now();
+    const start = now - 180 * DAY;
+    const dates = [start - DAY, start, now].map(epoch => ({ stored: epoch, indexed: epoch }));
+    const { manager, vectors } = fixture(dates, true);
+    if (keywordFallback) vectors.searchByMeaning = async () => [];
+    const args = {
+      query: 'Memory', project: PROJECT,
+      dateStart: new Date(start).toISOString(), dateEnd: new Date(start + DAY).toISOString(),
+    };
+
+    const timeline = await manager.timeline({ ...args, depth_before: 1, depth_after: 1 });
+    const candidates = await manager.getTimelineByQuery({ ...args, mode: 'interactive' });
+    expect({
+      anchor: timeline.content[0].text.match(/^\*\*Anchor:\*\* Observation #(\d+)/m)?.[1],
+      candidates: [...candidates.content[0].text.matchAll(/ - ID: (\d+)/g)].map(match => match[1]),
+    }).toEqual({ anchor: '2', candidates: ['2'] });
+    expect(timeline.content[0].text).toContain('**Items:** 3');
+    expect(timeline.keywordFallback ?? false).toBe(keywordFallback);
+    expect(candidates.keywordFallback ?? false).toBe(keywordFallback);
+  });
 });

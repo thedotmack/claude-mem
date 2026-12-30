@@ -163,7 +163,7 @@ export class SearchManager {
   }
 
   private async searchTimelineByMeaning(
-    query: string, scope: { project?: string; platformSource?: string; projects?: string[]; branchScope?: BranchScope | null }, limit: number,
+    query: string, scope: { project?: string; platformSource?: string; projects?: string[]; branchScope?: BranchScope | null; dateRange?: DateRange }, limit: number,
   ): Promise<ObservationSearchResult[]> {
     if (!this.vectorSearch) return [];
     try {
@@ -180,7 +180,7 @@ export class SearchManager {
 
   /** The best matches to anchor a timeline on: by meaning, else by keyword. */
   private async searchTimelineAnchors(
-    query: string, scope: { project?: string; platformSource?: string; projects?: string[]; branchScope?: BranchScope | null }, limit: number,
+    query: string, scope: { project?: string; platformSource?: string; projects?: string[]; branchScope?: BranchScope | null; dateRange?: DateRange }, limit: number,
   ): Promise<{ results: ObservationSearchResult[]; keywordFallback: boolean }> {
     const semantic = await this.searchTimelineByMeaning(query, scope, limit);
     if (semantic.length > 0) return { results: semantic, keywordFallback: false };
@@ -979,7 +979,7 @@ export class SearchManager {
 
   async timeline(args: any): Promise<any> {
     const normalized = this.normalizeParams(args);
-    const { anchor, query, depth_before, depth_after, project, projects, platformSource, branchHead } = normalized;
+    const { anchor, query, depth_before, depth_after, project, projects, platformSource, branchHead, dateRange } = normalized;
     const branchScope = await this.branchScopeFor(branchHead);
     const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
     const scope = { project, projects: readKeys, platformSource, branchScope };
@@ -1038,7 +1038,7 @@ export class SearchManager {
     let keywordFallback = false;
 
     if (query) {
-      const search = await this.searchTimelineAnchors(query, { project, projects, platformSource, ...(branchScope && { branchScope }) }, 1);
+      const search = await this.searchTimelineAnchors(query, { project, projects, platformSource, dateRange, ...(branchScope && { branchScope }) }, 1);
       const { results } = search;
       keywordFallback = search.keywordFallback;
 
@@ -1333,14 +1333,14 @@ export class SearchManager {
 
   async getTimelineByQuery(args: any): Promise<any> {
     const normalized = this.normalizeParams(args);
-    const { query, mode, limit = 5, project, projects, platformSource } = normalized;
+    const { query, mode, limit = 5, project, projects, platformSource, dateRange } = normalized;
 
     if (mode !== 'interactive') {
       return this.timeline(args);
     }
 
     const branchScope = await this.branchScopeFor(normalized.branchHead);
-    const { results, keywordFallback } = await this.searchTimelineAnchors(query, { project, projects, platformSource, ...(branchScope && { branchScope }) }, limit);
+    const { results, keywordFallback } = await this.searchTimelineAnchors(query, { project, projects, platformSource, dateRange, ...(branchScope && { branchScope }) }, limit);
 
     if (results.length === 0) {
       return {
