@@ -15,6 +15,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { folderCatalogSchema, type FolderCatalog } from './team-folder-catalog.js';
 import { paths } from './paths.js';
 import { readCappedBodyText, ResponseBodyTooLargeError } from './capped-error-body.js';
 import { MAX_SYNC_RESPONSE_BYTES } from '../services/sync/http-body.js';
@@ -159,6 +160,9 @@ export interface TeamBrainSearch {
 }
 
 export interface TeamBrainMembership extends TeamBrainTeamRef {
+  folderCatalog?: FolderCatalog;
+  /** Status supplied labels and IDs without all matching rules. Do not overwrite them. */
+  folderCatalogReadOnly?: true;
   role: string;
   broadcasting: boolean;
   /** null shares every project, including ones started later. */
@@ -525,6 +529,16 @@ export async function searchTeamBrain(
 function parseMembership(value: unknown): TeamBrainMembership | null {
   const team = parseTeamBrainTeamRef(value);
   if (!team || !isJsonObject(value)) return null;
+  // Some hosts list folder IDs and labels without matching phrases. Keep the
+  // directory usable for enrollment, but never infer rules or save over them.
+  let raw = value.folder_catalog;
+  let partial = false;
+  if (isJsonObject(raw) && Array.isArray(raw.folders)) {
+    partial = raw.folders.some(f => isJsonObject(f) && !Object.hasOwn(f, 'terms'));
+    if (partial) raw = { ...raw, folders: raw.folders.map(f => isJsonObject(f) ? { terms: [], ...f } : f) };
+  }
+  const catalog = folderCatalogSchema.nullish().safeParse(raw);
+  const folderCatalog = catalog.success ? catalog.data ?? undefined : undefined;
   const projects = Array.isArray(value.projects)
     ? value.projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '')
     : null;
@@ -533,6 +547,8 @@ function parseMembership(value: unknown): TeamBrainMembership | null {
   return {
     ...team,
     role: relayedLine(typeof value.role === 'string' ? value.role : '') || 'member',
+    ...(folderCatalog ? { folderCatalog } : {}),
+    ...(folderCatalog && partial ? { folderCatalogReadOnly: true as const } : {}),
     broadcasting: value.broadcasting === true,
     projects,
     seatsUsed: count(value.seats_used),
@@ -645,13 +661,14 @@ async function postExpectingOk(
 /** POST /api/teambrain/cli/membership: start, change or stop sharing projects with a team. */
 export function updateTeamBrainMembership(
   connection: TeamBrainConnection,
-  change: { teamId: string; broadcasting: boolean; projects: string[] | null },
+  change: { teamId: string; broadcasting: boolean; projects: string[] | null; followFolders?: boolean },
   timeoutMs: number,
 ): Promise<TeamBrainResult<null>> {
   return postExpectingOk(connection, '/api/teambrain/cli/membership', 'membership', {
     team_id: change.teamId,
     broadcasting: change.broadcasting,
     projects: change.projects,
+    ...(change.followFolders ? { follow_folders: true } : {}),
   }, timeoutMs);
 }
 

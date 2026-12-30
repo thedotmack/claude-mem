@@ -23,10 +23,24 @@ npx claude-mem teambrain join '<invite-link>'
 ```
 
 Sign in and approve the device. The command then opens **TeamBrain sharing** in
-the local viewer, where you choose which folders and connected apps your team
-gets, and whether claude-mem adds context to those folders automatically. Your
-team gets nothing from this computer until you save that page. Over SSH, or on
-a machine with no browser, the command asks the same questions in the terminal.
+the local viewer (with your team’s starter folders—such as Decisions, Product,
+Engineering, Customers, Growth and Operations—pre-selected when your host
+advertises managed team folders), where you choose which folders and connected
+apps your team gets, and whether claude-mem adds context to those folders
+automatically. Your team gets nothing from this computer until you save that
+page. Over SSH, or on a machine with no browser, the command asks the same
+questions in the terminal.
+
+For a non-interactive join, sharing stays off unless you pass `--defaults` (for
+starter team folders), `--share api,web`, or `--share-all`. With `--defaults`,
+folders your team adds later are shared too; saving the sharing page shares only
+the folders you picked there. Each managed folder
+key derives from the host origin, team ID, and folder ID so renaming a team
+never orphans shares. No history, local checkouts, or connected apps are
+selected by default.
+
+Already joined with sharing off? Find your ID with `npx claude-mem teambrain status`,
+then run `npx claude-mem teambrain share --defaults --team <id>`.
 
 The command keeps your observer and provider settings. It does not switch an
 install that already syncs as a different account.

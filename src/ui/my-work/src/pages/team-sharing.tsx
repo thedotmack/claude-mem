@@ -195,7 +195,7 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
   const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [showAll, setShowAll] = useState(false)
-  const [initialSelected] = useState(() => new Set(sharing.projects ?? []))
+  const [initialSelected] = useState(() => new Set(sharing.projects?.length ? sharing.projects : (sharing.suggestedProjects ?? [])))
   const { shown, all, hiddenCount } = useMemo(
     () => partitionFolders(sharing.folders, initialSelected, search, FOLDERS_SHOWN, draft.folders),
     [sharing.folders, initialSelected, search, draft.folders],

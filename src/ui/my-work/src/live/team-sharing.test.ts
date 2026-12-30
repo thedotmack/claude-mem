@@ -94,6 +94,21 @@ test('a tucked folder found by search stays listed and warned about once the sea
   assert.deepEqual(newlyChosenEmptyFolders(joined, { ...draft, allFolders: true }), [])
 })
 
+test('pre-picks suggested starter folders in the draft and saves their immutable project keys', () => {
+  const key = 'tb-0123456789abcdef-decisions'
+  const joined: JoinedSharing = {
+    ...sharing,
+    chosen: false,
+    projects: [],
+    suggestedProjects: [key],
+    folders: [{ key, label: 'Decisions', project: key, observationCount: 0 }, ...sharing.folders],
+  }
+  const draft = draftOf(joined)
+  assert.deepEqual([...draft.folders], [key])
+  assert.deepEqual(newlyChosenEmptyFolders(joined, draft), [])
+  assert.deepEqual(changeOf(joined, draft).projects, [key])
+})
+
 test('a gateway timeout retries the same explicit workspace, even when the default differs', async t => {
   const urls: string[] = []
   t.mock.method(globalThis, 'fetch', async (url: string) => {

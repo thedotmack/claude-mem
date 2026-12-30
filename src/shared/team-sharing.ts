@@ -60,6 +60,8 @@ export interface TeamSharingFolder {
   /** Matches TeamSharingApp.projects. */
   key: string;
   label: string;
+  /** Exact project key saved to TeamBrain when different from `label` (managed team folders). */
+  project?: string;
   observationCount?: number;
   lastObservedAt?: number | null;
   isTempOrFixture?: boolean;
@@ -94,6 +96,8 @@ export type TeamSharing =
     teams?: SharingTeam[];
     /** Keys of the folders this team gets; null is every folder, including new ones. */
     projects: string[] | null;
+    /** Starter folder keys pre-selected in the form draft until the member saves. */
+    suggestedProjects?: string[];
     folders: TeamSharingFolder[];
     apps: TeamSharingApp[];
     /** Absent from a worker that predates the context questions. */
