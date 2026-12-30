@@ -159,6 +159,7 @@ SLACK_CONNECTOR=
 LINEAR_CONNECTOR=
 NOTION_CONNECTOR=
 SENTRY_CONNECTOR=
+ATOMICMAIL_CONNECTOR=
 ```
 
 Create optional Vercel Connect integrations:
@@ -175,6 +176,12 @@ vercel connect create https://mcp.sentry.dev/mcp --name sentry
 ```
 
 The deploy button does not require these integrations. For manual setup, put the returned connector UIDs in `SLACK_CONNECTOR`, `NOTION_CONNECTOR`, `LINEAR_CONNECTOR`, and `SENTRY_CONNECTOR`. Local development falls back to `slack/eve-chat-template`, `notion`, `linear`, and `sentry`, so connectors created with the names above work without editing `agent/`.
+
+For [Atomic Mail inbox search](docs/setup-and-deploy.md#search-email-with-atomic-mail),
+use Sign in with Vercel and set `ATOMICMAIL_CONNECTOR` to the connector UID.
+Turn on **Atomic Mail** in Connections and ask “Which staging deploy emails
+arrived after yesterday’s release?” The connection can search and read email.
+It cannot send messages.
 
 The composer only shows its connections menu when at least one MCP connector is configured. Password-only starter deployments therefore omit the menu and do not prompt eve to use unavailable connections.
 
@@ -217,7 +224,7 @@ Use `pnpm dev:all` to run the full Vercel service graph locally without linking 
 - Drizzle schema and migrations for production mode under `apps/web/lib/db`
 - Saved eve session cursors and event snapshots in either storage mode
 - Sidebar history with delete and new-chat actions
-- Vercel Connect-backed Notion, Linear, and Sentry MCP connections
+- Vercel Connect-backed Notion, Linear, Sentry, and Atomic Mail MCP connections
 - Vercel Connect-backed Slack channel route at `/eve/v1/slack`
 - Composer-level connections menu
 - First-message chat titles derived locally from the user's prompt
