@@ -24,21 +24,23 @@ const card = Bun.file(join(REPOSITORY_ROOT, 'connect.js'));
       await page.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 1, mobile: true });
       const seen = await withTimeout(page.evaluate(`(async () => {
         while (document.readyState !== 'complete') await new Promise(done => setTimeout(done, 10));
-        const card = document.querySelector('main > claude-mem-connect'), root = card.shadowRoot;
+        let card = document.querySelector('main > claude-mem-connect'), root = card.shadowRoot;
         const open = () => root.querySelector('[aria-expanded=true] b')?.textContent;
         const find = text => { const box = root.querySelector('input'); box.value = text; box.dispatchEvent(new Event('input')); };
         const seen = { first: open(), claude: root.querySelector('.go').href, sideways: document.documentElement.scrollWidth > innerWidth };
         seen.small = [...root.querySelectorAll('button, .go, input')].filter(el => el.getBoundingClientRect().height < 44).length;
+        root.querySelector('[data-app=claude]').click();
+        seen.collapsed = root.querySelectorAll('.row').length;
+        root.querySelector('[data-app=gemini]').click();
+        card.setAttribute('connected', 'claude');
+        seen.stays = open();
+        card.remove();
+        card = document.createElement('claude-mem-connect');
+        document.querySelector('main').append(card);
+        root = card.shadowRoot;
         card.setAttribute('connected', 'claude,chatgpt');
         seen.next = open();
         seen.marked = root.querySelectorAll('.done').length;
-        find('vs code');
-        seen.vscode = decodeURIComponent(decodeURIComponent(root.querySelector('.go').href));
-        find('kiro');
-        seen.command = root.querySelector('code').textContent;
-        find('nothing like this');
-        seen.none = root.querySelector('ul').textContent;
-        find('');
         card.setAttribute('app', 'cursor');
         seen.asked = open();
         const go = root.querySelector('.go');
@@ -46,10 +48,16 @@ const card = Bun.file(join(REPOSITORY_ROOT, 'connect.js'));
         card.openLink = link => { seen.opened = link; };
         go.click();
         seen.sameLink = seen.opened === go.href;
+        find('vs code');
+        seen.vscode = decodeURIComponent(decodeURIComponent(root.querySelector('.go').href));
+        find('kiro');
+        seen.command = root.querySelector('code').textContent;
+        find('nothing like this');
+        seen.none = root.querySelector('ul').textContent;
         return seen;
       })()`), 15_000, 'The connect card did not finish');
       expect(seen).toMatchObject({
-        first: 'Claude', sideways: false, small: 0, next: 'Gemini', marked: 2, asked: 'Cursor', sameLink: true,
+        first: 'Claude', sideways: false, small: 0, collapsed: 5, stays: 'Gemini', next: 'Gemini', marked: 2, asked: 'Cursor', sameLink: true,
         command: 'npx --yes claude-mem@latest install --ide kiro',
         none: 'No match yet. Try another name.',
         cursor: { url: 'https://cmem.ai/api/mcp' },

@@ -63,7 +63,7 @@
     'code{display:block;margin-bottom:10px;padding:10px 12px;border:1px solid var(--l);border-radius:8px;background:var(--i);font:13px/1.45 var(--font-mono,ui-monospace,Menlo,monospace);overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}' +
     '.go{display:flex;align-items:center;justify-content:center;width:100%;min-height:48px;padding:0 14px;border:0;border-radius:10px;background:var(--t);color:var(--b);font-size:16px;font-weight:600;text-decoration:none;cursor:pointer}' +
     'input{width:100%;height:48px;margin-top:4px;padding:0 12px;border:1px solid var(--l);border-radius:10px;background:var(--i);font-size:16px}input::placeholder{color:var(--s);opacity:1}' +
-    '.say{font-size:14px;line-height:1.4;color:var(--s)}.say:not(:empty){margin-top:10px}.none{padding:14px 0;font-size:14px;color:var(--s)}';
+    '.say{font-size:14px;line-height:1.4;color:var(--s)}.say:not(:empty){margin-top:10px}.say code{margin:8px 0 0}.none{padding:14px 0;font-size:14px;color:var(--s)}';
 
   function make(tag, cls, text) {
     var node = document.createElement(tag);
@@ -116,6 +116,7 @@
       this.search.autocomplete = 'off';
       this.search.addEventListener('input', function () {
         var first = find(self.search.value)[0];
+        self.touched = true;
         self.opened = first ? first.id : self.suggested();
         self.draw();
       });
@@ -129,7 +130,8 @@
 
     attributeChangedCallback() {
       if (!this.shadowRoot) return;
-      this.opened = this.suggested();
+      // Once someone has picked an app, news from the chat never moves them off it.
+      if (!this.touched) this.opened = this.suggested();
       this.draw();
     }
 
@@ -149,6 +151,11 @@
       return false;
     }
 
+    /** For a chat that would not open the link: show it, so it can still be opened by hand. */
+    showLink(url) {
+      this.say.replaceChildren(document.createTextNode('This chat did not open the link. Copy it into your browser:'), make('code', '', url));
+    }
+
     command(app) {
       return 'npx --yes claude-mem@latest install --ide ' + app.ide;
     }
@@ -156,8 +163,9 @@
     draw() {
       var self = this, query = this.search.value.trim(), done = this.done();
       var shown = query ? find(query) : APPS.slice(0, ROWS);
-      if (!query && !shown.some(function (app) { return app.id === self.opened; })) {
-        shown = APPS.filter(function (app) { return app.id === self.opened; }).concat(shown.slice(0, ROWS - 1));
+      var lead = this.suggested();
+      if (!query && !shown.some(function (app) { return app.id === lead; })) {
+        shown = APPS.filter(function (app) { return app.id === lead; }).concat(shown.slice(0, ROWS - 1));
       }
       this.say.textContent = '';
       this.list.replaceChildren.apply(this.list, shown.slice(0, ROWS).map(function (app) {
@@ -168,6 +176,7 @@
         if (done.indexOf(app.id) > -1) row.append(make('span', 'done', 'Connected'));
         row.append(make('i'));
         row.addEventListener('click', function () {
+          self.touched = true;
           self.opened = on ? '' : app.id;
           self.draw();
           var again = self.list.querySelector('[data-app="' + app.id + '"]');
@@ -199,18 +208,18 @@
         go.href = app.link;
         go.target = '_blank';
         go.rel = 'noopener';
-        var ready = !app.paste;
+        var told = false;
         go.addEventListener('click', function (event) {
-          if (!ready) {
-            ready = true;
-            // Nothing copied yet: stay here with the address selected, so nobody lands there empty-handed.
-            if (!copyNow(text)) {
+          if (app.paste) {
+            if (copyNow(text)) self.say.textContent = 'Copied. Paste it in ' + app.name + '.';
+            else if (!told) {
+              // Nothing copied yet: stay here with the address selected, so nobody lands there empty-handed.
+              told = true;
               event.preventDefault();
               go.textContent = 'Open ' + app.name;
               self.copy(text, code, 'Copied. Now open ' + app.name + '.');
               return;
             }
-            self.say.textContent = 'Copied. Paste it in ' + app.name + '.';
           }
           if (self.visit(app.link)) event.preventDefault();
         });
@@ -243,5 +252,5 @@
     if (script && script.isConnected && script.parentNode !== document.head) script.after(card);
     else document.body.append(card);
   }
-  if (document.body) place(); else document.addEventListener('DOMContentLoaded', place);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', place); else place();
 })();
