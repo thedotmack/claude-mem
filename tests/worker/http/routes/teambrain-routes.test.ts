@@ -688,3 +688,42 @@ describe('TeamBrain routes refuse other localhost pages', () => {
     }
   });
 });
+
+describe('TeamBrain brief and search require a loopback caller like their siblings', () => {
+  const teamId = '11111111-1111-4111-8111-111111111111';
+
+  it('refuses a forwarded or non-loopback request to /api/teambrain/brief and /api/teambrain/search without contacting cloud', async () => {
+    upstream.state.brief = { body: { team: MOCK_TEAM, items: [] } };
+    upstream.state.search = { body: { results: [], text: 'no match' } };
+    const forwarded = { headers: { 'X-Forwarded-For': '127.0.0.1' } };
+    const nonLoopbackHost = { headers: { Host: 'evil.example' } };
+
+    for (const { headers } of [forwarded, nonLoopbackHost]) {
+      const brief = await fetch(`${workerUrl}/api/teambrain/brief?project=shared-project`, { headers });
+      expect({ headers, status: brief.status }).toEqual({ headers, status: 403 });
+
+      const search = await fetch(`${workerUrl}/api/teambrain/search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ query: 'database', project: 'acme/web' }),
+      });
+      expect({ headers, status: search.status }).toEqual({ headers, status: 403 });
+    }
+    expect(upstream.requests).toHaveLength(0);
+  });
+
+  it('still serves /brief and /search to a headerless loopback caller', async () => {
+    upstream.state.brief = { body: { team: MOCK_TEAM, items: [], text: 'Team brief text' } };
+    upstream.state.search = { body: { results: [], text: 'Team search text' } };
+
+    const brief = await fetch(`${workerUrl}/api/teambrain/brief?project=shared-project`);
+    expect(brief.status).toBe(200);
+
+    const search = await fetch(`${workerUrl}/api/teambrain/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'database', team_id: teamId }),
+    });
+    expect(search.status).toBe(200);
+  });
+});

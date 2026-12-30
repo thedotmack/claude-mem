@@ -68,9 +68,9 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     app.get('/api/teambrain/memories', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleMemories.bind(this));
     app.get('/api/teambrain/board', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleBoard.bind(this));
     app.get('/api/teambrain/brief/scoped', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleScopedBrief.bind(this));
-    app.get('/api/teambrain/brief', requireTeamBrainOrigin, this.handleBrief.bind(this));
+    app.get('/api/teambrain/brief', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleBrief.bind(this));
     // The origin check runs before validation, so a foreign page gets 403, not 400.
-    app.post('/api/teambrain/search', requireTeamBrainOrigin, validateBody(teamSearchSchema), this.handleSearch.bind(this));
+    app.post('/api/teambrain/search', requireTeamBrainOrigin, workViewLoopbackOnly, validateBody(teamSearchSchema), this.handleSearch.bind(this));
   }
 
   // Resolve exactly one connection for the upstream call. Re-read only to
