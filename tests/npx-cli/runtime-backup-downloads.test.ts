@@ -11,15 +11,13 @@ import {
   downloadRuntimeAsset,
   installRuntimeRelease,
   runtimeFailureStage,
-  runtimeReleaseAsset,
-  selectUvWheel,
   type RuntimeReleaseAssetDownload,
 } from '../../src/npx-cli/install/setup-runtime.js';
-import { tarOf, zipOf } from '../helpers/fake-conda-package.js';
+import { tarOf } from '../helpers/fake-conda-package.js';
 
 const executable = Buffer.from('MZ a program');
 const runs = { probeExecutable: () => true, isRosettaTranslated: () => false };
-const digest = (algorithm: string, bytes: Buffer, encoding: 'hex' | 'base64') => createHash(algorithm).update(bytes).digest(encoding);
+const sha512 = (bytes: Buffer) => `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 const NPM = 'https://registry.npmjs.org';
 
 let root: string;
@@ -46,28 +44,12 @@ function reachable(pages: Record<string, Buffer | string>) {
   return { asked, download };
 }
 
-function bunPackage(name: string, from = NPM, binary = 'bun.exe', integrity?: string) {
-  const archive = gzipSync(tarOf({ [`package/bin/${binary}`]: executable, 'package/package.json': Buffer.from('{}') }));
+function bunPackage(name: string, from = NPM, integrity?: string) {
+  const archive = gzipSync(tarOf({ 'package/bin/bun.exe': executable, 'package/package.json': Buffer.from('{}') }));
   const tarball = `${from}/@oven/${name}/-/${name}-1.5.0.tgz`;
   return {
-    [`${from}/@oven%2f${name}/latest`]: JSON.stringify({ dist: { tarball, integrity: integrity ?? `sha512-${digest('sha512', archive, 'base64')}` } }),
+    [`${from}/@oven%2f${name}/latest`]: JSON.stringify({ dist: { tarball, integrity: integrity ?? sha512(archive) } }),
     [tarball]: archive,
-  };
-}
-
-function uvPackage(filename: string, suffix = '.exe', sha256?: string) {
-  const archive = zipOf({
-    [`uv-0.14.0.data/scripts/uv${suffix}`]: executable,
-    [`uv-0.14.0.data/scripts/uvx${suffix}`]: executable,
-    'uv/__init__.py': Buffer.from(''),
-  });
-  const url = `https://files.pythonhosted.org/packages/${filename}`;
-  return {
-    'https://pypi.org/pypi/uv/json': JSON.stringify({
-      info: { version: '0.14.0' },
-      urls: [{ filename: 'uv-0.14.0.tar.gz', url: 'https://files.pythonhosted.org/source', digests: { sha256: '0'.repeat(64) } }, { filename, url, digests: { sha256: sha256 ?? digest('sha256', archive, 'hex') } }],
-    }),
-    [url]: archive,
   };
 }
 
@@ -84,10 +66,10 @@ describe('when GitHub cannot be reached', () => {
     expect(asked).toHaveLength(3);
   });
 
-  it('installs uv and uvx from its own PyPI package', async () => {
-    await install('uv', reachable(uvPackage('uv-0.14.0-py3-none-win_amd64.whl')).download);
-    expect(readdirSync(root).sort()).toEqual(['uv.exe', 'uvx.exe']);
-    expect(readFileSync(join(root, 'uv.exe'))).toEqual(executable);
+  it('has no second source for uv, which an install does not need', async () => {
+    const { asked, download } = reachable({});
+    await expect(install('uv', download)).rejects.toThrow('fetch failed');
+    expect(asked).toHaveLength(1);
   });
 
   it('switches when only the big file fails, not just the checksum', async () => {
@@ -126,11 +108,9 @@ describe('when GitHub cannot be reached', () => {
     expect(asked.filter(url => url.includes('github.com'))).toHaveLength(1);
   });
 
-  it.each(['bun', 'uv'] as const)('%s installs nothing when the backup bytes are not the published ones', async tool => {
-    const pages = tool === 'bun'
-      ? bunPackage('bun-windows-x64', NPM, 'bun.exe', `sha512-${digest('sha512', Buffer.from('other'), 'base64')}`)
-      : uvPackage('uv-0.14.0-py3-none-win_amd64.whl', '.exe', '0'.repeat(64));
-    const failure = await install(tool, reachable(pages).download).catch(error => error);
+  it('installs nothing when the backup bytes are not the published ones', async () => {
+    const pages = bunPackage('bun-windows-x64', NPM, sha512(Buffer.from('other')));
+    const failure = await install('bun', reachable(pages).download).catch(error => error);
     expect(runtimeFailureStage(failure)).toBe('runtime_integrity');
     expect(failure.message).toContain('it was not opened');
     expect(readdirSync(root)).toEqual([]);
@@ -138,7 +118,7 @@ describe('when GitHub cannot be reached', () => {
 
   it('refuses a package page with no usable digest or a plain http download', async () => {
     const page = `${NPM}/@oven%2fbun-windows-x64/latest`;
-    const integrity = `sha512-${digest('sha512', executable, 'base64')}`;
+    const integrity = sha512(executable);
     for (const dist of [{ tarball: `${NPM}/bun.tgz`, integrity: 'sha1-abc' }, { tarball: 'http://npm.example/bun.tgz', integrity }]) {
       const { asked, download } = reachable({ [page]: JSON.stringify({ dist }) });
       await expect(install('bun', download)).rejects.toThrow('the backup download failed too');
@@ -162,26 +142,6 @@ describe('when GitHub cannot be reached', () => {
     });
     await expect(install('bun', download)).rejects.toThrow('it was not opened');
     expect(asked.every(url => url.startsWith(github))).toBe(true);
-  });
-});
-
-describe('uv wheels', () => {
-  const files = [
-    'uv-0.14.0-py3-none-linux_armv6l.whl', 'uv-0.14.0-py3-none-macosx_10_12_x86_64.whl', 'uv-0.14.0-py3-none-macosx_11_0_arm64.whl',
-    'uv-0.14.0-py3-none-manylinux_2_28_aarch64.whl', 'uv-0.14.0-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.musllinux_1_1_aarch64.whl',
-    'uv-0.14.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl', 'uv-0.14.0-py3-none-musllinux_1_1_x86_64.whl',
-    'uv-0.14.0-py3-none-win32.whl', 'uv-0.14.0-py3-none-win_amd64.whl', 'uv-0.14.0-py3-none-win_arm64.whl', 'uv-0.14.0.tar.gz',
-  ].map(filename => ({ filename }));
-  it.each([
-    ['win32', 'x64', 'glibc', 8], ['win32', 'arm64', 'glibc', 9], ['darwin', 'x64', 'glibc', 1], ['darwin', 'arm64', 'glibc', 2],
-    ['linux', 'x64', 'glibc', 5], ['linux', 'arm64', 'glibc', 4], ['linux', 'x64', 'musl', 6], ['linux', 'arm64', 'musl', 4],
-  ] as const)('picks the one for %s-%s (%s)', (platform, arch, libc, index) => {
-    expect(selectUvWheel(files, platform, arch, libc)).toBe(files[index]);
-    // The npm package has the name of the GitHub file, so every build Bun ships is covered.
-    expect(runtimeReleaseAsset('bun', platform, arch, libc)).toMatch(/^bun-[a-z0-9-]+\.zip$/);
-  });
-  it('says so when none fits', () => {
-    expect(() => selectUvWheel(files.slice(0, 1), 'win32', 'x64', 'glibc')).toThrow('No uv wheel is published for win32-x64');
   });
 });
 
@@ -221,9 +181,9 @@ describe('a Windows security program that keeps the new file open', () => {
   it('no longer stops the install: the verified bytes are written instead', async () => {
     const rename = locked();
     try {
-      await install('uv', reachable(uvPackage('uv-0.14.0-py3-none-win_amd64.whl')).download);
-      expect(readFileSync(join(root, 'uv.exe'))).toEqual(executable);
-      expect(readdirSync(root).sort()).toEqual(['uv.exe', 'uvx.exe']);
+      await install('bun', reachable(bunPackage('bun-windows-x64')).download);
+      expect(readFileSync(join(root, 'bun.exe'))).toEqual(executable);
+      expect(readdirSync(root)).toEqual(['bun.exe']);
     } finally { rename.mockRestore(); }
   });
 

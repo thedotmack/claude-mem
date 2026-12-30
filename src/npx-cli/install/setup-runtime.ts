@@ -400,7 +400,7 @@ function runtimeExecutables(archive: Buffer, assetName: string, binaries: string
     if (!bytes.length) throw new Error(`Empty ${binary} in ${assetName}`);
     extracted.set(binary, bytes);
   };
-  if (/\.(zip|whl)$/.test(assetName)) {
+  if (assetName.endsWith('.zip')) {
     // Follow tree-sitter-cli-conda's central-directory reader, also accepting
     // deflated entries. No external extraction tool or runtime package is needed.
     let eocd = -1;
@@ -501,69 +501,36 @@ export function bunPackageRegistries(env: NodeJS.ProcessEnv = process.env): stri
   return [...new Set([...registries, PUBLIC_NPM_REGISTRY])];
 }
 
-/** The wheel Astral publishes for this machine. A wheel's name ends in the systems it runs on. */
-export function selectUvWheel<T extends { filename: string }>(files: T[], platform: NodeJS.Platform, arch: string, libc: RuntimeLibc): T {
-  const cpu = arch === 'arm64' ? 'aarch64' : 'x86_64';
-  const tag = platform === 'win32' ? `win_${arch === 'arm64' ? 'arm64' : 'amd64'}`
-    : platform === 'darwin' ? `macosx_[0-9_]+_${arch === 'arm64' ? 'arm64' : 'x86_64'}`
-    : libc === 'musl' ? `musllinux_[0-9_]+_${cpu}` : `manylinux(2014|_2_17)_${cpu}`;
-  const found = files.find(({ filename }) => new RegExp(`^uv-[^-]+-py3-none-(.+\\.)?${tag}(\\..+)?$`).test(filename) && filename.endsWith('.whl'));
-  if (!found) throw new Error(`No uv wheel is published for ${platform}-${arch}`);
-  return found;
-}
-
 /**
- * The same builds from the vendors' own packages: Bun's on npm, uv's on PyPI.
+ * The same build from Bun's own npm package, named like its GitHub archive.
  * GitHub's download servers can't be reached from everywhere (China above all),
  * while npm answered moments ago, or this installer would not be running.
- * Each index publishes the digest its archive is checked against.
+ * The archive is checked against the digest the registry publishes for it.
  */
-async function runtimeArchiveFromPackageIndex(
-  tool: RuntimeTool,
+async function bunArchiveFromNpm(
   assetName: string,
-  platform: NodeJS.Platform,
-  arch: string,
-  libc: RuntimeLibc,
   download: (url: string, stage: RuntimeFailureStage) => Promise<Buffer>,
 ): Promise<RuntimeArchive> {
-  const verified = (bytes: Buffer, fileName: string, algorithm: string, encoding: 'hex' | 'base64', expected: string): Buffer => {
-    const actual = createHash(algorithm).update(bytes).digest(encoding);
-    if (actual === expected) return bytes;
-    throw new RuntimeProvisionError('runtime_integrity', new Error(
-      `${fileName} has ${algorithm} ${actual}, not the published ${expected}; it was not opened`,
-    ));
-  };
-  const httpsUrl = (value: unknown): string => {
-    if (typeof value === 'string' && value.startsWith('https://')) return value;
-    throw new Error('The package index gave no https download address');
-  };
-
-  if (tool === 'uv') {
-    const index = await download('https://pypi.org/pypi/uv/json', 'runtime_checksum_download');
-    const wheel = runtimeStage('runtime_checksum_invalid', () => {
-      const release = JSON.parse(index.toString('utf8')) as { info: { version: string }; urls: Array<{ filename: string; url: string; digests: { sha256: string } }> };
-      const { filename, url, digests } = selectUvWheel(release.urls, platform, arch, libc);
-      if (!/^[0-9a-f]{64}$/.test(digests.sha256)) throw new Error(`No SHA-256 is published for ${filename}`);
-      return { filename, url: httpsUrl(url), sha256: digests.sha256, folder: `uv-${release.info.version}.data/scripts/` };
-    });
-    const bytes = verified(await download(wheel.url, 'runtime_asset_download'), wheel.filename, 'sha256', 'hex', wheel.sha256);
-    return { bytes, fileName: wheel.filename, folders: [wheel.folder] };
-  }
-
   const name = assetName.replace(/\.zip$/, '');
   let lastError: unknown;
   for (const registry of bunPackageRegistries()) {
     try {
       const manifest = await download(`${registry}/@oven%2f${name}/latest`, 'runtime_checksum_download');
-      const { tarball, sha512 } = runtimeStage('runtime_checksum_invalid', () => {
+      const { tarball, expected } = runtimeStage('runtime_checksum_invalid', () => {
         const { dist } = JSON.parse(manifest.toString('utf8')) as { dist: { tarball: string; integrity: string } };
         const digest = /(?:^|\s)sha512-([A-Za-z0-9+/]{86}==)(?:\s|$)/.exec(dist.integrity)?.[1];
         if (!digest) throw new Error(`No SHA-512 is published for @oven/${name}`);
-        return { tarball: httpsUrl(dist.tarball), sha512: digest };
+        if (!dist.tarball.startsWith('https://')) throw new Error(`No https download is published for @oven/${name}`);
+        return { tarball: dist.tarball, expected: digest };
       });
-      const fileName = `${name}.tgz`;
-      const bytes = verified(await download(tarball, 'runtime_asset_download'), fileName, 'sha512', 'base64', sha512);
-      return { bytes, fileName, folders: ['package/bin/'] };
+      const bytes = await download(tarball, 'runtime_asset_download');
+      const actual = createHash('sha512').update(bytes).digest('base64');
+      if (actual !== expected) {
+        throw new RuntimeProvisionError('runtime_integrity', new Error(
+          `@oven/${name} has SHA-512 ${actual}, not the published ${expected}; it was not opened`,
+        ));
+      }
+      return { bytes, fileName: `${name}.tgz`, folders: ['package/bin/'] };
     } catch (error) {
       // Bytes that fail verification end the install. Nothing else is tried after them.
       if (runtimeFailureStage(error) === 'runtime_integrity') throw error;
@@ -640,12 +607,14 @@ export async function installRuntimeRelease(
     } catch (error) { throw new RuntimeProvisionError(stage, error); }
   };
   let checksums: string | undefined;
+  // Only Bun has a second source, and only Bun is required to install.
+  const hasBackup = tool === 'bun';
   const archiveFromGitHub = async (name: string): Promise<RuntimeArchive> => {
-    checksums ??= (await download(`${baseUrl}/${tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`}`, 'runtime_checksum_download', { abandonIfStuck: true })).toString('utf8');
+    checksums ??= (await download(`${baseUrl}/${tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`}`, 'runtime_checksum_download', { abandonIfStuck: hasBackup })).toString('utf8');
     const published = checksums;
     const expected = runtimeStage('runtime_checksum_invalid', () => parseRuntimeChecksum(published, name));
     // Downloads stay in memory, so a failed request or verification leaves no partial file.
-    const bytes = await download(`${baseUrl}/${name}`, 'runtime_asset_download', { abandonIfStuck: true });
+    const bytes = await download(`${baseUrl}/${name}`, 'runtime_asset_download', { abandonIfStuck: hasBackup });
     const actual = createHash('sha256').update(bytes).digest('hex');
     if (actual !== expected) {
       throw new RuntimeProvisionError('runtime_integrity', new Error(`${name} has SHA-256 ${actual}, not the vendor's ${expected}; it was not opened`));
@@ -658,11 +627,11 @@ export async function installRuntimeRelease(
       try { return await archiveFromGitHub(name); }
       catch (error) {
         // Only a download that never arrived has a backup. Bytes or checksums that are wrong still stop the install.
-        if (!['runtime_checksum_download', 'runtime_asset_download'].includes(runtimeFailureStage(error) ?? '')) throw error;
+        if (!hasBackup || !['runtime_checksum_download', 'runtime_asset_download'].includes(runtimeFailureStage(error) ?? '')) throw error;
         gitHubError = error;
       }
     }
-    try { return await runtimeArchiveFromPackageIndex(tool, name, platform, assetArch, libc, download); }
+    try { return await bunArchiveFromNpm(name, download); }
     catch (error) {
       const stage = runtimeFailureStage(error);
       if (stage === 'runtime_integrity') throw error;
