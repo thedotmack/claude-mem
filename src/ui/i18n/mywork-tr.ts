@@ -1100,6 +1100,8 @@ export const myworkTr: Record<string, string> = {
   "Waiting to review: {reason}": "İnceleme bekliyor: {reason}",
   "Waiting to upload": "Yüklenmeyi bekliyor",
   "Worker version": "Worker sürümü",
+  "Agents in your work": "Çalışmalarınızdaki ajanlar",
+  "Manage connected agents": "Bağlı ajanları yönet",
   "Workspace": "Çalışma alanı",
   "Your last reviewed view is from {time}.": "Son incelenen görünümünüz {time} tarihli.",
   "Your synced work is available.": "Eşitlenen çalışmalarınız kullanılabilir.",

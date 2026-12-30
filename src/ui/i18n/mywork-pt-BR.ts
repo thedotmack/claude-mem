@@ -1089,6 +1089,8 @@ export const myworkPtBr: Record<string, string> = {
   "Waiting to review: {reason}": "Aguardando para revisar: {reason}",
   "Waiting to upload": "Aguardando envio",
   "Worker version": "Versão do worker",
+  "Agents in your work": "Agentes usados no seu trabalho",
+  "Manage connected agents": "Gerenciar agentes conectados",
   "Workspace": "Espaço de trabalho",
   "Your last reviewed view is from {time}.": "Sua última visão revisada é das {time}.",
   "Your synced work is available.": "Seu trabalho sincronizado está disponível.",

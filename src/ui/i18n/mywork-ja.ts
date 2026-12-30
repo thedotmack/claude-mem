@@ -1088,6 +1088,8 @@ export const myworkJa: Record<string, string> = {
   'Waiting to review: {reason}': '見直し待ち（{reason}）',
   'Waiting to upload': 'アップロード待ち',
   'Worker version': 'ワーカーのバージョン',
+  "Agents in your work": "作業で使用したエージェント",
+  "Manage connected agents": "接続済みのエージェントを管理",
   'Workspace': 'ワークスペース',
   'Your last reviewed view is from {time}.': '最後に見直した{time}時点の内容を表示しています。',
   'Your synced work is available.': '同期した作業を表示できます。',

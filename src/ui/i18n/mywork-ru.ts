@@ -1119,6 +1119,8 @@ export const myworkRu: Record<string, string> = {
   "Waiting to review: {reason}": "Проверка ждёт: {reason}",
   "Waiting to upload": "Ждёт загрузки",
   "Worker version": "Версия воркера",
+  "Agents in your work": "Агенты в вашей работе",
+  "Manage connected agents": "Управление подключёнными агентами",
   "Workspace": "Рабочее пространство",
   "Your last reviewed view is from {time}.": "Последний проверенный вид — от {time}.",
   "Your synced work is available.": "Ваша синхронизированная работа доступна.",

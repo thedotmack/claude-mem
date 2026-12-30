@@ -141,3 +141,24 @@ export function sharedSuggestionDescriptor(state: {
   records: Map<string, SharedRecord>; heads: Map<string, SharedRecord[]>;
   diagnostics: BatchDiagnostics & { conflicts: Array<{ kind: string; key: string; revision: string; writers: string[] }> };
 } | null, conversationKey: string): { hash: string | null; conflict: boolean; groupKeys: string[]; targetId?: string; suggestion?: JsonRecord };
+
+/** Authentication and membership checks belong to the host. Only a personal grant has a null teamId. */
+export interface AgentGrant {
+  accountId: string;
+  teamId: string | null;
+  /** Public platform label or slug. Never pass an opaque client ID, session title or secret. */
+  platform: string;
+  /** Only a trusted registration can identify a platform for branding. */
+  verified: boolean;
+  active: boolean;
+}
+export interface ConnectedAgent {
+  verified: boolean;
+  platform: string;
+  name: string;
+  icon: { src: string; background: string } | null;
+}
+export function connectedAgents(accountId: string, teamId: string, grants: readonly AgentGrant[]): {
+  personal: ConnectedAgent[];
+  workspace: ConnectedAgent[];
+};

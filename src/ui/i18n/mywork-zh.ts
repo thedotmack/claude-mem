@@ -1120,6 +1120,8 @@ export const myworkZh: Record<string, string> = {
   "Waiting to review: {reason}": "等待审核：{reason}",
   "Waiting to upload": "等待上传",
   "Worker version": "工作进程版本",
+  "Agents in your work": "工作中使用的智能体",
+  "Manage connected agents": "管理已连接的智能体",
   "Workspace": "工作区",
   "Your last reviewed view is from {time}.": "您上次审核的视图来自 {time}。",
   "Your synced work is available.": "您同步的工作可用。",

@@ -1122,6 +1122,8 @@ export const myworkFr: Record<string, string> = {
   "Waiting to review: {reason}": "Examen en attente : {reason}",
   "Waiting to upload": "En attente d’envoi",
   "Worker version": "Version du worker",
+  "Agents in your work": "Agents dans votre travail",
+  "Manage connected agents": "Gérer les agents connectés",
   "Workspace": "Espace de travail",
   "Your last reviewed view is from {time}.": "Votre dernière vue examinée date de {time}.",
   "Your synced work is available.": "Votre activité synchronisée est disponible.",

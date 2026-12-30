@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { createSharedBatch, createSharedEntry, focusAreaRowFields, placementRowFields, groupIdFor, foldCloudBatch, renderCloudWorkView } from '../../../src/services/work-view/cloud-renderer.js';
+import { connectedAgents, createSharedBatch, createSharedEntry, focusAreaRowFields, placementRowFields, groupIdFor, foldCloudBatch, renderCloudWorkView } from '../../../src/services/work-view/cloud-renderer.js';
 import { workViewRequestDetail } from '../../../src/services/work-view/overview.js';
 import { WorkStateSource } from '../../../src/services/work-view/data-source.mjs';
 import type { CloudWorkDocument } from '../../../src/services/work-view/cloud-renderer-core.mjs';
@@ -227,3 +227,49 @@ describe('shared Cloud Work View rendering', () => {
     expect(foldCloudBatch([...tied, ...previous]).members).toHaveLength(2);
   });
 });
+
+describe('connected agents', () => {
+  const personal = { accountId: 'me', teamId: null, active: true, verified: true }
+  const clients = [
+    { ...personal, platform: 'ChatGPT Work' },
+    { ...personal, platform: 'grokbot' },
+    { ...personal, platform: 'Cursor IDE' },
+  ]
+
+  test('personal grants stay visible with no team grants and never confer team access', () => {
+    const result = connectedAgents('me', 'alpha', clients)
+    expect(result.personal.map(row => row.name)).toEqual(['ChatGPT', 'Grok Bot', 'Cursor'])
+    expect(result.workspace).toEqual([])
+    expect(new Set(result.personal.map(row => row.icon?.src)).size).toBe(3)
+    for (const row of result.personal) expect(row.icon).toBeTruthy()
+  })
+
+  test('filters owner, workspace and inactive grants before grouping by platform within each scope', () => {
+    const grants = [
+      ...clients,
+      { ...personal, platform: 'chatgpt' },
+      { ...personal, platform: 'cursor', teamId: 'alpha' },
+      { ...personal, platform: 'grok-bot', teamId: 'beta' },
+      { ...personal, platform: 'codex', accountId: 'someone else' },
+      { ...personal, platform: 'claude', active: false },
+    ]
+    const result = connectedAgents('me', 'alpha', grants)
+    expect(result.personal).toHaveLength(3)
+    expect(result.workspace.map(row => row.name)).toEqual(['Cursor'])
+    expect(connectedAgents('me', 'beta', grants).workspace.map(row => row.name)).toEqual(['Grok Bot'])
+    expect(connectedAgents('me', 'alpha', grants.map(g => ({ ...g, active: false })))).toEqual({ personal: [], workspace: [] })
+  })
+
+  test('a client claiming a platform name cannot borrow a verified mark', () => {
+    const rows = connectedAgents('me', 'alpha', [{ ...personal, platform: 'cursor', verified: false }, clients[2]])
+    expect(rows.personal).toHaveLength(2)
+    expect(rows.personal[0]).toMatchObject({ verified: false, icon: null })
+    expect(rows.personal[1].icon).toBeTruthy()
+  })
+
+  test('never brands an unrelated client as a known platform', () => {
+    const result = connectedAgents('me', 'alpha', ['codex', 'grok-build', 'cursor-helper'].map(platform => ({ ...personal, platform })))
+    expect(result.personal.map(row => row.icon)).toEqual([null, null, null])
+    expect(result.personal.map(row => row.name)).toEqual(['Codex', 'grok-build', 'cursor-helper'])
+  })
+})

@@ -1099,6 +1099,8 @@ export const myworkKo: Record<string, string> = {
   "Waiting to review: {reason}": "검토 대기 중: {reason}",
   "Waiting to upload": "업로드 대기 중",
   "Worker version": "worker 버전",
+  "Agents in your work": "작업에 사용한 에이전트",
+  "Manage connected agents": "연결된 에이전트 관리",
   "Workspace": "작업 공간",
   "Your last reviewed view is from {time}.": "마지막으로 검토된 화면은 {time} 기준입니다.",
   "Your synced work is available.": "동기화된 작업을 사용할 수 있습니다.",
