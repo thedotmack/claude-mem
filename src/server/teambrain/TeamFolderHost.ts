@@ -11,7 +11,12 @@ type Membership = Seat & { broadcasting: boolean; projects: string[] | null; fol
 /**
  * Mount on the TeamBrain origin behind its normal sync authentication.
  * The resolver looks up a current seat for the authenticated principal,
- * never a user ID or role from the posted document.
+ * never a user ID or role from the posted document. Use durable storage
+ * and the client's canonical origin. Persist follows(candidate) on each
+ * membership write (default false), rejecting stale subscriptions with 409.
+ * Use effective() for status, delivery and access checks. Keep the existing
+ * app, project and recipient checks. Return folder_catalog only once all
+ * three paths support it.
  */
 export class TeamFolderHost {
   constructor(private db: Database, private origin: string) {

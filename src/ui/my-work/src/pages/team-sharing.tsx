@@ -73,7 +73,7 @@ export function TeamSharingPage() {
   return (
     <div className="flex flex-col gap-4">
       {sharing.teamOptions && !editing && (
-        <Label className="flex items-center gap-3">{t('Team')}
+        <Label className="flex items-center gap-3">{t('TeamBrain sharing')}
           <select className="rounded-md border bg-background p-2" value={sharing.team.id} onChange={event => {
             setRead({ state: 'reading' })
             setTeamId(event.target.value)
@@ -83,7 +83,7 @@ export function TeamSharingPage() {
         </Label>
       )}
       {admin && <Button className="self-start" variant="outline" onClick={() => setEditing(!editing)}>
-        {editing ? t('Back to my sharing') : t('Manage team folders')}
+        {editing ? t('Cancel') : t('Manage team folders')}
       </Button>}
       {admin && editing ? (
         <TeamFolderEditor team={sharing.team} catalog={admin} onSaved={() => {

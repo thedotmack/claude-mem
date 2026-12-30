@@ -1362,4 +1362,7 @@ export const myworkTr: Record<string, string> = {
   "{count} team alert": "{count} ekip uyarısı",
   "{count} team alerts": "{count} ekip uyarısı",
   "Page {page} of {total}": "Sayfa {page} / {total}",
+  "Manage team folders": "Ekip klasörlerini yönet",
+  "Matching phrases, separated by commas": "Eşleşen ifadeleri virgülle ayırın",
+  "Remove": "Kaldır",
 };

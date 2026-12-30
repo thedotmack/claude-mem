@@ -1349,4 +1349,7 @@ export const myworkJa: Record<string, string> = {
   '{count} team alert': 'チームアラート {count} 件',
   '{count} team alerts': 'チームアラート {count} 件',
   'Page {page} of {total}': '{page} / {total} ページ',
+  "Manage team folders": "チームフォルダーを管理",
+  "Matching phrases, separated by commas": "一致する語句（カンマ区切り）",
+  "Remove": "解除",
 };

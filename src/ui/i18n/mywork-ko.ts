@@ -1361,4 +1361,7 @@ export const myworkKo: Record<string, string> = {
   '{count} team alert': '팀 알림 {count}건',
   '{count} team alerts': '팀 알림 {count}건',
   'Page {page} of {total}': '{page} / {total}페이지',
+  "Manage team folders": "팀 폴더 관리",
+  "Matching phrases, separated by commas": "일치하는 문구를 쉼표로 구분",
+  "Remove": "제거",
 };

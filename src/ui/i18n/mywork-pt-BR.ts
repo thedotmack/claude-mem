@@ -1351,4 +1351,7 @@ export const myworkPtBr: Record<string, string> = {
   "{count} team alert": "{count} alerta da equipe",
   "{count} team alerts": "{count} alertas da equipe",
   "Page {page} of {total}": "Página {page} de {total}",
+  "Manage team folders": "Gerenciar pastas da equipe",
+  "Matching phrases, separated by commas": "Frases para correspondência, separadas por vírgulas",
+  "Remove": "Remover",
 };

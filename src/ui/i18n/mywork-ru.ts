@@ -1381,4 +1381,7 @@ export const myworkRu: Record<string, string> = {
   '{count} team alert': 'Оповещение команды: {count}',
   '{count} team alerts': 'Оповещений команды: {count}',
   'Page {page} of {total}': 'Страница {page} из {total}',
+  "Manage team folders": "Управление папками команды",
+  "Matching phrases, separated by commas": "Ключевые фразы через запятую",
+  "Remove": "Убрать",
 };
