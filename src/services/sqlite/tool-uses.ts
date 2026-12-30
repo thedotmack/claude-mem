@@ -666,6 +666,9 @@ export function queryToolUseIndex(db: Database, filters: ToolUseQueryFilters = {
   `) as ToolUseIndexRow[];
 }
 
+/** From this many calls on, a tool is common enough to find its newest calls in date order. */
+const COMMON_TOOL_CALLS = 2000;
+
 function queryToolUseRows(db: Database, filters: ToolUseQueryFilters, projection: string): unknown[] {
   const conditions: string[] = [];
   const params: Array<string | number> = [];
@@ -689,7 +692,12 @@ function queryToolUseRows(db: Database, filters: ToolUseQueryFilters, projection
   if (filters.toolName) {
     const names = Array.isArray(filters.toolName) ? filters.toolName : [filters.toolName];
     if (names.length > 0) {
-      conditions.push(`tool_name IN (${names.map(() => '?').join(',')})`);
+      const inNames = `tool_name IN (${names.map(() => '?').join(',')})`;
+      // The name index holds no dates, so SQLite reads and sorts every call of a
+      // tool. A common tool fills a page sooner by date: `+` leaves that index out.
+      const calls = db.query<{ total: number }, string[]>(
+        `SELECT COUNT(*) AS total FROM (SELECT 1 FROM tool_uses WHERE ${inNames} LIMIT ${COMMON_TOOL_CALLS})`).get(...names)!;
+      conditions.push(calls.total < COMMON_TOOL_CALLS ? inNames : `+${inNames}`);
       params.push(...names);
     }
   }
