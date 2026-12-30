@@ -22,9 +22,11 @@ With an invitation, run:
 npx claude-mem teambrain join '<invite-link>'
 ```
 
-Device approval sets up your team’s folders. The starting set is Decisions,
-Product, Engineering, Customers, Growth and Operations. Each folder key includes a team identifier.
-Use `--no-share` to skip setup or `--share api,web` to choose projects.
+When your host advertises managed team folders, device approval sets up your team’s folders
+(starting with Decisions, Product, Engineering, Customers, Growth and Operations). Otherwise
+sharing stays off until you choose projects or run `npx claude-mem teambrain share --defaults --team <id>`.
+Each folder key derives from the host origin, team ID, and folder ID so renaming a team never orphans shares.
+Use `--no-share` to skip automatic setup or `--share api,web` to choose projects.
 Existing shares and stops saved here are respected. On a new computer use
 `--no-share` to keep sharing off.
 

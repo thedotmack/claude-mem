@@ -320,42 +320,119 @@ describe('saving what a TeamBrain gets', () => {
 });
 
 describe('team category defaults', () => {
+  const CATALOG = {
+    revision: 0,
+    folders: [
+      { id: 'decisions', name: 'Decisions' },
+      { id: 'product', name: 'Product' },
+      { id: 'engineering', name: 'Engineering' },
+      { id: 'customers', name: 'Customers' },
+      { id: 'growth', name: 'Growth' },
+      { id: 'operations', name: 'Operations' },
+    ],
+  };
   const request = () => ({ teamId: TEAM.id, userId: MOCK_SEAT_USER_ID, origin: upstream.origin, defaults: 'join' });
   const changes = () => upstream.requestsTo('/api/teambrain/cli/membership');
 
-  it('shares only six team-specific keys, holds apps back and respects a later stop', async () => {
-    upstream.state.teams = [{ ...TEAM, projects: [] }];
+  it('keeps sharing off on join when host does not advertise folder_catalog (including null), while explicit enable still works', async () => {
+    for (const extra of [{}, { folder_catalog: null }]) {
+      upstream.requests.length = 0;
+      clearTeamApps();
+      upstream.state.teams = [{ ...TEAM, projects: [], ...extra }];
+      const joinRes = await save(request());
+      expect(joinRes.status).toBe(200);
+      expect((await joinRes.json() as { projects: string[] }).projects).toEqual([]);
+      expect(changes()).toHaveLength(0);
+    }
+
+    const enableRes = await save({ ...request(), defaults: 'enable' });
+    expect(enableRes.status).toBe(200);
+    const { projects } = await enableRes.json() as { projects: string[] };
+    expect(projects.every(key => /^tb-[a-f0-9]{16}-[a-z0-9]+$/.test(key))).toBe(true);
+    expect(projects.map(key => key.split('-').at(-1))).toEqual(
+      ['decisions', 'product', 'engineering', 'customers', 'growth', 'operations']);
+    expect(changes().map(hit => hit.body)).toEqual([{ team_id: TEAM.id, broadcasting: true, projects }]);
+  });
+
+  it('shares only immutable team-id keys when folder_catalog is advertised, survives team renames, holds apps back, and respects a later stop', async () => {
+    upstream.state.teams = [{ ...TEAM, projects: [], folder_catalog: CATALOG }];
     const response = await save(request());
     expect(response.status).toBe(200);
     const { projects } = await response.json() as { projects: string[] };
     expect(projects.map(key => key.split('-').at(-1))).toEqual(
       ['decisions', 'product', 'engineering', 'customers', 'growth', 'operations']);
-    expect(projects.every(key => key.includes('acme-') && !key.includes('/'))).toBe(true);
-    expect(changes().map(hit => hit.body)).toEqual([{ team_id: TEAM.id, broadcasting: true, projects }]);
+    expect(projects.every(key => /^tb-[a-f0-9]{16}-[a-z0-9]+$/.test(key) && !key.includes('acme') && !key.includes('/'))).toBe(true);
+    expect(changes().map(hit => hit.body)).toEqual([{ team_id: TEAM.id, broadcasting: true, projects, follow_folders: true }]);
     expect(teamAppHold(readTeamApps(), projects[0], slack)).toBe('undecided');
     expect(teamAppHold(readTeamApps(), 'personal-site', slack)).toBeNull();
     expect(readTeamApps()?.categoryEnrollment?.[TEAM.id]?.name).toBe(TEAM.name);
+
+    // Renaming the team produces identical keys and attaches cleanly on a second computer.
     clearTeamApps();
-    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: projects.slice(0, 2) }];
+    upstream.state.teams = [{ ...TEAM, name: 'Renamed Corp', broadcasting: true, projects: projects.slice(0, 2), folder_catalog: CATALOG }];
     await save(request());
     expect(changes()).toHaveLength(1);
     expect(readTeamApps()?.teamProjects?.[TEAM.id]).toEqual(projects.slice(0, 2));
     expect(readTeamApps()?.categoryEnrollment?.[TEAM.id]).toBeDefined();
+
     await save({ teamId: TEAM.id, projects: [] });
     expect(readTeamApps()?.categoryEnrollment?.[TEAM.id]).toBeUndefined();
-    upstream.state.teams = [TEAM];
+    upstream.state.teams = [{ ...TEAM, folder_catalog: CATALOG }];
     await save(request());
     expect(changes()).toHaveLength(2);
     await save({ ...request(), defaults: 'enable' });
     expect(changes()).toHaveLength(3);
   });
 
+  it('re-enables defaults on explicit share --defaults even when sharing was paused with retained projects', async () => {
+    upstream.state.teams = [{ ...TEAM, broadcasting: false, projects: ['old-proj'] }];
+    const response = await save({ ...request(), defaults: 'enable' });
+    expect(response.status).toBe(200);
+    const { projects } = await response.json() as { projects: string[] };
+    expect(projects).toHaveLength(6);
+    expect(changes()).toHaveLength(1);
+    expect(changes()[0].body).toEqual({ team_id: TEAM.id, broadcasting: true, projects });
+  });
+
+  it('preserves stopped teams and existing asks in team-apps.json during multi-team attach', async () => {
+    const teamB = { ...TEAM, id: 'team_2', name: 'Beta', folder_catalog: CATALOG };
+    const { teamCategories } = await import('../../../../src/shared/team-categories.js');
+    const teamBKeys = teamCategories(upstream.origin, teamB);
+    // Team A was explicitly stopped locally (no byTeam entry, recorded in teams[] and asks).
+    writeTeamApps({
+      version: 1,
+      teams: [TEAM.id],
+      projects: [],
+      checkedAt: 100,
+      apps: {},
+      asks: { slack: { label: 'Slack', project: 'acme-web', told: false } },
+    });
+    upstream.state.teams = [
+      { ...TEAM, broadcasting: false, projects: [], folder_catalog: CATALOG },
+      { ...teamB, broadcasting: true, projects: teamBKeys.slice(0, 2) },
+    ];
+    settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID = teamB.id;
+    const attachRes = await save({ teamId: teamB.id, userId: MOCK_SEAT_USER_ID, origin: upstream.origin, defaults: 'join' });
+    expect(attachRes.status).toBe(200);
+    const afterAttach = readTeamApps()!;
+    expect(afterAttach.teams).toContain(TEAM.id);
+    expect(afterAttach.teams).toContain(teamB.id);
+    expect(afterAttach.asks.slack).toEqual({ label: 'Slack', project: 'acme-web', told: false });
+    expect(afterAttach.categoryEnrollment?.[teamB.id]).toBeDefined();
+
+    // Subsequent defaults: 'join' for stopped Team A still respects its prior stop.
+    settings.CLAUDE_MEM_TEAMBRAIN_TEAM_ID = TEAM.id;
+    const teamAJoin = await save(request());
+    expect(teamAJoin.status).toBe(200);
+    expect(changes()).toHaveLength(0);
+  });
+
   it('leaves existing shares, a different account and ambiguous destinations alone', async () => {
-    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: ['custom'] }];
+    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: ['custom'], folder_catalog: CATALOG }];
     await save(request());
-    upstream.state.teams = [TEAM];
+    upstream.state.teams = [{ ...TEAM, folder_catalog: CATALOG }];
     expect((await save({ ...request(), userId: 'wrong' })).ok).toBe(false);
-    upstream.state.teams = [TEAM, { ...TEAM, id: 'other', broadcasting: true, projects: null }];
+    upstream.state.teams = [{ ...TEAM, folder_catalog: CATALOG }, { ...TEAM, id: 'other', broadcasting: true, projects: null }];
     expect((await save(request())).ok).toBe(false);
     expect(changes()).toHaveLength(0);
   });

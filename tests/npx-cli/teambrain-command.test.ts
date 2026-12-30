@@ -31,9 +31,26 @@ const cliEntry = join(repoRoot, 'src', 'npx-cli', 'index.ts');
 describe('parseTeamBrainInvite', () => {
   const origin = 'https://cmem.ai';
 
-  it('takes the token from an invite link or as a bare token', () => {
+  it('takes the token from an invite link or as a bare token, including *.teambrain.dev and ?invite= links', () => {
     expect(parseTeamBrainInvite(`https://cmem.ai/teambrain/app#invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://cmem.ai/teambrain/join?invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://acme.teambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://acme.teambrain.dev/teambrain/join?invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://teambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+    expect(parseTeamBrainInvite(`https://teambrain.ai/teambrain/join#invite=${MOCK_INVITE_TOKEN}`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
     expect(parseTeamBrainInvite(`  ${MOCK_INVITE_TOKEN}\n`, origin)).toEqual({ ok: true, token: MOCK_INVITE_TOKEN });
+  });
+
+  it('rejects plain http, lookalike hostnames, non-default ports, and teambrain.dev links against self-hosted origins', () => {
+    for (const bad of [
+      `http://acme.teambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`,
+      `https://evilteambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`,
+      `https://teambrain.dev.evil.com/teambrain/join#invite=${MOCK_INVITE_TOKEN}`,
+      `https://acme.teambrain.dev:8443/teambrain/join#invite=${MOCK_INVITE_TOKEN}`,
+    ]) {
+      expect(parseTeamBrainInvite(bad, origin).ok).toBe(false);
+    }
+    expect(parseTeamBrainInvite(`https://acme.teambrain.dev/teambrain/join#invite=${MOCK_INVITE_TOKEN}`, 'https://corp.example.com').ok).toBe(false);
   });
 
   it('refuses a link for another host, naming both', () => {
@@ -383,6 +400,45 @@ describe('npx claude-mem teambrain join', () => {
       { ...JOINED, CLAUDE_MEM_TEAMBRAIN_URL: server.origin });
     expect(exitCode, output).toBe(0);
     expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, defaults: 'enable', userId: MOCK_SEAT_USER_ID, origin: server.origin }]);
+  }, 30_000);
+
+  it('succeeds with exit 0 and a warning on join when the local worker is older (404/400) or stopped', async () => {
+    for (const status of [404, 400]) {
+      server.state.sharingSave = status === 404 ? null : { status, body: { error: 'Invalid request body' } };
+      server.state.sharing = status === 404 ? null : { body: SHARING };
+      const { exitCode, output } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN], OWN_OBSERVER);
+      expect(exitCode, output).toBe(0);
+      expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe(MOCK_TEAM.id);
+      expect(output).toContain('Joined Acme Eng');
+      expect(output).toContain(`HTTP ${status}`);
+      expect(output).toContain(`npx claude-mem teambrain share --defaults --team ${MOCK_TEAM.id}`);
+    }
+
+    // Stopped/unreachable local worker (unused loopback port).
+    const closedPort = (() => {
+      const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('ok') });
+      const port = probe.port;
+      probe.stop(true);
+      return port;
+    })();
+    const stopped = await runCli(
+      ['teambrain', 'join', MOCK_INVITE_TOKEN],
+      OWN_OBSERVER,
+      { CLAUDE_MEM_WORKER_PORT: String(closedPort) },
+    );
+    expect(stopped.exitCode, stopped.output).toBe(0);
+    expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe(MOCK_TEAM.id);
+    expect(stopped.output).toContain('Joined Acme Eng');
+    expect(stopped.output).toContain('npx claude-mem start');
+    expect(stopped.output).toContain(`npx claude-mem teambrain share --defaults --team ${MOCK_TEAM.id}`);
+
+    // Explicit `share --defaults` still fails when the worker is stopped.
+    const shareStopped = await runCli(
+      ['teambrain', 'share', '--defaults', '--team', MOCK_TEAM.id],
+      { ...JOINED, CLAUDE_MEM_TEAMBRAIN_URL: server.origin },
+      { CLAUDE_MEM_WORKER_PORT: String(closedPort) },
+    );
+    expect(shareStopped.exitCode).toBe(1);
   }, 30_000);
 
   it('never changes the observer or provider for a Pro account and honors --no-share', async () => {

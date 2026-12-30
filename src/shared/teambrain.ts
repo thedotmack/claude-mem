@@ -158,7 +158,13 @@ export interface TeamBrainSearch {
   text: string;
 }
 
+export interface TeamBrainFolderCatalog {
+  revision?: number;
+  folders: Array<{ id: string; name?: string; terms?: string[] }>;
+}
+
 export interface TeamBrainMembership extends TeamBrainTeamRef {
+  folderCatalog?: TeamBrainFolderCatalog;
   role: string;
   broadcasting: boolean;
   /** null shares every project, including ones started later. */
@@ -470,9 +476,41 @@ export async function searchTeamBrain(
   return { ok: true, value: { text: relayedBlock(result.value.text, TEAM_SEARCH_MAX_CHARS) } };
 }
 
+function parseFolderCatalog(value: unknown): { ok: true; catalog?: TeamBrainFolderCatalog } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true };
+  if (!isJsonObject(value) || !Array.isArray(value.folders) || value.folders.length === 0 || value.folders.length > 24) {
+    return { ok: false };
+  }
+  let revision: number | undefined;
+  if (value.revision !== undefined) {
+    if (typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0) return { ok: false };
+    revision = value.revision;
+  }
+  const folders: TeamBrainFolderCatalog['folders'] = [];
+  const seenIds = new Set<string>();
+  for (const raw of value.folders) {
+    if (!isJsonObject(raw) || typeof raw.id !== 'string' || !/^[a-z0-9]{1,32}$/.test(raw.id) || seenIds.has(raw.id)) {
+      return { ok: false };
+    }
+    seenIds.add(raw.id);
+    if (raw.name !== undefined && typeof raw.name !== 'string') return { ok: false };
+    if (raw.terms !== undefined && (!Array.isArray(raw.terms) || !raw.terms.every(term => typeof term === 'string'))) {
+      return { ok: false };
+    }
+    folders.push({
+      id: raw.id,
+      ...(typeof raw.name === 'string' ? { name: raw.name } : {}),
+      ...(Array.isArray(raw.terms) ? { terms: raw.terms } : {}),
+    });
+  }
+  return { ok: true, catalog: { ...(revision !== undefined ? { revision } : {}), folders } };
+}
+
 function parseMembership(value: unknown): TeamBrainMembership | null {
   const team = parseTeamBrainTeamRef(value);
   if (!team || !isJsonObject(value)) return null;
+  const catalog = parseFolderCatalog(value.folder_catalog);
+  if (!catalog.ok) return null;
   const projects = Array.isArray(value.projects)
     ? value.projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '')
     : null;
@@ -480,6 +518,7 @@ function parseMembership(value: unknown): TeamBrainMembership | null {
     typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : null;
   return {
     ...team,
+    ...(catalog.catalog ? { folderCatalog: catalog.catalog } : {}),
     role: relayedLine(typeof value.role === 'string' ? value.role : '') || 'member',
     broadcasting: value.broadcasting === true,
     projects,

@@ -98,8 +98,11 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       const projects = teamCategories(connection.teambrainUrl, team);
       const attach = team.broadcasting && team.projects?.some(key => projects.includes(key));
       if (attach && !before?.categoryEnrollment?.[team.id]) {
-        // A second computer needs the local app hold too. Preserve the hosted subset.
+        // A second computer needs the local app hold too. Preserve the hosted subset
+        // and keep prior choices/asks for stopped or unchanged teams intact.
         const next = withMemberships(before ?? NOTHING_CHOSEN, teams);
+        next.teams = [...new Set([...(before?.teams ?? []), ...next.teams])];
+        if (before) next.asks = { ...before.asks, ...next.asks };
         next.byTeam = { ...next.byTeam, [team.id]: next.byTeam?.[team.id] ?? {} };
         next.teamProjects = Object.fromEntries(teams.filter(t => t.broadcasting).map(t => [t.id, t.projects]));
         this.enroll(next, connection, team);
@@ -107,7 +110,14 @@ export class TeamSharingRoutes extends BaseRouteHandler {
         res.json(this.describe(team, next, work, connection));
         return;
       }
-      if (team.broadcasting || team.projects?.length || (request.defaults === 'join' && answered)) {
+      if (request.defaults === 'join' && !team.folderCatalog) {
+        // Only auto-enable category defaults on invite join when the host advertises
+        // managed team folders (folder_catalog); otherwise keep sharing off until opt-in.
+        res.json(this.describe(team, before, work, connection));
+        return;
+      }
+      const activelySharing = team.broadcasting && team.projects?.length !== 0;
+      if (activelySharing || (request.defaults === 'join' && (team.broadcasting || team.projects?.length || answered))) {
         res.json(this.describe(team, before, work, connection));
         return;
       }
@@ -136,7 +146,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const nextTeamChoices = defaults ? {} : { ...teamExisting, ...chosen };
     const nextByTeam = { ...existingByTeam, [team.id]: nextTeamChoices };
     const sharingIds = updatedTeams.filter(other => other.broadcasting).map(other => other.id);
-    after.teams = [...new Set([...after.teams, team.id])];
+    after.teams = [...new Set([...(before?.teams ?? []), ...after.teams, team.id])];
     after.byTeam = nextByTeam;
     after.teamProjects = Object.fromEntries(updatedTeams.filter(other => other.broadcasting).map(other => [other.id, other.projects]));
     after.apps = sharingIds.length > 0 ? mergeTeamAppChoices(sharingIds, nextByTeam) : nextTeamChoices;
@@ -166,7 +176,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     if (keep) writeTeamApps(during);
     const result = await updateTeamBrainMembership(connection, {
       teamId: team.id, broadcasting, projects: change.projects,
-      followFolders: defaults && 'folderCatalog' in found.team,
+      followFolders: defaults && Boolean(found.team.folderCatalog),
     }, this.timeoutMs);
     if (result.ok) {
       if (defaults) this.enroll(after, connection, team);

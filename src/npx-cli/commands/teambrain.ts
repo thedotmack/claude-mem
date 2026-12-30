@@ -125,10 +125,25 @@ function printable(value: string): string {
 
 export type InviteParse = { ok: true; token: string } | { ok: false; error: string };
 
+function isHostedTeamBrainHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (!host || host.startsWith('.') || host.includes('..')) return false;
+  return host === 'cmem.ai' || host.endsWith('.cmem.ai')
+    || host === 'teambrain.ai' || host.endsWith('.teambrain.ai')
+    || host === 'teambrain.dev' || host.endsWith('.teambrain.dev');
+}
+
+function isHostedTeamBrainOrigin(url: URL): boolean {
+  return url.protocol === 'https:' && !url.port && !url.username && !url.password && isHostedTeamBrainHostname(url.hostname);
+}
+
 /**
- * An invite link (`https://cmem.ai/teambrain/app#invite=<token>`) or the bare
- * token. A link must point at the host this install pairs with: the pairing,
- * and so the sync token it delivers, go to that host only.
+ * An invite link (`https://cmem.ai/teambrain/app#invite=<token>`,
+ * `https://<slug>.teambrain.dev/teambrain/join#invite=<token>`, or `?invite=…`)
+ * or the bare token. A link must point at the host this install pairs with (or
+ * a hosted TeamBrain invite alias when pairing with cmem.ai / teambrain.ai /
+ * teambrain.dev): the pairing, and so the sync token it delivers, always goes
+ * to `origin` only.
  */
 export function parseTeamBrainInvite(input: string | undefined, origin: string = cmemProOrigin()): InviteParse {
   const example = `${origin}/teambrain/app#invite=…`;
@@ -138,13 +153,17 @@ export function parseTeamBrainInvite(input: string | undefined, origin: string =
 
   const url = parseUrl(value);
   if (!url) return { ok: false, error: `That is not a TeamBrain invite link or token. Invite links look like ${example}` };
-  const token = new URLSearchParams(url.hash.replace(/^#/, '')).get('invite')?.trim() ?? '';
+  const hashToken = new URLSearchParams(url.hash.replace(/^#/, '')).get('invite')?.trim() ?? '';
+  const queryToken = url.searchParams.get('invite')?.trim() ?? '';
+  const token = hashToken || queryToken;
   if (!INVITE_TOKEN_SHAPE.test(token)) {
     return { ok: false, error: `That link carries no TeamBrain invite. Invite links look like ${example}` };
   }
   const expected = parseUrl(origin);
   if (!expected) return { ok: false, error: `CMEM_PRO_ORIGIN (${printable(origin)}) is not a valid URL.` };
-  if (url.origin !== expected.origin) {
+  const originMatches = url.origin === expected.origin
+    || (isHostedTeamBrainOrigin(expected) && isHostedTeamBrainOrigin(url));
+  if (!originMatches) {
     return {
       ok: false,
       error: `This invite is for ${url.origin}, but this install signs in to ${expected.origin}. `
@@ -580,7 +599,8 @@ function parseFlags<T>(parse: () => T): T | null {
 }
 
 async function startCategories(connection: TeamBrainConnection, team: TeamBrainTeamRef, defaults: 'join' | 'enable'): Promise<number> {
-  const retry = 'Check npx claude-mem teambrain status or run npx claude-mem teambrain share --defaults --team <id>.';
+  const retryCmd = `npx claude-mem teambrain share --defaults --team ${printable(team.id)}`;
+  const retry = `Check npx claude-mem teambrain status or run ${retryCmd}.`;
   try {
     const response = await workerHttpRequest('/api/teambrain/sharing', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, timeoutMs: TEAMBRAIN_REQUEST_TIMEOUT_MS * 2,
@@ -599,9 +619,20 @@ async function startCategories(connection: TeamBrainConnection, team: TeamBrainT
         return 0;
       }
     }
+    if (defaults === 'join' && (response.status === 404 || response.status === 400)) {
+      log.warn(`Your running claude-mem worker does not support automatic team folder setup yet (HTTP ${response.status}). Update and restart it with npx claude-mem update, then run: ${retryCmd}`);
+      return 0;
+    }
     const reason = typeof result?.error === 'string' ? printable(result.error) : 'Update and restart the claude-mem worker.';
     log.error(`Could not confirm category sharing. ${reason} ${retry}`);
-  } catch {
+  } catch (error: unknown) {
+    if (defaults === 'join') {
+      const detail = isConnectionRefusedError(error)
+        ? 'the local claude-mem worker is not running. Start it with npx claude-mem start'
+        : 'could not reach the local claude-mem worker. Start or restart it with npx claude-mem start';
+      log.warn(`Could not set up default team folders because ${detail}, then run: ${retryCmd}`);
+      return 0;
+    }
     log.error('Could not confirm category sharing with the worker. ' + retry);
   }
   return 1;
@@ -643,13 +674,14 @@ async function runJoin(argv: string[]): Promise<number> {
   }
   await warnMismatchedHookStack();
 
+  if (!shareFlags.choice && !parsed.values['no-share']) {
+    log.info('When this host supports managed team folders, approval sets up default team folders for new work. Connected apps and history stay out. To skip setup, run with --no-share.');
+  }
+
   const pairing = await startInstallerOAuthPairing({ source: 'teambrain_join', teamInvite: invite.token });
   if (!pairing) {
     log.error(startFailureMessage());
     return 1;
-  }
-  if (!shareFlags.choice && !parsed.values['no-share']) {
-    log.info('Approval starts sharing new organization work in team folders. Connected apps and history stay out. To skip setup, cancel and run again with --no-share.');
   }
   log.info(`Sign in, then approve this device on the page to join the team: ${pairing.authorizationUrl}`);
   noteDeviceCode(pairing, 'Approving this device on the page, which names the team, joins it.');
