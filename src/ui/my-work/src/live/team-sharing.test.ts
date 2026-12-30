@@ -155,7 +155,7 @@ test('cancels a 504 response body before retrying', async t => {
   assert.equal(calls, 2)
 })
 
-test('aborting or timing out while reading an HTTP 200 body throws the abort error instead of HTTP 200', async t => {
+test('aborting while reading an HTTP 200 body throws the abort error instead of HTTP 200', async t => {
   const controller = new AbortController()
   t.mock.method(globalThis, 'fetch', async () => ({
     ok: true,
@@ -166,7 +166,9 @@ test('aborting or timing out while reading an HTTP 200 body throws the abort err
     },
   }) as unknown as Response)
   await assert.rejects(readTeamSharing(controller.signal, new URLSearchParams()), { name: 'AbortError' })
+})
 
+test('timing out while reading an HTTP 200 body throws TimeoutError instead of HTTP 200', async t => {
   const timeoutError = new DOMException('The operation timed out', 'TimeoutError')
   t.mock.method(globalThis, 'fetch', async () => ({
     ok: true,
