@@ -7,7 +7,7 @@ import { drawing } from './looks.mjs';
 import { draft, finished, heads, like, read, retype } from './clean.mjs';
 import { rules } from './share-rules.mjs';
 
-const POST = 'https://cmem.ai/space/post';
+const POST = 'https://cmem.ai/space/post', FILM_MAX = 50 * 1024 * 1024;
 const h = (tag, props, ...kids) => { const [t, ...cls] = tag.split('.'), el = document.createElement(t || 'div'); if (cls.length) el.className = cls.join(' '); for (const [k, v] of Object.entries(props || {})) { if (v == null || v === false) continue; if (k.startsWith('on')) el.addEventListener(k.slice(2), v); else if (k in el) el[k] = v; else el.setAttribute(k, v === true ? '' : v); } el.append(...kids.flat(9).filter(k => k != null && k !== false)); return el; };
 const list = a => a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`, some = a => a.length > 4 ? `${a.slice(0, 3).join(', ')} and ${a.length - 3} more` : list(a), many = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const D = h('dialog', { id: 'share', 'aria-labelledby': 'share-title' }); document.head.append(h('link', { rel: 'stylesheet', href: '/personal-ai/share.css' })); document.body.append(D);
@@ -50,6 +50,11 @@ async function pack(dr) {
   return { story: s, pictures };
 }
 
+async function filmFile(src) {
+  const r = await fetch(src); if (!r.ok) throw new Error('film');
+  const b = await r.blob(); if (b.size > FILM_MAX) throw new Error('big'); return b; // long films used to run over
+}
+
 /* ---------- handing it over ---------- */
 /** Opens my-space.ai's last look and gives it what's ready. `make` runs while the page opens. */
 async function handOver(kind, ready, make, note) {
@@ -68,7 +73,7 @@ async function handOver(kind, ready, make, note) {
     const mine = await d.sharing('ready', ready); if (!mine?.key) throw new Error('locked');
     data = { ...await make(), v: 1, key: mine.key, ref: mine.ref }; send();
     setTimeout(() => waiting && !got && say(note, 'my-space.ai didn’t answer. Close that tab and try again.'), 20_000);
-  } catch (e) { removeEventListener('message', hear); w.close(); say(note, e.message === 'locked' ? 'This one is locked, so it stays here.' : 'That didn’t work. Try again in a moment.'); }
+  } catch (e) { removeEventListener('message', hear); w.close(); say(note, e.message === 'locked' ? 'This one is locked, so it stays here.' : e.message === 'big' ? 'This film is over 50 MB, too big for my-space.ai. Ask Claude to make it again, or turn the film off.' : 'That didn’t work. Try again in a moment.'); }
 }
 
 /* ---------- one story ---------- */
@@ -90,7 +95,8 @@ function choose(story, v) {
 }
 const WHAT = { person: 'a name', place: 'a place', company: 'a company', date: 'an exact date', contact: 'a way to reach someone', maybe: 'maybe a name', secret: 'private' };
 function look(story, v, mode) {
-  const dr = v[mode], redo = () => { D.dataset.keep = 1; look(story, v, mode); }, hd = heads(dr), on = dr.cards.filter(c => c.on);
+  const dr = v[mode], film = d.db.films[story.id] === 'ready' && d.pictureUrl(`/api/me/films/${story.id}`); if (film) dr.film ??= mode === 'as-is'; // the words in a film can't be cleaned
+  const redo = () => { D.dataset.keep = 1; look(story, v, mode); }, hd = heads(dr), on = dr.cards.filter(c => c.on);
   const words = (ps, at) => ps.map((p, i) => typeof p === 'string' ? p : p.kind === 'secret' ? h('span.gone', null, 'taken out') : h('button.mark', { 'data-f': `${at}-${i}`, 'data-on': String(p.on), 'aria-pressed': String(p.on), title: p.on ? `Was: ${p.was}` : `Take out ${WHAT[p.kind]}`, onclick: () => { p.on = !p.on; redo(); } }, p.on ? p.now || '(nothing)' : p.was));
   const card = (c, i) => {
     const at = 'c' + i, pic = h('span.thumb', { 'aria-hidden': 'true' }), shots = c.photos.filter(p => p.on);
@@ -110,7 +116,9 @@ function look(story, v, mode) {
     hd.maybe.length > 0 && h('p.tip', null, `Check these, they may be names: ${some(hd.maybe)}.`), hd.secrets > 0 && h('p.tip', null, 'A password, an account number or a link to private mail came out. That one can’t go back in.'),
     h('p.tip', null, 'Tap anything underlined to swap it out or put it back.'), h('ol.cards', null, dr.cards.map(card)),
     dr.thanks && h('p.off', null, `${dr.thanks.on ? 'The last screen says' : 'Left out of the last screen'}: “${[dr.thanks.before, dr.thanks.name, dr.thanks.after].join('')}” `, h('button.link', { 'data-f': 'thanks', onclick: () => { dr.thanks.on = !dr.thanks.on; redo(); } }, dr.thanks.on ? 'Leave it out' : 'Put it back')),
-    h('div.go', null, note, h('button.btn', { 'data-f': 'go', disabled: !on.length, onclick: () => handOver('story', { story: story.id }, async () => ({ type: 'my-space:story', ...await pack(dr) }), note) }, 'See it on my-space.ai'), h('small', null, 'One more look there, then you press Post.')));
+    film && h('section.film', null, h('h3', null, 'Its film'), h('video', { src: film, controls: true, playsInline: true, preload: 'auto', 'aria-label': `${read(dr.title)}, the film` }),
+      h('ul.switches', null, h('li', null, h('button', { role: 'switch', 'data-f': 'film', 'aria-checked': String(dr.film), onclick: () => { dr.film = !dr.film; redo(); } }, h('span', null, h('b', null, 'Send the film too'), h('small', null, mode === 'cleaned' ? 'The film isn’t cleaned. Watch it first for names and places.' : 'It plays on the story’s page, for anyone to see.')), h('i'))))),
+    h('div.go', null, note, h('button.btn', { 'data-f': 'go', disabled: !on.length, onclick: () => handOver('story', { story: story.id }, async () => ({ type: 'my-space:story', ...await pack(dr), ...(film && dr.film ? { film: await filmFile(film) } : {}) }), note) }, 'See it on my-space.ai'), h('small', null, 'One more look there, then you press Post.')));
 }
 
 /* ---------- the public page ---------- */

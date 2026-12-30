@@ -7,6 +7,9 @@ const box = (name, ...p) => { const b = u8(...p); return u8(n4(b.length + 8), tx
 const MATRIX = n4(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000);
 const runs = list => { const o = []; for (const d of list) { if (o.length && o.at(-1)[1] === d) o.at(-1)[0]++; else o.push([1, d]); } return n4(o.length, ...o.flat()); };
 
+/** Bits a second for the picture. my-space.ai takes a film up to 50 MB, so a long one gets fewer, with room for sound and for an encoder that runs over. */
+export const rateFor = seconds => Math.min(6e6, Math.round(44e6 * 8 / seconds));
+
 /** video: { desc, chunks: [{ data, key }], fps, w, h }   audio: { desc, chunks: [{ data }], rate }. Gives the file in pieces. */
 export function mp4(video, audio) {
   const scale = 90_000, frame = Math.round(scale / video.fps), length = video.chunks.length * frame, beats = audio.chunks.length * 1024;

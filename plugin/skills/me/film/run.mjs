@@ -11,7 +11,7 @@ import { basename, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { codecs, createCanvas, loadImage, Path2D, PathOp } from './canvas.mjs';
 import * as draw from './draw.mjs';
-import { mp4 } from './mp4.mjs';
+import { mp4, rateFor } from './mp4.mjs';
 import * as parts from './parts.mjs';
 import { studio } from './sound.mjs';
 import * as words from './words.mjs';
@@ -115,7 +115,7 @@ function yuv(rgba, out) {
 }
 if (verb === 'part') {
   const film = await open(), { VideoEncoder, VideoFrame } = codecs(), { out, ...hear } = collect(), encoder = new VideoEncoder(hear), [from, to] = rest.map(Number), path = rest[2];
-  encoder.configure({ codec: 'avc1.640028', width: W, height: H, bitrate: 6e6, framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } });
+  encoder.configure({ codec: 'avc1.640028', width: W, height: H, bitrate: rateFor(film.frames / FPS), framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } });
   const dots = new Uint8Array(W * H * 1.5);
   for (let f = from; f < to; f++) {
     paint(film, f); if (out.failed) throw out.failed; yuv(film.c.getImageData(0, 0, W, H).data, dots);

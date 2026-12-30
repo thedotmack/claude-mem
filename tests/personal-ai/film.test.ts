@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mp4 } from '../../plugin/skills/me/film/mp4.mjs';
+import { mp4, rateFor } from '../../plugin/skills/me/film/mp4.mjs';
 import { studio } from '../../plugin/skills/me/film/sound.mjs';
 import { runMeFilm } from '../../src/npx-cli/commands/me-film.js';
 
@@ -77,6 +77,10 @@ describe('the kit', () => {
     expect(boxes).toEqual(['ftyp', 'moov', 'mdat']);
     const at = file.indexOf('stco') + 12, first = file.readUInt32BE(at);
     expect([...file.subarray(first, first + 14)]).toEqual([...Array(10).fill(1), ...Array(4).fill(2)]);
+  });
+  it('keeps a film of any length small enough for my-space.ai', () => {
+    expect(rateFor(50)).toBe(6e6);
+    for (let s = 5; s <= 185; s += 5) expect((rateFor(s) + 192_000) * s / 8).toBeLessThan(50 * 1024 * 1024 * .95);
   });
   it('pins both packages by their checksums', () => {
     const wanted = JSON.parse(readFileSync(join(KIT, 'tools/package.json'), 'utf8')).dependencies, lock = readFileSync(join(KIT, 'tools/bun.lock'), 'utf8');
