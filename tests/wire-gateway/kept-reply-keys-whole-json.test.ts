@@ -65,4 +65,17 @@ describe('whole-JSON reply restore keeps the kept-key exemption', () => {
     const parsed = JSON.parse(restored) as { arguments: string };
     expect(JSON.parse(parsed.arguments).url).toBe(openaiKey);
   });
+
+  it.each<[string, (input: Record<string, unknown>) => unknown]>([
+    ['Anthropic tool_use', input => ({ type: 'message', content: [{ type: 'text', text: 'ok' }, { type: 'tool_use', id: 'toolu_1', name: 'fetch', input }] })],
+    ['Bedrock toolUse', input => ({ output: { message: { content: [{ toolUse: { toolUseId: 't1', name: 'fetch', input } }] } } })],
+    ['Gemini functionCall', args => ({ candidates: [{ content: { parts: [{ functionCall: { name: 'fetch', args } }] } }] })],
+  ])('restores kept key names inside the arguments object of a whole %s reply', (_label, replyWithToolArguments) => {
+    const placeholder = placeholders.maskText(openaiKey).text;
+    const toolArguments = (value: string) => ({ url: value, data: value, nested: { id: value } });
+
+    const restored = restoreWholeJson(JSON.stringify(replyWithToolArguments(toolArguments(placeholder))));
+
+    expect(JSON.parse(restored)).toEqual(replyWithToolArguments(toolArguments(openaiKey)));
+  });
 });
