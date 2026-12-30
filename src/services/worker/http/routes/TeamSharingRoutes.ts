@@ -1,3 +1,4 @@
+import { teamCategories } from '../../../../shared/team-categories.js';
 import { recoverTeamDefault } from '../../../../shared/teambrain-default.js';
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
@@ -18,8 +19,16 @@ import {
 import { connectedApps, type ConnectedApp, type LocalTeamWork } from '../../../teambrain/connected-apps.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
+import { sameTeamViewer } from './teambrain-viewer.js';
 import { requireTeamBrainOrigin, TEAMBRAIN_PROXY_TIMEOUT_MS } from './TeamBrainRoutes.js';
 import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
+
+const defaultsSchema = z.object({
+  teamId: z.string().min(1),
+  userId: z.string().min(1),
+  origin: z.string().min(1),
+  defaults: z.enum(['join', 'enable']),
+}).strict();
 
 const changeSchema = z.object({
   teamId: z.string().trim().min(1),
@@ -46,7 +55,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
 
   setupRoutes(app: express.Application): void {
     app.get('/api/teambrain/sharing', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleRead);
-    app.post('/api/teambrain/sharing', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(changeSchema), this.handleSave);
+    app.post('/api/teambrain/sharing', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(changeSchema.or(defaultsSchema)), this.handleSave);
   }
 
   private handleRead = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -59,33 +68,61 @@ export class TeamSharingRoutes extends BaseRouteHandler {
 
   private handleSave = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     res.setHeader('Cache-Control', 'no-store');
-    const save = this.saving.then(() => this.save(req.body as TeamSharingChange, res));
+    const save = this.saving.then(() => this.save(req.body, res));
     this.saving = save.catch(() => { /* Answered by the request that failed; the next save still runs. */ });
     await save;
   });
 
-  private async save(change: TeamSharingChange, res: Response): Promise<void> {
+  private async save(request: TeamSharingChange | z.infer<typeof defaultsSchema>, res: Response): Promise<void> {
     const connection = teamBrainConnection(this.readSettings());
     if (!connection) { res.status(409).json({ error: 'This computer is not in a TeamBrain team.' }); return; }
+    const defaults = 'defaults' in request;
+    if (defaults && (request.userId !== connection.syncUserId || request.origin !== connection.teambrainUrl
+        || (request.defaults === 'join' && connection.teamId !== request.teamId))) {
+      res.status(409).json({ error: 'The joined account or team changed. Check TeamBrain status.' });
+      return;
+    }
+    const found = await this.findTeam(res, connection, request.teamId, defaults);
+    if (!found) return;
     const work = this.readLocalWork();
-    const labels = new Map(this.apps(readTeamApps(), work).map(app => [app.key, app.label]));
+    const before = readTeamApps();
+    let change: TeamSharingChange;
+    if (defaults) {
+      const current = teamBrainConnection(this.readSettings());
+      if (!sameTeamViewer(connection, current) || current?.teamId !== connection.teamId) {
+        res.status(409).json({ error: 'The TeamBrain connection changed.' });
+        return;
+      }
+      const { team, teams } = found;
+      const answered = before?.teams.includes(team.id) || Object.hasOwn(before?.byTeam ?? {}, team.id);
+      if (team.broadcasting || team.projects?.length || (request.defaults === 'join' && answered)) {
+        res.json(this.describe(team, before, work, connection));
+        return;
+      }
+      const projects = teamCategories(connection.teambrainUrl, team);
+      if (teams.some(other => other.broadcasting && projects.some(key => isTeamProject(other.projects, key)))) {
+        res.status(409).json({ error: 'Another team would receive these folders. Review sharing first.' });
+        return;
+      }
+      change = { teamId: team.id, projects, apps: {} };
+    } else {
+      change = request;
+    }
+    const labels = new Map(this.apps(before, work).map(app => [app.key, app.label]));
     const chosen: TeamApps['apps'] = {};
     for (const [key, included] of Object.entries(change.apps ?? {})) {
       const label = labels.get(key);
       if (label === undefined) { this.badRequest(res, 'The list of apps has changed. Reload it and choose again.'); return; }
       chosen[key] = { label, included };
     }
-    const found = await this.findTeam(res, connection, change.teamId);
-    if (!found) return;
 
     const broadcasting = change.projects === null || change.projects.length > 0;
     const team = { ...found.team, broadcasting, projects: change.projects };
     const updatedTeams = found.teams.map(other => other.id === team.id ? team : other);
-    const before = readTeamApps();
     const after = withMemberships(before ?? NOTHING_CHOSEN, updatedTeams);
     const existingByTeam: Record<string, TeamApps['apps']> = { ...(after.byTeam ?? {}) };
     const teamExisting = existingByTeam[team.id] ?? (before?.teams.includes(team.id) && !before.byTeam ? before.apps : {});
-    const nextTeamChoices = { ...teamExisting, ...chosen };
+    const nextTeamChoices = defaults ? {} : { ...teamExisting, ...chosen };
     const nextByTeam = { ...existingByTeam, [team.id]: nextTeamChoices };
     const sharingIds = updatedTeams.filter(other => other.broadcasting).map(other => other.id);
     after.teams = [...new Set([...after.teams, team.id])];
@@ -137,8 +174,8 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     this.refuse(res, result);
   }
 
-  private async findTeam(res: Response, connection: TeamBrainConnection, requestedId?: string) {
-    const status = await fetchTeamBrainStatus(connection, this.timeoutMs);
+  private async findTeam(res: Response, connection: TeamBrainConnection, requestedId?: string, bound = false) {
+    const status = await fetchTeamBrainStatus(connection, this.timeoutMs, bound);
     if (!status.ok) { this.refuse(res, status); return null; }
     const teams = status.value;
     const teamId = requestedId ?? recoverTeamDefault(connection, teams);

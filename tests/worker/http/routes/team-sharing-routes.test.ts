@@ -1,3 +1,4 @@
+import { categoryEnabled, categoryInstructions } from '../../../../src/shared/team-categories.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import express from 'express';
 import type { Server } from 'http';
@@ -316,5 +317,46 @@ describe('saving what a TeamBrain gets', () => {
     }
     expect(upstream.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
     expect(readTeamApps()).toBeNull();
+  });
+});
+
+describe('team category defaults', () => {
+  const request = () => ({ teamId: TEAM.id, userId: MOCK_SEAT_USER_ID, origin: upstream.origin, defaults: 'join' });
+  const changes = () => upstream.requestsTo('/api/teambrain/cli/membership');
+
+  it('shares only six team-specific keys, holds apps back and respects a later stop', async () => {
+    upstream.state.teams = [{ ...TEAM, projects: [] }];
+    const response = await save(request());
+    expect(response.status).toBe(200);
+    const { projects } = await response.json() as { projects: string[] };
+    expect(projects.map(key => key.split('-').at(-1))).toEqual(
+      ['decisions', 'product', 'engineering', 'customers', 'growth', 'operations']);
+    expect(projects.every(key => key.includes('acme-') && !key.includes('/'))).toBe(true);
+    expect(changes().map(hit => hit.body)).toEqual([{ team_id: TEAM.id, broadcasting: true, projects }]);
+    expect(teamAppHold(readTeamApps(), projects[0], slack)).toBe('undecided');
+    expect(teamAppHold(readTeamApps(), 'personal-site', slack)).toBeNull();
+    expect(categoryInstructions(settings)).toContain(projects[0]);
+    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects }];
+    expect(await categoryEnabled(projects[0], () => settings)).toBe(true);
+    upstream.state.teams.push({ ...TEAM, id: 'other', broadcasting: true, projects: null });
+    expect(await categoryEnabled(projects[0], () => settings)).toBe(false);
+    upstream.state.teams = [TEAM];
+    expect(await categoryEnabled(projects[0], () => settings)).toBe(false);
+    await save({ teamId: TEAM.id, projects: [] });
+    expect(categoryInstructions(settings)).toBe('');
+    await save(request());
+    expect(changes()).toHaveLength(2);
+    await save({ ...request(), defaults: 'enable' });
+    expect(changes()).toHaveLength(3);
+  });
+
+  it('leaves existing shares, a different account and ambiguous destinations alone', async () => {
+    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: ['custom'] }];
+    await save(request());
+    upstream.state.teams = [TEAM];
+    expect((await save({ ...request(), userId: 'wrong' })).ok).toBe(false);
+    upstream.state.teams = [TEAM, { ...TEAM, id: 'other', broadcasting: true, projects: null }];
+    expect((await save(request())).ok).toBe(false);
+    expect(changes()).toHaveLength(0);
   });
 });

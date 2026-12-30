@@ -22,11 +22,18 @@ With an invitation, run:
 npx claude-mem teambrain join '<invite-link>'
 ```
 
-Sign in and approve the device. The command then opens **TeamBrain sharing** in
-the local viewer, where you choose which folders and connected apps your team
-gets, and whether claude-mem adds context to those folders automatically. Your
-team gets nothing from this computer until you save that page. Over SSH, or on
-a machine with no browser, the command asks the same questions in the terminal.
+Device approval sets up Decisions, Product, Engineering, Customers, Growth
+and Operations for your team. Each folder key includes a team identifier.
+Use `--no-share` to skip setup or `--share api,web` to choose projects.
+Existing shares and stops saved here are respected. On a new computer use
+`--no-share` to keep sharing off.
+
+Worker agents following the `save_memory` instructions file short outcomes
+for clearly identified team work. The worker checks the destination before
+saving. No history, local checkouts or connected apps are selected by default.
+
+Already joined with sharing off? Find your ID with `npx claude-mem teambrain status`,
+then run `npx claude-mem teambrain share --defaults --team <id>`.
 
 The command keeps your observer and provider settings. It does not switch an
 install that already syncs as a different account.

@@ -322,7 +322,7 @@ describe('npx claude-mem teambrain join', () => {
     expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
   }, 30_000);
 
-  it.skipIf(process.platform === 'win32')('opens the sharing page in a terminal, or asks there when a local API token would keep the page from loading', async () => {
+  it.skipIf(process.platform === 'win32')('starts sharing without a second terminal prompt, with or without a local API token', async () => {
     const bin = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-bin-'));
     const opened = join(bin, 'opened');
     for (const name of ['open', 'xdg-open']) writeFileSync(join(bin, name), `#!/bin/sh\necho "$@" >> '${opened}'\n`, { mode: 0o755 });
@@ -350,11 +350,13 @@ describe('npx claude-mem teambrain join', () => {
       return { screen: screen.replace(ANSI_ESCAPE, ''), opened: existsSync(opened) ? readFileSync(opened, 'utf-8') : '' };
     };
     try {
-      expect((await joinInTerminal(OWN_OBSERVER, 'Nothing is shared until you save')).opened).toContain('view=teambrain');
-      const withToken = await joinInTerminal({ ...OWN_OBSERVER, CLAUDE_MEM_LOCAL_API_TOKEN: 'local-secret' }, 'Share which projects');
-      expect(withToken.opened).not.toContain('view=teambrain');
-      expect(withToken.screen).toContain('Share which projects');
-      expect(withToken.screen).not.toContain('local-secret');
+      for (const settings of [OWN_OBSERVER, { ...OWN_OBSERVER, CLAUDE_MEM_LOCAL_API_TOKEN: 'local-secret' }]) {
+        const joined = await joinInTerminal(settings, 'Change folders and apps');
+        expect(joined.screen).toContain('Change folders and apps');
+        expect(joined.screen).not.toContain('local-secret');
+        expect(joined.opened).not.toContain('view=teambrain');
+      }
+      expect(saved()).toHaveLength(2);
     } finally { rmSync(bin, { recursive: true, force: true }); }
   }, 60_000);
 
@@ -367,7 +369,23 @@ describe('npx claude-mem teambrain join', () => {
     expect(save.body).toEqual({ teamId: MOCK_TEAM.id, projects: ['proj-a'], apps: {} });
   }, 30_000);
 
-  it('never changes the observer or provider for a Pro account either, and shares nothing without a flag', async () => {
+  it('provisions the approved team without a picker or a share-all request', async () => {
+    server.state.sharingSave = { body: { ...SHARING, projects: ['acme-eng-decisions'] } };
+    const { exitCode, output } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN], OWN_OBSERVER);
+    expect(exitCode, output).toBe(0);
+    expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, defaults: 'join', userId: MOCK_SEAT_USER_ID, origin: server.origin }]);
+    expect(output).toContain('acme-eng-decisions');
+    expect(server.requestsTo('/api/teambrain/cli/backfill')).toHaveLength(0);
+  }, 30_000);
+
+  it('lets a member who already joined start defaults without a second invite', async () => {
+    const { exitCode, output } = await runCli(['teambrain', 'share', '--defaults', '--team', MOCK_TEAM.id],
+      { ...JOINED, CLAUDE_MEM_TEAMBRAIN_URL: server.origin });
+    expect(exitCode, output).toBe(0);
+    expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, defaults: 'enable', userId: MOCK_SEAT_USER_ID, origin: server.origin }]);
+  }, 30_000);
+
+  it('never changes the observer or provider for a Pro account and honors --no-share', async () => {
     server.state.readyBody = {
       ...server.state.readyBody,
       plan: 'pro',
@@ -375,7 +393,7 @@ describe('npx claude-mem teambrain join', () => {
       memory_base_url: `${server.origin}/api/inference/v1`,
       memory_model: 'cmem-observer',
     };
-    const { exitCode, output } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN], OWN_OBSERVER);
+    const { exitCode, output } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN, '--no-share'], OWN_OBSERVER);
     expect(exitCode, output).toBe(0);
     const settings = readSettingsFile();
     expect(settings.CLAUDE_MEM_PROVIDER).toBe('gemini');
@@ -383,7 +401,7 @@ describe('npx claude-mem teambrain join', () => {
     expect(settings.CLAUDE_MEM_PRO_MEMORY_KEY).toBe('');
     expect(JSON.stringify(settings)).not.toContain('cm_pro_MEMORY_KEY_MUST_NOT_BE_WRITTEN');
     expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
-    expect(output).toContain('Not sharing any projects yet');
+    expect(saved()).toEqual([]);
   }, 30_000);
 
   it('refuses an install that already syncs as another account and changes nothing', async () => {

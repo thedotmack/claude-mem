@@ -78,6 +78,7 @@ import { loadFromFileOnce, readLocalApiToken } from '../shared/hook-settings.js'
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../shared/paths.js';
 import { repoIndexTraceEnabled, repositoryTrace } from '../shared/repository-recall.js';
+import { categoryInstructions } from '../shared/team-categories.js';
 import { teamBrainConnection } from '../shared/teambrain.js';
 import { isWorkStateBatchEnabled, isWorkStateEnabled } from '../shared/work-state-setting.js';
 import { parseWorkStateWriteArgs } from '../shared/work-state-batch.js';
@@ -1619,6 +1620,8 @@ function createMcpServer(getCwd?: CwdResolver): Server {
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const runtime = selectRuntime();
+    const categories = runtime === 'worker' && memoryInstructionsEnabled && teamBrainJoined()
+      ? categoryInstructions(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true })) : '';
     const advertisedTools = withoutUnenrolledRepoIndexTools(
       withoutUnjoinedTeamBrainTools(
         withoutDisabledWorkStateTools(
@@ -1636,7 +1639,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
           name: tool.name,
           description: memoryInstructionsEnabled && tool.name === 'search'
             ? `${tool.description} ${SEARCH_FIRST_HINT}`
-            : tool.description,
+            : tool.name === 'save_memory' ? tool.description + categories : tool.description,
           inputSchema: tool.inputSchema,
           annotations: tool.annotations
         };
