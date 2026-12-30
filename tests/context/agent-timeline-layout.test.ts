@@ -6,6 +6,7 @@ import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { queryObservationsMulti, querySummariesMulti } from '../../src/services/context/ObservationCompiler.js';
 import { renderContextFromRows } from '../../src/services/context/ContextBuilder.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
+import { loadContextConfig } from '../../src/services/context/ContextConfigLoader.js';
 import { paths } from '../../src/shared/paths.js';
 import { OBSERVER_HEALTH_FILENAME, OBSERVER_UNHEALTHY_FAILURE_THRESHOLD } from '../../src/shared/observer-health.js';
 import { MEMORY_PLUGIN_INSTRUCTIONS } from '../../src/shared/memory-instructions.js';
@@ -61,13 +62,13 @@ function observe(title: string, minutesAgo: number): void {
   }], null, 1, 50_000, NOW - minutesAgo * 60_000);
 }
 
-function render(input: Record<string, unknown> = {}, forHuman = false): string {
+function render(input: Record<string, unknown> = {}, forHuman = false, settings = config): string {
   const rows = {
     observations: queryObservationsMulti(store, [PROJECT], config),
     summaries: querySummariesMulti(store, [PROJECT], config),
   };
   return renderContextFromRows(rows, { workStateSection: WORK_STATE, ...input }, forHuman,
-    { config, cwd: '/layout-fixture', project: PROJECT }).text;
+    { config: settings, cwd: '/layout-fixture', project: PROJECT }).text;
 }
 
 describe('agent SessionStart block layout', () => {
@@ -124,16 +125,23 @@ describe('agent SessionStart block layout', () => {
     }
   });
 
-  it.each(['cursor', 'devin'])('includes saved facts for %s when only observation titles would render', platformSource => {
+  it.each(['codex', 'claude', 'cursor', 'devin', undefined])('delivers an exact fact and file at startup for %s unless opted out', platformSource => {
     store.storeObservations(memorySessionId, PROJECT, [{
       type: 'discovery', title: 'Recorded the handoff', subtitle: null,
-      facts: ['Handoff code mint-fir-3107 is recorded in handoff.md.'], narrative: null,
+      facts: ['Handoff code mint-fir-3107 is recorded in handoff.md.'], narrative: 'A separate description.',
       concepts: ['how-it-works'], files_read: [], files_modified: ['handoff.md'],
     }], null, 1, 50_000, NOW);
-    const text = render({ platformSource });
+    const defaults = loadContextConfig();
+    const text = render({ platformSource }, false, defaults);
     expect(text).toContain('mint-fir-3107');
     expect(text).toContain('handoff.md');
-    expect(render()).not.toContain('mint-fir-3107');
+    expect(text).not.toContain('A separate description.');
+    const titles = render({ platformSource }, false, { ...defaults, fullObservationCount: 0 });
+    expect(titles).toContain('Recorded the handoff');
+    expect(titles).not.toContain('mint-fir-3107');
+    const narrative = render({ platformSource }, false, { ...defaults, fullObservationField: 'narrative' });
+    expect(narrative).toContain('A separate description.');
+    expect(narrative).not.toContain('mint-fir-3107');
   });
 
   it('puts an unhealthy observer warning under the header, above the timeline', () => {

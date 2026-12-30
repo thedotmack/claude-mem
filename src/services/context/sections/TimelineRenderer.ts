@@ -50,10 +50,8 @@ function renderDayTimelineAgent(
       const timeDisplay = showTime ? time : '';
       lastTime = time;
 
-      const shouldShowFull = fullObservationIds.has(obs.id);
-
-      if (shouldShowFull) {
-        const detailField = getDetailField(obs, config);
+      const detailField = fullObservationIds.has(obs.id) ? getDetailField(obs, config) : null;
+      if (detailField) {
         output.push(...Agent.renderAgentFullObservation(obs, timeDisplay, detailField, config));
       } else {
         output.push(Agent.renderAgentTableRow(obs, timeDisplay, config));
@@ -120,8 +118,8 @@ export function buildHumanTimelineEntries(
       const showTime = time !== lastTime;
       lastTime = time;
       const file = extractFirstFile(obs.files_modified, cwd, obs.files_read);
-      const detail = getDetailField(obs, config);
-      const full = fullObservationIds.has(obs.id);
+      const detail = fullObservationIds.has(obs.id) ? getDetailField(obs, config) : null;
+      const full = Boolean(detail);
       entries.push({
         day, file, summary: false,
         lines: full
