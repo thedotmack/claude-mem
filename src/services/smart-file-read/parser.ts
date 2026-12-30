@@ -128,9 +128,9 @@ const FUNCTION_INITIALIZERS_QUERY = `
 ] @initializer_function
 (parenthesized_expression (expression) @wrapped_initializer) @initializer_wrapper
 ((call_expression
-  function: [(identifier) @react_wrapper (member_expression property: (property_identifier) @react_wrapper)]
-  arguments: (arguments . (expression) @wrapped_initializer)) @initializer_wrapper
-  (#match? @react_wrapper "^(forwardRef|memo)$"))
+  function: (_) @react_wrapper
+  arguments: (arguments . (comment)* . (expression) @wrapped_initializer)) @initializer_wrapper
+  (#match? @react_wrapper "^(React[.])?(forwardRef|memo)$"))
 `;
 
 // A pointer or array typedef nests its name one level per `*` or `[]`. Function

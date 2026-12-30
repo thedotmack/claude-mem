@@ -8,6 +8,7 @@ const Both = React.memo(forwardRef((props, ref) => { both_body(); }));
 export const debounced = debounce(() => {}, 10);
 const cached = memo(Button);
 const items = list.map((item) => item);
+const total = store.memo((s) => s.total);
 `;
 
 describe('React forwardRef and memo component outlines', () => {
@@ -21,6 +22,11 @@ describe('React forwardRef and memo component outlines', () => {
     }, 120000);
   }
 });
+
+test('lists a component with a comment before the function', () => {
+  const tsx = `const A = memo(/* why */ () => { a_body(); });`;
+  expect(parseFile(tsx, 'a.tsx').symbols.map(symbol => symbol.name)).toEqual(['A']);
+}, 120000);
 
 test('lists a shadcn-style typed forwardRef component', () => {
   const tsx = `const Input = React.forwardRef<HTMLInputElement, InputProps>(
