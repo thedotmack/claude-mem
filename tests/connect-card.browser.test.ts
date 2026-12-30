@@ -27,7 +27,7 @@ const card = Bun.file(join(REPOSITORY_ROOT, 'connect.js'));
       const deadline = Date.now() + 15_000;
       while (true) {
         try {
-          if (await page.evaluate(`location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`)) break;
+          if (await page.evaluate(`location.href === ${JSON.stringify(url)} && !!document.querySelector('main > claude-mem-connect')?.shadowRoot`)) break;
         } catch (error) {
           if (!(error instanceof Error && error.message.includes('Execution context was destroyed'))) throw error;
         }
