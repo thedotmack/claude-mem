@@ -268,6 +268,24 @@ export function getOrCreateInstallId(): string {
 }
 
 /**
+ * The install id to include in a sign-in request body, or null. Sent only
+ * when explicit account-link consent is active (`installIdLinkAllowed`);
+ * never throws so a locked or read-only `telemetry.json` never blocks sign-in.
+ *
+ * Call site: `startInstallerOAuthPairing` in `src/npx-cli/commands/install.ts`
+ * (`POST /api/installer/oauth/start`).
+ */
+export function installIdForSignIn(env: NodeJS.ProcessEnv = process.env): string | null {
+  try {
+    const config = loadTelemetryConfig();
+    if (!installIdLinkAllowed(env, config)) return null;
+    return config?.installId || getOrCreateInstallId() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Stable id for profile-less worker and plugin events. A second UUID, not the
  * install id, so `$set` on install/auth/trial/checkout/subscription cannot
  * make these events bill as identified.

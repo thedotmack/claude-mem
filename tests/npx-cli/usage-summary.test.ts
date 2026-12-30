@@ -210,6 +210,9 @@ describe('installer output and wire body', () => {
 
   it('sends the install context set by the install command in the start request', async () => {
     const realFetch = globalThis.fetch;
+    const previousDataDir = process.env.CLAUDE_MEM_DATA_DIR;
+    const dataDir = mkdtempSync(join(tmpdir(), 'cmem-usage-summary-'));
+    process.env.CLAUDE_MEM_DATA_DIR = dataDir;
     const bodies: string[] = [];
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       bodies.push(String(init?.body));
@@ -224,6 +227,8 @@ describe('installer output and wire body', () => {
     } finally {
       globalThis.fetch = realFetch;
       setInstallerSignupContext({});
+      if (previousDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR; else process.env.CLAUDE_MEM_DATA_DIR = previousDataDir;
+      rmSync(dataDir, { recursive: true, force: true });
     }
     const first = JSON.parse(bodies[0]);
     expect(first.install_state).toBe('update');
