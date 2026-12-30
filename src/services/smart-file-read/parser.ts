@@ -129,7 +129,11 @@ const FUNCTION_INITIALIZERS_QUERY = `
 (parenthesized_expression (expression) @wrapped_initializer) @initializer_wrapper
 ((call_expression
   function: (_) @react_wrapper
-  arguments: (arguments . (comment)* . (expression) @wrapped_initializer)) @initializer_wrapper
+  arguments: (arguments . (expression) @wrapped_initializer)) @initializer_wrapper
+  (#match? @react_wrapper "^(React[.])?(forwardRef|memo)$"))
+((call_expression
+  function: (_) @react_wrapper
+  arguments: (arguments . (comment) . (expression) @wrapped_initializer)) @initializer_wrapper
   (#match? @react_wrapper "^(React[.])?(forwardRef|memo)$"))
 `;
 
