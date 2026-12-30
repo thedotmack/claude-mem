@@ -1,0 +1,127 @@
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.1.2"}
+{"schemaVersion":1,"promotedVersion":"18.2.0"}
+  Version:     18.0.1
+claude-mem installed successfully!
+INSTALL EXIT 0
+{"continue":true,"status":"ready","suppressOutput":true}
+BEFORE "version":"18.0.1"
+backups
+claude-mem.db
+claude-mem.db-shm
+claude-mem.db-wal
+corpora
+logs
+settings.json
+state
+supervisor.json
+work-view
+work-view-reviews.db
+worker-heartbeat.json
+worker.pid
+after 15s: "version":"18.0.1"
+after 315s: "version":"18.2.0"
+AFTER "version":"18.2.0"
+me 200
+api/me/state 200
+api/readiness 200
+18.0.1
+18.2.0
+  "version": "18.2.0",
+== /home/runner/.claude-mem/auto-update-state.json
+{
+  "lastNetworkCheckAt": 1798603328362,
+  "lastSeenPromotedVersion": "18.2.0",
+  "busyDeferralStartedAt": null,
+  "busyDeferralObservedBusyMs": 0,
+  "busyDeferralLastBusyObservationAt": null,
+  "inFlightAttempt": null,
+  "lastAttemptOutcome": {
+    "result": "applied",
+    "targetVersion": "18.2.0",
+    "previousVersion": "18.0.1",
+    "finishedAt": 1798603347331,
+    "message": "Updated 18.0.1 → 18.2.0: the installer exited 0, the install resolves to 18.2.0, and a worker on it finished starting (pid 2821)."
+  },
+  "versionsThatFailedToApply": [],
+  "lastCheckError": null,
+  "networkRetryAt": null,
+  "networkRetryCount": 0,
+  "claudeCodeBackgroundUpdateTurnedOffAt": 1798603328362,
+  "promotedFileAndNpmMetadataReadAt": 1798603328362,
+  "claudeCodeBackgroundUpdateLeftOnReason": null,
+  "lastDecision": {
+    "decision": "apply",
+    "reason": "installing 18.2.0 (from 18.0.1)",
+    "decidedAt": 1798603328362
+  }
+}
+
+== /home/runner/.claude-mem/logs/auto-update-1798603328568.log
+[auto-update 2026-12-30T04:02:08.821Z] Auto-update hop started
+[auto-update 2026-12-30T04:02:08.822Z] Auto-update hop is spawning the supervisor
+
+[auto-update 2026-12-30T04:02:09.111Z] running: npx --yes --no-workspaces --package=claude-mem@18.2.0 claude-mem update in /home/runner/.claude-mem/auto-update-installer/1798603328568-18.2.0 (deadline 1796 s)
+  Non-interactive run: keeping the configured provider (claude).
+claude-mem update
+  claude-mem v18.2.0 · installed v18.0.1
+  Preparing plugin dependencies before switching versions…
+  Checking marketplace dependencies with npm…
+  Stopped running worker before configuration cutover.
+  Copying to marketplace directory...
+  Plugin files copied OK
+  Caching v18.2.0...
+  Plugin cached (v18.2.0) OK
+  Marketplace registered OK
+  Plugin registered OK
+  Keeping Claude Code plugin preferences
+  Checking Bun…
+  Checking the tree-sitter CLI…
+  Placing the claude-mem hook launcher on PATH…
+  Runtime ready (Bun 1.5.0) OK
+  claude-mem launcher already current at /home/runner/.local/bin/claude-mem
+  Claude Code: plugin registered OK
+  Skipping claude-mem login: keeping the existing account and claude configuration.
+  Spawning worker on port 37701...
+  Worker ready at http://127.0.0.1:37701 OK
+
+  Update Complete
+  Version:     18.2.0
+  Plugin dir:  /home/runner/.claude/plugins/marketplaces/thedotmack
+  Agents:      claude-code
+  Account:     Not required (local provider)
+  Cloud sync:  OFF (local)
+
+  Next Steps
+  ✓ Worker running at http://127.0.0.1:37701
+
+claude-mem updated successfully!
+[auto-update 2026-12-30T04:02:27.324Z] installer exited (code 0, signal none)
+
+[2026-12-30 04:02:08.364] [INFO ] [AUTO_UPDATE] Left Claude Code's background update on: claude-mem's updater has not yet read both the promoted file and npm's metadata for the promoted version on this machine, so Claude Code's background update of the thedotmack marketplace stays on until it has {knownMarketplaces=/home/runner/.claude/plugins/known_marketplaces.json}
+[2026-12-30 04:02:08.566] [INFO ] [AUTO_UPDATE] Turned off Claude Code's background update of the thedotmack marketplace (autoUpdate true → false in its known_marketplaces.json): claude-mem installs the release the owner promotes, and Claude Code's update would install main at a random time into the same cache folders {marketplace=thedotmack, knownMarketplaces=/home/runner/.claude/plugins/known_marketplaces.json}
+[2026-12-30 04:02:08.568] [INFO ] [AUTO_UPDATE] Auto-update decision: apply {targetVersion=18.2.0, previousVersion=18.0.1, applyReason=quiet}
+[2026-12-30 04:02:08.824] [INFO ] [AUTO_UPDATE] Auto-update hop started the supervisor and exits {targetVersion=18.2.0, previousVersion=18.0.1, hopPid=2692, supervisorPid=2701}
+[2026-12-30 04:02:08.838] [INFO ] [AUTO_UPDATE] Auto-update supervisor launched: 18.0.1 → 18.2.0 {targetVersion=18.2.0, previousVersion=18.0.1, attemptStartedAt=2026-12-30T04:02:08.568Z, hopPid=2692, logPath=/home/runner/.claude-mem/logs/auto-update-1798603328568.log}
+[2026-12-30 04:02:09.092] [INFO ] [AUTO_UPDATE] Auto-update supervisor started: 18.0.1 → 18.2.0 {targetVersion=18.2.0, previousVersion=18.0.1, attemptStartedAt=2026-12-30T04:02:08.568Z, supervisorPid=2701}
+[2026-12-30 04:02:27.332] [INFO ] [AUTO_UPDATE] Auto-update attempt finished: applied {targetVersion=18.2.0, previousVersion=18.0.1, attemptStartedAt=2026-12-30T04:02:08.568Z, result=applied, failureStage=undefined, outcomeMessage=Updated 18.0.1 → 18.2.0: the installer exited 0, the install resolves to 18.2.0, and a worker on it finished starting (pid 2821).}
+  ✓ Hook launcher          /home/runner/.local/bin/claude-mem (protocol 9, --version 14 ms)
+  ✓ Auto-update            On: updated to 18.2.0 at 12/30/2026, 4:02:27 AM
+                           plugin cache: 2 versions (18.2.0, 18.0.1, 1.15 GiB)
+                           multiple claude-mem versions in the npx cache: run `npx claude-mem prune --npx --dry-run` to preview cleanup.
+  ✓ Worker daemon          healthy at http://127.0.0.1:37701
+  ✓ Claude Code version    not detected (claude not on PATH)
+There is no story called green-bike in /home/runner/personal-ai/stories.json.
