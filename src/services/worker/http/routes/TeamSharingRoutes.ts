@@ -1,9 +1,9 @@
 import { teamCategories } from '../../../../shared/team-categories.js';
-import { starterFolders } from '../../../../shared/team-folder-catalog.js';
 import { recoverTeamDefault } from '../../../../shared/teambrain-default.js';
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { logger } from '../../../../utils/logger.js';
+import { starterFolders } from '../../../../shared/team-folder-catalog.js';
 import {
   clearTeamApps, heldSince, isTeamProject, mergeTeamAppChoices, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
 } from '../../../../shared/team-apps.js';
