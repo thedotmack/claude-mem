@@ -153,10 +153,11 @@ const KEPT_KEYS = new Set([
 
 /**
  * A reply string's path inside a tool call's arguments: Gemini's
- * functionCall.args, or the input of Anthropic's streamed tool_use block.
- * Keys there are the tool's own, never the vendor's.
+ * functionCall.args, the input of Anthropic's tool_use block (content_block
+ * when streamed, an item of content in a whole reply), or Bedrock's
+ * toolUse.input. Keys there are the tool's own, never the vendor's.
  */
-const REPLY_TOOL_ARGUMENTS_PATH = /(?:^|\.)(?:(?:functionCall|function_call)\.args|content_block\.input)\./;
+const REPLY_TOOL_ARGUMENTS_PATH = /(?:^|\.)(?:(?:functionCall|function_call)\.args|(?:content_block|content(?:\.\d+)?|toolUse)\.input)\./;
 
 /**
  * magpie `keep`: a reply's string left alone when restoring. As with masking,
@@ -575,6 +576,10 @@ export class OutboundRedactionPlaceholders {
     let eventType = '';
     const result = rewriteJsonStringsInText(body, (path, key, value) => {
       if (path === 'type') eventType = value;
+      // A kept key is never masked and is left alone on restore, like the
+      // streamed path: a placeholder that lands in one (url, model, id, ...)
+      // stays a placeholder instead of becoming the secret again.
+      if (isKeptReplyString(path, key, value)) return value;
       return this.restore(value, valueHoldsJson(key, eventType));
     });
     return result.ok ? result.text : this.restore(body, false);
