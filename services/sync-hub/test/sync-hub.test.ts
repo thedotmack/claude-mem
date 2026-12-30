@@ -1065,6 +1065,18 @@ describe("front Worker durability and repair", () => {
 		});
 		expect(invalid.status).toBe(400);
 	});
+
+	it("refuses a push over the 8 MB body cap with the split-the-batch 413", async () => {
+		const overCap = await SELF.fetch(`${base}/v1/sync/ops`, {
+			method: "POST",
+			headers,
+			body: new Uint8Array(8_000_001).fill(97),
+		});
+		expect(overCap.status).toBe(413);
+		expect(await overCap.json()).toEqual({
+			error: "request body exceeds 8000000 bytes — split the batch",
+		});
+	});
 });
 
 describe("internal payload-free Hub metadata", () => {

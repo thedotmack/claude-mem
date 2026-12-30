@@ -57,6 +57,7 @@ import {
 	PROJECTION_PROTOCOL_VERSION,
 	serializeProjectionRequest,
 } from "./projection-protocol";
+import { readBoundedTextBody } from "./request-body";
 import { runWatchdog } from "./watchdog";
 
 // The DO class must be exported from the Worker entrypoint.
@@ -661,16 +662,21 @@ async function handlePushOps(
 		pollMode?: boolean;
 	} = {},
 ): Promise<Response> {
-	const raw = await request.text();
-	// Deliberate 413s (see the cap constants above): an oversize batch must
-	// fail loudly and permanently here, not as a retriable-looking 500 at the
-	// RPC boundary or inside the DO.
-	if (encoder.encode(raw).length > MAX_PUSH_BODY_BYTES) {
+	// Bounded read: a declared Content-Length over the cap is refused before
+	// reading anything, and a chunked body stops as soon as the counted bytes
+	// pass the cap. `request.text()` buffered the whole body first, so the
+	// deliberate 413 below never bounded what a request could make the Worker
+	// hold. Deliberate 413s (see the cap constants above): an oversize batch
+	// must fail loudly and permanently here, not as a retriable-looking 500 at
+	// the RPC boundary or inside the DO.
+	const bounded = await readBoundedTextBody(request, MAX_PUSH_BODY_BYTES);
+	if (bounded.kind === "too_large") {
 		return errorResponse(
 			413,
 			`request body exceeds ${MAX_PUSH_BODY_BYTES} bytes — split the batch`,
 		);
 	}
+	const raw = bounded.text;
 	let body: unknown;
 	try {
 		body = JSON.parse(raw);
