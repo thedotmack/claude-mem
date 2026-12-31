@@ -6,6 +6,7 @@ import {
   ServerClassifiedProviderError,
   classifyHttpProviderError,
   parseRetryAfterMs,
+  serverPaidSendOutcomeOf,
 } from '../../../src/server/generation/providers/shared/error-classification.js';
 import { classifyClaudeServerError } from '../../../src/server/generation/providers/ClaudeObservationProvider.js';
 import {
@@ -740,6 +741,27 @@ describe('OpenRouterObservationProvider', () => {
       expect(error).toBeInstanceOf(ServerClassifiedProviderError);
       expect((error as ServerClassifiedProviderError).kind).toBe('rate_limit');
     }
+  });
+
+  // OpenRouter reports a failure after the request was accepted as a 200 whose
+  // body carries the real status.
+  it.each([
+    [429, 'Rate limit exceeded: free-models-per-min.', 'rate_limit', 'refused_before_work'],
+    [429, 'Provider returned error', 'rate_limit', 'refused_before_work'],
+    ['429', 'Provider returned error', 'rate_limit', 'refused_before_work'],
+    [503, 'No instances available', 'transient', 'ambiguous'],
+    [401, 'User not found.', 'auth_invalid', 'rejected'],
+    [402, 'Payment required', 'quota_exhausted', 'rejected'],
+    [400, 'Input required', 'unrecoverable', 'rejected'],
+    ['bad_request', 'Input required', 'unrecoverable', 'rejected'],
+    [502, 'Unable to get json response - Expecting value: line 1 column 1', 'unrecoverable', 'output_failure'],
+  ] as const)('classifies a 200 error envelope with code %p (%s) as %s', async (code, message, kind, outcome) => {
+    const fakeFetch = new FakeFetch(jsonResponse(200, { error: { code, message } }));
+    const provider = new OpenRouterObservationProvider({ apiKey: 'fake', fetchImpl: fakeFetch.fetch });
+    const error = await provider.generate(makeContext()).catch(caught => caught);
+    expect(error).toBeInstanceOf(ServerClassifiedProviderError);
+    expect(error.kind).toBe(kind);
+    expect(serverPaidSendOutcomeOf(error)).toBe(outcome);
   });
 
   // #2382/#2590/#2622/#2393 — configurable OpenAI-compatible base URL.
