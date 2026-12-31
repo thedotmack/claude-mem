@@ -933,3 +933,21 @@ it('matches Windows observation file paths queried with forward slashes over vie
     expect(proseMiss.observations).toEqual([]);
   }
 });
+
+it('leaves out the kinds that record no files or concepts, also when the reader chose them by type', async () => {
+  store.storeObservation('memory-alpha', 'alpha', {
+    type: 'bugfix', title: 'needle in auth', subtitle: null, narrative: null, facts: [], concepts: ['login'],
+    files_read: ['src/a, b/auth.ts'], files_modified: [],
+  }, 1, 0, oldest);
+  const read = async (parameters: string) => {
+    const { observations, sessions, prompts } = await (await fetch(`${url}?viewer=true&format=json&${parameters}`)).json();
+    return [observations.length, sessions.length, prompts.length];
+  };
+  for (const words of ['', '&query=needle']) {
+    for (const subject of [`filePath=${encodeURIComponent('src/a, b/auth.ts')}`, 'concept=login']) {
+      expect(await read(`${subject}${words}`)).toEqual([1, 0, 0]);
+      expect(await read(`${subject}${words}&type=observations,sessions,prompts`)).toEqual([1, 0, 0]);
+      expect(await read(`${subject}${words}&type=prompts`)).toEqual([0, 0, 0]);
+    }
+  }
+});

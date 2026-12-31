@@ -1540,6 +1540,9 @@
     .mem-toolbar .project-picker-trigger { width: auto; max-width: 280px; height: auto; font-size: 15px; text-align: left; }
     .mem-toolbar .project-picker--filtered .project-picker-trigger, .mem-types-trigger--chosen { border-color: var(--color-accent-primary); color: var(--color-accent-primary); }
     .mem-find-note { margin: -6px 0 18px; }
+    .mem-subject { margin: -6px 0 18px; }
+    .mem-subject .mem-btn { max-width: 100%; background: var(--color-tone-green-bg); box-shadow: none; }
+    .mem-subject .mem-btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .mem-ending { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 20px 0; color: var(--color-text-secondary); font-size: 14px; }
     .mem-ending--failed { align-items: flex-start; justify-content: flex-start; margin-top: 16px; padding: 16px 18px; border: 1px solid var(--color-border-primary); border-radius: 14px; background: var(--color-bg-card); color: var(--color-text-primary); }
     .mem-ending--failed > svg { flex: none; margin-top: 3px; color: var(--color-log-warn); }
@@ -1695,6 +1698,8 @@
     .mem-record-chips li { padding: 2px 8px; border: 1px solid var(--color-border-primary); border-radius: 4px; color: var(--color-text-secondary); font-size: 13px; }
     .mem-record-files { margin: 0 0 4px; color: var(--color-text-secondary); font-family: var(--font-terminal); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
     .mem-record-files-label { color: var(--color-text-primary); }
+    .mem-subject-link { min-height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--color-accent-primary); font: inherit; text-align: start; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; cursor: pointer; }
+    .mem-subject-link:hover { background: var(--color-tone-green-bg); }
     .mem-record-repeats { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
     .mem-record-repeats li { display: grid; gap: 2px; }
     .mem-record-repeat-text { color: var(--color-text-primary); font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }

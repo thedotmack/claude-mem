@@ -13,6 +13,7 @@ import { ObservationMediaSection } from './ObservationMedia';
 import { DELETE_ITEM_LABELS, DeleteConfirmation } from './DeleteButton';
 import { MenuButton, MenuItem, MenuSeparator } from './MenuButton';
 import { CopyButton, CopyMenuItem } from './CopyButton';
+import { MemorySubjectLink } from './MemorySubject';
 import { PinRepoRuleButton } from './PinRepoRuleButton';
 import { KIND_LOOK, KindMark } from './RecordKind';
 import { ChevronRightIcon, MoreHorizontalIcon, TrashIcon } from './icons';
@@ -140,6 +141,12 @@ function Section({ title, legend, children }: { title: string; legend?: string; 
   );
 }
 
+function FileList({ paths, label }: { paths: string[]; label: (path: string) => string | undefined }) {
+  return <>{paths.map((path, index) => (
+    <React.Fragment key={index}>{index > 0 && ', '}<MemorySubjectLink subject={{ kind: 'file', value: path, label: label(path) ?? path }} /></React.Fragment>
+  ))}</>;
+}
+
 function ObservationDetails({ observation }: { observation: Observation }) {
   const { t } = useI18n();
   const body = observationBody(observation);
@@ -149,8 +156,6 @@ function ObservationDetails({ observation }: { observation: Observation }) {
   const read = parseStoredStringList(observation.files_read).map(normalizePath);
   const modified = parseStoredStringList(observation.files_modified).map(normalizePath);
   const label = fileLabels([...read, ...modified]);
-  const filesRead = read.map(label);
-  const filesModified = modified.map(label);
   return (
     <>
       {observation.subtitle && <p className="mem-record-lead">{observation.subtitle}</p>}
@@ -166,13 +171,13 @@ function ObservationDetails({ observation }: { observation: Observation }) {
       )}
       {concepts.length > 0 && (
         <Section title={t('Concepts')}>
-          <ul className="mem-record-chips">{concepts.map((concept, index) => <li key={index}>{concept}</li>)}</ul>
+          <ul className="mem-record-chips">{concepts.map((concept, index) => <li key={index}><MemorySubjectLink subject={{ kind: 'concept', value: concept, label: concept }} /></li>)}</ul>
         </Section>
       )}
-      {(filesRead.length > 0 || filesModified.length > 0) && (
+      {(read.length > 0 || modified.length > 0) && (
         <Section title={t('Files')}>
-          {filesRead.length > 0 && <p className="mem-record-files"><span className="mem-record-files-label">{t('read:')}</span> {filesRead.join(', ')}</p>}
-          {filesModified.length > 0 && <p className="mem-record-files"><span className="mem-record-files-label">{t('modified:')}</span> {filesModified.join(', ')}</p>}
+          {read.length > 0 && <p className="mem-record-files"><span className="mem-record-files-label">{t('read:')}</span> <FileList paths={read} label={label} /></p>}
+          {modified.length > 0 && <p className="mem-record-files"><span className="mem-record-files-label">{t('modified:')}</span> <FileList paths={modified} label={label} /></p>}
         </Section>
       )}
       {/* Attached images: only rows with validated media refs render this */}
