@@ -186,6 +186,12 @@ const SOURCE_LABELS: Record<TelemetryConsentSource, string> = {
   default: 'default (on — no opt-out recorded)',
 };
 
+function turnOffHint(source: TelemetryConsentSource): string {
+  return source === 'env'
+    ? 'Unset that variable, or set it to 0, to turn telemetry off.'
+    : 'Turn it off: npx claude-mem telemetry disable';
+}
+
 function printTelemetryUsage(): void {
   console.error(`Usage: ${styleText('bold', 'npx claude-mem telemetry [status|enable|disable]')}`);
   console.error('  status   Show whether telemetry is on and which setting decided it (default)');
@@ -273,7 +279,13 @@ async function runTelemetryEnable(): Promise<void> {
   });
 
   if (p.isCancel(shouldEnable) || !shouldEnable) {
-    p.cancel('Telemetry remains disabled. Nothing was written.');
+    // Declining records nothing, and telemetry is on until someone turns it off.
+    const { enabled, source } = explainTelemetryConsent(process.env, loadTelemetryConfig());
+    p.cancel(
+      enabled
+        ? `Nothing was written. Telemetry is still ON, decided by: ${SOURCE_LABELS[source]}. ${turnOffHint(source)}`
+        : 'Telemetry remains disabled. Nothing was written.'
+    );
     return;
   }
 
@@ -296,7 +308,12 @@ async function runTelemetryEnable(): Promise<void> {
 function runTelemetryDisable(): void {
   recordTelemetryDecision(false);
 
-  console.log(styleText('green', 'Telemetry disabled.'));
+  const { enabled, source } = explainTelemetryConsent(process.env, loadTelemetryConfig());
+  if (enabled) {
+    console.log(styleText('yellow', `Opt-out saved, but telemetry is still ON, decided by: ${SOURCE_LABELS[source]}. ${turnOffHint(source)}`));
+  } else {
+    console.log(styleText('green', 'Telemetry disabled.'));
+  }
   console.log(`${styleText('bold', 'Config file:')} ${getTelemetryConfigPath()}`);
 }
 
