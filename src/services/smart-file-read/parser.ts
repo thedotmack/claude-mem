@@ -2124,6 +2124,13 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   return { symbols: roots, imports, ranges, docRows };
 }
 
+// The Kotlin grammar predates `fun interface` and reads its body as a lambda. An
+// annotation of the same width parses in its place and leaves every position as it
+// was; names and signatures are read from the original text.
+function sourceForGrammar(content: string, language: string): string {
+  return language === "kotlin" ? content.replace(/\bfun(?=\s+interface\s)/g, "@F_") : content;
+}
+
 export function parseFile(content: string, filePath: string): FoldedFile {
   return parseFileWithRanges(content, filePath).file;
 }
@@ -2145,7 +2152,7 @@ function parseFileWithRanges(content: string, filePath: string): { file: FoldedF
   const ext = filePath.slice(filePath.lastIndexOf(".")) || ".txt";
   const tmpDir = mkdtempSync(join(tmpdir(), "smart-src-"));
   const tmpFile = join(tmpDir, `source${ext}`);
-  writeFileSync(tmpFile, content);
+  writeFileSync(tmpFile, sourceForGrammar(content, language));
 
   try {
     const matches = runQuery(queryFile, tmpFile, grammarPath, language);
@@ -2207,7 +2214,7 @@ export function parseFilesBatch(
     try {
       const sourcePaths = groupFiles.map((file, index) => {
         const sourcePath = join(sourceDir, `${index}${extname(file.relativePath)}`);
-        writeFileSync(sourcePath, file.content);
+        writeFileSync(sourcePath, sourceForGrammar(file.content, language));
         return sourcePath;
       });
       const captures = runBatchQuery(queryFile, sourcePaths, grammarPath, language);
