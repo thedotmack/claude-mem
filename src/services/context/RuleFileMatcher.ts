@@ -58,6 +58,20 @@ const unspacedRun = new RegExp(`(?<![/\\\\]|${UNSEGMENTED_SCRIPT.source})${UNSEG
 const unspacedTail = new RegExp(`(?<=\\w)${UNSEGMENTED_SCRIPT.source}+$`, 'u');
 const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${group}|${param}|${interception})+`, 'gu');
 
+// Match the innermost pair, e.g. 『Cannot find 「docs/my guide.md」』.
+// Punctuation in a filename (概要（旧）.tsx) is not a wrapper around the path.
+const cjkPairs = ['「」', '『』', '｢｣', '（）', '［］', '【】'];
+const paired = cjkPairs.map(([open, close]) => `${open}[^${cjkPairs.join('')}\\n]+${close}`).join('|');
+const cjkBrackets = new RegExp(String.raw`(?<![/\\])(?:${paired})(?![/\\]|\.[\p{L}\p{N}_])`, 'gu');
+
+function quoteBracketedPaths(prompt: string): string {
+  return prompt.replace(cjkBrackets, (pair) => {
+    const value = pair.slice(1, -1).trim();
+    // Leave whole sentences for the ordinary word scan.
+    return /^\S*[/\\]|\.[^./\\\s]+$/.test(value) ? `“${value}”` : pair;
+  });
+}
+
 // Blank out Markdown emphasis: `**src/a.ts**`, `*Change src/a.ts* please`. As in
 // Markdown, an opening run of asterisks pairs with an equal closing run in the
 // same paragraph. Any other asterisk belongs to a glob such as `src/ui/card*`.
@@ -113,7 +127,7 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
   if (options.files?.length) {
     for (const file of options.files) add(file);
   } else {
-    for (const match of dropEmphasis(prompt).matchAll(promptTokens)) {
+    for (const match of quoteBracketedPaths(dropEmphasis(prompt)).matchAll(promptTokens)) {
       const quoted = quotedValue(match);
       if (quoted) { addQuoted(quoted); continue; }
       let end = match[0].length;
