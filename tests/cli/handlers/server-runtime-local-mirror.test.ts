@@ -94,6 +94,7 @@ afterAll(() => {
   mock.module('../../../src/utils/project-name.js', () => realProjectNameSnapshot);
 });
 
+import { fileEditHandler } from '../../../src/cli/handlers/file-edit.js';
 import { observationHandler } from '../../../src/cli/handlers/observation.js';
 import { recordSessionPrompt, sessionInitHandler, setSessionInitDependenciesForTesting } from '../../../src/cli/handlers/session-init.js';
 import { summarizeHandler } from '../../../src/cli/handlers/summarize.js';
@@ -266,6 +267,36 @@ describe('Server runtime local mirror opt-in', () => {
     expect(kinds).toContain('summarize');
     expect(kinds).toContain('session_end');
     expect(kinds).toContain('subagent_stop');
+  });
+
+  // The handler reads settings fresh because the transcript watcher calls it
+  // too, so the cached settings stay off here and only the file changes.
+  it.each([
+    ['false', 0],
+    ['true', 1],
+  ] as const)('sends a file edit to the server once, with CLAUDE_MEM_LOCAL_MIRROR_ENABLED %s and %d local copies', async (mirror, localCopies) => {
+    const settingsSpy = spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => ({
+      ...SettingsDefaultsManager.getAllDefaults(),
+      CLAUDE_MEM_LOCAL_MIRROR_ENABLED: mirror,
+    }));
+    const filePath = `${process.cwd()}/src/a.ts`;
+    const edits = [{ oldText: 'before', newText: 'after' }];
+
+    try {
+      await fileEditHandler.execute({ sessionId: 'sess-file-edit', cwd: process.cwd(), filePath, edits, platform: 'cursor' });
+    } finally {
+      settingsSpy.mockRestore();
+    }
+
+    expect(serverCalls).toEqual(['recordEvent']);
+    const entries = await spooledEntries();
+    expect(entries).toHaveLength(localCopies);
+    for (const entry of entries) {
+      expect(entry).toMatchObject({
+        kind: 'file_edit',
+        payload: { contentSessionId: 'sess-file-edit', platformSource: 'cursor', toolName: 'write_file', toolInput: { filePath, edits } },
+      });
+    }
   });
 
   it.each([
