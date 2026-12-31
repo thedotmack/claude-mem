@@ -173,6 +173,9 @@ interface DocFrequency {
   total: number;
 }
 
+/** Across all projects, a type with this many observations is common enough to find its newest ones in date order. */
+const COMMON_TYPE_ROWS = 2000;
+
 export class SessionSearch {
   private db: Database;
 
@@ -413,12 +416,21 @@ export class SessionSearch {
     }
   }
 
+  /** A project's own and merged-in rows, counted in the project indexes without reading a row. */
+  private countProjectObservations(projects: string[]): number {
+    return this.db.query<{ total: number }, [string]>(`
+      SELECT (SELECT COUNT(*) FROM observations WHERE project COLLATE NOCASE IN (SELECT value FROM json_each(?1)))
+        + (SELECT COUNT(*) FROM observations WHERE merged_into_project COLLATE NOCASE IN (SELECT value FROM json_each(?1))) AS total
+    `).get(JSON.stringify(projects))!.total;
+  }
+
   private buildFilterClause(
     filters: VectorScopeFilters,
     params: any[],
     tableAlias: string = 'o',
     requireCriterion = false,
     excludeTopOfMind = true,
+    dateOrdered = false,
   ): string {
     const conditions: string[] = [];
 
@@ -445,14 +457,24 @@ export class SessionSearch {
     }
 
     if (filters.type) {
-      if (Array.isArray(filters.type)) {
-        const placeholders = filters.type.map(() => '?').join(',');
-        conditions.push(`${tableAlias}.type IN (${placeholders})`);
-        params.push(...filters.type);
-      } else {
-        conditions.push(`${tableAlias}.type = ?`);
-        params.push(filters.type);
+      const types = Array.isArray(filters.type) ? filters.type : [filters.type];
+      const ofType = `type IN (${types.map(() => '?').join(',')})`;
+      // The type index holds no dates, so SQLite reads and sorts every row of a type.
+      // A common type fills a page sooner by date: `+` leaves that index out. These
+      // other filters can leave too few rows to fill one, so they keep it.
+      const narrowed = filters.concepts || filters.files || filters.hasToolError || filters.platformSource;
+      let common = false;
+      if (dateOrdered && !narrowed) {
+        // Without the type index a project read goes through the project's own rows,
+        // which only pays off when the type has at least as many.
+        const projects = scopedProjects(filters);
+        const commonFrom = projects.length > 0 ? this.countProjectObservations(projects) : COMMON_TYPE_ROWS;
+        common = this.db.query<{ total: number }, Array<string | number>>(
+          `SELECT COUNT(*) AS total FROM (SELECT 1 FROM observations WHERE ${ofType} LIMIT ?)`,
+        ).get(...types, commonFrom)!.total === commonFrom;
       }
+      conditions.push(`${common ? '+' : ''}${tableAlias}.${ofType}`);
+      params.push(...types);
     }
 
     if (filters.dateRange) {
@@ -975,7 +997,7 @@ export class SessionSearch {
     const epoch = viewerSearch ? asMs('o.created_at_epoch') : undefined;
 
     if (!query) {
-      const filterClause = this.buildFilterClause(filters, params, 'o', true);
+      const filterClause = this.buildFilterClause(filters, params, 'o', true, true, true);
       if (!filterClause) {
         // No query text and no filters: nothing to match, so return an empty
         // result set rather than treating a benign empty search as an error.
@@ -1719,7 +1741,7 @@ export class SessionSearch {
     const { limit = 50, offset = 0, orderBy = 'date_desc', ...filters } = options;
 
     const typeFilters = { ...filters, type };
-    const filterClause = this.buildFilterClause(typeFilters, params, 'o');
+    const filterClause = this.buildFilterClause(typeFilters, params, 'o', false, true, true);
     const orderClause = this.buildOrderClause(orderBy, false);
 
     const sql = `
