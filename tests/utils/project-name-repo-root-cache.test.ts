@@ -1,6 +1,6 @@
 import { expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { getProjectName, getProjectContext } from '../../src/utils/project-name.js';
@@ -13,7 +13,12 @@ function countedGitPath(countDir: string): string {
   return `#!/bin/sh\necho x >> ${JSON.stringify(join(countDir, 'git-calls'))}\nexec ${JSON.stringify(realGit)} "$@"\n`;
 }
 
-it.skipIf(process.platform === 'win32')('resolves a directory\'s git root with one git call no matter how often it is asked (#8119)', () => {
+const noGitCalls = (countDir: string): number => {
+  const file = join(countDir, 'git-calls');
+  return existsSync(file) ? readFileSync(file, 'utf8').split('x\n').length - 1 : 0;
+};
+
+it.skipIf(process.platform === 'win32')('resolves a directory\'s git root without starting git no matter how often it is asked (#8119, #8760)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cmem-root-cache-'));
   const oldPath = process.env.PATH;
   try {
@@ -37,34 +42,150 @@ it.skipIf(process.platform === 'win32')('resolves a directory\'s git root with o
       }
     }
 
-    // One probe per distinct directory: 3 repos, asked at `src` and at the
-    // root. A fourth round adds none.
-    expect(readFileSync(join(dir, 'git-calls'), 'utf8').split('x\n').length - 1).toBe(6);
+    // The nearest `.git` names the root, so no git process is needed at all.
+    expect(noGitCalls(dir)).toBe(0);
   } finally {
     process.env.PATH = oldPath;
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15_000);
 
-it.skipIf(process.platform === 'win32')('asks git once for a non-repository directory, and again as soon as a git init changes the answer', () => {
+it.skipIf(process.platform === 'win32')('starts no git for a non-repository directory, and sees a git init at once', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cmem-root-miss-'));
   const oldPath = process.env.PATH;
   try {
     writeFileSync(join(dir, 'git'), countedGitPath(dir), { mode: 0o700 });
     process.env.PATH = dir + delimiter + oldPath;
-    const gitCalls = () => readFileSync(join(dir, 'git-calls'), 'utf8').split('x\n').length - 1;
 
     const plain = join(dir, 'plain');
     const sub = join(plain, 'sub');
     mkdirSync(sub, { recursive: true });
     expect(getProjectName(sub)).toBe('sub');
     expect(getProjectName(sub)).toBe('sub');
-    expect(gitCalls()).toBe(1);
+    expect(noGitCalls(dir)).toBe(0);
 
     execFileSync(realGit, ['init', '-q'], { cwd: plain });
     expect(getProjectName(sub)).toBe('plain');
     expect(getProjectName(sub)).toBe('plain');
-    expect(gitCalls()).toBe(2);
+    expect(noGitCalls(dir)).toBe(0);
+  } finally {
+    process.env.PATH = oldPath;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15_000);
+
+it.skipIf(process.platform === 'win32')('starts no git for each new subfolder of a known repository (#8760)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cmem-root-subfolders-'));
+  const oldPath = process.env.PATH;
+  try {
+    writeFileSync(join(dir, 'git'), countedGitPath(dir), { mode: 0o700 });
+    process.env.PATH = dir + delimiter + oldPath;
+    const repo = join(dir, 'myrepo');
+    mkdirSync(repo);
+    execFileSync(realGit, ['init', '-q'], { cwd: repo });
+
+    for (let index = 0; index < 12; index++) {
+      const subfolder = join(repo, `agents-${index}`, 'work');
+      mkdirSync(subfolder, { recursive: true });
+      expect(getProjectName(subfolder)).toBe('myrepo');
+    }
+    expect(noGitCalls(dir)).toBe(0);
+  } finally {
+    process.env.PATH = oldPath;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15_000);
+
+it.skipIf(process.platform === 'win32')('still asks git when GIT_DIR/GIT_WORK_TREE are set', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cmem-root-env-'));
+  const oldPath = process.env.PATH;
+  const oldGitDir = process.env.GIT_DIR;
+  const oldWorkTree = process.env.GIT_WORK_TREE;
+  try {
+    writeFileSync(join(dir, 'git'), countedGitPath(dir), { mode: 0o700 });
+    process.env.PATH = dir + delimiter + oldPath;
+    const checkout = join(dir, 'checkout');
+    const target = join(dir, 'elsewhere');
+    mkdirSync(checkout);
+    mkdirSync(target);
+    execFileSync(realGit, ['init', '-q'], { cwd: checkout });
+    execFileSync(realGit, ['init', '-q'], { cwd: target });
+
+    process.env.GIT_DIR = join(target, '.git');
+    process.env.GIT_WORK_TREE = target;
+    expect(getProjectName(join(checkout))).toBe('elsewhere');
+    expect(noGitCalls(dir)).toBeGreaterThan(0);
+  } finally {
+    if (oldGitDir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = oldGitDir;
+    if (oldWorkTree === undefined) delete process.env.GIT_WORK_TREE; else process.env.GIT_WORK_TREE = oldWorkTree;
+    process.env.PATH = oldPath;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15_000);
+
+it.skipIf(process.platform === 'win32')('still asks git for core.worktree and inside .git or a broken .git pointer', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cmem-root-edge-'));
+  const oldPath = process.env.PATH;
+  try {
+    writeFileSync(join(dir, 'git'), countedGitPath(dir), { mode: 0o700 });
+    process.env.PATH = dir + delimiter + oldPath;
+
+    const worktree = join(dir, 'worktree');
+    mkdirSync(worktree);
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'sub'), { recursive: true });
+    execFileSync(realGit, ['init', '-q'], { cwd: repo });
+    execFileSync(realGit, ['-C', repo, 'config', 'core.worktree', worktree]);
+    expect(getProjectName(join(repo, 'sub'))).toBe('worktree');
+
+    // Spellings git accepts but never writes itself.
+    for (const [name, config, expected] of [
+      ['one-line', `[core] worktree = ${worktree}`, 'worktree'],
+      ['quoted-bare', '[core]\n\tbare = "true"', 'sub'],
+    ] as const) {
+      const configured = join(dir, name);
+      mkdirSync(join(configured, 'sub'), { recursive: true });
+      execFileSync(realGit, ['init', '-q'], { cwd: configured });
+      appendFileSync(join(configured, '.git', 'config'), `\n${config}\n`);
+      expect(getProjectName(join(configured, 'sub'))).toBe(expected);
+    }
+
+    const plain = join(dir, 'plain');
+    mkdirSync(plain);
+    execFileSync(realGit, ['init', '-q'], { cwd: plain });
+    expect(getProjectName(join(plain, '.git'))).toBe('.git');
+
+    const broken = join(dir, 'broken');
+    mkdirSync(broken);
+    writeFileSync(join(broken, '.git'), 'gitdir: /nonexistent/gitdir\n');
+    expect(getProjectName(broken)).toBe('broken');
+    expect(noGitCalls(dir)).toBeGreaterThan(0);
+  } finally {
+    process.env.PATH = oldPath;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15_000);
+
+it.skipIf(process.platform === 'win32')('resolves a worktree checkout and its subfolders without starting git', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cmem-root-worktree-'));
+  const oldPath = process.env.PATH;
+  try {
+    writeFileSync(join(dir, 'git'), countedGitPath(dir), { mode: 0o700 });
+    process.env.PATH = dir + delimiter + oldPath;
+    const repo = join(dir, 'main-repo');
+    mkdirSync(repo);
+    execFileSync(realGit, ['init', '-q'], { cwd: repo });
+    execFileSync(realGit, ['-C', repo, 'config', 'user.email', 'test@example.com']);
+    execFileSync(realGit, ['-C', repo, 'config', 'user.name', 'Test']);
+    writeFileSync(join(repo, 'README.md'), 'base\n');
+    execFileSync(realGit, ['-C', repo, 'add', 'README.md']);
+    execFileSync(realGit, ['-C', repo, 'commit', '-m', 'base']);
+    const linked = join(dir, 'linked-wt');
+    execFileSync(realGit, ['-C', repo, 'worktree', 'add', '-b', 'feature', linked]);
+    mkdirSync(join(linked, 'src'), { recursive: true });
+
+    expect(getProjectName(join(linked, 'src'))).toBe('linked-wt');
+    expect(noGitCalls(dir)).toBe(0);
   } finally {
     process.env.PATH = oldPath;
     rmSync(dir, { recursive: true, force: true });
