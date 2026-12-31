@@ -21,7 +21,7 @@ interface SessionCardProps {
 
 /**
  * One row of the Sessions list (Codex's memory-sessions): a mark, the session's name (sessionName), and under it where
- * the name came from, the tool, a short id and the start time; the memory count and a chevron at the end. The row is a
+ * the name came from, the project, the tool, a short id and the start time; the memory count and a chevron at the end. The row is a
  * link to the session's address; the "…" menu sits beside it, not inside it (F19), and a delete asks in the row how
  * many memories will go (F20).
  */
@@ -53,6 +53,10 @@ export function SessionCard({ session, onOpen, onDelete, deletion: listDeletion 
             <span className="mem-row-meta mem-session-meta">
               <span className="mem-session-source">{SESSION_NAME_SOURCE_WORDS[name.source](t)}</span>
               <span className="mem-sep" aria-hidden="true">·</span>
+              {session.project && <>
+                <span className="mem-session-row-project">{session.project}</span>
+                <span className="mem-sep" aria-hidden="true">·</span>
+              </>}
               <span className="mem-session-tool">{session.platform_source}</span>
               <span className="mem-sep" aria-hidden="true">·</span>
               <span className="mem-session-id" title={session.content_session_id} data-session-id={session.content_session_id}
