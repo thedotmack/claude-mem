@@ -2,7 +2,7 @@
 // The plugin reads settings when its module loads, so each case runs in a child process that
 // starts with CLAUDE_MEM_DATA_DIR already pointing at a settings.json.
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
@@ -19,6 +19,11 @@ afterEach(() => { rmSync(dataDir, { recursive: true, force: true }); });
 /** The headers of the worker request the plugin makes for a user prompt, given these settings. */
 function headersSentWith(settings: Record<string, string>, env: Record<string, string> = {}): Record<string, string> {
   writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(settings));
+  return headersSentIn({ CLAUDE_MEM_DATA_DIR: dataDir, ...env });
+}
+
+/** The same, for a child whose environment (and so its settings files) the case has set up. */
+function headersSentIn(env: Record<string, string>): Record<string, string> {
   const script = `
     import { createCore } from '${core}';
     let seen = null;
@@ -27,9 +32,9 @@ function headersSentWith(settings: Record<string, string>, env: Record<string, s
     process.stdout.write(JSON.stringify(seen));
   `;
   // An inherited value would override the file, so the child must not have one.
-  const { CLAUDE_MEM_LOCAL_API_TOKEN: _inherited, CLAUDE_MEM_WORKER_HOST: _host, ...inherited } = process.env;
+  const { CLAUDE_MEM_LOCAL_API_TOKEN: _inherited, CLAUDE_MEM_WORKER_HOST: _host, CLAUDE_MEM_DATA_DIR: _dataDir, ...inherited } = process.env;
   const child = Bun.spawnSync([process.execPath, '-e', script], {
-    env: { ...(inherited as Record<string, string>), CLAUDE_MEM_DATA_DIR: dataDir, ...env },
+    env: { ...(inherited as Record<string, string>), ...env },
     stderr: 'pipe',
   });
   expect(child.stderr.toString()).not.toContain('error');
@@ -65,5 +70,20 @@ describe('OpenCode plugin local API token', () => {
     const remote = { CLAUDE_MEM_WORKER_HOST: 'worker.example.com', CLAUDE_MEM_WORKER_URL: 'https://worker.example.com' };
     expect(headersSentWith({ CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN, ...remote, CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: 'worker.example.com' })[LOCAL_API_TOKEN_HEADER]).toBe(TOKEN);
     expect(headersSentWith({ CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN, ...remote })).toEqual({ 'Content-Type': 'application/json' });
+  });
+
+  // #6845: the worker reads its token from the data dir that ~/.claude-mem/settings.json names.
+  it('reads the token from a data dir named in ~/.claude-mem/settings.json, not from the home file', () => {
+    const home = join(dataDir, 'home');
+    const redirected = join(dataDir, 'redirected');
+    mkdirSync(join(home, '.claude-mem'), { recursive: true });
+    mkdirSync(redirected);
+    const sentWith = (homeSettings: Record<string, string>, dataDirSettings: Record<string, string>) => {
+      writeFileSync(join(home, '.claude-mem', 'settings.json'), JSON.stringify({ CLAUDE_MEM_DATA_DIR: redirected, ...homeSettings }));
+      writeFileSync(join(redirected, 'settings.json'), JSON.stringify(dataDirSettings));
+      return headersSentIn({ HOME: home, USERPROFILE: home });
+    };
+    expect(sentWith({}, { CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN })[LOCAL_API_TOKEN_HEADER]).toBe(TOKEN);
+    expect(sentWith({ CLAUDE_MEM_LOCAL_API_TOKEN: 'stale' }, {})).toEqual({ 'Content-Type': 'application/json' });
   });
 });
