@@ -99,7 +99,7 @@ A line item can have a work category **and** a failure_type (e.g. Maintenance + 
 
 ## Cost model
 
-Measured tokens come from Claude Code transcripts (`~/.claude/projects/**/*.jsonl`, assistant replies deduped on `(message.id, requestId)`); Codex transcripts are read the same way. Prices are OpenRouter public list prices per million tokens, fetched at run time and saved with the report.
+Measured tokens come from Claude Code transcripts (`~/.claude/projects/**/*.jsonl`, assistant replies deduped on `(message.id, requestId)`); Codex transcripts are read the same way, archived sessions included. Codex can compress a transcript to `.jsonl.zst`; the collector can't read those, so it prints how many it left out: tell the report owner. Prices are OpenRouter public list prices per million tokens, fetched at run time and saved with the report.
 
 ```
 agent_cost_i (per reply, micro-dollars) =
