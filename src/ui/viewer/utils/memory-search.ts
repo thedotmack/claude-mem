@@ -6,6 +6,7 @@ import { isMeaningSearchCoverage } from '../../meaning-search-state';
 import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
 import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
 import type { Category } from './category';
+import { epochMs } from './formatters';
 import { parseStoredStringList } from './stored-string-list';
 
 export const MEMORY_SEARCH_MATCH_WORDS = {
@@ -27,6 +28,10 @@ interface SearchResponse {
   prompts: SearchRows<UserPrompt>;
   meaningSearch?: unknown;
 }
+
+/** How a search with words is ordered. Without words there is nothing to rank by: newest first is the only order. */
+export const MEMORY_SEARCH_ORDERS = ['best', 'newest'] as const;
+export type MemorySearchOrder = (typeof MEMORY_SEARCH_ORDERS)[number];
 
 export const MEMORY_SEARCH_PAGE_SIZE = 20;
 
@@ -69,6 +74,29 @@ export function memorySearchUrl(
   return `/api/search?${params}`;
 }
 
+/** A search's address (memorySearchUrl) with its results in this order. */
+export function inSearchOrder(url: string, order: MemorySearchOrder): string {
+  // The nearest records by meaning have no end, so by date they would bury the records that hold the words.
+  return order === 'newest' && !isNewestFirst(url) ? `${url}&orderBy=date_desc&viewer_keyword_only=true` : url;
+}
+
+/** Whether a search's address asks for its rows by date: always without words. */
+export function isNewestFirst(url: string): boolean {
+  const params = new URLSearchParams(url.slice(url.indexOf('?')));
+  return !params.get('query') || params.get('orderBy') === 'date_desc';
+}
+
+export const byNewest = (a: FeedItem, b: FeedItem): number => epochMs(b.created_at_epoch) - epochMs(a.created_at_epoch);
+
+/**
+ * The loaded rows of a date-ordered search that no later page can put a row above. Each kind pages on its own, so the
+ * last loaded observation can be from today while the last prompt is from last month: until older observations are
+ * loaded, the prompts below that point wait, and "Load more" only ever adds rows at the end.
+ */
+export function settledRows(rows: MemorySearchRow[], settledTo: number | null): MemorySearchRow[] {
+  return settledTo === null ? rows : rows.filter(row => epochMs(row.created_at_epoch) >= settledTo);
+}
+
 export async function fetchMemorySearchPage(url: string, offset: number, limit: number, signal: AbortSignal) {
   const response = await fetch(`${url}&offset=${offset}&limit=${limit + 1}`, { cache: 'no-store', signal });
   if (!response.ok) throw new Error(`Memory search failed (${response.status})`);
@@ -81,17 +109,22 @@ export async function fetchMemorySearchPage(url: string, offset: number, limit: 
       matchedBy: MEMORY_SEARCH_MATCHES.find(match => match === row.matchedBy),
     }));
   const byKind: MemorySearchRow[][] = [tagRows(observations, 'observation'), tagRows(sessions, 'summary'), tagRows(prompts, 'prompt')];
+  const newestFirst = isNewestFirst(url);
   // Preserve the worker's ranking within each kind. Its offset applies independently to each kind.
-  const rows = Array.from({ length: Math.max(...byKind.map(kind => kind.length)) }, (_, i) =>
+  const rows = newestFirst ? byKind.flat().sort(byNewest) : Array.from({ length: Math.max(...byKind.map(kind => kind.length)) }, (_, i) =>
     byKind.flatMap(kind => kind[i] ? [kind[i]] : [])).flat();
   const hasMore = [observations, sessions, prompts].some(kind => kind.length > limit);
   const nextOffset = offset + limit;
+  // The kinds with older rows still to load, by the oldest row each has shown (settledRows).
+  const unfinished = [observations, sessions, prompts].flatMap(kind => kind.length > limit ? [epochMs(kind[limit - 1].created_at_epoch)] : []);
   const offsetCapReached = hasMore && nextOffset >= MAX_LISTING_OFFSET;
   return {
     rows,
     nextOffset: hasMore && !offsetCapReached ? nextOffset : null,
     offsetCapReached,
-    meaningSearch: isMeaningSearchCoverage(meaningSearch) ? meaningSearch : undefined,
+    settledTo: newestFirst && unfinished.length ? Math.max(...unfinished) : null,
+    // Newest first asks for the words alone, so there is no missing search by meaning to report.
+    meaningSearch: !newestFirst && isMeaningSearchCoverage(meaningSearch) ? meaningSearch : undefined,
   };
 }
 

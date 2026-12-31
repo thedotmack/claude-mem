@@ -6,7 +6,7 @@ import { Feed, type FeedEmptyHint } from './components/Feed';
 import { CategoryFilter } from './components/CategoryFilter';
 import { ProjectPicker } from './components/ProjectPicker';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { MemorySearchDateFilter, MemorySearchInput, MemorySearchToolErrorFilter, useMemorySearchKeys } from './components/MemorySearchControls';
+import { MemorySearchDateFilter, MemorySearchInput, MemorySearchOrderChoice, MemorySearchToolErrorFilter, useMemorySearchKeys } from './components/MemorySearchControls';
 import { MemorySearchResults } from './components/MemorySearchResults';
 import { ViewTabs, type ViewTab } from './components/ViewTabs';
 import { SessionList } from './components/SessionList';
@@ -657,6 +657,7 @@ export function App() {
           })}
         </p>
       )}
+      {searchUrl && searchQuery && <MemorySearchOrderChoice order={memorySearch.order} onChange={memorySearch.setOrder} />}
     </>
   );
   const timelineEmptyHint: FeedEmptyHint | undefined = timelineFiltered

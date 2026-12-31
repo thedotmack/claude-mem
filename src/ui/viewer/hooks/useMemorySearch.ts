@@ -3,7 +3,7 @@ import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
 import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from '../../memory-search-contract';
 import type { MeaningSearchCoverage } from '../../meaning-search-state';
 import { feedItemKey } from '../utils/feed-display';
-import { fetchMemorySearchPage, MEMORY_SEARCH_PAGE_SIZE, type MemorySearchRow } from '../utils/memory-search';
+import { byNewest, fetchMemorySearchPage, inSearchOrder, isNewestFirst, MEMORY_SEARCH_PAGE_SIZE, settledRows, type MemorySearchOrder, type MemorySearchRow } from '../utils/memory-search';
 
 const SEARCH_DELAY_MS = 300;
 const SEARCH_TIMEOUT_MS = MEMORY_SEARCH_CALLER_TIMEOUT_MS;
@@ -34,6 +34,8 @@ interface SearchPage {
   phase: SearchPhase;
   meaningSearch?: MeaningSearchCoverage;
   offsetCapReached?: boolean;
+  /** A date-ordered search shows its rows down to this time; older ones wait for the next page (settledRows). */
+  settledTo?: number | null;
 }
 
 const pendingPage = (url: string): SearchPage => ({ url, rows: [], nextOffset: 0, phase: 'loading' });
@@ -49,7 +51,9 @@ interface SearchRequest {
   timer?: number;
 }
 
-export function useMemorySearch(url: string | null) {
+export function useMemorySearch(searchUrl: string | null) {
+  const [order, setOrder] = useState<MemorySearchOrder>('best');
+  const url = searchUrl && inSearchOrder(searchUrl, order);
   const [page, setPage] = useState<SearchPage | null>(null);
   const [refresh, setRefresh] = useState(0);
   const owner = useRef<SearchRequest | null>(null);
@@ -106,7 +110,8 @@ export function useMemorySearch(url: string | null) {
             seen.add(key);
             return true;
           });
-          return { ...result, url: request.url, rows: [...rows, ...additions], phase: 'ready' };
+          const loaded = [...rows, ...additions];
+          return { ...result, url: request.url, rows: isNewestFirst(request.url) ? loaded.sort(byNewest) : loaded, phase: 'ready' };
         });
       }
     } catch {
@@ -145,7 +150,9 @@ export function useMemorySearch(url: string | null) {
 
   const current = !url ? null : page?.url === url ? page : pendingPage(url);
   return {
-    page: current,
+    page: current && { ...current, rows: settledRows(current.rows, current.settledTo ?? null) },
+    order,
+    setOrder,
     invalidate: () => {
       if (owner.current) scheduleRefresh(owner.current);
     },
