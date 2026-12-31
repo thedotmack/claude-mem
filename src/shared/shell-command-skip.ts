@@ -77,12 +77,15 @@ function simpleCommandSegments(command: string): string[] | null {
 // Windows the primary shell arrives as `PowerShell` + `command` (issue #4745 —
 // without this branch the setting silently did nothing there); Antigravity's
 // agy sends `run_command`, and its adapter copies `CommandLine` to `command`;
-// Kiro sends `execute_pwsh` + `command`.
+// Kiro sends `execute_pwsh` + `command`; OpenClaw sends `exec` + `command`; Qwen
+// Code sends `run_shell_command` + `command`.
+const COMMAND_FIELD_TOOLS = new Set(['Bash', 'PowerShell', 'run_command', 'execute_pwsh', 'exec', 'run_shell_command']);
+
 export function shellCommandOf(toolName: string, toolInput: unknown): string {
   if (!toolInput || typeof toolInput !== 'object') return '';
   const input = toolInput as { command?: unknown; cmd?: unknown };
   const command =
-    toolName === 'Bash' || toolName === 'PowerShell' || toolName === 'run_command' || toolName === 'execute_pwsh' ? input.command
+    COMMAND_FIELD_TOOLS.has(toolName) ? input.command
     : toolName === 'exec_command' ? input.cmd
     : undefined;
   return typeof command === 'string' ? command : '';
