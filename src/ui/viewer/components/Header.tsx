@@ -207,7 +207,7 @@ export function Header({
           <MenuSeparator />
           <MenuLink href="https://docs.claude-mem.ai" icon={<BookIcon />} onSelect={() => close()}>{t('Documentation')}</MenuLink>
           <MenuLink href={CLAUDE_MEM_FEEDBACK_URL} icon={<MessageSquareIcon />} onSelect={() => close()}>{t('Send feedback')}</MenuLink>
-          <MenuItem icon={<RefreshIcon />} hint={updateMenuHint} onSelect={() => { close(false); openUpdateDialog(); }}>{t('Check for updates')}</MenuItem>
+          <MenuItem icon={<RefreshIcon />} hint={updateMenuHint} onSelect={() => { close(); openUpdateDialog(); }}>{t('Check for updates')}</MenuItem>
           <MenuLink href="https://x.com/Claude_Memory" icon={<XLogoIcon />} onSelect={() => close()}>{t('Follow us on X')}</MenuLink>
           <MenuLink href="https://discord.gg/J4wttp9vDu" icon={<DiscordIcon />} onSelect={() => close()}>{t('Join our Discord community')}</MenuLink>
           <MenuLink href={github.repoUrl} icon={<StarIcon />} title={starTitle} onSelect={() => close()}

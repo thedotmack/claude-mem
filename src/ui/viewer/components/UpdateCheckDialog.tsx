@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef } from 'react';
 import { interpolate, useI18n } from '../../i18n';
 import { CLAUDE_MEM_FEEDBACK_URL, CLAUDE_MEM_RELEASES_URL } from '../../update-check-contract';
 import type { UpdateCheckViewState } from '../hooks/useUpdateCheck';
+import { nextFocusIndex } from '../utils/media';
 import { CopyButton } from './CopyButton';
 import { CheckCircleIcon, MessageSquareIcon, RefreshIcon, WarningIcon, XIcon } from './icons';
 
@@ -24,15 +25,34 @@ interface UpdateCheckDialogProps {
 export function UpdateCheckDialog({ state, onCheckAgain, onClose }: UpdateCheckDialogProps) {
   const { t } = useI18n();
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   // Once, when it opens: the header re-renders while the dialog is up, and must not pull focus off a control in use.
   useEffect(() => {
+    const opener = document.activeElement;
     closeBtnRef.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus();
+    };
   }, []);
+
+  // A new check can disable the focused retry button or remove the copy button.
+  useEffect(() => {
+    if (!dialogRef.current?.contains(document.activeElement)) closeBtnRef.current?.focus();
+  }, [state]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Tab') {
+        const controls = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]') ?? []);
+        const next = nextFocusIndex(controls.indexOf(document.activeElement as HTMLElement), controls.length, event.shiftKey);
+        if (next >= 0) {
+          event.preventDefault();
+          controls[next].focus();
+        }
+        return;
+      }
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -54,7 +74,7 @@ export function UpdateCheckDialog({ state, onCheckAgain, onClose }: UpdateCheckD
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="update-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div ref={dialogRef} className="update-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="update-dialog-head">
           <h2 id={titleId}>{t('Check for updates')}</h2>
           <button
