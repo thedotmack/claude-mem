@@ -5,6 +5,7 @@ import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
 import type { SelectedRuntime } from '../services/hooks/runtime-selector.js';
 import { isAntigravityHookPlatform } from '../shared/platform-source.js';
 import type { SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
+import { retainTextHeadTail } from '../shared/text-truncation.js';
 import { getViewerBaseUrl, getWorkerPort, workerHttpRequest } from '../shared/worker-utils.js';
 import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { logger } from '../utils/logger.js';
@@ -145,7 +146,7 @@ export async function readMemoryBoardHtml(pluginRoot: string): Promise<string> {
 function truncateText(value: unknown, maxChars = MAX_TEXT_CHARS): string {
   if (typeof value !== 'string') return '';
   if (value.length <= maxChars) return value;
-  return `${value.slice(0, maxChars - 1)}…`;
+  return `${retainTextHeadTail(value, maxChars - 1, 0).head}…`;
 }
 
 function parseAllStrings(value: unknown): string[] {
