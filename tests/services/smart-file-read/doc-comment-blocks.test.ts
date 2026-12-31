@@ -31,6 +31,20 @@ test('a comment above a C++ template line is read', () => {
   expect(summaries(source, 'bag.hpp')).toEqual({ add: 'Adds one.', Bag: 'Holds items.', same: undefined, plain: undefined });
 }, 120000);
 
+test('a comment above a Sorbet signature is read, and the signature unfolds with its method', () => {
+  const source = [
+    'class Payment', '  # Charges the card.', '  sig { params(cents: Integer).returns(String) }', '  def charge(cents)', '    cents.to_s', '  end', '',
+    '  # Finds one.', '  sig do', '    params(id: Integer)', '      .returns(Payment)', '  end', '  def self.find(id); end', '',
+    '  sig { returns(Integer) }', '  attr_reader :cents', '  def none; end', 'end',
+  ].join('\n');
+  expect(summaries(source, 'payment.rb')).toEqual({
+    Payment: undefined, charge: '# Charges the card.', 'self.find': '# Finds one.', none: undefined,
+  });
+  expect(unfoldSymbol(source, 'payment.rb', 'Payment#charge')).toContain(source.split('\n').slice(1, 6).join('\n'));
+  expect(unfoldSymbol(source, 'payment.rb', 'Payment.find')).toContain(source.split('\n').slice(7, 13).join('\n'));
+  expect(unfoldSymbol(source, 'payment.rb', 'Payment#none')).not.toContain('sig');
+}, 120000);
+
 const blocks: [string, string, string][] = [
   ['doc.lua', '--[[\n  Opens it.\n]]\nfunction open() end\n--[==[ Closes it. ]==]\nfunction close() end\nlocal t = a[b[1]]\nfunction none() end', 'function open'],
   ['doc.hs', 'module Doc where\n\n{- | Opens it.\n   Twice.\n-}\nopen x = x\n\n{- Closes it. -}\nclose x = x\n\nnone x = x', 'open x'],
