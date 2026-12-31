@@ -334,7 +334,7 @@ export function formatMcpPayload(purpose: McpTextPurpose, payload: unknown): Mcp
       const next = server
         ? (purpose === 'server-timeline' ? 'Next: get_observations(ids=[...]) for only the relevant server records you choose.' : 'Next: timeline(anchor=ID) for server context, then get_observations(ids=[...]) for only the records you choose.')
         : hasTypedIds
-          ? 'Next: timeline(anchor=ID) for a numeric observation ID or an S-prefixed session ID. For P-prefixed prompts, use timeline(query=...) to find a relevant observation. Then get_observations(ids=[...]) for selected numeric observation IDs only; never pass S/P IDs.'
+          ? 'Next: timeline(anchor=ID) for a numeric observation ID, an S-prefixed session ID, or a P-prefixed prompt ID. Then get_observations(ids=[...]) for selected numeric observation IDs only; never pass S/P IDs.'
           : 'Next: timeline(anchor=ID) for context around relevant results, then get_observations(ids=[...]) for full details of the IDs you choose.';
       const entries = results.map(({ value, prefix }) => {
         const row = record(value);
@@ -442,6 +442,14 @@ export function formatWorkerMcpResponse(purpose: McpTextPurpose, payload: unknow
       const ordinary = (readable.at(-1) === rawText ? readable.slice(0, -1) : readable).join('\n\n');
       const budget = MAX_TEXT_BYTES - Buffer.byteLength(rawText, 'utf8') - 2;
       return mcpTextResult(`${bounded(ordinary, budget)}\n\n${rawText}`, data.isError === true);
+    }
+    // The worker puts the selected prompt first. Cut only between lines of
+    // its surrounding timeline so a clipped #P95 cannot turn into #P9.
+    if (purpose === 'context' && readable.length === 1 && /^# Timeline around anchor: P\d+\n\*\*Window:\*\*/.test(readable[0])
+      && Buffer.byteLength(readable[0]) > MAX_TEXT_BYTES) {
+      const note = '\n[Response shortened; open a nearby ID for more context.]';
+      const head = bounded(readable[0], MAX_TEXT_BYTES - Buffer.byteLength(note), '');
+      return mcpTextResult(head.slice(0, head.lastIndexOf('\n')) + note, data.isError === true);
     }
     if (readable.length) return mcpTextResult(readable.join('\n\n'), data.isError === true, purpose === 'observations' ? MAX_OBSERVATION_TEXT_BYTES : MAX_TEXT_BYTES);
     logger.debug('SYSTEM', 'Omitted unsupported MCP response content', { purpose });

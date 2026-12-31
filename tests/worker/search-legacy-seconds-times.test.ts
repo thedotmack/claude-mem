@@ -76,7 +76,7 @@ test('timeline keeps seconds rows on their real day and time', async () => {
     request: 'Legacy summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
   }, 1, 0, at + 60_000).id, at + 60_000);
   const session = db.query('SELECT id, content_session_id FROM sdk_sessions WHERE memory_session_id = ?').get(memory) as { id: number; content_session_id: string };
-  inSeconds('user_prompts', store.saveUserPrompt(session.content_session_id, 1, 'Legacy prompt', session.id, undefined, undefined, at + 120_000), at + 120_000);
+  const prompt = inSeconds('user_prompts', store.saveUserPrompt(session.content_session_id, 1, 'Legacy prompt', session.id, undefined, undefined, at + 120_000), at + 120_000);
   const current = seedObservation('Current row', at + 180_000);
 
   const text = (await manager.timeline({ anchor: legacy, depth_before: 0, depth_after: 3, project })).content[0].text;
@@ -84,7 +84,7 @@ test('timeline keeps seconds rows on their real day and time', async () => {
   expect(text.match(/^### .*$/gm)).toEqual([`### ${formatDate(at)}`]);
   expect(text).toContain(`| #${legacy} | ${formatTime(at)} |`);
   expect(text).toContain(`**🎯 #S${summary}** Legacy summary (${formatDateTime(at + 60_000)})`);
-  expect(text).toContain(`**💬 User Prompt #1** (${formatDateTime(at + 120_000)})`);
+  expect(text).toContain(`**💬 User Prompt #P${prompt}** (turn 1, ${formatDateTime(at + 120_000)})`);
   expect(text).toContain(`| #${current} | ${formatTime(at + 180_000)} |`);
 });
 

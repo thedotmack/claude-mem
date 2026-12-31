@@ -82,7 +82,8 @@ describe('purpose-specific model responses', () => {
       expect(text).toContain('#S7 — Session seven');
       expect(text).toContain('#P7 — Prompt seven');
       expect(text).toContain('S-prefixed session ID');
-      expect(text).toContain('For P-prefixed prompts, use timeline(query=...)');
+      expect(text).toContain('P-prefixed prompt ID');
+      expect(text).not.toContain('timeline(query=...)');
       expect(text).toContain('selected numeric observation IDs only; never pass S/P IDs');
       expect(text).not.toContain('PRIVATE_');
     }
@@ -90,6 +91,15 @@ describe('purpose-specific model responses', () => {
     expect(typed.content[0].text).toContain('#S7 — Already typed');
     expect(typed.content[0].text).not.toContain('#SS7');
   });
+  it('shortens prompt timelines at a line boundary so a partial ID cannot point to another record', () => {
+    const header = '# Timeline around anchor: P2\n**Window:** 0 records before -> 0 records after\n';
+    const row = '**💬 User Prompt #P952** (turn 1, Nov 1 at 9:00 AM)';
+    const content = [{ type: 'text', text: header + (row + '\n').repeat(800) }];
+    const text = formatWorkerMcpResponse('context', { content }).content[0].text;
+    expect(text).toContain(row + '\n[Response shortened');
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(32 * 1024);
+  });
+
   it('names the agent that made each record, and adds no tag without provenance', () => {
     const index = formatMcpPayload('search', { observations: [
       { id: 8, title: 'Auth redirect decision', project: 'p', platformSource: 'cursor' },
