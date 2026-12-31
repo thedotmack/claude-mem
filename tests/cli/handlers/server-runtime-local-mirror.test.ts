@@ -10,6 +10,8 @@ const realWorkerUtilsSnapshot = { ...realWorkerUtils };
 const realProjectNameSnapshot = { ...realProjectName };
 
 let localMirrorEnabled = false;
+let localInitResult: unknown;
+let localInitFellBack = false;
 const serverCalls: string[] = [];
 const workerCalls: Array<{ path: string; method: string; body: unknown }> = [];
 
@@ -93,7 +95,7 @@ afterAll(() => {
 });
 
 import { observationHandler } from '../../../src/cli/handlers/observation.js';
-import { sessionInitHandler, setSessionInitDependenciesForTesting } from '../../../src/cli/handlers/session-init.js';
+import { recordSessionPrompt, sessionInitHandler, setSessionInitDependenciesForTesting } from '../../../src/cli/handlers/session-init.js';
 import { summarizeHandler } from '../../../src/cli/handlers/summarize.js';
 import { sessionEndHandler } from '../../../src/cli/handlers/session-end.js';
 import { subagentStopHandler } from '../../../src/cli/handlers/subagent-stop.js';
@@ -111,6 +113,8 @@ describe('Server runtime local mirror opt-in', () => {
     serverCalls.length = 0;
     workerCalls.length = 0;
     localMirrorEnabled = false;
+    localInitFellBack = false;
+    localInitResult = { sessionDbId: 77, promptNumber: 1, skipped: false, accessRequests: 'team request block' };
     setSessionInitDependenciesForTesting({
       loadFromFileOnce: () => ({
         ...realHookSettingsSnapshot.loadFromFileOnce(),
@@ -149,17 +153,10 @@ describe('Server runtime local mirror opt-in', () => {
       }),
       executeWithWorkerFallback: async (path: string, method: string, body: unknown) => {
         workerCalls.push({ path, method, body });
-        if (path === '/api/sessions/init') {
-          return {
-            sessionDbId: 77,
-            promptNumber: 1,
-            skipped: false,
-            accessRequests: 'team request block',
-          } as never;
-        }
+        if (path === '/api/sessions/init') return localInitResult as never;
         return { status: 'accepted' } as never;
       },
-      isWorkerFallback: () => false,
+      isWorkerFallback: () => localInitFellBack,
       shouldTrackProject: () => true,
     });
     loggerSpies = [
@@ -269,5 +266,27 @@ describe('Server runtime local mirror opt-in', () => {
     expect(kinds).toContain('summarize');
     expect(kinds).toContain('session_end');
     expect(kinds).toContain('subagent_stop');
+  });
+
+  it.each([
+    ['the worker is unreachable', { continue: true, reason: 'worker_unreachable' }, true],
+    ['the worker sends a reply it cannot read', { unexpected: true }, false],
+    ['the local session was deleted', { skipped: true, reason: 'session_deleted' }, false],
+    ['the local worker skips a private prompt', { sessionDbId: 77, promptNumber: 1, skipped: true, reason: 'private' }, false],
+  ] as const)('keeps the server context and the recorded prompt when %s', async (_case, reply, fellBack) => {
+    localMirrorEnabled = true;
+    localInitResult = reply;
+    localInitFellBack = fellBack;
+    const prompt = {
+      sessionId: 'sess-mirror-local-failure',
+      cwd: process.cwd(),
+      prompt: 'Please inspect the full server runtime configuration details',
+      platform: 'claude-code',
+    };
+
+    const result = await sessionInitHandler.execute(prompt);
+    expect(result.hookSpecificOutput?.additionalContext).toBe('server context block');
+    // The transcript watcher retries a prompt that was not recorded. The server has this one.
+    await expect(recordSessionPrompt(prompt)).resolves.toMatchObject({ continue: true });
   });
 });

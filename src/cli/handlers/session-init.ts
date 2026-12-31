@@ -351,6 +351,10 @@ const sessionInit = {
     // Phase 1a (cmem-sdk rename): `runtime.runtime` is the canonical `'server'`
     // value. Legacy `'server-beta'` is normalized inside `selectRuntime()`.
     let serverAdditionalContext = '';
+    // Set once the server has recorded this prompt and a local copy follows
+    // (CLAUDE_MEM_LOCAL_MIRROR_ENABLED). A local copy that can't be made ends
+    // with this result: the prompt is recorded and the server's context stands.
+    let serverResult: HookResult | null = null;
     if (runtime.runtime === 'server') {
       try {
         await startServerSession(
@@ -376,16 +380,14 @@ const sessionInit = {
             remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
           );
         }
-        if (settings.CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true') {
-          if (serverAdditionalContext) {
-            return {
-              continue: true,
-              suppressOutput: true,
-              hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: serverAdditionalContext },
-            };
-          }
-          return { continue: true, suppressOutput: true };
-        }
+        serverResult = {
+          continue: true,
+          suppressOutput: true,
+          ...(serverAdditionalContext
+            ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: serverAdditionalContext } }
+            : {}),
+        };
+        if (settings.CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true') return serverResult;
       } catch (error: unknown) {
         if (isServerClientError(error) && error.isFallbackEligible()) {
           dependencies.logServerFallback(error.kind, {
@@ -420,9 +422,9 @@ const sessionInit = {
         project,
         remainingMs: initTimeoutMs,
       });
-      if (requireRecordedPrompt) throw new SessionPromptNotRecordedError('budget_exhausted');
-      noteCodexSubmit(input, nativePromptId, false);
-      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+      if (requireRecordedPrompt && !serverResult) throw new SessionPromptNotRecordedError('budget_exhausted');
+      if (!requireRecordedPrompt) noteCodexSubmit(input, nativePromptId, false);
+      return serverResult ?? { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
     const initResult = await dependencies.executeWithWorkerFallback<SessionInitResponse>(
@@ -464,6 +466,7 @@ const sessionInit = {
       noteCodexSubmit(input, nativePromptId, !fallback && typeof initResult?.sessionDbId === 'number');
     }
     if (fallback) {
+      if (serverResult) return serverResult;
       if (requireRecordedPrompt) {
         throw new SessionPromptNotRecordedError('reason' in initResult ? initResult.reason : 'worker_fallback');
       }
@@ -487,12 +490,12 @@ const sessionInit = {
     if (initResult?.skipped && initResult.reason === 'session_deleted') {
       // The worker logged why; the prompt predates the session's deletion.
       logger.info('HOOK', 'session-init: prompt not recorded, its session was deleted', { contentSessionId: sessionId });
-      return { continue: true, suppressOutput: true };
+      return serverResult ?? { continue: true, suppressOutput: true };
     }
 
     if (typeof initResult?.sessionDbId !== 'number') {
       logger.failure('HOOK', 'Session initialization returned malformed response', { contentSessionId: sessionId, project });
-      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+      return serverResult ?? { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
     const sessionDbId = initResult.sessionDbId;
@@ -506,7 +509,7 @@ const sessionInit = {
       logger.info('HOOK', `INIT_COMPLETE | sessionDbId=${sessionDbId} | promptNumber=${promptNumber} | skipped=true | reason=private`, {
         sessionId: sessionDbId
       });
-      return { continue: true, suppressOutput: true };
+      return serverResult ?? { continue: true, suppressOutput: true };
     }
 
     // Someone waiting on this person's answer comes first; what follows fits in the room it leaves.
