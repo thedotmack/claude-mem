@@ -114,7 +114,8 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
   for (const observation of observations) if (mediaById.has(observation.id)) observation.media = mediaById.get(observation.id);
   const summaries = safeRead(database, `SELECT id, project, memory_session_id, prompt_number, request, completed, next_steps, ${createdMs} AS created_at_epoch
     FROM session_summaries ORDER BY created_at_epoch DESC, id DESC LIMIT ?`, [summaryLimit]);
-  const { productCalls, productObservations, productDeliverables } = readProductRecords((sql, params) => safeRead(database, sql, params), workSinceEpoch, 2000, { database });
+  // A product can predate every work-state update, so read them for as long as their request can be shown.
+  const { productCalls, productObservations, productDeliverables } = readProductRecords((sql, params) => safeRead(database, sql, params), Math.min(workSinceEpoch, now - REQUEST_WINDOW_MS), 2000, { database });
   const ids = [...new Set([...calls, ...productCalls].map((call) => call.session_db_id).filter((id) => id != null))];
   const memoryIds = [...new Set([...observations, ...summaries, ...productObservations].map((row) => row.memory_session_id).filter(Boolean))];
   const predicates = [], args = [];
