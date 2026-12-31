@@ -156,6 +156,25 @@ describe('server beta postgres observation storage', () => {
     expect((event.payload as { tool_response: { stdout: string } }).tool_response.stdout).toBe('\x7fELF\u0002end');
   });
 
+  it('stores text a host cut in the middle of an emoji, in events, session prompts and memory metadata', async () => {
+    const team = await storage.teams.create({ name: 'Cut emoji' });
+    const scope = { projectId: (await storage.projects.create({ teamId: team.id, name: 'cut-emoji' })).id, teamId: team.id };
+    const cut = '🚀 deployed 🚀'.slice(0, -1);
+
+    const event = await storage.agentEvents.create({
+      ...scope,
+      sourceAdapter: 'api',
+      eventType: 'tool_use',
+      payload: { tool_response: { stdout: cut } },
+      occurredAt: new Date(0)
+    });
+    expect(event.payload).toEqual({ tool_response: { stdout: '🚀 deployed \ufffd' } });
+    const session = await storage.sessions.create({ ...scope, contentSessionId: 'cut', metadata: { prompt: cut } });
+    expect(session.metadata).toEqual({ prompt: '🚀 deployed \ufffd' });
+    const memory = await storage.observations.create({ ...scope, content: 'deployed', metadata: { title: cut } });
+    expect(memory.metadata).toEqual({ title: '🚀 deployed \ufffd' });
+  });
+
   it('deduplicates agent events with deterministic idempotency keys when source event IDs are omitted', async () => {
     const { project, session } = await createFixtureScope(storage);
     const occurredAt = new Date('2026-05-07T20:00:00.000Z');

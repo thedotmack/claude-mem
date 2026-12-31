@@ -84,18 +84,24 @@ export async function assertSessionOwnership(
 // and one such event fails the whole insert. Remove them from keys and string
 // values. Run this BEFORE tag stripping and redaction: removing NUL afterwards
 // could join `<priv\0ate>` or a split secret back together past the filters.
+//
+// jsonb refuses half of a surrogate pair the same way (22P02). Text a host cut
+// by length in the middle of an emoji ends in one, so it is replaced with
+// U+FFFD, the character SQLite reads back for the same text.
+const LONE_SURROGATE = /\p{Surrogate}/gu;
+
 export function stripNul(value: unknown): unknown {
-  if (typeof value === 'string') return value.replaceAll('\u0000', '');
+  if (typeof value === 'string') return value.replaceAll('\u0000', '').replace(LONE_SURROGATE, '\uFFFD');
   if (Array.isArray(value)) return value.map(stripNul);
   if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     const entries: [string, unknown][] = [];
     const seen = new Set<string>();
     for (const [k, v] of Object.entries(value)) {
-      const key = k.replaceAll('\u0000', '');
+      const key = stripNul(k) as string;
       // `key` and `k\0ey` would collapse into one field. Reject the event the way
       // Postgres did before this cleanup (22P05 -> 400) instead of losing a value.
       if (seen.has(key)) {
-        throw Object.assign(new Error(`Two keys collide once NUL is removed: ${JSON.stringify(key)}`), { code: '22P05' });
+        throw Object.assign(new Error(`Two keys collide once characters Postgres cannot store are removed: ${JSON.stringify(key)}`), { code: '22P05' });
       }
       seen.add(key);
       entries.push([key, stripNul(v)]);
