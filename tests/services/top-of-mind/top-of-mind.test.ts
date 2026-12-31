@@ -264,6 +264,14 @@ describe('top of mind rows', () => {
     expect(items[0].firstMarkedAtEpoch).toBe(NOW - 2 * DAY);
   });
 
+  it('takes a local id the way search prints it, and refuses a prompt id', () => {
+    const plain = markTopOfMind(store, { observation: String(observationIds[0]), kind: 'rule', text: 'x' }, NOW);
+    const listed = markTopOfMind(store, { observation: `#${observationIds[0]}`, kind: 'rule', text: 'x' }, NOW);
+    if (!plain.ok || !listed.ok) throw new Error('not marked');
+    expect(listed.item.itemId).toBe(plain.item.itemId);
+    expect(markTopOfMind(store, { observation: `#P${observationIds[0]}`, kind: 'rule', text: 'x' }, NOW).ok).toBe(false);
+  });
+
   it('refuses a local id with no cross-device id, and a malformed observation', () => {
     store.setLocalSyncDeviceId('');
     const result = markTopOfMind(store, { observation: String(observationIds[0]), kind: 'rule', text: 'x' }, NOW);
