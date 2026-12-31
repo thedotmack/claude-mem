@@ -52,4 +52,28 @@ describe('finding observations by one file', () => {
     expect(plan.filter(detail => detail.includes('VIRTUAL TABLE'))).toEqual([]);
     expect(plan.some(detail => /^SEARCH f USING .*INDEX .*\(path=\?\)/.test(detail))).toBe(true);
   });
+
+  it('parses only its own lists for a project with few rows', () => {
+    const own = seed(['src/main.ts']);
+    seed(['src/main.ts'], [], 'other');
+    const prepare = spyOn(store.db, 'prepare');
+    expect([...search.findFileObservationIds('src/main.ts', { project: 'repo' })]).toEqual([own]);
+    const sql = prepare.mock.calls.map(call => String(call[0])).join('\n');
+    prepare.mockRestore();
+    expect(sql).not.toContain('observation_files');
+  });
+
+  it('gives a project the same matches on both sides of the small-project limit', () => {
+    const matches = [seed(['src/main.ts']), seed([], ['lib/src/main.ts'])];
+    seed(['src/main.ts'], [], 'other');
+    expect(found('src/main.ts', { project: 'repo' })).toEqual([...matches].reverse());
+    const insert = store.db.query(`INSERT INTO observations (memory_session_id, project, type, text, created_at, created_at_epoch)
+      SELECT memory_session_id, 'repo', 'discovery', ?, '', 1 FROM observations WHERE id = ?`);
+    store.db.transaction(() => { for (let i = 0; i < 1000; i++) insert.run(`row ${i}`, matches[0]); })();
+    const prepare = spyOn(store.db, 'prepare');
+    expect(found('src/main.ts', { project: 'repo' })).toEqual([...matches].reverse());
+    const sql = prepare.mock.calls.map(call => String(call[0])).join('\n');
+    prepare.mockRestore();
+    expect(sql).toContain('observation_files');
+  });
 });

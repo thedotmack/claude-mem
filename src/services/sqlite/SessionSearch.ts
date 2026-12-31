@@ -34,7 +34,7 @@ import {
   LATEST_SCHEMA_VERSION,
   SchemaNewerThanBinaryError,
 } from './connection.js';
-import { scopedProjects } from './project-read-keys.js';
+import { scopedProjects, smallProjectRowIds } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
 import { hydratePageById, pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
@@ -1551,7 +1551,9 @@ export class SessionSearch {
    * The same test for one file, read from observation_files, which holds every
    * path of both observation lists. Each distinct path is tested once, instead of
    * parsing the lists of every observation. A folder matches too many rows for
-   * that to pay off: its page fills sooner in date order. Bind every pattern once.
+   * that to pay off: its page fills sooner in date order. Nor does it for a project
+   * with few rows, whose own lists are fewer than the paths of the whole store.
+   * Bind every pattern once.
    */
   private static indexedFileClause(patternCount: number): string {
     const anyPattern = Array.from({ length: patternCount }, () => "replace(paths.path, '\\', '/') LIKE ? ESCAPE '\\'").join(' OR ');
@@ -1574,10 +1576,12 @@ export class SessionSearch {
 
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
     const filterClause = this.buildFilterClause(filters, params, 'o');
-    params.push(...pathPatterns, ...(isFolder ? pathPatterns : []));
+    const projects = scopedProjects(filters);
+    const parseLists = isFolder || (projects.length > 0 && smallProjectRowIds(this.db, 'observations', projects) !== null);
+    params.push(...pathPatterns, ...(parseLists ? pathPatterns : []));
     const whereClause = [
       filterClause,
-      isFolder
+      parseLists
         ? SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length)
         : SessionSearch.indexedFileClause(pathPatterns.length),
     ].filter(Boolean).join(' AND ');

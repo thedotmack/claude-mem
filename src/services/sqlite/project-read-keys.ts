@@ -33,14 +33,10 @@ export function projectScopeSql(
 /** Above this many rows a project shows up often enough in date order to find a page there. */
 const SMALL_PROJECT_ROWS = 1000;
 
-/**
- * `projectScopeSql` with merged rows, for a read in date order. SQLite walks a
- * date index until the page is full, and for a project with few rows that walk
- * passes the rows of every other project first. Name those few rows by id.
- */
-export function projectRowScopeSql(
-  db: Database, table: 'observations' | 'session_summaries', alias: string, projects: string[],
-): { sql: string; params: string[] } {
+/** The row ids of a project with few rows, as a JSON array; null for a larger one. */
+export function smallProjectRowIds(
+  db: Database, table: 'observations' | 'session_summaries', projects: string[],
+): string | null {
   // The ids stay in SQL: a row id can exceed what a JavaScript number holds.
   const rows = db.query<{ total: number; ids: string }, [string, number]>(`
     SELECT COUNT(*) AS total, json_group_array(id) AS ids FROM (
@@ -49,8 +45,20 @@ export function projectRowScopeSql(
       SELECT id FROM ${table} WHERE merged_into_project COLLATE NOCASE IN (SELECT value FROM json_each(?1))
       LIMIT ?2
     )`).get(JSON.stringify(projects), SMALL_PROJECT_ROWS + 1)!;
-  if (rows.total > SMALL_PROJECT_ROWS) return projectScopeSql(alias, projects, { includeMerged: true });
-  return { sql: `${alias}.id IN (SELECT value FROM json_each(?))`, params: [rows.ids] };
+  return rows.total > SMALL_PROJECT_ROWS ? null : rows.ids;
+}
+
+/**
+ * `projectScopeSql` with merged rows, for a read in date order. SQLite walks a
+ * date index until the page is full, and for a project with few rows that walk
+ * passes the rows of every other project first. Name those few rows by id.
+ */
+export function projectRowScopeSql(
+  db: Database, table: 'observations' | 'session_summaries', alias: string, projects: string[],
+): { sql: string; params: string[] } {
+  const ids = smallProjectRowIds(db, table, projects);
+  if (ids === null) return projectScopeSql(alias, projects, { includeMerged: true });
+  return { sql: `${alias}.id IN (SELECT value FROM json_each(?))`, params: [ids] };
 }
 
 /** SQLite NOCASE folds ASCII only. */
