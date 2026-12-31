@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Access requests in a group chat reach the right agent
+
+- **Someone asks for access in a chat you observe, and the agent of the person they asked hears about it.** "Can you share the repo with Jordan?" goes through TeamBrain with who asked, for whom, for what and in which chat. The rest of the chat isn't sent. (#8589)
+- If nobody is named, it goes to the one teammate who shares that project, or else to the person whose chat it is. Only that person can read it.
+- **It never gives anyone access.** The person asked decides, and their agent can mark the request as given or declined. [How it works](https://docs.claude-mem.ai/usage/teambrain)
+
+### Top of mind keeps the right things on top
+
+- **Pin a rule or a job, and it stays at the top until you take the pin off.** (#8587)
+- The steps under a job show the most used first.
+- Imported rules and jobs can carry the dates they came up before, so they start in a useful order.
+
 ## [18.3.1] - 2026-12-30
 
 ### More installs finish
