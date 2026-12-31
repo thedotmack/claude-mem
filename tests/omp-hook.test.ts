@@ -121,7 +121,7 @@ const ENV_KEYS = [
   'CLAUDE_MEM_RUNTIME', 'CLAUDE_MEM_LOCAL_API_TOKEN',
   'CLAUDE_MEM_SERVER_URL', 'CLAUDE_MEM_SERVER_API_KEY', 'CLAUDE_MEM_SERVER_PROJECT_ID',
   'CLAUDE_MEM_SERVER_BETA_URL', 'CLAUDE_MEM_SERVER_BETA_API_KEY', 'CLAUDE_MEM_SERVER_BETA_PROJECT_ID',
-  'CLAUDE_MEM_EXCLUDED_PROJECTS', 'CLAUDE_MEM_SKIP_TOOLS', 'CLAUDE_MEM_INTERNAL',
+  'CLAUDE_MEM_EXCLUDED_PROJECTS', 'CLAUDE_MEM_SKIP_TOOLS', 'CLAUDE_MEM_INTERNAL', 'CLAUDE_MEM_OBSERVER_ENABLED',
 ] as const;
 
 describe('OMP Claude Mem hook', () => {
@@ -1653,6 +1653,27 @@ describe('OMP Claude Mem hook', () => {
       const tools = requests.filter(r => r.body.eventType === 'tool_use')
         .map(r => (r.body.payload as { tool_name: string }).tool_name);
       expect(tools).toEqual(['Read']);
+    });
+
+    it.each([
+      ['text', 'false'],
+      ['a JSON boolean', false],
+    ])('sends no event and no session end when CLAUDE_MEM_OBSERVER_ENABLED is false (%s)', async (_form, enabled) => {
+      writeServerSettings({ CLAUDE_MEM_OBSERVER_ENABLED: enabled });
+      const requests: CapturedRequest[] = [];
+      installServerCapture(requests);
+      const handlers = registerHook();
+      const cwd = '/work/acme';
+
+      await handlers.session_start?.();
+      await handlers.context?.({ messages: [] }, { cwd });
+      await handlers.before_agent_start?.({ prompt: 'deploy the app' }, { cwd });
+      await handlers.tool_result?.({ toolName: 'read', content: 'file text' }, { cwd });
+      await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'done' }] });
+      await handlers.session_shutdown?.();
+      await drainMicrotasks();
+
+      expect(requests.map(r => r.path)).toEqual(['/v1/context', '/v1/sessions/start']);
     });
 
     it('records nothing for a wholly private prompt: no start, prompt event or tool events', async () => {

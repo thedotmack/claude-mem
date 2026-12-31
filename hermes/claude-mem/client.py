@@ -154,8 +154,11 @@ def setting(settings: Dict[str, Any], key: str, default: str = "",
         value = settings.get(name)
         if isinstance(value, str) and value.strip():
             return value.strip()
+        # A switch may be saved as a JSON boolean.
+        if isinstance(value, bool):
+            return str(value).lower()
         # The worker accepts a numeric JSON port as well as a string.
-        if isinstance(value, int) and not isinstance(value, bool):
+        if isinstance(value, int):
             return str(value)
         # A comma-separated setting may be saved as a JSON list.
         if isinstance(value, list):
@@ -299,7 +302,7 @@ class Config:
 
     def __init__(self, worker_base: str, server_url: str = "", api_key: str = "",
                  project_id: str = "", excluded_projects: str = "", skip_tools: str = "",
-                 token: str = "") -> None:
+                 token: str = "", capture_enabled: bool = True) -> None:
         self.worker_base = worker_base
         self.worker_token = token
         self.server_url = server_url.rstrip("/")
@@ -308,6 +311,8 @@ class Config:
         self.excluded_projects = excluded_projects
         # The worker drops these at ingest; the hosted path has to drop them here.
         self.skip_tools = {t.strip().lower() for t in skip_tools.split(",") if t.strip()}
+        # Likewise CLAUDE_MEM_OBSERVER_ENABLED: when off, the server gets no event and no session end.
+        self.capture_enabled = capture_enabled
 
     @property
     def server(self) -> bool:
@@ -337,7 +342,8 @@ class Config:
         # three settings falls back to the worker.
         return cls(worker_base, pick("CLAUDE_MEM_SERVER_URL"), pick("CLAUDE_MEM_SERVER_API_KEY"),
                    pick("CLAUDE_MEM_SERVER_PROJECT_ID"), excluded,
-                   setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ), token)
+                   setting(settings, "CLAUDE_MEM_SKIP_TOOLS", "", environ), token,
+                   setting(settings, "CLAUDE_MEM_OBSERVER_ENABLED", "true", environ) != "false")
 
 
 class Breaker:
@@ -609,15 +615,16 @@ class ClaudeMemClient:
                     session.server_session_id = started["id"]
                 # Starting a session is idempotent and keeps only the first
                 # prompt, so every prompt is also its own event.
-                self.transport.server("POST", "/v1/events?generate=false", {
-                    "projectId": self.config.project_id,
-                    "contentSessionId": session.id,
-                    "platformSource": PLATFORM_SOURCE,
-                    "sourceType": "hook",
-                    "eventType": "user_prompt",
-                    "occurredAtEpoch": int(time.time() * 1000),
-                    "payload": {"prompt": prompt, "cwd": cwd, "platformSource": PLATFORM_SOURCE},
-                })
+                if self.config.capture_enabled:
+                    self.transport.server("POST", "/v1/events?generate=false", {
+                        "projectId": self.config.project_id,
+                        "contentSessionId": session.id,
+                        "platformSource": PLATFORM_SOURCE,
+                        "sourceType": "hook",
+                        "eventType": "user_prompt",
+                        "occurredAtEpoch": int(time.time() * 1000),
+                        "payload": {"prompt": prompt, "cwd": cwd, "platformSource": PLATFORM_SOURCE},
+                    })
             else:
                 reply = as_json(self.transport.worker("POST", "/api/sessions/init", {
                     "contentSessionId": session.id,
@@ -644,7 +651,7 @@ class ClaudeMemClient:
             return
         try:
             if self.config.server:
-                if tool_name.lower() in self.config.skip_tools:
+                if not self.config.capture_enabled or tool_name.lower() in self.config.skip_tools:
                     return
                 payload: Dict[str, Any] = {
                     "tool_name": tool_name, "tool_input": tool_input, "tool_response": tool_response,
@@ -687,6 +694,8 @@ class ClaudeMemClient:
         last_turn_private = not self._turn_recorded
         try:
             if self.config.server:
+                if not self.config.capture_enabled:
+                    return  # Ending the session starts a summary, so it is left open.
                 server_id = session.server_session_id
                 if not server_id:
                     reply = as_json(self.transport.server("POST", "/v1/sessions/start", {
