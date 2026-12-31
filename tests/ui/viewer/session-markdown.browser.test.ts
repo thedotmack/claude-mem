@@ -76,7 +76,14 @@ browserIt('Save as Markdown saves every record of the session, not only the load
       const offset = Number(url.searchParams.get('offset')), limit = Number(url.searchParams.get('limit'));
       return { items: rows.slice(offset, offset + limit), hasMore: offset + limit < rows.length };
     }
-    if (url.pathname === '/api/prompts') return { items: [{ ...session, id: 1, project: 'shop', prompt_number: 1, prompt_text: 'fix sign-in\n# please', created_at_epoch: now - 86_400_000 }], hasMore: false };
+    if (url.pathname === '/api/prompts') {
+      const prompt = { ...session, id: 1, project: 'shop', prompt_number: 1, prompt_text: 'fix sign-in\n# please', created_at_epoch: now - 86_400_000 };
+      // The newer prompt disappears between pages. Its old offset now skips the older one.
+      if (url.searchParams.get('cursor') === 'older') return { items: [prompt], hasMore: false, nextCursor: null };
+      if (Number(url.searchParams.get('offset')) > 0) return { items: [], hasMore: false };
+      return { items: [{ ...prompt, id: 2, prompt_number: 2, prompt_text: 'check again', created_at_epoch: now }],
+        hasMore: true, nextCursor: url.searchParams.has('cursor') ? 'older' : undefined };
+    }
     if (url.pathname === '/api/summaries') return { items: [{ ...session, id: 1, session_id: 'session-1', project: 'shop', request: 'Fix sign-in', learned: 'Compare one unit', created_at_epoch: now }], hasMore: false };
     return undefined;
   }, async page => {
@@ -98,6 +105,7 @@ browserIt('Save as Markdown saves every record of the session, not only the load
     const text: string = await page.evaluate('window.saved');
     expect(text.startsWith('# Fix sign-in\n\n- Project: shop\n- Session `session-1` (claude)\n')).toBe(true);
     expect(text.match(/^### .*Note /gmu)).toHaveLength(229);
+    expect(text).toContain('> check again');
     // Oldest first: the prompt of the day before opens it, quoted so its own "#" stays its words.
     expect(text.indexOf('> fix sign-in\n> # please')).toBeGreaterThan(0);
     expect(text.indexOf('> fix sign-in')).toBeLessThan(text.indexOf('Note 230'));
