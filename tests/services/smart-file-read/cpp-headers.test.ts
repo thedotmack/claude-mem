@@ -39,6 +39,42 @@ test('a .h file with C++ in it is outlined as C++', () => {
   expect(unfoldSymbol(cppHeader, 'widget.h', 'Widget')).toContain('void draw() const;\n};');
 }, 120000);
 
+test('a class behind an export macro keeps its name, its members and its own text', () => {
+  const source = `namespace ui {
+/// A button.
+class WIDGETS_EXPORT Button : public Widget {
+ public:
+  void click();
+  int width() const { return 1; }
+};
+template <typename T>
+class API_EXPORT API_ABI Box final {
+  void open();
+};
+}
+struct PACKED Header {
+  enum MODE mode : 2;
+};
+enum class UI_API Color : int { Red };
+class FINAL_ONLY final {};
+struct RECT area(struct RECT r) { return r; }
+static struct RECT origin{0, 0};
+`;
+  const file = parseFile(source, 'button.h');
+  const [ui, ...rest] = file.symbols;
+  expect(ui.children?.map(symbol => `${symbol.kind} ${symbol.name}`)).toEqual(['class Button', 'class Box']);
+  expect(ui.children?.[0].signature).toBe('class WIDGETS_EXPORT Button : public Widget');
+  expect(ui.children?.[0].children?.map(symbol => symbol.name)).toEqual(['click', 'width']);
+  expect(rest.map(symbol => `${symbol.kind} ${symbol.name}`)).toEqual([
+    'struct Header', 'enum Color', 'class FINAL_ONLY', 'function area',
+  ]);
+  expect(unfoldSymbol(source, 'button.h', 'Button')).toContain(source.slice(source.indexOf('///'), source.indexOf('template')).trimEnd());
+
+  const packed = 'struct PACKED header {\n  int size;\n};\nint after(void) { return 1; }\n';
+  expect(parseFile(packed, 'header.c').symbols.map(symbol => `${symbol.kind} ${symbol.name}`))
+    .toEqual(['struct header', 'function after']);
+}, 120000);
+
 test('a C header stays C, whatever its comments and names say', () => {
   const file = parseFile(cHeader, 'shape.h');
   expect(file.language).toBe('c');
