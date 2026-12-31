@@ -1472,6 +1472,14 @@ describe('OMP Claude Mem hook', () => {
         process.env.CLAUDE_MEM_INTERNAL = '1';
       }],
       ['a Windows path in another casing', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'C:\\work\\private\\**' }), 'c:\\Work\\private\\app'],
+      ['a folder ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/' }), '/work/private'],
+      ['a home folder ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '~/clients/acme/' }), join(homedir(), 'clients/acme')],
+      ['a folder name ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'secret-app/' })],
+      ['a `dir/**` ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/**/' }), '/work/private'],
+      ['a Windows folder ending in a backslash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'C:\\work\\private\\' }), 'c:\\work\\private'],
+      ['a working directory ending in a slash', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private' }), '/work/private/'],
+      ['the root folder', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/' }), '/'],
+      ['a drive root', () => writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: 'C:\\' }), 'C:/'],
     ] as ReadonlyArray<readonly [string, () => void, string?]>) {
       it(`sends nothing to the server for an excluded checkout (${label})`, async () => {
         configure();
@@ -1495,7 +1503,7 @@ describe('OMP Claude Mem hook', () => {
     }
 
     it('still sends a checkout that no exclusion pattern matches', async () => {
-      writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/**,secret-*' });
+      writeServerSettings({ CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/private/**,secret-*,/,/work/public/' });
       const requests: CapturedRequest[] = [];
       installServerCapture(requests);
       const handlers = registerHook();
