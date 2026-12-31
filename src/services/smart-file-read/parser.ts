@@ -336,6 +336,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
   // receiver: `YAML.load(text)` and `items.each do … end` are not.
   ruby: `
 (comment) @doc_block
+((call !receiver method: (identifier) @sorbet_method block: (_)) @doc_prefix (#eq? @sorbet_method "sig"))
 (method name: (_) @name parameters: (_)? @sig_end) @func
 (singleton_method object: (_) @receiver name: (_) @name parameters: (_)? @sig_end) @method
 (singleton_class value: (self)) @singleton_scope
@@ -1030,8 +1031,10 @@ function indexDocRows(matches: RawMatch[], lines: string[], language: string): D
       rows.set(end.endRow, { startRow: start.startRow, isComment, isDeclaration: true });
       continue;
     }
-    // Line scans already read a one-line decorator, attribute, `#` or `--`.
-    if (start.startRow === end.endRow && language !== "cpp" && language !== "haskell" && language !== "pascal") continue;
+    // Line scans already read a one-line decorator, attribute, `#` or `--`, but not
+    // a Sorbet `sig { … }` above a Ruby method.
+    if (start.startRow === end.endRow && language !== "cpp" && language !== "haskell" && language !== "pascal"
+      && !(language === "ruby" && !isComment)) continue;
     if (Buffer.from(lines[start.startRow]).subarray(0, start.startCol).toString().trim()
       || Buffer.from(lines[end.endRow]).subarray(end.endCol).toString().trim()) continue;
     // `{$IFDEF X}` is a Pascal compiler directive.
