@@ -454,11 +454,12 @@ const finalTextReply = sse(
   'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_2","model":"gpt-6","usage":{"input_tokens":20,"output_tokens":3}}}',
 );
 
-async function playCodexTurn(gateway: StartedWireGateway, basePath: string, headers: Record<string, string>): Promise<void> {
+async function playCodexTurn(gateway: StartedWireGateway, basePath: string, headers: Record<string, string>, prompt = 'list the files'): Promise<void> {
+  const asking = (request: { input: object[] }) => ({ ...request, input: [{ ...promptItem, content: [{ type: 'input_text', text: prompt }] }, ...request.input.slice(1)] });
   upstream.setReply({ kind: 'sse', chunks: [functionCallReply] });
-  expect((await call(gateway, `${basePath}/v1/responses`, { body: firstCodexRequest, headers })).status).toBe(200);
+  expect((await call(gateway, `${basePath}/v1/responses`, { body: asking(firstCodexRequest), headers })).status).toBe(200);
   upstream.setReply({ kind: 'sse', chunks: [finalTextReply] });
-  expect((await call(gateway, `${basePath}/v1/responses`, { body: secondCodexRequest, headers })).status).toBe(200);
+  expect((await call(gateway, `${basePath}/v1/responses`, { body: asking(secondCodexRequest), headers })).status).toBe(200);
   await sleep(TURN_QUIET_MS_FOR_TEST * 4);
 }
 
@@ -532,6 +533,18 @@ describe('shared team gateway: capture', () => {
     expect(recordedLines().length).toBeGreaterThan(0);
     for (const line of recordedLines()) expect(JSON.parse(line).session).toMatch(/^key:alice\/[0-9a-f]{32}:codex-thread-1$/);
     expect(statSync(join(outboxDirectory, 'alice')).mode & 0o077).toBe(0);
+  });
+
+  it('a turn whose prompt is entirely <private> sends the server neither its tool output nor its reply', async () => {
+    const gateway = await startSharedGateway();
+    try {
+      await playCodexTurn(gateway, `/k/${aliceKey}/r/codex`, { session_id: 'codex-thread-2', 'x-codex-turn-metadata': '{"turn_id":"turn-1"}' }, '<private>list the client files</private>');
+      await gateway.service.serverOutbox!.drainNow();
+    } finally {
+      await gateway.stop();
+    }
+    expect(sent.map(request => request.jsonBody)).toMatchObject([{ eventType: 'session_init', payload: { prompt: '<private></private>' } }]);
+    expect(sent).toHaveLength(1);
   });
 
   it('two members naming the same session id stay apart: each key\'s events go to its own project', async () => {
