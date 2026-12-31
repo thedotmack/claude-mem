@@ -168,6 +168,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['gmicloud', 'https://api.gmi-serving.com/v1', 'deepseek-ai/DeepSeek-V4.1-Flash'],
     ['voight', 'https://gateway.voight.xyz/v1', 'qwen/qwen4-35b-a3b'],
     ['haryai', 'https://api.haryai.com/v1', 'gpt-6-luna'],
+    ['builditomi', 'https://api.builditomi.com/v1', 'arka-1.3-max'],
     ['wafer', 'https://pass.wafer.ai/v1', 'DeepSeek-V4.1-Flash'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
@@ -205,6 +206,11 @@ describe('resolveOpenAICompatConfig', () => {
 
   it('turns thinking off on HaryAI with the effort value its default model accepts', () => {
     expect(openAICompatReasoningBody(resolveOpenAICompatPreset('haryai').reasoningOff))
+      .toEqual({ reasoning_effort: 'none' });
+  });
+
+  it('turns thinking off on BuildItOmi with the effort value its default model accepts', () => {
+    expect(openAICompatReasoningBody(resolveOpenAICompatPreset('builditomi').reasoningOff))
       .toEqual({ reasoning_effort: 'none' });
   });
 
