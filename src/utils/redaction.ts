@@ -223,6 +223,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   posthog_key: (t) => t.includes('phx_'),
   aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
   azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
+  azure_sas_signature: (t) => t.includes('sig='),
   readme_key: (t) => t.includes('rdme_'),
   github_pat: (t) => t.includes('_') && PREFILTER_GITHUB_PAT.test(t),
   openai_key: (t) => t.includes('sk-'),
@@ -371,6 +372,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Hubs and IoT Hub (32 bytes). The account and endpoint around it stay readable
   // (https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string).
   { name: 'azure_connection_key', regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:AccountKey|SharedAccessKey)`)}(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])`, 'gi') },
+  // The signature of an Azure shared access signature (SAS): `sig=` in a Blob,
+  // Queue, Service Bus or Logic Apps URL is a base64 HMAC-SHA256, usually
+  // percent-encoded, and anyone holding the URL can use it. The rest of the URL
+  // stays readable (https://learn.microsoft.com/azure/storage/common/storage-sas-overview).
+  { name: 'azure_sas_signature', regex: /(?<=(?:[?&;]|\\{1,3}u0026|[ \"']|^)sig=)(?:[A-Za-z0-9+\/]|%2[BbFf]){43}(?:=|%3[Dd])/g },
   // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
   // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
   // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.

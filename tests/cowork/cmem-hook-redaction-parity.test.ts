@@ -44,6 +44,7 @@ const SAMPLES: Record<string, Sample[]> = {
     { text: 'AccountName=acme;AccountKey=' + rep('k', 86) + '==', secret: rep('k', 86) },
     { text: 'SharedAccessKey=' + rep('K', 43) + '=', secret: rep('K', 43) },
   ],
+  azure_sas_signature: [{ text: 'https://acme.blob.core.windows.net/c/f?sp=r&sig=' + rep('g', 41) + '%2B' + 'g%3D', secret: rep('g', 41) }],
   readme_key: [{ text: 'rd' + 'me_' + rep('r', 70) }],
   github_pat: [{ text: 'ghp_' + rep('G', 36) }, { text: 'ghs_1234567_eyJ' + rep('h', 33) + '.eyJ' + rep('p', 120) + '.' + rep('i', 300) }],
   openai_key: [{ text: 'sk-proj' + rep('O', 30) }],

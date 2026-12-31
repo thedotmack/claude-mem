@@ -1372,6 +1372,26 @@ text after`;
     expect(redactSensitive(storage('myAccountKey'), cfg).redacted).toBe(storage('myAccountKey'));
   });
 
+  it('redacts the signature of an Azure SAS URL and keeps the rest of it', () => {
+    const marker = "<redacted type='azure_sas_signature'/>";
+    const raw = 'aB3'.repeat(14) + '/';
+    const encoded = 'aB3'.repeat(14) + '%2F';
+    const url = 'https://acme.blob.core.windows.net/backups/db.bak?sv=2024-11-04&se=2027-01-01T00%3A00%3A00Z&sr=b&sp=r';
+    for (const signature of [`${raw}=`, `${encoded}%3D`]) {
+      for (const wrap of [
+        (value: string) => `azcopy copy "${url}&sig=${value}" .`,
+        (value: string) => `https://acme.blob.core.windows.net/c?sig=${value}&sp=r`,
+        (value: string) => `{"url":"${url}\\u0026sig=${value}"}`,
+        (value: string) => `SharedAccessSignature sr=acme.servicebus.windows.net&sig=${value}&se=1798761600&skn=send`,
+      ]) {
+        expect(redactSensitive(wrap(signature), cfg).redacted).toBe(wrap(marker));
+      }
+    }
+    for (const text of ['sig=abc123', `&sig=${'a'.repeat(43)}`, `config=${raw}=`, `design?bigsig=${raw}=`]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it('redacts ReadMe API keys, and leaves key names and placeholders alone', () => {
     const key = 'rd' + 'me_' + 'abcdefghij0123456789'.repeat(3) + 'klmnopqrst';
     const marker = "<redacted type='readme_key'/>";
@@ -2242,6 +2262,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'posthog_key', input: 'ph' + 'x_' + 'a'.repeat(47) },
     { name: 'aws_session_token', input: 'SESSIONTOKEN=' + 'A'.repeat(100) },
     { name: 'azure_connection_key', input: 'ACCOUNTKEY=' + 'a'.repeat(86) + '==;SharedAccessKey=' + 'b'.repeat(43) + '=' },
+    { name: 'azure_sas_signature', input: 'https://acme.blob.core.windows.net/c/f?sp=r&sig=' + 'a'.repeat(43) + '%3D' },
     { name: 'readme_key', input: 'rd' + 'me_' + 'a'.repeat(70) },
     { name: 'github_pat', input:'ghp_' + 'a'.repeat(36) + ' github_pat_' + 'b'.repeat(82) },
     { name: 'openai_key', input: 'sk-' + 'a'.repeat(24) },
