@@ -493,6 +493,18 @@ const projOf = id => received.find(r => r.body?.payload?.tool_use_id === id)?.bo
 check('root cwd → cmem_work_root', projOf('tu_20') === 'cmem_work_root', projOf('tu_20'));
 check('project folder → cmem_work_<slug>', projOf('tu_21') === 'cmem_work_leads-dashboard', projOf('tu_21'));
 check('generic dir (/tmp) → cmem_work_root', projOf('tu_22') === 'cmem_work_root', projOf('tu_22'));
+// folders named in other scripts: hosted ingest takes only ASCII names, so a hash keeps them apart
+const folderProjects = {};
+for (const [i, folder] of ['Мой проект', '研究员', 'Клиент 2026', 'Налоги 2026', 'налоги 2026', 'Йод', 'Йод'.normalize('NFD'), 'José', '🤖🚀'].entries()) {
+  await run('observation', { session_id: 's3', cwd: '/home/claude/work/' + folder, tool_name: 'Bash', tool_use_id: `tu_name${i}` });
+  folderProjects[folder] = projOf(`tu_name${i}`);
+}
+const named = ['Мой проект', '研究员', 'Клиент 2026', 'Налоги 2026', 'Йод'].map(folder => folderProjects[folder]);
+check('folders named in other scripts get their own projects', new Set([...named, 'cmem_work_root']).size === 6, JSON.stringify(folderProjects));
+check('…with names hosted ingest accepts', named.every(p => /^cmem_work_[a-z0-9-]+$/.test(p)), JSON.stringify(named));
+check('…that keep their ASCII part readable', /^cmem_work_2026-[0-9a-f]{8}$/.test(folderProjects['Клиент 2026']), folderProjects['Клиент 2026']);
+check('…and do not depend on case or Unicode form', folderProjects['Налоги 2026'] === folderProjects['налоги 2026'] && folderProjects['Йод'] === folderProjects['Йод'.normalize('NFD')], JSON.stringify(folderProjects));
+check('accented Latin and emoji folders keep the project they have', folderProjects['José'] === 'cmem_work_jos' && folderProjects['🤖🚀'] === 'cmem_work_root', JSON.stringify(folderProjects));
 received = [];
 await run('observation', { session_id: 's3', cwd: '/home/claude', tool_name: 'Bash', tool_use_id: 'tu_23' }, { CMEM_PROJECT: 'my-explicit' });
 check('project is NOT a setting — env override ignored', received[0]?.body.project === 'cmem_work_root', received[0]?.body.project);
