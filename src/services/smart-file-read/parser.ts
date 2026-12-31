@@ -2458,7 +2458,6 @@ export function formatAvailableSymbols(file: FoldedFile, missedName: string): st
   return available.join("\n");
 }
 
-/** Query relevance shared by smart_search and the unfold hints: exact 10, substring 5, in-order subsequence 1, per part. */
 /** Why an outline is empty, so the caller knows whether reading the file will help. */
 export function explainNoSymbols(file: FoldedFile, content: string, shownPath: string): string {
   if (!content.trim()) return `${shownPath} is empty.`;
@@ -2469,6 +2468,7 @@ export function explainNoSymbols(file: FoldedFile, content: string, shownPath: s
     + 'Top-level statements and plain values are not listed; read the file instead.';
 }
 
+/** Query relevance shared by smart_search and the unfold hints: exact 10, substring 5, in-order subsequence 1, per part. */
 export function matchScore(text: string, queryParts: string[]): number {
   let score = 0;
   for (const part of queryParts) {
