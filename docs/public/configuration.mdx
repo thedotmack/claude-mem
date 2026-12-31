@@ -1054,6 +1054,12 @@ Claude-mem can automatically generate `CLAUDE.md` files in your project folders 
 
 TeamBrain also writes `CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE` (default `[]`): a JSON list of folders whose sessions start without the team brief.
 
+### Root AGENTS.md
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED` | `false` | `true` keeps a list of the project's recent memories in `AGENTS.md` at the root of its git checkout, refreshed whenever a memory is saved. It lists the same memories session start would, so notes marked private stay out, and only the part inside the `<claude-mem-context>` tags changes. If you commit `AGENTS.md`, the titles go with it. |
+
 ## Grok Bot live INDEX
 
 The worker writes a growing observation INDEX into each Grok Bot seat’s Memory mid-attach file (`agents/<uuid>/memory/log/zz-claude-mem-inject.md`). See [Grok Bot Integration](/grok-bot).
