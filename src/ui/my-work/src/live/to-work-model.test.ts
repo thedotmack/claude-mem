@@ -665,6 +665,16 @@ test('recorded observations without work-state items do not claim no agent work 
   assert.deepEqual(model.requests[0].next, { who: 'bot', missing: 'not-recorded' })
 })
 
+test('a request keeps both sides of comparisons in its activity while stripping markup', () => {
+  const at = Date.parse('2026-10-21T12:00:00Z')
+  const activity: WorkViewHumanRequest['activity'] = [{
+    id: 'work-state-7', kind: 'work-state', title: 'Retry if errors < 5 and latency > 50 ms',
+    detail: '<strong>Skip</strong> if x<min && y>max, or count<=2', atEpoch: at, url: '/api/work-view/evidence/work-state/7',
+  }]
+  const [request] = toWorkModel(snapshotWith([{ ...syntheticRequest(), activity }]), at).requests
+  assert.equal(request.granular[0].text, 'Retry if errors < 5 and latency > 50 ms: Skip if x<min && y>max, or count<=2')
+})
+
 test('a request names the conversation its newest record was written in, read before records with no words are left out (design pass Phase 9)', () => {
   const at = Date.parse('2026-10-21T12:00:00Z')
   const key = (id: string) => JSON.stringify(['conversation', 'claude', id])
