@@ -113,7 +113,7 @@ describe('buildObservationPrompt', () => {
     expect(prompt).toContain('"approved_at": "2026-06-01T10:01:00Z"');
     expect(prompt).toContain('"approved_by": "qa-7"');
     expect(prompt).toContain('isolated fixtures');
-    expect(prompt).toContain('Record each new explicit approval separately');
+    expect(prompt).not.toContain('each distinct, explicit approval in its own <observation>');
   });
 
   it('explains redacted markers in summary prompts', () => {
