@@ -75,7 +75,8 @@ export interface ObservationFileEvidence {
 }
 
 const READ_TOOL_NAMES = new Set(['Read', 'read_file', 'view_file']);
-const WRITE_TOOL_NAMES = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'write_file', 'edit_file']);
+// Lowercase `edit` is Qwen Code's tool id.
+const WRITE_TOOL_NAMES = new Set(['Edit', 'edit', 'MultiEdit', 'Write', 'NotebookEdit', 'write_file', 'edit_file']);
 const PATCH_TOOL_NAMES = new Set(['apply_patch']);
 
 export function extractObservationFileEvidence(messages: ReadonlyArray<ObservationFileEvidenceMessage>): ObservationFileEvidence {
