@@ -40,6 +40,12 @@ describe('Codex Stop live fallback', () => {
     expect(await stop(lines, 'T')).toMatchObject([{ lastAssistantMessage: 'done', observedModel: 'host-A' }]);
   });
 
+  it('keeps the reply to a reminder-only prompt', async () => {
+    const prompt = '<system-reminder>image attached</system-reminder>';
+    expect(await stop([start('live'), user(prompt), answer('A cat.')], 'live'))
+      .toMatchObject([{ lastAssistantMessage: 'A cat.' }]);
+  });
+
   it('keeps the inline answer without borrowing a model from a different turn', async () => {
     const actual = await stop(lines, 'other', 'inline');
     expect(actual).toMatchObject([{ lastAssistantMessage: 'inline', observedModel: undefined }]);

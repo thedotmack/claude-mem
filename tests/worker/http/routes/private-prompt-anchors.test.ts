@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
+import { MEDIA_PROMPT_PLACEHOLDER } from '../../../../src/services/sqlite/prompt-storage.js';
 import { SessionRoutes } from '../../../../src/services/worker/http/routes/SessionRoutes.js';
 import { SessionManager } from '../../../../src/services/worker/SessionManager.js';
 import { setIngestContext } from '../../../../src/services/worker/http/shared.js';
@@ -57,7 +58,7 @@ async function createFixture(contentSessionId: string) {
     cwd: dir, tool_use_id: toolUseId, ...body,
   });
   return {
-    store, post, init, observe,
+    store, manager, post, init, observe,
     close: async () => {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       store.close(); rmSync(dir, { recursive: true, force: true });
@@ -66,7 +67,58 @@ async function createFixture(contentSessionId: string) {
 }
 
 describe('private prompt turn anchors (v77)', () => {
-  it('a tool use during a private turn is suppressed and the drain never sees the turn', async () => {
+  it.each([
+    ['a system reminder', '<system-reminder>image attached</system-reminder>', MEDIA_PROMPT_PLACEHOLDER],
+    ['injected context', '  <claude-mem-context>history</claude-mem-context>\n', MEDIA_PROMPT_PLACEHOLDER],
+    ['several system blocks', '<system-reminder>one</system-reminder>\n<system-instruction>two</system-instruction>', MEDIA_PROMPT_PLACEHOLDER],
+    ['an empty prompt', '', MEDIA_PROMPT_PLACEHOLDER],
+    ['whitespace', '  \n\t ', MEDIA_PROMPT_PLACEHOLDER],
+    ['partly private text', '<private>secret</private> visible text', 'visible text'],
+  ])('records the prompt and allows tool uses and summaries for %s', async (_, prompt, expected) => {
+    const fixture = await createFixture('public-turn');
+    try {
+      const { store, manager, init, observe, post } = fixture;
+      const { body } = await init({ prompt });
+      expect(body).toMatchObject({ status: 'initialized', skipped: false, promptNumber: 1 });
+      expect(store.getSessionById(body.sessionDbId)?.user_prompt).toBe(expected);
+      expect(store.getUserPrompt('public-turn', 1, body.sessionDbId)).toBe(expected);
+      expect(manager.getSession(body.sessionDbId)?.userPrompt).toBe(expected);
+      expect(store.hasPrivatePromptTurnAfter(body.sessionDbId, 0)).toBe(false);
+
+      expect((await observe('public-tool')).body).toEqual({ status: 'queued' });
+      expect(store.db.query('SELECT tool_use_id, prompt_number FROM tool_uses').all())
+        .toEqual([{ tool_use_id: 'public-tool', prompt_number: 1 }]);
+      const summary = await post('summarize', {
+        contentSessionId: 'public-turn', platformSource: 'hermes', last_assistant_message: 'Done.', enqueuedAtEpochMs: Date.now(),
+      });
+      expect(summary.body).toEqual({ status: 'queued' });
+      expect(manager.getMessageBuffer().getMessagesByIds(body.sessionDbId, [1, 2])).toMatchObject([
+        { type: 'observation', userRequest: expected, prompt_number: 1 },
+        { type: 'summarize', userRequest: expected, prompt_number: 1 },
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it('recognizes a native retry of a reminder-only turn sent without the reminder', async () => {
+    const fixture = await createFixture('media-retry');
+    try {
+      const nativePromptId = 'image-1';
+      const first = await fixture.init({ nativePromptId, prompt: '<system-reminder>image</system-reminder>' });
+      expect(first.body).toMatchObject({ skipped: false, promptNumber: 1 });
+      const retry = await fixture.init({ nativePromptId, prompt: '' });
+      expect(retry.body).toMatchObject({ skipped: true, reason: 'duplicate', promptNumber: 1 });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it.each([
+    '  <private>hidden work</private>\n',
+    '<system-reminder>notice</system-reminder> <private>secret</private>',
+    '<claude-mem-context>history</claude-mem-context><PRIVATE note="hidden"></PRIVATE>',
+  ])('suppresses tool uses and saves only a private anchor for %s', async (prompt) => {
     const fixture = await createFixture('anchor-suppress');
     const at = Date.now();
     const clock = spyOn(Date, 'now').mockReturnValue(at);
@@ -76,9 +128,8 @@ describe('private prompt turn anchors (v77)', () => {
       expect(publicOne.body.skipped).toBe(false);
 
       clock.mockReturnValue(at + 10);
-      const privateTurn = await init({ prompt: '<private>hidden work</private>', eventOccurredAtEpochMs: at + 10 });
-      expect(privateTurn.body.reason).toBe('private');
-      expect(privateTurn.body.promptNumber).toBe(2);
+      const privateTurn = await init({ prompt, eventOccurredAtEpochMs: at + 10 });
+      expect(privateTurn.body).toMatchObject({ skipped: true, reason: 'private', promptNumber: 2 });
       // No user_prompts row: the drain, /api/prompts and My Work never see it.
       expect(store.db.query('SELECT COUNT(*) AS n FROM user_prompts WHERE session_db_id = ?').get(publicOne.body.sessionDbId))
         .toEqual({ n: 1 });
@@ -90,6 +141,7 @@ describe('private prompt turn anchors (v77)', () => {
       const during = await observe('during-private', { enqueuedAtEpochMs: at + 15 });
       expect(during.status).toBe(200);
       expect(during.body).toMatchObject({ status: 'skipped', reason: 'private' });
+      expect(store.db.query('SELECT COUNT(*) AS n FROM tool_uses').get()).toEqual({ n: 0 });
       expect(store.db.query('SELECT COUNT(*) AS n FROM observations').get()).toEqual({ n: 0 });
 
       // The next legacy turn is numbered after the anchor.
