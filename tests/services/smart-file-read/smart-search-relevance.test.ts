@@ -45,3 +45,20 @@ test('breaks equal relevance by qualified identity so the named owner keeps its 
   expect(result.matchingSymbols.map(s => s.symbolName)).toEqual(['Beta', 'Beta.run']);
  } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 120000);
+
+test('keeps an exact snake_case method ahead of a longer name at the result limit', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'cm-score-exact-'));
+ try {
+  const source = `class Client:
+    def fetch_users(self):
+        return [1, 2]
+
+    def fetch_user(self):
+        return 1
+`;
+  writeFileSync(join(dir, 'users.py'), source);
+  const result = await searchCodebase(dir, 'fetch_user', { maxResults: 1 });
+  expect(result.matchingSymbols.map(s => s.symbolName)).toEqual(['Client.fetch_user']);
+  expect(unfoldSymbol(source, 'users.py', result.matchingSymbols[0].symbolName)).toContain('return 1');
+ } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 120000);
