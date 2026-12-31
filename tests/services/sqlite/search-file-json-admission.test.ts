@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { replaceObservationFileIndex } from '../../../src/services/sqlite/observations/files.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 
 let store: SessionStore;
@@ -23,6 +24,7 @@ it('searches valid files despite an invalid neighboring JSON column', () => {
 it('does not mistake an object property for a recorded file', () => {
   const { id, search } = setup();
   store.db.run('UPDATE observations SET files_read = ? WHERE id = ?', ['{"message":"src/wanted.ts"}', id]);
+  replaceObservationFileIndex(store.db, id, '{"message":"src/wanted.ts"}', '[]');
   expect(search.findByFile('wanted.ts', { project: 'project' }).observations).toEqual([]);
 });
 it('keeps direct children after non-string entries in a file array', () => {

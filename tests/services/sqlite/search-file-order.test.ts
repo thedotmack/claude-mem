@@ -1,5 +1,6 @@
 import { afterEach, expect, it, spyOn } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { replaceObservationFileIndex } from '../../../src/services/sqlite/observations/files.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
@@ -53,6 +54,7 @@ it.each([false, true])('ranks file matches by ID and hydrates only the requested
   const third = seed(3000);
   const nested = seed(4000);
   store.db.run('UPDATE observations SET files_read = ? WHERE id = ?', ['["src/nested/file.ts"]', nested.observation]);
+  replaceObservationFileIndex(store.db, nested.observation, '["src/nested/file.ts"]', '[]');
   const vectors = fixedVectorSearch(rankedHits('observation', [nested.observation, first.observation, third.observation]));
   const orchestrator = new SearchOrchestrator(search, store, vectors);
   const prepare = spyOn(store.db, 'prepare');
