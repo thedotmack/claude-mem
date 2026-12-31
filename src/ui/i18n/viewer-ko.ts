@@ -195,6 +195,7 @@ export const viewerKo: Record<string, string> = {
   'Star on GitHub': 'GitHub에서 스타 누르기',
   'Theme': '테마',
   'Copy id #{id}': 'ID #{id} 복사',
+  'Copy link': '링크 복사',
   'Copy text': '텍스트 복사',
   'Open session': '세션 열기',
   'Choose a project': '프로젝트 선택',

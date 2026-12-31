@@ -29,6 +29,8 @@ interface SessionDetailPageProps {
   loadError?: string | null;
   canRetry?: boolean;
   offsetCapReachedAt?: number | null;
+  /** The worker searches the whole memory (Feed). */
+  supportsSearch?: boolean;
   onLoadMore: () => void;
   onDeleted: (itemType: DeletableItemType, id: number) => void;
   /** The rows' deletes, kept by the page above this one so a refusal outlives the view. */
@@ -75,7 +77,7 @@ function timeSpan(
  */
 export function SessionDetailPage({
   notices, session, catalogEntry = null, items, isLoading, hasMore, loadError, canRetry,
-  offsetCapReachedAt, onLoadMore, onDeleted, deletes: pageDeletes, onBack,
+  offsetCapReachedAt, supportsSearch, onLoadMore, onDeleted, deletes: pageDeletes, onBack,
 }: SessionDetailPageProps) {
   const { t, locale } = useI18n();
   const [query, setQuery] = useState('');
@@ -185,6 +187,7 @@ export function SessionDetailPage({
       query={query}
       showProject={false}
       showLoadedCount={false}
+      supportsSearch={supportsSearch}
       onLoadMore={onLoadMore}
       onDeleted={onDeleted}
       deletes={deletes}

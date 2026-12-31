@@ -195,6 +195,7 @@ export const viewerJa: Record<string, string> = {
   'Star on GitHub': 'GitHub でスターを付ける',
   'Theme': 'テーマ',
   'Copy id #{id}': 'ID #{id} をコピー',
+  'Copy link': 'リンクをコピー',
   'Copy text': 'テキストをコピー',
   'Open session': 'セッションを開く',
   'Choose a project': 'プロジェクトを選択',

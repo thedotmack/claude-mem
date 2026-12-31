@@ -49,7 +49,7 @@ import {
   type SessionRef,
   type SessionScopedRow,
 } from './utils/sessions';
-import { parseViewRoute, sessionHash, sessionsHash, tabOfRoute, timelineHash, type ViewRoute } from './utils/memory-route';
+import { openRecordKey, parseViewRoute, sessionHash, sessionsHash, tabOfRoute, timelineHash, type ViewRoute } from './utils/memory-route';
 
 /** What the feed shows: the project timeline, or one session's rows. */
 interface FeedScope {
@@ -309,9 +309,20 @@ export function App() {
   useLayoutEffect(() => { runResyncRef.current = runDataRefresh; });
 
   useEffect(() => {
-    const onHashChange = () => setRoute(parseAppRoute(window.location.hash));
+    const onHashChange = () => {
+      const next = parseAppRoute(window.location.hash);
+      // A link to one record finds it whatever this page was filtered by before. Set with the route, in one render, so
+      // the address is not first written back without the record.
+      if (next.view === 'timeline' && openRecordKey()) {
+        clearTimelineFilters();
+        setCurrentFilter('');
+        setTimelineQuery(next.find ?? '');
+      }
+      setRoute(next);
+    };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // A link to `#/?find=<words>` (or Back to one) puts its words in the find box; `#/` alone keeps what was typed.
@@ -740,6 +751,7 @@ export function App() {
         loadError={feedLoadError ? t(feedLoadError) : null}
         canRetry={feedCanRetry}
         offsetCapReachedAt={feedOffsetCapReachedAt}
+        supportsSearch={supportsMemorySearch}
         onLoadMore={handleLoadMore}
         onDeleted={removeDeletedItem}
         deletes={feedDeletes}
