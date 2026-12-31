@@ -30,6 +30,8 @@ import urllib.request
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 PLATFORM_SOURCE = "hermes"
+# The names other agents use for these tools. The worker matches CLAUDE_MEM_SKIP_TOOLS against both.
+_COMMON_TOOL_NAMES = {"terminal": "bash", "read_file": "read", "write_file": "write", "patch": "edit"}
 _PREFIXES = ("CLAUDE_MEM_",)
 MAX_TOOL_RESPONSE = 1000
 WRITE_TIMEOUT_S = 5.0
@@ -313,6 +315,9 @@ class Config:
         self.skip_tools = {t.strip().lower() for t in skip_tools.split(",") if t.strip()}
         # Likewise CLAUDE_MEM_OBSERVER_ENABLED: when off, the server gets no event and no session end.
         self.capture_enabled = capture_enabled
+
+    def skips_tool(self, tool_name: str) -> bool:
+        return tool_name.lower() in self.skip_tools or _COMMON_TOOL_NAMES.get(tool_name) in self.skip_tools
 
     @property
     def server(self) -> bool:
@@ -660,7 +665,7 @@ class ClaudeMemClient:
             return
         try:
             if self.config.server:
-                if not self.config.capture_enabled or tool_name.lower() in self.config.skip_tools:
+                if not self.config.capture_enabled or self.config.skips_tool(tool_name):
                     return
                 payload: Dict[str, Any] = {
                     "tool_name": tool_name, "tool_input": tool_input, "tool_response": tool_response,
