@@ -2598,10 +2598,29 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     return null;
   };
 
+  // A C++ class declares `void draw();` and the file can define `Widget::draw`
+  // further down. The outline lists both, and each unfolds by the name listed there;
+  // a shorter name means the code, so there the definition comes first.
+  const findCppDefinition = (declaration: CodeSymbol): CodeSymbol | undefined => {
+    const listed: Array<[CodeSymbol, string]> = [];
+    const list = (symbols: CodeSymbol[], parent?: string): void => {
+      for (const sym of symbols) {
+        const name = qualifySymbolName(sym.name, parent, file.language, sym.kind);
+        listed.push([sym, name]);
+        if (sym.children) list(sym.children, name);
+      }
+    };
+    list(file.symbols);
+    const declared = listed.find(([sym]) => sym === declaration)?.[1];
+    if (declared === symbolName) return undefined;
+    return listed.find(([sym, name]) => name.replaceAll("::", ".") === declared?.replaceAll("::", ".")
+      && sym.kind === "function" && !sym.signature.endsWith(";"))?.[0];
+  };
+
   // Go methods are named with their receiver (`Local.Reset`), so a bare method
   // name still unfolds the first method with that leaf, as in other languages.
   const scopePath = symbolName.includes("::") ? symbolName.replaceAll("::", ".") : undefined;
-  const symbol = findSymbol(file.symbols, true) ?? findSymbol(file.symbols, false)
+  let symbol = findSymbol(file.symbols, true) ?? findSymbol(file.symbols, false)
     // An overloaded member by its bare name, its owner as listed: `Color.mix` is
     // the class's and `object Color.mix` the companion's, whichever comes first.
     ?? findSymbol(file.symbols, true, undefined, "member")
@@ -2617,6 +2636,7 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     ?? (scopePath ? findSymbol(file.symbols, true, undefined, false, scopePath) ?? findSymbol(file.symbols, true, undefined, true, scopePath) : null)
     ?? findNestedOwner(file.symbols);
   if (!symbol) return null;
+  if (file.language === "cpp" && symbol.signature.endsWith(";")) symbol = findCppDefinition(symbol) ?? symbol;
 
   const lines = content.split("\n");
 
