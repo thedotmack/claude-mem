@@ -351,6 +351,7 @@ export function App() {
     setTimelineKinds(new Set(kinds));
     setSearchDates({ start, end });
     setSearchToolErrorsOnly(toolErrors);
+    setSearchSubject(null);
   }, [route]);
 
   // The address says what the find box and the filters hold: each change replaces the timeline's address, never adding a history
