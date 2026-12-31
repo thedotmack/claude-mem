@@ -16,13 +16,14 @@ test('only lockfile and generated diff sections are omitted, keeping paths and c
   for (const name of [
     'package-lock.json', 'bun.lock', 'bun.lockb', 'pnpm-lock.yaml', 'yarn.lock', 'Cargo.lock',
     'poetry.lock', 'uv.lock', 'Gemfile.lock', 'composer.lock', 'go.sum', 'file.min.js',
-    'style.min.css', 'app.js.map', 'dist/app.js', 'build/app.js',
+    'style.min.css', 'app.js.map',
   ]) {
     const path = 'my project/' + name;
     expect(outcome(src + diff(path) + src)).toBe(
       src + `[omitted diff for lockfile/generated file: ${path} (~7 lines)]\n` + src);
   }
-  for (const path of ['src/build.ts', 'build/app.ts', 'src/undist/app.js', 'my-yarn.lock', 'go.sum.md']) {
+  for (const path of ['build/notarize.js', 'build/app.js', 'dist/app.js',
+    'src/build.ts', 'build/app.ts', 'src/undist/app.js', 'my-yarn.lock', 'go.sum.md']) {
     expect(outcome(diff(path))).toBe(diff(path));
   }
 });
@@ -50,12 +51,25 @@ test('collapses only consecutive runs of at least four lines or frames', () => {
 });
 
 test('retains exact head and tail lengths with a count adjusted at surrogate boundaries', () => {
-  const text = 'a'.repeat(7199) + '😀' + 'c'.repeat(2000) + '😄' + 'z'.repeat(3599);
-  const expected = 'a'.repeat(7199) + '\n[... elided 2004 chars from middle ...]\n' + 'z'.repeat(3599);
+  const text = 'a'.repeat(9599) + '😀' + 'c'.repeat(2000) + '😄' + 'z'.repeat(4799);
+  const expected = 'a'.repeat(9599) + '\n[... elided 2004 chars from middle ...]\n' + 'z'.repeat(4799);
   expect(outcome(text)).toBe(expected);
   const streams = { stdout: text, stderr: text, exitCode: 23, body: text };
   expect(outcome(JSON.stringify(streams))).toEqual({ ...streams, stdout: expected, stderr: expected });
-  expect(outcome('x'.repeat(12000))).toBe('x'.repeat(12000));
+});
+
+test('keeps the full prompt allowance and honors smaller and larger caller limits', () => {
+  for (const size of [13_000, 16_000]) {
+    const text = 'x'.repeat(size);
+    expect(outcome(text)).toBe(text);
+  }
+  for (const maxOutputChars of [12_000, 20_000]) {
+    const head = 'a'.repeat(maxOutputChars * 0.6);
+    const tail = 'z'.repeat(maxOutputChars * 0.3);
+    const toolOutput = head + 'b'.repeat(3000) + tail;
+    expect(sanitizeObservationFields({ toolInput: {}, toolOutput }, { maxOutputChars }).toolOutput)
+      .toBe(head + '\n[... elided 3000 chars from middle ...]\n' + tail);
+  }
 });
 
 test('Read and Edit lockfile summaries preserve metadata and leave capture intact', () => {

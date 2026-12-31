@@ -47,6 +47,8 @@ beforeEach(() => {
   upstream.state.brief = {};
   upstream.state.rejectedTeamId = undefined;
   upstream.state.search = {};
+  upstream.state.accessRequests = {};
+  upstream.state.accessRequestSave = {};
   upstream.state.board = {};
   upstream.state.memories = {};
   upstream.state.status = null;
@@ -686,5 +688,40 @@ describe('TeamBrain routes refuse other localhost pages', () => {
       expect(response.status).toBe(200);
       expect((await response.json()).configured).toBe(true);
     }
+  });
+});
+
+describe('TeamBrain access requests', () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const list = () => fetch(`${workerUrl}/api/teambrain/requests`);
+  const answer = (body: unknown, headers: Record<string, string> = {}) => fetch(`${workerUrl}/api/teambrain/requests/answer`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+  it('lists what waits on this person in plain text', async () => {
+    expect(await (await list()).text()).toBe('No TeamBrain access requests are waiting on you.');
+    upstream.state.accessRequests = { body: { requests: [
+      { id, asked_by: 'AJ', for: 'shawn', thing: 'the claude mem pro repo', chat: 'AGI IRL', project: null, raised_at: '2026-12-30T22:50:00.000Z' },
+      { id: 'not-an-id', asked_by: 'x', for: 'y', thing: 'z' }] } };
+    const text = await (await list()).text();
+    expect(text).toContain(`- AJ asked for the claude mem pro repo, for shawn (chat: AGI IRL) [id ${id}]`);
+    expect(text).not.toContain('not-an-id');
+  });
+
+  it('records an answer, and says that it only records it', async () => {
+    const response = await answer({ id, outcome: 'declined' });
+    expect(await response.text()).toBe('Closed: declined. This only records the answer.');
+    expect(upstream.requestsTo('/api/teambrain/cli/requests')[0].body).toEqual({ action: 'answer', id, state: 'declined' });
+    upstream.state.accessRequestSave = { status: 404, body: { error: 'There is no open request with that id for you.', code: 'not_open' } };
+    expect((await answer({ id, outcome: 'given' })).status).toBe(404);
+  });
+
+  it('takes no other answer, no other page and no install without a team', async () => {
+    expect((await answer({ id, outcome: 'waiting' })).status).toBe(400);
+    expect((await answer({ id: 'x', outcome: 'given' })).status).toBe(400);
+    expect((await answer({ id, outcome: 'given' }, { origin: 'http://localhost:9' })).status).toBe(403);
+    expect((await fetch(`${workerUrl}/api/teambrain/requests`, { headers: { origin: 'http://localhost:9' } })).status).toBe(403);
+    settings = {};
+    expect((await list()).status).toBe(409);
+    expect(upstream.requests).toEqual([]);
   });
 });

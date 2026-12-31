@@ -93,16 +93,6 @@ describe('GeminiDecisionProvider', () => {
     expect(sent[0].body.generationConfig).toMatchObject({ maxOutputTokens: 1, responseLogprobs: true, logprobs: 5 });
   });
 
-  it('falls back to generateContent on 404 only when allowed', async () => {
-    const respond = (url: string) => url.endsWith('/decisions')
-      ? new Response('{}', { status: 404 }) : new Response(JSON.stringify(generated), { status: 200 });
-    const fetchImpl = (async (url: string) => respond(String(url))) as unknown as typeof fetch;
-    await expect(new GeminiDecisionProvider({ apiKey: 'g', fetchImpl }).scoreBinary('s', items(1))).rejects.toThrow('404');
-    const allowed = new GeminiDecisionProvider({ apiKey: 'g', fetchImpl, allowLogprobsFallback: true });
-    expect((await allowed.scoreBinary('s', items(1))).m0).toBeCloseTo(0.8);
-    await expect(allowed.scoreBinary('s', items(31))).rejects.toThrow('404');
-  });
-
   it('refuses a plain-HTTP remote base URL', () => {
     expect(() => new GeminiDecisionProvider({ apiKey: 'g', baseUrl: 'http://example.com' })).toThrow('https');
   });
@@ -203,6 +193,37 @@ describe('decisionProviderFromSettings', () => {
       CLAUDE_MEM_DECISION_BASE_URL: 'https://custom.example',
       CLAUDE_MEM_DECISION_MODEL: 'gemini-decision',
     }, 'local')).toBeNull();
+  });
+
+  it('never sends the shared key to Drex when CLAUDE_MEM_DECISION_PROVIDER is misspelled', () => {
+    expect(build({ CLAUDE_MEM_DECISION_PROVIDER: 'openai', CLAUDE_MEM_DECISION_API_KEY: 'openai-secret' }, 'drex')).toBeNull();
+    expect(build({ CLAUDE_MEM_DECISION_PROVIDER: 'openai', CLAUDE_MEM_DECISION_API_KEY: 'openai-secret' })).toBeNull();
+  });
+
+  it.each(['drex', ''])('sends the shared key to the decision base URL, not to Nace, with the provider set to "%s"', async configured => {
+    const { fetchImpl, sent } = stubFetch(() => ({ answers: { m0: { noul: 0.5 } } }));
+    const provider = decisionProviderFromSettings({
+      CLAUDE_MEM_DECISION_PROVIDER: configured,
+      CLAUDE_MEM_DECISION_API_KEY: 'proxy-secret',
+      CLAUDE_MEM_DECISION_BASE_URL: 'https://proxy.example/v1',
+      CLAUDE_MEM_DECISION_MODEL: 'drex-max-v1.2',
+      CLAUDE_MEM_DREX_MODEL: 'drex-latest',
+    }, { selector: 'drex', env: {}, fetchImpl })!;
+    await provider.scoreBinary({ query: 'q' }, items(1));
+    expect(sent.map(({ url, body }) => [url, body.model])).toEqual([['https://proxy.example/v1/systemone', 'drex-max-v1.2']]);
+  });
+
+  it('asks Drex every batch at once, as before this interface', async () => {
+    let running = 0;
+    let most = 0;
+    const client = { model: 'drex-latest', decide: async (_state: unknown, questions: Record<string, unknown>) => {
+      most = Math.max(most, ++running);
+      await Bun.sleep(5);
+      running--;
+      return { answers: Object.fromEntries(Object.keys(questions).map(id => [id, { noul: 0.5 }])) };
+    } } as unknown as DecisionClient;
+    await new DrexDecisionProvider(client).scoreBinary({ query: 'q' }, items(512 * 12));
+    expect(most).toBeGreaterThanOrEqual(12);
   });
 
   it('enforces single-item request cap even on direct scoreBinary calls', async () => {

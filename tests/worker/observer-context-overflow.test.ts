@@ -481,3 +481,94 @@ describe('a 16k-window model (the #3868 field report)', () => {
     expect(10_000).toBeLessThan(OBS_PROMPT_FIELD_MAX_CHARS);
   });
 });
+
+// LM Studio 0.4.21 answers an over-window streamed request with a 200 and one
+// SSE error event (lmstudio-ai/lmstudio-bug-tracker#2322).
+const LM_STUDIO_CONTEXT_MESSAGE = 'Input does not fit in context length. The input has 31430 tokens, but the context length only supports 30000 tokens.';
+const LM_STUDIO_CONTEXT_ERROR = { error: { message: LM_STUDIO_CONTEXT_MESSAGE }, message: LM_STUDIO_CONTEXT_MESSAGE };
+
+describe('LM Studio context-length refusals classify as context_overflow', () => {
+  const cause = new Error('upstream refused');
+  const classifiers = [['openai-compatible', classifyOpenAICompatError], ['OpenRouter', classifyOpenRouterError]] as const;
+
+  for (const [provider, classify] of classifiers) {
+    for (const message of [
+      LM_STUDIO_CONTEXT_MESSAGE,
+      'The number of tokens to keep from the initial prompt is greater than the context length (n_keep: 8485 >= n_ctx: 8192). Try to load the model with a larger context length, or provide a shorter input.',
+      'Trying to keep the first 15857 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough.',
+    ]) {
+      it(`${provider}: "${message.slice(0, 40)}…" streamed (200) or not (400)`, () => {
+        expect(classify({ status: 200, bodyText: JSON.stringify({ error: { message } }), cause }).kind).toBe('context_overflow');
+        expect(classify({ status: 400, bodyText: JSON.stringify({ error: `<LM Studio error> ${message}` }), cause }).kind).toBe('context_overflow');
+      });
+    }
+
+    it(`${provider}: another error inside a 200 is not an overflow`, () => {
+      const bodyText = JSON.stringify({ error: { message: 'Failed to load model "local-model".' } });
+      expect(classify({ status: 200, bodyText, cause }).kind).toBe('unrecoverable');
+    });
+
+    it(`${provider}: a token throttle inside a 200 is not an overflow`, () => {
+      const bodyText = JSON.stringify({ error: { message: 'Too many tokens, please wait before trying again.', code: 'rate_limit_exceeded' } });
+      expect(classify({ status: 200, bodyText, cause }).kind).not.toBe('context_overflow');
+    });
+  }
+});
+
+describe('an LM Studio context-length refusal inside a 200 stream recycles the generation', () => {
+  function answerLikeLmStudio() {
+    return spyOn(globalThis, 'fetch').mockImplementation((async () => new Response(
+      `event: error\ndata: ${JSON.stringify(LM_STUDIO_CONTEXT_ERROR)}\n\n`,
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+    )) as unknown as typeof fetch);
+  }
+
+  it('through OpenAICompatProvider with the lmstudio preset', async () => {
+    class TestOpenAICompatProvider extends OpenAICompatProvider {
+      protected getConfig() {
+        return {
+          apiKey: '',
+          apiKeys: [],
+          model: 'local-model',
+          apiUrl: 'http://localhost:1234/v1/chat/completions',
+          preset: resolveOpenAICompatPreset('lmstudio'),
+          requiresApiKey: false,
+        };
+      }
+    }
+    const fetchSpy = answerLikeLmStudio();
+    try {
+      const session = makeSession();
+      const queue = makeQueue(session, [observation(0, 500)]);
+
+      await new TestOpenAICompatProvider({} as never, queue as never).startSession(session);
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(session.abortReason).toBe('overflow:recycle');
+      expect(queue.pending).toHaveLength(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('through OpenRouterProvider with an LM Studio base URL', async () => {
+    class TestOpenRouterProvider extends OpenRouterProvider {
+      protected getConfig() {
+        return { apiKey: 'test-key', model: 'test/model', fallbackModels: [], apiUrl: 'http://localhost:1234/v1/chat/completions' };
+      }
+    }
+    const fetchSpy = answerLikeLmStudio();
+    try {
+      const session = makeSession();
+      const queue = makeQueue(session, [observation(0, 500)]);
+
+      await new TestOpenRouterProvider({} as never, queue as never).startSession(session);
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(session.abortReason).toBe('overflow:recycle');
+      expect(queue.pending).toHaveLength(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});

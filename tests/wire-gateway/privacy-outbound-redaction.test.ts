@@ -116,6 +116,72 @@ describe('masking (magpie TestMask, secrets only)', () => {
   });
 });
 
+describe('secrets in colored terminal output', () => {
+  const highlighted = `\x1b[01;31m\x1b[Kghp_\x1b[m\x1b[K${ghToken.slice(4)}`;
+
+  it('gives a colored key the placeholder of the plain one, and leaves the codes around it', () => {
+    const placeholder = placeholders.maskText(ghToken).text;
+    expect(placeholders.maskText(`\x1b[32m${ghToken}\x1b[0m end`).text).toBe(`\x1b[32m${placeholder}\x1b[0m end`);
+  });
+
+  it('puts a key with codes inside back byte for byte, in text, tool input and JSON-encoded arguments', () => {
+    const output = `a.env:\x1b[32m${ghToken}\x1b[0m\na.env:${highlighted}\nDB_\x1b[31mPASS\x1b[mWORD=hunter2\x1b[Kabc1`;
+    const bodies: Record<string, string> = {
+      text: JSON.stringify({ messages: [{ role: 'user', content: output }] }),
+      'JSON in text': JSON.stringify({ messages: [{ role: 'user', content: JSON.stringify({ stdout: output }) }] }),
+      'tool input': JSON.stringify({ messages: [{ role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'sh', input: { cmd: output } }] }] }),
+      arguments: JSON.stringify({ input: [{ type: 'function_call', call_id: 'call_1', name: 'sh', arguments: JSON.stringify({ cmd: output }) }] }),
+      'not JSON': output,
+    };
+    for (const [name, body] of Object.entries(bodies)) {
+      const masked = maskJson(body);
+      for (const part of [ghToken.slice(4), 'hunter2', 'abc1']) expect({ name, part, leaked: unmarked(masked.text).includes(part) }).toEqual({ name, part, leaked: false });
+      expect({ name, maskedCount: masked.maskedCount }).toEqual({ name, maskedCount: 3 });
+      expect(placeholders.restoreJsonText(masked.text)).toBe(body);
+    }
+  });
+
+  it('knows a value masked before in color, and one first seen in color without it', () => {
+    placeholders.maskText('DB_PASSWORD=hunter2hunter2x9');
+    for (const text of ['it was \x1b[32mhunter2hunter2x9\x1b[0m', 'it was hunter2\x1b[Khunter2x9']) {
+      const masked = placeholders.maskText(text);
+      expect(masked.maskedCount).toBe(1);
+      expect(unmarked(masked.text)).not.toContain('hunter2');
+      expect(placeholders.restore(masked.text, false)).toBe(text);
+    }
+    placeholders.maskText('API_TOKEN=\x1b[32mqwer\x1b[m1234asdf API_TOKEN=zxcv5678asdf\x1b[mnext');
+    for (const text of ['it was qwer1234asdf', 'it was zxcv5678asdf']) expect(unmarked(placeholders.maskText(text).text)).toBe('it was ');
+  });
+
+  it('masks a whole known key in a sealed block when a code in the same request cut that key in two', () => {
+    const key = 'sk-ant-AAAA1111BBBB2222CCCC3333';
+    const placeholder = placeholders.maskText(key).text;
+    const body = (content: string, thinking: string) => JSON.stringify({ messages: [{ role: 'user', content }, { role: 'assistant', content: [{ type: 'thinking', thinking, signature: 'Eqk1' }] }] });
+    const masked = JSON.parse(maskJson(body(`\x1b[32m${key.slice(0, 27)}\x1b[m${key.slice(27)}`, key)).text);
+    expect(masked.messages[1].content[0].thinking).toBe(placeholder);
+  });
+
+  it('keeps the kind of a value two detectors find, so a later sealed block has the same placeholder', () => {
+    const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlc2lnbmF0dXJl';
+    for (const other of ['a', 'b', 'c', 'd']) placeholders.maskText(`\x1b[32mok\x1b[m ACCESS_TOKEN=${token}${other}`);
+    for (const other of ['a', 'b', 'c', 'd']) expect(placeholders.maskText(`it is ${token}${other}`).text).toMatch(/^it is \{\{TOKEN_[a-z2-7]{8}\}\}$/);
+    const sealed = JSON.stringify({ messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: `it is ${token}a`, signature: 'Eqk1' }] }] });
+    expect(maskJson(sealed).text).toMatch(/\{\{TOKEN_[a-z2-7]{8}\}\}/);
+  });
+
+  it('knows a password with a backslash from colored arguments as it was written there', () => {
+    maskJson(JSON.stringify({ input: [{ type: 'function_call', call_id: 'c', name: 'sh', arguments: '\x1b[m redis://:ab\\tcd1234@h' }] }));
+    expect(unmarked(placeholders.maskText('it was ab\\tcd1234').text)).toBe('it was ');
+  });
+
+  it('sends a sealed block back with the placeholder the vendor wrote for a value with codes inside', () => {
+    const placeholder = placeholders.maskText(highlighted).text.match(placeholderPattern)![0];
+    const inner = placeholders.restore(placeholder, false);
+    const sealed = (thinking: string) => JSON.stringify({ messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking, signature: 'Eqk1' }] }] });
+    expect(maskJson(sealed(`it is ${inner}.`)).text).toBe(sealed(`it is ${placeholder}.`));
+  });
+});
+
 describe('maskRequestBody (magpie MaskJSON)', () => {
   it('masks text, keeps model/signature, and leaves every other byte as it was', () => {
     const body = `{"model":"sk-proj-notmasked-because-model-key","messages":[{"role":"user","content":[`

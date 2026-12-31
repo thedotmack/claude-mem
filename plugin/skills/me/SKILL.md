@@ -245,9 +245,9 @@ It's off until they say yes. Ask once, when `me.md` has its first real entries, 
 If it's on:
 
 - **You're about to use an entry:** open it with `get_observations` and `ids: ["top-of-mind:me/black-coffee"]`. Pass the link by itself, with no project, or nothing comes back. Opening it counts as a use. Open the ones you'll act on, and leave the rest closed.
-- **They bring it up again:** `top_of_mind_mark` with `kind: "how"`, `node: "me/black-coffee"`, and `text` set to the entry's first line, word for word. Always send the text. Without it, the line is replaced by its name.
+- **They bring it up again:** `top_of_mind_mark` with `kind: "how"`, `node: "me/black-coffee"`, and `text` set to the entry's first line, word for word.
 - **You used it and it didn't fit:** the same call with `event: "correction"`.
-- **You changed `me.md`, or you're finishing up:** run `npx claude-mem me sync`. What they marked important comes first, then what they use most. Nothing is dropped or reworded.
+- **You changed `me.md`, or you're finishing up:** run `npx claude-mem me sync`. What they marked important stays up, then comes what they use most. The dates under each entry count too, so it starts in a sensible order. Nothing is dropped or reworded.
 
 If it's off, leave these alone and just read `me.md`.
 

@@ -854,7 +854,7 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
   // Every match is redacted: there is no match cap, so a field with many
   // secrets never lets the tail through.
   let redacted = input;
-  const coloredSpans = collectColoredSpans(input, patterns);
+  const coloredSpans = collectColoredSpans(input, (text) => collectSpans(text, patterns));
   if (oversize) {
     redacted = replaceSpans(input, [...collectOversizeSpans(input, patterns), ...coloredSpans], marker);
   } else {
@@ -878,15 +878,18 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
 
 // Terminal color and erase codes, raw or as JSON.stringify writes them (`\u001b[32m`,
 // with more backslashes when JSON is nested).
-const COLOR_CODE = /(?:\x1b|(?<!\\)\\+u001[bB])\[[0-9;:]*[mK]/g;
+export const COLOR_CODE = /(?:\x1b|(?<!\\)\\+u001[bB])\[[0-9;:]*[mK]/g;
 
 /**
- * Matches that color codes hide, at their positions in `input`. A code ends in a
- * letter, so a key printed right after one has no word boundary: match with each
+ * What `find` misses in colored text, at its place in `input`. A code ends in a
+ * letter, so a key printed right after one has no word boundary: look with each
  * code read as `<`, which no key contains. `grep --color=always` also puts codes
- * inside a key or its name: match the text without them too, as it reads on screen.
+ * inside a key or its name: look in the text without them too, as it reads on screen.
  */
-function collectColoredSpans(input: string, patterns: readonly CompiledRedactionPattern[]): MatchSpan[] {
+export function collectColoredSpans<Span extends { start: number; end: number }>(
+  input: string,
+  find: (text: string) => Span[],
+): Span[] {
   const separated = input.replace(COLOR_CODE, (code) => '<'.repeat(code.length));
   if (separated === input) return [];
   let visible = '';
@@ -902,8 +905,8 @@ function collectColoredSpans(input: string, patterns: readonly CompiledRedaction
   }
   keepUntil(input.length);
   return [
-    ...collectSpans(separated, patterns),
-    ...collectSpans(visible, patterns).map((span) => (
+    ...find(separated),
+    ...find(visible).map((span) => (
       { ...span, start: positions[span.start], end: positions[span.end - 1] + 1 })),
   ];
 }
@@ -1490,8 +1493,15 @@ function bareKeyFieldSpans(text: string, found: SecretSpan[]): void {
   }
 }
 
-/** Every secret the detectors find in `text`, in detector order (overlaps are resolved by replaceSecretSpans). */
+/**
+ * Every secret the detectors find in `text`, in detector order, then those
+ * color codes hid from them (overlaps are resolved by replaceSecretSpans).
+ */
 export function findSecretSpans(text: string): SecretSpan[] {
+  return [...detectedSecretSpans(text), ...collectColoredSpans(text, detectedSecretSpans)];
+}
+
+function detectedSecretSpans(text: string): SecretSpan[] {
   const found: SecretSpan[] = [];
   if (text.length < 3) return found;
   privateKeySpans(text, found);
@@ -1512,7 +1522,9 @@ export const WHOLE_OUTBOUND_PLACEHOLDER_PATTERN = new RegExp(`^${OUTBOUND_PLACEH
  * Swap each of `spans` in `text` for what `replacementFor` makes of its
  * value: the first to start, and of those the longest, wins where they
  * overlap; of two the same, the one found first; nothing inside a placeholder
- * already there (magpie `apply`). Returns the text and how many were swapped.
+ * already there (magpie `apply`). In colored text overlapping spans go as one:
+ * a code inside a key can end one finding where another goes on. Returns the
+ * text and how many were swapped.
  */
 export function replaceSecretSpans(
   text: string,
@@ -1532,16 +1544,20 @@ export function replaceSecretSpans(
   }
   // Array.prototype.sort is stable, so equal spans keep the order they were found in.
   const ordered = [...candidates].sort((a, b) => (a.start !== b.start ? a.start - b.start : b.end - a.end));
+  const isColored = text.search(COLOR_CODE) !== -1;
+  const chosen: SecretSpan[] = [];
+  for (const span of ordered) {
+    const previous = chosen[chosen.length - 1];
+    if (!previous || span.start >= previous.end) chosen.push({ ...span });
+    else if (isColored) previous.end = Math.max(previous.end, span.end);
+  }
   let replaced = '';
   let last = 0;
-  let replacedCount = 0;
-  for (const span of ordered) {
-    if (span.start < last) continue;
+  for (const span of chosen) {
     replaced += text.slice(last, span.start) + replacementFor(span.kind, text.slice(span.start, span.end));
     last = span.end;
-    replacedCount++;
   }
-  return { text: replaced + text.slice(last), replacedCount };
+  return { text: replaced + text.slice(last), replacedCount: chosen.length };
 }
 
 /** What a field or header named for a secret holds once scrubbed (magpie `Scrubbed`). */

@@ -22,7 +22,7 @@ import { workViewOverview, workViewRequestDetail } from '../../../work-view/over
 import { FILE_CONTENT_TYPES } from '../../../work-view/work-product.mjs';
 import { contentFingerprint, priorContentFingerprint, LocalReviewStore } from '../../../work-view/review-store.js';
 import { filePatterns } from '../../../work-view/rule-files.mjs';
-import { sameRuleScope, mergeRuleRows, MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
+import { sameRuleScope, mergeRuleRows, MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, RULE_SCOPE_TIERS, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
 import { claudeCodeImportLine, hasImportLine, homeRelativePath, RULES_AND_TOOLS_FILENAME } from '../../../../shared/claude-code-rules-import.js';
 import { ensureRulesAndToolsFile } from '../../../context/RulesAndToolsFile.js';
 import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, placementRowFields, PROPOSAL_KINDS, readFocus, routerFocusRows, seedFocusRows, seedUndoRows, SUB_FOCUS_MIN_REQUESTS, subFocusPlacementRowFields, subFocusRowFields, type FocusArea, type RouterFocusBody } from '../../../work-view/my-focus.mjs';
@@ -143,7 +143,7 @@ const ruleBody = z.object({
   sourceRuleIds: z.array(z.string().min(1).max(80)).min(2).max(20).optional(),
   intoRuleId: z.string().min(1).max(80).optional(),
   rule: z.object({
-    scopeTier: z.enum(['everywhere', 'project', 'situation']),
+    scopeTier: z.enum(RULE_SCOPE_TIERS),
     scopeName: z.string().max(80),
     when: z.string().max(300),
     then: z.string().trim().min(1).max(600),
@@ -1574,7 +1574,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
         this.badRequest(res, 'Select current rules with the same scope and trigger.');
         return;
       }
-      const merged = mergeRuleRows(sources, written as { scopeTier: 'everywhere' | 'project' | 'situation'; scopeName: string; when: string; then: string }, {
+      const merged = mergeRuleRows(sources, written as Pick<SavedRule, 'scopeTier' | 'scopeName' | 'when' | 'then'>, {
         now,
         intoRuleId: intoRuleId ?? null,
         newRuleId: `own_${randomBytes(6).toString('hex')}`,

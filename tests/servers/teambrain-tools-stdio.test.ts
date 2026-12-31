@@ -24,6 +24,8 @@ async function withServer(
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.get('/api/teambrain/brief', (req, res) => res.type('text/plain').send(`BRIEF for ${String(req.query.project)}`));
   app.post('/api/teambrain/search', (req, res) => res.type('text/plain').send(`SEARCH for ${String(req.body?.query)}`));
+  app.get('/api/teambrain/requests', (_req, res) => res.type('text/plain').send('REQUESTS'));
+  app.post('/api/teambrain/requests/answer', (_req, res) => res.type('text/plain').send('CLOSED'));
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const { port } = server.address() as { port: number };
@@ -109,6 +111,17 @@ describe('team_brief / team_search MCP tools', () => {
       expect(search.isError).toBeFalsy();
       expect(text(search)).toBe('SEARCH for who owns the auth refactor');
 
+      const id = '22222222-2222-4222-8222-222222222222';
+      const requests = await client.callTool({ name: 'team_requests', arguments: {} }) as CallToolResult;
+      expect(text(requests)).toBe('REQUESTS');
+      const answer = tools.find(tool => tool.name === 'team_request_answer');
+      expect(answer?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+      const closed = await client.callTool({ name: 'team_request_answer', arguments: { id, outcome: 'given' } }) as CallToolResult;
+      expect(text(closed)).toBe('CLOSED');
+      expect(teamBrainHits().splice(2)).toMatchObject([
+        { path: '/api/teambrain/requests' }, { path: '/api/teambrain/requests/answer', body: { id, outcome: 'given' } },
+      ]);
+
       const defaulted = await client.callTool({ name: 'team_brief', arguments: {} }) as CallToolResult;
       expect(text(defaulted)).toStartWith('BRIEF for ');
 
@@ -118,7 +131,7 @@ describe('team_brief / team_search MCP tools', () => {
       }) as CallToolResult;
       expect(filteredSearch.isError).toBeFalsy();
 
-      const hits = teamBrainHits();
+      const hits = teamBrainHits().filter(hit => !hit.path.startsWith('/api/teambrain/requests'));
       expect(hits[0]).toMatchObject({ path: '/api/teambrain/brief', query: { project: 'my-app' } });
       expect(hits[1]).toMatchObject({ path: '/api/teambrain/search', body: { query: 'who owns the auth refactor' } });
       expect((hits[2].query as { project?: string }).project).toBeTruthy();

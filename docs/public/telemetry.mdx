@@ -13,7 +13,7 @@ with an explicit telemetry choice in the environment or config do not repeat it.
 
 Claude-mem includes anonymous usage analytics (via PostHog) to help prioritize fixes and features.
 
-**It is on by default (opt-out).** Events are anonymous, identified only by a random install UUID, and every analytics property passes a strict whitelist — see [What is collected](#what-is-collected) and [What is NEVER collected](#what-is-never-collected) below. Turning it off is one command:
+**It is on by default (opt-out).** Events use random IDs. Linking your install ID to your cmem.ai account requires a separate opt-in. See [What is collected](#what-is-collected) and [What is NEVER collected](#what-is-never-collected). You can turn off telemetry with this command.
 
 ```bash
 npx claude-mem telemetry disable
@@ -34,9 +34,9 @@ So a single source of truth produces both the rich local log and the minimal, pr
 
 ## What is collected
 
-When enabled, events are anonymous and identified only by a random install UUID (`crypto.randomUUID()`, generated locally on first use).
+Claude-mem generates a random install UUID locally on first use with `crypto.randomUUID()`.
 
-Low-volume lifecycle events (`install_*`, `uninstall_completed`, `worker_started`) build an analytics profile keyed to that random UUID so aggregate retention and cohort statistics are computable — the profile contains nothing beyond the whitelisted fields below (platform, version, IDE/provider choice). It is not, and cannot be, connected to you: there is no name, email, IP, hardware ID, or any other identifier. All high-volume activity is sent with `$process_person_profile: false` and builds no profile at all.
+Low-volume lifecycle events (`install_*`, `uninstall_completed`, `worker_started`) build an analytics profile keyed to that random UUID so aggregate retention and cohort statistics are computable — the profile contains nothing beyond the whitelisted fields below (platform, version, IDE/provider choice). By default this ID is separate from your cmem.ai account. High-volume activity uses a different random ID and `$process_person_profile: false`.
 
 About the observed IDE session's identity, claude-mem collects only its model id (`observed_model`) and a billing tier (`observed_billing`) — never account ids, emails, or tokens.
 
@@ -55,6 +55,7 @@ Every event property passes through a strict whitelist scrubber — any key not 
 |---|---|---|
 | event name | `observer_turn_rollup` | Which of the events below occurred |
 | `distinct_id` | `7f3c…` (random UUID) | Random install ID (or a second random ID for profile-less events) — not derived from you or your machine; linked to your verified cmem.ai account only if you explicitly opt in to account linking (default No) |
+| `install_id` | `7f3c…` (random UUID) | Same UUID as `distinct_id` on `install_completed` only, with explicit account-link consent |
 | `version` | `13.4.2` | claude-mem version |
 | `os` | `darwin` | Operating system platform |
 | `os_version` | `10.0.22631` | OS kernel release string — distinguishes e.g. Windows 10 from 11 |
@@ -183,7 +184,7 @@ One value is derived server-side rather than sent by the client: PostHog resolve
 
 | Event | When | Extra properties |
 |---|---|---|
-| `install_completed` | `npx claude-mem install` finishes. Not sent for the installer runs claude-mem's auto-updater starts, which send `auto_update_applied` or `auto_update_failed` instead | `ide`, `provider`, `provider_source`, `runtime_mode`, `is_update`, `outcome`, `duration_ms`, `interactive`, `install_method`, `bun_version`, `claude_code_version` |
+| `install_completed` | `npx claude-mem install` finishes. Not sent for the installer runs claude-mem's auto-updater starts, which send `auto_update_applied` or `auto_update_failed` instead | `install_id` (account-link opt-in only), `ide`, `provider`, `provider_source`, `runtime_mode`, `is_update`, `outcome`, `duration_ms`, `interactive`, `install_method`, `bun_version`, `claude_code_version` |
 | `installer_oauth_started` | The installer opened the browser sign-in link | `version` — never the link, pairing id, secret, or device code |
 | `installer_oauth_completed` | Browser sign-in finished | `version` |
 | `installer_oauth_timeout` | Sign-in polling reached the pairing's expiry (the server's `expires_in`, capped at 30 minutes; 4 minutes when the server reports none) | `version`, `phase` (login / enrollment), `duration_ms` |
@@ -458,7 +459,7 @@ Do not add it to the route event.
 |---|---|---|
 | `search` | `search_performed` on the worker route | also `mcp_tool_used` |
 | `build_corpus`, `list_corpora`, `prime_corpus`, `query_corpus`, `rebuild_corpus`, `reprime_corpus` | none | `mcp_tool_used` and `corpus_used` |
-| `timeline`, `dumb_search`, `get_observations`, `get_tool_uses`, `save_memory`, `important_workflow`, `smart_search`, `smart_unfold`, `smart_outline`, `work_state_read`, `work_state_write`, `team_brief`, `team_search`, `session_start_context`, `observation_add`, `observation_record_event`, `observation_search`, `observation_context`, `observation_generation_status`, `get_review_stack`, `import_review_cards`, `top_of_mind`, `top_of_mind_mark` | none (work-state reads and writes were only in `work_state_usage_rollup`) | `mcp_tool_used` |
+| `timeline`, `dumb_search`, `get_observations`, `get_tool_uses`, `save_memory`, `important_workflow`, `smart_search`, `smart_unfold`, `smart_outline`, `work_state_read`, `work_state_write`, `team_brief`, `team_search`, `team_requests`, `team_request_answer`, `session_start_context`, `observation_add`, `observation_record_event`, `observation_search`, `observation_context`, `observation_generation_status`, `get_review_stack`, `import_review_cards`, `top_of_mind`, `top_of_mind_mark` | none (work-state reads and writes were only in `work_state_usage_rollup`) | `mcp_tool_used` |
 | Any other name | none | `mcp_tool_used` with `feature=other` |
 
 ### Hooks
@@ -495,6 +496,8 @@ Routes that had none now emit `feature_used` when they finish:
 | `project_merge` | `POST /api/projects/merge` |
 | `processing_repair` | `POST /api/processing` |
 | `team_search` | `POST /api/teambrain/search` |
+| `team_requests` | `GET /api/teambrain/requests` |
+| `team_request_answer` | `POST /api/teambrain/requests/answer` |
 | `team_brief` | `GET /api/teambrain/brief` |
 | `timeline` | `GET /api/timeline` and `/api/timeline/by-query` |
 | `dumb_search` | `POST /api/dumb-search` |
@@ -577,6 +580,8 @@ Consent and the random install ID are stored in `telemetry.json` inside the clau
 The `enabled` field is only present once you've made an explicit choice (installer prompt, `telemetry enable`, or `telemetry disable`). A file with just an `installId` means no decision was recorded and the default (on) applies. Delete the file to reset completely — a fresh install ID is generated on next use.
 
 Linking your random `installId` to your verified cmem.ai Cloud Sync account is **opt-in (default No)**. Only an explicit yes to the account-linking question in `npx claude-mem telemetry enable` (recorded as `accountLink: { "version": 2, "at": "..." }`) permits linking; the installer never asks it, and a missing answer, an older config, or `telemetry disable` never links. Saying no or turning telemetry off stops new links, but a link that was already made stays in our analytics. High-volume profile-less events continue using the separate `anonymousId` and are never linked.
+
+With telemetry enabled and that separate opt-in, the installer includes the random UUID as `install_id` in the sign-in request to cmem.ai and on the `install_completed` event. This lets us match sign-in to installation. If the worker has already reserved the ID for a verified account, the installer omits it from new sign-in requests because the next person on a shared computer may use a different account.
 
 An optional `noticeShownAt` timestamp remembers that the first-session disclosure
 was displayed. It does not enable or disable telemetry and does not create an

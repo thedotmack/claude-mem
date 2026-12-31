@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { myRulesImportLine, WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
-import { ruleIdForPreference } from '../../../../src/services/work-view/my-rules.mjs';
+import { RULE_SCOPE_TIERS, ruleIdForPreference } from '../../../../src/services/work-view/my-rules.mjs';
 import { emitContextInvalidation } from '../../../../src/shared/context-invalidation.js';
 import { claudeCodeImportLine, rulesAndToolsLoadedByClaudeCode } from '../../../../src/shared/claude-code-rules-import.js';
 import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
@@ -127,6 +127,15 @@ describe('My Rules routes', () => {
     }
     expect((await saveRule({ action: 'add' })).status).toBe(400);
     expect((await saveRule({ action: 'approve', ruleId: 'missing' })).status).toBe(404);
+  });
+
+  it('saves a rule in every scope tier of the shared list, and refuses any other', async () => {
+    for (const scopeTier of RULE_SCOPE_TIERS) {
+      const saved = await saveRule({ action: 'add', rule: { scopeTier, scopeName: 'Alpha', when: '', then: `Check ${scopeTier}.` } });
+      expect(saved.status).toBe(200);
+      expect((await saved.json()).rules.find((rule: any) => rule.then === `Check ${scopeTier}.`).scopeTier).toBe(scopeTier);
+    }
+    expect((await saveRule({ action: 'add', rule: { scopeTier: 'team', scopeName: 'Alpha', when: '', then: 'Check team.' } })).status).toBe(400);
   });
 
   it('approves a suggestion, saves it as a my-rules row and writes MY-RULES.md', async () => {

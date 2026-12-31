@@ -447,6 +447,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_PI_TOOL_HINT_ENABLED: string;
   CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: string;
   CLAUDE_MEM_FOLDER_USE_LOCAL_MD: string;  
+  CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: string;
   CLAUDE_MEM_TRANSCRIPTS_ENABLED: string;  
   CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: string;  
   CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: string;
@@ -492,6 +493,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_EMBEDDING_PROCESS_NICE: string;     // niceness for local embedding host (non-Windows, needs `nice`); 0 = off, 0-19
   CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: string; // local backfill sleeps embed-time x ratio after each batch; 0 = off, 0-10
   CLAUDE_MEM_EMBEDDING_MAX_THREADS: string;      // local embedding host intra-op thread cap; '' = half cores, 0 = uncapped
+  CLAUDE_MEM_WORKER_EMBEDDING_MODEL: string;     // local worker's search model; '' = granite-embedding-97m-multilingual-r2
+  CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: string;    // local worker's shorter vector width, where the model supports it; '' = full width
   CLAUDE_MEM_EMBEDDING_MODEL: string;            // in-process embedding model for server search by meaning
   CLAUDE_MEM_SEARCH_RECENCY_DAYS: string;        // Implicit 90-day recency window on date-less semantic searches (#4770); 0 = no window
   CLAUDE_MEM_SEARCH_MAX_DISTANCE: string;
@@ -882,6 +885,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_PI_TOOL_HINT_ENABLED: 'false',  // opt-in: inject a bounded allowlisted one-shot <claude-mem-tool-hint> block into Pi's next turn after a rejected tool validation error
     CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
     CLAUDE_MEM_FOLDER_USE_LOCAL_MD: 'false',  // When true, writes to CLAUDE.local.md instead of CLAUDE.md
+    CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: 'false',  // Opt-in: keep project root AGENTS.md updated from saved memories; off unless 'true'
     CLAUDE_MEM_TRANSCRIPTS_ENABLED: 'true',
     CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join(homedir(), '.claude-mem', 'transcript-watch.json'),
     CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: 'false',
@@ -915,7 +919,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: '5',           // Top-N most relevant observations to inject per prompt
     CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: '0',
     CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: 'narrative',  // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
-    CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: '', // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY)
+    CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: '', // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY); 'decision' = the same with CLAUDE_MEM_DECISION_PROVIDER, or name a provider
     CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE: '0', // Decision retrieval leaves out memories scored below this (0-1)
     CLAUDE_MEM_SEARCH_RERANK_ENABLED: 'false', // Rerank /api/search results with an HTTP reranker or the decision model
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: '',
@@ -942,14 +946,16 @@ export class SettingsDefaultsManager {
     // restart: empty is half the machine's threads, 0 is every thread.
     CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: '',
     // Embedding model the server's search by meaning uses: a key of
-    // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-    // their vector widths. 'all-MiniLM-L6-v2' is the English default
+    // EMBEDDING_MODELS in src/services/vector/models.ts that is not workerOnly.
+    // The table also lists their vector widths. 'all-MiniLM-L6-v2' is the English default
     // (English-tuned). Any other value is rejected. Changing it re-embeds
     // every observation, and search by meaning covers only rows already
     // re-embedded until that finishes.
     CLAUDE_MEM_EMBEDDING_PROCESS_NICE: '10',           // Local embedding host starts under `nice -n N` where `nice` exists (non-Windows). 0 = off, max 19.
     CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: '1',    // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
     CLAUDE_MEM_EMBEDDING_MAX_THREADS: '',              // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
+    CLAUDE_MEM_WORKER_EMBEDDING_MODEL: '',             // Local worker's search model, a key of EMBEDDING_MODELS: '' = granite-embedding-97m-multilingual-r2. A change re-indexes everything, then deletes the old local vectors. Restart after changing it.
+    CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: '',            // Local worker's vector width: '' = full. Only widths in the model's matryoshkaDims (embeddinggemma-2: 128, 256, 512). Re-indexes like a model change.
     CLAUDE_MEM_EMBEDDING_MODEL: 'all-MiniLM-L6-v2',
     CLAUDE_MEM_SEARCH_RECENCY_DAYS: '90',      // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
     CLAUDE_MEM_SEARCH_MAX_DISTANCE: '',       // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
@@ -1012,9 +1018,9 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_DREX_MODEL: 'drex-latest', // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
     CLAUDE_MEM_DREX_BASE_URL: '', // Empty = https://console.nace.ai/v1
     CLAUDE_MEM_DECISION_PROVIDER: '', // drex, jev, gemini, openai-logprobs (alias local)
-    CLAUDE_MEM_DECISION_API_KEY: '',
+    CLAUDE_MEM_DECISION_API_KEY: '', // Sent only to the provider named above
     CLAUDE_MEM_DECISION_MODEL: '',
-    CLAUDE_MEM_DECISION_BASE_URL: '',
+    CLAUDE_MEM_DECISION_BASE_URL: '', // Empty = the provider's own endpoint; openai-logprobs needs one
     CLAUDE_MEM_DECISION_TIMEOUT_MS: '5000',
     CLAUDE_MEM_SANITIZE_PAYLOADS: 'true',
     CLAUDE_MEM_WRITE_TRIAGE_RULES: 'false',

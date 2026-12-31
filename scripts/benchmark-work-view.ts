@@ -10,6 +10,7 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { REQUEST_WINDOW_MS } from '../src/services/work-view/agent-view.mjs';
 import { WorkStateSource } from '../src/services/work-view/data-source.mjs';
 import { readProductRecords } from '../src/services/work-view/work-product.mjs';
 
@@ -226,11 +227,11 @@ try {
     last = timedRead(source, 0);
     for (let run = 0; run < warmRuns; run++) warm.push(timedRead(source, 0).durationMs);
     for (let run = 0; run < warmRuns; run++) cached.push(timedRead(source, 120_000).durationMs);
-    // Match readAgentRecords: its product window is the oldest of the 240
-    // latest list/task updates, not the newest raw work-state entry.
+    // Match readAgentRecords: its product window reaches back to the oldest of the
+    // 240 latest list/task updates or the request window, whichever is earlier.
     const workTimes = (source as any).cachedState.lists.flatMap((list: any) => [list.stateUpdatedAtEpoch,
       ...list.tasks.map((task: any) => task.updatedAtEpoch)]).filter(Boolean).sort((a: number, b: number) => b - a).slice(0, 240);
-    recentCutoff = workTimes.length ? workTimes.at(-1)! - 5000 : 0;
+    recentCutoff = Math.min(workTimes.length ? workTimes.at(-1)! - 5000 : 0, now - REQUEST_WINDOW_MS);
   } finally { source.close(); }
   const db = new Database(databasePath, { readonly: true, create: false });
   let queryWindows;
