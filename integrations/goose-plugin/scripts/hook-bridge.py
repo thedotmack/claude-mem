@@ -40,6 +40,8 @@ LEGACY_WINDOWS_WORKER_PORT = 37777
 PRIVATE_TURN_MARKER = "<private></private>"
 # The tools goose itself treats as a shell (categorize_tool in its tool_hooks.rs).
 GOOSE_SHELL_TOOLS = {"shell", "bash", "exec", "run"}
+# Goose's own file tools (developer/edit.rs). The worker reads the changed file from an Edit or a Write.
+GOOSE_FILE_TOOLS = {"edit": "Edit", "developer__edit": "Edit", "write": "Write", "developer__write": "Write"}
 # Like the other Claude-Mem clients, never route worker requests through
 # HTTP_PROXY: they carry prompts and the local API token.
 WORKER_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -308,11 +310,11 @@ def tool_name_of(ctx: dict[str, Any], fallback: str) -> str:
 
 
 def shared_tool_name(tool_name: str, tool_input: Any) -> str:
-    """The worker's name for a goose shell call, so CLAUDE_MEM_SKIP_BASH_PATTERNS applies to it."""
+    """The worker's name for a goose shell or file call, so its settings and changed-file list apply to it."""
     is_shell = tool_name.rsplit("__", 1)[-1] in GOOSE_SHELL_TOOLS
     if is_shell and isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str):
         return "Bash"
-    return tool_name
+    return GOOSE_FILE_TOOLS.get(tool_name, tool_name)
 
 
 def forward_hook(event: str, ctx: dict[str, Any]) -> bool:
@@ -356,12 +358,12 @@ def forward_hook(event: str, ctx: dict[str, Any]) -> bool:
         response = ctx.get("tool_output")
         # Goose puts the failure text in `error`. `tool_output` is the raw
         # result when the call returned one, and older Goose releases omit it.
+        # Marked as an error, so the worker does not list the file of a failed edit as changed.
         if event == "PostToolUseFailure":
             error = ctx.get("error")
             if isinstance(error, str) and error.strip():
                 response = strip_private_spans(error).strip()
-            elif not response:
-                response = ""
+            response = {"is_error": True, "error": response or ""}
         native_name = tool_name_of(ctx, event)
         body = {
             "contentSessionId": session_id,

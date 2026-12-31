@@ -246,22 +246,47 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         self.assertEqual(body["tool_name"], "Bash")
         self.assertEqual(body["native_tool_name"], "shell")
         self.assertEqual(body["tool_use_id"], "call-fail")
-        self.assertEqual(body["tool_response"], "exit status 1")
+        self.assertEqual(body["tool_response"], {"is_error": True, "error": "exit status 1"})
         self.assertNotIn("failure-secret", json.dumps(body))
+
+    def test_file_tools_are_sent_under_the_worker_names(self) -> None:
+        for tool_name, expected in (
+            ("edit", "Edit"),
+            ("developer__edit", "Edit"),
+            ("write", "Write"),
+            ("developer__write", "Write"),
+        ):
+            with self.subTest(tool_name=tool_name):
+                RecordingHandler.requests.clear()
+                self._run_hook(
+                    "PostToolUse",
+                    {
+                        "event": "PostToolUse",
+                        "session_id": "goose-session-file",
+                        "working_dir": "/work/repo-alpha",
+                        "tool_name": tool_name,
+                        "tool_input": {"path": "a.txt"},
+                        "tool_output": "ok",
+                    },
+                )
+                body = RecordingHandler.requests[0]["body"]
+                self.assertEqual(body["tool_name"], expected)
+                self.assertEqual(body["native_tool_name"], tool_name)
+                self.assertEqual(body["tool_input"], {"path": "a.txt"})
 
     def test_other_tools_keep_their_goose_name(self) -> None:
         self._run_hook(
             "PostToolUse",
             {
                 "event": "PostToolUse",
-                "session_id": "goose-session-edit",
+                "session_id": "goose-session-tree",
                 "working_dir": "/work/repo-alpha",
-                "tool_name": "developer__edit",
-                "tool_input": {"path": "a.txt"},
+                "tool_name": "developer__tree",
+                "tool_input": {"path": "src"},
                 "tool_output": "ok",
             },
         )
-        self.assertEqual(RecordingHandler.requests[0]["body"]["tool_name"], "developer__edit")
+        self.assertEqual(RecordingHandler.requests[0]["body"]["tool_name"], "developer__tree")
 
     def test_stop_sends_its_time_so_a_private_turn_reply_is_dropped(self) -> None:
         before = int(time.time() * 1000)
