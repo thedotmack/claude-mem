@@ -96,6 +96,23 @@ Limits:
   page or choose apps in the terminal. Until then, every app used in a shared
   folder is part of it.
 
+## Check your connections
+
+Ask your agent “Which integrations worked recently, and how many agents synced?”
+The read-only `team_connections` MCP tool checks Cloud Sync and counts distinct
+agent platforms with synced observations, summaries or prompts created in the
+last 24 hours and visible on this device. Multiple sessions of one platform
+count once. A failed sync check gives an unknown count. This measures recent
+activity, not how many processes are online.
+
+The integration list combines registrations on this computer with explicit
+MCP successes and failures from the latest 10,000 tool calls in that window.
+Ask for account details (`include_accounts: true`) to see available Claude
+registration addresses and the last provider address returned by a structured
+identity check. Check the timestamps. For current access, ask your agent to
+verify the account with the provider's read-only profile tool. This report
+stays out of the team feed.
+
 ## Automatic filing
 
 ### Give Guardrails

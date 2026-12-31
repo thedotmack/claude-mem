@@ -86,11 +86,14 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     private readSettings: () => Partial<TeamBrainSettings>,
     private upstreamTimeoutMs: number = TEAMBRAIN_PROXY_TIMEOUT_MS,
     private readDiskSettings?: () => Partial<TeamBrainSettings>,
+    private connections?: (user: string, includeAccounts: boolean) => Promise<unknown>,
   ) {
     super();
   }
 
   setupRoutes(app: express.Application): void {
+    app.post('/api/teambrain/connections', workViewLoopbackOnly, requireTeamBrainOrigin, requireWorkViewOrigin,
+      validateBody(z.object({ include_accounts: z.boolean().optional() }).strict()), this.handleConnections);
     app.post('/api/teambrain/folders', workViewLoopbackOnly, requireWorkViewOrigin,
       validateBody(teamFoldersSchema), this.handleFolders);
     app.post('/api/teambrain/guardrails', workViewLoopbackOnly, requireTeamBrainOrigin, requireWorkViewOrigin,
@@ -195,6 +198,18 @@ export class TeamBrainRoutes extends BaseRouteHandler {
       ...(input.rule && !saving ? { proposed: input.rule, preview_id: previewId(connection, team.id, input.rule) } : {}),
       scope: 'Automatic filing on this computer only. Both nonempty lists must match. Two empty lists pause filing. Sharing folders directly is separate.',
     });
+  });
+
+  private handleConnections = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    if (!this.connections || !read.connection.syncUserId || !read.connection.syncToken) {
+      res.status(409).json({ error: 'Connect this worker to Cloud Sync first.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const report = await this.connections(read.connection.syncUserId, req.body.include_accounts === true);
+    if (read.finish(true)) res.json(report);
   });
 
   private handleStatus = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

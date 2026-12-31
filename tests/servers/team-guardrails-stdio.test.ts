@@ -22,7 +22,10 @@ it('previews an actual checkout over MCP, saves only the confirmed team and show
   const app = express();
   app.use(express.json());
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
-  new TeamBrainRoutes(() => settings).setupRoutes(app);
+  new TeamBrainRoutes(() => settings, undefined, undefined, async (user, include) => {
+    expect(user).toBe(MOCK_SEAT_USER_ID);
+    return { accountsRequested: include, syncedAgentCount: 2 };
+  }).setupRoutes(app);
   new TeamSharingRoutes(() => settings, () => ({ projects: [], registered: [], used: [], connectorNames: new Map() })).setupRoutes(app);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
@@ -42,11 +45,15 @@ it('previews an actual checkout over MCP, saves only the confirmed team and show
     const tools = (await client.listTools()).tools;
     expect(tools.find(t => t.name === 'team_guardrails')?.annotations?.readOnlyHint).toBe(true);
     expect(tools.find(t => t.name === 'team_set_guardrails')?.annotations?.readOnlyHint).toBe(false);
-    const call = async (args: Record<string, unknown>, save = false) => {
-      const response = await client.callTool({ name: save ? 'team_set_guardrails' : 'team_guardrails', arguments: args }) as CallToolResult;
+    expect(tools.find(t => t.name === 'team_connections')?.annotations?.readOnlyHint).toBe(true);
+    const call = async (args: Record<string, unknown>, save: boolean | string = false) => {
+      const response = await client.callTool({ name: typeof save === 'string' ? save : save ? 'team_set_guardrails' : 'team_guardrails', arguments: args }) as CallToolResult;
       const text = response.content.flatMap(c => c.type === 'text' ? [c.text] : []).join('');
       return response.isError ? { error: text } : JSON.parse(text);
     };
+    expect(await call({}, 'team_connections')).toMatchObject({ accountsRequested: false, syncedAgentCount: 2 });
+    expect(await call({ include_accounts: true }, 'team_connections')).toMatchObject({ accountsRequested: true });
+    expect(hub.requests).toHaveLength(0);
     expect((await call({})).teams).toHaveLength(2);
     const team_id = MOCK_TEAM.id;
     const rule = { projects: [], repositories: ['github.com/org/*'] };
@@ -67,6 +74,9 @@ it('previews an actual checkout over MCP, saves only the confirmed team and show
     const next = await call({ team_id, rule: pause });
     expect(await call({ team_id, rule: pause, preview_id: next.preview_id }, true)).toMatchObject({ matches: false, saved: true });
     expect(hub.requests.every(r => r.method === 'GET' && r.path === '/api/teambrain/cli/status')).toBe(true);
+    expect((await fetch(origin + '/api/teambrain/connections', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://example.invalid' }, body: '{}',
+    })).status).toBe(403);
     expect((await fetch(origin + '/api/teambrain/guardrails/save', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://example.invalid' }, body: '{}',
     })).status).toBe(403);
