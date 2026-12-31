@@ -58,7 +58,7 @@ describe('project scope of a search by meaning', () => {
     expect(await scoped('observation', rows, { project: 'repo', type: 'bugfix', platformSource: 'claude' })).toEqual([rows[0], rows[4]]);
   });
 
-  it('reads the project from its indexes, never the whole table', async () => {
+  it('reads a project with no other filter from its indexes, never the whole table', async () => {
     seed('repo');
     const query = store.db.query;
     const statements: string[] = [];
@@ -69,13 +69,12 @@ describe('project scope of a search by meaning', () => {
     try {
       for (const kind of ['observation', 'summary'] as const) {
         await search.getVectorScopeIds(kind, { project: 'repo' });
-        await search.getVectorScopeIds(kind, { project: 'repo', platformSource: 'claude' });
       }
     } finally {
       store.db.query = query;
     }
     const scopes = statements.filter(sql => /AND id <= \?3/.test(sql));
-    expect(scopes).toHaveLength(4);
+    expect(scopes).toHaveLength(2);
     for (const sql of scopes) {
       const plan = (query.call(store.db, `EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map(row => row.detail);
       // A rowid range on the table itself visits every record in it.

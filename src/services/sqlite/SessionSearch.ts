@@ -853,19 +853,17 @@ export class SessionSearch {
     if (!where) return undefined;
     const table = kind === 'summary' ? 'session_summaries' : 'observations';
     const projects = scopedProjects(scoped);
-    if (projects.length === 0) return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
+    const onlyProject = projects.length > 0 && where === projectScopeSql(alias, projects, { includeMerged: true }).sql;
+    if (!onlyProject) return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
 
     // The project and merged-project indexes hold the row id, so a project's ids come from them alone.
-    // `project = … OR merged_into_project = …` made SQLite read every row of the store, bodies included.
-    const idsByColumn = ['project', 'merged_into_project'].map(column => `
+    // `project = … OR merged_into_project = …` can make SQLite read every row of the store, bodies included.
+    // Another filter needs the rows anyway. Looking each one up by id was up to six times slower on macOS's SQLite.
+    const statement = this.db.query(`${['project', 'merged_into_project'].map(column => `
       SELECT id FROM ${table}
-      WHERE ${column} COLLATE NOCASE IN (SELECT value FROM json_each(?1)) AND id > ?2 AND id <= ?3`);
-    const onlyProject = where === projectScopeSql(alias, projects, { includeMerged: true }).sql;
-    const statement = this.db.query(onlyProject
-      ? `${idsByColumn.join(' UNION ')} ORDER BY id`
-      : `SELECT ${alias}.id FROM ${table} ${alias} WHERE ${alias}.id IN (${idsByColumn.join(' UNION ALL ')}) AND (${where}) ORDER BY ${alias}.id`);
+      WHERE ${column} COLLATE NOCASE IN (SELECT value FROM json_each(?1)) AND id > ?2 AND id <= ?3`).join(' UNION ')} ORDER BY id`);
     return compactScopeIds(maxId(table), (above, upTo) => streamRows(
-      statement, JSON.stringify(projects), above, upTo, ...(onlyProject ? [] : params),
+      statement, JSON.stringify(projects), above, upTo,
     ) as Iterable<{ id: number }>);
   }
 
