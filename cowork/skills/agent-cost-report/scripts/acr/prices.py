@@ -14,10 +14,24 @@ import urllib.request
 
 SOURCE_URL = "https://openrouter.ai/api/v1/models"
 PRICES_FILE = "prices.json"
+LISTED = dict(input="prompt", output="completion", cache_read="input_cache_read", cache_write="input_cache_write",
+              cache_write_1h="input_cache_write_1h")      # our field -> OpenRouter's
 
 
 class PriceError(RuntimeError):
     pass
+
+
+def _listed(pricing):
+    """One model's row. `long_prompt` holds the prices that replace the base ones for a request with more than
+    `min_prompt_tokens` prompt tokens (https://openrouter.ai/docs/client-sdks/typescript/models/pricingoverride)."""
+    f = lambda p: {k: None if p.get(name) in (None, "") else float(p[name]) * 1e6 for k, name in LISTED.items()}
+    row = f(pricing)
+    tiers = [dict(min_prompt_tokens=o["min_prompt_tokens"], **{k: v for k, v in f(o).items() if v is not None})
+             for o in pricing.get("overrides") or []
+             if o.get("min_prompt_tokens") and not {"utc_days", "utc_start", "utc_end", "min_unit_index"} & set(o)]
+    if tiers: row["long_prompt"] = tiers
+    return row
 
 
 def fetch(url=SOURCE_URL, timeout=60):
@@ -30,10 +44,7 @@ def fetch(url=SOURCE_URL, timeout=60):
     except Exception as ex:
         raise PriceError(f"could not fetch {url}: {ex}") from ex
     # copied from fetch_prices.py:5-7, plus cache_write_1h (pricing.input_cache_write_1h, live on some Anthropic models)
-    f = lambda v: None if v in (None, "") else float(v) * 1e6
-    out = {m["id"]: dict(input=f((m.get("pricing") or {}).get("prompt")), output=f((m.get("pricing") or {}).get("completion")),
-           cache_read=f((m.get("pricing") or {}).get("input_cache_read")), cache_write=f((m.get("pricing") or {}).get("input_cache_write")),
-           cache_write_1h=f((m.get("pricing") or {}).get("input_cache_write_1h"))) for m in d}
+    out = {m["id"]: _listed(m.get("pricing") or {}) for m in d}
     del d
     # copied from fetch_prices.py:9 (fetched / source / models shape)
     return dict(fetched=dt.datetime.now().astimezone().isoformat(), source=url, models=out)
@@ -53,15 +64,19 @@ def load(path):
     for model, row in p["models"].items():
         if not isinstance(row, dict):
             raise PriceError(f"--prices file {path}: expected a rate table for {model}")
-        for field in ("input", "output", "cache_read", "cache_write", "cache_write_1h"):
-            value = row.get(field)
-            if value is None: continue
-            try:
-                valid = type(value) in (int, float) and math.isfinite(value)
-            except OverflowError:
-                valid = False
-            if not valid:
-                raise PriceError(f"--prices file {path}: {model} {field} must be a finite number or null")
+        tiers = row.get("long_prompt") or []
+        if not isinstance(tiers, list) or not all(isinstance(t, dict) and t.get("min_prompt_tokens") is not None for t in tiers):
+            raise PriceError(f"--prices file {path}: {model} long_prompt must be a list of rate tables with min_prompt_tokens")
+        for table in [row, *tiers]:
+            for field in (*LISTED, "min_prompt_tokens"):
+                value = table.get(field)
+                if value is None: continue
+                try:
+                    valid = type(value) in (int, float) and math.isfinite(value)
+                except OverflowError:
+                    valid = False
+                if not valid:
+                    raise PriceError(f"--prices file {path}: {model} {field} must be a finite number or null")
     p.setdefault("source", SOURCE_URL)
     p.setdefault("fetched", None)
     p["loaded_from"] = os.path.abspath(path)
@@ -98,18 +113,25 @@ def norm(model, aliases=None):
 # (the old rule at weekly_report.py:95). price_source records which rule fired for each derived field.
 def rate(model, models, aliases=None):
     """Returns dict(key, input_usd_per_mtok, output_usd_per_mtok, cache_read, cache_write, cache_write_1h,
-    source, price_source) in USD / 1M tokens, or None (unpriced)."""
+    source, price_source, long_prompt) in USD / 1M tokens, or None (unpriced). long_prompt: [(min_prompt_tokens, rate)],
+    lowest threshold first; a price the list leaves out of such an entry is the base price."""
     if not model or model.startswith("<"): return None
     k = norm(model, aliases)
     if k in models and models[k].get("input") is not None:
-        r = models[k]; i = r["input"]; src = {}
-        if r.get("cache_read") is not None: cache_read = r["cache_read"]; src["cache_read"] = "listed"
-        else: cache_read = i * 0.1; src["cache_read"] = "input*0.1"
-        if r.get("cache_write") is not None: cache_write = r["cache_write"]; src["cache_write"] = "listed"
-        else: cache_write = i * 1.25; src["cache_write"] = "input*1.25"
-        if r.get("cache_write_1h") is not None: cache_write_1h = r["cache_write_1h"]; src["cache_write_1h"] = "listed"
-        else: cache_write_1h = i * 2; src["cache_write_1h"] = "input*2"
-        return dict(key=k, input_usd_per_mtok=i, output_usd_per_mtok=r.get("output"),
-                    cache_read=cache_read, cache_write=cache_write, cache_write_1h=cache_write_1h,
-                    source="openrouter-public-list", price_source=src)
+        r = models[k]
+        tiers = sorted(r.get("long_prompt") or [], key=lambda t: t["min_prompt_tokens"])
+        return dict(_rate(k, r), long_prompt=[(t["min_prompt_tokens"], _rate(k, {**r, **t})) for t in tiers])
     return None
+
+
+def _rate(k, r):
+    i = r["input"]; src = {}
+    if r.get("cache_read") is not None: cache_read = r["cache_read"]; src["cache_read"] = "listed"
+    else: cache_read = i * 0.1; src["cache_read"] = "input*0.1"
+    if r.get("cache_write") is not None: cache_write = r["cache_write"]; src["cache_write"] = "listed"
+    else: cache_write = i * 1.25; src["cache_write"] = "input*1.25"
+    if r.get("cache_write_1h") is not None: cache_write_1h = r["cache_write_1h"]; src["cache_write_1h"] = "listed"
+    else: cache_write_1h = i * 2; src["cache_write_1h"] = "input*2"
+    return dict(key=k, input_usd_per_mtok=i, output_usd_per_mtok=r.get("output"),
+                cache_read=cache_read, cache_write=cache_write, cache_write_1h=cache_write_1h,
+                source="openrouter-public-list", price_source=src)

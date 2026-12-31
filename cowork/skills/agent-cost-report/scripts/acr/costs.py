@@ -21,8 +21,19 @@ def usable_rate(rt):
     return all(rt.get(f) is not None and rt[f] >= 0 for f in PRICE_FIELDS)
 
 
+def request_rate(r, rt):
+    """The price of one reply: a prompt over a listed threshold moves the whole request to that entry's prices.
+    A Codex row holds the growth between two events, which can be several requests, so it keeps the base price."""
+    if not rt or r.get("src") == "codex": return rt
+    prompt = r["input"] + r["cache_write_5m"] + r["cache_write_1h"] + r["cache_read"]
+    for threshold, tier in rt.get("long_prompt", ()):
+        if prompt > threshold: rt = tier
+    return rt
+
+
 def api_equiv_x1e6(r, rt):
     """copied from weekly_report.py:91-105 (integer micro-dollars); None when unpriced."""
+    rt = request_rate(r, rt)
     if not usable_rate(rt): return None
     i = rt["input_usd_per_mtok"]
     return int(round(r["input"] * i + r["output"] * rt["output_usd_per_mtok"] + r["cache_write_5m"] * rt["cache_write"]
@@ -32,8 +43,10 @@ def api_equiv_x1e6(r, rt):
 def price_block(rt):
     """model_prices_usd_per_mtok for a line item / by_model row."""
     if not rt: return None
-    return dict(input=rt["input_usd_per_mtok"], output=rt["output_usd_per_mtok"], cache_read=rt["cache_read"],
-                cache_write=rt["cache_write"], cache_write_1h=rt["cache_write_1h"], key=rt["key"], price_source=rt["price_source"])
+    block = dict(input=rt["input_usd_per_mtok"], output=rt["output_usd_per_mtok"], cache_read=rt["cache_read"],
+                 cache_write=rt["cache_write"], cache_write_1h=rt["cache_write_1h"], key=rt["key"], price_source=rt["price_source"])
+    if rt.get("long_prompt"): block["long_prompt"] = [dict(price_block(t), min_prompt_tokens=n) for n, t in rt["long_prompt"]]
+    return block
 
 
 class Pricer:
