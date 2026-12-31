@@ -1337,7 +1337,7 @@ export const myworkZh: Record<string, string> = {
   "Default": "默认",
   "Comfortable": "舒适",
   "Give Guardrails": "设置共享限制",
-  "Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.": "请让助手使用 team_guardrails 预览或更改此电脑上的自动归档规则。文件夹直接共享需单独设置。",
+  "Use team_guardrails to choose sources for automatic filing and backfills across devices. Direct folder sharing is separate.": "使用 team_guardrails 选择所有设备上自动归档和历史回填的来源。直接共享文件夹需单独设置。",
   "Allowed projects: {sources}": "允许的项目：{sources}",
   "Allowed repositories: {sources}": "允许的仓库：{sources}",
   "Both filters must match.": "必须同时满足两个筛选条件。",
