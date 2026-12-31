@@ -64,14 +64,16 @@ async function until(page: DevToolsPage, expression: string, what: string) {
 }
 
 browserIt('each Memory page names itself in the browser tab', async () => {
-  await withApp('#/', url => {
+  // Opened at the session's address: its title shows that the app is running, so no later change of the hash is missed.
+  const sessionAddress = sessionHash({ platformSource: 'claude', contentSessionId: 'session-1' });
+  await withApp(sessionAddress, url => {
     if (url.pathname === '/api/summaries' && url.searchParams.has('contentSessionId')) {
       return { items: [{ ...session, id: 1, session_id: 'session-1', project: 'shop', request: 'Fix the\nlogin page', created_at_epoch: now }], hasMore: false };
     }
     return undefined;
   }, async page => {
     const pages: [string, string][] = [
-      [sessionHash({ platformSource: 'claude', contentSessionId: 'session-1' }), 'Fix the login page'],
+      [sessionAddress, 'Fix the login page'],
       [sessionsHash(), 'Sessions'], [settingsHash(), 'Memory settings'], [contextPreviewHash(), 'Saved context preview'],
       [logsHash(), 'Memory logs'], [timelineHash(), 'Memory'],
     ];
