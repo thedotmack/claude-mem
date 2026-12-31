@@ -405,6 +405,7 @@ export const myworkKo: Record<string, string> = {
   'All': '전체',
   'Needs you': '확인 필요',
   'Closed': '종료됨',
+  'Still open': '아직 열려 있음',
   'Needs you first': '확인 필요 우선',
   'Newest': '최신순',
   'Most progress': '진행률 높은 순',

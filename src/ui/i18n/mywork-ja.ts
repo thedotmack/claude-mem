@@ -403,6 +403,7 @@ export const myworkJa: Record<string, string> = {
   'All': 'すべて',
   'Needs you': '要対応',
   'Closed': '終了',
+  'Still open': '未完了',
   'Needs you first': '要対応を優先',
   'Newest': '新しい順',
   'Most progress': '進捗が多い順',

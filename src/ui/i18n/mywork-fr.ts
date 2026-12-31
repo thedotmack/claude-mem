@@ -422,6 +422,7 @@ export const myworkFr: Record<string, string> = {
   'All': 'Tout',
   'Needs you': 'Attend votre intervention',
   'Closed': 'Clôturées',
+  'Still open': 'Encore ouvertes',
   'Needs you first': 'Celles qui attendent votre intervention',
   'Newest': 'Les plus récentes',
   'Most progress': 'Les plus avancées',

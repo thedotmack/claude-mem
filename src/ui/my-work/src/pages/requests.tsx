@@ -352,7 +352,7 @@ function TeamMemberColumn({ column }: { column: TeamBoardMemberColumn }) {
               <div className="flex flex-wrap items-center gap-1.5">
                 <Badge variant="outline" data-team-project="" className="font-normal">{list.project}</Badge>
                 <Badge variant={list.closed ? 'secondary' : 'outline'} data-team-list-status="" className="font-normal">
-                  {list.closed ? t('Closed') : t('Open')}
+                  {list.closed ? t('Closed') : t('Still open')}
                 </Badge>
               </div>
               <p className="text-sm font-medium leading-snug [overflow-wrap:anywhere]">{list.name}</p>

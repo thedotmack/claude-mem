@@ -403,6 +403,7 @@ export const myworkPtBr: Record<string, string> = {
   'All': 'Todos',
   'Needs you': 'Precisam de você',
   'Closed': 'Encerrados',
+  'Still open': 'Ainda em aberto',
   'Needs you first': 'Primeiro os que precisam de você',
   'Newest': 'Mais recentes',
   'Most progress': 'Maior progresso',

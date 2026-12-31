@@ -375,6 +375,32 @@ describe('my-work TeamBoard parity', () => {
     expect(teamHtml).toContain('data-team-findings=""');
   });
 
+  it('words a task list status as a state, not as the "Open" menu action', () => {
+    const list = { project: 'acme/web', lastWrittenAt: '2026-12-24T12:00:00Z', tasks: [] };
+    const model: WorkModel = {
+      ...SAMPLE,
+      sourceKind: 'local',
+      people: ['You'],
+      requests: [],
+      teamBoard: {
+        teamId: 'team-1',
+        teamName: 'Acme Eng',
+        columns: [{ userId: 'u-priya', displayName: 'Priya', lists: [{ ...list, name: 'Pricing', closed: false }, { ...list, name: 'Auth', closed: true }] }],
+        findings: [],
+      },
+    };
+    const hadWindow = 'window' in globalThis;
+    const prevWindow = (globalThis as any).window;
+    (globalThis as any).window = { localStorage: { getItem: () => 'tr' } };
+    try {
+      const statuses = [...renderBoard(model).matchAll(/data-team-list-status=""[^>]*>([^<]*)</g)].map((match) => match[1]);
+      expect(statuses).toEqual(['Hâlâ açık', 'Kapalı']);
+    } finally {
+      if (hadWindow) (globalThis as any).window = prevWindow;
+      else delete (globalThis as any).window;
+    }
+  });
+
   it('paginates teammate columns when more than 12 columns are present', () => {
     const columns: TeamBoardSnapshot['columns'] = Array.from({ length: 14 }, (_, idx) => ({
       userId: `u-${idx + 1}`,
