@@ -34,7 +34,7 @@ import {
   LATEST_SCHEMA_VERSION,
   SchemaNewerThanBinaryError,
 } from './connection.js';
-import { scopedProjects, smallProjectRowIds } from './project-read-keys.js';
+import { projectScopeSql, scopedProjects, smallProjectRowIds } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
 import { hydratePageById, pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
@@ -832,10 +832,11 @@ export class SessionSearch {
    */
   async getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): Promise<{ has(id: number): boolean } | undefined> {
     const params: any[] = [];
+    const maxId = (table: string) =>
+      this.db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${table}`).get()?.id ?? 0;
     const readScope = (table: string, id: string, from: string, where: string) => {
       const statement = this.db.query(`SELECT ${id} FROM ${from} WHERE (${where}) AND ${id} > ? AND ${id} <= ? ORDER BY ${id}`);
-      const maxId = this.db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${table}`).get()?.id ?? 0;
-      return compactScopeIds(maxId, (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>);
+      return compactScopeIds(maxId(table), (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>);
     };
     if (kind === 'prompt') {
       const conditions = this.promptFilterConditions(filters, params);
@@ -851,7 +852,19 @@ export class SessionSearch {
     const where = this.buildFilterClause(scoped, params, alias, false, false);
     if (!where) return undefined;
     const table = kind === 'summary' ? 'session_summaries' : 'observations';
-    return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
+    const projects = scopedProjects(scoped);
+    const onlyProject = projects.length > 0 && where === projectScopeSql(alias, projects, { includeMerged: true }).sql;
+    if (!onlyProject) return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
+
+    // The project and merged-project indexes hold the row id, so a project's ids come from them alone.
+    // `project = … OR merged_into_project = …` can make SQLite read every row of the store, bodies included.
+    // Another filter needs the rows anyway. Looking each one up by id was up to six times slower on macOS's SQLite.
+    const statement = this.db.query(`${['project', 'merged_into_project'].map(column => `
+      SELECT id FROM ${table}
+      WHERE ${column} COLLATE NOCASE IN (SELECT value FROM json_each(?1)) AND id > ?2 AND id <= ?3`).join(' UNION ')} ORDER BY id`);
+    return compactScopeIds(maxId(table), (above, upTo) => streamRows(
+      statement, JSON.stringify(projects), above, upTo,
+    ) as Iterable<{ id: number }>);
   }
 
   /**
