@@ -5,7 +5,7 @@ import { renderUiMessage, uiMessage, type UiMessage } from '../../ui-message';
 import { formatCount, formatShortTime } from '../utils/formatters';
 import {
   LOG_COMPONENT_KEYS, LOG_LEVEL_KEYS, LOG_SEVERITIES, LOGS_VIEW_STATE_WORDS, SEVERITY_LEVELS, countLevels, logLineFilter,
-  logFileName, logsViewState, parseLogText, severityCount, timeOfDay, type LogComponent, type LogLevel, type LogSeverity,
+  logFileName, logsViewState, parseLogText, searchLogLines, severityCount, timeOfDay, type LogComponent, type LogLevel, type LogSeverity,
   type ParsedLogLine,
 } from '../utils/logs-display';
 import { timelineHash } from '../utils/memory-route';
@@ -134,12 +134,15 @@ export function LogsPage() {
 
   const parsedLines = useMemo(() => parseLogText(logs), [logs]);
   const levelCounts = useMemo(() => countLevels(parsedLines), [parsedLines]);
+  const matches = useMemo(() => searchLogLines(parsedLines, query), [parsedLines, query]);
   const shownLines = useMemo(() => {
-    const filters = { levels: new Set(SEVERITY_LEVELS[severity]), components: activeComponents, alignmentOnly, query };
-    return parsedLines.filter(logLineFilter(filters));
-  }, [parsedLines, severity, activeComponents, alignmentOnly, query]);
+    const filters = { levels: new Set(SEVERITY_LEVELS[severity]), components: activeComponents, alignmentOnly };
+    return matches.filter(logLineFilter(filters));
+  }, [matches, severity, activeComponents, alignmentOnly]);
   const searching = query.trim() !== '';
-  const viewState = logsViewState({ hasRead, readFailed, isLoading, lineCount: parsedLines.length, shownCount: shownLines.length, searching });
+  const viewState = logsViewState({
+    hasRead, readFailed, isLoading, lineCount: parsedLines.length, shownCount: shownLines.length, matchCount: matches.length,
+  });
 
   const focusActions = useCallback(() => {
     actionsRef.current?.querySelector<HTMLButtonElement>('.menu-trigger')?.focus();
@@ -468,7 +471,7 @@ export function LogsPage() {
         {searching && hasRead && (
           <p className="mem-logs-note mem-logs-search-note" role="status">
             {interpolate(t('{count} of the last {total} lines match. Older lines in the log file are not searched.'), {
-              count: formatCount(shownLines.length), total: formatCount(lineCount),
+              count: formatCount(matches.length), total: formatCount(lineCount),
             })}
           </p>
         )}
