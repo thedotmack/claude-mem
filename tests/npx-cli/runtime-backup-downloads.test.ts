@@ -7,6 +7,7 @@ import { join } from 'path';
 import { gzipSync } from 'zlib';
 import {
   assertDownloadCanFinish,
+  bunInstallEnv,
   bunPackageRegistries,
   downloadRuntimeAsset,
   installRuntimeRelease,
@@ -53,7 +54,7 @@ function bunPackage(name: string, from = NPM, integrity?: string) {
   };
 }
 
-const install = (tool: 'bun' | 'uv', download: RuntimeReleaseAssetDownload, probes = runs) =>
+const install = (tool: 'bun' | 'uv', download: RuntimeReleaseAssetDownload, probes: Parameters<typeof installRuntimeRelease>[6] = runs) =>
   installRuntimeRelease(tool, join(root, `${tool}.exe`), download, 'win32', 'x64', 'glibc', probes);
 
 describe('when GitHub cannot be reached', () => {
@@ -142,6 +143,87 @@ describe('when GitHub cannot be reached', () => {
     });
     await expect(install('bun', download)).rejects.toThrow('it was not opened');
     expect(asked.every(url => url.startsWith(github))).toBe(true);
+  });
+});
+
+describe("Bun's package through the person's own npm", () => {
+  const archive = gzipSync(tarOf({ 'package/bin/bun.exe': executable, 'package/package.json': Buffer.from('{}') }));
+  /** Answers `npm view` and `npm pack` as npm does, and writes the archive where npm would. */
+  function npm({ integrity = sha512(archive), version = '1.5.0', fails = {} as Record<string, string>, listed = false } = {}) {
+    const calls: string[][] = [];
+    const folders: string[] = [];
+    const runNpm = async (cwd: string, args: string[]) => {
+      calls.push(args);
+      folders.push(cwd);
+      const stderr = fails[args[0]] ?? '';
+      if (stderr) return { code: 1, stdout: '', stderr, timedOut: false };
+      if (args[0] === 'pack') writeFileSync(join(cwd, 'oven-bun-windows-x64-1.5.0.tgz'), archive);
+      const entry = { version, 'dist.integrity': integrity };
+      return { code: 0, stdout: args[0] === 'view' ? JSON.stringify(listed ? [entry] : entry) : '[]', stderr: '', timedOut: false };
+    };
+    return { calls, folders, probes: { ...runs, runNpm } };
+  }
+
+  it('is what an install behind an http mirror or an npm proxy gets, with no direct download', async () => {
+    const { asked, download } = reachable({});
+    const { calls, folders, probes } = npm();
+    await install('bun', download, probes);
+    expect(readFileSync(join(root, 'bun.exe'))).toEqual(executable);
+    expect(asked).toHaveLength(1);
+    expect(calls.map(args => args.slice(0, 2))).toEqual([['view', '@oven/bun-windows-x64@latest'], ['pack', '@oven/bun-windows-x64@1.5.0']]);
+    expect(folders.some(existsSync)).toBe(false);
+  });
+
+  it('is read from the list npm 12 answers with, and packed where we look for it', async () => {
+    const { calls, probes } = npm({ listed: true });
+    await install('bun', reachable({}).download, probes);
+    expect(readFileSync(join(root, 'bun.exe'))).toEqual(executable);
+    expect(calls[1]).toEqual(expect.arrayContaining(['--pack-destination=.', '--dry-run=false']));
+  });
+
+  it('is not asked while GitHub works', async () => {
+    const github = 'https://github.com/oven-sh/bun/releases/latest/download/';
+    const { calls, probes } = npm();
+    await install('bun', reachable({ [`${github}SHASUMS256.txt`]: 'no line for it' }).download, probes).catch(() => {});
+    expect(calls).toEqual([]);
+  });
+
+  it('gives way to a direct download when npm fails, and says both reasons when that fails too', async () => {
+    const broken = { fails: { view: 'npm error code ENOTFOUND' } };
+    await install('bun', reachable(bunPackage('bun-windows-x64')).download, npm(broken).probes);
+    expect(readFileSync(join(root, 'bun.exe'))).toEqual(executable);
+    rmSync(join(root, 'bun.exe'));
+    const failure = await install('bun', reachable({}).download, npm(broken).probes).catch(error => error);
+    expect(runtimeFailureStage(failure)).toBe('runtime_checksum_download');
+    expect(failure.message).toBe('fetch failed; the backup download failed too: npm could not download @oven/bun-windows-x64 (ENOTFOUND); fetch failed');
+  });
+
+  it('installs nothing when the bytes are not the published ones, and tries nothing else', async () => {
+    for (const wrong of [{ integrity: sha512(Buffer.from('other')) }, { fails: { pack: 'npm error code EINTEGRITY' } }]) {
+      const { asked, download } = reachable(bunPackage('bun-windows-x64'));
+      const failure = await install('bun', download, npm(wrong).probes).catch(error => error);
+      expect(runtimeFailureStage(failure)).toBe('runtime_integrity');
+      expect(asked).toHaveLength(1);
+      expect(readdirSync(root)).toEqual([]);
+    }
+  });
+
+  it('never puts an unexpected version into a command', async () => {
+    const { calls, probes } = npm({ version: '1.5.0 & calc' });
+    await expect(install('bun', reachable({}).download, probes)).rejects.toThrow('No usable version is published');
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("Bun's own install step", () => {
+  it('gets the proxy npm is set to, unless the environment has one', () => {
+    const proxy = 'http://proxy.example:8080/';
+    expect(bunInstallEnv({ PATH: 'p', npm_config_https_proxy: proxy, npm_config_noproxy: 'localhost' }))
+      .toEqual({ PATH: 'p', npm_config_https_proxy: proxy, npm_config_noproxy: 'localhost', https_proxy: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, HTTP_PROXY: proxy, NO_PROXY: 'localhost' });
+    for (const env of [{ npm_config_proxy: proxy }, { npm_config_proxy: proxy, npm_config_https_proxy: '' }]) expect(bunInstallEnv(env)).toMatchObject({ HTTPS_PROXY: proxy, HTTP_PROXY: proxy });
+    for (const env of [{ PATH: 'p' }, { npm_config_https_proxy: proxy, https_proxy: 'http://other.example/' }, { npm_config_https_proxy: proxy, ALL_PROXY: 'http://other.example/' }]) expect(bunInstallEnv(env)).toBe(env);
+    // Bun can't use a SOCKS proxy, so it must not cost it the one npm has.
+    for (const name of ['ALL_PROXY', 'https_proxy', 'HTTPS_PROXY']) expect(bunInstallEnv({ npm_config_https_proxy: proxy, [name]: 'socks5://other.example/' })).toMatchObject({ https_proxy: proxy, HTTPS_PROXY: proxy });
   });
 });
 

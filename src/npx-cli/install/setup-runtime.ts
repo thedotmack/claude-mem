@@ -1,13 +1,15 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { execFile, spawn, spawnSync } from 'child_process';
 import { commandInvocation, type CommandInvocation } from '../../shared/spawn.js';
 import { createHash } from 'crypto';
 import { createRequire } from 'module';
+import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import type { Dispatcher } from 'undici';
 import { gunzipSync, inflateRawSync } from 'zlib';
 import { classifyError, ErrorSeverity } from './error-taxonomy.js';
 import { installerError, type InstallSummary } from './error-reporter.js';
+import { npmErrorCode, runNpmStrict } from './npm-install-helper.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { bunCommonPaths, findBunExecutablePath, getToolPath, spawnVersionProbe } from './tool-path.js';
 import { IS_WINDOWS } from '../utils/paths.js';
@@ -191,6 +193,8 @@ export interface RuntimeInstallProbes {
   probeExecutable?: RuntimeExecutableProbe;
   /** Whether this x64 process runs under Rosetta 2 on Apple silicon. */
   isRosettaTranslated?: () => boolean;
+  /** Runs this person's own npm, for Bun's second source. Without it, only direct downloads are tried. */
+  runNpm?: typeof runNpmStrict;
 }
 
 /** Same probe and one-second retry ensureBun applies to an installed binary. */
@@ -501,43 +505,103 @@ export function bunPackageRegistries(env: NodeJS.ProcessEnv = process.env): stri
   return [...new Set([...registries, PUBLIC_NPM_REGISTRY])];
 }
 
+/** The one SHA-512 a registry publishes for a package, in base64. */
+function publishedSha512(name: string, integrity: unknown): string {
+  const digest = /(?:^|\s)sha512-([A-Za-z0-9+/]{86}==)(?:\s|$)/.exec(String(integrity))?.[1];
+  if (!digest) throw new Error(`No SHA-512 is published for @oven/${name}`);
+  return digest;
+}
+
+function verifiedBunPackage(name: string, bytes: Buffer, expected: string): RuntimeArchive {
+  const actual = createHash('sha512').update(bytes).digest('base64');
+  if (actual !== expected) {
+    throw new RuntimeProvisionError('runtime_integrity', new Error(
+      `@oven/${name} has SHA-512 ${actual}, not the published ${expected}; it was not opened`,
+    ));
+  }
+  return { bytes, fileName: `${name}.tgz`, folders: ['package/bin/'] };
+}
+
+/**
+ * npm fetches Bun's package the way it fetched this installer: same registry,
+ * proxy, certificates and sign-in. A direct download knows none of the proxy
+ * settings in .npmrc, and can't use a mirror reached over plain http.
+ */
+async function bunArchiveThroughNpm(name: string, runNpm: typeof runNpmStrict, remainingMs: () => number): Promise<RuntimeArchive> {
+  const folder = mkdtempSync(join(tmpdir(), 'claude-mem-bun-'));
+  const npm = async (stage: RuntimeFailureStage, args: string[]): Promise<string> => {
+    const timeoutMs = remainingMs();
+    if (timeoutMs <= 0) throw new RuntimeProvisionError(stage, new Error('npm had no time left to download Bun'));
+    const { code, stdout, stderr, timedOut } = await runNpm(folder, args, timeoutMs);
+    if (code === 0) return stdout;
+    const reason = npmErrorCode(stderr);
+    throw new RuntimeProvisionError(
+      reason === 'EINTEGRITY' ? 'runtime_integrity' : stage,
+      new Error(`npm could not download @oven/${name} (${timedOut ? 'timed out' : reason ?? `exit ${code}`})`),
+    );
+  };
+  try {
+    const page = await npm('runtime_checksum_download', ['view', `@oven/${name}@latest`, 'version', 'dist.integrity', '--json']);
+    const { version, expected } = runtimeStage('runtime_checksum_invalid', () => {
+      // npm 12 answers with a list of one, older versions with the entry itself.
+      const [published] = [JSON.parse(page)].flat() as Array<{ version: string; 'dist.integrity': string }>;
+      // It goes into a command line next.
+      if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/.test(published.version)) throw new Error(`No usable version is published for @oven/${name}`);
+      return { version: published.version, expected: publishedSha512(name, published['dist.integrity']) };
+    });
+    await npm('runtime_asset_download', ['pack', `@oven/${name}@${version}`, '--ignore-scripts', '--json', '--pack-destination=.', '--dry-run=false']);
+    const bytes = runtimeStage('runtime_asset_download', () => {
+      const archives = readdirSync(folder).filter(file => file.endsWith('.tgz'));
+      if (archives.length !== 1) throw new Error(`npm left ${archives.length} archives for @oven/${name}`);
+      return readFileSync(join(folder, archives[0]));
+    });
+    return verifiedBunPackage(name, bytes, expected);
+  } finally {
+    // A locked temporary folder must not decide how the install ends.
+    try { rmSync(folder, { recursive: true, force: true, maxRetries: 3 }); } catch { /* The system clears its temporary folder. */ }
+  }
+}
+
 /**
  * The same build from Bun's own npm package, named like its GitHub archive.
  * GitHub's download servers can't be reached from everywhere (China above all),
- * while npm answered moments ago, or this installer would not be running.
+ * while npm answered moments ago, or this installer would not be running. So
+ * npm is asked first, and the registries directly only when npm can't be run.
  * The archive is checked against the digest the registry publishes for it.
  */
 async function bunArchiveFromNpm(
   assetName: string,
   download: (url: string, stage: RuntimeFailureStage) => Promise<Buffer>,
+  runNpm: typeof runNpmStrict | undefined,
+  remainingMs: () => number,
 ): Promise<RuntimeArchive> {
   const name = assetName.replace(/\.zip$/, '');
+  let npmError: unknown;
+  if (runNpm) {
+    try { return await bunArchiveThroughNpm(name, runNpm, remainingMs); }
+    catch (error) {
+      if (runtimeFailureStage(error) === 'runtime_integrity') throw error;
+      npmError = error;
+    }
+  }
   let lastError: unknown;
   for (const registry of bunPackageRegistries()) {
     try {
       const manifest = await download(`${registry}/@oven%2f${name}/latest`, 'runtime_checksum_download');
       const { tarball, expected } = runtimeStage('runtime_checksum_invalid', () => {
         const { dist } = JSON.parse(manifest.toString('utf8')) as { dist: { tarball: string; integrity: string } };
-        const digest = /(?:^|\s)sha512-([A-Za-z0-9+/]{86}==)(?:\s|$)/.exec(dist.integrity)?.[1];
-        if (!digest) throw new Error(`No SHA-512 is published for @oven/${name}`);
+        const digest = publishedSha512(name, dist.integrity);
         if (!dist.tarball.startsWith('https://')) throw new Error(`No https download is published for @oven/${name}`);
         return { tarball: dist.tarball, expected: digest };
       });
-      const bytes = await download(tarball, 'runtime_asset_download');
-      const actual = createHash('sha512').update(bytes).digest('base64');
-      if (actual !== expected) {
-        throw new RuntimeProvisionError('runtime_integrity', new Error(
-          `@oven/${name} has SHA-512 ${actual}, not the published ${expected}; it was not opened`,
-        ));
-      }
-      return { bytes, fileName: `${name}.tgz`, folders: ['package/bin/'] };
+      return verifiedBunPackage(name, await download(tarball, 'runtime_asset_download'), expected);
     } catch (error) {
       // Bytes that fail verification end the install. Nothing else is tried after them.
       if (runtimeFailureStage(error) === 'runtime_integrity') throw error;
       lastError = error;
     }
   }
-  throw lastError;
+  throw npmError === undefined ? lastError : new Error(`${(npmError as Error).message}; ${lastError instanceof Error ? lastError.message : String(lastError)}`, { cause: lastError });
 }
 
 /**
@@ -631,7 +695,7 @@ export async function installRuntimeRelease(
         gitHubError = error;
       }
     }
-    try { return await bunArchiveFromNpm(name, download); }
+    try { return await bunArchiveFromNpm(name, download, probes.runNpm, () => deadline === undefined ? Infinity : deadline - Date.now()); }
     catch (error) {
       const stage = runtimeFailureStage(error);
       if (stage === 'runtime_integrity') throw error;
@@ -698,7 +762,7 @@ export async function installRuntimeRelease(
 
 /** Install verified Bun binaries, then confirm the binary is resolvable. */
 async function runBunInstaller(): Promise<void> {
-  await installRuntimeRelease('bun', bunCommonPaths()[0]);
+  await installRuntimeRelease('bun', bunCommonPaths()[0], undefined, undefined, undefined, undefined, { runNpm: runNpmStrict });
 
   if (!isBunInstalled()) {
     throw new RuntimeProvisionError('runtime_discovery', new Error(
@@ -984,6 +1048,28 @@ export async function ensureUv(
 const BUN_INSTALL_MAX_BUFFER = 16 * 1024 * 1024;
 
 /**
+ * Bun takes a proxy from the environment only, and npm often has it in .npmrc.
+ * npx passes that on as npm_config_*, so hand it to Bun under the names it reads.
+ * A proxy already in the environment wins, unless it is a SOCKS one, which Bun ignores.
+ */
+export function bunInstallEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { npm_config_proxy: proxy, npm_config_noproxy: noProxy } = env;
+  // npm uses `proxy` for https too when `https-proxy` is unset or empty.
+  const httpsProxy = env.npm_config_https_proxy || proxy;
+  if (!httpsProxy || ['https_proxy', 'http_proxy', 'all_proxy'].some(name => /^(?!socks)./i.test(env[name] || env[name.toUpperCase()] || ''))) return env;
+  const httpProxy = proxy || httpsProxy;
+  return {
+    ...env,
+    // Both spellings: Bun reads the lowercase one first, and it may hold the SOCKS proxy.
+    https_proxy: httpsProxy,
+    HTTPS_PROXY: httpsProxy,
+    http_proxy: httpProxy,
+    HTTP_PROXY: httpProxy,
+    ...(noProxy && !env.no_proxy && !env.NO_PROXY ? { NO_PROXY: noProxy } : {}),
+  };
+}
+
+/**
  * A Windows batch shim is a cmd.exe parent of Bun, not Bun itself. Do not
  * let execFile's timeout or maxBuffer kill that parent before taskkill can
  * enumerate its descendants. Wait for the tree kill before reporting failure.
@@ -992,6 +1078,7 @@ function runBunShimInstall(invocation: CommandInvocation, cwd: string): Promise<
   return new Promise((resolve, reject) => {
     const child = spawn(invocation.command, invocation.args, {
       cwd,
+      env: bunInstallEnv(),
       windowsVerbatimArguments: true,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1086,6 +1173,7 @@ export async function installPluginDependencies(
       const child = execFile(invocation.command, invocation.args, {
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         cwd: targetDir,
+        env: bunInstallEnv(),
         maxBuffer: BUN_INSTALL_MAX_BUFFER,
         ...(IS_WINDOWS ? { windowsHide: true } : {}),
       }, (error, stdout, stderr) => {

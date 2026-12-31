@@ -110,7 +110,7 @@ export function npmChildEnv(parentEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 // Async (spawn, not spawnSync) so the installer's clack spinner keeps
 // animating during a multi-minute npm install — a blocked event loop freezes
 // the spinner mid-frame and the install looks stalled.
-export function runNpmStrict(cwd: string, flags: string[]): Promise<NpmResult> {
+export function runNpmStrict(cwd: string, flags: string[], timeoutMs: number = resolveInstallTimeoutMs()): Promise<NpmResult> {
   return new Promise((resolve) => {
     const child = spawn('npm', flags, {
       cwd,
@@ -144,7 +144,7 @@ export function runNpmStrict(cwd: string, flags: string[]): Promise<NpmResult> {
     };
     const untrackGroup = IS_WINDOWS ? () => {} : trackPosixGroup(terminatePosixGroup);
 
-    const stopDeadline = startAwakeTimeDeadline({ deadlineMs: resolveInstallTimeoutMs() }, () => {
+    const stopDeadline = startAwakeTimeDeadline({ deadlineMs: timeoutMs }, () => {
       timedOut = true;
       if (IS_WINDOWS) {
         // Kill the shell and npm together before terminating their parent shell.
