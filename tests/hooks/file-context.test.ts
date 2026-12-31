@@ -24,7 +24,6 @@ import * as realWorkspacePath from '../../src/services/smart-file-read/workspace
 // Snapshot the real exports into plain objects NOW, before mock.module mutates
 // the live ESM namespace bindings. These snapshots are re-registered in afterAll.
 const realSettingsSnapshot = { ...realSettingsDefaultsManager };
-const realHookSettingsSnapshot = { ...realHookSettings };
 const realWorkerUtilsSnapshot = { ...realWorkerUtils };
 const realProjectNameSnapshot = { ...realProjectName };
 const realProjectFilterSnapshot = { ...realProjectFilter };
@@ -42,27 +41,23 @@ mock.module('../../src/shared/SettingsDefaultsManager.js', () => ({
   },
 }));
 
-// The File Read Gate reads CLAUDE_MEM_FILE_READ_GATE_ENABLED through
-// loadFromFileOnce. Spread the real module so none of its exports vanish for
-// later test files; keep CLAUDE_MEM_EXCLUDED_PROJECTS for shouldTrackProject.
 let fileReadGateSetting: string | undefined = 'true';
 // #4558 — runtime-selector reads CLAUDE_MEM_RUNTIME and the server keys
 // through the same loadFromFileOnce; tests flip this to exercise server mode.
 let runtimeSettings: Record<string, string> = {};
-mock.module('../../src/shared/hook-settings.js', () => ({
-  ...realHookSettingsSnapshot,
-  loadFromFileOnce: () => ({
-    CLAUDE_MEM_EXCLUDED_PROJECTS: '',
-    CLAUDE_MEM_FILE_READ_GATE_ENABLED: fileReadGateSetting,
-    ...runtimeSettings,
-  }),
-}));
+const hookSettingsSpy = spyOn(realHookSettings, 'loadFromFileOnce').mockImplementation(() => ({
+  CLAUDE_MEM_EXCLUDED_PROJECTS: '',
+  CLAUDE_MEM_FILE_READ_GATE_ENABLED: fileReadGateSetting,
+  ...runtimeSettings,
+} as realSettingsDefaultsManager.SettingsDefaults));
 
 // Every worker call the handler makes is recorded, then run by the REAL
 // executeWithWorkerFallback, which the fetch spy in each test answers.
 const workerFallbackCalls: Array<{ url: string; method: string; body: unknown; options: unknown }> = [];
 
-mock.module('../../src/shared/worker-utils.js', () => ({
+// Other suites may already have loaded the worker. Spy on the live bindings
+// so the same transport is used regardless of test discovery order.
+const workerStubs = {
   executeWithWorkerFallback: (
     url: string,
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
@@ -82,7 +77,10 @@ mock.module('../../src/shared/worker-utils.js', () => ({
       body: options?.body,
     });
   },
-}));
+};
+const workerSpies = Object.entries(workerStubs).map(([name, stub]) =>
+  spyOn(realWorkerUtils, name as keyof typeof workerStubs).mockImplementation(stub)
+);
 
 mock.module('../../src/utils/project-name.js', () => ({
   ...realProjectNameSnapshot,
@@ -207,8 +205,8 @@ afterEach(() => {
 
 afterAll(() => {
   mock.module('../../src/shared/SettingsDefaultsManager.js', () => realSettingsSnapshot);
-  mock.module('../../src/shared/hook-settings.js', () => realHookSettingsSnapshot);
-  mock.module('../../src/shared/worker-utils.js', () => realWorkerUtilsSnapshot);
+  hookSettingsSpy.mockRestore();
+  for (const spy of workerSpies) spy.mockRestore();
   // It cached settings read through the partial stub above.
   realWorkerUtilsSnapshot.clearPortCache();
   mock.module('../../src/utils/project-name.js', () => realProjectNameSnapshot);

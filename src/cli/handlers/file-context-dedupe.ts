@@ -141,21 +141,33 @@ export function claimFileContextInjection(
   sessionId: string,
   resolvedPath: string,
   newestObservationEpoch: number,
+  deadlineAt?: number,
 ): boolean {
   if (!sessionId) return true;
-  const db = openGateDb();
-  if (!db) return true;
-
+  // A synchronous edit guard cannot spend the regular writer's five-second
+  // lock timeout. Keep its short timeout off the cached Read connection.
+  let bounded: Database | undefined;
   try {
+    if (deadlineAt !== undefined) {
+      if (Date.now() >= deadlineAt) return false;
+      bounded = new Database(resolveDbPath(), { readwrite: true, create: false });
+      bounded.run(`PRAGMA busy_timeout = ${Math.max(0, Math.min(100, deadlineAt - Date.now()))}`);
+      bounded.run(GATE_TABLE_DDL);
+    }
+    const db = bounded ?? openGateDb();
+    if (!db) return true;
     const now = Date.now();
     pruneExpiredRows(db, sessionId, now);
+    if (deadlineAt !== undefined && Date.now() >= deadlineAt) return false;
     // `.all()`, not `.get()`: on system SQLite 3.37 (macOS 12) `.get()` on an
     // upsert with RETURNING throws "SQL logic error" (#5497).
     return db.query(CLAIM_GATE_SQL).all(sessionId, resolvedPath, newestObservationEpoch, now).length > 0;
   } catch (err) {
-    logger.debug('HOOK', 'file-context gate claim failed, injecting without dedupe', {
+    logger.debug('HOOK', 'file-context gate claim failed', {
       error: describeError(err),
     });
-    return true;
+    return deadlineAt === undefined;
+  } finally {
+    if (bounded) closeQuietly(bounded);
   }
 }

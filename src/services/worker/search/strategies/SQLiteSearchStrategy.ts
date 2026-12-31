@@ -53,6 +53,7 @@ export class SQLiteSearchStrategy {
 
     const obsOptions = searchObservations ? {
       ...baseOptions, type: obsType, concepts, ...(hasToolError === true ? { hasToolError: true } : {}),
+      ...(options.excludeSuperseded === true && { excludeSuperseded: true }),
     } : null;
 
     try {

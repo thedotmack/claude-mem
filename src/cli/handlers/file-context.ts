@@ -9,7 +9,9 @@ import { parseJsonArray, formatTime, formatDate, formatHeaderDateTime, compactTi
 import { epochMs } from '../../shared/epoch-ms.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
-import { homedir } from 'os';
+import { fileHistoryQueryPaths, isReplInnerToolCall, MAX_FILE_CONTEXT_PATHS } from './file-context-input.js';
+import { isEditGuardTool, preToolGuardHandler } from './pre-tool-guard.js';
+export { fileHistoryQueryPaths, isReplInnerToolCall } from './file-context-input.js';
 import path from 'path';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
@@ -54,7 +56,6 @@ export const FILE_READ_GATE_DENY_MIN_BYTES = 32 * 1024;
 const FETCH_LOOKAHEAD_LIMIT = 40;
 
 const DISPLAY_LIMIT = 15;
-const MAX_FILE_CONTEXT_PATHS = 10;
 
 // The PreToolUse Read hook is synchronous so the File Read Gate can deny, which
 // makes every Read wait on it. One budget covers the whole worker round trip
@@ -64,23 +65,6 @@ export const FILE_CONTEXT_WORKER_BUDGET_MS = 3_000;
 // smart_outline cannot outline these (unknown) or smart-explore itself says to
 // Read them (markdown, config), so a full-file Read of them is never denied.
 const UNGATED_LANGUAGES = new Set(['unknown', 'markdown', 'yaml', 'toml']);
-
-/**
- * Code Mode REPL scripts call tools with virtual tool_use ids prefixed `repl_`.
- * Their `edit()`/`write()` helpers run a whole-file Read to satisfy the
- * read-before-edit rule and the helper (not the model) consumes the result, so
- * the File Read Gate must not deny it: the denial blocks the write without
- * keeping the file out of the model's context. A script could already read the
- * same file through Bash, so the gate does not apply inside Code Mode at all.
- */
-const REPL_INNER_TOOL_USE_ID_PREFIX = 'repl_';
-
-/** Whether this event is a tool call a Code Mode REPL script made. */
-export function isReplInnerToolCall(input: Pick<NormalizedHookInput, 'platform' | 'toolUseId'>): boolean {
-  return input.platform === 'claude-code'
-    && typeof input.toolUseId === 'string'
-    && input.toolUseId.startsWith(REPL_INNER_TOOL_USE_ID_PREFIX);
-}
 
 const TYPE_ICONS: Record<string, string> = {
   decision: '\u2696\uFE0F',
@@ -345,6 +329,7 @@ function isFullFileReadGateCandidate(
   fileHistory: Pick<FileObservationHistory, 'absolutePath' | 'fileStatVerified' | 'fileSizeBytes' | 'fileChangedSinceObservations'>,
   fileReadGateSetting: string | undefined,
 ): boolean {
+  if (isEditGuardTool(input.toolName)) return false;
   if (input.platform !== 'claude-code') return false;
   // A Code Mode REPL script's inner tool call: its edit()/write() helpers need
   // the whole-file Read, and the result never reaches the model.
@@ -404,6 +389,8 @@ export function shouldDenyFullFileRead(
 
 export const fileContextHandler: EventHandler = {
   async execute(input: NormalizedHookInput): Promise<HookResult> {
+    // Edits must never enter the Read gate, even when the guard is off.
+    if (isEditGuardTool(input.toolName)) return preToolGuardHandler.execute(input);
     // Neither a review nor a remote tool call identifies a local file. Skip
     // even native memory lookups and host-supplied file_path/filePaths.
     if (input.reviewOnly || input.toolTargetIsRemote) return { continue: true, suppressOutput: true };
@@ -552,26 +539,6 @@ const fileHistoryHandler: EventHandler = {
     };
   },
 };
-
-/**
- * The `path` forms the by-file lookup sends, forward-slashed and de-duped: the
- * absolute path, the cwd-relative path and, for a file under the home
- * directory, its `~/` form. An observation can store the `~/` form a tool
- * argument used (agy's `read_file` takes the path the model typed), and a
- * lookup by the absolute path alone would miss it.
- */
-export function fileHistoryQueryPaths(
-  absolutePath: string,
-  relativePath: string,
-  homeDirectory: string = homedir(),
-): string[] {
-  const absoluteForward = absolutePath.split(path.sep).join('/');
-  const homeForward = homeDirectory.split(path.sep).join('/');
-  const homeRelative = absoluteForward.startsWith(homeForward + '/')
-    ? '~/' + absoluteForward.slice(homeForward.length + 1)
-    : '';
-  return Array.from(new Set([absoluteForward, relativePath, homeRelative].filter(Boolean)));
-}
 
 async function lookupFileObservationHistory(
   input: NormalizedHookInput,

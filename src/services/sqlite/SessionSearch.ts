@@ -416,6 +416,10 @@ export class SessionSearch {
   ): string {
     const conditions: string[] = [];
 
+    if (tableAlias === 'o' && filters.excludeSuperseded === true) {
+      conditions.push('o.superseded_by IS NULL');
+    }
+
     if (filters.recordId !== undefined) {
       conditions.push(`${tableAlias}.id = ?`);
       params.push(filters.recordId);
@@ -996,15 +1000,7 @@ export class SessionSearch {
       const filterClause = this.buildFilterClause(filters, params, 'o');
       const orderClause = this.buildOrderClause(orderBy, true, 'observations_fts', epoch);
 
-      const sql = `
-        SELECT o.*, o.discovery_tokens
-        FROM observations o
-        JOIN observations_fts ON observations_fts.rowid = o.id
-        WHERE observations_fts MATCH ?
-        ${filterClause ? 'AND ' + filterClause : ''}
-        ${orderClause}
-        LIMIT ? OFFSET ?
-      `;
+      const sql = SessionSearch.ftsPageSql('observations', 'o', filterClause, orderClause, orderBy);
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
@@ -1148,15 +1144,7 @@ export class SessionSearch {
           ? `ORDER BY ${epoch} DESC, s.id DESC`
           : `ORDER BY session_summaries_fts.rank ASC${viewerSearch ? ', s.id DESC' : ''}`;
 
-      const sql = `
-        SELECT s.*, s.discovery_tokens
-        FROM session_summaries s
-        JOIN session_summaries_fts ON session_summaries_fts.rowid = s.id
-        WHERE session_summaries_fts MATCH ?
-        ${filterClause ? 'AND ' + filterClause : ''}
-        ${orderClause}
-        LIMIT ? OFFSET ?
-      `;
+      const sql = SessionSearch.ftsPageSql('session_summaries', 's', filterClause, orderClause, orderBy);
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
@@ -1191,6 +1179,29 @@ export class SessionSearch {
     }
 
     return { rows: this.searchSessionsBySubstring(query, filters, orderBy, limit, offset), widened: false };
+  }
+
+  /**
+   * One page of keyword matches; bind the MATCH query, the filters, then limit and offset.
+   * FTS5 returns rows already in rank order, but a date order is sorted by SQLite, and every
+   * match goes through that sort. Sort ids alone and read the bodies of the page afterwards.
+   */
+  private static ftsPageSql(
+    table: 'observations' | 'session_summaries', alias: string, filterClause: string, orderClause: string,
+    orderBy: SearchOptions['orderBy'],
+  ): string {
+    const page = (columns: string) => `
+      SELECT ${columns}
+      FROM ${table} ${alias}
+      JOIN ${table}_fts ON ${table}_fts.rowid = ${alias}.id
+      WHERE ${table}_fts MATCH ?
+      ${filterClause ? 'AND ' + filterClause : ''}
+      ${orderClause}
+      LIMIT ? OFFSET ?
+    `;
+    const row = `${alias}.*, ${alias}.discovery_tokens`;
+    if (orderBy !== 'date_desc' && orderBy !== 'date_asc') return page(row);
+    return `SELECT ${row} FROM (${page(`${alias}.id`)}) page JOIN ${table} ${alias} ON ${alias}.id = page.id ${orderClause}`;
   }
 
   /** Run FTS independently, merge the two legs by id, then page their union. */

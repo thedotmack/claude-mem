@@ -22,10 +22,14 @@ import { claudeMemToolName } from '../../shared/memory-retrieval-tools.js';
 const MAX_CONTEXT_CHARS = 10_000;
 
 /** Neither PreToolUse lookup caches a startup block, so only read HEAD, not the full refs digest. */
-export function preToolBranchQuery(cwd: string | undefined): string {
-  if (loadFromFileOnce().CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false') return '';
+export function preToolBranchHead(cwd: string | undefined) {
+  if (loadFromFileOnce().CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false') return null;
   const head = readGitHead(cwd);
-  return branchHeadQuery(head && parseBranchHead(head.repoRoot, head.branch, head.commitSha));
+  return head && parseBranchHead(head.repoRoot, head.branch, head.commitSha);
+}
+
+export function preToolBranchQuery(cwd: string | undefined): string {
+  return branchHeadQuery(preToolBranchHead(cwd));
 }
 
 export function boundMemoryQuery(value: string): string {

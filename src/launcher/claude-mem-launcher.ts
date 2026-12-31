@@ -186,7 +186,7 @@ function isToolHookDisabledByEnvironment(workerServiceArguments: string[]): bool
   if (workerServiceArguments[0] !== 'hook') return false;
   const hookEvent = workerServiceArguments[2];
   const eventOptOutVariable = hookEvent === 'observation' ? 'CLAUDE_MEM_DISABLE_OBSERVATION'
-    : hookEvent === 'file-context' ? 'CLAUDE_MEM_DISABLE_FILE_CONTEXT' : undefined;
+    : (hookEvent === 'file-context' || hookEvent === 'pre-tool-guard') ? 'CLAUDE_MEM_DISABLE_FILE_CONTEXT' : undefined;
   if (!eventOptOutVariable) return false;
   return process.env.CLAUDE_MEM_DISABLE_TOOL_HOOKS === '1' || process.env[eventOptOutVariable] === '1';
 }
