@@ -89,6 +89,7 @@ const SESSIONS_FIND = '.mem-sessions .mem-search input';
         rows: [0, 1, 3].map(index => row(items[index])),
         neverNoSummary: !document.body.textContent.includes('No summary yet'),
         mark: !!first.querySelector('.mem-session-link > .mem-mark svg'),
+        project: first.querySelector('.mem-session-row-project').textContent,
         tool: first.querySelector('.mem-session-tool').textContent,
         chip: first.querySelector('.mem-session-id').textContent,
         chipTitle: first.querySelector('.mem-session-id').getAttribute('title'),
@@ -104,7 +105,7 @@ const SESSIONS_FIND = '.mem-sessions .mem-search input';
       windowed: 'true', setSize: '120', drawnFewer: true, zebraDrawn: false, firstDay: true,
       rows: ([['Session 00000000', 'record'], ['Session title 1', 'summary'], ['Opening ask about the quokka', 'first-prompt']] as const)
         .map(([name, from]) => ({ name, source: SESSION_NAME_SOURCE_WORDS[from](english => english), from })),
-      neverNoSummary: true, mark: true, tool: 'claude', chip: '00000000', chipTitle: '0000000000-aaaa-bbbb', count: '1 memory',
+      neverNoSummary: true, mark: true, project: 'acme/repo', tool: 'claude', chip: '00000000', chipTitle: '0000000000-aaaa-bbbb', count: '1 memory',
       chevron: true, loaded: '120 sessions loaded', olderButton: 'Load older sessions', nested: 0, menuBeside: true,
     });
 

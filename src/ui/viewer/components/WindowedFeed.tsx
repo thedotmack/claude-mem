@@ -68,6 +68,16 @@ function keepsItsOwnKeys(target: Element): boolean {
     + '[role="tablist"], [role="radiogroup"], [role="slider"], [role="spinbutton"]') !== null;
 }
 
+/** What a list's row opens with: a record's own button, or a session's link. */
+const ROW_CONTROL = '.mem-record-row, .mem-session-link';
+
+/** Up and Down on a row go to its neighbour. With a modifier they keep the browser's or the list's own meaning. */
+function rowStepForKey(event: KeyboardEvent): -1 | 1 | null {
+  if (event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return null;
+  if (event.key === 'ArrowDown') return 1;
+  return event.key === 'ArrowUp' ? -1 : null;
+}
+
 export interface WindowedFeedHandle {
   /**
    * Top, Home and End: scroll to the list's start or end, smoothly unless the reader
@@ -336,6 +346,18 @@ function WindowedFeedList<T>({
       const inFeed = target !== null && feed.contains(target);
       const onPage = target === null || target === document.body || target === document.documentElement;
       if (!inFeed && !(onPage && pointerInFeed)) return;
+      const step = rowStepForKey(event);
+      if (step && !event.defaultPrevented && target?.matches(ROW_CONTROL)) {
+        const { keys, positions } = geometry.current;
+        const index = positions.get(target.closest<HTMLElement>('[data-feed-key]')?.dataset.feedKey ?? '');
+        releaseForReader();
+        // The rows beside the focused one are always drawn. Past either end the key scrolls the page, as it did.
+        const next = index === undefined ? undefined : rows.current.get(keys[index + step])?.querySelector<HTMLElement>(ROW_CONTROL);
+        if (!next) return;
+        event.preventDefault();
+        next.focus();
+        return;
+      }
       const edge = edgeForKey(event);
       // Runs after the page's own handlers (a menu's Home and End call preventDefault).
       if (!edge || event.defaultPrevented || (target && keepsItsOwnKeys(target))) { releaseForReader(); return; }

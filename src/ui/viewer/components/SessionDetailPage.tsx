@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { interpolate, useI18n } from '../../i18n';
 import { Feed } from './Feed';
 import { CopyButton } from './CopyButton';
+import { SaveSessionButton } from './SaveSessionButton';
 import { StampToggle } from './ShortTime';
 import { BookOpenIcon, ChevronRightIcon, FileTextIcon, FolderIcon, MessageSquareIcon, SearchIcon, SquarePenIcon } from './icons';
 import { FeedItem, SessionCatalogEntry, Summary } from '../types';
@@ -29,6 +30,8 @@ interface SessionDetailPageProps {
   loadError?: string | null;
   canRetry?: boolean;
   offsetCapReachedAt?: number | null;
+  /** The worker searches the whole memory (Feed). */
+  supportsSearch?: boolean;
   onLoadMore: () => void;
   onDeleted: (itemType: DeletableItemType, id: number) => void;
   /** The rows' deletes, kept by the page above this one so a refusal outlives the view. */
@@ -75,7 +78,7 @@ function timeSpan(
  */
 export function SessionDetailPage({
   notices, session, catalogEntry = null, items, isLoading, hasMore, loadError, canRetry,
-  offsetCapReachedAt, onLoadMore, onDeleted, deletes: pageDeletes, onBack,
+  offsetCapReachedAt, supportsSearch, onLoadMore, onDeleted, deletes: pageDeletes, onBack,
 }: SessionDetailPageProps) {
   const { t, locale } = useI18n();
   const [query, setQuery] = useState('');
@@ -151,6 +154,7 @@ export function SessionDetailPage({
       <div className="mem-session-utility">
         {project && <span className="mem-code mem-session-project">{project}</span>}
         <CopyButton text={() => session.contentSessionId} label={t('Copy session ID')} className="mem-textbtn mem-session-copy" />
+        {items.length > 0 && <SaveSessionButton key={currentSessionKey} session={session} title={title} project={project} />}
       </div>
       {notices}
       <div className="mem-sectionline mem-session-memories">
@@ -182,8 +186,10 @@ export function SessionDetailPage({
       header={header}
       items={items}
       matches={matches}
+      query={query}
       showProject={false}
       showLoadedCount={false}
+      supportsSearch={supportsSearch}
       onLoadMore={onLoadMore}
       onDeleted={onDeleted}
       deletes={deletes}
