@@ -84,6 +84,24 @@ describe('context budget retains the largest fitting timeline prefix', () => {
     expect(fit(titles.length).text).toBe(titles);
   });
 
+  it('fits more complete facts in the space left after giving up a title for the newest block', () => {
+    const observations = Array.from({ length: 20 }, (_, index) => ({
+      ...observation(index + 1), facts: JSON.stringify(['f'.repeat(index === 0 ? 400 : 200)]),
+    }));
+    const cfg = { ...config, fullObservationField: 'facts' as const, fullObservationCount: 5 };
+    const kept = observations.slice(0, -1);
+    const two = unlimited(kept, [], { ...cfg, fullObservationCount: 2 });
+    // All titles fit on their own. The newest fact block needs one title's space.
+    expect(unlimited(observations, [], { ...cfg, fullObservationCount: 0 }).length).toBeLessThan(two.length);
+    expect(unlimited(observations, [], { ...cfg, fullObservationCount: 1 }).length).toBeGreaterThan(two.length);
+
+    const fit = (limit: number) => renderContextFromRows({ observations, summaries: [] }, {
+      reserveChars: CONTEXT_OUTPUT_LIMIT - limit, includeHealthWarning: false,
+    }, false, scope(cfg));
+    expect(fit(two.length).text).toBe(two);
+    expect(fit(two.length - 1).text).toBe(unlimited(kept, [], { ...cfg, fullObservationCount: 1 }));
+  });
+
   it('keeps the largest fitting session prefix before reducing observations', () => {
     const observations = [observation(1), observation(2)];
     const summaries = Array.from({ length: 12 }, (_, i) => summary(i + 1));
