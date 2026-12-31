@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   LOG_COMPONENT_KEYS, LOG_LEVEL_KEYS, LOG_SEVERITIES, LOGS_VIEW_STATES, LOGS_VIEW_STATE_WORDS, SEVERITY_LEVELS, componentChip,
-  countLevels, logLineFilter, logFileName, logsViewState, parseLogText, severityCount, timeOfDay, type LogFilters,
+  countLevels, logLineFilter, logFileName, logsViewState, parseLogText, searchLogLines, severityCount, timeOfDay, type LogFilters,
 } from '../../src/ui/viewer/utils/logs-display';
 import { hasEveryWord } from '../../src/ui/viewer/utils/search';
 import { formatShortTime } from '../../src/ui/viewer/utils/formatters';
@@ -20,7 +20,7 @@ const TEXT = [
   record('18:12:44.003', 'DEBUG', 'SDK', '→ request sent'),
 ].join('\n');
 
-const allOn = (): LogFilters => ({ levels: new Set(LOG_LEVEL_KEYS), components: new Set(LOG_COMPONENT_KEYS), alignmentOnly: false, query: '' });
+const allOn = (): LogFilters => ({ levels: new Set(LOG_LEVEL_KEYS), components: new Set(LOG_COMPONENT_KEYS), alignmentOnly: false });
 
 describe('logs page: reading the log text', () => {
   it('keeps errors with Unicode separators in their message separate from the preceding record', () => {
@@ -98,7 +98,7 @@ describe('logs page: filters and search', () => {
 
   it('reuses a multi-word query across lines without carrying matches between them', () => {
     const rows = parseLogText(['café done', 'café', 'done', 'DONE café'].join('\n'));
-    expect(rows.filter(logLineFilter({ ...allOn(), query: 'CAFE\u0301 done' }))).toEqual([rows[0], rows[3]]);
+    expect(searchLogLines(rows, 'CAFE\u0301 done')).toEqual([rows[0], rows[3]]);
   });
 
   it('shows every line, the orphan too, while every level and component is on', () => {
@@ -112,8 +112,9 @@ describe('logs page: filters and search', () => {
   });
 
   it('finds lines with every word of the search, in any case', () => {
-    expect(shown({ query: 'DATABASE locked' })).toEqual([lines[1].raw, lines[2].raw]);
-    expect(shown({ query: 'nothing-like-this' })).toEqual([]);
+    expect(searchLogLines(lines, 'DATABASE locked')).toEqual([lines[1], lines[2]]);
+    expect(searchLogLines(lines, 'nothing-like-this')).toEqual([]);
+    expect(searchLogLines(lines, '   ')).toEqual(lines);
     expect(hasEveryWord('Queue depth 69', '  depth   QUEUE ')).toBe(true);
   });
 
@@ -146,7 +147,7 @@ describe('logs page: a refused read says why', () => {
 
 describe('logs page: what the list area shows (B3)', () => {
   const state = (overrides: Partial<Parameters<typeof logsViewState>[0]>) => logsViewState({
-    hasRead: true, readFailed: false, isLoading: false, lineCount: 10, shownCount: 10, searching: false, ...overrides,
+    hasRead: true, readFailed: false, isLoading: false, lineCount: 10, shownCount: 10, matchCount: 10, ...overrides,
   });
 
   it('says it is loading, not "No logs available yet.", before the first read arrives', () => {
@@ -166,7 +167,8 @@ describe('logs page: what the list area shows (B3)', () => {
 
   it('tells a filter that hides everything from a search that finds nothing', () => {
     expect(state({ shownCount: 0 })).toBe('no-match');
-    expect(state({ shownCount: 0, searching: true })).toBe('no-search-match');
+    expect(state({ shownCount: 0, matchCount: 2 })).toBe('no-match');
+    expect(state({ shownCount: 0, matchCount: 0 })).toBe('no-search-match');
     expect(state({})).toBe('loaded');
   });
 

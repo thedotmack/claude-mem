@@ -395,6 +395,16 @@ const shownMessages = `[...document.querySelectorAll('.mem-log-message')].map(me
       select: document.querySelector('.mem-logs-select').textContent })`))
       // 1,000 lines less the worker's 985: its 982 info fillers, its error and that error's two stack lines.
       .toEqual({ filter: 'Filter 1', size: String(1000 - 982 - 3), select: 'Select all' });
+
+    // The words are in the loaded log. Turning Worker back on reveals the matches without editing the search.
+    await page.evaluate(`${searchBox}.focus()`);
+    await page.send('Input.insertText', { text: 'database locked' });
+    await page.settle();
+    expect(await page.evaluate(listWords)).toBe('No logs match these filters. Choose All levels or change the filters under Filter.');
+    expect(await page.evaluate(`document.querySelector('.mem-logs-search-note').textContent`)).toStartWith('2 of the last 1,000 lines match.');
+    await page.evaluate(`document.querySelector('.mem-logs-select').click()`);
+    await page.settle();
+    expect(await page.evaluate(shownMessages)).toEqual(['reviews: database is locked']);
     expect(worker.clears()).toBe(0);
   } finally {
     opened?.page.close();
