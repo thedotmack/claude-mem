@@ -120,23 +120,31 @@ searches the index, checks the timeline, and fetches selected observations.
 Use `save_memory` for durable project decisions and verified fixes. Keep
 secrets and private material out of saved notes.
 
-## Memory Board Panel (MCP App)
+## Memory Board Panel (Antigravity App)
 
-When the `claude-mem` MCP server runs under Antigravity in local worker mode
-(`CLAUDE_MEM_PLATFORM_SOURCE=antigravity-cli`), it exposes a built-in MCP App
-memory board (`open_memory_board`) registered as both a left-sidebar (`global`)
-entry and a side-pane (`aux_pane`) entry.
+The built-in MCP App memory board (`open_memory_board`) appears in the
+**Antigravity App** (as both a left-sidebar `global` entry and a side-pane
+`aux_pane` entry) when the `claude-mem` MCP server runs in local worker mode
+(`CLAUDE_MEM_PLATFORM_SOURCE=antigravity-cli`) and the client advertises the
+`io.modelcontextprotocol/ui` MCP Apps capability.
 
-From the board you can:
+It does **not** appear in the standalone Antigravity CLI (`agy`), which does
+not advertise `io.modelcontextprotocol/ui` — in the CLI, the memory board and
+its internal app-only tools remain completely hidden from the model.
+
+From the Antigravity App board you can:
 
 - Inspect worker status, memory counts, and database size
 - Browse and filter observations, session summaries, and recent sessions by project or keyword
-- Manually save new long-term memories or delete existing observations via the worker HTTP API
+- Manually save new long-term memories or permanently delete existing observations via the worker HTTP API
 - Trigger local SQLite snapshot backups when `CLAUDE_MEM_BACKUP_ENABLED` is enabled
 - Open the full web viewer in your browser
 
-To hide the sidebar/panel entry while keeping hooks and MCP search tools active,
-set `CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED=true` in the MCP server environment.
+To hide the Antigravity App panel while keeping hooks and MCP search tools
+active, set `CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED` to `"true"` in
+`~/.claude-mem/settings.json` (or `$CLAUDE_MEM_DATA_DIR/settings.json`) and
+restart the MCP server. Do not edit the generated `mcp_config.json`, or the
+installer will treat it as user-managed and stop updating it.
 
 ## What gets captured
 

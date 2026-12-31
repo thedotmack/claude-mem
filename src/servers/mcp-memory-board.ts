@@ -1,7 +1,10 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
 import type { SelectedRuntime } from '../services/hooks/runtime-selector.js';
 import { isAntigravityHookPlatform } from '../shared/platform-source.js';
+import type { SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
 import { getViewerBaseUrl, getWorkerPort, workerHttpRequest } from '../shared/worker-utils.js';
 import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { logger } from '../utils/logger.js';
@@ -9,6 +12,7 @@ import type {
   MemoryBoardAddResult,
   MemoryBoardBackupResult,
   MemoryBoardDashboardData,
+  MemoryBoardDashboardErrors,
   MemoryBoardDeleteResult,
   MemoryBoardObservation,
   MemoryBoardSession,
@@ -17,6 +21,7 @@ import type {
 
 export const MEMORY_BOARD_RESOURCE_URI = 'ui://claude-mem/memory-board.html';
 export const MEMORY_BOARD_MIME_TYPE = 'text/html;profile=mcp-app';
+export const MCP_UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
 const MEMORY_BOARD_MAX_HTML_BYTES = 10 * 1024 * 1024;
 const MAX_BOARD_LIMIT = 100;
 const DEFAULT_BOARD_LIMIT = 60;
@@ -59,26 +64,68 @@ export const MEMORY_BOARD_RESOURCE_DESCRIPTOR = {
 };
 
 /**
- * Enable the Antigravity native MCP App memory board only when the MCP server
- * runs under an Antigravity host in local worker mode, unless explicitly opted out.
+ * True when the MCP client advertised the MCP Apps UI extension (`io.modelcontextprotocol/ui`)
+ * with support for `text/html;profile=mcp-app` (or no restricted mimeTypes list).
+ * Antigravity CLI (`agy`) does not advertise this capability, so panel tools stay hidden there.
  */
-export function isAntigravityMemoryBoardEnabled(
+export function clientSupportsMcpUi(capabilities: ClientCapabilities | undefined): boolean {
+  const uiExtension = capabilities?.extensions?.[MCP_UI_EXTENSION_ID];
+  if (!uiExtension || typeof uiExtension !== 'object') return false;
+  const mimeTypes = (uiExtension as { mimeTypes?: unknown }).mimeTypes;
+  if (mimeTypes === undefined) return true;
+  return Array.isArray(mimeTypes) && mimeTypes.includes(MEMORY_BOARD_MIME_TYPE);
+}
+
+/**
+ * True when `CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED` is set to `true` (case-insensitive)
+ * in either the environment or `settings.json` (env overrides file).
+ */
+export function isAntigravityPanelDisabled(
+  settings?: Partial<Pick<SettingsDefaults, 'CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED'>>,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = env.CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED ?? settings?.CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED ?? 'false';
+  return raw.trim().toLowerCase() === 'true';
+}
+
+/**
+ * True when the server process is configured for an Antigravity host in local worker mode
+ * and the panel has not been disabled in settings.json / env.
+ */
+export function isAntigravityMemoryBoardConfigured(
   env: NodeJS.ProcessEnv = process.env,
   runtime: SelectedRuntime = 'worker',
+  panelDisabled = false,
 ): boolean {
   if (runtime !== 'worker') return false;
-  if (env.CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED?.trim().toLowerCase() === 'true') return false;
+  if (panelDisabled || isAntigravityPanelDisabled(undefined, env)) return false;
   const rawSource = env.CLAUDE_MEM_PLATFORM_SOURCE?.trim().toLowerCase() ?? '';
   if (!rawSource) return false;
   return isAntigravityHookPlatform(rawSource);
 }
 
-export async function readMemoryBoardHtml(
-  pluginRoot: string,
+/**
+ * Enable the Antigravity App MCP memory board only when configured for Antigravity
+ * in worker mode AND the connected client advertises `io.modelcontextprotocol/ui`.
+ */
+export function isAntigravityMemoryBoardEnabled(
   env: NodeJS.ProcessEnv = process.env,
-): Promise<string> {
-  const overridePath = env.CLAUDE_MEM_MEMORY_BOARD_HTML?.trim();
-  const htmlPath = overridePath ? resolve(overridePath) : resolve(pluginRoot, 'ui', 'memory-board.html');
+  runtime: SelectedRuntime = 'worker',
+  clientCapabilities?: ClientCapabilities,
+  panelDisabled = false,
+): boolean {
+  return (
+    isAntigravityMemoryBoardConfigured(env, runtime, panelDisabled)
+    && clientSupportsMcpUi(clientCapabilities)
+  );
+}
+
+export async function readMemoryBoardHtml(pluginRoot: string): Promise<string> {
+  const candidates = [
+    resolve(pluginRoot, 'ui', 'memory-board.html'),
+    resolve(pluginRoot, '..', 'plugin', 'ui', 'memory-board.html'),
+  ];
+  const htmlPath = candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
   const html = await readFile(htmlPath, 'utf-8');
   const bytes = Buffer.byteLength(html, 'utf-8');
   if (bytes === 0) {
@@ -96,34 +143,36 @@ function truncateText(value: unknown, maxChars = MAX_TEXT_CHARS): string {
   return `${value.slice(0, maxChars - 1)}…`;
 }
 
-function parseStringList(value: unknown, maxItems = MAX_FACTS_PER_ITEM): string[] {
+function parseAllStrings(value: unknown): string[] {
   if (!value) return [];
   if (Array.isArray(value)) {
     return value
       .map((item) => (typeof item === 'string' ? item.trim() : String(item ?? '').trim()))
-      .filter(Boolean)
-      .slice(0, maxItems)
-      .map((item) => truncateText(item, 500));
+      .filter(Boolean);
   }
   if (typeof value === 'string') {
     try {
       const parsed = JSON.parse(value);
-      if (Array.isArray(parsed)) return parseStringList(parsed, maxItems);
+      if (Array.isArray(parsed)) return parseAllStrings(parsed);
     } catch {
       // Plain newline-delimited fallback
     }
     return value
       .split(/\r?\n/)
       .map((line) => line.replace(/^[-•*\s]+/, '').trim())
-      .filter(Boolean)
-      .slice(0, maxItems)
-      .map((item) => truncateText(item, 500));
+      .filter(Boolean);
   }
   return [];
 }
 
 function normalizeObservation(raw: Record<string, unknown>): MemoryBoardObservation {
   const narrative = truncateText(raw.narrative || raw.text || '');
+  const allFacts = parseAllStrings(raw.facts);
+  const facts = allFacts.slice(0, MAX_FACTS_PER_ITEM).map((item) => truncateText(item, 500));
+  const factsOmittedCount = Math.max(0, allFacts.length - facts.length);
+  const concepts = parseAllStrings(raw.concepts)
+    .slice(0, 10)
+    .map((item) => truncateText(item, 120));
   return {
     id: Number(raw.id) || 0,
     project: typeof raw.project === 'string' && raw.project ? raw.project : 'global',
@@ -131,8 +180,9 @@ function normalizeObservation(raw: Record<string, unknown>): MemoryBoardObservat
     title: truncateText(raw.title || '', 300),
     subtitle: truncateText(raw.subtitle || '', 400),
     narrative,
-    facts: parseStringList(raw.facts),
-    concepts: parseStringList(raw.concepts, 10),
+    facts,
+    factsOmittedCount,
+    concepts,
     platformSource: typeof raw.platform_source === 'string' ? raw.platform_source : '',
     createdAt: typeof raw.created_at === 'string' ? raw.created_at : '',
     createdAtEpoch: Number(raw.created_at_epoch) || 0,
@@ -171,6 +221,14 @@ function normalizeSession(raw: Record<string, unknown>): MemoryBoardSession {
   };
 }
 
+function formatHttpError(status: number, data: unknown, errorText?: string): string {
+  if (data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string') {
+    return (data as { error: string }).error;
+  }
+  if (errorText && errorText.trim()) return truncateText(errorText.trim(), 300);
+  return `Worker returned HTTP ${status}`;
+}
+
 async function fetchWorkerJson<T>(
   endpoint: string,
   options: { method?: string; body?: unknown; timeoutMs?: number } = {},
@@ -207,6 +265,33 @@ async function fetchWorkerJson<T>(
   return exec();
 }
 
+type SectionFetchResult<T> = { ok: true; data: T } | { ok: false; error: string };
+
+async function fetchSection<T>(
+  endpoint: string,
+  restartWorker?: () => Promise<boolean>,
+): Promise<SectionFetchResult<T>> {
+  try {
+    const res = await fetchWorkerJson<T>(endpoint, {}, restartWorker);
+    if (!res.ok) {
+      return { ok: false, error: formatHttpError(res.status, res.data, res.errorText) };
+    }
+    if (res.data === null) {
+      return { ok: false, error: `Invalid JSON response from ${endpoint}` };
+    }
+    return { ok: true, data: res.data };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.debug('SYSTEM', 'Memory board worker request failed', { endpoint }, error instanceof Error ? error : new Error(message));
+    return { ok: false, error: message };
+  }
+}
+
+function hasDashboardErrors(data: MemoryBoardDashboardData): boolean {
+  if (!data.worker.online) return true;
+  return Object.values(data.errors).some((msg) => typeof msg === 'string' && msg.length > 0);
+}
+
 export async function fetchMemoryBoardDashboard(
   args: { query?: string; project?: string; limit?: number },
   restartWorker?: () => Promise<boolean>,
@@ -221,24 +306,18 @@ export async function fetchMemoryBoardDashboard(
     : DEFAULT_BOARD_LIMIT;
 
   const fallbackPort = getWorkerPort();
-  const safeFetch = async <T>(endpoint: string): Promise<T | null> => {
-    try {
-      const res = await fetchWorkerJson<T>(endpoint, {}, restartWorker);
-      return res.ok ? res.data : null;
-    } catch (error) {
-      logger.debug('SYSTEM', 'Memory board worker request failed', { endpoint }, error instanceof Error ? error : new Error(String(error)));
-      return null;
-    }
-  };
+  const errors: MemoryBoardDashboardErrors = {};
 
-  const health = await safeFetch<{
+  const health = await fetchSection<{
     status?: string;
     version?: string;
     ai?: { provider?: string };
-  }>('/api/health');
+  }>('/api/health', restartWorker);
 
-  const online = health?.status === 'ok';
-  if (!online) {
+  if (!health.ok || health.data.status !== 'ok') {
+    errors.worker = health.ok
+      ? `Worker health check returned status "${health.data.status ?? 'unknown'}"`
+      : health.error;
     return {
       worker: {
         online: false,
@@ -248,12 +327,13 @@ export async function fetchMemoryBoardDashboard(
         viewerUrl: getViewerBaseUrl(fallbackPort),
       },
       stats: {
-        observations: 0,
-        summaries: 0,
-        sessions: 0,
-        dbSizeBytes: 0,
-        backupConfigured: false,
+        observations: null,
+        summaries: null,
+        sessions: null,
+        dbSizeBytes: null,
+        backupConfigured: null,
       },
+      errors,
       projects: [],
       observations: [],
       summaries: [],
@@ -265,14 +345,19 @@ export async function fetchMemoryBoardDashboard(
   const sessionsEndpoint = `/api/sessions?limit=40${projectQs}`;
 
   const [statsRes, projectsRes, backupRes, sessionsRes] = await Promise.all([
-    safeFetch<{
+    fetchSection<{
       worker?: { version?: string; port?: number };
       database?: { size?: number; observations?: number; sessions?: number; summaries?: number };
-    }>('/api/stats'),
-    safeFetch<{ projects?: string[] }>('/api/projects'),
-    safeFetch<{ configured?: boolean }>('/api/backup/status'),
-    safeFetch<{ sessions?: Record<string, unknown>[] }>(sessionsEndpoint),
+    }>('/api/stats', restartWorker),
+    fetchSection<{ projects?: string[] }>('/api/projects', restartWorker),
+    fetchSection<{ configured?: boolean }>('/api/backup/status', restartWorker),
+    fetchSection<{ sessions?: Record<string, unknown>[] }>(sessionsEndpoint, restartWorker),
   ]);
+
+  if (!statsRes.ok) errors.stats = statsRes.error;
+  if (!projectsRes.ok) errors.projects = projectsRes.error;
+  if (!backupRes.ok) errors.backupStatus = backupRes.error;
+  if (!sessionsRes.ok) errors.sessions = sessionsRes.error;
 
   let observations: MemoryBoardObservation[] = [];
   let summaries: MemoryBoardSummary[] = [];
@@ -284,24 +369,31 @@ export async function fetchMemoryBoardDashboard(
       limit: String(limit),
     });
     if (project) searchQs.set('project', project);
-    const searchRes = await safeFetch<{
+    const searchRes = await fetchSection<{
       observations?: Record<string, unknown>[];
       sessions?: Record<string, unknown>[];
-    }>(`/api/search?${searchQs.toString()}`);
+    }>(`/api/search?${searchQs.toString()}`, restartWorker);
 
-    observations = (searchRes?.observations ?? []).map(normalizeObservation);
-    summaries = (searchRes?.sessions ?? []).map(normalizeSummary);
+    if (searchRes.ok) {
+      observations = (searchRes.data.observations ?? []).map(normalizeObservation);
+      summaries = (searchRes.data.sessions ?? []).map(normalizeSummary);
+    } else {
+      errors.search = searchRes.error;
+    }
   } else {
     const [obsRes, sumRes] = await Promise.all([
-      safeFetch<{ items?: Record<string, unknown>[] }>(`/api/observations?limit=${limit}${projectQs}`),
-      safeFetch<{ items?: Record<string, unknown>[] }>(`/api/summaries?limit=${limit}${projectQs}`),
+      fetchSection<{ items?: Record<string, unknown>[] }>(`/api/observations?limit=${limit}${projectQs}`, restartWorker),
+      fetchSection<{ items?: Record<string, unknown>[] }>(`/api/summaries?limit=${limit}${projectQs}`, restartWorker),
     ]);
-    observations = (obsRes?.items ?? []).map(normalizeObservation);
-    summaries = (sumRes?.items ?? []).map(normalizeSummary);
+    if (obsRes.ok) observations = (obsRes.data.items ?? []).map(normalizeObservation);
+    else errors.observations = obsRes.error;
+
+    if (sumRes.ok) summaries = (sumRes.data.items ?? []).map(normalizeSummary);
+    else errors.summaries = sumRes.error;
   }
 
-  let sessions = (sessionsRes?.sessions ?? []).map(normalizeSession);
-  if (query) {
+  let sessions = sessionsRes.ok ? (sessionsRes.data.sessions ?? []).map(normalizeSession) : [];
+  if (query && sessionsRes.ok) {
     const qLower = query.toLowerCase();
     sessions = sessions.filter(
       (s) =>
@@ -311,25 +403,26 @@ export async function fetchMemoryBoardDashboard(
     );
   }
 
-  const resolvedPort = Number(statsRes?.worker?.port) || fallbackPort;
-  const resolvedVersion = String(health?.version || statsRes?.worker?.version || '');
+  const resolvedPort = (statsRes.ok ? Number(statsRes.data.worker?.port) : 0) || fallbackPort;
+  const resolvedVersion = String(health.data.version || (statsRes.ok ? statsRes.data.worker?.version : '') || '');
 
   return {
     worker: {
       online: true,
       version: resolvedVersion,
-      provider: String(health?.ai?.provider || ''),
+      provider: String(health.data.ai?.provider || ''),
       port: resolvedPort,
       viewerUrl: getViewerBaseUrl(resolvedPort),
     },
     stats: {
-      observations: Number(statsRes?.database?.observations) || 0,
-      summaries: Number(statsRes?.database?.summaries) || 0,
-      sessions: Number(statsRes?.database?.sessions) || 0,
-      dbSizeBytes: Number(statsRes?.database?.size) || 0,
-      backupConfigured: Boolean(backupRes?.configured),
+      observations: statsRes.ok ? Number(statsRes.data.database?.observations ?? 0) : null,
+      summaries: statsRes.ok ? Number(statsRes.data.database?.summaries ?? 0) : null,
+      sessions: statsRes.ok ? Number(statsRes.data.database?.sessions ?? 0) : null,
+      dbSizeBytes: statsRes.ok ? Number(statsRes.data.database?.size ?? 0) : null,
+      backupConfigured: backupRes.ok ? Boolean(backupRes.data.configured) : null,
     },
-    projects: Array.isArray(projectsRes?.projects) ? projectsRes.projects : [],
+    errors,
+    projects: projectsRes.ok && Array.isArray(projectsRes.data.projects) ? projectsRes.data.projects : [],
     observations,
     summaries,
     sessions,
@@ -337,7 +430,7 @@ export async function fetchMemoryBoardDashboard(
 }
 
 export async function addMemoryBoardEntry(
-  args: { title?: string; narrative?: string; type?: string; project?: string },
+  args: { title?: string; narrative?: string; project?: string },
   restartWorker?: () => Promise<boolean>,
 ): Promise<MemoryBoardAddResult> {
   const title = typeof args.title === 'string' ? args.title.trim() : '';
@@ -346,7 +439,6 @@ export async function addMemoryBoardEntry(
     return { ok: false, error: 'Both title and narrative are required.' };
   }
   const project = typeof args.project === 'string' && args.project.trim() ? args.project.trim() : 'global';
-  const memType = typeof args.type === 'string' && args.type.trim() ? args.type.trim() : 'preference';
 
   try {
     const res = await fetchWorkerJson<{
@@ -364,7 +456,6 @@ export async function addMemoryBoardEntry(
           text: narrative,
           project,
           metadata: {
-            type: memType,
             source: 'antigravity-memory-board',
             platformSource: 'antigravity-cli',
           },
@@ -373,10 +464,10 @@ export async function addMemoryBoardEntry(
       restartWorker,
     );
     if (!res.ok) {
-      return { ok: false, error: res.data?.error || res.errorText || `HTTP ${res.status}` };
+      return { ok: false, error: formatHttpError(res.status, res.data, res.errorText) };
     }
     if (res.data?.skipped) {
-      return { ok: false, skipped: true, error: res.data.reason || 'skipped' };
+      return { ok: false, skipped: true, error: res.data.reason || 'Project is excluded in settings.' };
     }
     return { ok: true, id: res.data?.id };
   } catch (error) {
@@ -399,7 +490,7 @@ export async function deleteMemoryBoardEntry(
       restartWorker,
     );
     if (!res.ok) {
-      return { ok: false, error: res.data?.error || res.errorText || `HTTP ${res.status}` };
+      return { ok: false, error: formatHttpError(res.status, res.data, res.errorText) };
     }
     return { ok: true, id };
   } catch (error) {
@@ -418,7 +509,7 @@ export async function triggerMemoryBoardBackup(
     }>('/api/backup/run', { method: 'POST', timeoutMs: 60_000 }, restartWorker);
 
     if (!res.ok) {
-      const errMsg = res.data?.error || res.errorText || `HTTP ${res.status}`;
+      const errMsg = formatHttpError(res.status, res.data, res.errorText);
       const notConfigured = res.status === 400 && /not enabled/i.test(errMsg);
       return {
         ok: false,
@@ -442,7 +533,7 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
       name: 'open_memory_board',
       title: 'Claude-Mem',
       description:
-        'Open the interactive Claude-Mem memory board UI in Antigravity to browse, search, add, delete, and back up persistent memories.',
+        'Open the interactive Claude-Mem memory board UI in the Antigravity App to browse, search, add, delete, and back up persistent memories.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -476,12 +567,16 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
           },
           restartWorker,
         );
+        const failed = hasDashboardErrors(data);
         const summary = data.worker.online
-          ? `Opened Claude-Mem memory board: ${data.stats.observations} memories, ${data.stats.summaries} summaries, ${data.stats.sessions} sessions.`
-          : 'Opened Claude-Mem memory board (worker is currently offline).';
+          ? (failed
+            ? `Opened Claude-Mem memory board with partial errors: ${Object.values(data.errors).filter(Boolean).join('; ')}`
+            : `Opened Claude-Mem memory board: ${data.stats.observations ?? 0} memories, ${data.stats.summaries ?? 0} summaries, ${data.stats.sessions ?? 0} sessions.`)
+          : `Claude-Mem worker is unavailable: ${data.errors.worker || 'offline'}`;
         return {
           content: [{ type: 'text', text: summary }],
           structuredContent: data,
+          ...(failed ? { isError: true } : {}),
         };
       },
     },
@@ -514,9 +609,14 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
           },
           restartWorker,
         );
+        const failed = hasDashboardErrors(data);
+        const text = failed
+          ? Object.values(data.errors).filter(Boolean).join('; ') || 'Dashboard fetch failed'
+          : 'ok';
         return {
-          content: [{ type: 'text', text: 'ok' }],
+          content: [{ type: 'text', text }],
           structuredContent: data,
+          ...(failed ? { isError: true } : {}),
         };
       },
     },
@@ -528,7 +628,6 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
         type: 'object',
         properties: {
           title: { type: 'string' },
-          type: { type: 'string' },
           project: { type: 'string' },
           narrative: { type: 'string' },
         },
@@ -547,7 +646,6 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
           {
             title: typeof args.title === 'string' ? args.title : undefined,
             narrative: typeof args.narrative === 'string' ? args.narrative : undefined,
-            type: typeof args.type === 'string' ? args.type : undefined,
             project: typeof args.project === 'string' ? args.project : undefined,
           },
           restartWorker,
@@ -555,13 +653,14 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
         return {
           content: [{ type: 'text', text: result.ok ? 'added' : result.error || 'failed' }],
           structuredContent: result,
+          ...(result.ok ? {} : { isError: true }),
         };
       },
     },
     {
       name: 'app_delete_memory',
       title: 'Delete Memory Board Entry',
-      description: 'Internal MCP App tool to delete an observation by ID via the Claude-Mem worker API.',
+      description: 'Internal MCP App tool to permanently delete an observation by ID via the Claude-Mem worker API.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -585,6 +684,7 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
         return {
           content: [{ type: 'text', text: result.ok ? 'deleted' : result.error || 'failed' }],
           structuredContent: result,
+          ...(result.ok ? {} : { isError: true }),
         };
       },
     },
@@ -609,6 +709,7 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
         return {
           content: [{ type: 'text', text: result.ok ? 'backup complete' : result.error || 'backup failed' }],
           structuredContent: result,
+          ...(result.ok ? {} : { isError: true }),
         };
       },
     },

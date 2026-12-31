@@ -39,7 +39,9 @@ import {
 import {
   ANTIGRAVITY_MEMORY_BOARD_TOOL_NAMES,
   createMemoryBoardTools,
+  isAntigravityMemoryBoardConfigured,
   isAntigravityMemoryBoardEnabled,
+  isAntigravityPanelDisabled,
   MEMORY_BOARD_MIME_TYPE,
   MEMORY_BOARD_RESOURCE_DESCRIPTOR,
   MEMORY_BOARD_RESOURCE_URI,
@@ -1664,6 +1666,28 @@ function teamBrainJoined(): boolean {
   return cachedTeamBrainJoined;
 }
 
+let cachedAntigravityPanelStamp: string | undefined;
+let cachedAntigravityPanelDisabled: boolean | undefined;
+
+function antigravityPanelDisabled(): boolean {
+  let stamp = 'missing';
+  try {
+    const stat = statSync(USER_SETTINGS_PATH, { bigint: true });
+    stamp = `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+  } catch {
+    stamp = 'missing';
+  }
+  const envFlag = process.env.CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED ?? '';
+  const fullStamp = `${stamp}|${envFlag}`;
+  if (cachedAntigravityPanelDisabled !== undefined && cachedAntigravityPanelStamp === fullStamp) {
+    return cachedAntigravityPanelDisabled;
+  }
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
+  cachedAntigravityPanelStamp = fullStamp;
+  cachedAntigravityPanelDisabled = isAntigravityPanelDisabled(settings, process.env);
+  return cachedAntigravityPanelDisabled;
+}
+
 /**
  * One MCP Server. Over stdio there is exactly one; over HTTP every session gets its own.
  * `getCwd` returns the HTTP request's project directory. Stdio asks the client roots/list,
@@ -1692,7 +1716,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     workerManagedExternally: isWorkerAutostartDisabled(settings),
   });
   const instructions = claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions;
-  const memoryBoardEnabledAtInit = isAntigravityMemoryBoardEnabled(process.env, runtime);
+  const memoryBoardConfiguredAtInit = isAntigravityMemoryBoardConfigured(process.env, runtime, antigravityPanelDisabled());
   const memoryBoardTools = createMemoryBoardTools(startWorkerAfterRefusedConnection);
   const server = new Server(
     {
@@ -1702,7 +1726,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     {
       capabilities: {
         tools: {},  // Exposes tools capability (handled by ListToolsRequestSchema and CallToolRequestSchema)
-        ...(memoryBoardEnabledAtInit ? { resources: {} } : {}),
+        ...(memoryBoardConfiguredAtInit ? { resources: {} } : {}),
       },
       ...(instructions ? { instructions } : {}),
     }
@@ -1712,9 +1736,17 @@ function createMcpServer(getCwd?: CwdResolver): Server {
   const stdioCwd = getCwd ? null : createStdioCwdResolver({ peer: server, pluginRoot: MCP_PLUGIN_ROOT });
   if (stdioCwd) server.setNotificationHandler(RootsListChangedNotificationSchema, async () => stdioCwd.markRootsStale());
 
-  if (memoryBoardEnabledAtInit) {
+  const isMemoryBoardActive = (currentRuntime: SelectedRuntime = selectRuntime()): boolean =>
+    isAntigravityMemoryBoardEnabled(
+      process.env,
+      currentRuntime,
+      server.getClientCapabilities(),
+      antigravityPanelDisabled(),
+    );
+
+  if (memoryBoardConfiguredAtInit) {
     server.setRequestHandler(ListResourcesRequestSchema, async () => {
-      if (!isAntigravityMemoryBoardEnabled(process.env, selectRuntime())) {
+      if (!isMemoryBoardActive()) {
         return { resources: [] };
       }
       return { resources: [MEMORY_BOARD_RESOURCE_DESCRIPTOR] };
@@ -1725,10 +1757,10 @@ function createMcpServer(getCwd?: CwdResolver): Server {
       if (uri !== MEMORY_BOARD_RESOURCE_URI) {
         throw new Error(`Unknown resource URI: ${uri}`);
       }
-      if (!isAntigravityMemoryBoardEnabled(process.env, selectRuntime())) {
-        throw new Error('Claude-Mem memory board is disabled for the current runtime.');
+      if (!isMemoryBoardActive()) {
+        throw new Error('Claude-Mem memory board is unavailable for this client or runtime.');
       }
-      const html = await readMemoryBoardHtml(MCP_PLUGIN_ROOT, process.env);
+      const html = await readMemoryBoardHtml(MCP_PLUGIN_ROOT);
       return {
         contents: [
           {
@@ -1754,7 +1786,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
       ),
       repoIndexTraceEnabled(),
     );
-    const panelTools = isAntigravityMemoryBoardEnabled(process.env, runtime) ? memoryBoardTools : [];
+    const panelTools = isMemoryBoardActive(runtime) ? memoryBoardTools : [];
     return {
       tools: [
         ...advertisedTools.map(advertised => {
@@ -1802,10 +1834,10 @@ function createMcpServer(getCwd?: CwdResolver): Server {
       throw new Error(`Unknown tool: ${toolName}`);
     }
 
-    if (isMemoryBoardTool && !isAntigravityMemoryBoardEnabled(process.env, selectRuntime())) {
+    if (isMemoryBoardTool && !isMemoryBoardActive()) {
       recordTool('error');
       return mcpTextResult(
-        'The Antigravity memory board requires worker runtime under an Antigravity host.',
+        'The Antigravity memory board requires worker runtime and an MCP Apps-capable client (io.modelcontextprotocol/ui).',
         true,
       );
     }

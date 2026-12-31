@@ -4,7 +4,7 @@ export interface BoardStrings {
   title: string;
   statusOnline: (provider: string, version: string) => string;
   statusOffline: string;
-  subtitle: (dbSize: string, port: number) => string;
+  subtitle: (dbSize: string | null, port: number) => string;
   btnAddMemory: string;
   btnBackup: string;
   btnWebViewer: string;
@@ -24,6 +24,12 @@ export interface BoardStrings {
   retry: string;
   noDataError: string;
   loadFailed: (msg: string) => string;
+  workerErrorTitle: string;
+  statsErrorBanner: (msg: string) => string;
+  searchErrorTitle: string;
+  observationsErrorTitle: string;
+  summariesErrorTitle: string;
+  sessionsErrorTitle: string;
   emptyObsSearchTitle: string;
   emptyObsSearchDesc: string;
   emptyObsTitle: string;
@@ -34,9 +40,12 @@ export interface BoardStrings {
   untitled: string;
   noPrompt: string;
   btnDelete: string;
-  btnConfirmDelete: string;
+  deleteButtonHint: string;
+  deletePermanentWarning: string;
+  btnConfirmPermanentDelete: string;
   deletedToast: (id: number) => string;
   deleteFailed: (msg: string) => string;
+  factsOmittedNote: (count: number) => string;
   fillRequiredToast: string;
   addedToast: string;
   addSkippedToast: string;
@@ -55,7 +64,6 @@ export interface BoardStrings {
   modalTitle: string;
   fieldTitle: string;
   fieldTitlePlaceholder: string;
-  fieldType: string;
   fieldProject: string;
   fieldContent: string;
   fieldContentPlaceholder: string;
@@ -70,7 +78,8 @@ const EN_STRINGS: BoardStrings = {
   statusOnline: (provider, version) =>
     `Online · ${provider || 'local'}${version ? ` · v${version}` : ''}`,
   statusOffline: 'Worker Offline',
-  subtitle: (dbSize, port) => `Local Worker :${port} · Database ${dbSize}`,
+  subtitle: (dbSize, port) =>
+    dbSize ? `Local Worker :${port} · Database ${dbSize}` : `Local Worker :${port}`,
   btnAddMemory: '+ Add Memory',
   btnBackup: 'Backup',
   btnWebViewer: 'Web Viewer ↗',
@@ -90,6 +99,12 @@ const EN_STRINGS: BoardStrings = {
   retry: 'Retry',
   noDataError: 'No memory data received. Click Refresh to try again.',
   loadFailed: (msg) => `Failed to load: ${msg}`,
+  workerErrorTitle: 'Could not reach the Claude-Mem worker',
+  statsErrorBanner: (msg) => `Could not load database statistics: ${msg}`,
+  searchErrorTitle: 'Search request failed',
+  observationsErrorTitle: 'Could not load memories',
+  summariesErrorTitle: 'Could not load session summaries',
+  sessionsErrorTitle: 'Could not load recent sessions',
   emptyObsSearchTitle: 'No matching memories found',
   emptyObsSearchDesc: 'Try a different keyword or switch the project filter to All Projects.',
   emptyObsTitle: 'Memory store is ready',
@@ -102,9 +117,13 @@ const EN_STRINGS: BoardStrings = {
   untitled: '(Untitled)',
   noPrompt: '(No initial prompt recorded)',
   btnDelete: 'Delete',
-  btnConfirmDelete: 'Confirm?',
-  deletedToast: (id) => `Deleted memory #${id}`,
+  deleteButtonHint: 'Permanently delete this memory (cannot be undone)',
+  deletePermanentWarning: 'Permanent delete — cannot be undone',
+  btnConfirmPermanentDelete: 'Delete permanently',
+  deletedToast: (id) => `Permanently deleted memory #${id}`,
   deleteFailed: (msg) => `Delete failed: ${msg}`,
+  factsOmittedNote: (count) =>
+    `+${count} more ${count === 1 ? 'fact' : 'facts'} not shown (open Web Viewer to see all)`,
   fillRequiredToast: 'Please enter both a title and memory content.',
   addedToast: 'Saved to Claude-Mem',
   addSkippedToast: 'Skipped: project is excluded in Claude-Mem settings.',
@@ -124,7 +143,6 @@ const EN_STRINGS: BoardStrings = {
   modalTitle: 'Add Long-Term Memory',
   fieldTitle: 'Title',
   fieldTitlePlaceholder: 'e.g. Deployment and coding preferences',
-  fieldType: 'Category',
   fieldProject: 'Project',
   fieldContent: 'Content',
   fieldContentPlaceholder: 'Write what you want Claude-Mem to remember across sessions…',
@@ -149,7 +167,8 @@ const ZH_STRINGS: BoardStrings = {
   statusOnline: (provider, version) =>
     `运行中 · ${provider || 'local'}${version ? ` · v${version}` : ''}`,
   statusOffline: '后台待机',
-  subtitle: (dbSize, port) => `本地服务 :${port} · 数据库 ${dbSize}`,
+  subtitle: (dbSize, port) =>
+    dbSize ? `本地服务 :${port} · 数据库 ${dbSize}` : `本地服务 :${port}`,
   btnAddMemory: '+ 新增记忆',
   btnBackup: '快照备份',
   btnWebViewer: '原版网页 ↗',
@@ -169,6 +188,12 @@ const ZH_STRINGS: BoardStrings = {
   retry: '重试',
   noDataError: '未获取到记忆数据，请点击刷新重试。',
   loadFailed: (msg) => `加载失败：${msg}`,
+  workerErrorTitle: '无法连接 Claude-Mem 后台服务',
+  statsErrorBanner: (msg) => `统计信息加载失败：${msg}`,
+  searchErrorTitle: '搜索请求失败',
+  observationsErrorTitle: '记忆列表加载失败',
+  summariesErrorTitle: '会话总结加载失败',
+  sessionsErrorTitle: '最近会话加载失败',
   emptyObsSearchTitle: '没有匹配的记忆条目',
   emptyObsSearchDesc: '试试换个关键词，或将项目筛选切换为「全部项目」。',
   emptyObsTitle: '记忆库已就绪',
@@ -180,9 +205,12 @@ const ZH_STRINGS: BoardStrings = {
   untitled: '（无标题）',
   noPrompt: '（无首条提问记录）',
   btnDelete: '删除',
-  btnConfirmDelete: '确认删除？',
-  deletedToast: (id) => `已删除记忆 #${id}`,
+  deleteButtonHint: '永久删除此条记忆（无法撤销）',
+  deletePermanentWarning: '永久删除，无法撤销',
+  btnConfirmPermanentDelete: '确认永久删除',
+  deletedToast: (id) => `已永久删除记忆 #${id}`,
   deleteFailed: (msg) => `删除失败：${msg}`,
+  factsOmittedNote: (count) => `另有 ${count} 条要点未显示（可打开原版网页查看全部）`,
   fillRequiredToast: '请填写标题和记忆内容',
   addedToast: '已写入记忆库',
   addSkippedToast: '已跳过：该项目在配置中被排除',
@@ -201,7 +229,6 @@ const ZH_STRINGS: BoardStrings = {
   modalTitle: '手动新增长期记忆',
   fieldTitle: '标题',
   fieldTitlePlaceholder: '例如：后端技术栈与部署偏好',
-  fieldType: '分类',
   fieldProject: '归属项目',
   fieldContent: '记忆内容',
   fieldContentPlaceholder: '写下你想让 Antigravity 跨会话长期记住的信息…',

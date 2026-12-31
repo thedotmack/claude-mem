@@ -7,11 +7,22 @@ export interface MemoryBoardWorkerStatus {
 }
 
 export interface MemoryBoardStats {
-  observations: number;
-  summaries: number;
-  sessions: number;
-  dbSizeBytes: number;
-  backupConfigured: boolean;
+  observations: number | null;
+  summaries: number | null;
+  sessions: number | null;
+  dbSizeBytes: number | null;
+  backupConfigured: boolean | null;
+}
+
+export interface MemoryBoardDashboardErrors {
+  worker?: string;
+  stats?: string;
+  projects?: string;
+  observations?: string;
+  summaries?: string;
+  sessions?: string;
+  search?: string;
+  backupStatus?: string;
 }
 
 export interface MemoryBoardObservation {
@@ -22,6 +33,7 @@ export interface MemoryBoardObservation {
   subtitle: string;
   narrative: string;
   facts: string[];
+  factsOmittedCount: number;
   concepts: string[];
   platformSource: string;
   createdAt: string;
@@ -55,6 +67,7 @@ export interface MemoryBoardSession {
 export interface MemoryBoardDashboardData {
   worker: MemoryBoardWorkerStatus;
   stats: MemoryBoardStats;
+  errors: MemoryBoardDashboardErrors;
   projects: string[];
   observations: MemoryBoardObservation[];
   summaries: MemoryBoardSummary[];

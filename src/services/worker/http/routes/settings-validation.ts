@@ -19,6 +19,7 @@ const legacyKeys = [
   'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES', 'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS', 'CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED',
   'CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED',
   'CLAUDE_MEM_LOCAL_MIRROR_ENABLED',
+  'CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED',
   'CLAUDE_MEM_GEMINI_API_KEYS', 'CLAUDE_MEM_OPENROUTER_API_KEYS',
 ] as const satisfies readonly (keyof SettingsDefaults)[];
 
@@ -54,6 +55,7 @@ function validateLegacySetting(key: typeof legacyKeys[number], value: unknown): 
       break;
     case 'CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED':
     case 'CLAUDE_MEM_LOCAL_MIRROR_ENABLED':
+    case 'CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED':
       if (value !== 'true' && value !== 'false') {
         return refuse(key, 'boolean', `${key} must be "true" or "false"`);
       }

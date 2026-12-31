@@ -2,7 +2,7 @@ import {
   App,
   applyDocumentTheme,
   applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+} from '@modelcontextprotocol/ext-apps/app-with-deps';
 import { detectLocale, getStrings, type BoardLocale } from './i18n.js';
 import type {
   MemoryBoardAddResult,
@@ -14,6 +14,12 @@ import type {
 const app = new App({ name: 'Claude-Mem Memory Board', version: '1.0.0' }, {});
 
 type ActiveTab = 'observations' | 'summaries' | 'sessions';
+
+interface MemoryDraft {
+  title: string;
+  project: string;
+  content: string;
+}
 
 interface BoardState {
   locale: BoardLocale;
@@ -27,6 +33,8 @@ interface BoardState {
   toast: string;
   confirmDeleteId: number | null;
   modalOpen: boolean;
+  modalError: string;
+  draft: MemoryDraft;
   data: MemoryBoardDashboardData | null;
 }
 
@@ -42,6 +50,8 @@ const state: BoardState = {
   toast: '',
   confirmDeleteId: null,
   modalOpen: false,
+  modalError: '',
+  draft: { title: '', project: 'global', content: '' },
   data: null,
 };
 
@@ -110,7 +120,7 @@ const TYPE_CLASS: Record<string, string> = {
 function typeBadge(rawType: string): string {
   const key = (rawType || '').toLowerCase();
   const cls = TYPE_CLASS[key] || 'tag-gray';
-  const label = strings().typeLabels[key] || rawType || strings().typeLabels.manual;
+  const label = strings().typeLabels[key] || rawType || strings().typeLabels.discovery;
   return `<span class="tag ${cls}">${escapeHtml(label)}</span>`;
 }
 
@@ -118,6 +128,15 @@ function isDashboardData(value: unknown): value is MemoryBoardDashboardData {
   if (!value || typeof value !== 'object') return false;
   const candidate = value as Partial<MemoryBoardDashboardData>;
   return Boolean(candidate.stats && candidate.worker && Array.isArray(candidate.observations));
+}
+
+function resetDraft() {
+  state.draft = {
+    title: '',
+    project: state.project !== 'all' ? state.project : 'global',
+    content: '',
+  };
+  state.modalError = '';
 }
 
 async function fetchDashboard(silent = false): Promise<void> {
@@ -137,12 +156,14 @@ async function fetchDashboard(silent = false): Promise<void> {
       },
     });
     if (seq !== fetchSeq) return;
-    const sc = (res as { structuredContent?: unknown })?.structuredContent;
+    const typedRes = res as { structuredContent?: unknown; content?: Array<{ text?: string }>; isError?: boolean };
+    const sc = typedRes?.structuredContent;
     if (isDashboardData(sc)) {
       state.data = sc;
       state.error = '';
     } else {
-      state.error = strings().noDataError;
+      const errText = typedRes?.content?.map((c) => c.text).filter(Boolean).join(' ') || '';
+      state.error = errText ? strings().loadFailed(errText) : strings().noDataError;
     }
   } catch (err: unknown) {
     if (seq !== fetchSeq) return;
@@ -169,13 +190,15 @@ async function handleDelete(id: number): Promise<void> {
       name: 'app_delete_memory',
       arguments: { id },
     });
-    const sc = (res as { structuredContent?: MemoryBoardDeleteResult })?.structuredContent;
+    const typedRes = res as { structuredContent?: MemoryBoardDeleteResult; content?: Array<{ text?: string }> };
+    const sc = typedRes?.structuredContent;
     if (sc?.ok) {
       state.confirmDeleteId = null;
       showToast(strings().deletedToast(id));
       await fetchDashboard(true);
     } else {
-      showToast(strings().deleteFailed(sc?.error || 'unknown error'));
+      const msg = sc?.error || typedRes?.content?.[0]?.text || 'unknown error';
+      showToast(strings().deleteFailed(msg));
     }
   } catch (err: unknown) {
     showToast(strings().deleteFailed(err instanceof Error ? err.message : String(err)));
@@ -185,41 +208,43 @@ async function handleDelete(id: number): Promise<void> {
   }
 }
 
-async function handleAddMemory(
-  title: string,
-  type: string,
-  project: string,
-  content: string,
-): Promise<void> {
-  if (!title.trim() || !content.trim()) {
-    showToast(strings().fillRequiredToast);
+async function handleAddMemory(): Promise<void> {
+  const title = state.draft.title.trim();
+  const project = state.draft.project.trim() || 'global';
+  const content = state.draft.content.trim();
+  if (!title || !content) {
+    state.modalError = strings().fillRequiredToast;
+    render();
     return;
   }
   if (state.busyAction) return;
   state.busyAction = true;
+  state.modalError = '';
   render();
   try {
     const res = await app.callServerTool({
       name: 'app_add_memory',
       arguments: {
-        title: title.trim(),
-        type: type || 'preference',
-        project: project.trim() || 'global',
-        narrative: content.trim(),
+        title,
+        project,
+        narrative: content,
       },
     });
-    const sc = (res as { structuredContent?: MemoryBoardAddResult })?.structuredContent;
+    const typedRes = res as { structuredContent?: MemoryBoardAddResult; content?: Array<{ text?: string }> };
+    const sc = typedRes?.structuredContent;
     if (sc?.ok) {
       state.modalOpen = false;
+      resetDraft();
       showToast(strings().addedToast);
       await fetchDashboard(true);
     } else if (sc?.skipped) {
-      showToast(strings().addSkippedToast);
+      state.modalError = strings().addSkippedToast;
     } else {
-      showToast(strings().addFailed(sc?.error || 'unknown error'));
+      const msg = sc?.error || typedRes?.content?.[0]?.text || 'unknown error';
+      state.modalError = strings().addFailed(msg);
     }
   } catch (err: unknown) {
-    showToast(strings().addFailed(err instanceof Error ? err.message : String(err)));
+    state.modalError = strings().addFailed(err instanceof Error ? err.message : String(err));
   } finally {
     state.busyAction = false;
     render();
@@ -235,7 +260,8 @@ async function handleBackup(): Promise<void> {
       name: 'app_trigger_backup',
       arguments: {},
     });
-    const sc = (res as { structuredContent?: MemoryBoardBackupResult })?.structuredContent;
+    const typedRes = res as { structuredContent?: MemoryBoardBackupResult; content?: Array<{ text?: string }> };
+    const sc = typedRes?.structuredContent;
     if (sc?.ok) {
       const detail = sc.snapshot?.bytes
         ? formatBytes(sc.snapshot.bytes)
@@ -245,7 +271,8 @@ async function handleBackup(): Promise<void> {
     } else if (sc?.configured === false) {
       showToast(strings().backupDisabledToast);
     } else {
-      showToast(strings().backupFailed(sc?.error || 'unknown error'));
+      const msg = sc?.error || typedRes?.content?.[0]?.text || 'unknown error';
+      showToast(strings().backupFailed(msg));
     }
   } catch (err: unknown) {
     showToast(strings().backupFailed(err instanceof Error ? err.message : String(err)));
@@ -265,6 +292,16 @@ async function handleOpenWebViewer(): Promise<void> {
   }
 }
 
+function renderErrorBox(title: string, detail: string): string {
+  const t = strings();
+  return `
+    <div class="empty-box error-box">
+      <h3>${escapeHtml(title)}</h3>
+      <p class="err-text">${escapeHtml(detail)}</p>
+      <button class="btn btn-primary" data-action="refresh">${escapeHtml(t.retry)}</button>
+    </div>`;
+}
+
 function renderContent(): string {
   const t = strings();
   const d = state.data;
@@ -272,11 +309,20 @@ function renderContent(): string {
     return `<div class="empty-box"><div class="spinner"></div><p>${escapeHtml(t.loading)}</p></div>`;
   }
   if (state.error && !d) {
-    return `<div class="empty-box"><p class="err-text">${escapeHtml(state.error)}</p><button class="btn btn-primary" data-action="refresh">${escapeHtml(t.retry)}</button></div>`;
+    return renderErrorBox(t.workerErrorTitle, state.error);
   }
   if (!d) return '';
 
+  const errors = d.errors || {};
+  if (!d.worker.online || errors.worker) {
+    return renderErrorBox(t.workerErrorTitle, errors.worker || t.statusOffline);
+  }
+
   if (state.tab === 'observations') {
+    const obsError = state.query ? errors.search : errors.observations;
+    if (obsError) {
+      return renderErrorBox(state.query ? t.searchErrorTitle : t.observationsErrorTitle, obsError);
+    }
     if (!d.observations.length) {
       return `
         <div class="empty-box">
@@ -291,6 +337,18 @@ function renderContent(): string {
           obs.facts.length > 0
             ? `<ul class="facts">${obs.facts.map((f) => `<li>${escapeHtml(f)}</li>`).join('')}</ul>`
             : '';
+        const omittedHtml =
+          obs.factsOmittedCount > 0
+            ? `<p class="facts-more">${escapeHtml(t.factsOmittedNote(obs.factsOmittedCount))}</p>`
+            : '';
+        const deleteControls = isConfirm
+          ? `<div class="delete-confirm">
+              <span class="delete-warn">${escapeHtml(t.deletePermanentWarning)}</span>
+              <button class="btn-del confirming" data-action="delete" data-id="${obs.id}" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnConfirmPermanentDelete)}</button>
+              <button class="btn-del" data-action="cancel-delete" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnCancel)}</button>
+            </div>`
+          : `<button class="btn-del" data-action="delete" data-id="${obs.id}" title="${escapeHtml(t.deleteButtonHint)}" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnDelete)}</button>`;
+
         return `
           <article class="mem-card">
             <div class="mem-head">
@@ -299,20 +357,23 @@ function renderContent(): string {
                 <span class="pill-proj">${escapeHtml(obs.project || 'global')}</span>
                 <span class="mem-time">${escapeHtml(formatTime(obs.createdAt || obs.createdAtEpoch))}</span>
               </div>
-              <button class="btn-del ${isConfirm ? 'confirming' : ''}" data-action="delete" data-id="${obs.id}" ${state.busyAction ? 'disabled' : ''}>
-                ${escapeHtml(isConfirm ? t.btnConfirmDelete : t.btnDelete)}
-              </button>
+              ${deleteControls}
             </div>
             <h4 class="mem-title">${escapeHtml(obs.title || t.untitled)}</h4>
             ${obs.subtitle ? `<p class="mem-sub">${escapeHtml(obs.subtitle)}</p>` : ''}
             ${obs.narrative ? `<p class="mem-body">${escapeHtml(obs.narrative)}</p>` : ''}
             ${factsHtml}
+            ${omittedHtml}
           </article>`;
       })
       .join('')}</div>`;
   }
 
   if (state.tab === 'summaries') {
+    const sumError = state.query ? errors.search : errors.summaries;
+    if (sumError) {
+      return renderErrorBox(state.query ? t.searchErrorTitle : t.summariesErrorTitle, sumError);
+    }
     if (!d.summaries.length) {
       return `
         <div class="empty-box">
@@ -342,6 +403,9 @@ function renderContent(): string {
       .join('')}</div>`;
   }
 
+  if (errors.sessions) {
+    return renderErrorBox(t.sessionsErrorTitle, errors.sessions);
+  }
   if (!d.sessions.length) {
     return `<div class="empty-box"><h3>${escapeHtml(t.emptySessionsTitle)}</h3></div>`;
   }
@@ -372,7 +436,25 @@ function render(): void {
   const online = Boolean(d?.worker?.online);
   const projects = d?.projects || [];
   const hasViewer = Boolean(d?.worker?.viewerUrl && isSafeHttpUrl(d.worker.viewerUrl));
-  const defaultProject = state.project !== 'all' ? state.project : 'global';
+  const dbSizeLabel = d?.stats?.dbSizeBytes !== null && d?.stats?.dbSizeBytes !== undefined
+    ? formatBytes(d.stats.dbSizeBytes)
+    : null;
+  const obsCount = d?.stats?.observations !== null && d?.stats?.observations !== undefined ? d.stats.observations : '—';
+  const sumCount = d?.stats?.summaries !== null && d?.stats?.summaries !== undefined ? d.stats.summaries : '—';
+  const sesCount = d?.stats?.sessions !== null && d?.stats?.sessions !== undefined ? d.stats.sessions : '—';
+  const backupVal =
+    d?.stats?.backupConfigured === true
+      ? { text: t.backupEnabled, cls: 'stat-ok' }
+      : d?.stats?.backupConfigured === false
+        ? { text: t.backupDisabled, cls: 'stat-muted' }
+        : { text: '—', cls: 'stat-muted' };
+
+  const statsErrorBanner = d?.errors?.stats && online
+    ? `<div class="error-banner" role="alert">${escapeHtml(t.statsErrorBanner(d.errors.stats))}</div>`
+    : '';
+  const globalErrorBanner = state.error && d
+    ? `<div class="error-banner" role="alert">${escapeHtml(state.error)}</div>`
+    : '';
 
   document.documentElement.lang = state.locale === 'zh' ? 'zh-CN' : 'en';
 
@@ -385,7 +467,7 @@ function render(): void {
             <h1>${escapeHtml(t.title)}</h1>
             <span class="badge">${escapeHtml(online ? t.statusOnline(d?.worker?.provider || '', d?.worker?.version || '') : t.statusOffline)}</span>
           </div>
-          ${d ? `<div class="brand-sub">${escapeHtml(t.subtitle(formatBytes(d.stats.dbSizeBytes), d.worker.port))}</div>` : ''}
+          ${d ? `<div class="brand-sub">${escapeHtml(t.subtitle(dbSizeLabel, d.worker.port))}</div>` : ''}
         </div>
         <div class="actions">
           <button class="btn btn-primary" data-action="open-modal">${escapeHtml(t.btnAddMemory)}</button>
@@ -396,22 +478,25 @@ function render(): void {
         </div>
       </header>
 
+      ${globalErrorBanner}
+      ${statsErrorBanner}
+
       <section class="stats-grid">
         <div class="stat-card">
           <div class="stat-label">${escapeHtml(t.statObservations)}</div>
-          <div class="stat-val">${d ? d.stats.observations : '—'}</div>
+          <div class="stat-val">${escapeHtml(obsCount)}</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">${escapeHtml(t.statSummaries)}</div>
-          <div class="stat-val">${d ? d.stats.summaries : '—'}</div>
+          <div class="stat-val">${escapeHtml(sumCount)}</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">${escapeHtml(t.statSessions)}</div>
-          <div class="stat-val">${d ? d.stats.sessions : '—'}</div>
+          <div class="stat-val">${escapeHtml(sesCount)}</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">${escapeHtml(t.statBackup)}</div>
-          <div class="stat-val ${d?.stats.backupConfigured ? 'stat-ok' : 'stat-muted'}">${d ? escapeHtml(d.stats.backupConfigured ? t.backupEnabled : t.backupDisabled) : '—'}</div>
+          <div class="stat-val ${backupVal.cls}">${escapeHtml(backupVal.text)}</div>
         </div>
       </section>
 
@@ -449,29 +534,19 @@ function render(): void {
             <h3>${escapeHtml(t.modalTitle)}</h3>
             <button type="button" class="btn-icon" data-action="close-modal" aria-label="${escapeHtml(t.btnCancel)}">✕</button>
           </div>
+          ${state.modalError ? `<div class="modal-error" role="alert">${escapeHtml(state.modalError)}</div>` : ''}
           <form id="add-form" class="modal-form">
             <label>${escapeHtml(t.fieldTitle)}
-              <input id="f-title" class="input" required placeholder="${escapeHtml(t.fieldTitlePlaceholder)}" />
+              <input id="f-title" class="input" required placeholder="${escapeHtml(t.fieldTitlePlaceholder)}" value="${escapeHtml(state.draft.title)}" />
             </label>
-            <div class="form-row">
-              <label>${escapeHtml(t.fieldType)}
-                <select id="f-type" class="input">
-                  <option value="preference">${escapeHtml(t.typeLabels.preference)} (preference)</option>
-                  <option value="decision">${escapeHtml(t.typeLabels.decision)} (decision)</option>
-                  <option value="discovery">${escapeHtml(t.typeLabels.discovery)} (discovery)</option>
-                  <option value="bugfix">${escapeHtml(t.typeLabels.bugfix)} (bugfix)</option>
-                  <option value="manual">${escapeHtml(t.typeLabels.manual)} (manual)</option>
-                </select>
-              </label>
-              <label>${escapeHtml(t.fieldProject)}
-                <input id="f-project" class="input" value="${escapeHtml(defaultProject)}" placeholder="global" />
-              </label>
-            </div>
+            <label>${escapeHtml(t.fieldProject)}
+              <input id="f-project" class="input" value="${escapeHtml(state.draft.project)}" placeholder="global" />
+            </label>
             <label>${escapeHtml(t.fieldContent)}
-              <textarea id="f-content" class="input textarea" rows="4" required placeholder="${escapeHtml(t.fieldContentPlaceholder)}"></textarea>
+              <textarea id="f-content" class="input textarea" rows="4" required placeholder="${escapeHtml(t.fieldContentPlaceholder)}">${escapeHtml(state.draft.content)}</textarea>
             </label>
             <div class="modal-foot">
-              <button type="button" class="btn" data-action="close-modal">${escapeHtml(t.btnCancel)}</button>
+              <button type="button" class="btn" data-action="close-modal" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnCancel)}</button>
               <button type="submit" class="btn btn-primary" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnSave)}</button>
             </div>
           </form>
@@ -509,22 +584,46 @@ function bindEvents(): void {
         state.locale = state.locale === 'zh' ? 'en' : 'zh';
         render();
       } else if (action === 'open-modal') {
+        if (!state.draft.title && !state.draft.content) {
+          resetDraft();
+        } else {
+          state.modalError = '';
+        }
         state.modalOpen = true;
         render();
       } else if (action === 'close-modal') {
         if (ev.target === el || (el as HTMLElement).tagName === 'BUTTON') {
           state.modalOpen = false;
+          resetDraft();
           render();
         }
       } else if (action === 'delete') {
         const id = Number((el as HTMLElement).dataset.id);
         if (id > 0) void handleDelete(id);
+      } else if (action === 'cancel-delete') {
+        state.confirmDeleteId = null;
+        render();
       }
     });
   });
 
   const modal = document.querySelector('.modal');
   modal?.addEventListener('click', (e) => e.stopPropagation());
+
+  const titleInput = document.getElementById('f-title') as HTMLInputElement | null;
+  titleInput?.addEventListener('input', () => {
+    state.draft.title = titleInput.value;
+  });
+
+  const projectInput = document.getElementById('f-project') as HTMLInputElement | null;
+  projectInput?.addEventListener('input', () => {
+    state.draft.project = projectInput.value;
+  });
+
+  const contentInput = document.getElementById('f-content') as HTMLTextAreaElement | null;
+  contentInput?.addEventListener('input', () => {
+    state.draft.content = contentInput.value;
+  });
 
   const projSel = document.getElementById('proj-select') as HTMLSelectElement | null;
   projSel?.addEventListener('change', () => {
@@ -552,17 +651,14 @@ function bindEvents(): void {
   const form = document.getElementById('add-form') as HTMLFormElement | null;
   form?.addEventListener('submit', (e) => {
     e.preventDefault();
-    const title = (document.getElementById('f-title') as HTMLInputElement)?.value || '';
-    const type = (document.getElementById('f-type') as HTMLSelectElement)?.value || 'preference';
-    const project = (document.getElementById('f-project') as HTMLInputElement)?.value || 'global';
-    const content = (document.getElementById('f-content') as HTMLTextAreaElement)?.value || '';
-    void handleAddMemory(title, type, project, content);
+    void handleAddMemory();
   });
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.modalOpen) {
+  if (e.key === 'Escape' && state.modalOpen && !state.busyAction) {
     state.modalOpen = false;
+    resetDraft();
     render();
   }
 });

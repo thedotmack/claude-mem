@@ -195,7 +195,10 @@ export async function buildMemoryBoard() {
     .mem-sub { margin: 0 0 6px; font-size: 12.5px; color: var(--fg-muted); }
     .mem-body { margin: 0; font-size: 13.5px; white-space: pre-wrap; word-break: break-word; }
     .facts { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--fg-muted); }
+    .facts-more { margin: 6px 0 0; font-size: 12px; color: var(--fg-muted); font-style: italic; }
     .sum-row { font-size: 13px; margin-top: 4px; word-break: break-word; }
+    .delete-confirm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    .delete-warn { font-size: 11.5px; color: var(--danger); font-weight: 500; }
     .btn-del {
       border: 1px solid transparent;
       background: transparent;
@@ -212,6 +215,24 @@ export async function buildMemoryBoard() {
       border-color: color-mix(in srgb, var(--danger) 40%, transparent);
     }
     .btn-del.confirming { background: var(--danger); color: #fff; border-color: var(--danger); }
+    .error-banner {
+      margin: 12px 0 0;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+      background: color-mix(in srgb, var(--danger) 10%, transparent);
+      color: var(--danger);
+      font-size: 13px;
+    }
+    .modal-error {
+      margin: 0 0 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+      background: color-mix(in srgb, var(--danger) 10%, transparent);
+      color: var(--danger);
+      font-size: 12.5px;
+    }
     .empty-box {
       text-align: center;
       padding: 44px 18px;
@@ -219,6 +240,7 @@ export async function buildMemoryBoard() {
       border-radius: 12px;
       color: var(--fg-muted);
     }
+    .error-box { border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
     .empty-box h3 { margin: 0 0 6px; color: var(--fg); font-size: 15px; }
     .empty-box p { margin: 0 auto; max-width: 460px; font-size: 13px; }
     .err-text { color: var(--danger); margin-bottom: 12px; }
