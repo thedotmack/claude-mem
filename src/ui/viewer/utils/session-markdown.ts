@@ -14,14 +14,19 @@ const PAGE_SIZE = 100;
 
 async function allRows<Row extends { id: number }>(endpoint: string, session: SessionRef, signal: AbortSignal): Promise<Row[]> {
   const rows = new Map<number, Row>();
+  // Worker feeds start with an empty cursor and seek past the last row even
+  // when an earlier row disappears. Server viewer feeds only support offsets.
+  let cursor: string | undefined = '';
   for (let offset = 0; ;) {
-    const params = new URLSearchParams({ offset: String(offset), limit: String(PAGE_SIZE),
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE),
       contentSessionId: session.contentSessionId, platformSource: session.platformSource });
+    if (cursor === undefined) params.set('offset', String(offset));
+    else params.set('cursor', cursor);
     const response = await fetch(`${endpoint}?${params}`, {
       cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(PAGINATION_REQUEST_TIMEOUT_MS)]),
     });
     if (!response.ok) throw new Error(`${endpoint} answered HTTP ${response.status}`);
-    const page = await response.json() as { items: Row[]; hasMore: boolean; offsetCapReached?: unknown; maxOffset?: unknown };
+    const page = await response.json() as { items: Row[]; hasMore: boolean; nextCursor?: string | null; offsetCapReached?: unknown; maxOffset?: unknown };
     if (!Array.isArray(page.items)) throw new Error(`${endpoint} sent an invalid page`);
     // A row saved meanwhile moves the pages by one and repeats a row: keep each once.
     for (const row of page.items) rows.set(row.id, row);
@@ -29,6 +34,7 @@ async function allRows<Row extends { id: number }>(endpoint: string, session: Se
     const cap = offsetCapOf(page);
     if (cap !== null) throw new Error(`${endpoint} stops at row ${cap}`);
     if (!page.hasMore || page.items.length === 0) return [...rows.values()];
+    cursor = page.nextCursor ?? undefined;
     offset += page.items.length;
   }
 }
