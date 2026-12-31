@@ -143,6 +143,12 @@ describe('Bash memory lookup uses the native search pattern', () => {
     expect(shellReads(String.raw`cat my\ notes.md`, fakeHome, 'win32'))
       .toEqual([{ files: ['my notes.md'], pattern: undefined }]);
 
+    // A double-quoted regex can start like a relative or a network path.
+    for (const [quoted, pattern] of [[String.raw`.\d+ timeout`, String.raw`.\d+ timeout`], [String.raw`\\bfoo\\b`, String.raw`\bfoo\b`]]) {
+      expect(shellReads(`rg "${quoted}" ${String.raw`C:\notes\a.md`}`, fakeHome, 'win32'))
+        .toEqual([{ files: ['C:/notes/a.md'], pattern }]);
+    }
+
     // POSIX mode must not rewrite backslashes in rg arguments.
     expect(shellReads(String.raw`rg '\d+ timeout' /notes/feedback.md`, '/home/alice', 'linux'))
       .toEqual([{ files: ['/notes/feedback.md'], pattern: String.raw`\d+ timeout` }]);

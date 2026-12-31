@@ -126,7 +126,8 @@ const GET_CONTENT_WIN32 = /^(?:get-content|gc|type)$/i;
 const GET_CONTENT_POSIX = /^get-content$/i;
 const BACKSLASH_PATH_READER_WIN32 = /\s*(?:get-content|gc|type|cat|head|tail|less|more|bat|view|nl|tac|cd|set-location)\s/iy;
 const BACKSLASH_PATH_READER_POSIX = /\s*(?:get-content|set-location)\s/iy;
-const WINDOWS_PATH_TOKEN_PREFIX = /^(?:[A-Za-z]:\\|\\\\|~\\|\.\.?\\)/;
+// `.\d+` and `\\bword` are regexes, so `.\` needs a longer name and `\\` a server and a share.
+const WINDOWS_PATH_TOKEN_PREFIX = /^(?:[A-Za-z]:\\|\\\\[^\\\s'"]+\\[^\\\s'"]|~\\|\.\.?\\[\w.-]{2})/;
 
 function startsBackslashPathReader(command: string, index: number, isWindows: boolean): boolean {
   const pattern = isWindows ? BACKSLASH_PATH_READER_WIN32 : BACKSLASH_PATH_READER_POSIX;
