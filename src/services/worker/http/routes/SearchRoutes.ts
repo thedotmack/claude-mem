@@ -12,7 +12,7 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { DATE_ONLY_PATTERN } from '../../../../shared/local-date-bound.js';
-import { resolveDateBound, wholePeriodDay } from '../../../../shared/date-bounds.js';
+import { assertDateOrder, resolveDateBound, wholePeriodDay } from '../../../../shared/date-bounds.js';
 import { epochMs } from '../../../../shared/epoch-ms.js';
 import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
@@ -1704,10 +1704,12 @@ export class SearchRoutes extends BaseRouteHandler {
   }
 
   /**
-   * Reject an unparseable date bound up front. Left alone it reaches the search
-   * strategies, where it looks like a search with no matches.
+   * Reject an unparseable date bound, or a range that ends before it starts, up
+   * front. Left alone it reaches the search strategies, where it looks like a
+   * search with no matches.
    */
   private static normalizeDateBounds(req: Request, searchArgs: Record<string, any>): void {
+    const bounds: { start?: number; end?: number } = {};
     for (const [keys, boundary] of [
       [['dateStart', 'date_start', 'date_from'], 'start'],
       [['dateEnd', 'date_end', 'date_to'], 'end'],
@@ -1724,8 +1726,10 @@ export class SearchRoutes extends BaseRouteHandler {
         const epoch = resolveDateBound(value, boundary, localDay ? 'local' : 'utc');
         // Pass the same explicit timestamps as the viewer to every search path.
         if (localDay) searchArgs[key] = new Date(epoch).toISOString();
+        bounds[boundary] ??= epoch;
       }
     }
+    assertDateOrder(bounds.start, bounds.end);
   }
 
   /**
