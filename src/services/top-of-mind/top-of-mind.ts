@@ -777,7 +777,8 @@ export function resolveObservationDocId(
 ): { ok: true; docId: string } | { ok: false; error: string } {
   if (typeof observation === 'string' && OBSERVATION_DOC_ID.test(observation)) return { ok: true, docId: observation };
   const localId = typeof observation === 'number' ? observation
-    : /^\s*\d+\s*$/.test(observation) ? Number(observation.trim()) : NaN;
+    // Search, timeline and get_observations print a local id as #123.
+    : /^\s*#?\d+\s*$/.test(observation) ? Number(observation.trim().replace('#', '')) : NaN;
   if (!Number.isSafeInteger(localId) || localId <= 0) {
     return { ok: false, error: 'observation must be an observation:<43 characters> id or a local observation id.' };
   }
