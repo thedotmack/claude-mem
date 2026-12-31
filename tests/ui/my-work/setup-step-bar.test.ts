@@ -299,7 +299,11 @@ describe('setup checkout', () => {
     // The code itself follows its label.
     expect(waiting.indexOf('Your device code')).toBeGreaterThan(-1);
     expect(waiting.indexOf('K7QM-4XPT')).toBeGreaterThan(waiting.indexOf('Your device code'));
-    expect(waiting).toContain('Paste this code in the cmem.ai tab, then approve this device.');
+    // A pairing can be ready before the user has signed in. Explain the email code before offering Copy.
+    const emailHint = waiting.indexOf('If asked for an email code, use the one in your inbox.');
+    expect(emailHint).toBeGreaterThan(-1);
+    expect(emailHint).toBeLessThan(waiting.indexOf('Your device code'));
+    expect(waiting).toContain('Use this code only when cmem.ai asks you to approve this device.');
     // The copy button draws every state's words at once (StatefulButton); at rest it reads Copy code.
     const copy = waiting.match(/<button[^>]*data-save-state="[^"]*"[^>]*>/g) ?? [];
     expect(copy).toHaveLength(1);
@@ -310,6 +314,7 @@ describe('setup checkout', () => {
     // The annual plan has no trial: the line says when cmem.ai asks instead.
     const annual = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT' }, true, { cloudSyncOffer: 'cloud_sync_annual' });
     expect(annual).toContain('K7QM-4XPT');
+    expect(annual).not.toContain('If asked for an email code');
     expect(annual).toContain('cmem.ai asks for this code after checkout.');
     expect(annual).not.toContain('free trial.');
     // No code yet (an older installer, or a new pairing on its way), or no longer waiting: no code block at all.
@@ -328,6 +333,7 @@ describe('setup checkout', () => {
     const expired = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT', expiresAt: new Date(Date.now() - 1_000).toISOString() }, true);
     expect(expired).toContain('Code expired. Select Reopen Cloud Sync setup for a new code.');
     expect(expired).not.toContain('Your device code');
+    expect(expired).not.toContain('If asked for an email code');
     expect(expired).not.toContain('K7QM-4XPT');
     const live = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT', expiresAt: new Date(Date.now() + 600_000).toISOString() }, true);
     expect(live).toContain('K7QM-4XPT');

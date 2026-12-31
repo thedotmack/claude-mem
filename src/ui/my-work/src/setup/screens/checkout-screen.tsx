@@ -60,10 +60,11 @@ function DeviceCode({ code, trial }: { code: string; trial: boolean }) {
   const Label = trial ? 'h2' : 'p'
   return (
     <div className="device-code" role="group" aria-labelledby="device-code-label">
+      {trial && <p className="device-code-hint">{t('Sign in on cmem.ai first. If asked for an email code, use the one in your inbox.')}</p>}
       <Label className="device-code-label" id="device-code-label">{t('Your device code')}</Label>
       <CopyText text={code} label={t('Copy code')} copiedStatus={t('Code copied.')} notCopiedStatus={t('Select and copy the code above.')}
         className="device-code-row" valueClassName="device-code-value" statusClassName="device-code-status">
-        <p className="device-code-hint">{t(trial ? 'Paste this code in the cmem.ai tab, then approve this device.' : 'cmem.ai asks for this code after checkout.')}</p>
+        <p className="device-code-hint">{t(trial ? 'Use this code only when cmem.ai asks you to approve this device.' : 'cmem.ai asks for this code after checkout.')}</p>
       </CopyText>
     </div>
   )
@@ -191,7 +192,7 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
           {!trialCode && !waitingForCode && <h2>{t(monthlyTrial ? 'Start your free trial' : 'Secure checkout with Stripe')}</h2>}
           {/* With no device link (failed, or no installer left) the alert above the actions says what to do instead. */}
           {!trialCode && !waitingForCode && !(monthlyTrial && (installerStopped || state === 'failed' || state === 'paid')) && <p>{t(monthlyTrial ? 'Keep this page open while you start your trial.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>}
-          {/* Put the live code first when it is the user's next step. A new code resets the copy status. */}
+          {/* The pairing can arrive before browser sign-in. A new code resets the copy status. */}
           {trialCode && <DeviceCode key={currentCode} code={currentCode} trial />}
           {status && !waitingForCode && (state === 'paid' ? <p className="checkout-status" role="status">{t(status)}</p>
             : <p className="checkout-status" role="status"><Spinner className="checkout-spinner" />{t(status)}</p>)}
