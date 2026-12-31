@@ -639,6 +639,80 @@ class CorpusTraceDecisionTests(unittest.TestCase):
             self.assertNotIn("secret/mid.ts", item["path"])
             self.assertNotIn("secret/mid.ts", item["via"])
 
+    def test_trace_resolves_explicit_node_module_extensions(self):
+        repo = self.root / "work" / "node-modules"
+        source = "src/entry.mts"
+        matches = {
+            "./esm.mjs": "src/esm.mts",
+            "./common.cjs": "src/common.cts",
+            "./actual.mjs": "src/actual.mjs",
+            "./actual.cjs": "src/actual.cjs",
+            "./types.mjs": "src/types.d.mts",
+            "./types.cjs": "src/types.d.cts",
+            "./normal.js": "src/normal.ts",
+            "./plain": "src/plain.ts",
+        }
+        specs = (*matches, "./missing.mjs", "./missing.cjs", "./folder.mjs")
+        files = {source: "\n".join(f'import "{spec}";' for spec in specs) + "\n"}
+        files.update({path: "export {};\n" for path in matches.values()})
+        files["src/actual.cjs"] = "module.exports = {};\n"
+        # Lookalike files must not steal the module-format-specific edge.
+        files.update({
+            path: "export {};\n"
+            for path in (
+                "src/esm.ts", "src/common.ts", "src/esm.d.mts", "src/common.d.cts",
+                "src/actual.mts", "src/actual.cts", "src/missing.ts",
+                "src/missing.cjs.ts", "src/folder/index.ts",
+            )
+        })
+        init_git(repo, files)
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            result = graph_trace.trace(c, str(repo), source, max_depth=1)
+            targets = {row["path"] for row in result["dependencies"]}
+            for spec, target in matches.items():
+                with self.subTest(spec=spec):
+                    self.assertIn(target, targets)
+                    reverse = graph_trace.trace(c, str(repo), target, max_depth=1)
+                    self.assertIn(source, {row["path"] for row in reverse["blast_radius"]})
+            for unwanted in files.keys() - {source, *matches.values()}:
+                with self.subTest(unwanted=unwanted):
+                    self.assertNotIn(unwanted, targets)
+            self.assertEqual(targets, set(matches.values()))
+
+    def test_refresh_rebuilds_legacy_module_edges_without_reparsing(self):
+        repo = self.root / "work" / "legacy-node-modules"
+        init_git(
+            repo,
+            {
+                "src/entry.mts": 'import "./mod.mjs";\n',
+                "src/mod.mts": "export {};\n",
+                "src/mod.ts": "export {};\n",
+            },
+        )
+        root = str(repo)
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            # An index from before the resolver update has the wrong edge and
+            # the legacy exclusion-only policy key (empty when no exclusions).
+            with c:
+                c.execute("delete from scan_scope where root=?", (root,))
+                c.execute("delete from edges where root=?", (root,))
+                c.execute(
+                    "insert into edges values(?,?,?)",
+                    (root, "src/entry.mts", "src/mod.ts"),
+                )
+            with patch.object(indexer, "rebuild_edges", wraps=indexer.rebuild_edges) as rebuild:
+                _, parsed = indexer.scan(c, repo, fingerprints=True)
+                self.assertEqual(parsed, 0)
+                self.assertEqual(rebuild.call_count, 1)
+                result = graph_trace.trace(c, root, "src/entry.mts", max_depth=1)
+                self.assertEqual(
+                    [row["path"] for row in result["dependencies"]], ["src/mod.mts"]
+                )
+                indexer.scan(c, repo, fingerprints=True)
+                self.assertEqual(rebuild.call_count, 1)
+
     def test_many_generated_importers_do_not_hide_real_callers(self):
         repo = self.root / "work" / "gen-flood"
         files = {
