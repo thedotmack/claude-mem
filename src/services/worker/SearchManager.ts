@@ -4,6 +4,7 @@ import { formatDeepSearch } from '../../shared/deep-search-format.js';
 import { AppError } from '../server/ErrorHandler.js';
 
 import { SessionSearch } from '../sqlite/SessionSearch.js';
+import { normalizeStoredPromptText } from '../sqlite/prompt-storage.js';
 import { viewerRecordIdText } from '../sqlite/search-query.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import { slowContextReadFields, type ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
@@ -246,12 +247,19 @@ export class SearchManager {
           }
 
           const prompt = item.data as UserPromptSearchResult;
-          const text = singleLineTitle(prompt.prompt_text);
-          const truncated = text.length > 100 ? retainTextHeadTail(text, 100, 0).head + '...' : text;
-
-          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(item.epoch)})${isAnchor ? ' <- **ANCHOR**' : ''}`);
-          lines.push(`> ${truncated}`);
-          lines.push('');
+          // A restored prompt may predate today's privacy and length limits.
+          const text = singleLineTitle(normalizeStoredPromptText(prompt.prompt_text));
+          const label = `**💬 User Prompt #P${prompt.id}**`;
+          if (isAnchor) {
+            // A large timestamp group can fill the MCP response before this
+            // row. Put its text first and keep its place in the chronology.
+            const time = formatTime(item.epoch);
+            lines.unshift(`${label} (turn ${prompt.prompt_number}, ${day} ${time}) <- **ANCHOR**`, `> ${text}`, '');
+            lines.push(`**💬 #P${prompt.id}** (${time}) — selected prompt above`, '');
+          } else {
+            const preview = text.length > 100 ? retainTextHeadTail(text, 100, 0).head + '...' : text;
+            lines.push(`${label} (turn ${prompt.prompt_number}, ${formatDateTime(item.epoch)})`, `> ${preview}`, '');
+          }
         } else if (item.type === 'observation') {
           const obs = item.data as ObservationSearchResult;
           const file = extractFirstFile(obs.files_modified, cwd, obs.files_read);

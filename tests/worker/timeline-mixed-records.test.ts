@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { formatWorkerMcpResponse } from '../../src/servers/mcp-text-format.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { MAX_STORED_PROMPT_CHARS } from '../../src/services/sqlite/prompt-storage.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../src/services/worker/FormattingService.js';
@@ -74,6 +76,53 @@ describe('timeline context outside observation history', () => {
     expect(alternate).toContain('Next steps: Check migration rollback');
     expect(alternate).not.toContain('Run replay tests');
     expect(await timeline(new Date(EPOCH).toISOString())).not.toContain('Run replay tests');
+  });
+
+  it('opens only the selected prompt when two sessions have the same turn number and timestamp', async () => {
+    const claude = session();
+    const codex = session(PROJECT, 'codex');
+    const prefix = 'Review the payment retry logic. '.repeat(5);
+    const other = store.saveUserPrompt(claude.content, 1, prefix + 'Check the rollback', claude.id, undefined, undefined, EPOCH);
+    const selected = store.saveUserPrompt(codex.content, 1, prefix + 'Verify\nidempotency', codex.id, undefined, undefined, EPOCH);
+
+    const index = (await manager.search({ project: PROJECT, query: 'idempotency' })).content[0].text;
+    expect(index).toContain(`#P${selected}`);
+    expect(index).not.toContain('Verify');
+    const body = await timeline(`#P${selected}`, { depth_before: 0, depth_after: 0 });
+    const references = [...body.matchAll(/User Prompt (#[A-Z]?\d+)/g)].map(match => match[1]);
+    expect(references).toEqual([`#P${selected}`, `#P${other}`]);
+    expect(body).toContain('Verify idempotency');
+    expect(body).not.toContain('Check the rollback');
+    const alternate = await timeline(references[1]);
+    expect(alternate).toContain('Check the rollback');
+    expect(alternate).not.toContain('Verify idempotency');
+    expect(await timeline(new Date(EPOCH).toISOString())).not.toContain('Verify idempotency');
+  });
+
+  it('keeps a late prompt readable when a tied group exceeds the MCP response budget', async () => {
+    const owner = session();
+    for (let i = 0; i < 100; i++) prompt(owner, '中'.repeat(100), 0);
+    const selected = prompt(owner, 'Read the last request', 0);
+    const result = await manager.timeline({ project: PROJECT, anchor: `P${selected}`, depth_before: 0, depth_after: 0 });
+    const text = formatWorkerMcpResponse('context', result).content[0].text;
+    expect(result.content[0].text).toContain('**Items:** 101');
+    expect(text).toContain('Response shortened');
+    expect(text).toContain(`User Prompt #P${selected}`);
+    expect(text).toContain('Read the last request');
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(32 * 1024);
+  });
+
+  it('applies the storage limit and strips private blocks before expanding a legacy import', async () => {
+    const owner = session();
+    const { id } = store.importUserPrompt({
+      content_session_id: owner.content, session_db_id: owner.id, prompt_number: 1,
+      prompt_text: 'Check <private>hidden</private>' + '🧪'.repeat(MAX_STORED_PROMPT_CHARS),
+      created_at_epoch: EPOCH, created_at: new Date(EPOCH).toISOString(),
+    });
+    const text = (await timeline(`P${id}`)).split('\n').find(line => line.startsWith('> '))!.slice(2);
+    expect(text).toStartWith('Check 🧪');
+    expect(text).toEndWith('🧪…');
+    expect(text.length).toBeLessThanOrEqual(MAX_STORED_PROMPT_CHARS);
   });
 
   it('shows long fields in full, on one line each, and leaves out empty ones', async () => {
