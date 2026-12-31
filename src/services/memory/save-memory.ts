@@ -69,10 +69,11 @@ export function saveMemory(dbManager: DatabaseManager, defaultProject: string, i
     const clean = value === undefined ? cleanMetadata?.[key] : redactSensitive(value, config).redacted;
     return key === 'model' || key === 'observedModel' ? observationModelLabel(clean) : observationLabel(clean);
   };
+  const hasExplicitSource = input.platformSource !== undefined || input.source !== undefined;
   const cleaned: SaveMemoryInput = {
     project: input.project, text: text.redacted, title: cleanTitle, metadata: cleanMetadata,
     // Keep an existing metadata.platformSource verbatim, including legacy aliases.
-    platformSource: input.platformSource !== undefined || input.source !== undefined ? label('platformSource') : undefined,
+    platformSource: hasExplicitSource ? label('platformSource') : undefined,
     model: label('model'), provider: label('provider'), producer: label('producer'), transport: label('transport'),
     observedModel: label('observedModel'), agentType: label('agentType'), agentId: label('agentId'),
   };
@@ -87,6 +88,12 @@ export function saveMemory(dbManager: DatabaseManager, defaultProject: string, i
       for (const key of suppressed) delete fields[key];
       cleaned.metadata = { ...cleanMetadata, cmem_provenance_v1: fields };
     }
+  }
+  // A suppressed explicit source must also mask the nested routing key before
+  // fingerprint lookup, session selection and storage. Preserve caller metadata.
+  if (hasExplicitSource && cleaned.platformSource === undefined && cleaned.metadata) {
+    const { platformSource: _, ...metadata } = cleaned.metadata;
+    cleaned.metadata = metadata;
   }
   const persist = () => persistMemory(dbManager, defaultProject, cleaned, refuseOversize);
   // Take the write lock BEFORE the replay lookup, including across processes.
