@@ -199,8 +199,13 @@ class ClaudeMemMemoryProvider(MemoryProvider):
             return
         # Repeating "continue" is a new prompt. Only a retry of the same turn
         # should reuse the worker's prompt number.
+        # Prefer a host turn_id verbatim when supplied at turn start. A later
+        # post_tool_call is too late to identify the prompt being submitted.
         receipt = ""
-        if self._turn_scope and type(turn_number) is int and 0 < turn_number < 2**63:
+        turn_id = kwargs.get("turn_id")
+        if isinstance(turn_id, str) and re.fullmatch(r"[^\s\x00-\x1f\x7f]{1,256}", turn_id):
+            receipt = turn_id
+        elif self._turn_scope and type(turn_number) is int and 0 < turn_number < 2**63:
             receipt = f"hermes-turn:{self._turn_scope}:{turn_number}"
         self._client.record_prompt(self._session_id, self._cwd(), message, native_prompt_id=receipt)
         self._prompt = message.strip()

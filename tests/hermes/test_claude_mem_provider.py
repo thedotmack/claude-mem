@@ -81,6 +81,8 @@ class FakeClaudeMem:
                 if owner.delay:
                     time.sleep(owner.delay)
                 status, reply = 200, {}
+                if self.path == "/api/sessions/init" and body and "nativePromptId" in body:
+                    reply = {"nativePromptId": body["nativePromptId"], "nativePromptCurrent": True}
                 for prefix, answer in owner.replies.items():
                     if self.path.startswith(prefix):
                         status, reply = answer
@@ -165,6 +167,21 @@ class ProviderTest(unittest.TestCase):
         receipts = [req["body"]["nativePromptId"] for req in self.fake.requests]
         self.assertEqual(receipts[0], receipts[1])
         self.assertEqual(len(set(receipts)), 4)
+
+    def test_an_explicit_hermes_turn_id_is_forwarded_unchanged(self):
+        self.provider.on_turn_start(1, "Continue", turn_id="hermes:turn-42")
+        self.drain()
+        self.assertEqual(self.fake.requests[0]["body"]["nativePromptId"], "hermes:turn-42")
+
+    def test_tools_need_the_worker_to_acknowledge_this_turn(self):
+        for number, reply in enumerate(({}, {"nativePromptId": "another-turn", "nativePromptCurrent": True}), 1):
+            with self.subTest(reply=reply):
+                start = len(self.fake.requests)
+                self.fake.replies["/api/sessions/init"] = (200, reply)
+                self.provider.on_turn_start(number, "Continue")
+                self.provider.record_tool_call("terminal", {}, "wrong turn", "sess-1", f"call-{number}")
+                self.drain()
+                self.assertEqual(self.fake.paths()[start:], ["/api/sessions/init"])
 
     def test_unnumbered_prompts_keep_the_legacy_worker_protocol(self):
         self.provider.sync_turn("Legacy Hermes", "Reply")

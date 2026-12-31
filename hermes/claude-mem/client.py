@@ -641,6 +641,8 @@ class ClaudeMemClient:
                     return
                 # Tool writes use the worker's current prompt. A late retry
                 # of an earlier turn must not attach them to a newer one.
+                if native_prompt_id and reply.get("nativePromptId") != native_prompt_id:
+                    return
                 if reply.get("nativePromptCurrent") is False:
                     return
                 if reply.get("skipped") is True and reply.get("reason") != "duplicate":
