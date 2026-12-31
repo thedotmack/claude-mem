@@ -812,6 +812,16 @@ function runQuery(queryFile: string, sourceFile: string, grammarPath: string, la
   return result.get(sourceFile) || [];
 }
 
+// `.h` names a C and a C++ header alike. Read it as C++ when a line outside comments
+// opens with something C does not have; the C grammar loses the classes otherwise.
+const CPP_HEADER_LINE = /^[ \t]*(?:(?:enum[ \t]+)?class[ \t]+\w|(?:inline[ \t]+)?namespace\b|template[ \t]*<|virtual[ \t]|using[ \t]+\w|(?:public|private|protected)[ \t]*:)/m;
+
+function detectSourceLanguage(filePath: string, content: string): string {
+  const language = detectLanguage(filePath);
+  return language === "c" && /\.h$/i.test(filePath)
+    && CPP_HEADER_LINE.test(content.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "")) ? "cpp" : language;
+}
+
 function execQuery(execArgs: string[], sourceFiles: string[]): string | null {
   // Native capture output can exceed execFileSync's fixed pipe buffer for a
   // language batch. Spool stdout to an owned file so valid matches survive.
@@ -2129,7 +2139,7 @@ export function parseFile(content: string, filePath: string): FoldedFile {
 }
 
 function parseFileWithRanges(content: string, filePath: string): { file: FoldedFile; ranges: Map<CodeSymbol, RawCapture>; docRows: DocRows; headingBlocks?: RawCapture[] } {
-  const language = detectLanguage(filePath);
+  const language = detectSourceLanguage(filePath, content);
   const lines = content.split("\n");
 
   const grammarPath = resolveGrammarPath(language);
@@ -2178,7 +2188,7 @@ export function parseFilesBatch(
 
   const languageGroups = new Map<string, typeof files>();
   for (const file of files) {
-    const language = detectLanguage(file.relativePath);
+    const language = detectSourceLanguage(file.relativePath, file.content);
     if (!languageGroups.has(language)) languageGroups.set(language, []);
     languageGroups.get(language)!.push(file);
   }
