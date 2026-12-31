@@ -146,6 +146,7 @@ export async function applyHistoricalChatImport(request: ImportRequest, deps: Ap
     const observer = await observerFor({ sessionDbId, promptNumber: 0 });
     const guarded: ChatObserver = {
       get model() { return observer.model; },
+      get provider() { return observer.provider; },
       async observe(system, evidence, format, onUsage) {
         try {
           return await observer.observe(system, evidence, format, onUsage);

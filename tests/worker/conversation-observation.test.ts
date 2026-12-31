@@ -48,7 +48,7 @@ describe('observeConversationTurn (TITANS)', () => {
     calls = [];
     observer = async input => {
       calls.push(input);
-      return { text: REPLY, model: 'test-model' };
+      return { text: REPLY, model: 'test-model', provider: 'gemini' };
     };
   });
 
@@ -59,21 +59,37 @@ describe('observeConversationTurn (TITANS)', () => {
   const run = (
     overrides: Partial<Parameters<typeof observeConversationTurn>[0]> = {},
     assistantText = 'Understood, release first.',
-    turn: { sessionDbId?: number; promptNumber?: number } = {},
+    turn: { sessionDbId?: number; promptNumber?: number; observedModel?: string } = {},
   ) =>
     observeConversationTurn(
       { store, settings, observer, readHealth: () => healthy, mode: () => codeMode, ...overrides },
-      { sessionDbId: turn.sessionDbId ?? sessionDbId, promptNumber: turn.promptNumber ?? 1, assistantText },
+      { sessionDbId: turn.sessionDbId ?? sessionDbId, promptNumber: turn.promptNumber ?? 1, observedModel: turn.observedModel, assistantText },
     );
 
   it('sends one request and stores what it notes under the session’s turn', async () => {
-    const outcome = await run();
+    const outcome = await run({}, undefined, { observedModel: 'host-model' });
 
     expect(calls).toHaveLength(1);
     expect(calls[0]!.prompt).toContain('childhood comes after the release');
     expect(outcome.status).toBe('stored');
     const rows = store.db.prepare('SELECT type, prompt_number, memory_session_id FROM observations').all() as Array<{ type: string; prompt_number: number; memory_session_id: string }>;
     expect(rows).toEqual([{ type: 'correction', prompt_number: 1, memory_session_id: 'mem-titans' }]);
+    const row = store.db.query<{ metadata: string; generated_by_model: string }, []>(
+      'SELECT metadata, generated_by_model FROM observations').get()!;
+    expect(row.generated_by_model).toBe('test-model');
+    expect(JSON.parse(row.metadata)).toMatchObject({
+      platformSource: 'claude',
+      cmem_provenance_v1: { producer: 'conversation-observer', provider: 'gemini', observedModel: 'host-model' },
+    });
+  });
+
+  it('does not inherit a prior Stop model or infer a provider from the platform', async () => {
+    store.setSessionObservedMetadata(sessionDbId, 'earlier-model');
+    await run({ observer: async () => ({ text: REPLY }) });
+    const row = store.db.query<{ metadata: string; generated_by_model: string | null }, []>(
+      'SELECT metadata, generated_by_model FROM observations').get()!;
+    expect(row.generated_by_model).toBeNull();
+    expect(JSON.parse(row.metadata).cmem_provenance_v1).toEqual({ producer: 'conversation-observer' });
   });
 
   it('spends nothing when the conversation observer is off', async () => {

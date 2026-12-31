@@ -57,7 +57,7 @@ function exportChat(userText = typed, replyText = answered) {
 const configured = () => async (input: ConversationObserverInput) => {
   sent.push(input);
   const id = /"id":"(T\d+\.\d+)"/.exec(input.prompt)?.[1];
-  return { text: `<observation><source_id>${id}</source_id><type>discovery</type></observation>`, model: 'configured-model' };
+  return { text: `<observation><source_id>${id}</source_id><type>discovery</type></observation>`, model: 'configured-model', provider: 'gemini' as const };
 };
 
 function deps(extra: Partial<Parameters<typeof applyHistoricalChatImport>[1]> = {}) {
@@ -85,10 +85,16 @@ test('applies every turn on the configured observer, under the imported session,
     expect(sent.map(input => [input.purpose, input.sessionDbId, input.project])).toEqual([
       ['history_replay', session.id, 'Orchard'], ['history_replay', session.id, 'Orchard'],
     ]);
-    const rows = store.db.query('SELECT facts, generated_by_model FROM observations ORDER BY id').all() as any[];
+    const rows = store.db.query('SELECT facts, generated_by_model, metadata FROM observations ORDER BY id').all() as any[];
     expect(rows.map(row => [JSON.parse(row.facts), row.generated_by_model])).toEqual([
       [[typed], 'configured-model'], [[answered], 'configured-model'],
     ]);
+    for (const row of rows) {
+      expect(JSON.parse(row.metadata)).toMatchObject({
+        importSource: { provider: 'claude' }, platformSource: 'claude',
+        cmem_provenance_v1: { producer: 'history-import', provider: 'gemini' },
+      });
+    }
     expect(lines[0]).toBe('Replaying transcript turns on your Claude-Mem observer.');
     expect(lines).toContain('2 new observations, 0 previously processed turns, 0 turns without a new observation; 2 observer requests.');
     expect(ollama).toEqual([]);

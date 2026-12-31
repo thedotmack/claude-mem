@@ -97,6 +97,21 @@ describe('saveMemory redaction', () => {
     } finally { store.close(); }
   });
 
+  it('never copies secrets or redaction markers into model, agent or producer attribution', () => {
+    const { manager, store } = fakeManager();
+    try {
+      const saved = saveMemory(manager as any, 'notes', {
+        text: 'a note', source: 'Skydive', model: SECRET, agentId: SECRET,
+        metadata: { producer: SECRET, transport: SECRET, observedModel: SECRET, provider: 'example' },
+      });
+      const row = store.getObservationById(saved.id);
+      expect(JSON.stringify(row)).not.toContain(SECRET);
+      expect(row?.generated_by_model).toBeNull();
+      expect(row?.agent_id).toBeNull();
+      expect(row?.provenance).toEqual({ platformSource: 'skydive', provider: 'example' });
+    } finally { store.close(); }
+  });
+
   it('toggle off->on creates a clean new row; replay returns the historical row as stored', () => {
     const { manager, store } = fakeManager();
     try {

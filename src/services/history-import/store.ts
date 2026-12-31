@@ -1,4 +1,5 @@
 import type { ParsedObservation } from '../../sdk/parser.js';
+import { observationModelLabel, withObservationProvenance } from '../../shared/observation-provenance.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { hasStorableTitle } from '../sqlite/observations/store.js';
@@ -92,7 +93,7 @@ export class HistoryReplayStore {
     return session;
   }
 
-  commit(unit: DatedSource, observations: ParsedObservation[], model: string): ReplayReceipt & { existing?: boolean } {
+  commit(unit: DatedSource, observations: ParsedObservation[], model: string, provider?: string): ReplayReceipt & { existing?: boolean } {
     const receipt = this.store.db.transaction((): ReplayReceipt & { existing?: boolean } => {
       const previous = this.lookup(unit.key, unit.sourceDigest);
       if (previous) return { ...previous, existing: true };
@@ -110,16 +111,16 @@ export class HistoryReplayStore {
         this.store.updateMemorySessionId(session, memoryId);
         const iso = new Date(unit.at).toISOString();
 
-        const metadata = JSON.stringify({
+        const metadata = withObservationProvenance(JSON.stringify({
           sourceFingerprint: 'history:' + unit.key,
           importSource: {
             kind: 'historical_chat', provider: unit.source, conversationId: unit.conversationId,
             messageId: unit.messageId, projectId: unit.projectId, projectOrigin: unit.projectOrigin,
             occurredAt: iso, importedAt: new Date().toISOString(),
           },
-        });
+        }), { platformSource: platform, producer: 'history-import', provider });
         const stored = this.store.storeObservations(memoryId, unit.project,
-          observations.map(obs => ({ ...obs, metadata })), null, undefined, 0, unit.at, model,
+          observations.map(obs => ({ ...obs, metadata })), null, undefined, 0, unit.at, observationModelLabel(model),
           { skipTitleDedup: true, sourceEventKey: unit.key });
         ids = [...new Set(stored.observationIds)];
       }

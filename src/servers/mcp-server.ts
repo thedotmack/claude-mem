@@ -734,7 +734,16 @@ const tools: McpToolDefinition[] = [
         text: { type: 'string', description: 'Durable memory text.' },
         title: { type: 'string', description: 'Concise searchable title.' },
         project: { type: 'string', description: 'Project name (e.g. repository folder name or org/repo slug), not a filesystem path; defaults to the active checkout.' },
-        metadata: { type: 'object', additionalProperties: true, description: 'Optional provenance or source metadata. platformSource defaults to CLAUDE_MEM_PLATFORM_SOURCE on the MCP server, then claude.' },
+        platformSource: { type: 'string', description: 'Originating app or platform, independent of project. Omit unknown attribution fields.' },
+        source: { type: 'string', description: 'Alias for platformSource. An explicit platformSource wins.' },
+        model: { type: 'string', description: 'Model that wrote this note, if known.' },
+        provider: { type: 'string', description: 'Provider of the writing model.' },
+        producer: { type: 'string', description: 'Author or app that wrote this note.' },
+        transport: { type: 'string', description: 'Tool or workflow that delivered the note to the worker.' },
+        observedModel: { type: 'string', description: 'Model whose activity the note describes.' },
+        agentType: { type: 'string', description: 'Agent type, if known. Supplying both agentType and agentId marks a subagent observation.' },
+        agentId: { type: 'string', description: 'Agent identifier, if known.' },
+        metadata: { type: 'object', additionalProperties: true, description: 'Optional metadata. Without an explicit source, metadata.platformSource or the MCP launch platform sets the source.' },
       },
       required: ['text'],
       additionalProperties: false,
@@ -742,7 +751,9 @@ const tools: McpToolDefinition[] = [
     handler: async (args: any) => {
       if (selectRuntime() === 'server') return mcpTextResult('save_memory requires worker runtime. To save a note in the selected server, use observation_add with content and optional projectId.', true);
       // The worker can serve multiple hosts. Only this MCP process knows its launch source.
-      const metadata = withDefaultPlatformSource(args?.metadata, process.env.CLAUDE_MEM_PLATFORM_SOURCE);
+      const metadata = args?.platformSource !== undefined || args?.source !== undefined
+        ? args?.metadata
+        : withDefaultPlatformSource(args?.metadata, process.env.CLAUDE_MEM_PLATFORM_SOURCE);
       // Send the checkout so the worker applies CLAUDE_MEM_EXCLUDED_PROJECTS to
       // an explicit note exactly as it does to an HTTP save (#6098). The project
       // stays the caller's or the active checkout's; the checkout only gates the

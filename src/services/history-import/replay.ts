@@ -26,7 +26,7 @@ export interface ReplayReceipt { ids: number[]; titles: string[]; existing?: boo
 interface ReplayStore {
   exportProject(chat: HistoricalChat, verifyUnboundReceipts: () => void): string;
   lookup(key: string, sourceDigest: string): ReplayReceipt | undefined;
-  commit(unit: ReplayUnit, observations: ParsedObservation[], model: string): ReplayReceipt;
+  commit(unit: ReplayUnit, observations: ParsedObservation[], model: string, provider?: string): ReplayReceipt;
 }
 
 /** The observer's reply was cut off (a length stop or an unfinished reply). The turn stays retryable. */
@@ -44,6 +44,7 @@ export interface ChatObserverUsage { inputTokens?: number; outputTokens?: number
 
 export interface ChatObserver {
   model: string;
+  provider?: string;
   observe(system: string, evidence: string, format?: object, onUsage?: (usage: ChatObserverUsage) => void): Promise<string>;
 }
 
@@ -281,7 +282,7 @@ export async function replayHistoricalChats(chats: HistoricalChat[], store: Repl
           // Leave the turn retryable. Its original words still belong to the next turn's conversation context.
           unverified++;
         } else {
-          receipt = store.commit(unit, observations, observer?.model ?? '');
+          receipt = store.commit(unit, observations, observer?.model ?? '', observer?.provider);
           if (receipt.existing) existing++;
           else if (receipt.ids.length) stored += receipt.ids.length;
           else skipped++;

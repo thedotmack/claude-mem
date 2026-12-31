@@ -31,6 +31,7 @@ interface FakeCodex {
 
 interface FakeCodexOptions {
   authHomeName?: string;
+  threadModel?: string;
   usage?: Record<string, number>;
   omitUsageAfterFirstTurn?: boolean;
   instructionSources?: string[];
@@ -99,7 +100,7 @@ const FAKE_CODEX_SOURCE = [
   "    else if (message.method === 'thread/start') {",
   "      const mode = statSync(message.params.cwd).mode & 0o777;",
   "      record({ method: 'workspace/attestation', mode });",
-  "      send({ id: message.id, result: { thread: { id: 'thread-' + (turn + 1) }, instructionSources } });",
+  "      send({ id: message.id, result: { thread: { id: 'thread-' + (turn + 1) }, model: config.threadModel, instructionSources } });",
   '    }',
   "    else if (message.method === 'mcpServerStatus/list') send({ id: message.id, result: { data: [{ name: 'inherited', serverInfo: null, tools: {} }], nextCursor: null } });",
   "    else if (message.method === 'turn/start') {",
@@ -165,6 +166,7 @@ function createFakeCodex(options: FakeCodexOptions = {}): FakeCodex {
     terminalItemType: options.terminalItemType,
     networkUrl: options.networkUrl,
     usage: options.usage,
+    threadModel: options.threadModel,
     omitUsageAfterFirstTurn: options.omitUsageAfterFirstTurn,
   }));
   let executable = sharedFakeCodexExecutable();
@@ -189,11 +191,12 @@ function readTrace(path: string): Array<Record<string, any>> {
 }
 
 itPosix('leaves model and effort selection to Codex when no override is configured', async () => {
-  const fake = createFakeCodex();
+  const fake = createFakeCodex({ threadModel: 'thread-default' });
   const client = new CodexAppServerClient({ nativeCodexHome: fake.authHome });
   try {
-    await client.runTurn({ codexPath: fake.executable, model: '', reasoningEffort: null,
+    const result = await client.runTurn({ codexPath: fake.executable, model: '', reasoningEffort: null,
       prompt: 'Summarize the supplied text.', timeoutMs: 5000 });
+    expect(result).not.toHaveProperty('servedModel');
     const messages = readTrace(fake.trace).filter(entry => ['thread/start', 'turn/start'].includes(entry.method as string));
     expect(messages).toHaveLength(2);
     for (const entry of messages) {
@@ -626,6 +629,7 @@ describe('CodexAppServerClient transport', () => {
 
       expect(first.content).toContain('<title>Turn 1</title>');
       expect(first).toMatchObject({ inputTokens: 10, outputTokens: 3, tokensUsed: 13 });
+      expect(first).not.toHaveProperty('servedModel');
       expect(second.content).toContain('<title>Turn 2</title>');
       expect(trace.filter(entry => entry.method === 'process/start')).toHaveLength(1);
       expect(trace.find(entry => entry.method === 'process/start').codexHome).not.toBe(fake.authHome);

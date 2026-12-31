@@ -181,6 +181,7 @@ describe('OpenRouter secret stream', () => {
   it('ignores a keepalive chunk model when a later content chunk names the served model', async () => {
     installFetch(streamScript([
       sse({ id: 'chatcmpl-keepalive', object: 'chat.completion.chunk', created: 0, model: 'keepalive', choices: [] }),
+      sse({ choices: [], model: 'early-usage', usage: { prompt_tokens: 11 } }),
       delta('<observation/>'),
       // The frames after the content chunk name no model, so only the content chunk can supply it.
       sse({ id: 'gen-1', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
@@ -194,6 +195,7 @@ describe('OpenRouter secret stream', () => {
   it('ignores a keepalive chunk model when a later usage chunk names the served model', async () => {
     installFetch(streamScript([
       sse({ id: 'chatcmpl-keepalive', object: 'chat.completion.chunk', created: 0, model: 'keepalive', choices: [] }),
+      sse({ id: 'gen-1', choices: [{ index: 0, delta: { content: '<observation/>' }, finish_reason: 'stop' }] }),
       usage(),
       done,
     ]));
@@ -201,14 +203,30 @@ describe('OpenRouter secret stream', () => {
     expect(result.servedModel).toBe('served/model');
   });
 
-  it('keeps a keepalive chunk model as a fallback when no later chunk supplies a model', async () => {
+  it('does not assign keepalive, role, usage prelude or alternative models to unlabelled text', async () => {
     installFetch(streamScript([
       sse({ id: 'chatcmpl-keepalive', object: 'chat.completion.chunk', created: 0, model: 'keepalive', choices: [] }),
-      sse({ id: 'chatcmpl-keepalive', choices: [{ index: 0, delta: { content: '<observation/>' }, finish_reason: 'stop' }] }),
+      sse({ choices: [], model: 'early-usage', usage: { prompt_tokens: 11 } }),
+      sse({ model: 'role', choices: [{ index: 0, delta: { role: 'assistant' } }] }),
+      sse({ model: 'alternative', choices: [{ index: 1, delta: { content: 'other' } }] }),
+      sse({ choices: [{ index: 0, delta: { content: '<observation/>' }, finish_reason: 'stop' }] }),
       done,
     ]));
     const result = await new TestOpenRouterProvider().runQuery();
-    expect(result.servedModel).toBe('keepalive');
+    expect(result.content).toBe('<observation/>');
+    expect(result.servedModel).toBeUndefined();
+  });
+
+  it('leaves the writer unknown when selected text chunks disagree on the model', async () => {
+    installFetch(streamScript([
+      delta('<observation'),
+      sse({ model: 'other-model', choices: [{ index: 0, delta: { content: '/>' }, finish_reason: 'stop' }] }),
+      usage(),
+      done,
+    ]));
+    const result = await new TestOpenRouterProvider().runQuery();
+    expect(result.content).toBe('<observation/>');
+    expect(result.servedModel).toBeUndefined();
   });
 
   it('silence after output started trips the idle timer once and is never resent', async () => {

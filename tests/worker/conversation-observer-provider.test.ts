@@ -54,26 +54,35 @@ describe('OpenAI-compatible conversation observation (TITANS)', () => {
 
   it('returns the reply and the model that wrote it', async () => {
     const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      model: 'served-model',
       choices: [{ message: { content: '<observation><type>insight</type></observation>' } }],
     }), { status: 200 }));
     try {
-      const reply = await provider().observeConversation(input);
+      const observer = provider();
+      const reply = await observer.observeConversation(input);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(reply.text).toContain('<type>insight</type>');
-      expect(reply.model).toBeTruthy();
+      expect(reply.model).toBe('served-model');
+      expect(reply.provider).toBe('openai-compatible');
+
+      fetchSpy.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'next reply' } }] }));
+      const next = await observer.observeConversation(input);
+      expect(next.text).toBe('next reply');
+      expect(next.model).toBeUndefined();
     } finally {
       fetchSpy.mockRestore();
     }
   });
 
-  it('uses the live session’s observer config when the session is still open', async () => {
+  it('leaves the writer unknown when a live session receives no reply model', async () => {
     const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
       choices: [{ message: { content: '' } }],
     }), { status: 200 }));
     try {
       const reply = await provider({ sessionDbId: 1, observerModel: undefined }).observeConversation(input);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
-      expect(reply.model).toBeTruthy();
+      expect(JSON.parse(String(fetchSpy.mock.calls[0][1]?.body)).model).toBeTruthy();
+      expect(reply.model).toBeUndefined();
     } finally {
       fetchSpy.mockRestore();
     }

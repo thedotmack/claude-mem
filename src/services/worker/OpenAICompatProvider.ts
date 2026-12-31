@@ -1825,7 +1825,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       }
     };
     try {
-      const { result, candidate, hopped } = await withFailoverPool(
+      const { result, candidate } = await withFailoverPool(
         {
           primary: failoverPrimary,
           initial: config,
@@ -1863,9 +1863,6 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       const kind = label?.kind ?? 'observation';
       if (candidate.model && (kind === 'init' || kind === 'observation')) {
         rememberServedModel(candidate.apiUrl, candidate.model);
-      }
-      if (hopped && !result.servedModel) {
-        return { ...result, servedModel: candidate.model };
       }
       return result;
     } catch (error) {
