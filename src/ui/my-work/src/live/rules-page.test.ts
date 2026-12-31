@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import type { OwnerRule, RuleStatus } from '../data-rules.ts'
-import { SAVED_RULE_STATUSES } from '../../../../services/work-view/my-rules.mjs'
+import { RULE_TIERS, type OwnerRule, type RuleStatus, type RuleTier } from '../data-rules.ts'
+import { RULE_SCOPE_TIERS, SAVED_RULE_STATUSES } from '../../../../services/work-view/my-rules.mjs'
 import { activeMergeGroups, canMergeRules, distinctQuoteCount, fileConditionError, mergedWording, previewRules, rankSuggestions, similarMergeCandidates, toggleMergeSource, isRulesTab, OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TABS, rulesInTab, rulesTabCounts } from './rules-page.ts'
 
 /**
@@ -40,6 +40,13 @@ describe('My Rules\' tabs (design pass Phase 10)', () => {
   })
 })
 
+describe('My Rules\' scope tiers', () => {
+  it('lists the worker\'s tiers in the worker\'s order, each with words of its own', () => {
+    assert.deepEqual(RULE_TIERS.map(({ tier }) => tier), [...RULE_SCOPE_TIERS])
+    assert.equal(new Set(RULE_TIERS.map(({ label }) => label)).size, RULE_SCOPE_TIERS.length)
+  })
+})
+
 describe('reviewing suggestions and merging rules', () => {
   const a = rule('a', ON)
   const b = rule('b', status('suggested'))
@@ -67,7 +74,7 @@ describe('reviewing suggestions and merging rules', () => {
   })
 
   it('reserves file patterns for projects and keeps ordinary conditions editable', () => {
-    const check = (when: string, tier: 'project' | 'everywhere' | 'situation' = 'project') => fileConditionError(when, tier, (text) => text)
+    const check = (when: string, tier: RuleTier = 'project') => fileConditionError(when, tier, (text) => text)
     assert.equal(check('files: README.md, src/foo/**, tests/*.ts, x?.ts'), null)
     assert.equal(check('reviewing a patch', 'everywhere'), null)
     assert.ok(check('files: src/**', 'everywhere'))
