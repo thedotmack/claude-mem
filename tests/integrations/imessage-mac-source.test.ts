@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { attributedBodyFor, textFromAttributedBody } from '../../src/integrations/imessage-observer/attributed-body';
 import { checkChatDbAccess } from '../../src/integrations/imessage-observer/chatdb';
 import { ChatDbSource } from '../../src/integrations/imessage-observer/chatdb-source';
@@ -284,6 +286,25 @@ describe('MacSelection', () => {
       chats: { a: { observe: false }, b: { observe: true, focus: 'x'.repeat(500) } },
     });
     expect(parseSelection(null)).toEqual({ version: 1, chats: {} });
+  });
+
+  it('keeps whole characters when a focus note is shortened', () => {
+    const focus = 'x'.repeat(499) + '\u{1F389}';
+    expect(parseSelection({ defaultFocus: focus, chats: { a: { observe: true, focus } } })).toEqual({
+      version: 1, defaultFocus: 'x'.repeat(499), chats: { a: { observe: true, focus: 'x'.repeat(499) } },
+    });
+  });
+
+  it('saves whole characters when pick shortens a focus note', () => {
+    const focus = 'x'.repeat(499) + '\u{1F389} more';
+    const command = fileURLToPath(new URL('../fixtures/imessage/pick-command.ts', import.meta.url));
+    const result = spawnSync(process.execPath, [command, DIRECT, '--on', '--focus', focus, '--default-focus', focus, '--json'], {
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dir, DO_NOT_TRACK: '1' }, encoding: 'utf8', timeout: 10_000,
+    });
+    expect(result.status).toBe(0);
+    const saved = JSON.parse(readFileSync(join(dir, 'imessage-observer', 'mac.json'), 'utf8'));
+    expect(saved.defaultFocus).toBe('x'.repeat(499));
+    expect(saved.chats[DIRECT].focus).toBe('x'.repeat(499));
   });
 });
 
