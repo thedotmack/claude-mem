@@ -313,8 +313,8 @@ export class SearchManager {
       normalized.files = normalized.files.split(',').map((s: string) => s.trim()).filter(Boolean);
     }
 
-    if (normalized.obs_type && typeof normalized.obs_type === 'string') {
-      normalized.obs_type = normalized.obs_type.split(',').map((s: string) => s.trim()).filter(Boolean);
+    if (typeof normalized.obs_type === 'string') {
+      normalized.obs_type = normalized.obs_type.split(',');
     }
 
     if (normalized.type && typeof normalized.type === 'string' && normalized.type.includes(',')) {
@@ -397,6 +397,8 @@ export class SearchManager {
   private resolveTypeFilters(type: any, obs_type: any, concepts?: string[], files?: string[]): { category: any; effectiveObsType: any } {
     const CATEGORY_TYPES = ['all', 'observations', 'sessions', 'prompts'];
     const obsTypeValues = this.obsTypeValues(obs_type);
+    // An empty type list would become type IN () and exclude every observation.
+    const effectiveObsType = obsTypeValues.length ? obsTypeValues : undefined;
 
     if (type == null) {
       // obs_type and concepts only apply to observations. Without this scope they
@@ -404,9 +406,9 @@ export class SearchManager {
       // every summary and prompt as well. `type` already did this since #3281.
       // files applies to observations and summaries; prompts record no files.
       return {
-        category: obsTypeValues.length > 0 || concepts?.length ? 'observations'
+        category: effectiveObsType || concepts?.length ? 'observations'
           : files?.length ? ['observations', 'sessions'] : type,
-        effectiveObsType: obsTypeValues.length > 0 ? obsTypeValues : obs_type,
+        effectiveObsType,
       };
     }
 
@@ -414,7 +416,7 @@ export class SearchManager {
     const isCategorySelector = typeValues.length > 0 && typeValues.every(t => CATEGORY_TYPES.includes(t));
 
     if (isCategorySelector) {
-      return { category: typeValues.includes('all') ? 'all' : type, effectiveObsType: obs_type };
+      return { category: typeValues.includes('all') ? 'all' : type, effectiveObsType };
     }
 
     const mergedObsType = Array.from(new Set([...obsTypeValues, ...typeValues]));

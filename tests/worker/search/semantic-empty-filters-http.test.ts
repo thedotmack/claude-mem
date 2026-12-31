@@ -46,7 +46,7 @@ const fixture = String.raw`
   } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close();}
 `;
 
-for (const [field, matching] of [['concepts', 'problem-solution'], ['files', 'src/feature.ts']]) {
+for (const [field, matching] of [['concepts', 'problem-solution'], ['files', 'src/feature.ts'], ['obs_type', 'discovery']]) {
   it(`keeps normalized empty ${field} filters equivalent to omitted filters through HTTP search`, () => {
     const dir = mkdtempSync(join(tmpdir(), 'semantic-empty-filter-'));
     try {
