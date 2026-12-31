@@ -9,6 +9,10 @@ const cases: Array<[file: string, source: string, signature: string]> = [
   ['a.swift', 'typealias Handler =\n  (Event) -> Void\n', 'typealias Handler = (Event) -> Void'],
   ['a.scala', 'type Names =\n  Map[Int, String]\n', 'type Names = Map[Int, String]'],
   ['a.ts', 'export type State =\n  | "on"\n  | "off";\n', 'export type State = | "on" | "off";'],
+  ['a.go', 'type Handler func(args map[string]interface{}) error\n', 'type Handler func(args map[string]interface{}) error'],
+  ['set.go', 'type Set map[string]struct{}\n', 'type Set map[string]struct{}'],
+  ['point.go', 'type Point struct {\n\tTags map[string]struct{}\n}\n', 'type Point struct'],
+  ['empty.ts', 'type Loader = (options: {}) => Promise<void>;\n', 'type Loader = (options: {}) => Promise<void>;'],
   ['a.hs', 'type Names =\n  Map Int String\n', 'type Names = Map Int String'],
 ];
 
