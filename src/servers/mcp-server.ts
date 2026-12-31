@@ -31,9 +31,22 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
+  ListResourcesRequestSchema,
   ListToolsRequestSchema,
+  ReadResourceRequestSchema,
   RootsListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import {
+  ANTIGRAVITY_MEMORY_BOARD_TOOL_NAMES,
+  createMemoryBoardTools,
+  isAntigravityMemoryBoardConfigured,
+  isAntigravityMemoryBoardEnabled,
+  isAntigravityPanelDisabled,
+  MEMORY_BOARD_MIME_TYPE,
+  MEMORY_BOARD_RESOURCE_DESCRIPTOR,
+  MEMORY_BOARD_RESOURCE_URI,
+  readMemoryBoardHtml,
+} from './mcp-memory-board.js';
 import { getWorkerBaseUrl, getWorkerPort, workerHttpRequest, resolveWorkerScriptPath } from '../shared/worker-utils.js';
 import { isLoopbackHostname } from '../shared/worker-url.js';
 import { ensureWorkerStarted } from '../services/worker-spawner.js';
@@ -1664,6 +1677,28 @@ function teamBrainJoined(): boolean {
   return cachedTeamBrainJoined;
 }
 
+let cachedAntigravityPanelStamp: string | undefined;
+let cachedAntigravityPanelDisabled: boolean | undefined;
+
+function antigravityPanelDisabled(): boolean {
+  let stamp = 'missing';
+  try {
+    const stat = statSync(USER_SETTINGS_PATH, { bigint: true });
+    stamp = `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+  } catch {
+    stamp = 'missing';
+  }
+  const envFlag = process.env.CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED ?? '';
+  const fullStamp = `${stamp}|${envFlag}`;
+  if (cachedAntigravityPanelDisabled !== undefined && cachedAntigravityPanelStamp === fullStamp) {
+    return cachedAntigravityPanelDisabled;
+  }
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
+  cachedAntigravityPanelStamp = fullStamp;
+  cachedAntigravityPanelDisabled = isAntigravityPanelDisabled(settings, process.env);
+  return cachedAntigravityPanelDisabled;
+}
+
 /**
  * One MCP Server. Over stdio there is exactly one; over HTTP every session gets its own.
  * `getCwd` returns the HTTP request's project directory. Stdio asks the client roots/list,
@@ -1692,6 +1727,8 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     workerManagedExternally: isWorkerAutostartDisabled(settings),
   });
   const instructions = claudeCodeAlreadyLoadsInstructions(toolInstructions) ? '' : toolInstructions;
+  const memoryBoardConfiguredAtInit = isAntigravityMemoryBoardConfigured(process.env, runtime, antigravityPanelDisabled());
+  const memoryBoardTools = createMemoryBoardTools(startWorkerAfterRefusedConnection);
   const server = new Server(
     {
       name: 'claude-mem',
@@ -1700,6 +1737,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
     {
       capabilities: {
         tools: {},  // Exposes tools capability (handled by ListToolsRequestSchema and CallToolRequestSchema)
+        ...(memoryBoardConfiguredAtInit ? { resources: {} } : {}),
       },
       ...(instructions ? { instructions } : {}),
     }
@@ -1708,6 +1746,44 @@ function createMcpServer(getCwd?: CwdResolver): Server {
 
   const stdioCwd = getCwd ? null : createStdioCwdResolver({ peer: server, pluginRoot: MCP_PLUGIN_ROOT });
   if (stdioCwd) server.setNotificationHandler(RootsListChangedNotificationSchema, async () => stdioCwd.markRootsStale());
+
+  const isMemoryBoardActive = (currentRuntime: SelectedRuntime = selectRuntime()): boolean =>
+    isAntigravityMemoryBoardEnabled(
+      process.env,
+      currentRuntime,
+      server.getClientCapabilities(),
+      antigravityPanelDisabled(),
+    );
+
+  if (memoryBoardConfiguredAtInit) {
+    server.setRequestHandler(ListResourcesRequestSchema, async () => {
+      if (!isMemoryBoardActive()) {
+        return { resources: [] };
+      }
+      return { resources: [MEMORY_BOARD_RESOURCE_DESCRIPTOR] };
+    });
+
+    server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+      const uri = request.params.uri;
+      if (uri !== MEMORY_BOARD_RESOURCE_URI) {
+        throw new Error(`Unknown resource URI: ${uri}`);
+      }
+      if (!isMemoryBoardActive()) {
+        throw new Error('Claude-Mem memory board is unavailable for this client or runtime.');
+      }
+      const html = await readMemoryBoardHtml(MCP_PLUGIN_ROOT);
+      return {
+        contents: [
+          {
+            uri: MEMORY_BOARD_RESOURCE_URI,
+            mimeType: MEMORY_BOARD_MIME_TYPE,
+            text: html,
+            _meta: { ui: { prefersBorder: false } },
+          },
+        ],
+      };
+    });
+  }
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const runtime = selectRuntime();
@@ -1721,18 +1797,29 @@ function createMcpServer(getCwd?: CwdResolver): Server {
       ),
       repoIndexTraceEnabled(),
     );
+    const panelTools = isMemoryBoardActive(runtime) ? memoryBoardTools : [];
     return {
-      tools: advertisedTools.map(advertised => {
-        const tool = advertised.name === 'work_state_write' ? workStateWriteForm : advertised;
-        return {
+      tools: [
+        ...advertisedTools.map(advertised => {
+          const tool = advertised.name === 'work_state_write' ? workStateWriteForm : advertised;
+          return {
+            name: tool.name,
+            description: memoryInstructionsEnabled && tool.name === 'search'
+              ? `${tool.description} ${SEARCH_FIRST_HINT}`
+              : tool.description,
+            inputSchema: tool.inputSchema,
+            annotations: tool.annotations
+          };
+        }),
+        ...panelTools.map(tool => ({
           name: tool.name,
-          description: memoryInstructionsEnabled && tool.name === 'search'
-            ? `${tool.description} ${SEARCH_FIRST_HINT}`
-            : tool.description,
+          ...(tool.title ? { title: tool.title } : {}),
+          description: tool.description,
           inputSchema: tool.inputSchema,
-          annotations: tool.annotations
-        };
-      })
+          annotations: tool.annotations,
+          ...(tool._meta ? { _meta: tool._meta } : {}),
+        })),
+      ]
     };
   });
 
@@ -1746,13 +1833,24 @@ function createMcpServer(getCwd?: CwdResolver): Server {
         duration_ms: Date.now() - startedAt,
       });
     };
+    const isMemoryBoardTool = (ANTIGRAVITY_MEMORY_BOARD_TOOL_NAMES as readonly string[]).includes(toolName);
     const tool = toolName === 'work_state_write'
       ? workStateWriteForm
-      : tools.find(t => t.name === toolName);
+      : (isMemoryBoardTool
+        ? memoryBoardTools.find(t => t.name === toolName)
+        : tools.find(t => t.name === toolName));
 
     if (!tool) {
       recordTool('error');
       throw new Error(`Unknown tool: ${toolName}`);
+    }
+
+    if (isMemoryBoardTool && !isMemoryBoardActive()) {
+      recordTool('error');
+      return mcpTextResult(
+        'The Antigravity memory board requires worker runtime and an MCP Apps-capable client (io.modelcontextprotocol/ui).',
+        true,
+      );
     }
 
     if ((WORK_STATE_TOOL_NAMES as readonly string[]).includes(tool.name) && !workStateEnabled()) {

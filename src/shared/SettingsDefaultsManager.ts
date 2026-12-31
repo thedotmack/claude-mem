@@ -542,6 +542,7 @@ export interface SettingsDefaults {
   //   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
   CLAUDE_MEM_LOCAL_API_TOKEN: string;
   CLAUDE_MEM_LOCAL_MIRROR_ENABLED: string;
+  CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED: string;
   // The one non-loopback worker that may receive that token (#6390). EMPTY = none,
   // so the token stays on loopback and nothing changes. It must equal
   // CLAUDE_MEM_WORKER_HOST exactly, or no client sends the token: a token that
@@ -989,6 +990,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_WORKER_HEARTBEAT_STALE_MS: '120000', // A silent worker whose liveness heartbeat is younger than this is slow, not dead (10000-3600000).
     CLAUDE_MEM_LOCAL_API_TOKEN: '', // Local API token. Empty = off. See the declaration above.
     CLAUDE_MEM_LOCAL_MIRROR_ENABLED: 'false', // Opt-in: the server runtime's events also go to the local worker, which spends its own observer tokens on them; off unless 'true'
+    CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED: 'false', // Set 'true' in settings.json to hide the Antigravity App MCP memory board panel while keeping hooks and MCP search active
     CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: '', // The one remote worker that may receive it. Empty = loopback only.
     // claude-mem sign-in funnel state: all empty until the installer's
     // browser-login step writes them.
