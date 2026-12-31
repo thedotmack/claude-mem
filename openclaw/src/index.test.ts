@@ -405,14 +405,26 @@ describe("Observation I/O event handlers", () => {
     assert.ok(logs.some((l) => l.includes("Session initialized")));
   });
 
-  it("after_compaction re-inits session on worker", async () => {
+  it("a compaction in the middle of a turn starts no prompt of its own", async () => {
     const { api, fireEvent } = createMockApi({ workerPort });
     claudeMemPlugin(api);
+    const ctx = { sessionKey: "compact-test" };
+    const channel = { channelId: "compact-channel" };
+    const prompt = "<private>Read the contract draft.</private>";
 
-    await fireEvent("after_compaction", { messageCount: 5, compactedCount: 3 }, {});
+    await fireEvent("before_prompt_build", { currentUserMessage: prompt }, ctx);
+    await fireEvent("after_compaction", { messageCount: 5, compactedCount: 3 }, { ...ctx, ...channel });
+    await fireEvent("after_tool_call", { toolName: "Read", params: {}, result: "contract draft" }, channel);
+    await waitFor(() => receivedRequests.some((r) => r.url === "/api/sessions/observations"));
 
-    const initRequests = receivedRequests.filter((r) => r.url === "/api/sessions/init");
-    assert.equal(initRequests.length, 1, "should re-init after compaction");
+    // The worker files the tool use under the last prompt it was sent, and that prompt decides whether it is private.
+    const inits = receivedRequests.filter((r) => r.url === "/api/sessions/init");
+    assert.deepEqual(inits.map((r) => r.body.prompt), [prompt]);
+    assert.equal(
+      receivedRequests.at(-1)!.body.contentSessionId,
+      inits[0].body.contentSessionId,
+      "a channel first seen in the compaction must lead to the same session",
+    );
   });
 
   it("after_tool_call skips memory_ tools", async () => {
@@ -737,12 +749,12 @@ describe("Observation I/O event handlers", () => {
 
       await fireEvent("session_end", {}, first);
       await fireEvent("session_end", {}, { sessionKey: "unknown", channelId: "42" });
-      await fireEvent("after_compaction", {}, { channelId: "42" });
+      await fireEvent("before_prompt_build", { currentUserMessage: "from the channel" }, { channelId: "42" });
       await fireEvent("before_prompt_build", { currentUserMessage: "continued" }, second);
       assert.deepEqual(initIds(), [firstId, secondId, secondId, secondId]);
 
       await fireEvent("session_end", {}, second);
-      await fireEvent("after_compaction", {}, { channelId: "42" });
+      await fireEvent("before_prompt_build", { currentUserMessage: "from the released channel" }, { channelId: "42" });
       assert.notEqual(initIds().at(-1), secondId, "the released channel must not reopen a retired session");
     });
   }

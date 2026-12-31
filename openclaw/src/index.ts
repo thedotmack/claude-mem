@@ -935,8 +935,8 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     return null;
   }
 
-  // Centralized session-init POST. session_start, after_compaction, and the
-  // prompt hook (before_agent_start while the host has it, else before_prompt_build) each
+  // Centralized session-init POST. session_start and the prompt hook
+  // (before_agent_start while the host has it, else before_prompt_build) each
   // call this; the 2s dedup guard (shouldSkipDuplicatePromptInit) collapses the
   // redundant inits a single user-message flow produces into one prompt record,
   // while still ensuring a session is initialized even on flows that never
@@ -971,8 +971,10 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     api.logger.info(`[claude-mem] Message received — prompt capture deferred to the agent prompt hook: session=${canonicalKey} contentSessionId=${contentSessionId} hasContent=${Boolean(event.content)}`);
   });
 
+  // OpenClaw also compacts between two tool calls. An init here would store a
+  // prompt nobody sent, and the rest of a wholly private turn would belong to it.
   api.on("after_compaction", async (_event, ctx) => {
-    await initSessionOnce(ctx, "after compaction", "after_compaction");
+    rememberSessionContext(ctx);
   });
 
   // Record each prompt from the cleanest source the host has: the raw prompt on
