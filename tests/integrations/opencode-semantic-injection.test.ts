@@ -840,6 +840,49 @@ describe("V2 adapter per-prompt semantic injection", () => {
     }
   });
 
+  it("keeps queued prompts' recall off the active turn until their own messages arrive", async () => {
+    let lookups = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("/api/context/semantic")) return Response.json({ context: `match ${++lookups}` });
+      return new Response("");
+    }) as unknown as typeof fetch;
+    const host = createRecordingV2Host();
+    const cleanup = await setupV2(host.context);
+    try {
+      const sessionID = "v2-queue";
+      const prompt = (messageID: string) => host.sessionHooks.get("prompt")!({
+        sessionID, messageID, delivery: "queue", prompt: { text: `Detailed prompt about ${messageID}` },
+      });
+      const build = async (...ids: string[]) => {
+        const messages = ids.map(id => ({ id, role: "user", content: `Detailed prompt about ${id}` }));
+        const system: unknown[] = [];
+        await host.sessionHooks.get("context")!({ sessionID, system, messages });
+        expect(system).toEqual([]);
+        return messages.map(message => message.content);
+      };
+      await prompt("active");
+      const active = await build("active");
+      expect(active[0]).toContain("match 1");
+      await prompt("second");
+      await prompt("third");
+      // Tool steps for the active prompt can run while the inbox holds both prompts.
+      expect(await build("active")).toEqual(active);
+      await build();
+      const resume = () => build("active", "second", "synthetic");
+      const [second, repeated] = await Promise.all([resume(), resume()]);
+      expect(repeated).toEqual(second);
+      expect(second[0]).toBe(active[0]);
+      expect(second[1]).toContain("match 2");
+      expect(second[2]).toBe("Detailed prompt about synthetic");
+      const third = await build("active", "second", "synthetic", "third");
+      expect(third.slice(0, 3)).toEqual(second);
+      expect(third[3]).toContain("match 3");
+      expect(lookups).toBe(3);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it("keeps a turn's recall only while the host still sends that user message", async () => {
     // Memory for replayed recall is bounded by the messages the host sends,
     // not by a fixed turn count.
