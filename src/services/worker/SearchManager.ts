@@ -603,8 +603,12 @@ export class SearchManager {
     });
 
     const searchObservations = isCategoryRequested(category, 'observations');
-    const searchSessions = !hasToolError && isCategoryRequested(category, 'sessions');
-    const searchPrompts = !hasToolError && isCategoryRequested(category, 'prompts');
+    // `type` names what a caller searches, whatever the other filters (search-request-boundary.test.ts). In the viewer it
+    // is one more filter: a kind that records no concepts or files has nothing about the one the reader pressed.
+    const viewerConcepts = viewer && !!concepts?.length;
+    const viewerFiles = viewer && !!files?.length;
+    const searchSessions = !hasToolError && !viewerConcepts && isCategoryRequested(category, 'sessions');
+    const searchPrompts = !hasToolError && !viewerConcepts && !viewerFiles && isCategoryRequested(category, 'prompts');
     const idText = viewer ? viewerRecordIdText(query) : undefined;
     const recordId = Number(idText);
     const exactId = Number.isSafeInteger(recordId);

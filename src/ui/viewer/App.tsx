@@ -8,6 +8,7 @@ import { ProjectPicker } from './components/ProjectPicker';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MemorySearchDateFilter, MemorySearchInput, MemorySearchOrderChoice, MemorySearchToolErrorFilter, useMemorySearchKeys } from './components/MemorySearchControls';
 import { MemorySearchResults } from './components/MemorySearchResults';
+import { MemorySubjectFilter, ShowMemorySubject } from './components/MemorySubject';
 import { ViewTabs, type ViewTab } from './components/ViewTabs';
 import { SessionList } from './components/SessionList';
 import { SessionDetailPage } from './components/SessionDetailPage';
@@ -32,7 +33,7 @@ import { buildFeedItems, mergeAndDeduplicateByProject } from './utils/data';
 import { categoryOf, countByCategory, type Category } from './utils/category';
 import { matchesSearch } from './utils/feed-display';
 import { formatCount } from './utils/formatters';
-import { memorySearchUrl, type MemorySearchDates } from './utils/memory-search';
+import { memorySearchUrl, type MemorySearchDates, type MemorySubject } from './utils/memory-search';
 import { removeLoadedRow } from './utils/feed-deletion';
 import {
   bySessionStartDesc,
@@ -48,7 +49,7 @@ import {
   type SessionRef,
   type SessionScopedRow,
 } from './utils/sessions';
-import { parseViewRoute, sessionHash, sessionsHash, tabOfRoute, timelineHash, type ViewRoute } from './utils/memory-route';
+import { openRecordKey, parseViewRoute, sessionHash, sessionsHash, tabOfRoute, timelineHash, type ViewRoute } from './utils/memory-route';
 
 /** What the feed shows: the project timeline, or one session's rows. */
 interface FeedScope {
@@ -76,7 +77,12 @@ function navigate(hash: string): void {
 
 export function App() {
   const { t } = useI18n();
-  const [currentFilter, setCurrentFilter] = useState('');
+  // The timeline opens as its address says: the words and filters of a link, a reload or Back.
+  const [opened] = useState(() => {
+    const address = parseViewRoute(window.location.hash);
+    return address.view === 'timeline' ? address : null;
+  });
+  const [currentFilter, setCurrentFilter] = useState(opened?.filters?.project ?? '');
   const [welcomeDismissed, setWelcomeDismissed] = useState<boolean>(getStoredWelcomeDismissed);
   const [paginatedObservations, setPaginatedObservations] = useState<Observation[]>([]);
   const [paginatedSummaries, setPaginatedSummaries] = useState<Summary[]>([]);
@@ -87,17 +93,18 @@ export function App() {
   // A failed "load older" stays on screen until a load succeeds or the reader
   // retries; a later successful refresh of the newest rows does not answer it (B2).
   const loadMoreErrorRef = useRef<string | null>(null);
-  const [timelineKinds, setTimelineKinds] = useState<Set<Category>>(() => new Set());
+  const [timelineKinds, setTimelineKinds] = useState<Set<Category>>(() => new Set(opened?.filters?.kinds));
   // The search box opens with the words of `#/?find=<words>` (My Work's Find work links here).
-  const [timelineQuery, setTimelineQuery] = useState(() => {
-    const opened = parseViewRoute(window.location.hash);
-    return opened.view === 'timeline' ? opened.find ?? '' : '';
-  });
+  const [timelineQuery, setTimelineQuery] = useState(opened?.find ?? '');
   const timelineSearchRef = useRef<HTMLInputElement>(null);
-  const [searchDates, setSearchDates] = useState<MemorySearchDates>({ start: '', end: '' });
-  const [searchToolErrorsOnly, setSearchToolErrorsOnly] = useState(false);
+  const [searchDates, setSearchDates] = useState<MemorySearchDates>({ start: opened?.filters?.start ?? '', end: opened?.filters?.end ?? '' });
+  const [searchToolErrorsOnly, setSearchToolErrorsOnly] = useState(opened?.filters?.toolErrors ?? false);
   const healthSupportsMemorySearch = useMemorySearchCapability();
   const clearSearch = useCallback(() => setTimelineQuery(''), []);
+  // The file or concept pressed in an opened record.
+  const [searchSubject, setSearchSubject] = useState<MemorySubject | null>(null);
+  const searchSubjectRef = useRef<HTMLButtonElement>(null);
+  const revealSubjectRef = useRef(false);
   // "Show welcome card" in the bar's menu brought the panel back: it takes focus, so it is seen wherever the page was.
   const [welcomeFocus, setWelcomeFocus] = useState(false);
   const timelineGift = useTimelineGiftDismissal();
@@ -149,7 +156,7 @@ export function App() {
   const feedVersion = feedVisit.version;
 
   const catalog = useSessionCatalog();
-  const { observations, summaries, prompts, projects, isProcessing, isConnected, syncStatus, removeLiveItem, removeLiveSession,
+  const { observations, summaries, prompts, projects, projectsLoaded, isProcessing, isConnected, syncStatus, removeLiveItem, removeLiveSession,
     captureLiveVersion, clearLiveThrough, refreshProjects, streamSupportsMemorySearch } = useSSE({
     onItemDeleted: removeDeletedItem,
     onSessionDeleted: removeDeletedSession,
@@ -161,7 +168,7 @@ export function App() {
   });
   const supportsMemorySearch = healthSupportsMemorySearch || streamSupportsMemorySearch;
   const searchUrl = supportsMemorySearch && route.view === 'timeline'
-    ? memorySearchUrl(searchQuery, currentFilter, timelineKinds, searchDates, searchToolErrorsOnly) : null;
+    ? memorySearchUrl(searchQuery, currentFilter, timelineKinds, searchDates, searchToolErrorsOnly, searchSubject) : null;
   const memorySearch = useMemorySearch(searchUrl);
   useMemorySearchKeys(supportsMemorySearch && route.view === 'timeline', timelineQuery, timelineSearchRef, clearSearch);
   const {
@@ -304,26 +311,47 @@ export function App() {
   useLayoutEffect(() => { runResyncRef.current = runDataRefresh; });
 
   useEffect(() => {
-    const onHashChange = () => setRoute(parseAppRoute(window.location.hash));
+    const onHashChange = () => {
+      const next = parseAppRoute(window.location.hash);
+      // A link to one record finds it whatever this page was filtered by before. Set with the route, in one render, so
+      // the address is not first written back without the record.
+      if (next.view === 'timeline' && openRecordKey()) {
+        clearTimelineFilters();
+        setCurrentFilter('');
+        setTimelineQuery(next.find ?? '');
+      }
+      setRoute(next);
+    };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // A link to `#/?find=<words>` (or Back to one) puts its words in the find box; `#/` alone keeps what was typed.
+  // An address with filters is the whole list it was copied from: nothing chosen before stays on.
   useEffect(() => {
-    if (route.view === 'timeline' && route.find !== null) setTimelineQuery(route.find);
+    if (route.view !== 'timeline') return;
+    if (route.find !== null || route.filters) setTimelineQuery(route.find ?? '');
+    if (!route.filters) return;
+    const { project, kinds, start, end, toolErrors } = route.filters;
+    setCurrentFilter(project);
+    setTimelineKinds(new Set(kinds));
+    setSearchDates({ start, end });
+    setSearchToolErrorsOnly(toolErrors);
   }, [route]);
 
-  // The address says what the find box holds: each change replaces the timeline's address, never adding a history
+  // The address says what the find box and the filters hold: each change replaces the timeline's address, never adding a history
   // entry per key, so Back still leaves the timeline in one step. replaceState fires no hashchange, so `route` keeps
   // the words it was opened with; only a real navigation changes it.
   useEffect(() => {
     if (route.view !== 'timeline') return;
     const shown = parseViewRoute(window.location.hash);
-    const words = timelineQuery.trim();
-    if (shown.view === 'timeline' && (shown.find ?? '') === words) return;
-    window.history.replaceState(window.history.state, '', timelineHash(words));
-  }, [route, timelineQuery]);
+    const address = timelineHash(timelineQuery, {
+      project: currentFilter, kinds: timelineKinds, ...searchDates, toolErrors: searchToolErrorsOnly,
+    });
+    if (shown.view === 'timeline' && timelineHash(shown.find, shown.filters) === address) return;
+    window.history.replaceState(window.history.state, '', address);
+  }, [route, timelineQuery, currentFilter, timelineKinds, searchDates, searchToolErrorsOnly]);
 
   const refreshCatalog = catalog.refresh;
   useEffect(() => {
@@ -336,10 +364,11 @@ export function App() {
   }, [feedScope]);
 
   useEffect(() => {
-    if (currentFilter && !projects.includes(currentFilter)) {
+    // A project from the address is there before the worker's list is.
+    if (projectsLoaded && currentFilter && !projects.includes(currentFilter)) {
       setCurrentFilter('');
     }
-  }, [projects, currentFilter]);
+  }, [projects, projectsLoaded, currentFilter]);
 
   // The worker already scoped loaded pages to the selected project, including whole merge chains. A row names only
   // the project it was merged into itself, so filtering those pages again by project would drop the chained rows.
@@ -396,7 +425,26 @@ export function App() {
     setTimelineQuery('');
     setSearchDates({ start: '', end: '' });
     setSearchToolErrorsOnly(false);
+    setSearchSubject(null);
   }, []);
+  const onTimeline = route.view === 'timeline';
+  const showSubject = useCallback((subject: MemorySubject) => {
+    // Every memory of it, so nothing chosen before may hide some. The timeline's project stays; a session's page
+    // shows records of any project, so from there every project is searched.
+    clearTimelineFilters();
+    setSearchSubject(subject);
+    revealSubjectRef.current = true;
+    if (onTimeline) return;
+    setCurrentFilter('');
+    navigate(timelineHash());
+  }, [clearTimelineFilters, onTimeline]);
+  // The record that held the pressed name is gone: show the results from their top, with focus on what narrows them.
+  useEffect(() => {
+    if (!revealSubjectRef.current || !onTimeline || !searchSubject) return;
+    revealSubjectRef.current = false;
+    searchSubjectRef.current?.focus({ preventScroll: true });
+    searchSubjectRef.current?.closest('.mem-scroll')?.scrollTo({ top: 0 });
+  }, [searchSubject, onTimeline]);
 
   const visibleSessions = useMemo(() => {
     return catalog.sessions
@@ -648,6 +696,12 @@ export function App() {
           />
         )}
       </div>
+      {supportsMemorySearch && searchSubject && (
+        <MemorySubjectFilter subject={searchSubject} buttonRef={searchSubjectRef} onRemove={() => {
+          setSearchSubject(null);
+          timelineSearchRef.current?.focus({ preventScroll: true });
+        }} />
+      )}
       {supportsMemorySearch && gift}
       {/* Under a search or a type: how many loaded memories match, and that older ones are not looked at yet. */}
       {loadedFiltered && !searchUrl && (
@@ -660,6 +714,16 @@ export function App() {
       {searchUrl && searchQuery && <MemorySearchOrderChoice order={memorySearch.order} onChange={memorySearch.setOrder} />}
     </>
   );
+  // A search that matched nothing: look in every project, or drop the words and filters. The button goes away with the
+  // empty results, so the reader is put back in the search box.
+  const widenSearch = (widen: () => void) => () => {
+    widen();
+    timelineSearchRef.current?.focus({ preventScroll: true });
+  };
+  const searchEmptyActions: FeedEmptyHint['actions'] = [
+    ...(currentFilter ? [{ label: t('Show all projects'), onClick: widenSearch(() => setCurrentFilter('')) }] : []),
+    { label: t('Clear filters'), onClick: widenSearch(clearTimelineFilters) },
+  ];
   const timelineEmptyHint: FeedEmptyHint | undefined = timelineFiltered
     ? { actions: [{ label: t('Clear filters'), onClick: clearTimelineFilters }] }
     : currentFilter
@@ -701,6 +765,7 @@ export function App() {
         loadError={feedLoadError ? t(feedLoadError) : null}
         canRetry={feedCanRetry}
         offsetCapReachedAt={feedOffsetCapReachedAt}
+        supportsSearch={supportsMemorySearch}
         onLoadMore={handleLoadMore}
         onDeleted={removeDeletedItem}
         deletes={feedDeletes}
@@ -748,7 +813,7 @@ export function App() {
         header={timelineHeader}
         supportsSearch={supportsMemorySearch}
         searchResults={memorySearch.page && <MemorySearchResults key={memorySearch.page.url} page={memorySearch.page} query={searchQuery}
-          onLoadMore={memorySearch.loadMore} deletes={feedDeletes} />}
+          onLoadMore={memorySearch.loadMore} deletes={feedDeletes} emptyActions={searchEmptyActions} />}
         items={feedItems}
         matches={timelineMatches}
         onLoadMore={handleLoadMore}
@@ -801,7 +866,7 @@ export function App() {
       />
 
       <ErrorBoundary resetKey={contentKey}>
-        {content}
+        <ShowMemorySubject.Provider value={supportsMemorySearch ? showSubject : null}>{content}</ShowMemorySubject.Provider>
       </ErrorBoundary>
 
       <PlaceBottomBar />

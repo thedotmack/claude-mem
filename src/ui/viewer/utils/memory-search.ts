@@ -19,6 +19,17 @@ export interface MemorySearchDates {
   end: string;
 }
 
+/** What one opened record can lead to: every memory of a file or a concept. Each kind's search parameter. */
+const MEMORY_SUBJECT_PARAMS = { file: 'filePath', concept: 'concept' } as const;
+export type MemorySubjectKind = keyof typeof MEMORY_SUBJECT_PARAMS;
+
+export interface MemorySubject {
+  kind: MemorySubjectKind;
+  value: string;
+  /** What the record calls it: a file's short path. */
+  label: string;
+}
+
 export type MemorySearchRow = FeedItem & { matchedBy?: MemorySearchMatch };
 type SearchRows<Row> = (Row & { matchedBy?: unknown })[];
 
@@ -51,10 +62,11 @@ export function memorySearchUrl(
   kinds: ReadonlySet<Category>,
   dates: MemorySearchDates,
   hasToolError = false,
+  subject: MemorySubject | null = null,
 ): string | null {
   const start = memorySearchDateBound(dates.start, false);
   const end = memorySearchDateBound(dates.end, true);
-  if (!query && !start && !end && !hasToolError) return null;
+  if (!query && !start && !end && !hasToolError && !subject) return null;
   const params = new URLSearchParams({ query, format: 'json', viewer: 'true' });
   if (project) params.set('project', project);
   if (kinds.size) {
@@ -71,6 +83,7 @@ export function memorySearchUrl(
   if (start) params.set('dateStart', start);
   if (end) params.set('dateEnd', end);
   if (hasToolError) params.set(MEMORY_SEARCH_TOOL_ERROR_PARAM, 'true');
+  if (subject) params.set(MEMORY_SUBJECT_PARAMS[subject.kind], subject.value);
   return `/api/search?${params}`;
 }
 

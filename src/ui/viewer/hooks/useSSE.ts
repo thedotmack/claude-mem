@@ -55,6 +55,8 @@ export function useSSE(handlers: StreamHandlers) {
   const [summaries, setSummaries] = useState<Summary[]>([]);
   const [prompts, setPrompts] = useState<UserPrompt[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
+  /** Whether `projects` is the worker's whole list yet: before it, a project missing from it may still exist. */
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
   const [streamSupportsMemorySearch, setStreamSupportsMemorySearch] = useState(false);
@@ -87,6 +89,7 @@ export function useSSE(handlers: StreamHandlers) {
       const data = await response.json();
       if (!mountedRef.current || controller.signal.aborted || projectRequestRef.current !== controller || !Array.isArray(data.projects)) return;
       const additions = projectAdditionsRef.current.filter(item => item.version > version).map(item => item.name);
+      setProjectsLoaded(true);
       setProjects([...new Set<string>([...data.projects.filter((item: unknown) => typeof item === 'string'), ...additions])]);
     } catch { /* The current project list remains usable through a failed refresh. */ }
     finally { clearTimeout(timeout); if (projectRequestRef.current === controller) projectRequestRef.current = null; }
@@ -215,6 +218,7 @@ export function useSSE(handlers: StreamHandlers) {
             });
             projectRequestRef.current?.abort();
             projectRequestRef.current = null;
+            setProjectsLoaded(true);
             setProjects(data.projects || []);
             setStreamSupportsMemorySearch(data.capabilities?.memorySearch === true);
             acceptSync(data.sync);
@@ -313,6 +317,7 @@ export function useSSE(handlers: StreamHandlers) {
     summaries,
     prompts,
     projects,
+    projectsLoaded,
     isProcessing,
     isConnected,
     streamSupportsMemorySearch,

@@ -6,7 +6,7 @@
  * mcp…) are handed to the installed plugin, which runs under Bun. A bare
  * `npx claude-mem`, or one that starts with a flag, means install.
  */
-// Thanks to Devam, Casey, and Victoria.
+// Thanks to Divam Gupta, Casey, and Victoria.
 import { parseArgs, styleText } from 'node:util';
 import { readPluginVersion } from './utils/paths.js';
 import type { InstallOptions } from './commands/install.js';

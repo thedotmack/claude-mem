@@ -4,11 +4,13 @@ import { translateViewerError } from '../../i18n/errors';
 import { FeedItem } from '../types';
 import type { DeletableItemType } from '../utils/feed-deletion';
 import { useFeedDeletes } from '../hooks/useFeedItemDelete';
-import { RecordRow } from './RecordRow';
+import { Highlight } from './MemorySearchResults';
+import { RecordRow, recordTitle } from './RecordRow';
 import { ScrollToTop } from './ScrollToTop';
 import { UI } from '../constants/ui';
 import { WindowedFeed, type WindowedFeedHandle } from './WindowedFeed';
 import { FEED_ENDING_WORDS, feedEnding, feedItemKey, foldPromptRepeats, memoriesBefore, memoryCount } from '../utils/feed-display';
+import { highlightMatches, searchExcerpt } from '../utils/memory-search';
 import { formatCount, formatDayLabel, formatShortDate, formatShortTime, localDayKey } from '../utils/formatters';
 import { ArrowUpIcon, StackIcon, WarningIcon } from './icons';
 
@@ -27,10 +29,13 @@ interface FeedProps {
    * so "<n> times in a row" stays true under a search (foldPromptRepeats).
    */
   matches?: (item: FeedItem) => boolean;
+  /** The words `matches` looks for: each row marks them in its title, or in an excerpt when they are inside the record. */
+  query?: string;
   /** Rendered at the top of the scrolling column (the heading, tabs and toolbar; a session's header). */
   header?: React.ReactNode;
   /** The whole-memory results share the timeline's scroll area and mounted toolbar. */
   searchResults?: React.ReactNode;
+  /** The worker searches the whole memory, so a row can offer a link that finds it (RecordRow's canLink). */
   supportsSearch?: boolean;
   onLoadMore: () => void;
   onDeleted: (itemType: DeletableItemType, id: number) => void;
@@ -104,7 +109,7 @@ const PositionBar = forwardRef<PositionBarHandle, { rows: FeedItem[]; before: nu
  * position bar and the day rail; older pages load at the end, which says why it stopped.
  */
 export function Feed({
-  items, matches, header, onLoadMore, onDeleted, deletes: pageDeletes, isLoading, hasMore, loadError, canRetry = true,
+  items, matches, query = '', header, onLoadMore, onDeleted, deletes: pageDeletes, isLoading, hasMore, loadError, canRetry = true,
   offsetCapReachedAt = null, emptyHint, autoLoad = true, showProject = true, showLoadedCount = true, searchResults, supportsSearch,
 }: FeedProps) {
   const { t, locale } = useI18n();
@@ -178,6 +183,15 @@ export function Feed({
   const toStart = useCallback(() => windowRef.current?.scrollToEdge('start'), []);
   const toggle = useCallback((key: string) => setOpenKey(current => current === key ? null : key), []);
 
+  const matchedWords = (item: FeedItem) => {
+    if (!query.trim()) return undefined;
+    const title = recordTitle(item, t);
+    const excerpt = searchExcerpt(item, query);
+    // A row can match by its project or type, and a folded prompt by a repeat: with nothing marked, an excerpt explains nothing.
+    const shown = excerpt !== title && highlightMatches(excerpt, query).some(part => part.match);
+    return { title: <Highlight text={title} query={query} />, excerpt: shown ? <Highlight text={excerpt} query={query} /> : undefined };
+  };
+
   const renderRow = (item: FeedItem, index: number) => {
     const key = feedItemKey(item);
     return (
@@ -188,9 +202,9 @@ export function Feed({
             {index === 0 && showLoadedCount && <span className="mem-legend">{loadedLegend}</span>}
           </div>
         )}
-        <RecordRow item={item} open={openKey === key} onToggle={toggle} showProject={showProject}
+        <RecordRow item={item} open={openKey === key} onToggle={toggle} showProject={showProject} search={matchedWords(item)}
           repeats={item.itemType === 'prompt' ? repeats.get(key) : undefined}
-          deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)} />
+          deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)} canLink={supportsSearch} />
       </>
     );
   };

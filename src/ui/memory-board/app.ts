@@ -3,6 +3,7 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
+import { epochMs } from '../epoch-ms.js';
 import { KNOWN_OBSERVATION_TYPES } from '../memory-search-contract.js';
 import { detectLocale, getStrings, type BoardLocale } from './i18n.js';
 import type {
@@ -118,7 +119,7 @@ function formatBytes(bytes: number): string {
 
 function formatTime(isoOrEpoch: string | number): string {
   if (!isoOrEpoch) return '';
-  const date = typeof isoOrEpoch === 'number' ? new Date(isoOrEpoch) : new Date(isoOrEpoch);
+  const date = new Date(typeof isoOrEpoch === 'number' ? epochMs(isoOrEpoch) : isoOrEpoch);
   if (Number.isNaN(date.getTime())) return String(isoOrEpoch);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;

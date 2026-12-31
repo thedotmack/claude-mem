@@ -4,7 +4,9 @@ import { MEANING_SEARCH_COVERAGE_WORDS } from '../../meaning-search-state';
 import type { useFeedDeletes } from '../hooks/useFeedItemDelete';
 import type { useMemorySearch } from '../hooks/useMemorySearch';
 import { feedItemKey } from '../utils/feed-display';
+import type { FeedEmptyHint } from './Feed';
 import { highlightMatches, MEMORY_SEARCH_MATCH_WORDS, searchExcerpt } from '../utils/memory-search';
+import { openRecordKey } from '../utils/memory-route';
 import { RecordRow, recordTitle } from './RecordRow';
 
 type SearchPage = NonNullable<ReturnType<typeof useMemorySearch>['page']>;
@@ -16,15 +18,17 @@ const SEARCH_PHASE_WORDS: Record<SearchPage['phase'], (t: Translate, hasRows: bo
   error: (t, hasRows) => hasRows ? t('Could not load more search results.') : t('Could not search memory.'),
 };
 
-function Highlight({ text, query }: { text: string; query: string }) {
+export function Highlight({ text, query }: { text: string; query: string }) {
   return <>{highlightMatches(text, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text)}</>;
 }
 
-export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
+export function MemorySearchResults({ page, query, onLoadMore, deletes, emptyActions = [] }: {
   page: SearchPage; query: string; onLoadMore: () => void; deletes: ReturnType<typeof useFeedDeletes>;
+  /** Buttons that widen a search nothing matched, as the timeline's empty list has. */
+  emptyActions?: FeedEmptyHint['actions'];
 }) {
   const { t } = useI18n();
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [openKey, setOpenKey] = useState<string | null>(() => openRecordKey());
   const { rows, meaningSearch, phase, nextOffset } = page;
   const hasRows = rows.length > 0;
   const retry = phase === 'error';
@@ -44,8 +48,9 @@ export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
           const excerpt = searchExcerpt(item, query);
           return (
             <RecordRow key={key} item={item} open={openKey === key} onToggle={() => setOpenKey(current => current === key ? null : key)}
-              deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)}
+              canLink deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)}
               search={{
+                withDate: true,
                 title: <Highlight text={title} query={query} />,
                 excerpt: excerpt && excerpt !== title ? <Highlight text={excerpt} query={query} /> : undefined,
                 match: item.matchedBy ? t(MEMORY_SEARCH_MATCH_WORDS[item.matchedBy]) : undefined,
@@ -57,6 +62,11 @@ export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
       {message && <p className="mem-meta mem-search-message" role={retry ? 'alert' : 'status'}>{message}</p>}
       {phase === 'ready' && page.offsetCapReached && (
         <p className="mem-meta mem-search-message" role="status">{t('Search result limit reached. Narrow your search to see more.')}</p>
+      )}
+      {phase === 'ready' && !hasRows && emptyActions.length > 0 && (
+        <div className="mem-footeracts">
+          {emptyActions.map(action => <button key={action.label} type="button" className="mem-btn" onClick={action.onClick}>{action.label}</button>)}
+        </div>
       )}
       {(retry || (hasRows && nextOffset !== null)) && (
         <div className="mem-search-actions">
