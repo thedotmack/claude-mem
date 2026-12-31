@@ -5,6 +5,7 @@ import { upsertToolUse } from '../../../src/services/sqlite/tool-uses.js';
 import { buildAgentView, readAgentRecords } from '../../../src/services/work-view/agent-view.mjs';
 import { reduceWorkState } from '../../../src/services/work-view/work-state-reduce.mjs';
 import { AGENT_LIFECYCLE_LIST, agentStopFields } from '../../../src/services/work-view/agent-lifecycle.mjs';
+import museHooks from '../../fixtures/hosts/muse-code-hooks.json';
 
 const NOW = Date.now();
 const CONTENT = 'observation-only-parent';
@@ -65,3 +66,39 @@ for (const legacyContentColumn of [false, true]) {
     expect(agent.canMarkFinished).toBe(true);
   });
 }
+
+test('Muse Code credits the request to the parent and only resumes a stopped child on its own activity', () => {
+  const { UserPromptSubmit, PostToolUseSubagentRead, SubagentStopUser } = museHooks.payloads;
+  const { MUSE_SESSION_ID: contentSessionId, MUSE_THREAD_ID: agentId } = PostToolUseSubagentRead.env;
+  const database = new Database(':memory:');
+  databases.push(database);
+  const store = new SessionStore(database);
+  const prompt = UserPromptSubmit.payload.prompt;
+  const sessionDbId = store.createSDKSession(contentSessionId, 'repo', prompt, undefined, 'muse-code');
+  store.updateMemorySessionId(sessionDbId, MEMORY);
+  store.saveUserPrompt(contentSessionId, 1, prompt, sessionDbId);
+  store.storeObservation(MEMORY, 'repo', {
+    type: 'discovery', title: 'Found the marker', subtitle: null, narrative: null,
+    facts: [], concepts: [], files_read: ['notes.txt'], files_modified: [], agent_id: agentId, agent_type: 'subagent',
+  }, 1, 0, NOW - 300);
+  // Muse records the child thread on both events. Its spawn handle (subagent_id) is different.
+  store.appendWorkStateEntry({ project: 'repo', listName: AGENT_LIFECYCLE_LIST, createdAtEpoch: NOW - 200,
+    fields: agentStopFields({ platformSource: 'muse-code', contentSessionId, agentId: SubagentStopUser.payload.child_session_id,
+      agentType: 'subagent', stoppedAtEpoch: NOW - 200, stopSource: 'subagent-stop-hook' }) });
+  const state = reduceWorkState(database.query('SELECT * FROM work_state_entries').all(), { currentProject: 'repo', currentProjectScope: ['repo'] });
+  const agents = () => buildAgentView(state, readAgentRecords(database, { workState: state, now: NOW }), { now: NOW }).agents;
+  const read = { contentSessionId, project: 'repo', toolUseId: 'read-after-stop', agentId, toolName: 'Read', createdAtEpoch: NOW - 100 };
+  upsertToolUse(database, { ...read, platformSource: 'codex' });
+  const stopped = agents();
+  expect(stopped.find((agent: any) => agent.agentId === agentId)).toMatchObject({
+    isSubagent: true, canMarkFinished: false, presence: { status: 'finished', evidence: 'subagent-stop-hook' },
+    work: [{ isOpen: false, attribution: { meaning: 'recorded-subagent' } }],
+  });
+  expect(stopped.find((agent: any) => agent.agentId === null)).toMatchObject({
+    isSubagent: false, work: [{ request: { text: prompt } }],
+  });
+  upsertToolUse(database, { ...read, sessionDbId, platformSource: 'muse-code', agentType: 'subagent' });
+  expect(agents().find((agent: any) => agent.agentId === agentId)).toMatchObject({
+    canMarkFinished: true, presence: { status: 'recent', lastActivityAt: new Date(read.createdAtEpoch).toISOString() },
+  });
+});
