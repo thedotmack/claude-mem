@@ -423,6 +423,11 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (object_literal (class_body) @signature_body) @anonymous_class @native_signature
 (source_file (property_declaration (variable_declaration . (simple_identifier) @name) [(lambda_literal (statements)? @signature_body) (anonymous_function (function_body) @signature_body)]) @const_func @native_signature)
 (class_body (property_declaration (variable_declaration . (simple_identifier) @name) [(lambda_literal (statements)? @signature_body) (anonymous_function (function_body) @signature_body)]) @const_func @native_signature)
+(property_declaration (variable_declaration . (simple_identifier) @name) (getter (function_body)) @signature_body) @property @native_signature
+((property_declaration (variable_declaration . (simple_identifier) @name)) @property @native_signature @signature_start
+  . [(line_comment) (multiline_comment)]* . (getter (function_body)) @accessor_end . [(line_comment) (multiline_comment)]* . (setter)? @accessor_end)
+((property_declaration (variable_declaration . (simple_identifier) @name)) @property @native_signature @signature_start
+  . [(line_comment) (multiline_comment)]* . (setter (function_body)) @accessor_end)
 (type_alias "typealias" . (type_identifier) @name) @tdef
 (import_header) @imp
 `,
@@ -1488,7 +1493,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   for (const match of matches) {
     const holdingObject = match.captures.find(c => c.tag === "holding_object");
     if (holdingObject && !heldObjects.has(captureKey(holdingObject))) continue;
-    const kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
+    let kindCapture = match.captures.find(c => KIND_MAP[c.tag]);
+    // Kotlin's grammar puts an accessor on its own line beside the property, not in it.
+    const accessorEnd = match.captures.filter(c => c.tag === "accessor_end").at(-1);
+    if (kindCapture && accessorEnd) kindCapture = { ...kindCapture, endRow: accessorEnd.endRow, endCol: accessorEnd.endCol };
     if (kindCapture?.tag === "anonymous_class" && namedClasses.has(captureKey(kindCapture))) continue;
     const overloadScope = match.captures.find(c => c.tag === "ts_overload");
     const overloadName = overloadScope && match.captures.find(c => c.tag === "name");
