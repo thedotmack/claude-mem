@@ -164,7 +164,7 @@ export const summarizeHandler: EventHandler = {
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
-    if (input.agentId) {
+    if (input.agentId && loadFromFileOnce().CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES === 'false') {
       logger.debug('HOOK', 'Skipping summary: subagent context detected', {
         sessionId: input.sessionId,
         agentId: input.agentId,
@@ -298,7 +298,10 @@ export const summarizeHandler: EventHandler = {
     // value. Legacy `'server-beta'` is normalized inside `selectRuntime()`.
     if (runtime.runtime === 'server') {
       try {
-        return await summarizeViaServer(runtime, sessionId, lastAssistantMessage, platformSource);
+        const serverResult = await summarizeViaServer(runtime, sessionId, lastAssistantMessage, platformSource);
+        if (loadFromFileOnce().CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true') {
+          return serverResult;
+        }
       } catch (error: unknown) {
         if (isServerClientError(error) && error.isFallbackEligible()) {
           logServerFallback(error.kind, {
@@ -320,6 +323,7 @@ export const summarizeHandler: EventHandler = {
       ...unconfirmedCodexSubmit(input),
       contentSessionId: sessionId,
       platformSource,
+      ...(input.agentId ? { agentId: input.agentId } : {}),
       lastAssistantMessage,
       observedModel,
       observedBilling,
@@ -328,7 +332,9 @@ export const summarizeHandler: EventHandler = {
       // Branch-scoped memory: the summary belongs to the checkout the session ended on.
       ...gitHeadFields(input.cwd),
     };
-    if (runtime.runtime === 'worker') attachLocalTurn(input, summary);
+    if (runtime.runtime === 'worker' || loadFromFileOnce().CLAUDE_MEM_LOCAL_MIRROR_ENABLED === 'true') {
+      attachLocalTurn(input, summary);
+    }
     spoolHookEvent('summarize', summary);
 
     logger.debug('HOOK', 'Summary request spooled, exiting hook');

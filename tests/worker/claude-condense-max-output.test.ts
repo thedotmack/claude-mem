@@ -86,7 +86,7 @@ describe('Claude provider condense calls carry the observer output cap (#6503)',
   }
 
   beforeEach(() => {
-    settingsOverrides = {};
+    settingsOverrides = { CLAUDE_MEM_OBSERVE_BARE_PROMPTS: 'false' };
     const realMode = ModeManager.getInstance().loadMode('code');
     modeManagerSpy = spyOn(ModeManager, 'getInstance').mockImplementation(() => ({
       getActiveMode: () => realMode,

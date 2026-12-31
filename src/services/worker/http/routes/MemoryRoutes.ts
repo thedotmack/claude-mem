@@ -103,7 +103,14 @@ export class MemoryRoutes extends BaseRouteHandler {
         return;
       }
     }
-    const result = saveMemory(this.dbManager, this.defaultProject, input);
+    const resolvedProject = input.project || this.defaultProject;
+    const checkoutMatchesProject = checkout !== undefined && (
+      !rawProject || getProjectContext(checkout).allProjects.includes(resolvedProject)
+    );
+    const result = saveMemory(this.dbManager, this.defaultProject, {
+      ...input,
+      ...(checkoutMatchesProject ? { projectRoot: checkout } : {}),
+    });
     logger.debug('HTTP', 'Explicit memory request completed', { id: result.id });
     res.json(result);
   });

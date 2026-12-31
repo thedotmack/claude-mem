@@ -46,6 +46,7 @@ import { isPrivatePrompt } from '../../../shared/deliverables-transcript.js';
 import { isExpiredObserverEvent } from '../../../shared/observer-work-policy.js';
 import { normalizeSessionObserverConfigDir, observerUsesSessionAccount } from '../../../shared/observer-account.js';
 import { sanitizeGitHeadFields } from '../../../utils/git-head.js';
+import { autoApplyPromptDirectives } from '../../memory/prompt-auto-apply.js';
 
 export interface IngestContext {
   sessionManager: SessionManager;
@@ -66,7 +67,7 @@ export interface IngestContext {
 let ctx: IngestContext | null = null;
 
 /** Prompts past this are cut at the session-init boundary, on a UTF-8 boundary. */
-export const MAX_USER_PROMPT_BYTES = 256 * 1024;
+export const MAX_USER_PROMPT_BYTES = 5 * 1024 * 1024;
 
 // Kimi Code's bookkeeping tools (its todo list, background-task polling and
 // cron scheduling) carry no project knowledge. Several share a name with a
@@ -525,6 +526,21 @@ export async function ingestSessionInit(
   keepTurnTranscript(store.db, SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), {
     sessionDbId, promptNumber, role: 'user', text: cleanedPrompt,
   });
+
+  // Auto-apply explicit MD rules/rewrites and safe settings from the user prompt,
+  // and persist the applied record in local memory so MD, settings, and memory stay synced.
+  if (!duplicatePrompt) {
+    try {
+      await autoApplyPromptDirectives({
+        prompt: cleanedPrompt,
+        project,
+        projectRoot: checkoutCwd.trim() || store.getSessionCwd(sessionDbId) || undefined,
+        dbManager,
+      });
+    } catch (error) {
+      logger.warn('SESSION', 'Prompt auto-apply failed (non-critical)', { sessionId: sessionDbId }, error as Error);
+    }
+  }
 
   // Fire-and-forget cloud sync nudge, beside the write itself so every
   // saved prompt nudges — including cursor sessions, which skip the
@@ -1124,7 +1140,7 @@ export async function ingestSummarize(
     return { status: 'skipped', reason: 'observer_disabled' };
   }
 
-  if (payload.agentId) {
+  if (payload.agentId && settings.CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES === 'false') {
     return { status: 'skipped', reason: 'subagent_context' };
   }
 

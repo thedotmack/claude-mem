@@ -1219,8 +1219,8 @@ describe('SettingsDefaultsManager', () => {
         return warnings.filter((line) => line.includes(KEY));
       }
 
-      it('ships the lowered 100000 default', () => {
-        expect(CURRENT).toBe('100000');
+      it('ships the raised 1048576 default', () => {
+        expect(CURRENT).toBe('1048576');
       });
 
       it('moves the seeded 400000 to the current default once, with one log line', () => {

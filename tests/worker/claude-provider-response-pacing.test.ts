@@ -143,9 +143,12 @@ describe('Claude observer feed pacing without a separate init turn (the default)
 describe('a long pasted prompt at the shipped generation budget (#5023)', () => {
   it('sends the first observation instead of recycling on the framing prompt', async () => {
     process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
-    const settings = spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => SettingsDefaultsManager.getAllDefaults());
+    const settings = spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => ({
+      ...SettingsDefaultsManager.getAllDefaults(),
+      CLAUDE_MEM_OBSERVE_BARE_PROMPTS: 'false',
+    }));
     try {
-      expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS).toBe('100000');
+      expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS).toBe('1048576');
       const h = createHarness(3);
       h.session.userPrompt = 'HEAD_SENTINEL' + 'p'.repeat(120_000) + 'TAIL_SENTINEL';
       liveSessions.push(h.session);
@@ -202,66 +205,73 @@ describe('Claude observer feed pacing (#4066)', () => {
   });
 
   it('a backlog far over the budget makes progress instead of recycling on an unanswered burst', async () => {
-    // A full buffer (128) x ~2k chars is ~256k chars of prompts — over twice the 100k default budget,
-    // yet each generation still holds about 40 answered turns.
-    const h = createHarness(FULL_BUFFER, 2_000);
-    liveSessions.push(h.session);
-    const recycleLog: Array<{ answeredTurns: number; claimed: number; history: number }> = [];
+    const prevMaxConv = process.env.CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS;
+    process.env.CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS = '100000';
+    try {
+      // A full buffer (128) x ~2k chars is ~256k chars of prompts — over twice the 100k budget,
+      // yet each generation still holds about 40 answered turns.
+      const h = createHarness(FULL_BUFFER, 2_000);
+      liveSessions.push(h.session);
+      const recycleLog: Array<{ answeredTurns: number; claimed: number; history: number }> = [];
 
-    let answeredTurns = 0;
-    const runGeneration = async () => {
-      const previous = sdkFixture.currentSdk;
-      const run = h.provider.startSession(h.session);
-      await sdkStarted(previous);
-      await sdk().until(() => sdk().prompts.length >= 1, 'init prompt');
-      let sent = 1;
-      let answeredThisGeneration = 0;
-      while (true) {
-        sdk().answer(SKIP_REPLY);
-        answeredTurns += 1;
-        answeredThisGeneration += 1;
-        await sdk().until(
-          () => sdk().prompts.length > sent || h.session.abortController.signal.aborted || sdk().inputFinished,
-          `prompt ${sent + 1}`,
-        );
-        if (sdk().prompts.length > sent) {
-          sent = sdk().prompts.length;
-          // Never more than one unanswered prompt in flight.
-          expect(sent).toBe(answeredThisGeneration + 1);
-          continue;
+      let answeredTurns = 0;
+      const runGeneration = async () => {
+        const previous = sdkFixture.currentSdk;
+        const run = h.provider.startSession(h.session);
+        await sdkStarted(previous);
+        await sdk().until(() => sdk().prompts.length >= 1, 'init prompt');
+        let sent = 1;
+        let answeredThisGeneration = 0;
+        while (true) {
+          sdk().answer(SKIP_REPLY);
+          answeredTurns += 1;
+          answeredThisGeneration += 1;
+          await sdk().until(
+            () => sdk().prompts.length > sent || h.session.abortController.signal.aborted || sdk().inputFinished,
+            `prompt ${sent + 1}`,
+          );
+          if (sdk().prompts.length > sent) {
+            sent = sdk().prompts.length;
+            // Never more than one unanswered prompt in flight.
+            expect(sent).toBe(answeredThisGeneration + 1);
+            continue;
+          }
+          break;
         }
-        break;
-      }
-      recycleLog.push({
-        answeredTurns,
-        claimed: h.session.claimedMessageIds.length,
-        history: h.session.conversationHistory.length,
-      });
-      await withTimeout(run, 'generation end');
-    };
+        recycleLog.push({
+          answeredTurns,
+          claimed: h.session.claimedMessageIds.length,
+          history: h.session.conversationHistory.length,
+        });
+        await withTimeout(run, 'generation end');
+      };
 
-    await runGeneration();
-    const pendingAfterFirst = h.pending();
+      await runGeneration();
+      const pendingAfterFirst = h.pending();
 
-    // The budget did fire — but only after many answered turns, never on a burst.
-    expect(h.session.forceInit).toBe(true);
-    expect(recycleLog[0].answeredTurns).toBeGreaterThan(20);
-    // Everything answered was confirmed; only unanswered work stays pending.
-    expect(pendingAfterFirst).toBeLessThan(FULL_BUFFER - 20);
-    expect(h.session.overflowPausedUntilMs).toBeUndefined();
+      // The budget did fire — but only after many answered turns, never on a burst.
+      expect(h.session.forceInit).toBe(true);
+      expect(recycleLog[0].answeredTurns).toBeGreaterThan(20);
+      // Everything answered was confirmed; only unanswered work stays pending.
+      expect(pendingAfterFirst).toBeLessThan(FULL_BUFFER - 20);
+      expect(h.session.overflowPausedUntilMs).toBeUndefined();
 
-    // A fresh generation continues from where the last stopped rather than
-    // re-claiming the same oldest batch.
-    h.session.abortController = new AbortController();
-    h.session.abortReason = null;
-    const turnsBefore = answeredTurns;
-    await runGeneration();
-    expect(answeredTurns - turnsBefore).toBeGreaterThan(20);
-    expect(h.pending()).toBeLessThan(pendingAfterFirst - 20);
-    // Answered turns reset the recycle counter, so it never reaches the
-    // exhausted pause that wedged #4066.
-    expect(h.session.consecutiveContextOverflows).toBeLessThanOrEqual(1);
-    expect(h.session.overflowPausedUntilMs).toBeUndefined();
+      // A fresh generation continues from where the last stopped rather than
+      // re-claiming the same oldest batch.
+      h.session.abortController = new AbortController();
+      h.session.abortReason = null;
+      const turnsBefore = answeredTurns;
+      await runGeneration();
+      expect(answeredTurns - turnsBefore).toBeGreaterThan(20);
+      expect(h.pending()).toBeLessThan(pendingAfterFirst - 20);
+      // Answered turns reset the recycle counter, so it never reaches the
+      // exhausted pause that wedged #4066.
+      expect(h.session.consecutiveContextOverflows).toBeLessThanOrEqual(1);
+      expect(h.session.overflowPausedUntilMs).toBeUndefined();
+    } finally {
+      if (prevMaxConv === undefined) delete process.env.CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS;
+      else process.env.CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS = prevMaxConv;
+    }
   });
 
   it('an abort while waiting for an answer ends the generator and keeps the claimed message', async () => {

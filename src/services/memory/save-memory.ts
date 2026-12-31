@@ -9,11 +9,13 @@ import { manualMemoryTitle } from '../../shared/text-truncation.js';
 import { LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY } from '../../shared/memory-save-replay.js';
 import { getRedactionConfig, redactJsonStrings, redactSensitive } from '../../utils/redaction.js';
 import { emitContextInvalidation } from '../../shared/context-invalidation.js';
+import { syncProjectMemoryMarkdownFiles } from './project-md-sync.js';
 
 export interface SaveMemoryInput {
   text: string;
   title?: string;
   project?: string;
+  projectRoot?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -70,6 +72,13 @@ export function saveMemory(dbManager: DatabaseManager, defaultProject: string, i
     // instead of serving it until the debounced re-render. The hook takes the
     // live path until then; the save does not wait for any render.
     emitContextInvalidation({ projects: [result.project] }, 'saveMemory', 'removal', { kinds: ['observation'] });
+    void syncProjectMemoryMarkdownFiles({
+      dbManager,
+      project: result.project,
+      projectRoot: input.projectRoot,
+    }).catch(error => {
+      logger.warn('HTTP', 'Failed to sync project markdown files after saveMemory', { project: result.project }, error as Error);
+    });
   }
   return result;
 }
@@ -101,7 +110,7 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
     if (existing) return { success: true, id: existing.id, title: existing.title, project, duplicate: true, message: `Memory already saved as observation #${existing.id}` };
   }
   if (refuseOversize) {
-    throw new Error('Memory text exceeds the 1M-character redaction limit; shorten the text or disable redaction');
+    throw new Error('Memory text exceeds the 8M-character redaction limit; shorten the text or disable redaction');
   }
   // The alternative fingerprint is for the lookup above only; it is not saved with the note.
   const storedMetadata = metadata && Object.hasOwn(metadata, LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY)

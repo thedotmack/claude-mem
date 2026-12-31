@@ -238,8 +238,9 @@ describe('provider import contracts', () => {
     const refused = () => planImport([row('first'), padded(atLimit + 1)], mem0);
     expect(refused).toThrow(`Source record padded is too large to sync: as a synced record it can take up to ${CONTENT_BODY_MAX_BYTES + 1} bytes, and cloud sync refuses any record over ${CONTENT_BODY_MAX_BYTES} bytes`);
     expect(refused).toThrow('no memories were written');
-    // 15.19.0 took 100,000 characters of any text; three-byte characters, counted twice, cannot sync at that length.
-    expect(() => planImport([{ ...row(), memory: '日'.repeat(50_000) }], mem0)).toThrow('too large to sync');
+    // 15.19.0 took 100,000 characters of any text; 50,000 three-byte characters now fit within the raised multi-MB sync limit, while exceeding CONTENT_BODY_MAX_BYTES is still refused.
+    expect(planImport([{ ...row(), memory: '日'.repeat(50_000) }], mem0).notes).toHaveLength(1);
+    expect(() => planImport([{ ...row(), memory: '日'.repeat(Math.ceil(CONTENT_BODY_MAX_BYTES / 5)) }], mem0)).toThrow('too large to sync');
   });
   test('every page asks for the vendor maximum, and a page over the largest parseable response stops the import', async () => {
     const urls: URL[] = [];

@@ -113,6 +113,7 @@ describe('Claude observer batches queued events', () => {
   let modeManagerSpy: ReturnType<typeof spyOn>;
   let dbManager: DatabaseManager;
   let previous: string | undefined;
+  let previousBare: string | undefined;
   const answeringPacer = { mark: () => 0, waitForAnswer: async () => 'answered' };
 
   async function feed(events: QueuedMessage[]): Promise<string[]> {
@@ -127,6 +128,8 @@ describe('Claude observer batches queued events', () => {
 
   beforeEach(() => {
     previous = process.env[SETTING];
+    previousBare = process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS;
+    process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
     const realMode = ModeManager.getInstance().loadMode('code');
     modeManagerSpy = spyOn(ModeManager, 'getInstance').mockImplementation(() => ({
       getActiveMode: () => realMode,
@@ -145,6 +148,8 @@ describe('Claude observer batches queued events', () => {
   afterEach(() => {
     if (previous === undefined) delete process.env[SETTING];
     else process.env[SETTING] = previous;
+    if (previousBare === undefined) delete process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS;
+    else process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = previousBare;
     modeManagerSpy.mockRestore();
     mock.restore();
   });

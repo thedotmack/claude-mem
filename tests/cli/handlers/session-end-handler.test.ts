@@ -35,6 +35,7 @@ mock.module('../../../src/services/hooks/runtime-selector.js', () => ({
 }));
 
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
+import { resetHookSettingsCacheForTesting } from '../../../src/shared/hook-settings.js';
 import { logger } from '../../../src/utils/logger.js';
 import { OBSERVER_SESSIONS_DIR } from '../../../src/shared/paths.js';
 import { spooledEntries, useTempHookSpoolDataDir } from '../../helpers/temp-hook-spool.js';
@@ -99,21 +100,30 @@ describe('sessionEndHandler', () => {
     expect(await spooledEntries('session_end')).toHaveLength(1);
   });
 
-  it('does not call the worker in server runtime', async () => {
+  it('does not call the worker in server runtime when CLAUDE_MEM_LOCAL_MIRROR_ENABLED is false', async () => {
     const { sessionEndHandler } = await import('../../../src/cli/handlers/session-end.js');
     useServerRuntime = true;
+    const prevMirror = process.env.CLAUDE_MEM_LOCAL_MIRROR_ENABLED;
+    process.env.CLAUDE_MEM_LOCAL_MIRROR_ENABLED = 'false';
+    resetHookSettingsCacheForTesting();
 
-    const result = await sessionEndHandler.execute({
-      sessionId: 'server-session-end',
-      cwd: '/tmp/session-end-project',
-      platform: 'claude-code',
-      reason: 'other',
-    });
+    try {
+      const result = await sessionEndHandler.execute({
+        sessionId: 'server-session-end',
+        cwd: '/tmp/session-end-project',
+        platform: 'claude-code',
+        reason: 'other',
+      });
 
-    expect(result.continue).toBe(true);
-    expect(result.suppressOutput).toBe(true);
-    expect(workerCallLog).toHaveLength(0);
-    expect(await spooledEntries()).toHaveLength(0);
+      expect(result.continue).toBe(true);
+      expect(result.suppressOutput).toBe(true);
+      expect(workerCallLog).toHaveLength(0);
+      expect(await spooledEntries()).toHaveLength(0);
+    } finally {
+      if (prevMirror === undefined) delete process.env.CLAUDE_MEM_LOCAL_MIRROR_ENABLED;
+      else process.env.CLAUDE_MEM_LOCAL_MIRROR_ENABLED = prevMirror;
+      resetHookSettingsCacheForTesting();
+    }
   });
 
   it('does not spool a SessionEnd from an untracked session that was never registered', async () => {

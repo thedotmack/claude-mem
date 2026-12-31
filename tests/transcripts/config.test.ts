@@ -162,8 +162,8 @@ describe('transcript watcher config', () => {
     }
   });
 
-  it('ships with Codex subagent capture off', () => {
-    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CODEX_SUBAGENT_INGESTION).toBe('false');
+  it('ships with Codex subagent capture on', () => {
+    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CODEX_SUBAGENT_INGESTION).toBe('true');
   });
 });
 

@@ -32,7 +32,7 @@ describe('POST /api/sessions/init: private block straddling the prompt cap', () 
     );
     const app = express();
     // The prompt is larger than express.json's 100 KB default.
-    app.use(express.json({ limit: '2mb' }));
+    app.use(express.json({ limit: '10mb' }));
     routes.setupRoutes(app);
     await new Promise<void>((resolve) => {
       server = app.listen(0, '127.0.0.1', () => {

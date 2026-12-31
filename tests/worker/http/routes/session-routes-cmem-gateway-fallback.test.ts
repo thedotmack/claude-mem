@@ -1400,9 +1400,15 @@ describe('SessionRoutes — cmem gateway integrity', () => {
       prompt_number: 1,
     };
 
+    let previousBarePrompts: string | undefined;
     beforeEach(() => {
-      delete process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS;
+      previousBarePrompts = process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS;
+      process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
       queuedObservations = [FIRST_OBSERVATION];
+    });
+    afterEach(() => {
+      if (previousBarePrompts === undefined) delete process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS;
+      else process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = previousBarePrompts;
     });
 
     function expectPromptAndObservationInOneRequest(sent: Array<{ body: string }>): void {

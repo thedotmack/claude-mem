@@ -2,7 +2,7 @@ import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { logger } from '../../utils/logger.js';
 
-export const MAX_STORED_PROMPT_CHARS = 4000;
+export const MAX_STORED_PROMPT_CHARS = 2 * 1024 * 1024;
 
 // Stand-in written when a session is initialized with no usable prompt text; later real prompts may replace this durable value.
 export const MEDIA_PROMPT_PLACEHOLDER = '[media prompt]';

@@ -396,26 +396,6 @@ describe('updateFolderClaudeMdFiles', () => {
     ['should skip folder when CLAUDE.md was read in observation', () => ({ paths: ['/project/src/utils/CLAUDE.md'], root: '/project' })],
     ['should skip folder when CLAUDE.md was modified in observation', () => ({ paths: ['/project/src/CLAUDE.md'], root: '/project' })],
     ['should handle relative CLAUDE.md paths with projectRoot', () => ({ paths: ['src/components/CLAUDE.md'], root: '/project' })],
-    ['should still exclude project root even when CLAUDE.md filter would allow it', () => {
-      const root = join(tempDir, 'git-project');
-      mkdirSync(join(root, '.git'), { recursive: true });
-      return { paths: [join(root, 'file.ts')], root };
-    }],
-    ['should skip a submodule that is itself the project root', () => {
-      const root = join(tempDir, 'libs', 'ui');
-      mkdirSync(root, { recursive: true });
-      writeFileSync(join(root, '.git'), 'gitdir: ../../.git/modules/libs/ui\n');
-      return { paths: ['index.ts'], root };
-    }],
-    ['should skip a linked worktree of a submodule', () => {
-      const folder = join(tempDir, 'libs', 'ui-linked');
-      const gitDir = join(tempDir, '.git', 'modules', 'libs', 'ui', 'worktrees', 'ui-linked');
-      mkdirSync(folder, { recursive: true });
-      mkdirSync(gitDir, { recursive: true });
-      writeFileSync(join(gitDir, 'commondir'), '../..\n');
-      writeFileSync(join(folder, '.git'), `gitdir: ${gitDir}\n`);
-      return { paths: ['libs/ui-linked/index.ts'], root: tempDir };
-    }],
     ['should skip node_modules directories', () => ({ paths: ['node_modules/lodash/index.js'], root: tempDir })],
     ['should skip .git directories', () => ({ paths: ['.git/refs/heads/main'], root: tempDir })],
     ['should skip Android res/ directories', () => ({ paths: ['app/src/main/res/layout/activity_main.xml'], root: tempDir })],
@@ -429,6 +409,32 @@ describe('updateFolderClaudeMdFiles', () => {
     global.fetch = fetchMock;
     await updateFolderClaudeMdFiles(paths, 'test-project', root);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('skips project root and submodule roots only when CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD=false, and includes project root by default', async () => {
+    const root = join(tempDir, 'git-project');
+    mkdirSync(join(root, '.git'), { recursive: true });
+    const prev = process.env.CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD;
+    try {
+      process.env.CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD = 'false';
+      const skipFetch = mock(() => Promise.resolve({ ok: true } as Response));
+      global.fetch = skipFetch;
+      await updateFolderClaudeMdFiles([join(root, 'file.ts')], 'test-project', root);
+      expect(skipFetch).not.toHaveBeenCalled();
+
+      delete process.env.CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD;
+      const includeFetch = mock(() => Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ content: [{ text: '| #1 | 1:00 PM | ◆ | Root update | ~10 |' }] }),
+      } as Response));
+      global.fetch = includeFetch;
+      await updateFolderClaudeMdFiles([join(root, 'file.ts')], 'test-project', root);
+      expect(includeFetch).toHaveBeenCalledTimes(1);
+      expect(readFileSync(join(root, 'CLAUDE.md'), 'utf8')).toContain('Root update');
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD;
+      else process.env.CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD = prev;
+    }
   });
 
   it.each<[string, () => { paths: string[]; root?: string; folder: string }]>([

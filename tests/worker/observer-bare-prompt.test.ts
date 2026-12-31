@@ -130,7 +130,7 @@ describe('a bare user prompt does not cost an observer call', () => {
 
   beforeEach(() => {
     previousSetting = process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS;
-    delete process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS;
+    process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
 
     // The real mode, so the init prompt carries the real <user_request> block.
     const realMode = ModeManager.getInstance().loadMode('code');

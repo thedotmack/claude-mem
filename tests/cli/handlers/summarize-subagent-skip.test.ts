@@ -28,8 +28,12 @@ mock.module('../../../src/shared/SettingsDefaultsManager.js', () => ({
 // alone is not enough — an earlier test may have already cached real settings.
 // Mock hook-settings directly so shouldTrackProject() always sees a string
 // CLAUDE_MEM_EXCLUDED_PROJECTS regardless of global mock/cache state.
+let captureSubagentSummaries = 'true';
 mock.module('../../../src/shared/hook-settings.js', () => ({
-  loadFromFileOnce: () => ({ CLAUDE_MEM_EXCLUDED_PROJECTS: '' }),
+  loadFromFileOnce: () => ({
+    CLAUDE_MEM_EXCLUDED_PROJECTS: '',
+    CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES: captureSubagentSummaries,
+  }),
 }));
 
 const workerCallLog: Array<{ path: string; options: any }> = [];
@@ -75,7 +79,8 @@ afterAll(() => {
 });
 
 describe('summarizeHandler — subagent short-circuit', () => {
-  it('skips summary and returns SUCCESS when agentId is set', async () => {
+  it('skips summary and returns SUCCESS when agentId is set and CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES=false', async () => {
+    captureSubagentSummaries = 'false';
     const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
 
     const result = await summarizeHandler.execute({
@@ -111,7 +116,8 @@ describe('summarizeHandler — subagent short-circuit', () => {
     expect((await spooledEntries('summarize'))[0].payload.lastAssistantMessage).toBe('Completed the requested work.');
   });
 
-  it('skips summary when both agentId and agentType are set', async () => {
+  it('skips summary when both agentId and agentType are set and CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES=false', async () => {
+    captureSubagentSummaries = 'false';
     const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
 
     const result = await summarizeHandler.execute({
@@ -128,6 +134,25 @@ describe('summarizeHandler — subagent short-circuit', () => {
     expect(result.exitCode).toBe(0);
     expect(workerCallLog.length).toBe(0);
     expect(await spooledEntries('summarize')).toHaveLength(0);
+  });
+
+  it('captures subagent summary by default when CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES=true', async () => {
+    captureSubagentSummaries = 'true';
+    const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
+
+    const result = await summarizeHandler.execute({
+      sessionId: 'session-sub-captured',
+      cwd: tempSpool.dataDir,
+      platform: 'claude-code',
+      lastAssistantMessage: 'Subagent summary saved.',
+      agentId: 'agent-xyz',
+      agentType: 'Plan',
+    });
+
+    expect(result.continue).toBe(true);
+    expect(result.exitCode).toBe(0);
+    expect(await spooledEntries('summarize')).toHaveLength(1);
+    expect((await spooledEntries('summarize'))[0].payload.agentId).toBe('agent-xyz');
   });
 
   it('summarizes a main session without a transcript when the host supplies its last message', async () => {

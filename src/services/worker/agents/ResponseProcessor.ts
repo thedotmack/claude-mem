@@ -24,8 +24,7 @@ import { notifyGbrain } from '../../integrations/GbrainExporter.js';
 import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPusher.js';
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
-import { updateFolderClaudeMdFiles } from '../../../utils/claude-md-utils.js';
-import { folderFilesOn } from '../../../shared/folder-context.js';
+import { syncProjectMemoryMarkdownFiles } from '../../memory/project-md-sync.js';
 import { getWorkerPort } from '../../../shared/worker-utils.js';
 import { recordObserverFailure, recordObserverSuccess } from '../../../shared/observer-health.js';
 import {
@@ -1738,24 +1737,21 @@ async function syncAndBroadcastObservations(
     refreshWindsurfContext(context.project);
   }
 
-  // On for every folder, or for the folders chosen when joining a TeamBrain.
-  if (folderFilesOn(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), context.project)) {
-    const allFilePaths: string[] = [];
-    for (const obs of observations) {
-      allFilePaths.push(...(obs.files_modified || []));
-      allFilePaths.push(...(obs.files_read || []));
-    }
-
-    if (allFilePaths.length > 0) {
-      updateFolderClaudeMdFiles(
-        allFilePaths,
-        context.project,
-        projectRoot
-      ).catch(error => {
-        logger.warn('FOLDER_INDEX', 'CLAUDE.md update failed (non-critical)', { project: context.project }, error as Error);
-      });
-    }
+  // Update project root and touched folder markdown files (CLAUDE.md / CLAUDE.local.md / AGENTS.md)
+  // whenever memories are saved from any agent section.
+  const allFilePaths: string[] = [];
+  for (const obs of observations) {
+    allFilePaths.push(...(obs.files_modified || []));
+    allFilePaths.push(...(obs.files_read || []));
   }
+  syncProjectMemoryMarkdownFiles({
+    dbManager,
+    project: context.project,
+    projectRoot,
+    filePaths: allFilePaths,
+  }).catch(error => {
+    logger.warn('FOLDER_INDEX', 'Project MD sync failed (non-critical)', { project: context.project }, error as Error);
+  });
 }
 
 /** The branch a saved row carries, so a live viewer row matches the paged feed. */

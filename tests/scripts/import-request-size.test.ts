@@ -83,7 +83,7 @@ describe('memory import request sizes', () => {
         observationIds.push(source.storeObservation(memory, 'import-project', {
           type: 'decision', title: `${platform} Unicode export`, subtitle: null,
           // Each row fits; three rows exceed the worker's actual UTF-8 byte limit.
-          narrative: large ? '知识'.repeat(350_000) : 'small observation',
+          narrative: large ? '知识'.repeat(Math.floor(WORKER_JSON_BODY_LIMIT_BYTES * 0.4 / 6)) : 'small observation',
           facts: [], concepts: [], files_read: [], files_modified: [],
         }, 1).id);
         summaryIds.push(source.storeSummary(memory, 'import-project', {
@@ -136,7 +136,7 @@ describe('memory import request sizes', () => {
     expect(rows.map(row => [row.platform_source, row.memory_session_id])).toEqual([
       ['claude', 'local-claude'], ['codex', 'exported-codex'], ['cursor', 'local-cursor'],
     ]);
-    expect(rows.every(row => row.narrative === '知识'.repeat(350_000))).toBe(true);
+    expect(rows.every(row => row.narrative === '知识'.repeat(Math.floor(WORKER_JSON_BODY_LIMIT_BYTES * 0.4 / 6)))).toBe(true);
     expect(store.db.query(`SELECT s.platform_source, p.prompt_text FROM user_prompts p
       JOIN sdk_sessions s ON s.id = p.session_db_id ORDER BY s.platform_source`).all()).toEqual([
       { platform_source: 'claude', prompt_text: 'Original claude prompt' },
@@ -161,7 +161,7 @@ describe('memory import request sizes', () => {
 
   it('splits the parent sessions too and preserves a legacy prompt without a platform field', async () => {
     const payload = exportedMemory(false);
-    for (const session of payload.sessions) session.user_prompt = '知识'.repeat(350_000);
+    for (const session of payload.sessions) session.user_prompt = '知识'.repeat(Math.floor(WORKER_JSON_BODY_LIMIT_BYTES * 0.4 / 6));
     const claudeSession = payload.sessions.find(row => row.platform_source === 'claude')!;
     const claudePrompt = payload.prompts.find(row => row.platform_source === 'claude')!;
     claudeSession.content_session_id = 'legacy-content';
@@ -221,7 +221,7 @@ describe('memory import request sizes', () => {
       for (const kind of ['observations', 'summaries'] as const) {
         payload[kind] = (payload[kind] as any[]).filter(row => row.memory_session_id !== 'exported-claude') as any;
       }
-      payload.observations.push({ ...payload.observations[0], title: 'Second row', narrative: '知识'.repeat(350_001) });
+      payload.observations.push({ ...payload.observations[0], title: 'Second row', narrative: '知识'.repeat(Math.floor(WORKER_JSON_BODY_LIMIT_BYTES * 0.4 / 6) + 1) });
     }
 
     const result = await run({ ...payload, prompts: [] });
@@ -236,7 +236,7 @@ describe('memory import request sizes', () => {
 
   it('sends no empty child requests when a later session chunk rejects the only parent', async () => {
     const payload = exportedMemory(false);
-    for (const session of payload.sessions) session.user_prompt = '知识'.repeat(350_000);
+    for (const session of payload.sessions) session.user_prompt = '知识'.repeat(Math.floor(WORKER_JSON_BODY_LIMIT_BYTES * 0.4 / 6));
     const id = payload.sessions[2].memory_session_id!;
     const local = store.createSDKSession('unrelated', 'import-project', 'Local only');
     store.ensureMemorySessionIdRegistered(local, id);

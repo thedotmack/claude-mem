@@ -12,7 +12,7 @@
  * to build a larger body and the receiving side refuses to parse one, so
  * CloudSync quarantines such a record and it never leaves this device.
  */
-export const CONTENT_BODY_MAX_BYTES = 256_000;
+export const CONTENT_BODY_MAX_BYTES = 5 * 1024 * 1024;
 
 /** The longest `origin_device_id` the protocol accepts, in UTF-8 bytes. */
 export const ORIGIN_DEVICE_ID_MAX_BYTES = 128;

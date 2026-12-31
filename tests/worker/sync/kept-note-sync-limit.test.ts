@@ -42,9 +42,9 @@ describe('a kept note stays one record cloud sync accepts', () => {
 
   // Titles and projects with quotes, accents and CJK; text of CJK (3 bytes), emoji (4), newlines (2), control characters (6).
   const cases: Array<[string, MemoryResult, string]> = [
-    ['CJK and emoji', record(), '日本語の記録😀'.repeat(40_000)],
-    ['escapes', record({ title: 'Notes on "quotes" and \\ slashes', project: 'projet-é' }), 'line\n\u0001"'.repeat(60_000)],
-    ['a long title and project', record({ title: '設計の決定 '.repeat(60), project: 'クライアント-ポータル'.repeat(8) }), 'é'.repeat(140_000)],
+    ['CJK and emoji', record(), '日本語の記録😀'.repeat(700_000)],
+    ['escapes', record({ title: 'Notes on "quotes" and \\ slashes', project: 'projet-é' }), 'line\n\u0001"'.repeat(1_000_000)],
+    ['a long title and project', record({ title: '設計の決定 '.repeat(60), project: 'クライアント-ポータル'.repeat(8) }), 'é'.repeat(2_800_000)],
   ];
   for (const [name, source, paste] of cases) {
     it(`cuts a pasted note to the most that still syncs: ${name}`, () => {

@@ -136,7 +136,8 @@ beforeEach(() => {
     spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => ({
       ...SettingsDefaultsManager.getAllDefaults(),
       CLAUDE_MEM_TIER_ROUTING_ENABLED: 'false',
-      // A known 200k window keeps the budget at the 400k-char default.
+      CLAUDE_MEM_OBSERVE_BARE_PROMPTS: 'false',
+      // A known 200k window caps the budget at 400k chars.
       CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW: '200000',
     })),
     spyOn(logger, 'debug').mockImplementation(() => {}),
@@ -162,9 +163,9 @@ describe('generation usage counts the measured context', () => {
 
   it('recycles on a measured context past the budget even when the proxy is small', () => {
     expect(shouldRecycleConversation(small, OBSERVER_CONVERSATION_MAX_CHARS)).toBe(false);
-    // 25,000 tokens * 4 chars/token is exactly the 100,000-char budget.
-    expect(shouldRecycleConversation(small, OBSERVER_CONVERSATION_MAX_CHARS, 25_000)).toBe(true);
-    expect(shouldRecycleConversation(small, OBSERVER_CONVERSATION_MAX_CHARS, 24_999)).toBe(false);
+    // 262,144 tokens * 4 chars/token is exactly the 1,048,576-char budget.
+    expect(shouldRecycleConversation(small, OBSERVER_CONVERSATION_MAX_CHARS, 262_144)).toBe(true);
+    expect(shouldRecycleConversation(small, OBSERVER_CONVERSATION_MAX_CHARS, 262_143)).toBe(false);
   });
 
   it('sums fresh input, cache writes and cache reads as the context read', () => {
@@ -185,8 +186,8 @@ describe('an HTTP provider feeds prompt_tokens into the budget', () => {
   it('recycles before the next send once a reply reports a context past the budget', async () => {
     const session = makeSession();
     const queue = makeQueue(session, [observation(0), observation(1), observation(2)]);
-    // A first observation (the init prompt rides on it) whose request read 150k tokens.
-    const provider = new MeasuringProvider(queue, [150_000]);
+    // A first observation (the init prompt rides on it) whose request read 300k tokens (> 1M-char budget).
+    const provider = new MeasuringProvider(queue, [300_000]);
 
     await provider.startSession(session);
 

@@ -770,7 +770,7 @@ export function redactCredentialReaderResponse(command: string, config: Redactio
 // Measured in UTF-16 code units (string.length). Bounds the text one regex pass
 // sees: a longer field is scanned in overlapping windows of this size (see the
 // "Limits" section of docs/public/usage/auto-redaction.mdx).
-const MAX_INPUT_CHARS = 1024 * 1024;
+const MAX_INPUT_CHARS = 8 * 1024 * 1024;
 
 // How far each window reaches back into the one before it. Far longer than any
 // fixed-length built-in match (the longest is the 400-character Grafana Cloud

@@ -17,6 +17,8 @@ const legacyKeys = [
   'CLAUDE_MEM_CORPUS_AGENT',
   'CLAUDE_MEM_CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
   'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES', 'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS', 'CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED',
+  'CLAUDE_MEM_FOLDER_USE_LOCAL_MD', 'CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD', 'CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED',
+  'CLAUDE_MEM_PROMPT_AUTO_APPLY_ENABLED', 'CLAUDE_MEM_LOCAL_MIRROR_ENABLED', 'CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES',
   'CLAUDE_MEM_GEMINI_API_KEYS', 'CLAUDE_MEM_OPENROUTER_API_KEYS',
 ] as const satisfies readonly (keyof SettingsDefaults)[];
 
@@ -37,6 +39,17 @@ function textLength(key: keyof SettingsDefaults, value: unknown, max: number): R
 function validateLegacySetting(key: typeof legacyKeys[number], value: unknown): Rejection | undefined {
   if (WORK_VIEW_MODEL_KEYS.some(modelKey => key === modelKey)) return textLength(key, value, 200);
   switch (key) {
+    case 'CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED':
+    case 'CLAUDE_MEM_FOLDER_USE_LOCAL_MD':
+    case 'CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD':
+    case 'CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED':
+    case 'CLAUDE_MEM_PROMPT_AUTO_APPLY_ENABLED':
+    case 'CLAUDE_MEM_LOCAL_MIRROR_ENABLED':
+    case 'CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES':
+      if (value !== 'true' && value !== 'false') {
+        return refuse(key, 'boolean', `${key} must be "true" or "false"`);
+      }
+      break;
     case 'CLAUDE_MEM_CLAUDE_CONFIG_DIR':
     case 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR':
       if (value !== '' && (typeof value !== 'string' || !value.trim())) {

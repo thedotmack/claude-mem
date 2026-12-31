@@ -8,4 +8,4 @@
  * (src/servers/mcp-http.ts) refuses a larger tool call, and observation capture
  * (src/shared/media-ingress.ts) bounds an event under it.
  */
-export const WORKER_JSON_BODY_LIMIT_BYTES = 5 * 1024 * 1024;
+export const WORKER_JSON_BODY_LIMIT_BYTES = 16 * 1024 * 1024;

@@ -32,7 +32,7 @@ import type { ConversationMessage } from '../services/worker-types.js';
  * Keep this equal to the CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS default in
  * SettingsDefaultsManager: it is what an unset or malformed setting resolves to.
  */
-export const OBSERVER_CONVERSATION_MAX_CHARS = 100_000;
+export const OBSERVER_CONVERSATION_MAX_CHARS = 1_048_576;
 
 /** ~4 chars per token, the estimate the budget above assumes. */
 const CHARS_PER_TOKEN = 4;

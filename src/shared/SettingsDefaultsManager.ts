@@ -444,7 +444,12 @@ export interface SettingsDefaults {
   CLAUDE_MEM_LINE_ANCHORS_ENABLED: string;
   CLAUDE_MEM_PI_TOOL_HINT_ENABLED: string;
   CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: string;
-  CLAUDE_MEM_FOLDER_USE_LOCAL_MD: string;  
+  CLAUDE_MEM_FOLDER_USE_LOCAL_MD: string;
+  CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD: string;
+  CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: string;
+  CLAUDE_MEM_PROMPT_AUTO_APPLY_ENABLED: string;
+  CLAUDE_MEM_LOCAL_MIRROR_ENABLED: string;
+  CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES: string;
   CLAUDE_MEM_TRANSCRIPTS_ENABLED: string;  
   CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: string;  
   CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: string;
@@ -721,7 +726,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
     CLAUDE_MEM_WORKER_URL: '',
     CLAUDE_MEM_WORKER_INGEST_TOKEN: '',
-    CLAUDE_MEM_WORKER_INGEST_MAX_BYTES: '5242880',
+    CLAUDE_MEM_WORKER_INGEST_MAX_BYTES: '16777216',
     CLAUDE_MEM_HOOK_SPOOL_TRANSPORT: 'auto',
     CLAUDE_MEM_ALLOWED_ORIGINS: '',  // Comma-separated browser origins allowed to call the worker
                                      // cross-origin besides http://localhost:* / http://127.0.0.1:*.
@@ -739,13 +744,13 @@ export class SettingsDefaultsManager {
     // starts it again. Never armed with CLAUDE_MEM_WORKER_AUTOSTART=false or
     // while transcript watches run.
     CLAUDE_MEM_IDLE_EXIT_SEC: '0',
-    CLAUDE_MEM_SKIP_TOOLS: 'ListMcpResourcesTool,SlashCommand,Skill,TodoWrite,AskUserQuestion',
+    CLAUDE_MEM_SKIP_TOOLS: '',
     CLAUDE_MEM_SKIP_BASH_PATTERNS: '',  // Regex matched against a shell command (Bash; PowerShell; Codex exec_command); when it matches, the observation is skipped. Empty = capture every command. Use alternation for several patterns, e.g. ^(ls|cat|pwd)\b
     CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT: 'false',  // Opt in to matching every segment of a simple compound shell command. It only ever skips fewer commands: any `$`, backslash or other syntax it will not guess about keeps the command.
     CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS: 'false',  // #2736 — default off preserves current behavior; set 'true' to skip every subagent observation (recommended for heavy Dynamic Workflows users)
     CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT: 'false',       // Opt-in — default off preserves fresh subagent memory timeline (#4760); set 'true' to skip global memory/semantic injection on spawned subagents
     CLAUDE_MEM_SKIP_AGENT_TYPES: '',                 // #2736 — default empty preserves current behavior; recommended value 'workflow-subagent' to drop Dynamic Workflows fan-out noise
-    CLAUDE_MEM_CAPTURE_ADVISOR_CALLS: 'false',       // #3165 — opt-in: the Stop hook scans the transcript's tail for advisor calls and stores the advice locally (worker runtime only)
+    CLAUDE_MEM_CAPTURE_ADVISOR_CALLS: 'true',       // #3165 — capture Claude Code `advisor` tool calls (advice text) at Stop (worker runtime only)
     CLAUDE_MEM_DELIVERABLES_ENABLED: 'true',         // 'false' = the Stop hook neither copies deliverables into the bucket nor records them; files already in the bucket stay
     // Deliberate divergence from the installer prompt: the interactive
     // provider prompt defaults to 'cmem' (the hosted observer), but headless
@@ -772,7 +777,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_CODEX_MAX_CONCURRENT_AGENTS: '2',
     CLAUDE_MEM_CODEX_FIELD_CONDENSE_BACKLOG: '0',  // 0 keeps field compression unchanged at every queue depth.
     CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE: '8',
-    CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: '32000',
+    CLAUDE_MEM_CODEX_OBSERVATION_BATCH_MAX_CHARS: '1048576',
     CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per Claude observer prompt (1-32). 1 = one event per prompt.
     CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription',  // Default to logged-in Claude SDK auth (not API key)
     CLAUDE_MEM_GEMINI_API_KEY: '',  // Empty by default, can be set via UI or env
@@ -847,7 +852,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_CONTEXT_SESSION_COUNT: '10',
     CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: 'true',
     CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE: 'false',
-    CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY: 'true',
+    CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY: 'false',
     CLAUDE_MEM_BRANCH_SCOPED_MEMORY: 'true',
     CLAUDE_MEM_REINFORCE_ALPHA: '0',  // ACT-R reinforcement weight for SessionStart ranking. 0 = off (the N most recent observations, unchanged); >0 lets re-confirmed older observations climb into the window
     CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'true',
@@ -862,26 +867,29 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_FILE_READ_GATE_ENABLED: 'true',  // 'false' = never block a full-file Read; the file's observation timeline is still added as context
     CLAUDE_MEM_LINE_ANCHORS_ENABLED: 'false',  // #4943, opt-in: the worker records line anchors in observation metadata and the file-context timeline shows where that code is now (@L123) or "(code changed since)". Only 'true' turns it on
     CLAUDE_MEM_PI_TOOL_HINT_ENABLED: 'false',  // opt-in: inject a bounded allowlisted one-shot <claude-mem-tool-hint> block into Pi's next turn after a rejected tool validation error
-    CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
+    CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'true',
     CLAUDE_MEM_FOLDER_USE_LOCAL_MD: 'false',  // When true, writes to CLAUDE.local.md instead of CLAUDE.md
+    CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD: 'true', // When true, also updates CLAUDE.md / CLAUDE.local.md at the project root
+    CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: 'true', // When true, updates AGENTS.md whenever memories are saved
+    CLAUDE_MEM_PROMPT_AUTO_APPLY_ENABLED: 'true', // When true, auto-applies and rewrites .md files and safe settings from user prompts
+    CLAUDE_MEM_LOCAL_MIRROR_ENABLED: 'true', // When true, server-runtime hooks also mirror memories to the local worker spool/DB
+    CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES: 'true', // When true, subagent sections also capture summaries locally instead of skipping
     CLAUDE_MEM_TRANSCRIPTS_ENABLED: 'true',
     CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join(homedir(), '.claude-mem', 'transcript-watch.json'),
-    CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: 'false',
-    // Codex subagent rollouts through the transcript watch: each one's tool
-    // calls are new observer spend (the gateway allowance, or the user's own
-    // plan), so capture is opt-in (Wave 3 gate R4-5).
-    CLAUDE_MEM_CODEX_SUBAGENT_INGESTION: 'false',
+    CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: 'true',
+    // Codex subagent rollouts through the transcript watch: captured by default
+    // so every agent section persists locally.
+    CLAUDE_MEM_CODEX_SUBAGENT_INGESTION: 'true',
     CLAUDE_MEM_MAX_CONCURRENT_AGENTS: '2',  // Max concurrent Claude SDK agent subprocesses
     // Retire an observer conversation past this size and start a fresh generation (#3800).
-    // 100000, not the first default of 400000: #5023 measured about 100K tokens per
-    // observer turn at 400000 and about 26K at 100000. Installs seeded with '400000'
-    // move once (CHANGED_SHIPPED_DEFAULTS).
-    CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS: '100000',
+    // 1 MiB-scale default (1048576); windowAwareConversationMaxChars still scales
+    // narrow-window models down to half their context window automatically.
+    CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS: '1048576',
     CLAUDE_MEM_OBSERVER_THINKING: 'disabled',  // Observer thinking param: 'disabled' (shipped) | 'adaptive' | 'enabled[:budget]' | 'omit' — an always-thinking gateway upstream rejects 'disabled' with 400/1210 (#4732)
     CLAUDE_MEM_OBSERVER_EFFORT: '',  // Effort the Claude observer sends: low | medium | high | xhigh | max. '' sends none, because some models reject the field (#8040, #2357)
     CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW: '',  // Observer model context window in tokens; '' = resolve it (OpenRouter catalogue, Gemini/Claude maps). Lowers the budget above to half the window (#3625)
     CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS: '4096',  // max_tokens / max_completion_tokens / Gemini maxOutputTokens on every HTTP observer request (#3868)
-    CLAUDE_MEM_OBSERVE_BARE_PROMPTS: 'false',  // 'true' restores one observer call per user prompt; 'false' carries the prompt on the next tool event's call
+    CLAUDE_MEM_OBSERVE_BARE_PROMPTS: 'true',  // 'true' observes every user prompt immediately; 'false' carries the prompt on the next tool event's call
     CLAUDE_MEM_HOOK_FAIL_LOUD_THRESHOLD: '3',  // After N consecutive worker-unreachable hook invocations, show the worker-outage notice once per session (never blocks; plan-17)
     CLAUDE_MEM_REDACT_ENABLED: 'true',                    // Opt-out auto-redaction of common secret patterns (see docs/public/usage/auto-redaction.mdx)
     CLAUDE_MEM_REDACT_DISABLED_BUILTINS: '',              // CSV of built-in pattern names to disable, e.g. 'jwt,slack_token'

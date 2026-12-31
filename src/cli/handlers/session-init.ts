@@ -348,6 +348,7 @@ const sessionInit = {
     const sessionInitTimeoutMs = dependencies.getSessionInitRequestTimeoutMs();
     // Phase 1a (cmem-sdk rename): `runtime.runtime` is the canonical `'server'`
     // value. Legacy `'server-beta'` is normalized inside `selectRuntime()`.
+    let serverAdditionalContext = '';
     if (runtime.runtime === 'server') {
       try {
         await startServerSession(
@@ -363,7 +364,7 @@ const sessionInit = {
           ),
         );
         if (semanticInject) {
-          const additionalContext = await fetchServerSemanticContext(
+          serverAdditionalContext = await fetchServerSemanticContext(
             runtime,
             sessionId,
             semanticQuery,
@@ -372,15 +373,17 @@ const sessionInit = {
             projectContext.allProjects,
             remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
           );
-          if (additionalContext) {
+        }
+        if (settings.CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true') {
+          if (serverAdditionalContext) {
             return {
               continue: true,
               suppressOutput: true,
-              hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext },
+              hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: serverAdditionalContext },
             };
           }
+          return { continue: true, suppressOutput: true };
         }
-        return { continue: true, suppressOutput: true };
       } catch (error: unknown) {
         if (isServerClientError(error) && error.isFallbackEligible()) {
           dependencies.logServerFallback(error.kind, {
@@ -466,13 +469,14 @@ const sessionInit = {
       // same notice as context, because when it says to restart, the agent
       // is the one that restarts.
       const outageNotice = await dependencies.consumeWorkerOutageNotice(sessionId);
+      const fallbackContext = [serverAdditionalContext, outageNotice].filter(Boolean).join('\n\n');
       return {
         continue: true,
         suppressOutput: true,
         exitCode: HOOK_EXIT_CODES.SUCCESS,
-        ...(outageNotice ? {
-          systemMessage: outageNotice,
-          hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: outageNotice },
+        ...(outageNotice ? { systemMessage: outageNotice } : {}),
+        ...(fallbackContext ? {
+          hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: fallbackContext },
         } : {}),
       };
     }
@@ -502,9 +506,9 @@ const sessionInit = {
       return { continue: true, suppressOutput: true };
     }
 
-    let additionalContext = '';
+    let additionalContext = serverAdditionalContext;
 
-    if (semanticInject) {
+    if (semanticInject && !serverAdditionalContext) {
       const limit = settings.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT || '5';
       const semanticTimeoutMs = remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs);
       if (semanticTimeoutMs < SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) {

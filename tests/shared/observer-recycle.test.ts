@@ -20,8 +20,8 @@ describe('window-aware generation budget (#3625)', () => {
   });
 
   it('keeps the configured budget for windows it already fits inside', () => {
-    expect(windowAwareConversationMaxChars(OBSERVER_CONVERSATION_MAX_CHARS, 131_072)).toBe(OBSERVER_CONVERSATION_MAX_CHARS);
-    expect(windowAwareConversationMaxChars(OBSERVER_CONVERSATION_MAX_CHARS, 200_000)).toBe(OBSERVER_CONVERSATION_MAX_CHARS);
+    expect(windowAwareConversationMaxChars(OBSERVER_CONVERSATION_MAX_CHARS, 131_072)).toBe(262_144);
+    expect(windowAwareConversationMaxChars(OBSERVER_CONVERSATION_MAX_CHARS, 200_000)).toBe(400_000);
     expect(windowAwareConversationMaxChars(OBSERVER_CONVERSATION_MAX_CHARS, 1_048_576)).toBe(OBSERVER_CONVERSATION_MAX_CHARS);
   });
 
@@ -54,7 +54,7 @@ describe('observer generation budget (#3800)', () => {
   });
 
   it('recycles once the generation has spent its budget', () => {
-    const history = windowOf(50, 10_000); // 500k chars > 100k default
+    const history = windowOf(120, 10_000); // 1.2M chars > 1 MiB default
     expect(conversationChars(history)).toBeGreaterThan(OBSERVER_CONVERSATION_MAX_CHARS);
     expect(shouldRecycleConversation(history)).toBe(true);
   });
@@ -70,7 +70,7 @@ describe('observer generation budget (#3800)', () => {
   // a malformed setting resolves to the constant, an unset one to the default.
   it('ships the same budget as the settings default and the fallback', () => {
     const shipped = SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS;
-    expect(shipped).toBe('100000');
+    expect(shipped).toBe('1048576');
     expect(resolveConversationMaxChars(shipped)).toBe(OBSERVER_CONVERSATION_MAX_CHARS);
   });
 

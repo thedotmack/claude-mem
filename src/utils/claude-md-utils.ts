@@ -485,7 +485,7 @@ export async function updateFolderClaudeMdFiles(
     const absoluteFilePath = resolveFilePath(filePath, projectRoot, pathApi);
     const folderPath = pathApi.dirname(absoluteFilePath);
     if (folderPath && folderPath !== '.' && !isRootPath(folderPath, pathApi)) {
-      if (isProjectRoot(folderPath, projectRoot)) {
+      if (settings.CLAUDE_MEM_FOLDER_INCLUDE_ROOT_MD === 'false' && isProjectRoot(folderPath, projectRoot)) {
         logger.debug('FOLDER_INDEX', 'Skipping project root CLAUDE.md', { folderPath });
         continue;
       }

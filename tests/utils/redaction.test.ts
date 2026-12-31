@@ -641,7 +641,7 @@ describe('redactSensitive built-in patterns', () => {
 
   it('redacts a colored key in a field over the size cap', () => {
     const key = 'gh' + 'p_' + A36;
-    const result = redactSensitive(`${'x '.repeat(600_000)}${grep('ghp_')}${A36} ${E}[32m${key}${E}[0m`, cfg);
+    const result = redactSensitive(`${'x '.repeat(4_300_000)}${grep('ghp_')}${A36} ${E}[32m${key}${E}[0m`, cfg);
     expect(result.oversize).toBe(true);
     expect(result.counts).toEqual({ github_pat: 2 });
     expect(result.redacted).not.toContain(A36);
@@ -1785,15 +1785,15 @@ describe('redactSensitive custom patterns', () => {
 });
 
 describe('redactSensitive robustness', () => {
-  describe('fields over the 1M-char cap', () => {
-    const CAP = 1024 * 1024;
+  describe('fields over the 8M-char cap', () => {
+    const CAP = 8 * 1024 * 1024;
     const KEY = 'AKIAIOSFODNN7EXAMPLE';
     const AWS_MARKER = "<redacted type='aws_access_key'/>";
     const PEM = `-----BEGIN RSA PRIVATE KEY-----\n${'MIIEsecretbody\n'.repeat(20)}-----END RSA PRIVATE KEY-----`;
     const PEM_MARKER = "<redacted type='private_key_pem'/>";
 
-    it('redacts keys near both ends of a 5 MB single line, keeps the rest and sums the counts', () => {
-      const filler = ' x'.repeat(2.5 * CAP);
+    it('redacts keys near both ends of a 9 MB single line, keeps the rest and sums the counts', () => {
+      const filler = ' x'.repeat(CAP * 0.6);
       const result = redactSensitive(`${KEY}${filler} ${KEY}`, { enabled: true });
       expect(result.redacted === `${AWS_MARKER}${filler} ${AWS_MARKER}`).toBe(true);
       expect(result.counts).toEqual({ aws_access_key: 2 });

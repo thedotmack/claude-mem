@@ -94,6 +94,7 @@ describe('summary ingest triggers layer 3', () => {
     store.saveUserPrompt(CONTENT, 1, '', sessionDbId);
     expect(await summarize()).toEqual({ status: 'skipped', reason: 'private' });
     prompt(2);
+    settings = { ...settings, CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES: 'false' };
     expect((await summarize({ agentId: 'helper-1' })).status).toBe('skipped');
     settings = { ...settings, CLAUDE_MEM_EXCLUDED_PROJECTS: '/work/secret' };
     expect(await summarize({ cwd: '/work/secret' })).toEqual({ status: 'skipped', reason: 'project_excluded' });
@@ -194,6 +195,7 @@ describe('POST /api/sessions/summarize triggers layer 3', () => {
       store.saveUserPrompt(CONTENT, 1, '', sessionDbId);
       expect(await postSummarize(base)).toEqual({ status: 'skipped', reason: 'private' });
       prompt(2);
+      settings = { ...settings, CLAUDE_MEM_CAPTURE_SUBAGENT_SUMMARIES: 'false' };
       expect(await postSummarize(base, { agentId: 'helper-1' })).toEqual({ status: 'skipped', reason: 'subagent_context' });
       expect(await postSummarize(base, { last_assistant_message: '' })).toEqual({ status: 'queued' });
       expect(await postSummarize(base, { last_assistant_message: '<private>secret</private>' })).toEqual({ status: 'queued' });
