@@ -41,6 +41,25 @@ describe('native Markdown heading markers', () => {
     expect(folded.split('\n').some(line => line.startsWith('      ### Leaf'))).toBe(true);
   }, 120000);
 
+  test('a quoted heading belongs to its quote, not the surrounding section', () => {
+    const source = '# Intro\n\n> # Reply\n> Quoted text\n\nAfter the quote\n\n# Next\nOther text';
+    const intro = unfoldSymbol(source, 'guide.md', 'Intro');
+    expect(intro).toContain('After the quote');
+    expect(intro).not.toContain('# Next');
+    expect(unfoldSymbol(source, 'guide.md', 'Reply')).toBe('<!-- 📍 guide.md L3-4 -->\n> # Reply\n> Quoted text');
+  }, 120000);
+
+  test('a setext heading in a list item stops before its sibling', () => {
+    const source = '# Steps\n\n> - First\n>   =====\n>   Details\n> - Second\n\nAfter the list';
+    expect(unfoldSymbol(source, 'guide.md', 'Steps')).toContain('After the list');
+    expect(unfoldSymbol(source, 'guide.md', 'First')).toBe('<!-- 📍 guide.md L3-5 -->\n> - First\n>   =====\n>   Details');
+  }, 120000);
+
+  test('the final line of a quote can end at EOF without a newline', () => {
+    const source = '> # Reply\n> Café';
+    expect(unfoldSymbol(source, 'guide.md', 'Reply')).toBe('<!-- 📍 guide.md L1-2 -->\n' + source);
+  }, 120000);
+
   test('batched search retains the native level in its folded results', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'native-heading-levels-'));
     try {
