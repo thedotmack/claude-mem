@@ -440,6 +440,26 @@ describe('export_owner_prompts.py', () => {
     }
   });
 
+  it.each([
+    ['uppercase', 'ship it <PRIVATE>key sk-123</PRIVATE> today', 'ship it  today'],
+    ['capitalized', 'ship it <Private>key sk-123</Private> today', 'ship it  today'],
+    ['mismatched-case', 'ship it <PRIVATE>key sk-123</private> today', 'ship it  today'],
+    ['unclosed capitalized', 'explain how <Private> works', 'explain how <Private> works'],
+  ])('treats a private tag like its lowercase form: %s', (_label, text, kept) => {
+    const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
+    try {
+      const projectDir = join(home, '.claude', 'projects', '-repo');
+      mkdirSync(projectDir, { recursive: true });
+      writeFileSync(join(projectDir, 'session-1.jsonl'), JSON.stringify({ type: 'user', uuid: 'u1', sessionId: 'session-1', timestamp: new Date().toISOString(), entrypoint: 'cli', origin: { kind: 'human' }, message: { content: text } }) + '\n');
+      const out = join(home, 'out');
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], { env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: '' } });
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(join(out, 'owner-prompts.md'), 'utf8')).toContain(kept);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('keeps distinct Codex turns that share a timestamp and opening', () => {
     const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
     try {

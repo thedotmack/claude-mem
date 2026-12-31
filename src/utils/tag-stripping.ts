@@ -222,7 +222,7 @@ export function removeTagBlocks(text: string, tagNames: readonly TagName[]): str
  * still seen as one.
  */
 export function withPrivateBlocksEmptied(text: string): string {
-  if (!text.includes('<private')) return text;
+  if (!/<private/i.test(text)) return text;
   const kept = removeTagBlocks(text, ['private']);
   return kept === text ? text : `${kept}<private></private>`;
 }
