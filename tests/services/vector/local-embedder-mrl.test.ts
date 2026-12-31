@@ -73,3 +73,49 @@ it('rejects missing, truncated or incomplete sentence tensors', async () => {
     await expect(embedder.embed(['a'])).rejects.toThrow('sentence_embedding');
   }
 });
+
+it('writes media placeholders as plain words, so Gemma does not expect an image', async () => {
+  const seen: string[] = [];
+  const tokenizer = Object.assign((texts: string[]) => {
+    seen.push(...texts);
+    return tokenize(texts);
+  }, { encode: (text: string) => { seen.push(text); return [1]; } });
+  const model = async ({ input_ids }: ReturnType<typeof tokenize>) => {
+    const rows = input_ids.dims[0];
+    return { sentence_embedding: { dims: [rows, 768], data: new Float32Array(rows * 768).fill(1) } };
+  };
+  const text = 'put <|image|>, <|audio|> or <|video|> first';
+  const gemma = new LocalEmbedder(EMBEDDING_MODELS['embeddinggemma-2']);
+  Object.assign(gemma, { extractor: { tokenizer, model } });
+  await gemma.embed([text], 'query');
+  await gemma.embedDocument(text);
+  expect(seen).toContain('task: search result | query: put [image], [audio] or [video] first');
+  expect(seen).toContain('title: none | text: put [image], [audio] or [video] first');
+  expect(seen.join()).not.toContain('<|');
+
+  // Text models have no such tokens, so their input stays as it was.
+  seen.length = 0;
+  const minilm = new LocalEmbedder({ ...DEFAULT_EMBEDDING_MODEL, dims: 1 });
+  const hidden = { dims: [1, 2, 1], data: Float32Array.of(1, 1) };
+  Object.assign(minilm, { extractor: { tokenizer, model: async () => ({ last_hidden_state: hidden }) } });
+  await minilm.embed([text]);
+  expect(seen).toEqual([text]);
+});
+
+it('ends a truncated Gemma text with <eos>, and leaves models without a separator alone', async () => {
+  const gemma = { ...EMBEDDING_MODELS['embeddinggemma-2'], maxTokens: 2 };
+  for (const [definition, last] of [[gemma, 1n], [{ ...DEFAULT_EMBEDDING_MODEL, dims: 768, maxTokens: 2 }, 7n]] as const) {
+    const ids = BigInt64Array.of(2n, 7n);
+    const tokenizer = Object.assign(() => ({
+      input_ids: { dims: [1, 2], data: ids }, attention_mask: { dims: [1, 2], data: BigInt64Array.of(1n, 1n) },
+    }), { eos_token_id: 1 });
+    const model = async () => ({
+      sentence_embedding: { dims: [1, 768], data: new Float32Array(768).fill(1) },
+      last_hidden_state: { dims: [1, 2, 768], data: new Float32Array(2 * 768).fill(1) },
+    });
+    const embedder = new LocalEmbedder(definition);
+    Object.assign(embedder, { extractor: { tokenizer, model } });
+    await embedder.embed(['long'], 'query');
+    expect(ids[1]).toBe(last);
+  }
+});

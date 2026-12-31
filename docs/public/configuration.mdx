@@ -539,6 +539,17 @@ If an Anthropic-compatible gateway rejects the `thinking` parameter with a 400, 
 
 The model runs in a child process that exits after five minutes without embedding calls. A query or indexing job starts it again as needed. Search waits up to 2.5 seconds for a query embedding. If the model is still loading at the deadline, the response contains keyword results and the current search state. Use `GET /api/search/status` to check the state and index progress.
 
+#### Another local model or shorter vectors
+
+Set these in `settings.json` or the environment, then restart the worker. They apply to the local model only and have no effect while remote embeddings are on.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_WORKER_EMBEDDING_MODEL` | empty | The local search model. Empty is `granite-embedding-97m-multilingual-r2`. The others are `embeddinggemma-2` (multilingual and code, about 210 MB to download), `multilingual-e5-small`, `paraphrase-multilingual-MiniLM-L12-v2` and `all-MiniLM-L6-v2` (English only). |
+| `CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS` | empty | A shorter vector length, which takes less disk space and memory for slightly less precise search. Empty keeps the full length. Only `embeddinggemma-2` supports it: `128`, `256` or `512` (full length `768`). |
+
+**Changing either one indexes all your memories again, on your computer, and then deletes the old local vectors.** Until that finishes, search by meaning covers only the memories already indexed again, and keyword search covers the rest. Changing back indexes everything once more. With an unknown model or an unsupported length, search uses keywords only and the worker log says which values are valid.
+
 #### Optional remote embeddings (SQLite worker only)
 
 Granite stays local by default. **Opting in authorizes background indexing of all existing and future memories across projects.** Searchable observation text, prompts, summaries and search queries go to your provider. Charges may apply even for automatic searches and historical indexing. Check its retention policy first.
@@ -556,11 +567,11 @@ With search by meaning enabled, create `remote-embeddings.json` in the worker da
 }
 ```
 
-The worker appends `/embeddings` to `baseUrl`. Use HTTPS without credentials, query, fragment or redirects. HTTP is allowed only on `127.0.0.1` or `[::1]`. Omit `apiKey` for endpoints without authentication. `dimensions` is the expected vector length (1–4096), not a request to resize. The endpoint must accept batches of up to 10 strings and return indexed float arrays.
+The worker appends `/embeddings` to `baseUrl`. Use HTTPS without credentials, query, fragment or redirects. HTTP is allowed only on `127.0.0.1` or `[::1]`. Omit `apiKey` for endpoints without authentication. `dimensions` is the expected vector length (1–4096), not a request to resize. To store shorter vectors, add `"truncateDimensions": 256` (1 up to `dimensions`): the worker keeps the first 256 values of each vector it receives. Use it only with a model trained for shortened (Matryoshka) vectors. The endpoint must accept batches of up to 10 strings and return indexed float arrays.
 
 The worker embeds up to four 1,024-character chunks per record and the first chunk per query. Replay reranking never uses the remote endpoint. A failed query falls back to keywords. An indexing failure stops remote processing until you correct the problem and restart. Restarting can resend an unfinished batch.
 
-Vectors stay in SQLite. Changing the base, model or dimensions selects a separate index and can incur new charges. Previous indexes take disk space but remain reusable. Set `enabled` to `false` and restart to return to Granite.
+Vectors stay in SQLite. Changing the base, model, `dimensions` or `truncateDimensions` indexes everything again in a separate index and can incur new charges. Previous indexes take disk space but remain reusable. Set `enabled` to `false` and restart to return to Granite.
 
 ### Upgrading from Chroma
 

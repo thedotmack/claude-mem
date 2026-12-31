@@ -34,6 +34,12 @@ const EMBED_CHUNK_SIZE = 4;
  */
 const MAX_TEXT_CHARS = 32 * 1024;
 
+/**
+ * EmbeddingGemma 2 reads these as slots for media and throws when no media comes
+ * with them, so a memory that only mentions one could never be embedded.
+ */
+const MEDIA_PLACEHOLDERS = /<\|(image|audio|video)\|>/g;
+
 type TransformersModule = typeof import('@huggingface/transformers');
 type Transformers = Pick<TransformersModule, 'AutoModel' | 'AutoTokenizer'> & Partial<Pick<TransformersModule, 'AutoConfig'>>;
 
@@ -135,10 +141,14 @@ export class LocalEmbedder implements Embedder {
     return this.ready().then(() => true, () => false);
   }
 
+  private plainText(text: string): string {
+    return this.model.textOnlyMultimodal ? text.replace(MEDIA_PLACEHOLDERS, '[$1]') : text;
+  }
+
   async embed(texts: string[], role: 'query' | 'passage' = 'passage'): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
     const prefix = role === 'query' ? this.model.queryPrefix : this.model.passagePrefix;
-    if (prefix) texts = texts.map(text => prefix + text);
+    texts = texts.map(text => prefix + this.plainText(text));
     const vectors: Float32Array[] = [];
     for (let start = 0; start < texts.length; start += EMBED_CHUNK_SIZE) {
       const chunk = texts.slice(start, start + EMBED_CHUNK_SIZE).map(text => text.slice(0, MAX_TEXT_CHARS));
@@ -149,6 +159,7 @@ export class LocalEmbedder implements Embedder {
 
   async embedDocument(text: string, onProgress?: () => void): Promise<Float32Array[]> {
     if (!text.trim()) return [];
+    text = this.plainText(text);
     const { tokenizer } = await this.ready();
     const prefix = this.model.passagePrefix;
     const chunkSize = this.model.maxTokens - tokenizer.encode(prefix).length;
@@ -192,6 +203,7 @@ export class LocalEmbedder implements Embedder {
    * vector. Truncation also drops the closing [SEP] (or </s>), which
    * transformers.js 4.3.1 adds before cutting (huggingface/tokenizers.js#41);
    * it is restored here. With both, vectors match Chroma's to cosine 0.9999995.
+   * EmbeddingGemma 2 has no separator token and ends its texts with <eos>.
    */
   protected async encode(texts: string[]): Promise<Float32Array[]> {
     const { tokenizer, model } = await this.ready();
@@ -200,8 +212,9 @@ export class LocalEmbedder implements Embedder {
     const [rows, width] = inputs.input_ids.dims as number[];
     const ids = inputs.input_ids.data as BigInt64Array;
     const mask = inputs.attention_mask.data as BigInt64Array;
-    if (width === maxTokens && tokenizer.sep_token_id != null) {
-      const sep = BigInt(tokenizer.sep_token_id);
+    const endTokenId = this.model.pooling === 'sentence_embedding' ? tokenizer.eos_token_id : tokenizer.sep_token_id;
+    if (width === maxTokens && endTokenId != null) {
+      const sep = BigInt(endTokenId);
       for (let r = 0; r < rows; r++) {
         const last = r * width + maxTokens - 1;
         if (mask[last] === 1n && ids[last] !== sep) ids[last] = sep;

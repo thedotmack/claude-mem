@@ -20,8 +20,15 @@ export interface EmbeddingModel {
   repo: string;
   /** Weight precision for this use of the model. */
   dtype: 'fp32' | 'q8' | 'q4';
+  /** The worker's precision, where it is not WORKER_MODEL_DTYPE. */
   workerDtype?: EmbeddingModel['dtype'];
+  /** Not offered to the server, whose Docker image only prefetches fp32 text models. */
+  workerOnly?: boolean;
+  /** A multimodal model loaded without its image and audio encoders. */
   textOnlyMultimodal?: boolean;
+  /** Shorter widths the model was trained to be cut to (Matryoshka). Any other cut loses quality. */
+  matryoshkaDims?: readonly number[];
+  /** The width to cut vectors to; unset keeps `dims`. */
   truncateDimensions?: number;
   /** mean: the average over real tokens; cls: the first token's vector. */
   pooling: 'mean' | 'cls' | 'sentence_embedding';
@@ -85,8 +92,10 @@ export const EMBEDDING_MODELS = {
     repo: 'onnx-community/embeddinggemma-2-ONNX',
     dtype: 'q4',
     workerDtype: 'q4',
+    workerOnly: true,
     pooling: 'sentence_embedding',
     dims: 768,
+    matryoshkaDims: [128, 256, 512],
     maxTokens: 512,
     queryPrefix: 'task: search result | query: ',
     passagePrefix: 'title: none | text: ',
@@ -133,12 +142,13 @@ export function resolveWorkerEmbeddingConfig(settings?: {
     throw new Error(`Unknown CLAUDE_MEM_WORKER_EMBEDDING_MODEL="${name}". Use one of ${Object.keys(EMBEDDING_MODELS).join(', ')}`);
   }
   const model = name as EmbeddingModelName;
-  const nativeDims = EMBEDDING_MODELS[model].dims;
+  const { dims: nativeDims, matryoshkaDims = [] }: EmbeddingModel = EMBEDDING_MODELS[model];
   const raw = String(settings?.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS ?? '').trim();
   if (!raw) return { model };
-  const dims = Number(raw);
-  if (!/^\d+$/.test(raw) || dims < 1 || dims > nativeDims) {
-    throw new Error(`CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS must be an integer between 1 and ${nativeDims} for ${model}`);
+  const allowed = [...matryoshkaDims, nativeDims];
+  const dims = allowed.find(width => String(width) === raw);
+  if (dims === undefined) {
+    throw new Error(`CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS="${raw}" must be ${allowed.join(', ')} for ${model}`);
   }
   return { model, truncateDims: dims === nativeDims ? undefined : dims };
 }
@@ -221,10 +231,11 @@ export const DEFAULT_EMBEDDING_MODEL: EmbeddingModel = EMBEDDING_MODELS['all-Min
 /** The model a CLAUDE_MEM_EMBEDDING_MODEL value names; an unknown name is an error. */
 export function resolveEmbeddingModel(name: string): EmbeddingModel {
   const model = (EMBEDDING_MODELS as Record<string, EmbeddingModel>)[name.trim()];
-  if (!model) {
+  if (!model || model.workerOnly) {
+    const names = Object.entries<EmbeddingModel>(EMBEDDING_MODELS).filter(([, entry]) => !entry.workerOnly).map(([key]) => key);
     throw new Error(
       `CLAUDE_MEM_EMBEDDING_MODEL="${name}" is not a known embedding model; ` +
-      `use one of ${Object.keys(EMBEDDING_MODELS).join(', ')}`,
+      `use one of ${names.join(', ')}`,
     );
   }
   return model;

@@ -20,8 +20,13 @@ describe('embedding models', () => {
     expect(() => resolveEmbeddingModel('multilingual')).toThrow(
       'CLAUDE_MEM_EMBEDDING_MODEL="multilingual" is not a known embedding model; use one of ' +
       'all-MiniLM-L6-v2, paraphrase-multilingual-MiniLM-L12-v2, multilingual-e5-small, ' +
-      'granite-embedding-97m-multilingual-r2, embeddinggemma-2',
+      'granite-embedding-97m-multilingual-r2',
     );
+  });
+
+  it('keeps worker-only models out of the server setting', () => {
+    expect(() => resolveEmbeddingModel('embeddinggemma-2')).toThrow('not a known embedding model');
+    expect(resolveWorkerEmbeddingConfig({ CLAUDE_MEM_WORKER_EMBEDDING_MODEL: 'embeddinggemma-2' }).model).toBe('embeddinggemma-2');
   });
 
   it('gives each model its own identity, token limit included', () => {
@@ -69,9 +74,29 @@ describe('worker embedding dimensions', () => {
     const settings = { CLAUDE_MEM_WORKER_EMBEDDING_MODEL: model };
     expect(resolveWorkerEmbeddingConfig({ ...settings, CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: '768' }).truncateDims).toBeUndefined();
     expect(() => resolveWorkerEmbeddingConfig({ CLAUDE_MEM_WORKER_EMBEDDING_MODEL: 'constructor' })).toThrow(model);
-    for (const value of ['0', '-1', '1.5', '256px', '769']) {
+    for (const value of ['0', '-1', '1.5', '256px', '769', '300']) {
       expect(() => resolveWorkerEmbeddingConfig({ ...settings, CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: value })).toThrow('768');
     }
+  });
+
+  it('accepts only the widths a model was trained to be cut to', () => {
+    for (const dims of [128, 256, 512]) {
+      expect(resolveWorkerEmbeddingConfig({
+        CLAUDE_MEM_WORKER_EMBEDDING_MODEL: model, CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: String(dims),
+      }).truncateDims).toBe(dims);
+    }
+    // The default model has no Matryoshka training, so only its full width is valid.
+    expect(() => resolveWorkerEmbeddingConfig({ CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: '128' })).toThrow('must be 384 for granite');
+    expect(resolveWorkerEmbeddingConfig({ CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: '384' }).truncateDims).toBeUndefined();
+  });
+
+  it('leaves a default install on the model and index names it already has', () => {
+    const { CLAUDE_MEM_WORKER_EMBEDDING_MODEL, CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS } = SettingsDefaultsManager.getAllDefaults();
+    const config = resolveWorkerEmbeddingConfig({ CLAUDE_MEM_WORKER_EMBEDDING_MODEL, CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS });
+    expect(config.model).toBe('granite-embedding-97m-multilingual-r2');
+    expect(config.truncateDims).toBeUndefined();
+    expect(localIndexName(config.model, 'arm64', config.truncateDims)).toBe('granite-embedding-97m-multilingual-r2');
+    expect(localIndexName(config.model, 'x64', config.truncateDims)).toBe('granite-embedding-97m-multilingual-r2:x64-precise');
   });
 
   for (const dims of [256, 512]) {

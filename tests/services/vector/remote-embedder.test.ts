@@ -49,14 +49,12 @@ it('preserves the native namespace and only appends an effective reduction to it
   const reduced = REMOTE_INDEX_PREFIX + textHash(JSON.stringify([...tuple, 1]));
   expect(remoteEmbedder(config)!.namespace).toBe(native);
   expect(remoteEmbedder({ ...config, truncateDimensions: 2 })!.namespace).toBe(native);
-  expect(remoteEmbedder({ ...config, outputDimensions: 1 })!.namespace).toBe(reduced);
-  expect(remoteEmbedder({ ...config, truncateDimensions: 1, outputDimensions: 2 })!.namespace).toBe(reduced);
+  expect(remoteEmbedder({ ...config, truncateDimensions: 1 })!.namespace).toBe(reduced);
 });
 
-it('rejects invalid output dimensions even when a valid fallback alias is present', () => {
+it('rejects invalid truncated dimensions', () => {
   for (const value of [0, -1, 1.5, 3, '1', null, false, NaN, Infinity]) {
-    expect(() => remoteEmbedder({ ...config, truncateDimensions: value, outputDimensions: 1 })).toThrow();
-    expect(() => remoteEmbedder({ ...config, outputDimensions: value })).toThrow();
+    expect(() => remoteEmbedder({ ...config, truncateDimensions: value })).toThrow();
   }
 });
 

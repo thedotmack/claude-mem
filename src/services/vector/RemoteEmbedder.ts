@@ -27,8 +27,7 @@ export function remoteEmbedder(config: Record<string, unknown>): RemoteEmbedder 
   const base = typeof config.baseUrl === 'string' ? config.baseUrl.trim() : '';
   const model = typeof config.model === 'string' ? config.model.trim() : '';
   const dims = config.dimensions;
-  const requested = config.truncateDimensions === undefined ? config.outputDimensions : config.truncateDimensions;
-  const outputDims = requested === undefined ? dims : requested;
+  const outputDims = config.truncateDimensions === undefined ? dims : config.truncateDimensions;
   const key = typeof config.apiKey === 'string' ? config.apiKey.trim() : undefined;
   const invalid = new Error('Invalid remote embedding configuration; check base URL, model and dimensions');
   if (config.enabled !== true || config.provider !== 'openai-compatible' ||

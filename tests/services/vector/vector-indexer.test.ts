@@ -12,6 +12,7 @@ import { textHash } from '../../../src/services/vector/search-documents.js';
 import { VectorCache } from '../../../src/services/vector/VectorCache.js';
 import { VectorSearchStrategy } from '../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
 import { EmbeddingHostError, EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
+import { logger } from '../../../src/utils/logger.js';
 
 const model = 'multilingual-e5-small';
 const nextModel = 'granite-embedding-97m-multilingual-r2';
@@ -654,6 +655,7 @@ it('passes worker settings to the embedding host and uses the same dimensions fo
   const savedDims = process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS;
   const suffix = process.arch === 'x64' ? ':x64-precise' : '';
   const settings = { CLAUDE_MEM_WORKER_EMBEDDING_MODEL: 'embeddinggemma-2', CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: '512' };
+  const warn = spyOn(logger, 'warn');
   try {
     delete process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL;
     delete process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS;
@@ -668,12 +670,16 @@ it('passes worker settings to the embedding host and uses the same dimensions fo
 
     process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL = model;
     expect(createMeaningSearchIndex(store.db, 'true', undefined, settings)).toBeNull();
+    // The warning names the widths that would work, not only the setting.
+    expect(JSON.stringify(warn.mock.calls.at(-1))).toContain('must be 384 for multilingual-e5-small');
+    delete process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL;
     process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS = '256';
     const overridden = createMeaningSearchIndex(store.db, 'true', undefined, settings)!;
-    expect(overridden.model).toBe(model + '@256' + suffix);
+    expect(overridden.model).toBe('embeddinggemma-2@256' + suffix);
     await overridden.embeddings.dispose();
     process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL = 'unknown';
     expect(createMeaningSearchIndex(store.db, 'true', undefined, settings)).toBeNull();
+    expect(JSON.stringify(warn.mock.calls.at(-1))).toContain('Use one of all-MiniLM-L6-v2');
 
     // Remote embedder takes precedence and must not fail on local-only truncation/model settings.
     const remoteDir = mkdtempSync(join(tmpdir(), 'cmem-remote-'));
@@ -693,6 +699,7 @@ it('passes worker settings to the embedding host and uses the same dimensions fo
       rmSync(remoteDir, { recursive: true, force: true });
     }
   } finally {
+    warn.mockRestore();
     if (savedModel === undefined) delete process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL;
     else process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL = savedModel;
     if (savedDims === undefined) delete process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS;

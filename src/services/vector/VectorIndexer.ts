@@ -354,8 +354,10 @@ export function createMeaningSearchIndex(
         CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS:
           process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS ?? pacingSettings?.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS,
       }));
-    } catch {
-      logger.warn('SEARCH', 'Check CLAUDE_MEM_WORKER_EMBEDDING_MODEL and CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS; meaning search disabled');
+    } catch (error) {
+      logger.warn('SEARCH', 'Invalid embedding setting; meaning search disabled', {
+        reason: error instanceof Error ? error.message : String(error),
+      });
       return null;
     }
   }

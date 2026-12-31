@@ -214,6 +214,15 @@ it('passes the thread and dimension limits to the host and hides its console on 
     await expect(service.embedQuery('2')).rejects.toThrow('not started in this test');
     expect(options?.windowsHide).toBe(true);
     expect(command.slice(-5)).toEqual(['embeddinggemma-2', import.meta.dir, expect.any(String), '2', '256']);
+
+    // A default install starts its host with the arguments it always had.
+    await service.dispose();
+    service = new EmbeddingService({
+      model: 'granite-embedding-97m-multilingual-r2', niceness: 0, threads: 2,
+      ensureRuntime: async () => ({ ok: true, dir: import.meta.dir }),
+    });
+    await expect(service.embedQuery('2')).rejects.toThrow('not started in this test');
+    expect(command.slice(2)).toEqual(['granite-embedding-97m-multilingual-r2', import.meta.dir, expect.any(String), '2']);
   } finally {
     spawn.mockRestore();
   }
