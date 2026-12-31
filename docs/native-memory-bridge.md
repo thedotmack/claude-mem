@@ -66,7 +66,8 @@ Restart the local worker when idle. Empty roots disable import. Each configured
 root must have an explicit project. The bridge never scans all native projects
 or global Codex memories by default. It polls for Markdown changes, waits for
 stable contents, skips hidden files, symlinks and files larger than 64 KiB, and
-never rewrites source files. Exact content fingerprints deduplicate committed
+never rewrites source files. `<private>` blocks are left out of the stored copy,
+and a note that holds nothing else is not stored. Exact content fingerprints deduplicate committed
 snapshots across watcher restarts and simultaneous processes. Updates create
 new historical snapshots; deleting a source note does not delete its archive.
 Imported notes follow the user's existing cloud-sync settings. No model calls
