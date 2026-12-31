@@ -1057,10 +1057,14 @@ export function bunInstallEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proc
   // npm uses `proxy` for https too when `https-proxy` is unset or empty.
   const httpsProxy = env.npm_config_https_proxy || proxy;
   if (!httpsProxy || ['https_proxy', 'http_proxy', 'all_proxy'].some(name => /^(?!socks)./i.test(env[name] || env[name.toUpperCase()] || ''))) return env;
+  const httpProxy = proxy || httpsProxy;
   return {
     ...env,
+    // Both spellings: Bun reads the lowercase one first, and it may hold the SOCKS proxy.
+    https_proxy: httpsProxy,
     HTTPS_PROXY: httpsProxy,
-    HTTP_PROXY: proxy || httpsProxy,
+    http_proxy: httpProxy,
+    HTTP_PROXY: httpProxy,
     ...(noProxy && !env.no_proxy && !env.NO_PROXY ? { NO_PROXY: noProxy } : {}),
   };
 }
