@@ -102,7 +102,7 @@ import { parseProjectList, projectsQueryValues } from '../shared/project-list.js
 import { postCorpusRequestOverSse } from './corpus-worker-stream.js';
 import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { ProgressiveSearchError, progressiveSearchToolError } from '../shared/progressive-search.js';
-import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
+import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, withMissingObservationIds, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
 import { getRequestCwd, runWithCwd } from './request-context.js';
 import { ACCESS_REQUEST_ANSWERS } from '../shared/access-requests.js';
 import { TOP_OF_MIND_KINDS, TOP_OF_MIND_MARK_EVENTS, TOP_OF_MIND_STATUSES } from '../services/work-view/top-of-mind-lists.mjs';
@@ -257,7 +257,10 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
     const text = await response.text();
     return endpoint === '/api/work-state' ? formatWorkStateMcpResponse(text) : mcpTextResult(text);
   }
-  return formatWorkerMcpResponse(workerResultPurpose(endpoint, Boolean(opts.body)), await response.json());
+  const payload = await response.json();
+  const result = formatWorkerMcpResponse(workerResultPurpose(endpoint, Boolean(opts.body)), payload);
+  return endpoint === '/api/observations/batch' && opts.body
+    ? withMissingObservationIds(result, opts.body, payload) : result;
 }
 
 /**
