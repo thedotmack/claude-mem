@@ -36,6 +36,31 @@ describe('project merge-map query', () => {
     }
   });
 
+  it('seeks to the merged rows and reads no others', () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const statements: string[] = [];
+      const query = store.db.query;
+      store.db.query = ((...args: Parameters<typeof query>) => {
+        statements.push(args[0]);
+        return query.apply(store.db, args);
+      }) as typeof query;
+      try {
+        store.getProjectCatalog(true, { foldMerged: true });
+      } finally {
+        store.db.query = query;
+      }
+      const reads = statements.filter(sql => sql.includes('merged_into_project'));
+      expect(reads).toHaveLength(3);
+      for (const sql of reads) {
+        const plan = (store.db.query(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map(row => row.detail);
+        expect(plan.filter(detail => /^SCAN (observations|session_summaries)\b/.test(detail))).toEqual([]);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
   it('returns each merged pair once across observations and summaries', () => {
     const store = new SessionStore(':memory:');
     try {

@@ -1357,6 +1357,7 @@ export class SearchRoutes extends BaseRouteHandler {
       ...(isForeignBrowserRead(req) ? {} : branchHeadBody(parseBranchHead(req.body?.headRepo, req.body?.headBranch, req.body?.headSha))),
     };
     const observationFilters = {
+      excludeSuperseded: true,
       ...(observationTypes ? { obs_type: observationTypes } : {}),
       ...(observationConcepts ? { concepts: observationConcepts } : {}),
     };

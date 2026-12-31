@@ -1,3 +1,4 @@
+import type { ReadFingerprint } from '../../shared/write-triage-rules.js';
 import { mcpAppFromTool } from '../../shared/mcp-app.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
@@ -67,6 +68,15 @@ type ReadyTransportResume = {
 const REMEMBERED_MODES_MAX = 1000;
 
 export class SessionManager {
+  private readonly triageStats = { received: 0, ruleSkipped: 0, modelSkipped: 0, summarized: 0 };
+  readonly lastReadFingerprint = new Map<number, { fingerprint: ReadFingerprint; messageId: number; toolUseId?: string }>();
+
+  recordTriageReceived(): void { this.triageStats.received++; }
+  recordTriageRuleSkipped(): void { this.triageStats.ruleSkipped++; }
+  recordTriageModelSkipped(): void { this.triageStats.modelSkipped++; }
+  recordTriageSummarized(count = 1): void { this.triageStats.summarized += count; }
+  getTriageStats() { return { ...this.triageStats }; }
+
   private dbManager: DatabaseManager;
   private sessions: Map<number, ActiveSession> = new Map();
   /**
@@ -895,6 +905,7 @@ export class SessionManager {
       session.claimedMessageIds = [];
       session.earliestPendingTimestamp = null;
     }
+    this.lastReadFingerprint.delete(sessionDbId);
     return this.buffer.discardKeepingDedup(sessionDbId);
   }
 
@@ -905,6 +916,7 @@ export class SessionManager {
       session.claimedMessageIds = [];
       session.earliestPendingTimestamp = null;
     }
+    this.lastReadFingerprint.delete(sessionDbId);
     return this.buffer.discardKeepingDedup(sessionDbId);
   }
 
@@ -1125,6 +1137,7 @@ export class SessionManager {
         pendingCount,
       });
     }
+    this.lastReadFingerprint.delete(sessionDbId);
     this.buffer.dispose(sessionDbId);
   }
 

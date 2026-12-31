@@ -46,7 +46,7 @@ export const HOOK_EXIT_CODES = {
 } as const;
 
 /** High-frequency tool hooks that fire on nearly every Claude Code action. */
-export const TOOL_HOOK_EVENTS = ['observation', 'file-context', 'tool-result-preview'] as const;
+export const TOOL_HOOK_EVENTS = ['observation', 'file-context', 'pre-tool-guard', 'tool-result-preview'] as const;
 export type ToolHookEvent = (typeof TOOL_HOOK_EVENTS)[number];
 
 function isEnvFlagOn(value: string | undefined): boolean {
@@ -56,7 +56,7 @@ function isEnvFlagOn(value: string | undefined): boolean {
 /**
  * Opt-out gate for PreToolUse / PostToolUse hooks (#3106).
  *
- * When set, observation / file-context exit 0 in hookCommand before any stdin
+ * When set, tool hooks exit 0 in hookCommand before any stdin
  * or worker work, so users can turn off tool-call capture without editing the
  * shipped hooks.json. The on-PATH `claude-mem` launcher (exec form, no shell,
  * #3605) checks the same tool-hook flags before starting Bun; this check is the

@@ -34,7 +34,7 @@ import {
   LATEST_SCHEMA_VERSION,
   SchemaNewerThanBinaryError,
 } from './connection.js';
-import { scopedProjects } from './project-read-keys.js';
+import { projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
 import { hydratePageById, pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
@@ -415,6 +415,10 @@ export class SessionSearch {
     excludeTopOfMind = true,
   ): string {
     const conditions: string[] = [];
+
+    if (tableAlias === 'o' && filters.excludeSuperseded === true) {
+      conditions.push('o.superseded_by IS NULL');
+    }
 
     if (filters.recordId !== undefined) {
       conditions.push(`${tableAlias}.id = ?`);
@@ -832,10 +836,11 @@ export class SessionSearch {
    */
   async getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): Promise<{ has(id: number): boolean } | undefined> {
     const params: any[] = [];
+    const maxId = (table: string) =>
+      this.db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${table}`).get()?.id ?? 0;
     const readScope = (table: string, id: string, from: string, where: string) => {
       const statement = this.db.query(`SELECT ${id} FROM ${from} WHERE (${where}) AND ${id} > ? AND ${id} <= ? ORDER BY ${id}`);
-      const maxId = this.db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${table}`).get()?.id ?? 0;
-      return compactScopeIds(maxId, (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>);
+      return compactScopeIds(maxId(table), (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>);
     };
     if (kind === 'prompt') {
       const conditions = this.promptFilterConditions(filters, params);
@@ -851,7 +856,19 @@ export class SessionSearch {
     const where = this.buildFilterClause(scoped, params, alias, false, false);
     if (!where) return undefined;
     const table = kind === 'summary' ? 'session_summaries' : 'observations';
-    return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
+    const projects = scopedProjects(scoped);
+    const onlyProject = projects.length > 0 && where === projectScopeSql(alias, projects, { includeMerged: true }).sql;
+    if (!onlyProject) return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
+
+    // The project and merged-project indexes hold the row id, so a project's ids come from them alone.
+    // `project = … OR merged_into_project = …` can make SQLite read every row of the store, bodies included.
+    // Another filter needs the rows anyway. Looking each one up by id was up to six times slower on macOS's SQLite.
+    const statement = this.db.query(`${['project', 'merged_into_project'].map(column => `
+      SELECT id FROM ${table}
+      WHERE ${column} COLLATE NOCASE IN (SELECT value FROM json_each(?1)) AND id > ?2 AND id <= ?3`).join(' UNION ')} ORDER BY id`);
+    return compactScopeIds(maxId(table), (above, upTo) => streamRows(
+      statement, JSON.stringify(projects), above, upTo,
+    ) as Iterable<{ id: number }>);
   }
 
   /**
@@ -983,15 +1000,7 @@ export class SessionSearch {
       const filterClause = this.buildFilterClause(filters, params, 'o');
       const orderClause = this.buildOrderClause(orderBy, true, 'observations_fts', epoch);
 
-      const sql = `
-        SELECT o.*, o.discovery_tokens
-        FROM observations o
-        JOIN observations_fts ON observations_fts.rowid = o.id
-        WHERE observations_fts MATCH ?
-        ${filterClause ? 'AND ' + filterClause : ''}
-        ${orderClause}
-        LIMIT ? OFFSET ?
-      `;
+      const sql = SessionSearch.ftsPageSql('observations', 'o', filterClause, orderClause, orderBy);
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
@@ -1135,15 +1144,7 @@ export class SessionSearch {
           ? `ORDER BY ${epoch} DESC, s.id DESC`
           : `ORDER BY session_summaries_fts.rank ASC${viewerSearch ? ', s.id DESC' : ''}`;
 
-      const sql = `
-        SELECT s.*, s.discovery_tokens
-        FROM session_summaries s
-        JOIN session_summaries_fts ON session_summaries_fts.rowid = s.id
-        WHERE session_summaries_fts MATCH ?
-        ${filterClause ? 'AND ' + filterClause : ''}
-        ${orderClause}
-        LIMIT ? OFFSET ?
-      `;
+      const sql = SessionSearch.ftsPageSql('session_summaries', 's', filterClause, orderClause, orderBy);
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
@@ -1178,6 +1179,29 @@ export class SessionSearch {
     }
 
     return { rows: this.searchSessionsBySubstring(query, filters, orderBy, limit, offset), widened: false };
+  }
+
+  /**
+   * One page of keyword matches; bind the MATCH query, the filters, then limit and offset.
+   * FTS5 returns rows already in rank order, but a date order is sorted by SQLite, and every
+   * match goes through that sort. Sort ids alone and read the bodies of the page afterwards.
+   */
+  private static ftsPageSql(
+    table: 'observations' | 'session_summaries', alias: string, filterClause: string, orderClause: string,
+    orderBy: SearchOptions['orderBy'],
+  ): string {
+    const page = (columns: string) => `
+      SELECT ${columns}
+      FROM ${table} ${alias}
+      JOIN ${table}_fts ON ${table}_fts.rowid = ${alias}.id
+      WHERE ${table}_fts MATCH ?
+      ${filterClause ? 'AND ' + filterClause : ''}
+      ${orderClause}
+      LIMIT ? OFFSET ?
+    `;
+    const row = `${alias}.*, ${alias}.discovery_tokens`;
+    if (orderBy !== 'date_desc' && orderBy !== 'date_asc') return page(row);
+    return `SELECT ${row} FROM (${page(`${alias}.id`)}) page JOIN ${table} ${alias} ON ${alias}.id = page.id ${orderClause}`;
   }
 
   /** Run FTS independently, merge the two legs by id, then page their union. */
