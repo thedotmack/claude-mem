@@ -824,6 +824,25 @@ const ARTWORK_DONE = `[...document.querySelectorAll('main img')].every((image) =
   // 1.1–1.3s here (2026-11-28, three runs); 30s for a slow CI runner.
 }, 30_000);
 
+(chromeExecutablePath ? it : it.skip)('every top bar link fits at each desktop breakpoint in every language', async () => {
+  await openShell();
+  try {
+    for (const width of [768, 1024, 1280]) {
+      await page!.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      for (const locale of LOCALES) {
+        await page!.evaluate(`window.setLocale(${JSON.stringify(locale)})`);
+        await page!.settle();
+        const clipped = await page!.evaluate(`[...document.querySelectorAll('[data-slot="app-bar"] a[href]')].filter((link) => {
+          const { left, right, width } = link.getBoundingClientRect();
+          return !width || left < 0 || right > document.documentElement.clientWidth;
+        }).map((link) => link.getAttribute('aria-label') || link.textContent.trim())`);
+        expect({ width, locale, clipped }).toEqual({ width, locale, clipped: [] });
+      }
+    }
+    expect(fixtureErrors).toEqual([]);
+  } finally { await closeShell(); }
+}, 30_000);
+
 (chromeExecutablePath ? it : it.skip)('the bar\'s places and Workspace\'s rows are named by their visible words in every language (label in name)', async () => {
   await openShell();
   try {
