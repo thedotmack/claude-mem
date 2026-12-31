@@ -1764,7 +1764,7 @@ async function syncAndBroadcastObservations(
   }
 
   if (handledObservationIds.size > 0) {
-    syncRootAgentsMd({
+    void syncRootAgentsMd({
       dbManager,
       project: context.project,
       projectRoot,

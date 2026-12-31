@@ -3,26 +3,22 @@ import path from 'path';
 import type { DatabaseManager } from '../worker/DatabaseManager.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
-import { parseContextCountValue } from '../../shared/context-count.js';
 import { createTimelineDateFormatters, formatTime, groupByDate } from '../../shared/timeline-formatting.js';
-import { epochMs } from '../../shared/epoch-ms.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
+import { getProjectContextWithRoot, realpathOrSelf } from '../../utils/project-name.js';
+import { readProjectModeId } from '../../utils/project-mode-file.js';
 import { isExcludedFolder, parseFolderListSetting } from '../../utils/claude-md-utils.js';
 import { writeAgentsMd } from '../../utils/agents-md-utils.js';
+import { loadContextConfig } from '../context/ContextConfigLoader.js';
+import { queryObservationsMulti } from '../context/ObservationCompiler.js';
+import type { Observation } from '../context/types.js';
+import { ModeManager } from '../domain/ModeManager.js';
+import { cutBranchScopeToStamped, resolveBranchScope, stampedCommitShas } from '../git/branch-visibility.js';
 import { tableCellText } from '../worker/FormattingService.js';
 import { projectReadKeys } from '../sqlite/project-read-keys.js';
-import { MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { logger } from '../../utils/logger.js';
 
-interface ProjectObservationRow {
-  id: number;
-  title: string | null;
-  subtitle: string | null;
-  narrative: string | null;
-  facts: string | null;
-  type: string;
-  created_at_epoch: number;
-}
+type TimelineRow = Pick<Observation, 'id' | 'title' | 'subtitle' | 'narrative' | 'facts' | 'type' | 'created_at_epoch'>;
 
 const TYPE_ICONS: Record<string, string> = {
   bugfix: '●',
@@ -35,7 +31,7 @@ const TYPE_ICONS: Record<string, string> = {
   prompt: '”',
 };
 
-function estimateTokens(obs: ProjectObservationRow): number {
+function estimateTokens(obs: TimelineRow): number {
   const size = (obs.title?.length || 0) +
     (obs.subtitle?.length || 0) +
     (obs.narrative?.length || 0) +
@@ -43,35 +39,12 @@ function estimateTokens(obs: ProjectObservationRow): number {
   return Math.ceil(size / 4);
 }
 
-function queryLatestProjectObservations(
-  dbManager: DatabaseManager,
-  project: string,
-  limit: number,
-): ProjectObservationRow[] {
-  const db = dbManager.getSessionStore().db;
-  const keys = projectReadKeys(db, [project]);
-  if (keys.length === 0 || limit <= 0) return [];
-
-  const placeholders = keys.map(() => '?').join(', ');
-  const sql = `
-    SELECT id, title, subtitle, narrative, facts, type, created_at_epoch
-    FROM observations
-    WHERE project COLLATE NOCASE IN (${placeholders})
-       OR merged_into_project COLLATE NOCASE IN (${placeholders})
-    ORDER BY
-      CASE WHEN created_at_epoch >= ${MILLIS_EPOCH_FLOOR} THEN created_at_epoch ELSE created_at_epoch * 1000 END DESC,
-      id DESC
-    LIMIT ?
-  `;
-  return db.prepare(sql).all(...keys, ...keys, limit) as ProjectObservationRow[];
-}
-
 /** Formats recent saved observations into a compact markdown timeline for AGENTS.md. */
-export function renderProjectAgentsMarkdown(rows: ProjectObservationRow[]): string {
+export function renderProjectAgentsMarkdown(rows: TimelineRow[]): string {
   if (rows.length === 0) return '';
 
   const { formatDate } = createTimelineDateFormatters();
-  const byDate = groupByDate(rows, row => epochMs(row.created_at_epoch), {
+  const byDate = groupByDate(rows, row => row.created_at_epoch, {
     order: 'desc',
     formatDate: date => formatDate(date),
   });
@@ -81,7 +54,7 @@ export function renderProjectAgentsMarkdown(rows: ProjectObservationRow[]): stri
     lines.push(`### ${day}`, '', '| ID | Time | T | Title | Read |', '|----|------|---|-------|------|');
     let lastTime = '';
     for (const row of dayRows) {
-      const time = formatTime(epochMs(row.created_at_epoch));
+      const time = formatTime(row.created_at_epoch);
       const timeDisplay = time === lastTime ? '"' : time;
       lastTime = time;
       const icon = TYPE_ICONS[row.type] || '•';
@@ -94,25 +67,19 @@ export function renderProjectAgentsMarkdown(rows: ProjectObservationRow[]): stri
   return lines.join('\n').trim();
 }
 
-/** Resolves the most recent existing checkout path recorded for a project. */
-export function resolveLatestProjectCwd(dbManager: DatabaseManager, project: string): string | undefined {
-  try {
-    const db = dbManager.getSessionStore().db;
-    const keys = projectReadKeys(db, [project]);
-    if (keys.length === 0) return undefined;
-    const placeholders = keys.map(() => '?').join(', ');
-    const row = db.prepare(`
-      SELECT cwd FROM sdk_sessions
-      WHERE project COLLATE NOCASE IN (${placeholders})
-        AND cwd IS NOT NULL AND TRIM(cwd) != ''
-      ORDER BY started_at_epoch DESC, id DESC
-      LIMIT 1
-    `).get(...keys) as { cwd: string } | null;
-    const cwd = row?.cwd?.trim();
-    return cwd && existsSync(cwd) ? cwd : undefined;
-  } catch {
-    return undefined;
-  }
+/** The folder the project's most recent session ran in; it may be a subfolder of the checkout. */
+function latestProjectCwd(dbManager: DatabaseManager, project: string): string | undefined {
+  const db = dbManager.getSessionStore().db;
+  const keys = projectReadKeys(db, [project]);
+  if (keys.length === 0) return undefined;
+  const row = db.prepare(`
+    SELECT cwd FROM sdk_sessions
+    WHERE project COLLATE NOCASE IN (${keys.map(() => '?').join(', ')})
+      AND cwd IS NOT NULL AND TRIM(cwd) != ''
+    ORDER BY started_at_epoch DESC, id DESC
+    LIMIT 1
+  `).get(...keys) as { cwd: string } | null;
+  return row?.cwd.trim();
 }
 
 function touchesRootAgentsMd(filePaths: readonly string[], projectRoot: string): boolean {
@@ -121,7 +88,8 @@ function touchesRootAgentsMd(filePaths: readonly string[], projectRoot: string):
   return filePaths.some(filePath => {
     if (!filePath) return false;
     const resolved = path.isAbsolute(filePath) ? path.resolve(filePath) : path.resolve(resolvedRoot, filePath);
-    if (path.dirname(resolved) !== resolvedRoot) return false;
+    // Git reports the real path of a checkout reached through a symlink.
+    if (realpathOrSelf(path.dirname(resolved)) !== realpathOrSelf(resolvedRoot)) return false;
     const base = path.basename(resolved);
     return caseInsensitive ? base.toLowerCase() === 'agents.md' : base === 'AGENTS.md';
   });
@@ -130,6 +98,7 @@ function touchesRootAgentsMd(filePaths: readonly string[], projectRoot: string):
 export interface SyncRootAgentsMdOptions {
   dbManager: DatabaseManager;
   project: string;
+  /** Any folder of the checkout; the file is written at its git root. */
   projectRoot?: string;
   filePaths?: string[];
   settings?: SettingsDefaults;
@@ -137,33 +106,49 @@ export interface SyncRootAgentsMdOptions {
 }
 
 /**
- * Updates `<projectRoot>/AGENTS.md` from recently saved observations/memories
- * when `CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED` is explicitly `'true'`.
+ * Updates AGENTS.md at the root of a project's git checkout with its recent
+ * memories, when `CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED` is explicitly `'true'`.
+ *
+ * The file is often committed, so it lists only what session start would
+ * inject: private notes, other branches' unmerged work and subagent rows stay
+ * out. Never rejects: the memory is already saved when this runs.
  */
-export function syncRootAgentsMd(options: SyncRootAgentsMdOptions): void {
-  const settings = options.settings ?? SettingsDefaultsManager.loadFromFile(options.settingsPath ?? USER_SETTINGS_PATH);
-  if (settings.CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED !== 'true') return;
-
-  const explicitRoot = options.projectRoot?.trim();
-  const projectRoot = (explicitRoot && existsSync(explicitRoot) ? explicitRoot : undefined)
-    ?? resolveLatestProjectCwd(options.dbManager, options.project);
-  if (!projectRoot || !existsSync(projectRoot)) return;
-  if (isProjectExcluded(projectRoot, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return;
-
-  const excludePaths = parseFolderListSetting(settings, 'CLAUDE_MEM_FOLDER_MD_EXCLUDE');
-  if (excludePaths.length > 0 && isExcludedFolder(projectRoot, excludePaths)) return;
-  if (options.filePaths?.length && touchesRootAgentsMd(options.filePaths, projectRoot)) return;
-
-  const limit = parseContextCountValue(settings.CLAUDE_MEM_CONTEXT_OBSERVATIONS) ?? 50;
-  if (limit === 0) return;
-
-  const rows = queryLatestProjectObservations(options.dbManager, options.project, limit);
-  const markdown = renderProjectAgentsMarkdown(rows);
-  if (!markdown) return;
-
+export async function syncRootAgentsMd(options: SyncRootAgentsMdOptions): Promise<void> {
+  const { dbManager, project } = options;
   try {
-    writeAgentsMd(path.join(projectRoot, 'AGENTS.md'), markdown);
+    const settings = options.settings ?? SettingsDefaultsManager.loadFromFile(options.settingsPath ?? USER_SETTINGS_PATH);
+    if (settings.CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED !== 'true') return;
+
+    const cwd = options.projectRoot?.trim() || latestProjectCwd(dbManager, project);
+    if (!cwd || !existsSync(cwd)) return;
+    const { context, repoRoot } = getProjectContextWithRoot(cwd);
+    if (!repoRoot) return;
+    // A note can name another project than the checkout it was saved from, and
+    // a session can move to another repository. Neither belongs in this file.
+    if (!context.allProjects.some(name => name.toLowerCase() === project.toLowerCase())) return;
+    // Exclusions may spell the folder as the person opened it or as git resolves it.
+    const folders = [cwd, repoRoot];
+    if (folders.some(folder => isProjectExcluded(folder, settings.CLAUDE_MEM_EXCLUDED_PROJECTS))) return;
+    const excludePaths = parseFolderListSetting(settings, 'CLAUDE_MEM_FOLDER_MD_EXCLUDE');
+    if (excludePaths.length > 0 && folders.some(folder => isExcludedFolder(folder, excludePaths))) return;
+    if (options.filePaths?.length && touchesRootAgentsMd(options.filePaths, repoRoot)) return;
+
+    const modes = ModeManager.getInstance();
+    const config = loadContextConfig(modes.resolveMode(readProjectModeId(repoRoot)), [modes.getActiveMode()]);
+    if (config.totalObservationCount === 0) return;
+    const branchScope = config.branchScopedMemory === false ? null : await resolveBranchScope(repoRoot);
+
+    const store = dbManager.getSessionStore();
+    const rows = queryObservationsMulti(
+      store,
+      projectReadKeys(store.db, context.allProjects),
+      config,
+      undefined,
+      cutBranchScopeToStamped(branchScope, () => stampedCommitShas(store.db)),
+    );
+    const markdown = renderProjectAgentsMarkdown(rows);
+    if (markdown) writeAgentsMd(path.join(repoRoot, 'AGENTS.md'), markdown);
   } catch (error) {
-    logger.warn('AGENTS_MD', 'Root AGENTS.md update failed (non-critical)', { projectRoot }, error as Error);
+    logger.warn('AGENTS_MD', 'Root AGENTS.md update failed (non-critical)', { project }, error as Error);
   }
 }

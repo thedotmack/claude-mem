@@ -76,7 +76,7 @@ export function saveMemory(
     // instead of serving it until the debounced re-render. The hook takes the
     // live path until then; the save does not wait for any render.
     emitContextInvalidation({ projects: [result.project] }, 'saveMemory', 'removal', { kinds: ['observation'] });
-    syncRootAgentsMd({
+    void syncRootAgentsMd({
       dbManager,
       project: result.project,
       projectRoot: options?.projectRoot,

@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { execFileSync } from 'child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { DatabaseManager } from '../../../src/services/worker/DatabaseManager.js';
 import { saveMemory } from '../../../src/services/memory/save-memory.js';
 import { syncRootAgentsMd } from '../../../src/services/memory/agents-md-sync.js';
+import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { validateSettings } from '../../../src/services/worker/http/routes/settings-validation.js';
 
@@ -16,6 +18,17 @@ describe('Root AGENTS.md sync from saved memories', () => {
     tempDirs.push(dir);
     return dir;
   }
+
+  function gitProject(root: string, name: string): string {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+    return dir;
+  }
+
+  beforeEach(() => {
+    ModeManager.getInstance().loadMode('code');
+  });
 
   afterEach(() => {
     for (const dir of tempDirs.splice(0, tempDirs.length)) {
@@ -35,8 +48,7 @@ describe('Root AGENTS.md sync from saved memories', () => {
   it('does not write AGENTS.md when CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED is off', () => {
     const root = makeTempDir('agents-md-off-');
     const settingsPath = join(root, 'settings.json');
-    const projectDir = join(root, 'project');
-    mkdirSync(projectDir, { recursive: true });
+    const projectDir = gitProject(root, 'demo-project');
     writeFileSync(settingsPath, JSON.stringify({}), 'utf-8');
 
     const dbManager = new DatabaseManager(join(root, 'test.sqlite'));
@@ -54,11 +66,10 @@ describe('Root AGENTS.md sync from saved memories', () => {
     }
   });
 
-  it('updates root AGENTS.md inside tagged section when enabled via saveMemory and syncRootAgentsMd', () => {
+  it('updates root AGENTS.md inside tagged section when enabled via saveMemory and syncRootAgentsMd', async () => {
     const root = makeTempDir('agents-md-on-');
     const settingsPath = join(root, 'settings.json');
-    const projectDir = join(root, 'project');
-    mkdirSync(projectDir, { recursive: true });
+    const projectDir = gitProject(root, 'demo-project');
     writeFileSync(settingsPath, JSON.stringify({
       CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: 'true',
       CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
@@ -80,6 +91,9 @@ describe('Root AGENTS.md sync from saved memories', () => {
       }, { settingsPath });
 
       expect(saved.success).toBe(true);
+      // The save returns without waiting for the file.
+      const deadline = Date.now() + 5_000;
+      while (!readFileSync(agentsPath, 'utf-8').includes(`#${saved.id}`) && Date.now() < deadline) await Bun.sleep(10);
       expect(existsSync(join(projectDir, 'CLAUDE.md'))).toBe(false);
 
       const content = readFileSync(agentsPath, 'utf-8');
@@ -96,7 +110,7 @@ describe('Root AGENTS.md sync from saved memories', () => {
         text: 'Should be skipped when AGENTS.md itself was touched.',
       }, { projectRoot: projectDir, settingsPath: join(root, 'disabled.json') });
 
-      syncRootAgentsMd({
+      await syncRootAgentsMd({
         dbManager,
         project: 'demo-project',
         projectRoot: projectDir,
@@ -104,6 +118,40 @@ describe('Root AGENTS.md sync from saved memories', () => {
         settingsPath,
       });
       expect(readFileSync(agentsPath, 'utf-8')).toBe(beforeSelf);
+    } finally {
+      dbManager.close();
+    }
+  });
+
+  it('writes only what belongs in a file people commit', async () => {
+    const root = makeTempDir('agents-md-scope-');
+    const enabled = { ...SettingsDefaultsManager.getAllDefaults(), CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: 'true' };
+    const off = { settingsPath: join(root, 'missing.json') };
+    const projectDir = gitProject(root, 'demo-project');
+    const otherDir = gitProject(root, 'other-project');
+    const plainDir = join(root, 'plain', 'demo-project');
+    const subfolder = join(projectDir, 'packages', 'app');
+    mkdirSync(plainDir, { recursive: true });
+    mkdirSync(subfolder, { recursive: true });
+
+    const dbManager = new DatabaseManager(join(root, 'test.sqlite'));
+    try {
+      dbManager.initialize();
+      saveMemory(dbManager, 'demo-project', { title: 'Public note', text: 'Anyone may read this.' }, off);
+      saveMemory(dbManager, 'demo-project', { title: 'Secret plan', text: '<private>Only for me.</private>' }, off);
+
+      // Run from a subfolder: the file lands at the git root, without the private note.
+      await syncRootAgentsMd({ dbManager, project: 'demo-project', projectRoot: subfolder, settings: enabled });
+      expect(existsSync(join(subfolder, 'AGENTS.md'))).toBe(false);
+      const content = readFileSync(join(projectDir, 'AGENTS.md'), 'utf-8');
+      expect(content).toContain('Public note');
+      expect(content).not.toContain('Secret plan');
+
+      // A note for one project, saved from another project's checkout, or from a folder that is no checkout.
+      await syncRootAgentsMd({ dbManager, project: 'demo-project', projectRoot: otherDir, settings: enabled });
+      expect(existsSync(join(otherDir, 'AGENTS.md'))).toBe(false);
+      await syncRootAgentsMd({ dbManager, project: 'demo-project', projectRoot: plainDir, settings: enabled });
+      expect(existsSync(join(plainDir, 'AGENTS.md'))).toBe(false);
     } finally {
       dbManager.close();
     }
