@@ -1022,7 +1022,8 @@ export function resolveDoctorOpenRouterCheckState(
 
   const extraKeys = Object.prototype.hasOwnProperty.call(env, 'CLAUDE_MEM_OPENROUTER_API_KEYS')
     ? trimmedDoctorSetting(env.CLAUDE_MEM_OPENROUTER_API_KEYS)
-    : trimmedDoctorSetting(resolvedSettings.CLAUDE_MEM_OPENROUTER_API_KEYS) || getCred('OPENROUTER_API_KEYS') || '';
+    // Raw, as the worker reads it: a pool saved as a JSON list is an array here.
+    : resolvedSettings.CLAUDE_MEM_OPENROUTER_API_KEYS || getCred('OPENROUTER_API_KEYS') || '';
   const rawKeys = buildKeyPool(apiKey, extraKeys);
   const allowedKeys = keysForEndpoint(apiUrl, rawKeys);
   return {

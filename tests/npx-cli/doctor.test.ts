@@ -1660,6 +1660,12 @@ describe('resolveDoctorOpenRouterCheckState and resolveDoctorOpenAICompatKeys', 
     expect(state).toEqual({ endpointClass: 'custom', hasKey: true, keyWithheld: false });
   });
 
+  it('finds the keys of a pool saved as a JSON list, as the worker does', () => {
+    const settings = { CLAUDE_MEM_OPENROUTER_API_KEY: '', CLAUDE_MEM_OPENROUTER_API_KEYS: ['sk-or-a', 'sk-or-b'] };
+    expect(resolveDoctorOpenRouterCheckState(settings, settings, {}, noCred))
+      .toEqual({ endpointClass: 'openrouter', hasKey: true, keyWithheld: false });
+  });
+
   it('handles non-string CLAUDE_MEM_OPENROUTER_BASE_URL without throwing', () => {
     const state = resolveDoctorOpenRouterCheckState(
       { CLAUDE_MEM_OPENROUTER_BASE_URL: 42 as unknown as string },
