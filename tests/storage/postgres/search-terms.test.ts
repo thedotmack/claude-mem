@@ -2,12 +2,14 @@
 //
 // Pure unit tests for the PostgreSQL keyword search terms behind #3982: a term
 // in a script unicode61/to_tsvector cannot segment matches by literal
-// substring, the contract the server SQLite read has. No database needed.
+// substring, the contract the server SQLite read has. Also which part of a
+// web-search query filters what search by meaning finds. No database needed.
 
 import { describe, expect, it } from 'bun:test';
 import {
   buildSubstringSearchSql,
   searchQueryTerms,
+  websearchFilter,
   type PostgresSearchTerm,
 } from '../../../src/storage/postgres/observations.js';
 
@@ -89,5 +91,36 @@ describe('postgres keyword search terms', () => {
       "(observations.content ILIKE $11 ESCAPE '\\' OR "
       + "observations.content_search @@ websearch_to_tsquery('english', $12))",
     );
+  });
+});
+
+describe('websearchFilter', () => {
+  it.each([
+    ['retry -redis', '-redis'],
+    ['the "header font" on the page', '"header font"'],
+    ['retry -"header font" -redis', '-"header font" -redis'],
+    ['retry -("header font")', '-("header font"'],
+    ['release notes - "header font"', '- "header font"'],
+    ['"header font" or -redis', '"header font" or -redis'],
+    ['notes -tag:redis', '-tag'],
+  ])('keeps the phrases and exclusions of %s', (query, filter) => {
+    expect(websearchFilter(query)).toBe(filter);
+  });
+
+  it.each([
+    'when did we change the retry limit',
+    'did we use redis or postgres',
+    // One side of "or" is satisfied by any row, so the whole query is.
+    'retry or -redis',
+    'did "search by meaning" or bm25 find it',
+    // A flag, a dash between words and an inch mark are not search syntax.
+    'run vitest --watch',
+    'login page - redirect loop',
+    'the 24" monitor -dell',
+    'a -> b "..."',
+    // The text-search parser cannot find 端口 inside 队列端口错配.
+    '"端口"',
+  ])('has nothing to keep in %s', query => {
+    expect(websearchFilter(query)).toBeNull();
   });
 });

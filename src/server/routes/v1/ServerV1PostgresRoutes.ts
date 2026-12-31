@@ -1288,6 +1288,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
             platformSource,
             folderProjects: body.folderProjects ?? null,
             queryEmbedding,
+            wholePrompt: true,
           });
         } catch (error) {
           const err = error instanceof Error ? error : new Error(String(error));
