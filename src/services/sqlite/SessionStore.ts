@@ -7,7 +7,7 @@ import { logger } from '../../utils/logger.js';
 import { historyContentId, isHistoryMemorySessionOf } from '../history-import/content-id.js';
 import type { ProjectKeySource } from '../../utils/project-name.js';
 import type { ProjectExclusionCatalog } from '../../shared/project-list.js';
-import { foldSqliteProjectKey, projectMergeTargets, projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
+import { foldSqliteProjectKey, projectMergeTargets, projectReadKeys, projectScopeSql, projectRowScopeSql, scopedProjects } from './project-read-keys.js';
 import { searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
@@ -5768,7 +5768,9 @@ export class SessionStore {
       }
 
       if (readProjects.length > 0) {
-        const scope = projectScopeSql(rowAlias, readProjects, { includeMerged: includeMergedProject });
+        const scope = includeMergedProject
+          ? projectRowScopeSql(this.db, rowAlias === 'o' ? 'observations' : 'session_summaries', rowAlias, readProjects)
+          : projectScopeSql(rowAlias, readProjects, { includeMerged: false });
         conditions.push(scope.sql);
         params.push(...scope.params);
       }
