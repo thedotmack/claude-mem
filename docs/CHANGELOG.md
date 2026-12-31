@@ -20,6 +20,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **If you opted in to linking your install ID to your cmem.ai account, sign-in now carries that random ID.** It's off by default, and turning telemetry off keeps it off. [What is collected](https://docs.claude-mem.ai/telemetry) (#8581)
 
+### TeamBrain sharing rules follow you to every device
+
+- **Choose once which projects and repositories go to your team, and the choice holds on every computer you use.** Rules saved on one computer by an older version show up as suggestions for you to confirm. Until you do, automatic filing stays paused. (#8596)
+- Copying recent work to the team, from your agent or the terminal, now follows the same rules. (#8596)
+- Ask your agent which integrations worked recently and how many agents synced. (#8595)
+
+### Memories say where they came from
+
+- **Each memory keeps who wrote it, how it was saved and which model produced it, when that's known.** (#8604)
+- When you approve something, the observer saves that as its own memory, with the limits and the reason you gave. (#8611)
+- Large lockfiles, minified files and repeated lines no longer reach the observer. The raw record keeps them. Set `CLAUDE_MEM_SANITIZE_PAYLOADS` to `false` to turn this off. (#8608)
+
+### Private stays private in more places
+
+- **A turn that is wholly private stays off your server and the team server, and `<private>` blocks stay out of watched notes.** In OpenClaw it stays private after the chat is compacted too. (#8622, #8623, #8624, #8633, #8658)
+
+### Faster search and an easier viewer
+
+- **Large histories load faster** in search, the timeline, the viewer and at session start. (#8613, #8614, #8615, #8616, #8617, #8618, #8619, #8620, #8625, #8626, #8628)
+- In the viewer, copy a link to one memory, save a session as Markdown, open a record's session from the timeline and move between rows with the arrow keys. (#8646, #8647, #8648, #8649, #8650, #8651, #8652, #8653, #8654, #8655)
+- Antigravity shows your memories in a panel inside the app. (#8612, #8631)
+
+### New options, all off until you turn them on
+
+- Skip routine steps before the observer runs, retire memories that a newer one replaces, get a reminder before editing a file, keep `AGENTS.md` updated, keep a local copy when you use a server, or use a smaller search index. [Configuration](https://docs.claude-mem.ai/configuration) (#8600, #8601, #8606, #8607, #8608, #8609)
+
 ## [18.4.0] - 2026-12-31
 
 ### Access requests in a group chat reach the right agent
