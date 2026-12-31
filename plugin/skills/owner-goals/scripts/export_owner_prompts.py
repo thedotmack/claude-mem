@@ -4,8 +4,8 @@ Step 1, owner-typed prompts, from the transcripts' own labels:
   Claude Code ($CLAUDE_CONFIG_DIR or ~/.claude, projects/*/*.jsonl): user messages with origin.kind == "human", entrypoint cli or
     claude-desktop, not sidechain, not meta. Agent-launched runs (claude -p, SDK, subagents, observers) never
     carry origin "human".
-  Codex ($CODEX_HOME or ~/.codex, sessions/*/*/*/*.jsonl): user messages from interactive sessions only. codex_exec runs and spawned
-    subagents (whose source is an object) are agent-launched and skipped.
+  Codex ($CODEX_HOME or ~/.codex, sessions/*/*/*/*.jsonl and archived_sessions/*.jsonl): user messages from interactive sessions only.
+    codex_exec runs and spawned subagents (whose source is an object) are agent-launched and skipped.
 
 Step 2, provenance: a prompt counts as agent-written when its opening text appears earlier in agent-authored
 text (Claude Code assistant text and tool inputs, including subagent transcripts; Codex assistant messages and
@@ -80,8 +80,9 @@ def iso_to_epoch(timestamp):
 
 # Claude Code keeps transcripts under CLAUDE_CONFIG_DIR when it is set, like claude-mem's own paths.ts.
 CLAUDE_PROJECTS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
-# Codex does the same with CODEX_HOME.
-CODEX_SESSION_FILES = os.path.join(glob.escape(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")), "sessions", "*", "*", "*", "*.jsonl")
+# Codex does the same with CODEX_HOME. Archiving a session moves its file into the flat archived_sessions folder.
+CODEX_SESSION_FILES = [os.path.join(glob.escape(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")), *folders, "*.jsonl")
+                       for folders in (("sessions", "*", "*", "*"), ("archived_sessions",))]
 
 
 def text_of(content, text_types):
@@ -120,6 +121,10 @@ def recent_files(pattern, cutoff_seconds):
     return [path for path in glob.glob(os.path.expanduser(pattern)) if os.path.getmtime(path) >= cutoff_seconds]
 
 
+def recent_codex_files(cutoff_seconds):
+    return [path for pattern in CODEX_SESSION_FILES for path in recent_files(pattern, cutoff_seconds)]
+
+
 def read_owner_typed_prompts(cutoff_seconds):
     """(epoch, tool, project, session, text) for every prompt the transcripts label as typed by a person."""
     prompts, seen_keys = [], set()
@@ -145,7 +150,7 @@ def read_owner_typed_prompts(cutoff_seconds):
             seen_keys.add(dedupe_key)
             prompts.append((iso_to_epoch(timestamp), "claude", project_folder, record.get("sessionId", ""), text, record.get("cwd") or ""))
 
-    for session_path in recent_files(CODEX_SESSION_FILES, cutoff_seconds):
+    for session_path in recent_codex_files(cutoff_seconds):
         with open(session_path, encoding="utf-8", errors="ignore") as session_file:
             try:
                 meta = json.loads(session_file.readline()).get("payload", {})
@@ -216,7 +221,7 @@ def read_agent_authored_text(cutoff_seconds):
                     add_json_strings(record["timestamp"], pieces[-1])
             if pieces:
                 chunks.append((iso_to_epoch(record["timestamp"]), normalize(" ".join(pieces))))
-    for path in recent_files(CODEX_SESSION_FILES, cutoff_seconds):
+    for path in recent_codex_files(cutoff_seconds):
         for line in open(path, encoding="utf-8", errors="ignore"):
             try:
                 record = json.loads(line)
