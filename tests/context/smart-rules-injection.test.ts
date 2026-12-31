@@ -307,6 +307,15 @@ describe('checkout and file selection', () => {
     expect(ids('「please edit src/ui/card.tsx today」')).toEqual(['ui']);
   });
 
+  it('still finds each path when CJK brackets hold prose or several paths', () => {
+    for (const prompt of ['「edit src/ui/card.tsx」', '（see src/ui/card.tsx）', "（don't touch src/ui/card.tsx）", '「修正 src/ui/card.tsx:12」']) {
+      expect(ids(prompt), prompt).toEqual(['ui']);
+    }
+    for (const prompt of ['（src/ui/card.tsx, docs/guide.md）', '（src/ui/card.tsx、docs/guide.md）', '「src/ui/card.tsx:12 と docs/guide.md」', '【src/ui/card.tsx docs/guide.md】']) {
+      expect(ids(prompt).sort(), prompt).toEqual(['docs', 'ui']);
+    }
+  });
+
   it('matches one Unicode character per ? in prompt and tool paths', () => {
     const glyph = makeRule({ ...ui, ruleId: 'glyph', when: 'files: glyphs/?.svg', then: 'Check glyph widths.' });
     const pair = makeRule({ ...ui, ruleId: 'pair', when: 'files: glyphs/??.svg', then: 'Check pair kerning.' });

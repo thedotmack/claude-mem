@@ -63,12 +63,16 @@ const promptTokens = new RegExp(`${quotedPath.source}|(?:${pathChar.source}|${gr
 const cjkPairs = ['「」', '『』', '｢｣', '（）', '［］', '【】'];
 const paired = cjkPairs.map(([open, close]) => `${open}[^${cjkPairs.join('')}\\n]+${close}`).join('|');
 const cjkBrackets = new RegExp(String.raw`(?<![/\\])(?:${paired})(?![/\\]|\.[\p{L}\p{N}_])`, 'gu');
+const maybeProse = /^[^/\\]*\s|\.[\p{L}\p{N}_]+(?::[\d:-]+)?[\s,，、;；]/u;
 
 function quoteBracketedPaths(prompt: string): string {
   return prompt.replace(cjkBrackets, (pair) => {
     const value = pair.slice(1, -1).trim();
     // Leave whole sentences for the ordinary word scan.
-    return /^\S*[/\\]|\.[^./\\\s]+$/.test(value) ? `“${value}”` : pair;
+    if (!/^\S*[/\\]|\.[^./\\\s]+$/.test(value)) return pair;
+    // A word before the path (（see src/a.ts）) or a second path (（src/a.ts, docs/b.md）)
+    // may be prose, so scan the words as well as the whole value.
+    return maybeProse.test(value) ? `“${value}” ${value} ` : `“${value}”`;
   });
 }
 
