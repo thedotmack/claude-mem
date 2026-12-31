@@ -139,6 +139,33 @@ function pathIncludes(path: string, text: string): boolean {
   return path.toLowerCase().includes(text) || foldCase(path).includes(foldCase(text));
 }
 
+// `*.ts` and `src/**/*.{ts,tsx}` in place of part of a path. As with a plain
+// filter, the pattern may start at any directory; it ends where the path ends.
+// Brackets stay literal: `app/[id]/*.tsx` names a folder.
+function globPattern(glob: string): RegExp {
+  let braces = 0;
+  const source = glob.replace(/^\.?\//, '').replace(/\*\*\/|\*\*|[*?{},]|[.+^$()|[\]\\]/g, token => {
+    if (token === '**/') return '(?:.*/)?';
+    if (token === '**') return '.*';
+    if (token === '*') return '[^/]*';
+    if (token === '?') return '[^/]';
+    if (token === '{' && ++braces) return '(?:';
+    if (token === '}' && braces) { braces--; return ')'; }
+    if (token === ',') return braces ? '|' : ',';
+    return `\\${token}`;
+  });
+  return new RegExp(`(?:^|/)${source}${')'.repeat(braces)}$`, 'u');
+}
+
+function globFilter(filePattern: string): (relPath: string) => boolean {
+  const glob = filePattern.toLowerCase().replaceAll('\\', '/');
+  const [stored, folded] = [globPattern(glob), globPattern(foldCase(glob))];
+  return relPath => {
+    const path = relPath.replaceAll('\\', '/');
+    return stored.test(path.toLowerCase()) || folded.test(foldCase(path));
+  };
+}
+
 export async function searchCodebase(
   rootDir: string,
   query: string,
@@ -171,11 +198,12 @@ export async function searchCodebase(
   // Retain paths for the whole walk, but keep only one bounded batch of source
   // text. Language groups preserve the native parser's existing tie order.
   const pathsByLanguage = new Map<string, string[]>();
+  const matchesGlob = options.filePattern?.includes("*") ? globFilter(options.filePattern) : undefined;
   const pattern = options.filePattern?.toLowerCase();
   const portablePattern = pattern?.replaceAll("\\", "/") ?? "";
   for await (const filePath of walkDir(rootDir, rootDir, 20)) {
     const relPath = relative(rootDir, filePath);
-    if (pattern && !pathIncludes(relPath, pattern)
+    if (matchesGlob ? !matchesGlob(relPath) : pattern && !pathIncludes(relPath, pattern)
       && !pathIncludes(relPath.replaceAll("\\", "/"), portablePattern)) continue;
     const group = options.skipSymbolExtraction ? "" : detectLanguage(relPath);
     if (!pathsByLanguage.has(group)) pathsByLanguage.set(group, []);
