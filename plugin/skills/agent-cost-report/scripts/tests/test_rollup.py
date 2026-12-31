@@ -314,6 +314,26 @@ class Rollup(Fixture):
         li = {x["session_ids"][0]: x for x in r["line_items"]}
         self.assertEqual((li["m1"]["cost_status"], li["m2"]["cost_status"]), ("estimated", "extrapolated"))
 
+    def test_average_cost_leaves_out_finished_items_without_a_known_cost(self):
+        def finish_m4(rows):
+            r, _, _ = self.build(rows=rows)
+            wid = next(x["work_item_id"] for x in r["line_items"] if x["session_ids"] == ["m4"])
+            labels.apply_review(r["line_items"], [dict(work_item_id=wid, category="Investigation", reviewed_by="Alex", status="completed")], "t")
+            rollup.aggregate(r)
+            t = r["totals"]
+            return {x["session_ids"][0]: x["attributed_usd"] for x in r["line_items"]}, (t["finished_outcomes"], t["priced_outcomes"], t["cost_per_completed_outcome"]), render.hero(r)
+        cs1 = row("cs1", ms(0, 9.3), **CS4); unpriced = dict(model="test/no-output", **CS4)
+        usd, totals, hero = finish_m4([cs1, row("cs4", ms(1, 12.4), **unpriced)])
+        self.assertEqual((usd["m1"], usd["m4"]), (1.5, 0.0))
+        self.assertEqual(totals, (3, 2, round((usd["m1"] + usd["m2"]) / 2, 2)))       # m4 ran on a model without a price
+        self.assertIn(f"about <b>${totals[2]:.2f} each</b> (2 of 3 with a known cost)", hero)
+        usd, totals, hero = finish_m4([cs1, row("cs4", ms(1, 12.3), **CS4), row("cs4", ms(1, 12.4), **unpriced)])
+        self.assertEqual(totals, (3, 3, round((1.5 + 1.5 + usd["m2"]) / 3, 2)))       # one unpriced call in a priced session
+        self.assertNotIn("known cost", hero)
+        _, totals, hero = finish_m4([])                                               # no transcript, no ratio: every cost is unknown
+        self.assertEqual(totals, (3, 0, None))
+        self.assertIn("<b>3 things finished</b>, cost unmeasured<", hero)
+
     def test_project_scope_matches_literal_worktree_prefixes(self):
         import sqlite3
         names = ["api_v2%", "api_v2%/fix", "apixv2%/fix", "api_v2extra/fix", "API_v2%/fix"]
