@@ -102,6 +102,16 @@ describe('memory supersession with SQLite', () => {
     expect(changes).toEqual([expect.objectContaining({ scope: { projects: [batch.project] }, kind: 'removal' })]);
   });
 
+  it('accepts a threshold written as a plain number in settings.json', async () => {
+    const scoreBinary = mock(async () => ({ [old]: 0.85, [weak]: 0.849 }));
+    await supersedeMemories(
+      store, fresh, { ...enabled, CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD: 0.85 as unknown as string }, { scoreBinary },
+    );
+    expect(warn).not.toHaveBeenCalled();
+    expect(store.getObservationById(old)?.superseded_by).toBe(fresh.observationIds[0]);
+    expect(store.getObservationById(weak)?.superseded_by).toBeNull();
+  });
+
   it('keeps a decision that was recorded again while its score was pending', async () => {
     const scoreBinary = mock(async () => {
       const again = store.storeObservations('memory', batch.project, [{ ...observation, title: 'Cache uses Memcached' }], null);

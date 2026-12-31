@@ -73,7 +73,7 @@ export async function supersedeMemories(
   try {
     config ??= SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     if (config.CLAUDE_MEM_MEMORY_SUPERSEDE !== 'true') return;
-    const threshold = Number(config.CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD?.trim() || '0.75');
+    const threshold = Number(String(config.CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD ?? '').trim() || '0.75');
     const limit = Number(config.CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES ?? 5);
     if (!(threshold >= 0 && threshold <= 1) || !Number.isSafeInteger(limit) || limit <= 0) return;
     const scorer = provider === undefined ? decisionProviderFromSettings(config) : provider;
