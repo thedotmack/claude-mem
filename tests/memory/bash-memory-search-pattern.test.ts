@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { memorySearchLookup } from '../../src/cli/handlers/memory-search.js';
+import { shellReads } from '../../src/cli/read-command.js';
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -112,5 +113,71 @@ describe('Bash memory lookup uses the native search pattern', () => {
   it('leaves a search outside configured memory roots alone', () => {
     expect(memorySearchLookup({ sessionId: 'pattern-fixture', cwd: '/project', toolName: 'Bash',
       toolInput: { command: "rg --glob '*.md' timeout /project/src" } }, ['/notes'])).toBeNull();
+  });
+
+  it('preserves Windows backslash paths in shellReads while keeping regex escapes intact', () => {
+    const fakeHome = path.join('C:', 'Users', 'alice');
+    expect(shellReads(String.raw`rg 'build cache' C:\Users\alice\notes`, fakeHome, 'win32'))
+      .toEqual([{ files: ['C:/Users/alice/notes'], pattern: 'build cache' }]);
+    expect(shellReads(String.raw`rg '\d+ timeout' C:\Users\alice\notes`, fakeHome, 'win32'))
+      .toEqual([{ files: ['C:/Users/alice/notes'], pattern: String.raw`\d+ timeout` }]);
+    expect(shellReads(String.raw`rg "\btimeout\b" "C:\Users\alice\my notes\feedback.md"`, fakeHome, 'win32'))
+      .toEqual([{ files: ['C:/Users/alice/my notes/feedback.md'], pattern: String.raw`\btimeout\b` }]);
+    expect(shellReads(String.raw`rg timeout \\server\share\notes`, fakeHome, 'win32'))
+      .toEqual([{ files: ['//server/share/notes'], pattern: 'timeout' }]);
+    expect(shellReads(String.raw`rg timeout ~\.codex\memories`, fakeHome, 'win32'))
+      .toEqual([{ files: [path.join(fakeHome, '.codex', 'memories')], pattern: 'timeout' }]);
+    expect(shellReads(String.raw`rg timeout ..\notes\feedback.md && grep timeout .\notes\a.md`, fakeHome, 'win32'))
+      .toEqual([
+        { files: ['../notes/feedback.md'], pattern: 'timeout' },
+        { files: ['./notes/a.md'], pattern: 'timeout' },
+      ]);
+    expect(shellReads(String.raw`head -n 20 notes\feedback.md && tail -n 5 C:\notes\a.md && bat notes\b.md`, fakeHome, 'win32'))
+      .toEqual([
+        { files: ['notes/feedback.md'], pattern: undefined },
+        { files: ['C:/notes/a.md'], pattern: undefined },
+        { files: ['notes/b.md'], pattern: undefined },
+      ]);
+    expect(shellReads(String.raw`sed -n '1,10p' C:\notes\feedback.md`, fakeHome, 'win32'))
+      .toEqual([{ files: ['C:/notes/feedback.md'], pattern: undefined }]);
+    expect(shellReads(String.raw`cat my\ notes.md`, fakeHome, 'win32'))
+      .toEqual([{ files: ['my notes.md'], pattern: undefined }]);
+
+    // A double-quoted regex can start like a relative or a network path.
+    for (const [quoted, pattern] of [[String.raw`.\d+ timeout`, String.raw`.\d+ timeout`], [String.raw`\\bfoo\\b`, String.raw`\bfoo\b`]]) {
+      expect(shellReads(`rg "${quoted}" ${String.raw`C:\notes\a.md`}`, fakeHome, 'win32'))
+        .toEqual([{ files: ['C:/notes/a.md'], pattern }]);
+    }
+
+    // POSIX mode must not rewrite backslashes in rg arguments.
+    expect(shellReads(String.raw`rg '\d+ timeout' /notes/feedback.md`, '/home/alice', 'linux'))
+      .toEqual([{ files: ['/notes/feedback.md'], pattern: String.raw`\d+ timeout` }]);
+  });
+
+  it.skipIf(process.platform !== 'win32')('resolves unquoted and double-quoted Windows paths in memorySearchLookup', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cmem-win-path-'));
+    directories.push(root);
+    const notes = path.join(root, 'my notes');
+    mkdirSync(notes);
+    const file = path.join(notes, 'feedback.md');
+    writeFileSync(file, '123 timeout\n');
+
+    expect(memorySearchLookup(
+      { sessionId: 'win-path', cwd: root, toolName: 'Bash', toolInput: { command: `rg '\\d+ timeout' "${file}"` } },
+      [notes],
+    )).toEqual({ query: String.raw`\d+ timeout`, memoryPath: file });
+
+    const plainNotes = path.join(root, 'notes');
+    mkdirSync(plainNotes);
+    const plainFile = path.join(plainNotes, 'feedback.md');
+    writeFileSync(plainFile, 'build cache\n');
+    expect(memorySearchLookup(
+      { sessionId: 'win-path', cwd: root, toolName: 'Bash', toolInput: { command: `rg 'build cache' ${plainNotes}` } },
+      [plainNotes],
+    )).toEqual({ query: 'build cache', memoryPath: plainNotes });
+    expect(memorySearchLookup(
+      { sessionId: 'win-path', cwd: root, toolName: 'Bash', toolInput: { command: `head -n 10 ${plainFile}` } },
+      [plainNotes],
+    )).toEqual({ query: 'feedback', memoryPath: plainFile });
   });
 });

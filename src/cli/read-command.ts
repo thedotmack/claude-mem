@@ -120,40 +120,65 @@ function splitSegments(tokens: ParsedToken[]): (string[] | string)[] {
   return segments;
 }
 
-// Codex runs PowerShell on Windows, where a quoted '~/x' path still resolves
-// to the home directory, so only POSIX shells keep a quoted or escaped tilde literal.
-const QUOTED_TILDE_IS_LITERAL = process.platform !== 'win32';
-
 // PowerShell aliases Get-Content as `gc`, `type` and `cat`. Elsewhere `type` only
 // describes a command and `gc` is not a reader, so the aliases count on Windows alone.
-const GET_CONTENT = process.platform === 'win32' ? /^(?:get-content|gc|type)$/i : /^get-content$/i;
-const BACKSLASH_PATH_READER = process.platform === 'win32' ? /\s*(?:get-content|gc|type|cat|cd|set-location)\s/iy : /\s*(?:get-content|set-location)\s/iy;
+const GET_CONTENT_WIN32 = /^(?:get-content|gc|type)$/i;
+const GET_CONTENT_POSIX = /^get-content$/i;
+const BACKSLASH_PATH_READER_WIN32 = /\s*(?:get-content|gc|type|cat|head|tail|less|more|bat|view|nl|tac|cd|set-location)\s/iy;
+const BACKSLASH_PATH_READER_POSIX = /\s*(?:get-content|set-location)\s/iy;
+// `.\d+` and `\\bword` are regexes, so `.\` needs a longer name and `\\` a server and a share.
+const WINDOWS_PATH_TOKEN_PREFIX = /^(?:[A-Za-z]:\\|\\\\[^\\\s'"]+\\[^\\\s'"]|~\\|\.\.?\\[\w.-]{2})/;
 
-function startsBackslashPathReader(command: string, index: number): boolean {
-  BACKSLASH_PATH_READER.lastIndex = index;
-  return BACKSLASH_PATH_READER.test(command);
+function startsBackslashPathReader(command: string, index: number, isWindows: boolean): boolean {
+  const pattern = isWindows ? BACKSLASH_PATH_READER_WIN32 : BACKSLASH_PATH_READER_POSIX;
+  pattern.lastIndex = index;
+  return pattern.test(command);
+}
+
+function isWindowsPathStart(command: string, index: number): boolean {
+  return WINDOWS_PATH_TOKEN_PREFIX.test(command.slice(index));
 }
 
 // Handle syntax that depends on quoting and adjacency before shell-quote
 // removes that information. Literal argv arrays bypass this step.
-function prepareShellCommand(command: string, homeDirectory: string): string {
+function prepareShellCommand(
+  command: string,
+  homeDirectory: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const isWindows = platform === 'win32';
+  // Codex runs PowerShell on Windows, where a quoted '~/x' path still resolves
+  // to the home directory, so only POSIX shells keep a quoted or escaped tilde literal.
+  const quotedTildeIsLiteral = !isWindows;
   let result = '';
   let quoting: "'" | '"' | undefined;
   let wordStart = true;
-  let backslashPaths = startsBackslashPathReader(command, 0);
+  let backslashPaths = startsBackslashPathReader(command, 0, isWindows);
+  let windowsPathToken = false;
   for (let index = 0; index < command.length; index++) {
     const char = command[index];
+    // On Windows, search/filter commands like `rg`/`grep` can take regexes with
+    // backslashes (`\d`, `\b`) alongside Windows paths (`C:\...`, `~\...`, `.\...`).
+    // Normalize backslashes for explicit path tokens without touching regex escapes.
+    if (isWindows && quoting !== "'" && wordStart && isWindowsPathStart(command, index)) {
+      windowsPathToken = true;
+    }
     // PowerShell uses backslashes as separators, while shell-quote would
     // consume them as POSIX escapes. Git Bash on Windows still escapes spaces
     // and quotes with one (`cat my\ notes.md`), so those stay escapes.
-    if (char === '\\' && backslashPaths && !/[\s'"]/.test(command[index + 1] ?? '')) {
+    if (
+      char === '\\'
+      && (backslashPaths || (windowsPathToken && quoting !== "'"))
+      && !/[\s'"]/.test(command[index + 1] ?? '')
+    ) {
       result += '/';
       wordStart = false;
       continue;
     }
     // Each command decides for itself; the & in `2>&1` does not start one.
     if (!quoting && /[|&;(]/.test(char) && command[index - 1] !== '>') {
-      backslashPaths = startsBackslashPathReader(command, index + 1);
+      backslashPaths = startsBackslashPathReader(command, index + 1, isWindows);
+      windowsPathToken = false;
     }
     if (char === '\\' && quoting !== "'") {
       if (command[index + 1] === '\n') { index++; continue; }
@@ -162,8 +187,15 @@ function prepareShellCommand(command: string, homeDirectory: string): string {
       continue;
     }
     if (char === "'" || char === '"') {
-      if (quoting === char) quoting = undefined;
-      else if (quoting === undefined) quoting = char;
+      if (quoting === char) {
+        quoting = undefined;
+        windowsPathToken = false;
+      } else if (quoting === undefined) {
+        quoting = char;
+        if (isWindows && char === '"' && wordStart && isWindowsPathStart(command, index + 1)) {
+          windowsPathToken = true;
+        }
+      }
       result += char;
       wordStart = false;
       continue;
@@ -181,7 +213,7 @@ function prepareShellCommand(command: string, homeDirectory: string): string {
         continue;
       }
     }
-    if (QUOTED_TILDE_IS_LITERAL && !quoting && wordStart && char === '~') {
+    if (quotedTildeIsLiteral && !quoting && wordStart && char === '~') {
       // Line continuations disappear before the shell identifies a tilde
       // prefix. Look at the next logical character without altering quoted text.
       let next = index + 1;
@@ -193,14 +225,20 @@ function prepareShellCommand(command: string, homeDirectory: string): string {
       }
     }
     result += char;
-    wordStart = !quoting && /[\s|&;()<>]/.test(char);
+    const endedWord = !quoting && /[\s|&;()<>]/.test(char);
+    if (endedWord) windowsPathToken = false;
+    wordStart = endedWord;
   }
   return result;
 }
 
-function normalizeCommand(command: unknown, homeDirectory: string): string | null {
+function normalizeCommand(
+  command: unknown,
+  homeDirectory: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
   if (typeof command === 'string') {
-    return prepareShellCommand(command, homeDirectory);
+    return prepareShellCommand(command, homeDirectory, platform);
   }
   if (Array.isArray(command)) {
     const parts = command.filter((part): part is string => typeof part === 'string');
@@ -224,21 +262,32 @@ function isPlusOption(command: string, token: string): boolean {
 // A shell expands `~/` before `cat` sees it, so a command that reads
 // `~/notes/x.md` reads a file under the home directory. Resolving the literal
 // token against cwd would point at `<cwd>/~/notes/x.md`, which never exists.
-export function expandHomeDirectory(candidate: string, homeDirectory: string = homedir()): string {
+export function expandHomeDirectory(
+  candidate: string,
+  homeDirectory: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string {
   if (candidate === '~') return homeDirectory;
-  if (candidate.startsWith('~/')) return path.join(homeDirectory, candidate.slice(2));
+  if (candidate.startsWith('~/') || (platform === 'win32' && candidate.startsWith('~\\'))) {
+    return path.join(homeDirectory, candidate.slice(2));
+  }
   return candidate;
 }
 
 /** Where `cd` leads from a folder of the same line: '' is the one the line starts in, undefined one that only the shell knows. */
-function changeDirectory(from: string | undefined, args: string[], homeDirectory: string): string | undefined {
+function changeDirectory(
+  from: string | undefined,
+  args: string[],
+  homeDirectory: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
   const operands = [...args];
   while (/^-[LPe@]+$/.test(operands[0] ?? '')) operands.shift();
   if (operands[0] === '--') operands.shift();
   const target = operands.length === 0 ? homeDirectory : operands[0];
   // An unset variable parses as ''. `cd -`, a substitution and a wildcard cannot be resolved here either.
   if (operands.length > 1 || !target || target === '-' || /[$`*?]/.test(target)) return undefined;
-  const directory = QUOTED_TILDE_IS_LITERAL ? target : expandHomeDirectory(target, homeDirectory);
+  const directory = platform !== 'win32' ? target : expandHomeDirectory(target, homeDirectory, platform);
   if (path.isAbsolute(directory)) return directory;
   // The shell looks for a plain name in CDPATH first.
   if (from === undefined || (process.env.CDPATH && !/^\.{1,2}(?:\/|$)/.test(directory))) return undefined;
@@ -248,19 +297,28 @@ function changeDirectory(from: string | undefined, args: string[], homeDirectory
 // Only a single filesystem path is predictable. Stack names and other
 // provider-specific parameters leave the working folder unknown, and so does
 // a wildcard (`*`, `?`, `[ab]`) that PowerShell expands unless -LiteralPath is used.
-function setLocation(from: string | undefined, args: string[], homeDirectory: string): string | undefined {
+function setLocation(
+  from: string | undefined,
+  args: string[],
+  homeDirectory: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
   const literal = /^-literalpath$/i.test(args[0] ?? '');
   if (literal || /^-path$/i.test(args[0] ?? '')) args = args.slice(1);
   if (args.length !== 1 || args[0].startsWith('-') || args[0] === '+') return undefined;
   if (!literal && /[*?[]/.test(args[0])) return undefined;
-  return changeDirectory(from, [expandHomeDirectory(args[0], homeDirectory)], homeDirectory);
+  return changeDirectory(from, [expandHomeDirectory(args[0], homeDirectory, platform)], homeDirectory, platform);
 }
 
 /** Words that can stand before a `cd`. Whether that one runs, or how often, is up to the shell. */
 const BEFORE_COMMAND = /^(?:if|elif|then|else|while|until|do|time|command|builtin|[!{])$/;
 
 /** Each command of a line with the folder it runs in: '' is the one the line starts in, undefined one that only the shell knows. */
-function* commandsWithFolders(segments: (string[] | string)[], homeDirectory: string): Generator<[string[], string | undefined]> {
+function* commandsWithFolders(
+  segments: (string[] | string)[],
+  homeDirectory: string,
+  platform: NodeJS.Platform = process.platform,
+): Generator<[string[], string | undefined]> {
   // The commands joined by && and || form a list. It starts in one folder and leaves the shell in another.
   const newList = (folder: string | undefined) => ({ folder, start: folder, end: folder, onlyCd: true, branched: false });
   let list = newList('');
@@ -285,8 +343,8 @@ function* commandsWithFolders(segments: (string[] | string)[], homeDirectory: st
     // So does one in a pipeline.
     if ([segments[index - 1], segments[index + 1]].some(operator => operator === '|' || operator === '|&')) continue;
     if (list.branched) list.folder = undefined;
-    else if (/^set-location$/i.test(segment[0])) list.folder = setLocation(list.folder, segment.slice(1), homeDirectory);
-    else if (segment[0] === 'cd') list.folder = changeDirectory(list.folder, segment.slice(1), homeDirectory);
+    else if (/^set-location$/i.test(segment[0])) list.folder = setLocation(list.folder, segment.slice(1), homeDirectory, platform);
+    else if (segment[0] === 'cd') list.folder = changeDirectory(list.folder, segment.slice(1), homeDirectory, platform);
     else list.folder = undefined;
     // After `make && cd api;` the shell is in api only if make worked.
     list.end = list.onlyCd ? list.folder : undefined;
@@ -295,7 +353,7 @@ function* commandsWithFolders(segments: (string[] | string)[], homeDirectory: st
 
 /** Only accept sed print scripts and a single PowerShell path. In particular
  * sed -i, w/e scripts, and PowerShell output parameters are never readers. */
-function readOperands(command: string, args: string[]): string[] {
+function readOperands(command: string, args: string[], platform: NodeJS.Platform = process.platform): string[] {
   if (command === 'sed') {
     if (args.shift() !== '-n') return [];
     if (args[0] === '-e') args.shift();
@@ -303,7 +361,8 @@ function readOperands(command: string, args: string[]): string[] {
     if (args[0] === '--') return args.slice(1);
     return args.some(arg => arg.startsWith('-')) ? [] : args;
   }
-  if (!GET_CONTENT.test(command)) return [];
+  const getContent = platform === 'win32' ? GET_CONTENT_WIN32 : GET_CONTENT_POSIX;
+  if (!getContent.test(command)) return [];
   const files: string[] = [];
   for (let index = 0; index < args.length; index++) {
     const token = args[index];
@@ -317,8 +376,12 @@ function readOperands(command: string, args: string[]): string[] {
 
 /** Keep the pattern with its own command. Only these positional operands may
  * drive either a native memory search or a local file-history probe. */
-export function shellReads(raw: unknown, homeDirectory = homedir()): { files: string[]; pattern?: string }[] {
-  const command = normalizeCommand(raw, homeDirectory);
+export function shellReads(
+  raw: unknown,
+  homeDirectory = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): { files: string[]; pattern?: string }[] {
+  const command = normalizeCommand(raw, homeDirectory, platform);
   if (!command) return [];
   let tokens: ParsedToken[];
   try {
@@ -327,8 +390,9 @@ export function shellReads(raw: unknown, homeDirectory = homedir()): { files: st
     // An unsupported substitution must never block the hook (#3688).
     return [];
   }
+  const quotedTildeIsLiteral = platform !== 'win32';
   const reads: { files: string[]; pattern?: string }[] = [];
-  for (const [segment, folder] of commandsWithFolders(splitSegments(tokens), homeDirectory)) {
+  for (const [segment, folder] of commandsWithFolders(splitSegments(tokens), homeDirectory, platform)) {
     const name = path.basename(segment[0]);
     const args = segment.slice(1);
     let files: string[] = [];
@@ -348,15 +412,15 @@ export function shellReads(raw: unknown, homeDirectory = homedir()): { files: st
         files.push(token);
       }
     } else {
-      files = readOperands(name, args);
+      files = readOperands(name, args, platform);
     }
-    files = files.filter(file => file && file !== '-').map(file => QUOTED_TILDE_IS_LITERAL
+    files = files.filter(file => file && file !== '-').map(file => quotedTildeIsLiteral
       ? (file.startsWith(homeDirectory) ? path.normalize(file) : file)
-      : expandHomeDirectory(file, homeDirectory));
+      : expandHomeDirectory(file, homeDirectory, platform));
     // `cd api && cat package.json` reads api/package.json, not the package.json next to api.
     if (folder !== '') files = files.flatMap(file => {
       // Use the same Windows separators as paths joined to a known folder.
-      if (path.isAbsolute(file)) return process.platform === 'win32' ? path.normalize(file) : file;
+      if (path.isAbsolute(file)) return platform === 'win32' ? path.normalize(file) : file;
       return folder === undefined ? [] : path.join(folder, file);
     });
     if (files.length) reads.push({ files, pattern });
