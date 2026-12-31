@@ -71,10 +71,12 @@ describe('hook-constants', () => {
       expect(isToolHookDisabledByEnv('summarize', env)).toBe(false);
     });
 
-    it('CLAUDE_MEM_DISABLE_TOOL_HOOKS=1 disables observation and file-context only', () => {
+    it('CLAUDE_MEM_DISABLE_TOOL_HOOKS=1 disables all tool hooks and leaves session hooks on', () => {
       const env = { CLAUDE_MEM_DISABLE_TOOL_HOOKS: '1' };
       expect(isToolHookDisabledByEnv('observation', env)).toBe(true);
       expect(isToolHookDisabledByEnv('file-context', env)).toBe(true);
+      expect(isToolHookDisabledByEnv('pre-tool-guard', env)).toBe(true);
+      expect(isToolHookDisabledByEnv('tool-result-preview', env)).toBe(true);
       expect(isToolHookDisabledByEnv('context', env)).toBe(false);
       expect(isToolHookDisabledByEnv('session-init', env)).toBe(false);
       expect(isToolHookDisabledByEnv('summarize', env)).toBe(false);
