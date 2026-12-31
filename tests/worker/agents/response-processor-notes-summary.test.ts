@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import codeMode from '../../../plugin/modes/code.json';
+import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionManager } from '../../../src/services/worker/SessionManager.js';
 import { processAgentResponse } from '../../../src/services/worker/agents/ResponseProcessor.js';
@@ -29,6 +31,7 @@ describe('notes-only summary replies', () => {
     session.lastGeneratorSource = 'summarize';
     manager.queueSummarize(sid, 'Keep the release notes');
     const messages = manager.getMessageIterator(sid);
+    const modeSpy = spyOn(ModeManager.getInstance(), 'getActiveMode').mockReturnValue(codeMode);
     try {
       expect((await messages.next()).value.type).toBe('summarize');
       const result = await processAgentResponse(
@@ -39,6 +42,7 @@ describe('notes-only summary replies', () => {
       expect(store.getSummaryForSession('notes-memory')?.notes).toBe('Migration requires a backup & review.');
       expect(manager.getTotalQueueDepth()).toBe(0);
     } finally {
+      modeSpy.mockRestore();
       session.abortController.abort();
       await messages.return(undefined);
       manager.removeSessionImmediate(sid);
