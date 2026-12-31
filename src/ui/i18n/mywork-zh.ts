@@ -420,6 +420,7 @@ export const myworkZh: Record<string, string> = {
   'All': '全部',
   'Needs you': '需您处理',
   'Closed': '已关闭',
+  'Still open': '仍未完成',
   'Needs you first': '需处理优先',
   'Newest': '最新优先',
   'Most progress': '进度最高',

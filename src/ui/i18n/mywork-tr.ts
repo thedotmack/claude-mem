@@ -405,6 +405,7 @@ export const myworkTr: Record<string, string> = {
   'All': 'Tümü',
   'Needs you': 'İlginizi bekliyor',
   'Closed': 'Kapalı',
+  'Still open': 'Hâlâ açık',
   'Needs you first': 'İlginizi bekleyenler önce',
   'Newest': 'En yeni',
   'Most progress': 'En çok ilerleyen',
