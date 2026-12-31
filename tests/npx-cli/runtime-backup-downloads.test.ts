@@ -7,6 +7,7 @@ import { join } from 'path';
 import { gzipSync } from 'zlib';
 import {
   assertDownloadCanFinish,
+  bunInstallEnv,
   bunPackageRegistries,
   downloadRuntimeAsset,
   installRuntimeRelease,
@@ -203,6 +204,16 @@ describe("Bun's package through the person's own npm", () => {
     const { calls, probes } = npm({ version: '1.5.0 & calc' });
     await expect(install('bun', reachable({}).download, probes)).rejects.toThrow('No usable version is published');
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("Bun's own install step", () => {
+  it('gets the proxy npm is set to, unless the environment has one', () => {
+    const proxy = 'http://proxy.example:8080/';
+    expect(bunInstallEnv({ PATH: 'p', npm_config_https_proxy: proxy, npm_config_noproxy: 'localhost' }))
+      .toEqual({ PATH: 'p', npm_config_https_proxy: proxy, npm_config_noproxy: 'localhost', HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: 'localhost' });
+    for (const env of [{ npm_config_proxy: proxy }, { npm_config_proxy: proxy, npm_config_https_proxy: '' }]) expect(bunInstallEnv(env)).toMatchObject({ HTTPS_PROXY: proxy, HTTP_PROXY: proxy });
+    for (const env of [{ PATH: 'p' }, { npm_config_https_proxy: proxy, https_proxy: 'http://other.example/' }]) expect(bunInstallEnv(env)).toBe(env);
   });
 });
 
