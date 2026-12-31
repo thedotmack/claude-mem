@@ -60,6 +60,23 @@ describe('search request boundary', () => {
     expect(result.observations.map((o: { title: string }) => o.title)).toEqual(['Fixed the flaky boundary']);
   });
 
+  it('finds a type, concept or category written with capitals or in the singular', async () => {
+    const titles = async (args: Record<string, unknown>) =>
+      (await manager.search({ query: 'flaky', format: 'json', ...args })).observations.map((o: { title: string }) => o.title);
+    for (const args of [
+      { obs_type: 'BugFix' }, { type: 'BugFix' }, { type: 'Decision,Bugfix' }, { concepts: 'Gotcha' },
+      { type: 'observation' }, { type: 'Observations' }, { type: 'observation,session' },
+    ]) expect(await titles(args)).toEqual(['Fixed the flaky boundary']);
+    expect(await titles({ type: 'Session' })).toEqual([]);
+
+    // A custom mode's own spelling still matches.
+    store.storeObservation('boundary-mem', 'boundary-project', {
+      type: 'ADR', title: 'A flaky choice', subtitle: null, facts: [], narrative: '', concepts: ['API'], files_read: [], files_modified: [],
+    }, 1);
+    expect(await titles({ obs_type: 'ADR' })).toEqual(['A flaky choice']);
+    expect(await titles({ concepts: 'API' })).toEqual(['A flaky choice']);
+  });
+
   it('leaves summaries and prompts out of a concepts search, which cannot filter them', async () => {
     ModeManager.getInstance().loadMode('code');
     const sdkId = store.createSDKSession('boundary-content', 'boundary-project', 'prompt');
