@@ -37,8 +37,14 @@ interface StubWorkerState {
   failHealth: boolean;
   failStats: boolean;
   failSearch: boolean;
+  failObservations: boolean;
   failSave: boolean;
   failDelete: boolean;
+  statsHits: number;
+  projectsHits: number;
+  observationQueries: Array<Record<string, unknown>>;
+  summaryQueries: Array<Record<string, unknown>>;
+  sessionQueries: Array<Record<string, unknown>>;
   savedPayloads: Array<Record<string, unknown>>;
   deletedIds: number[];
   searchQueries: Array<Record<string, unknown>>;
@@ -57,8 +63,14 @@ async function withBoardServer(
     failHealth: false,
     failStats: false,
     failSearch: false,
+    failObservations: false,
     failSave: false,
     failDelete: false,
+    statsHits: 0,
+    projectsHits: 0,
+    observationQueries: [],
+    summaryQueries: [],
+    sessionQueries: [],
     savedPayloads: [],
     deletedIds: [],
     searchQueries: [],
@@ -73,6 +85,7 @@ async function withBoardServer(
     res.json({ status: 'ok', version: '18.4.0', ai: { provider: 'gemini' } });
   });
   app.get('/api/stats', (_req, res) => {
+    workerState.statsHits++;
     if (workerState.failStats) {
       res.status(500).json({ error: 'stats query failed' });
       return;
@@ -84,6 +97,7 @@ async function withBoardServer(
     });
   });
   app.get('/api/projects', (_req, res) => {
+    workerState.projectsHits++;
     res.json({ projects: ['demo', 'global'], sources: ['antigravity-cli'], projectsBySource: { 'antigravity-cli': ['demo', 'global'] } });
   });
   app.get('/api/backup/status', (_req, res) => {
@@ -96,7 +110,34 @@ async function withBoardServer(
     }
     res.json({ success: true, snapshot: { name: 'claude-mem-20261231.db', bytes: 204800 } });
   });
-  app.get('/api/observations', (_req, res) => {
+  app.get('/api/observations', (req, res) => {
+    workerState.observationQueries.push(req.query as Record<string, unknown>);
+    if (workerState.failObservations) {
+      res.status(500).json({ error: 'observations query failed' });
+      return;
+    }
+    if (req.query.cursor === 'obs-page-2') {
+      res.json({
+        items: [
+          {
+            id: 41,
+            project: 'demo',
+            platform_source: 'antigravity-cli',
+            type: 'discovery',
+            title: 'Older observation on page 2',
+            subtitle: '',
+            narrative: 'Loaded via keyset cursor pagination.',
+            facts: ['Cursor paging avoids deep OFFSET scans'],
+            concepts: ['pagination'],
+            created_at: '2026-12-30T10:00:00Z',
+            created_at_epoch: 1798624800000,
+          },
+        ],
+        hasMore: false,
+        nextCursor: null,
+      });
+      return;
+    }
     const fifteenFacts = Array.from({ length: 15 }, (_, i) => `Fact #${i + 1}`);
     res.json({
       items: [
@@ -114,10 +155,34 @@ async function withBoardServer(
           created_at_epoch: 1798686000000,
         },
       ],
-      hasMore: false,
+      hasMore: true,
+      nextCursor: 'obs-page-2',
     });
   });
-  app.get('/api/summaries', (_req, res) => {
+  app.get('/api/summaries', (req, res) => {
+    workerState.summaryQueries.push(req.query as Record<string, unknown>);
+    if (req.query.cursor === 'sum-page-2') {
+      res.json({
+        items: [
+          {
+            id: 6,
+            project: 'demo',
+            platform_source: 'antigravity-cli',
+            request: 'Earlier summary',
+            investigated: '',
+            learned: '',
+            completed: 'Page 2 summary',
+            next_steps: '',
+            notes: '',
+            created_at: '2026-12-30T09:00:00Z',
+            created_at_epoch: 1798621200000,
+          },
+        ],
+        hasMore: false,
+        nextCursor: null,
+      });
+      return;
+    }
     res.json({
       items: [
         {
@@ -134,10 +199,31 @@ async function withBoardServer(
           created_at_epoch: 1798686300000,
         },
       ],
-      hasMore: false,
+      hasMore: true,
+      nextCursor: 'sum-page-2',
     });
   });
-  app.get('/api/sessions', (_req, res) => {
+  app.get('/api/sessions', (req, res) => {
+    workerState.sessionQueries.push(req.query as Record<string, unknown>);
+    const offset = Number(req.query.offset) || 0;
+    if (offset >= 2) {
+      res.json({
+        sessions: [
+          {
+            content_session_id: 'sess-3',
+            project: 'demo',
+            platform_source: 'antigravity-cli',
+            custom_title: 'Older auth session',
+            summary_title: null,
+            first_prompt: 'Verify auth pagination',
+            started_at_epoch: 1798620000000,
+            item_count: 3,
+          },
+        ],
+        hasMore: false,
+      });
+      return;
+    }
     res.json({
       sessions: [
         {
@@ -161,7 +247,7 @@ async function withBoardServer(
           item_count: 2,
         },
       ],
-      hasMore: false,
+      hasMore: true,
     });
   });
   app.get('/api/search', (req, res) => {
@@ -170,25 +256,62 @@ async function withBoardServer(
       res.status(500).json({ error: 'search index unavailable' });
       return;
     }
+    const reqLimit = Number(req.query.limit) || 20;
+    const reqOffset = Number(req.query.offset) || 0;
+    const obsType = typeof req.query.obs_type === 'string' ? req.query.obs_type : '';
+    const rows = reqOffset > 0
+      ? [
+          {
+            id: 98,
+            project: 'demo',
+            platform_source: 'antigravity-cli',
+            type: obsType || 'bugfix',
+            title: 'Second page search hit',
+            subtitle: '',
+            narrative: 'Loaded from search offset pagination.',
+            facts: [],
+            concepts: ['auth'],
+            created_at: '2026-12-30T03:10:00Z',
+            created_at_epoch: 1798600200000,
+          },
+        ]
+      : [
+          {
+            id: 99,
+            project: 'demo',
+            platform_source: 'antigravity-cli',
+            type: obsType || 'bugfix',
+            title: 'Fix auth token refresh',
+            subtitle: '',
+            narrative: 'Handled expired refresh tokens.',
+            facts: ['Adds retry guard'],
+            concepts: ['auth'],
+            created_at: '2026-12-31T03:10:00Z',
+            created_at_epoch: 1798686600000,
+          },
+          ...(reqLimit > 1
+            ? [
+                {
+                  id: 98,
+                  project: 'demo',
+                  platform_source: 'antigravity-cli',
+                  type: obsType || 'bugfix',
+                  title: 'Second page search hit',
+                  subtitle: '',
+                  narrative: 'Extra lookahead row for hasMore detection.',
+                  facts: [],
+                  concepts: ['auth'],
+                  created_at: '2026-12-30T03:10:00Z',
+                  created_at_epoch: 1798600200000,
+                },
+              ]
+            : []),
+        ];
     res.json({
-      observations: [
-        {
-          id: 99,
-          project: 'demo',
-          platform_source: 'antigravity-cli',
-          type: 'bugfix',
-          title: 'Fix auth token refresh',
-          subtitle: '',
-          narrative: 'Handled expired refresh tokens.',
-          facts: ['Adds retry guard'],
-          concepts: ['auth'],
-          created_at: '2026-12-31T03:10:00Z',
-          created_at_epoch: 1798686600000,
-        },
-      ],
+      observations: rows,
       sessions: [],
       prompts: [],
-      totalResults: 1,
+      totalResults: rows.length,
     });
   });
   app.post('/api/memory/save', (req, res) => {
@@ -436,19 +559,110 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
         expect(openRes.structuredContent.stats.observations).toBe(2);
         expect(openRes.structuredContent.observations[0].facts).toHaveLength(12);
         expect(openRes.structuredContent.observations[0].factsOmittedCount).toBe(3);
+        expect(openRes.structuredContent.observations[0].concepts).toEqual(['mcp-app', 'antigravity']);
+        expect(openRes.structuredContent.pagination).toEqual({
+          observationsHasMore: true,
+          observationsNextCursor: 'obs-page-2',
+          observationsNextOffset: 1,
+          summariesHasMore: true,
+          summariesNextCursor: 'sum-page-2',
+          summariesNextOffset: 1,
+          sessionsHasMore: true,
+          sessionsNextOffset: 2,
+        });
+        expect(workerState.observationQueries[0].cursor).toBe('');
+        expect(workerState.summaryQueries[0].cursor).toBe('');
 
-        // Search mode routes to /api/search?format=json and filters sessions
+        // Single-section keyset pagination does NOT re-fetch stats/projects
+        const statsHitsBeforePage = workerState.statsHits;
+        const projectsHitsBeforePage = workerState.projectsHits;
+        const obsPage2 = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { section: 'observations', cursor: 'obs-page-2' },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(obsPage2.isError).toBeFalsy();
+        expect(workerState.statsHits).toBe(statsHitsBeforePage);
+        expect(workerState.projectsHits).toBe(projectsHitsBeforePage);
+        expect(obsPage2.structuredContent.section).toBe('observations');
+        expect(obsPage2.structuredContent.observations[0].id).toBe(41);
+        expect(obsPage2.structuredContent.hasMore).toBe(false);
+
+        const sumPage2 = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { section: 'summaries', cursor: 'sum-page-2' },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(sumPage2.isError).toBeFalsy();
+        expect(sumPage2.structuredContent.summaries[0].id).toBe(6);
+        expect(sumPage2.structuredContent.hasMore).toBe(false);
+
+        // Sessions offset pagination preserves raw offset even with query filtering
+        const sesPage2 = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { section: 'sessions', offset: 2, query: 'auth' },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(sesPage2.isError).toBeFalsy();
+        expect(sesPage2.structuredContent.sessions[0].contentSessionId).toBe('sess-3');
+        expect(sesPage2.structuredContent.nextOffset).toBe(3);
+
+        // Page fetch failure returns isError: true with real error message
+        workerState.failObservations = true;
+        const obsPageFail = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { section: 'observations', cursor: 'obs-page-2' },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(obsPageFail.isError).toBe(true);
+        expect(obsPageFail.structuredContent.error).toContain('observations query failed');
+        workerState.failObservations = false;
+
+        // Observation type-only filter routes observations to /api/search?viewer=true&obs_type=... while keeping summaries
+        const typeOnlyRes = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { obsType: 'decision', project: 'demo', limit: 1 },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(typeOnlyRes.isError).toBeFalsy();
+        expect(workerState.searchQueries[0]).toMatchObject({
+          format: 'json',
+          viewer: 'true',
+          type: 'observations',
+          obs_type: 'decision',
+          project: 'demo',
+          limit: '2',
+          offset: '0',
+        });
+        expect(typeOnlyRes.structuredContent.observations).toHaveLength(1);
+        expect(typeOnlyRes.structuredContent.observations[0].id).toBe(99);
+        expect(typeOnlyRes.structuredContent.pagination.observationsHasMore).toBe(true);
+        expect(typeOnlyRes.structuredContent.pagination.observationsNextOffset).toBe(1);
+        expect(typeOnlyRes.structuredContent.summaries).toHaveLength(1);
+
+        // Search mode routes to /api/search?format=json&viewer=true and filters sessions
         const searchRes = (await client.callTool({
           name: 'app_fetch_dashboard',
-          arguments: { query: 'auth', project: 'demo' },
+          arguments: { query: 'auth', project: 'demo', limit: 1 },
         })) as { isError?: boolean; structuredContent: Record<string, any> };
         expect(searchRes.isError).toBeFalsy();
-        expect(workerState.searchQueries).toHaveLength(1);
-        expect(workerState.searchQueries[0].query).toBe('auth');
-        expect(workerState.searchQueries[0].format).toBe('json');
+        expect(workerState.searchQueries[1]).toMatchObject({
+          query: 'auth',
+          format: 'json',
+          viewer: 'true',
+          project: 'demo',
+        });
+        expect(searchRes.structuredContent.observations).toHaveLength(1);
         expect(searchRes.structuredContent.observations[0].id).toBe(99);
+        expect(searchRes.structuredContent.pagination.observationsHasMore).toBe(true);
         expect(searchRes.structuredContent.sessions).toHaveLength(1);
         expect(searchRes.structuredContent.sessions[0].contentSessionId).toBe('sess-1');
+        expect(searchRes.structuredContent.pagination.sessionsNextOffset).toBe(2);
+
+        // Offset pagination under search mode fetches next slice
+        const searchPage2 = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { section: 'observations', query: 'auth', project: 'demo', limit: 1, offset: 1 },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(searchPage2.isError).toBeFalsy();
+        expect(searchPage2.structuredContent.observations[0].id).toBe(98);
+        expect(searchPage2.structuredContent.hasMore).toBe(false);
+        expect(searchPage2.structuredContent.nextOffset).toBe(2);
 
         // Failed search & failed stats surface real errors + isError: true instead of fake 0 / empty
         workerState.failStats = true;

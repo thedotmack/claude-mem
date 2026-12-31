@@ -727,13 +727,18 @@ def unenroll_request(req):
                     current_folders.append(str(Path(folder).expanduser().resolve()))
                 except OSError:
                     continue
-        if target not in current_folders:
+        remaining = [f for f in current_folders if f != target]
+        # An explicitly selected checkout may also be covered by a different
+        # selected parent. Removing its own entry would leave it enrolled while
+        # forget() discards its index and reviewed decisions.
+        if target not in current_folders or any(
+            Path(target).is_relative_to(folder) for folder in remaining
+        ):
             return {
                 "ok": False,
                 "error": "This checkout is covered by a parent folder enrollment. Disable all or update folders in setup.",
             }
 
-        remaining = [f for f in current_folders if f != target]
         stop_watcher()
         if not remaining:
             config_path().unlink(missing_ok=True)

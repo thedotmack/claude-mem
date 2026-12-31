@@ -290,4 +290,177 @@ describe('WireCaptureAssembler', () => {
     feed(assembler, 'anthropic', { model: 'm', messages: [{ role: 'user', content: 'hello' }] }, {}, { text: 'Hi there.' });
     expect(sink.events[eventsBefore]).toEqual(sink.events[0]);
   });
+
+  describe('a turn whose prompt is entirely <private>', () => {
+    const publicTurn = [
+      { role: 'user', content: 'fix the login page' },
+      { role: 'assistant', content: [toolUse('toolu_public', 'cat login.ts')] },
+      { role: 'user', content: [toolResult('toolu_public', 'login source')] },
+      { role: 'assistant', content: 'Fixed.' },
+    ];
+    const privatePrompt = { role: 'user', content: '<private>read the contract</private>' };
+    const privateCall = { role: 'assistant', content: [toolUse('toolu_private', 'cat contract.md')] };
+    const privateResult = { role: 'user', content: [toolResult('toolu_private', 'contract terms')] };
+    const nextPrompt = { role: 'user', content: 'ship it' };
+    const turnEnd = { agentId: 'claude-code', sessionId: 'session-1', turnStartedAt: 0, lastReplyEndedAt: 1 };
+    const body = (...messages: unknown[]) => ({ model: 'm', messages });
+    const start = () => {
+      const sink = recordingSink();
+      return { sink, assembler: new WireCaptureAssembler({ eventSink: sink }) };
+    };
+    const eventsOf = (sink: { events: EmittedEvent[] }) => sink.events.map(({ kind, payload }) => [kind, payload.prompt ?? payload.toolUseId ?? payload.lastAssistantMessage]);
+
+    it('sends its prompt and nothing else; the turns around it are whole', () => {
+      const { sink, assembler } = start();
+      feed(assembler, 'anthropic', body(...publicTurn.slice(0, 3)), {}, { text: 'Fixed.' });
+      assembler.handleTurnEnd(turnEnd);
+      feed(assembler, 'anthropic', body(...publicTurn, privatePrompt, privateCall, privateResult), {}, { text: 'The contract says no.' });
+      assembler.handleTurnEnd(turnEnd);
+      // A turn that ends with no text of its own does not send the private reply either.
+      feed(assembler, 'anthropic', body(...publicTurn, privatePrompt, privateCall, privateResult, { role: 'assistant', content: 'The contract says no.' }, nextPrompt), {}, { text: '' });
+      assembler.handleTurnEnd(turnEnd);
+      expect(eventsOf(sink)).toEqual([
+        ['session_init', 'fix the login page'], ['observation', 'toolu_public'], ['summarize', 'Fixed.'],
+        ['session_init', '<private></private>'],
+        ['session_init', 'ship it'], ['summarize', ''],
+      ]);
+    });
+
+    it('a result that arrives with the next prompt (the user stopped the turn) stays with its own', () => {
+      const { sink, assembler } = start();
+      feed(assembler, 'anthropic', body(privatePrompt));
+      feed(assembler, 'anthropic', body(privatePrompt, privateCall, privateResult, nextPrompt));
+      feed(assembler, 'anthropic', body(privatePrompt, privateCall, privateResult, nextPrompt, { role: 'assistant', content: [toolUse('toolu_next', 'git push')] }, { role: 'user', content: [toolResult('toolu_next', 'pushed')] }));
+      expect(eventsOf(sink)).toEqual([['session_init', '<private></private>'], ['session_init', 'ship it'], ['observation', 'toolu_next']]);
+
+      // And the other way round: a public result that comes with a private prompt is kept.
+      const other = start();
+      feed(other.assembler, 'anthropic', body(publicTurn[0]));
+      feed(other.assembler, 'anthropic', body(...publicTurn.slice(0, 3), privatePrompt));
+      expect(eventsOf(other.sink)).toEqual([['session_init', 'fix the login page'], ['session_init', '<private></private>'], ['observation', 'toolu_public']]);
+    });
+
+    it('Claude Code sends the prompt after a stopped tool in the message with its result: each side keeps its own', () => {
+      const stopped = (id: string, text: string, next: string) => ({ role: 'user', content: [
+        toolResult(id, text), { type: 'text', text: '[Request interrupted by user for tool use]' }, { type: 'text', text: next },
+      ] });
+      const after = [{ role: 'assistant', content: [toolUse('toolu_after', 'ls')] }, { role: 'user', content: [toolResult('toolu_after', 'done')] }];
+      const observed = (...history: unknown[]) => {
+        const { sink, assembler } = start();
+        for (const length of [1, 3, 5]) feed(assembler, 'anthropic', body(...history.slice(0, length)));
+        return sink.events.filter(event => event.kind === 'observation').map(event => event.payload.toolUseId);
+      };
+      expect(observed(privatePrompt, privateCall, stopped('toolu_private', 'contract terms', 'ship it'), ...after)).toEqual(['toolu_after']);
+      expect(observed(...publicTurn.slice(0, 2), stopped('toolu_public', 'login source', privatePrompt.content), ...after)).toEqual(['toolu_public']);
+      // Stopped again before an answer: the newest prompt decides.
+      const stoppedTwice = stopped('toolu_public', 'login source', 'ship it');
+      stoppedTwice.content.push({ type: 'text', text: '[Request interrupted by user]' }, { type: 'text', text: privatePrompt.content });
+      expect(observed(...publicTurn.slice(0, 2), stoppedTwice, ...after)).toEqual(['toolu_public']);
+      // Its own text beside a result is no prompt.
+      const loaded = { role: 'user', content: [toolResult('toolu_private', 'contract terms'), { type: 'text', text: 'Tool loaded.' }] };
+      expect(observed(privatePrompt, privateCall, loaded, ...after)).toEqual([]);
+    });
+
+    it('a result sent without its history stays with the turn before the prompt beside it (Responses previous_response_id)', () => {
+      const { sink, assembler } = start();
+      const say = (text: string) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+      const responses = (input: unknown[], replyFields: Partial<WireReply>) => feed(assembler, 'openai-responses', { model: 'm', input }, {}, replyFields, '/v1/responses');
+      responses([say(privatePrompt.content)], { toolCalls: [{ id: 'call_1', name: 'shell', argsJson: '{}' }] });
+      responses([{ type: 'function_call_output', call_id: 'call_1', output: 'contract terms' }, say('ship it')], { toolCalls: [{ id: 'call_2', name: 'shell', argsJson: '{}' }] });
+      responses([{ type: 'function_call_output', call_id: 'call_2', output: 'shipped' }], {});
+      expect(sink.events.filter(event => event.kind === 'observation').map(event => event.payload.toolUseId)).toEqual(['call_2']);
+    });
+
+    it('stays private when a compaction takes its prompt out of the history, summary included', () => {
+      const { sink, assembler } = start();
+      feed(assembler, 'anthropic', body(privatePrompt), { nativePromptId: 'prompt-1' });
+      feed(assembler, 'anthropic', body(privatePrompt, { role: 'user', content: 'Summarize this conversation.' }), { kind: 'compaction' }, { text: 'Summary: the contract.' });
+      const compacted = { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context. The contract.' };
+      feed(assembler, 'anthropic', body(compacted, privateCall, privateResult), { nativePromptId: 'prompt-1' }, { text: 'The contract says no.' });
+      assembler.handleTurnEnd(turnEnd);
+      // A second compaction finds only the first one's summary.
+      feed(assembler, 'anthropic', body(compacted, privateCall, privateResult, { role: 'user', content: 'Summarize this conversation.' }), { kind: 'compaction' }, { text: 'Summary: the contract again.' });
+      expect(eventsOf(sink)).toEqual([['session_init', '<private></private>']]);
+      feed(assembler, 'anthropic', body(compacted, privateCall, privateResult, { role: 'assistant', content: 'The contract says no.' }, nextPrompt), { nativePromptId: 'prompt-2' }, { text: 'Shipped.' });
+      assembler.handleTurnEnd(turnEnd);
+      // A summary made in the public turn after it still covers the private one.
+      feed(assembler, 'anthropic', body(compacted, { role: 'assistant', content: 'The contract says no.' }, nextPrompt, { role: 'user', content: 'Summarize this conversation.' }), { kind: 'compaction' }, { text: 'Summary: the contract, then shipping.' });
+      expect(eventsOf(sink).slice(1)).toEqual([['session_init', 'ship it'], ['summarize', 'Shipped.']]);
+    });
+
+    it('an older prompt a compaction keeps in front of its summary does not decide for the running turn', () => {
+      const summary = { role: 'user', content: '[CONTEXT COMPACTION] The work so far.' };
+      const observed = (older: string, running: string) => {
+        const { sink, assembler } = start();
+        const history = [{ role: 'user', content: older }, { role: 'assistant', content: 'ok' }];
+        feed(assembler, 'anthropic', body(history[0]));
+        feed(assembler, 'anthropic', body(...history, { role: 'user', content: running }));
+        feed(assembler, 'anthropic', body(...history, summary, privateCall, privateResult));
+        return sink.events.some(event => event.kind === 'observation');
+      };
+      expect(observed(privatePrompt.content, 'ship it')).toBe(true);
+      expect(observed('ship it', privatePrompt.content)).toBe(false);
+    });
+
+    it('Codex keeps its older prompts in front of the summary, and they parse to one message with the next prompt', () => {
+      const say = (text: string) => ({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+      const summary = say('Another language model started to solve this problem and produced a summary of its thinking process. The work so far.');
+      const result = (id: string) => [{ type: 'function_call', call_id: id, name: 'shell', arguments: '{}' }, { type: 'function_call_output', call_id: id, output: id }];
+      const played = (older: string, latest: string, compactedBefore: boolean) => {
+        const { sink, assembler } = start();
+        const send = (turn: string, ...input: unknown[]) => feed(assembler, 'openai-responses', { model: 'm', input }, { agentId: 'codex', nativePromptId: turn }, {}, '/v1/responses');
+        send('turn-1', say(older));
+        if (!compactedBefore) send('turn-2', say(older), { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }, say(latest));
+        // Compacted before the next prompt, or in the middle of its turn.
+        const compacted = compactedBefore ? [say(older), summary, say(latest)] : [say(older), say(latest), summary];
+        send('turn-2', ...compacted);
+        send('turn-2', ...compacted, ...result('call_1'));
+        return eventsOf(sink).slice(1);
+      };
+      for (const compactedBefore of [true, false]) {
+        expect(played('fix the login page', privatePrompt.content, compactedBefore)).toEqual([['session_init', '<private></private>']]);
+        expect(played(privatePrompt.content, 'ship it', compactedBefore)).toEqual([['session_init', 'ship it'], ['observation', 'call_1']]);
+      }
+    });
+
+    it('a compaction that is the first request seen is told by its own history', () => {
+      const summarized = (prompt: string) => {
+        const { sink, assembler } = start();
+        feed(assembler, 'anthropic', body({ role: 'user', content: prompt }, { role: 'assistant', content: 'ok' }, nextPrompt, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'Summarize this conversation.' }), { kind: 'compaction' }, { text: 'Summary.' });
+        return sink.events.length;
+      };
+      expect(summarized(privatePrompt.content)).toBe(0);
+      expect(summarized('fix the login page')).toBe(1);
+    });
+
+    it('covers its subagents and tool runs reported on their own', () => {
+      const { sink, assembler } = start();
+      const report = (callId: string) => assembler.observeToolRun({
+        identity: { agentId: 'claude-code', sessionId: 'session-1', sessionSource: 'header', kind: 'turn', userWords: '', userTurnOrdinal: 1, turnStart: false },
+        callId, toolName: 'Bash', argsText: '{}', resultText: callId,
+      });
+      const subagentWork = (id: string) => body({ role: 'user', content: 'Look into it' }, { role: 'assistant', content: [toolUse(id, 'ls')] }, { role: 'user', content: [toolResult(id, id)] });
+      feed(assembler, 'anthropic', body(privatePrompt));
+      feed(assembler, 'anthropic', subagentWork('toolu_sub_private'), { kind: 'subagent', subagent: 'a1' });
+      feed(assembler, 'anthropic', subagentWork('toolu_child_private'), { kind: 'subagent', subagent: 'a2', sessionId: 'child', parentSessionId: 'session-1' });
+      report('run_private');
+      feed(assembler, 'anthropic', body(privatePrompt, { role: 'assistant', content: 'ok' }, nextPrompt));
+      feed(assembler, 'anthropic', subagentWork('toolu_sub_public'), { kind: 'subagent', subagent: 'a3' });
+      // One that was started in the private turn and is still at work.
+      feed(assembler, 'anthropic', subagentWork('toolu_sub_late'), { kind: 'subagent', subagent: 'a1' });
+      report('run_public');
+      expect(eventsOf(sink)).toEqual([['session_init', '<private></private>'], ['session_init', 'ship it'], ['observation', 'toolu_sub_public'], ['observation', 'run_public']]);
+    });
+
+    it('is told by what the user typed: lines the editor put in front do not count and stay out, words outside the block count', () => {
+      const emitted = (content: string) => {
+        const { sink, assembler } = start();
+        feed(assembler, 'anthropic', body({ role: 'user', content }, privateCall, privateResult));
+        return eventsOf(sink);
+      };
+      expect(emitted('<ide_selection>The user selected: contract terms</ide_selection>\n<private>read the contract</private>')).toEqual([['session_init', '<private></private>']]);
+      const mixed = '<private>the client is Acme</private> list the files';
+      expect(emitted(mixed)).toEqual([['session_init', mixed], ['observation', 'toolu_private']]);
+    });
+  });
 });

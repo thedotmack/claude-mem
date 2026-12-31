@@ -9,6 +9,12 @@ export interface BoardStrings {
   btnBackup: string;
   btnWebViewer: string;
   btnRefresh: string;
+  btnSearch: string;
+  btnClearFilters: string;
+  btnLoadMore: string;
+  loadingMore: string;
+  loadMoreFailed: (msg: string) => string;
+  showingCount: (shown: number, total: number | null) => string;
   statObservations: string;
   statSummaries: string;
   statSessions: string;
@@ -19,7 +25,9 @@ export interface BoardStrings {
   tabSummaries: string;
   tabSessions: string;
   allProjects: string;
+  allTypes: string;
   searchPlaceholder: string;
+  conceptSearchHint: (concept: string) => string;
   loading: string;
   retry: string;
   noDataError: string;
@@ -84,6 +92,13 @@ const EN_STRINGS: BoardStrings = {
   btnBackup: 'Backup',
   btnWebViewer: 'Web Viewer ↗',
   btnRefresh: 'Refresh',
+  btnSearch: 'Search',
+  btnClearFilters: 'Clear',
+  btnLoadMore: 'Load more',
+  loadingMore: 'Loading…',
+  loadMoreFailed: (msg) => `Failed to load more: ${msg}`,
+  showingCount: (shown, total) =>
+    total !== null ? `Showing ${shown} of ${total}` : `Showing ${shown}`,
   statObservations: 'Memories',
   statSummaries: 'Summaries',
   statSessions: 'Sessions',
@@ -94,7 +109,9 @@ const EN_STRINGS: BoardStrings = {
   tabSummaries: 'Summaries',
   tabSessions: 'Recent Sessions',
   allProjects: 'All Projects',
-  searchPlaceholder: 'Search memories, press Enter…',
+  allTypes: 'All Types',
+  searchPlaceholder: 'Search memories…',
+  conceptSearchHint: (concept) => `Search memories tagged "${concept}"`,
   loading: 'Loading Claude-Mem records…',
   retry: 'Retry',
   noDataError: 'No memory data received. Click Refresh to try again.',
@@ -106,7 +123,7 @@ const EN_STRINGS: BoardStrings = {
   summariesErrorTitle: 'Could not load session summaries',
   sessionsErrorTitle: 'Could not load recent sessions',
   emptyObsSearchTitle: 'No matching memories found',
-  emptyObsSearchDesc: 'Try a different keyword or switch the project filter to All Projects.',
+  emptyObsSearchDesc: 'Try a different keyword or reset the project and type filters.',
   emptyObsTitle: 'Memory store is ready',
   emptyObsDesc:
     'Claude-Mem captures project decisions, fixes, and preferences automatically as you work. You can also click "+ Add Memory" to save one manually.',
@@ -159,6 +176,9 @@ const EN_STRINGS: BoardStrings = {
     change: 'Change',
     manual: 'Manual',
     commitment: 'Commitment',
+    security_alert: 'Security Alert',
+    security_note: 'Security Note',
+    sensitive: 'Sensitive',
   },
 };
 
@@ -173,6 +193,13 @@ const ZH_STRINGS: BoardStrings = {
   btnBackup: '快照备份',
   btnWebViewer: '原版网页 ↗',
   btnRefresh: '刷新',
+  btnSearch: '搜索',
+  btnClearFilters: '清除',
+  btnLoadMore: '加载更多',
+  loadingMore: '加载中…',
+  loadMoreFailed: (msg) => `加载更多失败：${msg}`,
+  showingCount: (shown, total) =>
+    total !== null ? `已显示 ${shown} / ${total} 条` : `已显示 ${shown} 条`,
   statObservations: '记忆条目',
   statSummaries: '会话总结',
   statSessions: '已记录会话',
@@ -183,7 +210,9 @@ const ZH_STRINGS: BoardStrings = {
   tabSummaries: '会话总结',
   tabSessions: '最近会话',
   allProjects: '全部项目（全局）',
-  searchPlaceholder: '搜索记忆标题或正文，按回车…',
+  allTypes: '全部类型',
+  searchPlaceholder: '搜索记忆，按回车…',
+  conceptSearchHint: (concept) => `搜索包含「${concept}」的记忆`,
   loading: '正在读取 Claude-Mem 记忆库…',
   retry: '重试',
   noDataError: '未获取到记忆数据，请点击刷新重试。',
@@ -195,7 +224,7 @@ const ZH_STRINGS: BoardStrings = {
   summariesErrorTitle: '会话总结加载失败',
   sessionsErrorTitle: '最近会话加载失败',
   emptyObsSearchTitle: '没有匹配的记忆条目',
-  emptyObsSearchDesc: '试试换个关键词，或将项目筛选切换为「全部项目」。',
+  emptyObsSearchDesc: '试试换个关键词，或重置项目与类型筛选条件。',
   emptyObsTitle: '记忆库已就绪',
   emptyObsDesc:
     '日常会话中，Claude-Mem 会自动提炼你的偏好、项目决策与修复经验；你也可以点击右上角「+ 新增记忆」手动写入一条。',
@@ -245,6 +274,9 @@ const ZH_STRINGS: BoardStrings = {
     change: '变更',
     manual: '手动记忆',
     commitment: '约定',
+    security_alert: '安全告警',
+    security_note: '安全备注',
+    sensitive: '敏感信息',
   },
 };
 

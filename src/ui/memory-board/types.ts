@@ -1,3 +1,5 @@
+export type MemoryBoardSection = 'all' | 'observations' | 'summaries' | 'sessions';
+
 export interface MemoryBoardWorkerStatus {
   online: boolean;
   version: string;
@@ -23,6 +25,17 @@ export interface MemoryBoardDashboardErrors {
   sessions?: string;
   search?: string;
   backupStatus?: string;
+}
+
+export interface MemoryBoardPagination {
+  observationsHasMore: boolean;
+  observationsNextCursor: string | null;
+  observationsNextOffset: number;
+  summariesHasMore: boolean;
+  summariesNextCursor: string | null;
+  summariesNextOffset: number;
+  sessionsHasMore: boolean;
+  sessionsNextOffset: number;
 }
 
 export interface MemoryBoardObservation {
@@ -67,11 +80,23 @@ export interface MemoryBoardSession {
 export interface MemoryBoardDashboardData {
   worker: MemoryBoardWorkerStatus;
   stats: MemoryBoardStats;
+  pagination: MemoryBoardPagination;
   errors: MemoryBoardDashboardErrors;
   projects: string[];
   observations: MemoryBoardObservation[];
   summaries: MemoryBoardSummary[];
   sessions: MemoryBoardSession[];
+}
+
+export interface MemoryBoardPageResult {
+  section: Exclude<MemoryBoardSection, 'all'>;
+  observations?: MemoryBoardObservation[];
+  summaries?: MemoryBoardSummary[];
+  sessions?: MemoryBoardSession[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  nextOffset: number;
+  error?: string;
 }
 
 export interface MemoryBoardAddResult {
