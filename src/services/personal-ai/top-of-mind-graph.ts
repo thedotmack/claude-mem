@@ -8,7 +8,8 @@
  * kept here so the command can load this without the worker's database code;
  * tests/personal-ai/top-of-mind-graph.test.ts holds them equal.
  */
-import { MARK, UNMARK, parts, readChoices, readMe, slug, type Me, type MeEntry, type Menu } from '../../../plugin/ui/personal-ai/core.mjs';
+import { MARK, PEOPLE, UNMARK, parts, readChoices, readMe, slug, type Me, type MeEntry, type Menu } from '../../../plugin/ui/personal-ai/core.mjs';
+import { isTopOfMindDate } from '../top-of-mind/dates.js';
 import type { TopOfMindGraph, TopOfMindGraphNode } from '../top-of-mind/import-graph.js';
 
 export const PERSONAL_AI_GRAPH = 'personal-ai';
@@ -82,12 +83,52 @@ const story = (entry: MeEntry): string | null => entry.lines
   .map(line => words(line.trim().replace(/^[-*] /, '')))
   .filter(Boolean).join('\n').slice(0, MAX_NARRATIVE_CHARS).trim() || null;
 
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** A date as it's written: `2006-04-09`, `April 9, 2006`, `April 9`, `April 2006`, `April` or `2006`. */
+const WRITTEN_DATE = new RegExp(`\\b(?:(\\d{4}-\\d\\d(?:-\\d\\d)?)|(${MONTHS.join('|')})(?: (\\d{1,2})(?:st|nd|rd|th)?\\b)?(?:,? ((?:19|20)\\d\\d))?|((?:19|20)\\d\\d))\\b`, 'g');
+const YEARS = /\b((?:19|20)\d\d) ?(?:to|-|–) ?(?:((?:19|20)\d\d)|now|today)\b/g;
+const two = (n: number): string => String(n).padStart(2, '0');
+
+/**
+ * When an entry came up, as top of mind takes it: `2006-04-09`, `2006-04` or
+ * `2006`. A dated line says it before its colon ("April 9, 2006:", "August 3 and
+ * May 4, 2026:", "2011:"). People are known by their years, so "2005 to 2012"
+ * or "2005 to now" on a person's first line is one a year. A line that only
+ * says the entry was marked important is the pin, not a use.
+ */
+function datesOf(entry: MeEntry): string[] {
+  const dates = new Set<string>();
+  for (const line of entry.lines) {
+    if (line.includes(MARK) || line.includes(UNMARK)) continue;
+    const head = /^\s*[-*] ([^:]*):/.exec(line)?.[1] ?? '', found = [...head.matchAll(WRITTEN_DATE)];
+    found.forEach(([, iso, month, day, itsYear, bareYear], i) => {
+      if (iso) dates.add(iso);
+      else if (month) {
+        // "August 3 and May 4, 2026": a date without a year has the next one's.
+        const year = itsYear ?? found.slice(i + 1).map(next => next[4] ?? next[5]).find(Boolean);
+        if (year) dates.add(`${year}-${two(MONTHS.indexOf(month) + 1)}${day ? `-${two(Number(day))}` : ''}`);
+      // A year alone is a date when the line starts with it or with other dates, not in the middle of a sentence.
+      } else if (/^(?:(?:and|to|or|early|late|spring|summer|fall|autumn|winter|christmas)\b|[\s,&-])*$/i.test(head.slice(0, found[i].index).replace(WRITTEN_DATE, ''))) dates.add(bareYear);
+    });
+  }
+  if (entry.section === PEOPLE) {
+    for (const [, from, to] of entry.now.matchAll(YEARS)) {
+      for (let year = Number(from); year <= (to ? Number(to) : new Date().getFullYear()); year++) dates.add(String(year));
+    }
+  }
+  return [...dates].filter(isTopOfMindDate).sort();
+}
+
+/** What me.md says of an entry's pin: on, taken off, or (null) nothing, which leaves one set in top of mind itself. */
+const pinOf = (entry: MeEntry): boolean | null => entry.important || (entry.lines.some(line => line.includes(UNMARK)) ? false : null);
+
 const importantFirst = (a: MeEntry, b: MeEntry): number => Number(b.important) - Number(a.important);
 const isNodeKey = (key: string): boolean => key.length <= MAX_KEY_CHARS && /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/.test(key);
 
 /**
  * The graph `importTopOfMindGraph` takes: one job per section, every entry of
- * it under it, important entries first. `leftOut` has the ids that aren't in
+ * it under it, important entries first and kept up, each with the dates it came
+ * up. `leftOut` has the ids that aren't in
  * it: a part answered never, or an id that is there twice. No count leaves an
  * entry out.
  */
@@ -129,7 +170,7 @@ export function buildTopOfMindGraph(meText: string, answers?: OwnerAnswers): { g
     nodes.push({ key: job.key, title: `go by my notes: ${job.title.slice(0, MAX_TITLE_CHARS - 30)}`, parent: null });
     for (const entry of job.entries) {
       const name = words(entry.name).slice(0, MAX_TITLE_CHARS) || entry.id;
-      nodes.push({ key: ENTRY_NODE_PREFIX + entry.id, title: name, parent: job.key, text: words(entry.now).slice(0, MAX_TEXT_CHARS).trim() || name, narrative: story(entry) });
+      nodes.push({ key: ENTRY_NODE_PREFIX + entry.id, title: name, parent: job.key, text: words(entry.now).slice(0, MAX_TEXT_CHARS).trim() || name, narrative: story(entry), pinned: pinOf(entry), dates: datesOf(entry) });
     }
   }
   return { graph: { graph: PERSONAL_AI_GRAPH, version: 1, nodes, rules: [] }, leftOut };

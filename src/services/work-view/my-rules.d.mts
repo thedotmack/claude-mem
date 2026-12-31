@@ -1,6 +1,10 @@
 export const MY_RULES_LIST: 'my-rules';
-/** Who set a saved rule, every value the worker records. */
-export const RULE_SET_BY: readonly SavedRule['setBy'][];
+/** How far a saved rule reaches, in page order (my-rules.mjs, the one definition). */
+export const RULE_SCOPE_TIERS: readonly ['everywhere', 'project', 'situation'];
+export type RuleScopeTier = (typeof RULE_SCOPE_TIERS)[number];
+/** Who set a saved rule, every value the worker records (my-rules.mjs, the one definition). */
+export const RULE_SET_BY: readonly ['owner', 'approved', 'learned'];
+export type RuleSetBy = (typeof RULE_SET_BY)[number];
 /** Every status a saved rule can have. */
 export const SAVED_RULE_STATUSES: readonly SavedRule['status'][];
 export function isMyRulesList(name: unknown): boolean;
@@ -24,8 +28,8 @@ export interface SimilarRuleHint {
   then: string;
 }
 export interface SavedRule {
-  ruleId: string; scopeId: string; scopeTier: 'everywhere' | 'project' | 'situation'; scopeName: string;
-  when: string; then: string; setBy: 'owner' | 'approved' | 'learned';
+  ruleId: string; scopeId: string; scopeTier: RuleScopeTier; scopeName: string;
+  when: string; then: string; setBy: RuleSetBy;
   status: 'on' | 'off' | 'suggested' | 'replaced' | 'dismissed'; kind: string; source: string;
   timesSeen: number; latestAt: string | null; quotes: { at: string | null; quote: string; kind: string; project?: string; folder?: string; conversationId?: string; promptId?: number }[];
   /** Known quote count before saving, retained when a device only has a partial row. */
@@ -39,7 +43,7 @@ export interface SavedRule {
 }
 export function mergeRuleRows(
   sourceRules: SavedRule[],
-  mergedDraft: { scopeTier: 'everywhere' | 'project' | 'situation'; scopeName: string; when: string; then: string },
+  mergedDraft: { scopeTier: RuleScopeTier; scopeName: string; when: string; then: string },
   options?: { now?: string; intoRuleId?: string | null; newRuleId?: string | null },
 ): { survivingRuleId: string; rows: Record<string, string | number | null>[] };
 export function ruleRowFields(rule: Omit<SavedRule, 'scopeId' | 'kind' | 'savedAt'>): Record<string, string | number | null>;
@@ -49,6 +53,6 @@ export function restoredSuggestionRowFields(rule: Pick<SavedRule, 'ruleId' | 'sc
 export function renderRulesFile(rules: SavedRule[], now?: number, options?: { importLine?: string }): { markdown: string; approvedCount: number };
 export function buildRules(state: any, ledger: any, options?: { includeHints?: boolean }): {
   rules: SavedRule[];
-  ruleScopes: { id: string; tier: 'everywhere' | 'project' | 'situation'; name: string }[];
+  ruleScopes: { id: string; tier: RuleScopeTier; name: string }[];
   rulesLearning: { preferencesFound: number; newSuggestions: number; reviewsRead: number; writtenAt: string | null } | null;
 };

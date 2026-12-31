@@ -43,7 +43,7 @@ describe('group-chat mode for iMessage sessions', () => {
     const mode = resolveSessionMode({ platformSource: 'imessage' });
     expect(mode.id).toBe('group-chat');
     expect(mode.observation_types.map(type => type.id)).toEqual(
-      ['decision', 'commitment', 'request', 'plan', 'idea', 'update', 'shared'],
+      ['decision', 'commitment', 'request', 'access_request', 'plan', 'idea', 'update', 'shared'],
     );
     expect(ModeManager.getInstance().getActiveModeId()).toBe('code');
   });
@@ -62,7 +62,7 @@ describe('group-chat mode for iMessage sessions', () => {
   it('prompts a group-chat session as a chat observer, keeping the skip contract', () => {
     const mode = resolveSessionMode({ platformSource: 'imessage' });
     const init = buildInitPrompt('agi-irl', 'chat-1', 'Group chat AGI IRL', mode);
-    expect(init).toContain('<type>[ decision | commitment | request | plan | idea | update | shared ]</type>');
+    expect(init).toContain('<type>[ decision | commitment | request | access_request | plan | idea | update | shared ]</type>');
     expect(mode.prompts.skip_guidance).toContain('<skip_summary reason="noise" />');
     expect(mode.prompts.skip_guidance).toContain('NEVER RECORD');
     expect(buildObserverSystemPrompt(mode).length).toBeGreaterThan(0);
@@ -82,7 +82,7 @@ describe('group-chat mode for iMessage sessions', () => {
     const chat = sessionContextMode({ platformSource: 'imessage' } as ActiveSession);
     expect(chat.mode?.id).toBe('group-chat');
     expect([...chat.config!.observationTypes]).toEqual(
-      expect.arrayContaining(['decision', 'commitment', 'request', 'plan', 'idea', 'update', 'shared']),
+      expect.arrayContaining(['decision', 'commitment', 'request', 'access_request', 'plan', 'idea', 'update', 'shared']),
     );
     expect(sessionContextMode({ platformSource: 'claude' } as ActiveSession)).toEqual({});
   });

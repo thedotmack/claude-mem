@@ -839,6 +839,18 @@ async function runJoin(argv: string[]): Promise<number> {
     joinUpdates.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID = '';
   }
   const writeProblem = writeSettings(joinUpdates);
+  // An invite is also an install link on a new local worker computer, but never
+  // fail or discard saved credentials on remote/server/autostart-off setups.
+  if (!writeProblem && effective.CLAUDE_MEM_RUNTIME === 'worker' && !effective.CLAUDE_MEM_WORKER_URL.trim()) {
+    try {
+      const { ensureTeamRuntime } = await import('./teambrain-install.js');
+      await ensureTeamRuntime();
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? printable(error.message) : String(error);
+      log.warn(`Your TeamBrain credentials were saved, but the local worker runtime could not be prepared automatically: ${detail}`);
+    }
+  }
+
   if (writeProblem) {
     log.error(`${writeProblem}. ${team.name} counts you as a member, but this install did not save the connection; fix the file and run the join again.`);
     return 1;
@@ -881,7 +893,7 @@ async function runJoin(argv: string[]): Promise<number> {
     }
   }
 
-  log.info('Give Guardrails: ask your agent to use team_guardrails to choose projects or Git repositories for automatic filing on this computer. Direct folder sharing is separate.');
+  log.info('Give Guardrails: ask your agent to use team_guardrails to choose projects or Git repositories for automatic filing and backfills across devices. Direct folder sharing is separate.');
   log.info('Your next session starts with the team brief, and agents can use the team_search tool. Check anytime: npx claude-mem teambrain status');
   return 0;
 }
@@ -982,7 +994,7 @@ async function runBackfill(argv: string[]): Promise<number> {
   if (days < asked) {
     log.info(`Copying ${days} day${days === 1 ? '' : 's'} instead of ${asked}: older notes may include apps you left out.`);
   }
-  const result = await backfillTeamBrain(connection, { teamId: team.id, days }, TEAMBRAIN_BACKFILL_TIMEOUT_MS);
+  const result = await backfillTeamBrain(connection, { teamId: team.id, days, guardrails: team.guardrails }, TEAMBRAIN_BACKFILL_TIMEOUT_MS);
   if (!result.ok) {
     log.error(backfillFailureMessage(team.name, result));
     return 1;
@@ -1158,7 +1170,7 @@ async function runLeave(argv: string[]): Promise<number> {
   return settleInstallAfterLeave(connection, teamId, settings);
 }
 
-function canOpenBrowser(): boolean {
+export function canOpenBrowser(): boolean {
   return process.stdout.isTTY === true && !process.env.CI
     && !process.env.SSH_CONNECTION && !process.env.SSH_TTY
     && (process.platform !== 'linux' || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY));

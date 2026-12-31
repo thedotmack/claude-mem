@@ -159,10 +159,9 @@ interface NoteLine {
   itemId: string;
 }
 
-/** Every child of a node, by key: no count leaves a step of the owner's graph out. */
+/** Every child of a node, in the ranked order the nodes come in: no count leaves a step of the owner's graph out. */
 const childrenOf = <T extends GraphItem>(nodes: readonly T[], node: string): T[] =>
-  nodes.filter(item => item.kind === 'how' && item.parent === node)
-    .sort((a, b) => (a.node! < b.node! ? -1 : a.node! > b.node! ? 1 : 0));
+  nodes.filter(item => item.kind === 'how' && item.parent === node);
 
 function childLine(child: GraphItem, indent: string): string {
   const title = topOfMindNodeTitle(child);
@@ -177,7 +176,8 @@ function childLine(child: GraphItem, indent: string): string {
  * text: each matched how node with all its children one level down, and the
  * `next` child's children one more (the owner's "traverse one or two"); rules
  * and tools in their version-1 lines. The depth is the only bound the graph
- * puts on it.
+ * puts on it. `howNodes` comes ranked (rankTopOfMindHowNodes), so children read
+ * pinned first and then by use, and when lines must go the least used go first.
  *
  * `maxChars` is the room the host leaves for it, when the host has a limit
  * (Claude Code drops a whole prompt hook's context past 10,000 characters).

@@ -26,6 +26,7 @@ import type { Database } from 'bun:sqlite';
 import { getWorkStateEntries, type WorkStateFields } from '../sqlite/work-state.js';
 import { stableDocumentId } from '../sync/CanonicalContent.js';
 import { ACT_R_DECAY } from '../reinforcement/strength.js';
+import { isTopOfMindDate, topOfMindDateEpoch } from './dates.js';
 import {
   TOP_OF_MIND_EVENTS,
   TOP_OF_MIND_EVENTS_LIST,
@@ -127,6 +128,10 @@ export interface TopOfMindItem {
   narrative?: string | null;
   /** Set when an import wrote the item. */
   importStamp?: TopOfMindImportStamp | null;
+  /** The owner said to always keep this up: it goes before everything else of its kind, whatever its score. */
+  pinned?: boolean;
+  /** Days it already came up before it was marked (dates.ts), each counted like a repeat on that day. */
+  dates?: string[];
   /** The local id of the observation that holds the latest write, when it is one. */
   markObservationId?: number | null;
 }
@@ -287,6 +292,10 @@ export interface TopOfMindObservationRecord {
   sources?: string[];
   key?: string | null;
   import?: TopOfMindImportStamp | null;
+  /** Written when a write sets it; a write without it (an older version's, too) leaves it as it was. */
+  pinned?: boolean;
+  /** As `pinned`: a write without it leaves the dates as they were. */
+  dates?: string[];
   job?: string;
   /** A layer 3 run record, or what a learned how node came from (top-of-mind/layer3.ts). */
   layer3?: TopOfMindLayer3Record;
@@ -396,6 +405,9 @@ function parseObservation(row: TopOfMindObservationRow): ParsedObservation | nul
     sources: stringList(record.sources, isObservationDocId),
     key: text(record.key, TOP_OF_MIND_NODE_MAX_CHARS), title: text(record.title, TITLE_MAX_CHARS),
     narrative: text(longer, TOP_OF_MIND_NARRATIVE_MAX_CHARS), importStamp: stamp, markObservationId: row.id,
+    // Left out, not false, when the record has none: the fold then keeps what an earlier write set.
+    ...(typeof record.pinned === 'boolean' ? { pinned: record.pinned } : {}),
+    ...(Array.isArray(record.dates) ? { dates: stringList(record.dates, isTopOfMindDate) } : {}),
   };
   const event: TopOfMindEvent | null = record.event === 'repeat' || record.event === 'correction'
     ? {
@@ -450,7 +462,8 @@ interface Fold {
  * Fold both stores by item id: version-1 work_state markers and top-of-mind
  * observations, ordered by write time (work_state rows first on a tie, since
  * they are the older format). The latest write per item wins; the first one
- * keeps the marking time.
+ * keeps the marking time. A pin and dates stay until a write names them, so a
+ * repeat from a version that doesn't know them can't take them away.
  */
 function foldTopOfMind(db: Database, localDeviceId: string, withMisses = false): Fold {
   const writes: Array<{ at: number; item: Omit<TopOfMindItem, 'firstMarkedAtEpoch'> }> = [];
@@ -477,8 +490,11 @@ function foldTopOfMind(db: Database, localDeviceId: string, withMisses = false):
   writes.sort((a, b) => a.at - b.at);
   const items = new Map<string, TopOfMindItem>();
   for (const { item } of writes) {
-    const first = items.get(item.itemId)?.firstMarkedAtEpoch ?? item.markedAtEpoch;
-    items.set(item.itemId, { ...item, firstMarkedAtEpoch: first });
+    const earlier = items.get(item.itemId);
+    items.set(item.itemId, {
+      ...item, firstMarkedAtEpoch: earlier?.firstMarkedAtEpoch ?? item.markedAtEpoch,
+      pinned: item.pinned ?? earlier?.pinned ?? false, dates: item.dates ?? earlier?.dates ?? [],
+    });
   }
   return { items: [...items.values()], observationEvents, misses };
 }
@@ -540,14 +556,19 @@ const ageWeight = (nowEpoch: number, atEpoch: number): number =>
 /**
  * ACT-R base level, decay 0.5 (the same decay as src/services/reinforcement):
  * the marking itself and each repeat and open add age^−0.5, each correction
- * takes it away, `shown` and `miss` add nothing. Age is in days, floored at one hour.
+ * takes it away, `shown` and `miss` add nothing. Each date it came up before it
+ * was marked adds the same as a repeat then. Age is in days, floored at one hour.
  */
 export function topOfMindScore(
-  item: Pick<TopOfMindItem, 'itemId' | 'firstMarkedAtEpoch'>,
+  item: Pick<TopOfMindItem, 'itemId' | 'firstMarkedAtEpoch' | 'dates'>,
   events: readonly TopOfMindEvent[],
   nowEpoch: number,
 ): number {
   let score = ageWeight(nowEpoch, item.firstMarkedAtEpoch);
+  for (const date of item.dates ?? []) {
+    const atEpoch = topOfMindDateEpoch(date, nowEpoch);
+    if (atEpoch !== null) score += ageWeight(nowEpoch, atEpoch);
+  }
   for (const event of events) {
     if (event.itemId !== item.itemId) continue;
     const weight = EVENT_WEIGHT[event.event];
@@ -580,14 +601,17 @@ function scoreAll(
   };
 }
 
-const byScore = (newestPositive: Map<string, number>) => (a: RankedTopOfMindItem, b: RankedTopOfMindItem): number =>
-  b.score - a.score
+/** Pinned first, then the highest score. Equal how nodes go by key, so a graph no one has used yet reads in a steady order. */
+const byRank = (newestPositive: Map<string, number>) => (a: RankedTopOfMindItem, b: RankedTopOfMindItem): number =>
+  Number(b.pinned ?? false) - Number(a.pinned ?? false)
+  || b.score - a.score
   || (newestPositive.get(b.itemId) ?? 0) - (newestPositive.get(a.itemId) ?? 0)
+  || (a.kind === 'how' && b.kind === 'how' && a.node! !== b.node! ? a.node! < b.node! ? -1 : 1 : 0)
   || (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0);
 
 /**
- * Top of mind's rules and tools: every one that is on, highest score first,
- * ties by the newest positive event, then item_id. The score orders them and
+ * Top of mind's rules and tools: every one that is on, pinned ones first, then
+ * the highest score, ties by the newest positive event, then item_id. The score orders them and
  * never removes one: a corrected rule sinks, an old one fades, and both are
  * still asked about. Only the off switch takes an item out. How nodes are
  * ranked apart (rankTopOfMindHowNodes).
@@ -598,17 +622,17 @@ export function rankTopOfMind(
   nowEpoch: number,
 ): RankedTopOfMindItem[] {
   const { scored, newestPositive } = scoreAll(items.filter(item => item.kind !== 'how'), events, nowEpoch);
-  return scored.sort(byScore(newestPositive));
+  return scored.sort(byRank(newestPositive));
 }
 
-/** Every how node that is on, scored and highest first, never cut by score or count ("the top nodes are always in top of mind"). */
+/** Every how node that is on, scored, pinned ones first and then the highest, never cut by score or count ("the top nodes are always in top of mind"). */
 export function rankTopOfMindHowNodes(
   items: readonly TopOfMindItem[],
   events: readonly TopOfMindEvent[],
   nowEpoch: number,
 ): RankedTopOfMindItem[] {
   const { scored, newestPositive } = scoreAll(items.filter(item => item.kind === 'how'), events, nowEpoch);
-  return scored.sort(byScore(newestPositive));
+  return scored.sort(byRank(newestPositive));
 }
 
 /** The worker's store, as far as top of mind writes through it (SessionStore fits). */
@@ -734,6 +758,10 @@ export interface TopOfMindMarkInput {
   title?: string | null;
   narrative?: string | null;
   importStamp?: TopOfMindImportStamp | null;
+  /** Always keep it up, or stop. Leave it out to change nothing. Setting it is not a repeat. */
+  pinned?: boolean;
+  /** Every date it came up before it was marked (dates.ts); replaces the ones it has. Leave it out to change nothing. */
+  dates?: string[];
   /** What a learned how node came from. Only layer 3 passes it; any later write leaves it out. */
   layer3?: TopOfMindLayer3Record | null;
 }
@@ -808,17 +836,20 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
   if (input.kind !== 'how' && !target && !key) {
     return { ok: false, error: 'A rule or tool needs the observation it marks (observation:<43> or a local id).' };
   }
+  if (input.dates && !input.dates.every(isTopOfMindDate)) return { ok: false, error: 'dates must be days, months or years, like 2006-04-09, 2006-04 or 2006.' };
   const title = nullable(input.title ?? null, TITLE_MAX_CHARS);
-  const line = topOfMindLine(input.text || (input.kind === 'how' ? title ?? node ?? '' : ''));
-  if (!line) return { ok: false, error: 'text must say the rule, what the tool is for, or the step, in one line.' };
   const itemId = input.kind === 'how' ? topOfMindHowItemId(node!) : key ? topOfMindKeyedItemId(input.kind, key) : topOfMindItemId(input.kind, target!);
   const items = readTopOfMindItems(store.db, store.getLocalSyncDeviceId());
   const existing = items.find(item => item.itemId === itemId) ?? null;
+  // Pinning or repeating an item without its words leaves its words alone.
+  const line = topOfMindLine(input.text || (existing?.text ?? (input.kind === 'how' ? title ?? node! : '')));
+  if (!line) return { ok: false, error: 'text must say the rule, what the tool is for, or the step, in one line.' };
   const nextParent = parent === undefined ? existing?.parent ?? null : parent;
   if (input.kind === 'how' && wouldCycle(items, node!, nextParent)) {
     return { ok: false, error: `${node} cannot sit under ${nextParent}: that puts it under itself.` };
   }
-  const status = input.status ?? 'on';
+  // Letting go of an item that is off doesn't turn it on.
+  const status = input.status ?? (input.pinned === false && existing ? existing.status : 'on');
   const skill = input.skill === undefined ? existing?.skill ?? null : nullable(input.skill?.replace(/\s+/g, ' '), TOP_OF_MIND_SKILL_MAX_CHARS);
   const ruleId = input.ruleId === undefined ? existing?.ruleId ?? null : nullable(input.ruleId, RULE_ID_MAX_CHARS);
   const links = input.links === undefined || input.links === null ? existing?.links ?? [] : stringList(input.links, isTopOfMindNodeKey);
@@ -829,13 +860,17 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
   const nextNode = input.node === undefined ? existing?.node ?? null : node;
   const nextTitle = input.title === undefined ? existing?.title ?? null : title;
   const importStamp = input.importStamp === undefined ? existing?.importStamp ?? null : input.importStamp;
-  const repeat = existing !== null && existing.status === 'on' && status === 'on' && input.event !== 'mark';
+  const dates = input.dates && [...new Set(input.dates)].sort();
+  // "Always keep this up" is said about the list, not a use of the item, so it's no repeat unless the caller says so.
+  const onlyPins = input.pinned !== undefined && input.event === undefined;
+  const repeat = existing !== null && existing.status === 'on' && status === 'on' && input.event !== 'mark' && !onlyPins;
   const event: TopOfMindObservationEvent = repeat ? input.event === 'correction' ? 'correction' : 'repeat' : 'mark';
   const record: TopOfMindObservationRecord = {
     v: 1, event, event_id: randomUUID(), at_epoch: nowEpoch,
     item_id: itemId, kind: input.kind, status, set_by: setBy, text: line, title: nextTitle, skill, rule_id: ruleId,
     node: nextNode, parent: input.kind === 'how' ? nextParent : null, links, target: nextTarget, sources,
     key: key ?? existing?.key ?? null, import: importStamp,
+    ...(input.pinned === undefined ? {} : { pinned: input.pinned }), ...(dates ? { dates } : {}),
     ...(input.layer3 ? { layer3: input.layer3 } : {}),
   };
   const label = nextNode ?? line.split(' ').slice(0, 8).join(' ');
@@ -853,6 +888,7 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
       markedAtEpoch: nowEpoch, firstMarkedAtEpoch: existing?.firstMarkedAtEpoch ?? nowEpoch,
       node: nextNode, parent: input.kind === 'how' ? nextParent : null, links, sources, key: record.key ?? null,
       title: nextTitle, narrative, importStamp, markObservationId: observationId,
+      pinned: input.pinned ?? existing?.pinned ?? false, dates: dates ?? existing?.dates ?? [],
     },
   };
 }
@@ -861,11 +897,13 @@ export function markTopOfMind(store: TopOfMindStore, input: TopOfMindMarkInput, 
 export function sameTopOfMindState(item: TopOfMindItem, next: {
   text: string; status: TopOfMindStatus; title?: string | null; skill?: string | null; node?: string | null; parent?: string | null;
   links?: string[]; sources?: string[]; narrative?: string | null; observation?: string | null; importHash?: string | null;
+  pinned?: boolean; dates?: string[];
 }): boolean {
   return item.text === next.text && item.status === next.status && (item.title ?? null) === (next.title ?? null)
     && (item.skill ?? null) === (next.skill ?? null) && (item.node ?? null) === (next.node ?? null)
     && (item.parent ?? null) === (next.parent ?? null) && sameList(item.links, next.links) && sameList(item.sources, next.sources)
     && (item.narrative ?? null) === (next.narrative ?? null) && (item.observation ?? null) === (next.observation ?? null)
+    && (next.pinned === undefined || (item.pinned ?? false) === next.pinned) && (next.dates === undefined || sameList(item.dates, next.dates))
     && (next.importHash === undefined || (item.importStamp?.hash ?? null) === next.importHash);
 }
 
@@ -964,7 +1002,8 @@ export function topOfMindNodeTitle(item: Pick<TopOfMindItem, 'title' | 'node' | 
 /**
  * Top of mind as a listing an agent reads: the how-to graph as a tree (top
  * nodes, children indented, `→` for a step that points to another node), then
- * the ranked rules and tools with score, kind, text, steps and both ids.
+ * the ranked rules and tools with score, kind, text, steps and both ids. Both
+ * lists come ranked, and every level of the tree keeps that order.
  */
 export function formatTopOfMindListing(ranked: readonly RankedTopOfMindItem[], howNodes: readonly RankedTopOfMindItem[] = []): string {
   if (ranked.length === 0 && howNodes.length === 0) return 'Top of mind is empty.';
@@ -978,17 +1017,16 @@ export function formatTopOfMindListing(ranked: readonly RankedTopOfMindItem[], h
       if (item.parent && byNode.has(item.parent)) children.set(item.parent, [...(children.get(item.parent) ?? []), item]);
       else tops.push(item);
     }
-    const byKey = (a: RankedTopOfMindItem, b: RankedTopOfMindItem) => (a.node! < b.node! ? -1 : a.node! > b.node! ? 1 : 0);
     const walk = (item: RankedTopOfMindItem, depth: number, path: Set<string>): void => {
       const indent = '  '.repeat(depth);
       const words = item.text === topOfMindNodeTitle(item) ? '' : `: ${item.text}`;
-      lines.push(`${indent}- ${topOfMindNodeTitle(item)}${words} (${topOfMindNodeLink(item.node!)})`);
+      lines.push(`${indent}- ${topOfMindNodeTitle(item)}${words} (${topOfMindNodeLink(item.node!)})${item.pinned ? ' · always kept up' : ''}`);
       for (const link of item.links ?? []) lines.push(`${indent}  → ${topOfMindNodeLink(link)}`);
       if (path.has(item.node!)) return;
       const next = new Set(path).add(item.node!);
-      for (const child of (children.get(item.node!) ?? []).sort(byKey)) walk(child, depth + 1, next);
+      for (const child of children.get(item.node!) ?? []) walk(child, depth + 1, next);
     };
-    for (const top of tops.sort(byKey)) walk(top, 0, new Set());
+    for (const top of tops) walk(top, 0, new Set());
   }
   if (ranked.length > 0) {
     if (lines.length > 0) lines.push('');
@@ -996,7 +1034,7 @@ export function formatTopOfMindListing(ranked: readonly RankedTopOfMindItem[], h
     ranked.forEach((item, index) => {
       const ids = [`item ${item.itemId}`, item.observation ?? (item.key ? `key ${item.key}` : null)].filter(Boolean).join(' · ');
       lines.push(`${index + 1}. [${item.kind}] ${item.text}`);
-      lines.push(`   score ${item.score.toFixed(3)} · ${ids}${item.node ? ` · under ${topOfMindNodeLink(item.node)}` : ''}${item.skill ? ` · steps: ${item.skill}` : ''}`);
+      lines.push(`   score ${item.score.toFixed(3)}${item.pinned ? ' · always kept up' : ''} · ${ids}${item.node ? ` · under ${topOfMindNodeLink(item.node)}` : ''}${item.skill ? ` · steps: ${item.skill}` : ''}`);
     });
   }
   return lines.join('\n');

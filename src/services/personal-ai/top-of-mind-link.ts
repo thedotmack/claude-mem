@@ -4,7 +4,7 @@
  * it's in, taking it out, and counting what the owner uses. Everything goes
  * through top of mind's own functions; nothing here writes a record itself.
  */
-import type { Menu } from '../../../plugin/ui/personal-ai/core.mjs';
+import { shortDate, type Menu } from '../../../plugin/ui/personal-ai/core.mjs';
 import { importTopOfMindGraph, validateTopOfMindGraph, type TopOfMindGraph } from '../top-of-mind/import-graph.js';
 import {
   appendTopOfMindEventsWithoutWaiting, markTopOfMind, rankTopOfMindHowNodes, readTopOfMindForRanking, readTopOfMindItems,
@@ -15,6 +15,8 @@ import { buildTopOfMindGraph, ENTRY_NODE_PREFIX, orderMe, PERSONAL_AI_GRAPH } fr
 
 /** Where these events say they come from. */
 const SOURCE_PROJECT = 'personal-ai';
+/** More than any score: an entry pinned in top of mind itself goes before the rest in me.md too. */
+const PINNED_FIRST = 1e9;
 const NOTHING: TopOfMindGraph = { graph: PERSONAL_AI_GRAPH, version: 1, nodes: [], rules: [] };
 
 export interface SyncResult {
@@ -45,6 +47,17 @@ export function createTopOfMindLink({ store: openStore, written, menu }: TopOfMi
   /** Makes top of mind say what me.md says. */
   function bring(store: TopOfMindStore, dir: string): SyncResult {
     const { graph, leftOut } = buildTopOfMindGraph(readText(dir, 'me').text, { choices: readText(dir, 'choices').text, menu: menu() });
+    // Top of mind already counts the day an entry went in and every use since. A line in me.md with the same day would count one twice.
+    const { items, events } = readTopOfMindForRanking(store.db, store.getLocalSyncDeviceId());
+    const counted = new Map<string, Set<string>>();
+    const count = (itemId: string, atEpoch: number) => counted.set(itemId, (counted.get(itemId) ?? new Set()).add(shortDate(new Date(atEpoch))));
+    for (const item of items) count(item.itemId, item.firstMarkedAtEpoch);
+    for (const event of events) if (event.event === 'repeat' || event.event === 'open') count(event.itemId, event.atEpoch);
+    const today = shortDate();
+    for (const node of graph.nodes) {
+      const days = counted.get(topOfMindHowItemId(node.key)) ?? new Set([today]);
+      node.dates = node.dates?.filter(date => !days.has(date));
+    }
     const checked = validateTopOfMindGraph(graph);
     if (!checked.ok) throw new Error(`me.md didn't make a graph top of mind takes: ${checked.error}`);
     const counts = importTopOfMindGraph(store, checked.graph);
@@ -69,7 +82,7 @@ export function createTopOfMindLink({ store: openStore, written, menu }: TopOfMi
       const store = openStore(), result = bring(store, dir);
       const { items, events } = readTopOfMindForRanking(store.db, store.getLocalSyncDeviceId());
       const scores = new Map(rankTopOfMindHowNodes(items, events, Date.now())
-        .flatMap(item => item.node?.startsWith(ENTRY_NODE_PREFIX) ? [[item.node.slice(ENTRY_NODE_PREFIX.length), item.score] as const] : []));
+        .flatMap(item => item.node?.startsWith(ENTRY_NODE_PREFIX) ? [[item.node.slice(ENTRY_NODE_PREFIX.length), item.score + (item.pinned ? PINNED_FIRST : 0)] as const] : []));
       const me = readText(dir, 'me');
       const text = orderMe(me.text, scores, { choices: readText(dir, 'choices').text, menu: menu() });
       if (text !== me.text) writeText(dir, 'me', { text, rev: me.rev });
@@ -98,7 +111,6 @@ export function createTopOfMindLink({ store: openStore, written, menu }: TopOfMi
     /** The owner said something about an entry, so it came up again. */
     said(id: string): void {
       const store = openStore(), item = itemOf(store, id);
-      // The text goes along as it is: without it the line would become its name.
       if (item && markTopOfMind(store, { kind: 'how', node: item.node, text: item.text, event: 'repeat', setBy: 'owner' }).ok) written();
     },
   };

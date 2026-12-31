@@ -8,7 +8,7 @@
  * install ID as the worker transport (telemetry.ts).
  */
 
-import { resolveTelemetryConsent, loadTelemetryConfig, getOrCreateInstallId, getOrCreateAnonymousDistinctId } from './consent.js';
+import { consentedInstallId, resolveTelemetryConsent, loadTelemetryConfig, getOrCreateInstallId, getOrCreateAnonymousDistinctId } from './consent.js';
 import { scrubProperties } from './scrub.js';
 import { getTelemetryApiKey, getTelemetryHost, buildBaseProperties, buildPersonSet } from './common.js';
 import { mirrorRow, mirrorToken, sendMirror } from '../../shared/telemetry-mirror.js';
@@ -27,7 +27,8 @@ export async function captureCliEvent(
   opts?: { person?: boolean; bypassVolume?: boolean }
 ): Promise<void> {
   try {
-    if (!resolveTelemetryConsent(process.env, loadTelemetryConfig())) {
+    const config = loadTelemetryConfig();
+    if (!resolveTelemetryConsent(process.env, config)) {
       return;
     }
 
@@ -66,12 +67,17 @@ export async function captureCliEvent(
     if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG === '1') {
       process.stderr.write('[telemetry] ' + JSON.stringify({ event, properties }) + '\n');
     } else {
+      // Derive this field from the same consent snapshot as distinct_id.
+      // Keep it out of the caller whitelist, person traits and debug output.
+      const installId = opts?.person && event === 'install_completed'
+        ? consentedInstallId(process.env, config) : undefined;
+      if (installId) properties.install_id = installId;
       posts.push(postCaptureEvent(
         getTelemetryApiKey(),
         event,
         properties,
         signal,
-        opts?.person ? getOrCreateInstallId() : getOrCreateAnonymousDistinctId(),
+        opts?.person ? installId ?? getOrCreateInstallId() : getOrCreateAnonymousDistinctId(),
       ));
     }
     await Promise.allSettled(posts);

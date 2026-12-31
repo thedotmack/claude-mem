@@ -131,6 +131,9 @@ removed first, always, whether or not `CLAUDE_MEM_REDACT_ENABLED` is on:
   `client_secret`, `authorization`, `cookie`…) is replaced whole by
   `[REDACTED]`; token *counts* such as `max_tokens` are left alone
 
+Secrets are also looked for with terminal color codes (`grep --color`,
+`git diff`) left out. This holds for outbound redaction too.
+
 A scrubbed secret is gone for good: no placeholder is written to disk and
 nothing is kept that could put it back. Memories made by your native hooks are
 not affected by this; they follow `CLAUDE_MEM_REDACT_ENABLED` as before.

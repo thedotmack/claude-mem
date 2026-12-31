@@ -124,7 +124,7 @@ export function validateGroupingAnswer<T>(answer: T, input: GroupingInput, optio
 export interface StoryPreference {
   preference: string;
   when?: string;
-  scopeTier?: 'everywhere' | 'project' | 'situation';
+  scopeTier?: import('./my-rules.mjs').RuleScopeTier;
   scopeName?: string;
   kind: string;
   supportCount: number;
@@ -136,7 +136,7 @@ export function preferenceRule(preference: Pick<StoryPreference, 'preference' | 
 export type DismissedRule = string | PreferenceRule;
 export interface ActiveRuleSummary {
   ruleId: string;
-  scopeTier: 'everywhere' | 'project' | 'situation';
+  scopeTier: import('./my-rules.mjs').RuleScopeTier;
   scopeName: string;
   when: string;
   then: string;

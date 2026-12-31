@@ -126,6 +126,7 @@
           "troubleshooting",
           "platform-integration",
           "contextforge",
+          "gomodel-integration",
           "nemoclaw-integration",
           "openclaw-integration",
           "cc-switch-integration",

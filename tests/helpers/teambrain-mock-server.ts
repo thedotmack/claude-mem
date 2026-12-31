@@ -1,3 +1,4 @@
+import { permitsHistoricalSource, ruleSchema, type SavedRule } from '../../src/shared/team-guardrails.js';
 /**
  * A stand-in for the TeamBrain server contract the client is built to:
  * the installer pairing (POST /api/installer/oauth/start, POST /api/pro/trial/poll),
@@ -60,11 +61,16 @@ export interface TeamBrainMockState {
   brief: MockReply;
   rejectedTeamId?: string;
   search: MockReply;
+  /** The open access requests (GET cli/requests), and the answer to a POST there. */
+  accessRequests: MockReply;
+  accessRequestSave: MockReply;
   board: MockReply;
   memories: MockReply;
   membership: MockReply;
   leave: MockReply;
   backfill: MockReply;
+  history: Array<{ id: string; environment: string | null; repository: string | null }>;
+  copied: Set<string>;
   projects: string[];
   workerPid: number;
   /** The worker's GET and POST /api/teambrain/sharing; null answers 404 (a worker without the route). */
@@ -180,11 +186,27 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
           if (!state.leave.status) state.teams = state.teams.filter(team => team.id !== leftTeamId);
           return reply(state.leave, { ok: true });
         }
-        if (route === 'POST /api/teambrain/cli/backfill') {
+        if (route.startsWith('POST /api/teambrain/cli/guardrails')) {
+          const input = body as { team_id: string; expected_revision: number; rule?: unknown };
+          const seat = state.teams.find(t => t.id === input.team_id);
+          if (!seat) return json({ code: 'not_a_member' }, 403);
+          const current = seat.guardrails as SavedRule | null;
+          if (route === 'POST /api/teambrain/cli/guardrails') {
+            const rule = ruleSchema.safeParse(input.rule);
+            if (!rule.success || (current?.revision ?? 0) !== input.expected_revision) return json({}, 409);
+            seat.guardrails = { revision: input.expected_revision + 1, since: Date.now(), rule: rule.data };
+            return json({ ok: true, team_id: seat.id, guardrails: seat.guardrails });
+          }
+          if (state.backfill.status || state.backfill.body || state.backfill.delayMs) return reply(state.backfill, {});
+          if (!seat.broadcasting || !current || current.revision !== input.expected_revision) return json({}, 409);
+          const before = state.copied.size;
+          for (const row of state.history) {
+            if (permitsHistoricalSource(current, input.expected_revision, row)) state.copied.add(row.id);
+          }
           return reply(state.backfill, {
             ok: true,
-            run_id: 1,
-            copied: 0,
+            run_id: 1, team_id: seat.id, applied_revision: current.revision,
+            copied: state.copied.size - before,
             truncated: false,
             since: '2026-11-01T00:00:00.000Z',
             until: '2026-12-01T00:00:00.000Z',
@@ -196,6 +218,8 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
           }
           return reply(state.brief, { team: MOCK_TEAM, text: `Brief for ${url.searchParams.get('project')}` });
         }
+        if (route === 'GET /api/teambrain/cli/requests') return reply(state.accessRequests, { requests: [] });
+        if (route === 'POST /api/teambrain/cli/requests') return reply(state.accessRequestSave, { ok: true, raised: true, for_you: true });
         if (route === 'POST /api/teambrain/search') return reply(state.search, { results: [], text: '' });
       }
 
@@ -210,6 +234,19 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
         state.workerPid += 1;
         state.syncConfigured = state.syncConfiguredAfterRestart;
         return json({ status: 'restarting' });
+      }
+      if (route === 'POST /api/sync/setup/verify') {
+        const expected = (body as { expectedAccount?: unknown } | null)?.expectedAccount;
+        const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if (typeof expected !== 'string' || !uuidPattern.test(expected)) {
+          return json({ error: 'The approved Cloud Sync account ID is required.' }, 400);
+        }
+        if (state.syncStatus) return reply(state.syncStatus, {});
+        if (!state.syncConfigured) return json({ configured: false });
+        if (expected !== state.expectedUserId) {
+          return json({ error: 'The active connection does not match this account.' }, 409);
+        }
+        return json({ configured: true, hub: { reachable: true } });
       }
       if (route === 'GET /api/sync/status') {
         if (state.syncStatus) return reply(state.syncStatus, {});
@@ -249,11 +286,13 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     teams: [{ ...MOCK_TEAM, role: 'member', broadcasting: false, projects: null, seats_used: 2, seat_limit: 5 }],
     brief: {},
     search: {},
+    accessRequests: {},
+    accessRequestSave: {},
     board: {},
     memories: {},
     membership: {},
     leave: {},
-    backfill: {},
+    backfill: {}, history: [], copied: new Set<string>(),
     projects: ['proj-a', 'proj-b'],
     workerPid: 100,
     sharing: null,
