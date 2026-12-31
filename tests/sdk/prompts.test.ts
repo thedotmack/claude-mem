@@ -690,7 +690,7 @@ describe('limits and approvals in every bundled mode', () => {
       expect(system.indexOf('each distinct, explicit approval in its own <observation>'))
         .toBeGreaterThan(system.indexOf(mode.prompts.skip_guidance));
       expect(system).toContain('Skip only a repeat report of the same grant');
-      expect(system).toContain('Start the <title> with "Approval"');
+      expect(system).toContain('Start the <title> with "Approval", in English in every output language');
       expect(system).toContain("approving agent's name or ID");
       expect(system).toContain('approval time with timezone, stated reason, and source or decision ID');
       expect(system).toContain('Mark missing details unknown');
