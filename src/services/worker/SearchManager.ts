@@ -308,6 +308,7 @@ export class SearchManager {
     if (normalized.concepts && typeof normalized.concepts === 'string') {
       normalized.concepts = normalized.concepts.split(',').map((s: string) => s.trim()).filter(Boolean);
     }
+    if (Array.isArray(normalized.concepts)) normalized.concepts = this.withLowercase(normalized.concepts);
 
     if (normalized.files && typeof normalized.files === 'string') {
       normalized.files = normalized.files.split(',').map((s: string) => s.trim()).filter(Boolean);
@@ -413,13 +414,17 @@ export class SearchManager {
     }
 
     const typeValues = Array.isArray(type) ? type : [type];
-    const isCategorySelector = typeValues.length > 0 && typeValues.every(t => CATEGORY_TYPES.includes(t));
+    // `Observation` means `observations`. A type of that name is still found by `obs_type`.
+    const categories = typeValues.map(t => {
+      const name = String(t).trim().toLowerCase();
+      return CATEGORY_TYPES.find(category => category === name || category === `${name}s`);
+    });
 
-    if (isCategorySelector) {
-      return { category: typeValues.includes('all') ? 'all' : type, effectiveObsType };
+    if (categories.length > 0 && categories.every(Boolean)) {
+      return { category: categories.includes('all') ? 'all' : Array.isArray(type) ? categories : categories[0], effectiveObsType };
     }
 
-    const mergedObsType = Array.from(new Set([...obsTypeValues, ...typeValues]));
+    const mergedObsType = Array.from(new Set([...obsTypeValues, ...this.withLowercase(typeValues)]));
 
     return { category: 'observations', effectiveObsType: mergedObsType };
   }
@@ -427,9 +432,17 @@ export class SearchManager {
   /** Trim repeated query values without splitting: a stored type may contain a comma. */
   private obsTypeValues(value: any): string[] {
     const raw = Array.isArray(value) ? value : (value != null ? [value] : []);
-    return raw
+    return this.withLowercase(raw
       .map((item) => (typeof item === 'string' ? item.trim() : String(item)))
-      .filter((item) => !/^[\s,]*$/.test(item));
+      .filter((item) => !/^[\s,]*$/.test(item)));
+  }
+
+  /**
+   * `BugFix` finds `bugfix`. Built-in types and concepts are lowercase and compared
+   * exactly; the value as given stays, for a custom mode that has capitals.
+   */
+  private withLowercase(values: any[]): any[] {
+    return [...new Set(values.flatMap(value => typeof value === 'string' ? [value, value.toLowerCase()] : [value]))];
   }
 
   /**
