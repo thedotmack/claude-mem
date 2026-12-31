@@ -313,6 +313,8 @@ export const viewerKo: Record<string, string> = {
   'From a record': '기록에서',
   'Session {id}': '세션 {id}',
   'Copy session ID': '세션 ID 복사',
+  'Save as Markdown': 'Markdown으로 저장',
+  'Could not save the session. Try again.': '세션을 저장하지 못했습니다. 다시 시도하세요.',
   'All levels': '모든 레벨',
   'Warnings': '경고',
   'Errors': '오류',

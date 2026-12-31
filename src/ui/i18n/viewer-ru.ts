@@ -314,6 +314,8 @@ export const viewerRu: Record<string, string> = {
   'From a record': 'Из записи',
   'Session {id}': 'Сессия {id}',
   'Copy session ID': 'Копировать ID сессии',
+  'Save as Markdown': 'Сохранить в Markdown',
+  'Could not save the session. Try again.': 'Не удалось сохранить сессию. Попробуйте ещё раз.',
   'All levels': 'Все уровни',
   'Warnings': 'Предупреждения',
   'Errors': 'Ошибки',

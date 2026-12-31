@@ -310,6 +310,8 @@ export const viewerPtBr: Record<string, string> = {
   'From a record': 'De um registro',
   'Session {id}': 'Sessão {id}',
   'Copy session ID': 'Copiar ID da sessão',
+  'Save as Markdown': 'Salvar como Markdown',
+  'Could not save the session. Try again.': 'Não foi possível salvar a sessão. Tente de novo.',
   'All levels': 'Todos os níveis',
   'Warnings': 'Avisos',
   'Errors': 'Erros',

@@ -310,6 +310,8 @@ export const viewerJa: Record<string, string> = {
   'From a record': '記録から取得',
   'Session {id}': 'セッション {id}',
   'Copy session ID': 'セッション ID をコピー',
+  'Save as Markdown': 'Markdown で保存',
+  'Could not save the session. Try again.': 'セッションを保存できませんでした。もう一度お試しください。',
   'All levels': 'すべてのレベル',
   'Warnings': '警告',
   'Errors': 'エラー',
