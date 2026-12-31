@@ -109,7 +109,19 @@ export async function buildMemoryBoard() {
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 11px 14px;
+      text-align: left;
+      color: inherit;
+      font-family: inherit;
     }
+    .stat-card-btn {
+      appearance: none;
+      width: 100%;
+      cursor: pointer;
+      transition: border-color .15s, background-color .15s;
+    }
+    .stat-card-btn:hover { border-color: var(--accent); }
+    .stat-card-btn.active { border-color: var(--accent); }
+    .stat-card-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .stat-label { font-size: 12px; color: var(--fg-muted); }
     .stat-val { font-size: 21px; font-weight: 700; margin-top: 2px; }
     .stat-ok { font-size: 15px; color: var(--ok); padding-top: 4px; }
@@ -158,8 +170,10 @@ export async function buildMemoryBoard() {
       outline: none;
     }
     .input:focus { border-color: var(--accent); }
-    .search { width: 220px; max-width: 100%; }
-    .select { min-width: 140px; max-width: 100%; }
+    .search { width: 200px; max-width: 100%; }
+    .select { min-width: 136px; max-width: 100%; }
+    .select-compact { min-width: 112px; max-width: 100%; }
+    .search-group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .card-list { display: flex; flex-direction: column; gap: 10px; }
     .mem-card {
       background: var(--bg-card);
@@ -196,6 +210,39 @@ export async function buildMemoryBoard() {
     .mem-body { margin: 0; font-size: 13.5px; white-space: pre-wrap; word-break: break-word; }
     .facts { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--fg-muted); }
     .facts-more { margin: 6px 0 0; font-size: 12px; color: var(--fg-muted); font-style: italic; }
+    .concepts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+    .concept-pill {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--fg-muted);
+      font-size: 11.5px;
+      padding: 1px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-family: inherit;
+      transition: border-color .15s, color .15s;
+    }
+    .concept-pill:hover { border-color: var(--accent); color: var(--accent); }
+    .load-more-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .load-more-meta { font-size: 12.5px; color: var(--fg-muted); }
+    .load-more-error {
+      margin-top: 8px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+      background: color-mix(in srgb, var(--danger) 10%, transparent);
+      color: var(--danger);
+      font-size: 12.5px;
+    }
     .sum-row { font-size: 13px; margin-top: 4px; word-break: break-word; }
     .delete-confirm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
     .delete-warn { font-size: 11.5px; color: var(--danger); font-weight: 500; }
@@ -309,7 +356,8 @@ export async function buildMemoryBoard() {
     @media (max-width: 600px) {
       .shell { padding: 14px 12px 32px; }
       .filters { width: 100%; justify-content: stretch; }
-      .select, .search { flex: 1 1 140px; width: auto; }
+      .select, .select-compact, .search { flex: 1 1 130px; width: auto; }
+      .search-group { width: 100%; }
       .form-row { grid-template-columns: 1fr; }
     }
   </style>

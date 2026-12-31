@@ -8,6 +8,7 @@ import type { SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
 import { getViewerBaseUrl, getWorkerPort, workerHttpRequest } from '../shared/worker-utils.js';
 import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { logger } from '../utils/logger.js';
+import { MAX_LISTING_OFFSET } from '../ui/listing-offset-limit.js';
 import type {
   MemoryBoardAddResult,
   MemoryBoardBackupResult,
@@ -15,6 +16,9 @@ import type {
   MemoryBoardDashboardErrors,
   MemoryBoardDeleteResult,
   MemoryBoardObservation,
+  MemoryBoardPageResult,
+  MemoryBoardPagination,
+  MemoryBoardSection,
   MemoryBoardSession,
   MemoryBoardSummary,
 } from '../ui/memory-board/types.js';
@@ -25,6 +29,7 @@ export const MCP_UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
 const MEMORY_BOARD_MAX_HTML_BYTES = 10 * 1024 * 1024;
 const MAX_BOARD_LIMIT = 100;
 const DEFAULT_BOARD_LIMIT = 60;
+const DEFAULT_SESSIONS_LIMIT = 40;
 const MAX_TEXT_CHARS = 4000;
 const MAX_FACTS_PER_ITEM = 12;
 
@@ -221,6 +226,54 @@ function normalizeSession(raw: Record<string, unknown>): MemoryBoardSession {
   };
 }
 
+function filterSessionsByQuery(sessions: MemoryBoardSession[], query: string): MemoryBoardSession[] {
+  if (!query) return sessions;
+  const qLower = query.toLowerCase();
+  return sessions.filter(
+    (s) =>
+      s.title.toLowerCase().includes(qLower)
+      || s.firstPrompt.toLowerCase().includes(qLower)
+      || s.project.toLowerCase().includes(qLower),
+  );
+}
+
+function clampBoardLimit(rawLimit: unknown, fallback = DEFAULT_BOARD_LIMIT): number {
+  const parsed = Number(rawLimit);
+  return Number.isFinite(parsed)
+    ? Math.max(1, Math.min(Math.floor(parsed), MAX_BOARD_LIMIT))
+    : fallback;
+}
+
+function clampOffset(rawOffset: unknown): number {
+  const parsed = Number(rawOffset);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.min(Math.floor(parsed), MAX_LISTING_OFFSET) : 0;
+}
+
+function normalizeProjectFilter(rawProject: unknown): string {
+  return typeof rawProject === 'string' && rawProject.trim() && rawProject.trim() !== 'all'
+    ? rawProject.trim()
+    : '';
+}
+
+function normalizeObsTypeFilter(rawObsType: unknown): string {
+  return typeof rawObsType === 'string' && rawObsType.trim() && rawObsType.trim() !== 'all'
+    ? rawObsType.trim()
+    : '';
+}
+
+function emptyPagination(): MemoryBoardPagination {
+  return {
+    observationsHasMore: false,
+    observationsNextCursor: null,
+    observationsNextOffset: 0,
+    summariesHasMore: false,
+    summariesNextCursor: null,
+    summariesNextOffset: 0,
+    sessionsHasMore: false,
+    sessionsNextOffset: 0,
+  };
+}
+
 function formatHttpError(status: number, data: unknown, errorText?: string): string {
   if (data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string') {
     return (data as { error: string }).error;
@@ -287,26 +340,97 @@ async function fetchSection<T>(
   }
 }
 
+interface FeedListResponse {
+  items?: Record<string, unknown>[];
+  hasMore?: boolean;
+  nextCursor?: string | null;
+}
+
+interface SearchListResponse {
+  observations?: Record<string, unknown>[];
+  sessions?: Record<string, unknown>[];
+}
+
+interface SessionsListResponse {
+  sessions?: Record<string, unknown>[];
+  hasMore?: boolean;
+}
+
+function buildSearchEndpoint(params: {
+  query: string;
+  project: string;
+  obsType?: string;
+  category?: 'observations' | 'sessions';
+  limit: number;
+  offset: number;
+}): string | null {
+  const maxAllowed = MAX_LISTING_OFFSET + 1 - params.offset;
+  if (maxAllowed <= 0) return null;
+  const fetchLimit = Math.min(params.limit + 1, maxAllowed);
+  const qs = new URLSearchParams({
+    format: 'json',
+    viewer: 'true',
+    limit: String(fetchLimit),
+    offset: String(params.offset),
+  });
+  if (params.query) qs.set('query', params.query);
+  if (params.project) qs.set('project', params.project);
+  if (params.category) qs.set('type', params.category);
+  if (params.obsType) qs.set('obs_type', params.obsType);
+  return `/api/search?${qs.toString()}`;
+}
+
+function sliceSearchPage<T>(
+  rawRows: Record<string, unknown>[] | undefined,
+  normalize: (raw: Record<string, unknown>) => T,
+  limit: number,
+  offset: number,
+): { items: T[]; hasMore: boolean; nextOffset: number } {
+  const rows = rawRows ?? [];
+  const hasMoreRaw = rows.length > limit;
+  const items = rows.slice(0, limit).map(normalize);
+  const nextOffset = offset + items.length;
+  const hasMore = hasMoreRaw && nextOffset < MAX_LISTING_OFFSET;
+  return { items, hasMore, nextOffset };
+}
+
+function buildFeedEndpoint(
+  base: '/api/observations' | '/api/summaries',
+  limit: number,
+  project: string,
+  cursor?: string | null,
+  offset = 0,
+): string {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (project) qs.set('project', project);
+  if (cursor !== undefined && cursor !== null) {
+    qs.set('cursor', cursor);
+  } else if (offset > 0) {
+    qs.set('offset', String(offset));
+  } else {
+    // Empty cursor enables O(1) keyset paging starting from the newest row.
+    qs.set('cursor', '');
+  }
+  return `${base}?${qs.toString()}`;
+}
+
 function hasDashboardErrors(data: MemoryBoardDashboardData): boolean {
   if (!data.worker.online) return true;
   return Object.values(data.errors).some((msg) => typeof msg === 'string' && msg.length > 0);
 }
 
 export async function fetchMemoryBoardDashboard(
-  args: { query?: string; project?: string; limit?: number },
+  args: { query?: string; project?: string; obsType?: string; limit?: number },
   restartWorker?: () => Promise<boolean>,
 ): Promise<MemoryBoardDashboardData> {
   const query = typeof args.query === 'string' ? args.query.trim() : '';
-  const project = typeof args.project === 'string' && args.project.trim() && args.project !== 'all'
-    ? args.project.trim()
-    : '';
-  const parsedLimit = Number(args.limit);
-  const limit = Number.isFinite(parsedLimit)
-    ? Math.max(1, Math.min(Math.floor(parsedLimit), MAX_BOARD_LIMIT))
-    : DEFAULT_BOARD_LIMIT;
+  const project = normalizeProjectFilter(args.project);
+  const obsType = normalizeObsTypeFilter(args.obsType);
+  const limit = clampBoardLimit(args.limit, DEFAULT_BOARD_LIMIT);
 
   const fallbackPort = getWorkerPort();
   const errors: MemoryBoardDashboardErrors = {};
+  const pagination = emptyPagination();
 
   const health = await fetchSection<{
     status?: string;
@@ -333,6 +457,7 @@ export async function fetchMemoryBoardDashboard(
         dbSizeBytes: null,
         backupConfigured: null,
       },
+      pagination,
       errors,
       projects: [],
       observations: [],
@@ -342,7 +467,7 @@ export async function fetchMemoryBoardDashboard(
   }
 
   const projectQs = project ? `&project=${encodeURIComponent(project)}` : '';
-  const sessionsEndpoint = `/api/sessions?limit=40${projectQs}`;
+  const sessionsEndpoint = `/api/sessions?limit=${DEFAULT_SESSIONS_LIMIT}${projectQs}`;
 
   const [statsRes, projectsRes, backupRes, sessionsRes] = await Promise.all([
     fetchSection<{
@@ -351,7 +476,7 @@ export async function fetchMemoryBoardDashboard(
     }>('/api/stats', restartWorker),
     fetchSection<{ projects?: string[] }>('/api/projects', restartWorker),
     fetchSection<{ configured?: boolean }>('/api/backup/status', restartWorker),
-    fetchSection<{ sessions?: Record<string, unknown>[] }>(sessionsEndpoint, restartWorker),
+    fetchSection<SessionsListResponse>(sessionsEndpoint, restartWorker),
   ]);
 
   if (!statsRes.ok) errors.stats = statsRes.error;
@@ -362,46 +487,100 @@ export async function fetchMemoryBoardDashboard(
   let observations: MemoryBoardObservation[] = [];
   let summaries: MemoryBoardSummary[] = [];
 
-  if (query) {
-    const searchQs = new URLSearchParams({
-      query,
-      format: 'json',
-      limit: String(limit),
-    });
-    if (project) searchQs.set('project', project);
-    const searchRes = await fetchSection<{
-      observations?: Record<string, unknown>[];
-      sessions?: Record<string, unknown>[];
-    }>(`/api/search?${searchQs.toString()}`, restartWorker);
-
-    if (searchRes.ok) {
-      observations = (searchRes.data.observations ?? []).map(normalizeObservation);
-      summaries = (searchRes.data.sessions ?? []).map(normalizeSummary);
-    } else {
+  if (query && !obsType) {
+    const endpoint = buildSearchEndpoint({ query, project, limit, offset: 0 });
+    const searchRes = endpoint ? await fetchSection<SearchListResponse>(endpoint, restartWorker) : null;
+    if (searchRes?.ok) {
+      const obsSlice = sliceSearchPage(searchRes.data.observations, normalizeObservation, limit, 0);
+      const sumSlice = sliceSearchPage(searchRes.data.sessions, normalizeSummary, limit, 0);
+      observations = obsSlice.items;
+      summaries = sumSlice.items;
+      pagination.observationsHasMore = obsSlice.hasMore;
+      pagination.observationsNextOffset = obsSlice.nextOffset;
+      pagination.summariesHasMore = sumSlice.hasMore;
+      pagination.summariesNextOffset = sumSlice.nextOffset;
+    } else if (searchRes) {
       errors.search = searchRes.error;
+    }
+  } else if (obsType) {
+    const obsEndpoint = buildSearchEndpoint({
+      query,
+      project,
+      obsType,
+      category: 'observations',
+      limit,
+      offset: 0,
+    });
+    const sumEndpoint = query
+      ? buildSearchEndpoint({ query, project, category: 'sessions', limit, offset: 0 })
+      : buildFeedEndpoint('/api/summaries', limit, project, '');
+
+    const [obsRes, sumRes] = await Promise.all([
+      obsEndpoint ? fetchSection<SearchListResponse>(obsEndpoint, restartWorker) : Promise.resolve(null),
+      sumEndpoint
+        ? fetchSection<SearchListResponse & FeedListResponse>(sumEndpoint, restartWorker)
+        : Promise.resolve(null),
+    ]);
+
+    if (obsRes?.ok) {
+      const obsSlice = sliceSearchPage(obsRes.data.observations, normalizeObservation, limit, 0);
+      observations = obsSlice.items;
+      pagination.observationsHasMore = obsSlice.hasMore;
+      pagination.observationsNextOffset = obsSlice.nextOffset;
+    } else if (obsRes) {
+      if (query) errors.search = obsRes.error;
+      else errors.observations = obsRes.error;
+    }
+
+    if (sumRes?.ok) {
+      if (query) {
+        const sumSlice = sliceSearchPage(sumRes.data.sessions, normalizeSummary, limit, 0);
+        summaries = sumSlice.items;
+        pagination.summariesHasMore = sumSlice.hasMore;
+        pagination.summariesNextOffset = sumSlice.nextOffset;
+      } else {
+        summaries = (sumRes.data.items ?? []).map(normalizeSummary);
+        const nextCursor = typeof sumRes.data.nextCursor === 'string' && sumRes.data.nextCursor ? sumRes.data.nextCursor : null;
+        pagination.summariesNextCursor = nextCursor;
+        pagination.summariesNextOffset = summaries.length;
+        pagination.summariesHasMore = Boolean(sumRes.data.hasMore) && (nextCursor !== null || summaries.length < MAX_LISTING_OFFSET);
+      }
+    } else if (sumRes) {
+      if (query && !errors.search) errors.search = sumRes.error;
+      else if (!query) errors.summaries = sumRes.error;
     }
   } else {
     const [obsRes, sumRes] = await Promise.all([
-      fetchSection<{ items?: Record<string, unknown>[] }>(`/api/observations?limit=${limit}${projectQs}`, restartWorker),
-      fetchSection<{ items?: Record<string, unknown>[] }>(`/api/summaries?limit=${limit}${projectQs}`, restartWorker),
+      fetchSection<FeedListResponse>(buildFeedEndpoint('/api/observations', limit, project, ''), restartWorker),
+      fetchSection<FeedListResponse>(buildFeedEndpoint('/api/summaries', limit, project, ''), restartWorker),
     ]);
-    if (obsRes.ok) observations = (obsRes.data.items ?? []).map(normalizeObservation);
-    else errors.observations = obsRes.error;
+    if (obsRes.ok) {
+      observations = (obsRes.data.items ?? []).map(normalizeObservation);
+      const nextCursor = typeof obsRes.data.nextCursor === 'string' && obsRes.data.nextCursor ? obsRes.data.nextCursor : null;
+      pagination.observationsNextCursor = nextCursor;
+      pagination.observationsNextOffset = observations.length;
+      pagination.observationsHasMore = Boolean(obsRes.data.hasMore) && (nextCursor !== null || observations.length < MAX_LISTING_OFFSET);
+    } else {
+      errors.observations = obsRes.error;
+    }
 
-    if (sumRes.ok) summaries = (sumRes.data.items ?? []).map(normalizeSummary);
-    else errors.summaries = sumRes.error;
+    if (sumRes.ok) {
+      summaries = (sumRes.data.items ?? []).map(normalizeSummary);
+      const nextCursor = typeof sumRes.data.nextCursor === 'string' && sumRes.data.nextCursor ? sumRes.data.nextCursor : null;
+      pagination.summariesNextCursor = nextCursor;
+      pagination.summariesNextOffset = summaries.length;
+      pagination.summariesHasMore = Boolean(sumRes.data.hasMore) && (nextCursor !== null || summaries.length < MAX_LISTING_OFFSET);
+    } else {
+      errors.summaries = sumRes.error;
+    }
   }
 
-  let sessions = sessionsRes.ok ? (sessionsRes.data.sessions ?? []).map(normalizeSession) : [];
-  if (query && sessionsRes.ok) {
-    const qLower = query.toLowerCase();
-    sessions = sessions.filter(
-      (s) =>
-        s.title.toLowerCase().includes(qLower)
-        || s.firstPrompt.toLowerCase().includes(qLower)
-        || s.project.toLowerCase().includes(qLower),
-    );
+  const rawSessions = sessionsRes.ok ? (sessionsRes.data.sessions ?? []).map(normalizeSession) : [];
+  if (sessionsRes.ok) {
+    pagination.sessionsNextOffset = rawSessions.length;
+    pagination.sessionsHasMore = Boolean(sessionsRes.data.hasMore) && rawSessions.length < MAX_LISTING_OFFSET;
   }
+  const sessions = filterSessionsByQuery(rawSessions, query);
 
   const resolvedPort = (statsRes.ok ? Number(statsRes.data.worker?.port) : 0) || fallbackPort;
   const resolvedVersion = String(health.data.version || (statsRes.ok ? statsRes.data.worker?.version : '') || '');
@@ -421,11 +600,146 @@ export async function fetchMemoryBoardDashboard(
       dbSizeBytes: statsRes.ok ? Number(statsRes.data.database?.size ?? 0) : null,
       backupConfigured: backupRes.ok ? Boolean(backupRes.data.configured) : null,
     },
+    pagination,
     errors,
     projects: projectsRes.ok && Array.isArray(projectsRes.data.projects) ? projectsRes.data.projects : [],
     observations,
     summaries,
     sessions,
+  };
+}
+
+export async function fetchMemoryBoardPage(
+  args: {
+    section: Exclude<MemoryBoardSection, 'all'>;
+    query?: string;
+    project?: string;
+    obsType?: string;
+    limit?: number;
+    cursor?: string;
+    offset?: number;
+  },
+  restartWorker?: () => Promise<boolean>,
+): Promise<MemoryBoardPageResult> {
+  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  const project = normalizeProjectFilter(args.project);
+  const obsType = normalizeObsTypeFilter(args.obsType);
+  const cursor = typeof args.cursor === 'string' && args.cursor.trim() ? args.cursor.trim() : null;
+  const offset = clampOffset(args.offset);
+
+  if (args.section === 'observations') {
+    const limit = clampBoardLimit(args.limit, DEFAULT_BOARD_LIMIT);
+    if (query || obsType) {
+      const endpoint = buildSearchEndpoint({
+        query,
+        project,
+        obsType: obsType || undefined,
+        category: 'observations',
+        limit,
+        offset,
+      });
+      if (!endpoint) {
+        return { section: 'observations', observations: [], hasMore: false, nextCursor: null, nextOffset: offset };
+      }
+      const res = await fetchSection<SearchListResponse>(endpoint, restartWorker);
+      if (!res.ok) {
+        return { section: 'observations', observations: [], hasMore: false, nextCursor: null, nextOffset: offset, error: res.error };
+      }
+      const slice = sliceSearchPage(res.data.observations, normalizeObservation, limit, offset);
+      return {
+        section: 'observations',
+        observations: slice.items,
+        hasMore: slice.hasMore,
+        nextCursor: null,
+        nextOffset: slice.nextOffset,
+      };
+    }
+
+    if (cursor === null && offset >= MAX_LISTING_OFFSET) {
+      return { section: 'observations', observations: [], hasMore: false, nextCursor: null, nextOffset: offset };
+    }
+    const endpoint = buildFeedEndpoint('/api/observations', limit, project, cursor, offset);
+    const res = await fetchSection<FeedListResponse>(endpoint, restartWorker);
+    if (!res.ok) {
+      return { section: 'observations', observations: [], hasMore: false, nextCursor: cursor, nextOffset: offset, error: res.error };
+    }
+    const items = (res.data.items ?? []).map(normalizeObservation);
+    const nextCursor = typeof res.data.nextCursor === 'string' && res.data.nextCursor ? res.data.nextCursor : null;
+    const nextOffset = offset + items.length;
+    return {
+      section: 'observations',
+      observations: items,
+      hasMore: Boolean(res.data.hasMore) && (nextCursor !== null || nextOffset < MAX_LISTING_OFFSET),
+      nextCursor,
+      nextOffset,
+    };
+  }
+
+  if (args.section === 'summaries') {
+    const limit = clampBoardLimit(args.limit, DEFAULT_BOARD_LIMIT);
+    if (query) {
+      const endpoint = buildSearchEndpoint({
+        query,
+        project,
+        category: 'sessions',
+        limit,
+        offset,
+      });
+      if (!endpoint) {
+        return { section: 'summaries', summaries: [], hasMore: false, nextCursor: null, nextOffset: offset };
+      }
+      const res = await fetchSection<SearchListResponse>(endpoint, restartWorker);
+      if (!res.ok) {
+        return { section: 'summaries', summaries: [], hasMore: false, nextCursor: null, nextOffset: offset, error: res.error };
+      }
+      const slice = sliceSearchPage(res.data.sessions, normalizeSummary, limit, offset);
+      return {
+        section: 'summaries',
+        summaries: slice.items,
+        hasMore: slice.hasMore,
+        nextCursor: null,
+        nextOffset: slice.nextOffset,
+      };
+    }
+
+    if (cursor === null && offset >= MAX_LISTING_OFFSET) {
+      return { section: 'summaries', summaries: [], hasMore: false, nextCursor: null, nextOffset: offset };
+    }
+    const endpoint = buildFeedEndpoint('/api/summaries', limit, project, cursor, offset);
+    const res = await fetchSection<FeedListResponse>(endpoint, restartWorker);
+    if (!res.ok) {
+      return { section: 'summaries', summaries: [], hasMore: false, nextCursor: cursor, nextOffset: offset, error: res.error };
+    }
+    const items = (res.data.items ?? []).map(normalizeSummary);
+    const nextCursor = typeof res.data.nextCursor === 'string' && res.data.nextCursor ? res.data.nextCursor : null;
+    const nextOffset = offset + items.length;
+    return {
+      section: 'summaries',
+      summaries: items,
+      hasMore: Boolean(res.data.hasMore) && (nextCursor !== null || nextOffset < MAX_LISTING_OFFSET),
+      nextCursor,
+      nextOffset,
+    };
+  }
+
+  const limit = clampBoardLimit(args.limit, DEFAULT_SESSIONS_LIMIT);
+  if (offset >= MAX_LISTING_OFFSET) {
+    return { section: 'sessions', sessions: [], hasMore: false, nextCursor: null, nextOffset: offset };
+  }
+  const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (project) qs.set('project', project);
+  const res = await fetchSection<SessionsListResponse>(`/api/sessions?${qs.toString()}`, restartWorker);
+  if (!res.ok) {
+    return { section: 'sessions', sessions: [], hasMore: false, nextCursor: null, nextOffset: offset, error: res.error };
+  }
+  const rawSessions = (res.data.sessions ?? []).map(normalizeSession);
+  const nextOffset = offset + rawSessions.length;
+  return {
+    section: 'sessions',
+    sessions: filterSessionsByQuery(rawSessions, query),
+    hasMore: Boolean(res.data.hasMore) && nextOffset < MAX_LISTING_OFFSET,
+    nextCursor: null,
+    nextOffset,
   };
 }
 
@@ -527,6 +841,11 @@ export async function triggerMemoryBoardBackup(
   }
 }
 
+function parseBoardSection(raw: unknown): MemoryBoardSection {
+  if (raw === 'observations' || raw === 'summaries' || raw === 'sessions') return raw;
+  return 'all';
+}
+
 export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): MemoryBoardToolDefinition[] {
   return [
     {
@@ -539,6 +858,7 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
         properties: {
           query: { type: 'string', description: 'Optional initial search query' },
           project: { type: 'string', description: 'Optional project filter (or "all")' },
+          obsType: { type: 'string', description: 'Optional observation type filter (or "all")' },
           limit: { type: 'integer', minimum: 1, maximum: MAX_BOARD_LIMIT, description: 'Optional max records per view' },
         },
         additionalProperties: false,
@@ -563,6 +883,7 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
           {
             query: typeof args.query === 'string' ? args.query : undefined,
             project: typeof args.project === 'string' ? args.project : undefined,
+            obsType: typeof args.obsType === 'string' ? args.obsType : undefined,
             limit: typeof args.limit === 'number' ? args.limit : undefined,
           },
           restartWorker,
@@ -583,13 +904,17 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
     {
       name: 'app_fetch_dashboard',
       title: 'Fetch Memory Board Dashboard',
-      description: 'Internal MCP App tool to load observations, summaries, sessions, and worker stats.',
+      description: 'Internal MCP App tool to load observations, summaries, sessions, paginated slices, and worker stats.',
       inputSchema: {
         type: 'object',
         properties: {
           query: { type: 'string' },
           project: { type: 'string' },
+          obsType: { type: 'string' },
           limit: { type: 'integer', minimum: 1, maximum: MAX_BOARD_LIMIT },
+          section: { type: 'string', enum: ['all', 'observations', 'summaries', 'sessions'] },
+          cursor: { type: 'string' },
+          offset: { type: 'integer', minimum: 0, maximum: MAX_LISTING_OFFSET },
         },
         additionalProperties: false,
       },
@@ -601,10 +926,33 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
       },
       _meta: { ui: { visibility: ['app'] } },
       handler: async (args) => {
+        const section = parseBoardSection(args.section);
+        if (section !== 'all') {
+          const page = await fetchMemoryBoardPage(
+            {
+              section,
+              query: typeof args.query === 'string' ? args.query : undefined,
+              project: typeof args.project === 'string' ? args.project : undefined,
+              obsType: typeof args.obsType === 'string' ? args.obsType : undefined,
+              limit: typeof args.limit === 'number' ? args.limit : undefined,
+              cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+              offset: typeof args.offset === 'number' ? args.offset : undefined,
+            },
+            restartWorker,
+          );
+          const failed = Boolean(page.error);
+          return {
+            content: [{ type: 'text', text: failed ? page.error || 'Page fetch failed' : 'ok' }],
+            structuredContent: page,
+            ...(failed ? { isError: true } : {}),
+          };
+        }
+
         const data = await fetchMemoryBoardDashboard(
           {
             query: typeof args.query === 'string' ? args.query : undefined,
             project: typeof args.project === 'string' ? args.project : undefined,
+            obsType: typeof args.obsType === 'string' ? args.obsType : undefined,
             limit: typeof args.limit === 'number' ? args.limit : undefined,
           },
           restartWorker,
