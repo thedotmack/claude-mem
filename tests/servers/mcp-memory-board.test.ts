@@ -139,6 +139,9 @@ async function withBoardServer(
       return;
     }
     const fifteenFacts = Array.from({ length: 15 }, (_, i) => `Fact #${i + 1}`);
+    // The 500-unit preview reserves one unit for the ellipsis.
+    fifteenFacts[0] = 'a'.repeat(498) + '🚀 more';
+    fifteenFacts[1] = 'a'.repeat(497) + '🚀 more';
     res.json({
       items: [
         {
@@ -558,6 +561,8 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
         expect(openRes.structuredContent.worker.viewerUrl).toBe(`http://localhost:${port}`);
         expect(openRes.structuredContent.stats.observations).toBe(2);
         expect(openRes.structuredContent.observations[0].facts).toHaveLength(12);
+        expect(openRes.structuredContent.observations[0].facts[0]).toBe('a'.repeat(498) + '…');
+        expect(openRes.structuredContent.observations[0].facts[1]).toBe('a'.repeat(497) + '🚀…');
         expect(openRes.structuredContent.observations[0].factsOmittedCount).toBe(3);
         expect(openRes.structuredContent.observations[0].concepts).toEqual(['mcp-app', 'antigravity']);
         expect(openRes.structuredContent.pagination).toEqual({
