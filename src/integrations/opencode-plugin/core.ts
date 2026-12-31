@@ -12,6 +12,7 @@
 
 import { join } from "node:path";
 import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
+import { resolveDataDir } from "../../shared/data-dir.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
@@ -153,17 +154,19 @@ const PLATFORM_SOURCE = "opencode";
 // token to. The one exception is the remote host the user names in
 // CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST (#6390), which must equal CLAUDE_MEM_WORKER_HOST exactly.
 // The token comes from settings.json alone, as the worker reads it, so the environment cannot
-// change what is sent.
+// change what is sent. That is the settings.json of the data dir, including one named in
+// ~/.claude-mem/settings.json (#6845); host and port stay on the file resolveWorkerBaseUrl reads.
 function localApiHeaders(): Record<string, string> {
   const settingsPath = join(SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"), "settings.json");
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true });
+  const tokenSettings = SettingsDefaultsManager.loadFromFile(join(resolveDataDir(), "settings.json"), false, { readOnly: true });
   const host = settings.CLAUDE_MEM_WORKER_HOST;
   return localApiTokenHeadersFor({
-    token: settings.CLAUDE_MEM_LOCAL_API_TOKEN,
+    token: tokenSettings.CLAUDE_MEM_LOCAL_API_TOKEN,
     workerOrigin: WORKER_BASE_URL,
     localOrigin: `http://${formatHostForUrl(host)}:${settings.CLAUDE_MEM_WORKER_PORT}`,
     configuredHost: host,
-    remoteTokenHost: settings.CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST,
+    remoteTokenHost: tokenSettings.CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST,
   });
 }
 
