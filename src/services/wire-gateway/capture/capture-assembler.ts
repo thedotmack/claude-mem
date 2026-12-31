@@ -21,14 +21,20 @@
 // (`gemini:<content>:<part>` in requests, `gemini:reply:<n>` in replies) that
 // never match and repeat across turns, so neither is ever a tool_use_id:
 // such a call's id is derived from its name, arguments and result.
+//
+// A turn whose prompt was entirely <private> sends that prompt emptied and
+// nothing else. The worker would skip the rest of it (PrivacyCheckValidator),
+// but a team gateway's events go to a server that cannot tell.
 
 import { createHash } from 'crypto';
 import type { WireMessage, WirePart, WireReply, WireRequest } from '../ir/types.js';
 import type { WireIdentity } from '../identity/resolve-identity.js';
-import { userWordsInMessage } from '../identity/user-words.js';
-import { latestUserTurnStartIndex } from '../identity/turn-start.js';
+import { INTERRUPT_MARKER_PREFIX, isCompactionSummaryText, userWordsInMessage } from '../identity/user-words.js';
+import { latestUserTurnStartIndex, startsUserTurn } from '../identity/turn-start.js';
 import type { WireSessionStale, WireTurnEnd } from '../identity/turn-tracker.js';
+import { isPrivatePrompt } from '../../../shared/deliverables-transcript.js';
 import { logger } from '../../../utils/logger.js';
+import { stripEditorContext } from '../../../utils/tag-stripping.js';
 import { MEDIA_PROMPT_PLACEHOLDER } from '../../sqlite/prompt-storage.js';
 import type { WireCaptureEventSink } from './capture-event-sink.js';
 
@@ -74,6 +80,10 @@ interface ConversationState {
   lastInitializedUserWords: string;
   /** The agent's own id for that turn's prompt, when it sent one. */
   lastInitializedNativePromptId?: string;
+  /** The latest prompt was entirely <private>, or for a subagent the one it was started under; undefined when none was seen. */
+  inPrivateTurn?: boolean;
+  /** Any prompt so far was entirely <private>: a summary of this conversation can repeat what that turn did. */
+  hadPrivateTurn?: boolean;
 }
 
 interface SessionWithEvents {
@@ -142,6 +152,21 @@ function requestItemsOf(request: WireRequest): RequestItem[] {
 }
 
 /**
+ * What the user asked for in `message`; undefined when it is no prompt. Only
+ * what follows an interrupt marker or a compaction's summary counts: after a
+ * stopped tool, Claude Code sends the next prompt in the message that holds the
+ * tool's result, and Codex's older prompts, summary and next prompt parse to one.
+ */
+function promptInMessage(message: WireMessage): string | undefined {
+  let parts = message.parts;
+  message.parts.forEach(({ kind, text = '' }, index) => {
+    if (kind === 'text' && (text.startsWith(INTERRUPT_MARKER_PREFIX) || isCompactionSummaryText(text))) parts = message.parts.slice(index + 1);
+  });
+  const latest = { ...message, parts };
+  return startsUserTurn(latest) ? userWordsInMessage(latest) : undefined;
+}
+
+/**
  * The prompt of the latest user turn: its own words, or the worker's media
  * placeholder when it carries only images or files. Never an older turn's
  * words. Null when the request holds no user turn.
@@ -149,7 +174,32 @@ function requestItemsOf(request: WireRequest): RequestItem[] {
 function latestUserTurnPrompt(request: WireRequest): string | null {
   const messageIndex = latestUserTurnStartIndex(request);
   if (messageIndex < 0) return null;
-  return userWordsInMessage(request.messages[messageIndex]) || MEDIA_PROMPT_PLACEHOLDER;
+  const prompt = promptInMessage(request.messages[messageIndex]);
+  return prompt === undefined ? null : prompt || MEDIA_PROMPT_PLACEHOLDER;
+}
+
+/** A prompt that was entirely <private>, whatever file or lines the editor put in front of it. */
+function isPrivateTurnPrompt(prompt: string): boolean {
+  return isPrivatePrompt(stripEditorContext(prompt));
+}
+
+/**
+ * For each message, and for the end of the request, whether the turn running
+ * before it is private: the latest prompt decides. `known` is what the session
+ * was in before this request. It holds until the first prompt, and again after
+ * a compaction's summary: that can take the running turn's prompt out of the
+ * history and leave older ones in front.
+ */
+function privateTurnBeforeEachMessage(request: WireRequest, known: boolean | undefined): boolean[] {
+  let inPrivateTurn = known ?? false;
+  const before = [inPrivateTurn];
+  for (const message of request.messages) {
+    const prompt = promptInMessage(message);
+    if (prompt !== undefined) inPrivateTurn = isPrivateTurnPrompt(prompt);
+    else if (known !== undefined && message.parts.some(part => part.kind === 'text' && isCompactionSummaryText(part.text ?? ''))) inPrivateTurn = known;
+    before.push(inPrivateTurn);
+  }
+  return before;
 }
 
 function commonPrefixLength(previous: string[], current: string[]): number {
@@ -224,12 +274,23 @@ export class WireCaptureAssembler {
       firstNewItemIndex = historyMatched ? prefixLength : 0;
     }
 
-    if (identity.kind === 'turn') this.maybeEmitSessionInit(identity, exchange.request, conversation, isFirstSight, historyMatched);
-    this.emitObservationsForNewResults(exchange, conversation, items, firstNewItemIndex);
+    const wasInPrivateTurn = this.inPrivateTurnBefore(identity, conversation);
+    // A result belongs to the prompt before it, not to a newer one in the same request (the user
+    // stopped the turn). A subagent's history holds its task instead of that prompt.
+    const privateBefore = identity.kind === 'turn'
+      ? privateTurnBeforeEachMessage(exchange.request, wasInPrivateTurn)
+      : exchange.request.messages.map(() => wasInPrivateTurn ?? false);
+    if (identity.kind === 'turn') {
+      this.maybeEmitSessionInit(identity, exchange.request, conversation, isFirstSight, historyMatched);
+      conversation.inPrivateTurn = privateBefore.at(-1);
+      conversation.hadPrivateTurn ||= privateBefore.includes(true);
+    }
+    this.emitObservationsForNewResults(exchange, conversation, items, firstNewItemIndex, privateBefore);
 
     conversation.previousItemKeys = itemKeys;
     if (exchange.reply && exchange.replyIsWhole) {
-      if (exchange.reply.text !== '') conversation.lastAssistantText = exchange.reply.text;
+      if (conversation.inPrivateTurn) conversation.lastAssistantText = '';
+      else if (exchange.reply.text !== '') conversation.lastAssistantText = exchange.reply.text;
       for (const call of exchange.reply.toolCalls) {
         // A Gemini reply's positional id never matches the request's: such calls pair from the request history.
         if (call.id === '' || call.id.startsWith(GEMINI_REPLY_POSITIONAL_CALL_ID_PREFIX)) continue;
@@ -254,6 +315,7 @@ export class WireCaptureAssembler {
     if (conversation.emittedToolUseIds.has(toolUseId)) return;
     rememberBounded(conversation.emittedToolUseIds, toolUseId, MAX_EMITTED_TOOL_USE_IDS_PER_CONVERSATION);
     const contentSessionId = contentSessionIdOf(identity);
+    if (this.inPrivateTurnBefore(identity, conversation)) return;
     this.eventSink.emit('observation', {
       contentSessionId,
       platformSource: identity.agentId,
@@ -273,6 +335,7 @@ export class WireCaptureAssembler {
     // A session that never produced an event is unknown to the worker; its summary could never land.
     if (!session) return;
     const mainConversation = this.conversations.get(this.conversationKeyOf({ agentId: turnEnd.agentId, sessionId: turnEnd.sessionId }));
+    if (mainConversation?.inPrivateTurn) return;
     const cwd = turnEnd.workDir ?? session.workDir;
     this.eventSink.emit('summarize', {
       contentSessionId: turnEnd.sessionId,
@@ -326,6 +389,14 @@ export class WireCaptureAssembler {
     return conversation;
   }
 
+  /** Whether the turn an exchange goes on with is private. A subagent can outlive the turn that started it, so it keeps that one's. */
+  private inPrivateTurnBefore(identity: WireIdentity, conversation: ConversationState): boolean | undefined {
+    if (identity.kind === 'subagent') {
+      conversation.inPrivateTurn ??= this.conversations.get(this.conversationKeyOf({ agentId: identity.agentId, sessionId: contentSessionIdOf(identity) }))?.inPrivateTurn;
+    }
+    return conversation.inPrivateTurn;
+  }
+
   /** `cwd` when the folder is known; otherwise the `<agentId>-unattributed` project, counted. */
   private placeOf(identity: WireIdentity): { cwd: string } | { project: string } {
     if (identity.workDir !== undefined) return { cwd: identity.workDir };
@@ -369,7 +440,7 @@ export class WireCaptureAssembler {
       this.eventSink.emit('session_init', {
         contentSessionId: identity.sessionId,
         platformSource: identity.agentId,
-        prompt,
+        prompt: isPrivateTurnPrompt(prompt) ? '<private></private>' : prompt,
         nativePromptId,
         ...this.placeOf(identity),
       });
@@ -380,7 +451,7 @@ export class WireCaptureAssembler {
     conversation.lastInitializedNativePromptId = agentPromptId;
   }
 
-  private emitObservationsForNewResults(exchange: WireAssemblerExchange, conversation: ConversationState, items: RequestItem[], firstNewItemIndex: number): void {
+  private emitObservationsForNewResults(exchange: WireAssemblerExchange, conversation: ConversationState, items: RequestItem[], firstNewItemIndex: number, privateBefore: boolean[]): void {
     const { identity } = exchange;
     const callsById = new Map<string, WirePart>();
     for (const item of items) {
@@ -408,6 +479,7 @@ export class WireCaptureAssembler {
       }
       if (callId) conversation.pendingCalls.delete(callId);
       rememberBounded(conversation.emittedToolUseIds, toolUseId, MAX_EMITTED_TOOL_USE_IDS_PER_CONVERSATION);
+      if (privateBefore[item.messageIndex]) return;
       this.eventSink.emit('observation', {
         contentSessionId,
         platformSource: identity.agentId,
@@ -426,6 +498,8 @@ export class WireCaptureAssembler {
     const { identity, reply } = exchange;
     if (!reply || !exchange.replyIsWhole || reply.text.trim() === '') return;
     const contentSessionId = identity.parentSessionId ?? identity.sessionId;
+    const summarized = this.conversations.get(this.conversationKeyOf({ agentId: identity.agentId, sessionId: contentSessionId }));
+    if (summarized?.hadPrivateTurn || privateTurnBeforeEachMessage(exchange.request, undefined).includes(true)) return;
     this.eventSink.emit('observation', {
       contentSessionId,
       platformSource: identity.agentId,

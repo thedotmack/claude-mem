@@ -96,6 +96,9 @@ export const AGENT_COMPACTION_SUMMARY_PREFIXES: readonly string[] = [
   '[CONTEXT SUMMARY]',
 ];
 
+/** What Claude Code puts beside the tool results of a turn the user stopped. */
+export const INTERRUPT_MARKER_PREFIX = '[Request interrupted by user';
+
 /**
  * How a text the agent put in as the user begins (magpie `injected`, verbatim):
  * Codex's and the Codex app's context, Claude Code's and ZCode's notices,
@@ -113,8 +116,7 @@ export const AGENT_INJECTED_TEXT_PREFIXES: readonly string[] = [
   // compaction leaves; the turn after a /compact carries all of them before
   // the user's words (seen live, claude 2.1.303).
   '<local-command-caveat>', '<command-name>', '<local-command-stdout>', '<local-command-stderr>',
-  // What Claude Code puts beside the tool results of a turn the user stopped.
-  '[Request interrupted by user',
+  INTERRUPT_MARKER_PREFIX,
   ...AGENT_COMPACTION_SUMMARY_PREFIXES,
 ];
 
