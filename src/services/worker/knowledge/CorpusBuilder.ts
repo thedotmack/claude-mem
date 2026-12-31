@@ -3,6 +3,7 @@ import { logger } from '../../../utils/logger.js';
 import type { ObservationSearchResult } from '../../sqlite/types.js';
 import type { SessionStore } from '../../sqlite/SessionStore.js';
 import type { SearchOrchestrator } from '../search/SearchOrchestrator.js';
+import { withLowercase } from '../search/with-lowercase.js';
 import { parseStringListField } from '../../sync/string-list-field.js';
 import { epochMs } from '../../../shared/epoch-ms.js';
 import { parseJsonArray } from '../../../shared/timeline-formatting.js';
@@ -33,8 +34,10 @@ export class CorpusBuilder {
     // not consume the semantic search candidate window.
     const searchArgs: Record<string, unknown> = { searchType: 'observations', limit: filter.limit ?? 500 };
     if (filter.project) searchArgs.project = filter.project;
-    if (filter.types && filter.types.length > 0) searchArgs.obs_type = filter.types.join(',');
-    if (filter.concepts && filter.concepts.length > 0) searchArgs.concepts = filter.concepts;
+    // One list for selection and hydration: a type only one of them accepts drops its rows.
+    const types = withLowercase((filter.types ?? []).flatMap(type => type.split(',')).map(type => type.trim()).filter(Boolean));
+    if (types.length > 0) searchArgs.obs_type = types.join(',');
+    if (filter.concepts && filter.concepts.length > 0) searchArgs.concepts = withLowercase(filter.concepts);
     if (filter.files && filter.files.length > 0) searchArgs.files = filter.files;
     if (filter.query) searchArgs.query = filter.query;
     if (filter.date_start) searchArgs.dateStart = filter.date_start;
@@ -56,7 +59,7 @@ export class CorpusBuilder {
     };
     // Hydration must retain the same adopted-project scope as selection.
     if (filter.project) hydrateOptions.projects = this.sessionStore.getProjectReadKeys([filter.project]);
-    if (filter.types && filter.types.length > 0) hydrateOptions.type = filter.types;
+    if (types.length > 0) hydrateOptions.type = types;
     if (filter.limit) hydrateOptions.limit = filter.limit;
 
     const observationRows = observationIds.length > 0

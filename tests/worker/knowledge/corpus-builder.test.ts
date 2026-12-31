@@ -2,6 +2,8 @@ import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 import { describe, expect, it, mock } from 'bun:test';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { CorpusBuilder } from '../../../src/services/worker/knowledge/CorpusBuilder.js';
+import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 
 const bugfixObservation = {
   id: 42,
@@ -70,6 +72,30 @@ describe('CorpusBuilder observation type filters', () => {
     expect(corpus.observations).toHaveLength(1);
     expect(corpus.observations[0]?.id).toBe(bugfixObservation.id);
     expect(write).toHaveBeenCalledWith(corpus);
+  });
+
+  it('matches types and concepts whatever their case, and trims a listed type', async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const sessionId = store.createSDKSession('host', 'case-project', 'ask');
+      store.ensureMemorySessionIdRegistered(sessionId, 'memory');
+      const save = (type: string, concept: string) => store.storeObservation('memory', 'case-project', {
+        type, title: `${type} ${concept}`, subtitle: null, narrative: null, facts: [], concepts: [concept], files_read: [], files_modified: [],
+      }, 1);
+      save('bugfix', 'gotcha');
+      save('decision', 'trade-off');
+      save('Risk', 'Custom');
+      const builder = new CorpusBuilder(store, new SearchOrchestrator(new SessionSearch(store.db), store, null), {} as any);
+      const titles = async (filter: Parameters<CorpusBuilder['build']>[2]) =>
+        (await builder.build('case', '', { project: 'case-project', ...filter }, { writeFile: false })).observations.map(o => o.title).sort();
+
+      expect(await titles({ types: ['BugFix'] })).toEqual(['bugfix gotcha']);
+      expect(await titles({ types: ['bugfix', ' decision'] })).toEqual(['bugfix gotcha', 'decision trade-off']);
+      expect(await titles({ concepts: ['Gotcha'] })).toEqual(['bugfix gotcha']);
+      expect(await titles({ types: ['Risk'], concepts: ['Custom'] })).toEqual(['Risk Custom']);
+    } finally {
+      store.close();
+    }
   });
 });
 
