@@ -1306,7 +1306,7 @@ export const myworkPtBr: Record<string, string> = {
   "Default": "Padrão",
   "Comfortable": "Confortável",
   "Give Guardrails": "Definir limites",
-  "Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.": "Peça ao agente para usar team_guardrails para visualizar ou alterar a classificação automática neste computador. O compartilhamento direto de pastas é independente.",
+  "Use team_guardrails to choose sources for automatic filing and backfills across devices. Direct folder sharing is separate.": "Use team_guardrails para escolher fontes para classificação automática e importação de histórico em todos os dispositivos. O compartilhamento direto de pastas é separado.",
   "Allowed projects: {sources}": "Projetos permitidos: {sources}",
   "Allowed repositories: {sources}": "Repositórios permitidos: {sources}",
   "Both filters must match.": "Os dois filtros devem corresponder.",

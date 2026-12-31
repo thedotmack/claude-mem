@@ -28,6 +28,7 @@ One strong reaction is not a repeat. When they were angry once about something u
 - `text`: one line. For a rule, their own words. For a tool, what it is for.
 - `skill`: where the steps are, for a tool: a skill name, an `observation:<43>` id or an https link.
 - `status: "off"` takes an item out of top of mind when they say it no longer applies.
+- `pinned: true` keeps an item before everything else, whatever its score, when they say to always keep it up. `false` lets it move again. It isn't a repeat, and you can leave `text` out.
 - `event: "correction"` records that they corrected a reach for an item already marked. Marking an item again without it records a repeat.
 
 For a step of the how-to graph, use `kind: "how"` with:
@@ -57,6 +58,6 @@ A miss is a prompt that asked for a job the graph does not cover, a `top_of_mind
 
 ## Importing a graph
 
-A whole graph can be imported from a JSON file with `npx claude-mem top-of-mind import <path>`. Importing the same file again changes only what changed, and `--off` takes out what that file added. Import a graph only when the user asks for it.
+A whole graph can be imported from a JSON file with `npx claude-mem top-of-mind import <path>`. Importing the same file again changes only what changed, and `--off` takes out what that file added. An entry can say when it came up before with `"dates": ["2006-04-09", "2019-09", "2021"]`, which gives it its first place in the order, and `"pinned": true` always keeps it up. Import a graph only when the user asks for it.
 
 Top of mind syncs through Cloud Sync, so a mark made here reaches their other computers and cmem.ai. Installs from before how-to steps arrived don't receive them.

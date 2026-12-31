@@ -76,8 +76,12 @@ def git(root, *args):
 
 
 def policy_key(patterns):
-    # No raw exclusion patterns in the index. Old scans had no path exclusions.
-    return hashlib.sha256(json.dumps(patterns).encode()).hexdigest() if patterns else ""
+    # Include the import resolver revision so an unchanged checkout upgrades
+    # cached edges on its next scan. Keep raw exclusion patterns out of SQLite.
+    exclusions_key = (
+        hashlib.sha256(json.dumps(patterns).encode()).hexdigest() if patterns else ""
+    )
+    return "imports-v2:" + exclusions_key
 
 
 def prune_postings(c):
@@ -227,12 +231,20 @@ def resolve(src, spec, paths):
         candidates = [p + ".py", p + "/__init__.py"]
     elif spec.startswith("."):
         p = os.path.normpath(os.path.join(os.path.dirname(src), spec))
-        stem = re.sub(r"\.m?js$", "", p)
-        candidates = [p] + [
-            stem + mid + "." + ext
-            for mid in ("", "/index")
-            for ext in ("ts", "tsx", "js", "jsx", "mjs")
-        ]
+        # Preserve the literal indexed target. If an emitted Node module is
+        # absent, only try source/declaration files of the corresponding
+        # module format (TypeScript's .mts -> .mjs and .cts -> .cjs).
+        if p.endswith((".mjs", ".cjs")):
+            stem = p[:-4]
+            extension = "mts" if p.endswith(".mjs") else "cts"
+            candidates = [p, f"{stem}.{extension}", f"{stem}.d.{extension}"]
+        else:
+            stem = re.sub(r"\.js$", "", p)
+            candidates = [p] + [
+                stem + mid + "." + ext
+                for mid in ("", "/index")
+                for ext in ("ts", "tsx", "js", "jsx", "mjs")
+            ]
     else:
         return
     return next((x for x in candidates if x in paths), None)

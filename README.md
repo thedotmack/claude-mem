@@ -59,7 +59,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
   </a>
   <a href="package.json">
-    <img src="https://img.shields.io/badge/version-18.3.0-green.svg" alt="Version">
+    <img src="https://img.shields.io/badge/version-18.4.0-green.svg" alt="Version">
   </a>
   <a href="package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">
@@ -141,6 +141,8 @@
 ---
 
 ## Quick Start
+
+**Joining a TeamBrain?** Run `npx claude-mem@latest install --teambrain '<invite-link>'` and approve this computer once. If you already accepted the invite, run `npx claude-mem@latest install --teambrain`. Your seat includes Cloud Sync. The installer keeps your memory provider and sets up sharing for new organization work. Add `--no-share` to skip sharing setup.
 
 **Installing for someone as an AI agent?** If the user is available, run `npx claude-mem install --setup browser` on their computer and keep it running. In an interactive terminal, they can enter a work email and an optional message, or press Enter to skip. An unattended terminal skips both prompts. The installer prepares the local runtime, then opens the browser for the user to choose agents, integrations, skills, model, and usage analytics. If the page doesn't open, give them the printed URL. If the user is away, run `npx claude-mem install --setup defer` to prepare the runtime and leave setup waiting for their first visit. Their next session shows them the link. Don't make their choices for them.
 
@@ -355,7 +357,7 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 - **[Search Tools](https://docs.claude-mem.ai/usage/search-tools)** - Query your project history with natural language
 - **[Cloud Sync](https://docs.claude-mem.ai/cloud-sync)** - Back up your memory to cmem.ai — no daemon, the worker syncs on write
   - Already on CMEM Pro (paid, trial or complimentary) or a TeamBrain seat, but this computer has no Pro settings yet? Choose Cloud Sync in setup: it connects through your plan and keeps your current memory provider.
-- **[TeamBrain filing](docs/public/usage/teambrain.mdx#automatic-filing)** - Use `team_guardrails` to preview which projects and Git repositories can feed your team. Automatic filing waits for your choice on each computer.
+- **[TeamBrain filing](docs/public/usage/teambrain.mdx#automatic-filing)** - Use `team_guardrails` to preview which projects and Git repositories can feed your team. The same rule covers automatic filing and explicit backfills across devices on a compatible host.
 
 ### Best Practices
 

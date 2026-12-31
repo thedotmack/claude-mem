@@ -162,6 +162,16 @@ export function installIdLinkAllowed(env: NodeJS.ProcessEnv, config: TelemetryCo
   return resolveTelemetryConsent(env, config) && (config?.accountLink?.version ?? 0) >= ACCOUNT_LINK_VERSION;
 }
 
+// Only the UUID issued by recordTelemetryDecision may travel with sign-in.
+// Never create an ID, accept free-form config text or infer consent here.
+const INSTALL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function consentedInstallId(env: NodeJS.ProcessEnv, config: TelemetryConfig | null): string | undefined {
+  if (env.CLAUDE_MEM_TELEMETRY_DEBUG === '1' || !installIdLinkAllowed(env, config)) return;
+  if (!config?.accountLink?.at || config.linkDeclinedAt || config.installId === config.anonymousId) return;
+  return INSTALL_UUID.test(config.installId) ? config.installId : undefined;
+}
+
 /** Serialize the entire read/modify/write, including explicit consent changes. */
 function withTelemetryConfigLock<T>(update: () => T): T {
   mkdirSync(resolveDataDir(), { recursive: true });

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { execFile, spawn, spawnSync } from 'child_process';
 import { commandInvocation, type CommandInvocation } from '../../shared/spawn.js';
 import { createHash } from 'crypto';
@@ -170,7 +170,16 @@ export function detectRuntimeLibc(platform: NodeJS.Platform = process.platform):
 }
 
 /** Fetches vendor release assets; tests replace it so they never use the network. */
-export type RuntimeReleaseAssetDownload = (url: string, timeoutMs: number) => Promise<Buffer>;
+export type RuntimeReleaseAssetDownload = (
+  url: string,
+  timeoutMs: number,
+  options?: RuntimeDownloadOptions,
+) => Promise<Buffer>;
+
+export interface RuntimeDownloadOptions {
+  /** Stop early when nothing arrives, or when the rest can't arrive in time, so a backup source gets its turn. */
+  abandonIfStuck?: boolean;
+}
 
 /**
  * Runs `<staged binary> --version` before it is installed; tests replace it,
@@ -284,11 +293,15 @@ function runtimeStage<T>(stage: RuntimeFailureStage, action: () => T): T {
 
 // Bun already handles the proxy environment. npx runs on Node, where fetch
 // otherwise tries a direct connection even when npm used a corporate proxy.
-export async function downloadRuntimeAsset(url: string, timeoutMs: number): Promise<Buffer> {
+export async function downloadRuntimeAsset(
+  url: string,
+  timeoutMs: number,
+  options: RuntimeDownloadOptions = {},
+): Promise<Buffer> {
   const deadline = timeoutMs === 0 ? undefined : Date.now() + timeoutMs;
   const { http_proxy, HTTP_PROXY, https_proxy, HTTPS_PROXY } = process.env;
   if (process.versions.bun || !(https_proxy || HTTPS_PROXY || http_proxy || HTTP_PROXY)) {
-    return fetchRuntimeAsset(url, deadline);
+    return fetchRuntimeAsset(url, deadline, options);
   }
 
   const { EnvHttpProxyAgent } = await import('undici');
@@ -300,30 +313,76 @@ export async function downloadRuntimeAsset(url: string, timeoutMs: number): Prom
     throw new Error('Invalid HTTP_PROXY or HTTPS_PROXY configuration for runtime downloads');
   }
   try {
-    return await fetchRuntimeAsset(url, deadline, dispatcher);
+    return await fetchRuntimeAsset(url, deadline, options, dispatcher);
   } finally {
     await dispatcher.destroy();
   }
 }
 
+/** How long a download with a backup source may go without a single new byte. */
+export const RUNTIME_DOWNLOAD_STALL_MS = 30_000;
+
+/** Throws once the bytes still missing can't arrive before the deadline at the speed seen so far. */
+export function assertDownloadCanFinish(received: number, total: number, elapsedMs: number, remainingMs: number): void {
+  if (elapsedMs < RUNTIME_DOWNLOAD_STALL_MS || total <= 0) return;
+  if ((received / elapsedMs) * remainingMs < total - received) {
+    throw new Error(`Runtime asset download is too slow to finish (${received} of ${total} bytes in ${Math.round(elapsedMs / 1000)}s)`);
+  }
+}
+
+async function unlessStalled<T>(stall: AbortController, next: Promise<T>): Promise<T> {
+  const timer = setTimeout(() => stall.abort(new Error('Runtime asset download stalled')), RUNTIME_DOWNLOAD_STALL_MS);
+  try { return await next; } finally { clearTimeout(timer); }
+}
+
+async function readRuntimeBody(response: Response, deadline: number | undefined, stall: AbortController): Promise<Buffer> {
+  if (!response.body) return Buffer.from(await response.arrayBuffer());
+  // Content-Length counts compressed bytes, so it says nothing about a body the server encoded.
+  const total = response.headers.has('content-encoding') ? 0 : Number(response.headers.get('content-length')) || 0;
+  const startedAt = Date.now();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await unlessStalled(stall, reader.read());
+      if (done) return Buffer.concat(chunks);
+      chunks.push(value);
+      received += value.byteLength;
+      if (deadline !== undefined) assertDownloadCanFinish(received, total, Date.now() - startedAt, deadline - Date.now());
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  }
+}
+
 /** One retry on transient server/network failures, within one shared deadline.
  * Never retry or bypass integrity verification, permanent HTTP or TLS errors. */
-async function fetchRuntimeAsset(url: string, deadline: number | undefined, dispatcher?: Dispatcher): Promise<Buffer> {
+async function fetchRuntimeAsset(
+  url: string,
+  deadline: number | undefined,
+  { abandonIfStuck = false }: RuntimeDownloadOptions,
+  dispatcher?: Dispatcher,
+): Promise<Buffer> {
   for (let attempt = 0; ; attempt++) {
     const remaining = deadline === undefined ? 0 : deadline - Date.now();
     if (deadline !== undefined && remaining <= 0) throw new Error('Runtime asset download timed out');
-    const signal = deadline === undefined ? undefined : AbortSignal.timeout(remaining);
+    const timeout = deadline === undefined ? undefined : AbortSignal.timeout(remaining);
+    // Setting the install timeout to 0 turns off every download limit, this one included.
+    const stall = abandonIfStuck && timeout ? new AbortController() : undefined;
+    const signal = stall && timeout ? AbortSignal.any([stall.signal, timeout]) : timeout;
     try {
       const options: RequestInit & { dispatcher?: Dispatcher } = { signal, redirect: 'follow' };
       if (dispatcher) options.dispatcher = dispatcher;
-      const response = await fetch(url, options);
+      const response = await (stall ? unlessStalled(stall, fetch(url, options)) : fetch(url, options));
       if (!response.ok) {
         const transient = [500, 502, 503, 504].includes(response.status);
         await response.body?.cancel().catch(() => {});
         if (attempt === 0 && transient && !response.headers.has('retry-after') && !signal?.aborted) continue;
         throw new Error(`GET ${url} answered HTTP ${response.status}`);
       }
-      return Buffer.from(await response.arrayBuffer());
+      return stall ? await readRuntimeBody(response, deadline, stall) : Buffer.from(await response.arrayBuffer());
     } catch (error) {
       const code = (error as { cause?: { code?: string } })?.cause?.code;
       if (attempt === 0 && ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'].includes(code ?? '') && !signal?.aborted) continue;
@@ -333,10 +392,9 @@ async function fetchRuntimeAsset(url: string, deadline: number | undefined, disp
 }
 
 /** Read selected regular files only; archive paths are never used as disk paths. */
-function runtimeExecutables(archive: Buffer, assetName: string, binaries: string[]): Map<string, Buffer> {
+function runtimeExecutables(archive: Buffer, assetName: string, binaries: string[], folders: string[]): Map<string, Buffer> {
   const extracted = new Map<string, Buffer>();
-  const stem = assetName.replace(/\.(zip|tar\.gz)$/, '');
-  const select = (name: string): string | undefined => binaries.find(binary => name === binary || name === `${stem}/${binary}`);
+  const select = (name: string): string | undefined => binaries.find(binary => folders.some(folder => name === `${folder}${binary}`));
   const add = (binary: string, bytes: Buffer): void => {
     if (extracted.has(binary)) throw new Error(`Duplicate ${binary} in ${assetName}`);
     if (!bytes.length) throw new Error(`Empty ${binary} in ${assetName}`);
@@ -392,7 +450,7 @@ function runtimeExecutables(archive: Buffer, assetName: string, binaries: string
       offset = next;
     }
   } else {
-    // Like tree-sitter-cli-conda's tar reader, but for uv's gzip archive.
+    // Like tree-sitter-cli-conda's tar reader, but for gzip archives (uv's own and npm's).
     const tar = gunzipSync(archive);
     const field = (header: Buffer, start: number, length: number): string =>
       header.subarray(start, start + length).toString('utf8').split('\0')[0];
@@ -420,6 +478,102 @@ function runtimeExecutables(archive: Buffer, assetName: string, binaries: string
   return extracted;
 }
 
+/** A verified archive and the folders inside it that may hold the executables. */
+interface RuntimeArchive {
+  bytes: Buffer;
+  fileName: string;
+  folders: string[];
+}
+
+const PUBLIC_NPM_REGISTRY = 'https://registry.npmjs.org';
+
+/** npx passes on the registry this person's npm uses, often a nearby mirror. Only a plain https one can be fetched without npm. */
+export function bunPackageRegistries(env: NodeJS.ProcessEnv = process.env): string[] {
+  const registries: string[] = [];
+  try {
+    const configured = new URL(env.npm_config_registry ?? '');
+    if (configured.protocol === 'https:' && !configured.username && !configured.password) {
+      registries.push(`${configured.origin}${configured.pathname}`.replace(/\/+$/, ''));
+    }
+  } catch {
+    // No registry configured, or not a URL.
+  }
+  return [...new Set([...registries, PUBLIC_NPM_REGISTRY])];
+}
+
+/**
+ * The same build from Bun's own npm package, named like its GitHub archive.
+ * GitHub's download servers can't be reached from everywhere (China above all),
+ * while npm answered moments ago, or this installer would not be running.
+ * The archive is checked against the digest the registry publishes for it.
+ */
+async function bunArchiveFromNpm(
+  assetName: string,
+  download: (url: string, stage: RuntimeFailureStage) => Promise<Buffer>,
+): Promise<RuntimeArchive> {
+  const name = assetName.replace(/\.zip$/, '');
+  let lastError: unknown;
+  for (const registry of bunPackageRegistries()) {
+    try {
+      const manifest = await download(`${registry}/@oven%2f${name}/latest`, 'runtime_checksum_download');
+      const { tarball, expected } = runtimeStage('runtime_checksum_invalid', () => {
+        const { dist } = JSON.parse(manifest.toString('utf8')) as { dist: { tarball: string; integrity: string } };
+        const digest = /(?:^|\s)sha512-([A-Za-z0-9+/]{86}==)(?:\s|$)/.exec(dist.integrity)?.[1];
+        if (!digest) throw new Error(`No SHA-512 is published for @oven/${name}`);
+        if (!dist.tarball.startsWith('https://')) throw new Error(`No https download is published for @oven/${name}`);
+        return { tarball: dist.tarball, expected: digest };
+      });
+      const bytes = await download(tarball, 'runtime_asset_download');
+      const actual = createHash('sha512').update(bytes).digest('base64');
+      if (actual !== expected) {
+        throw new RuntimeProvisionError('runtime_integrity', new Error(
+          `@oven/${name} has SHA-512 ${actual}, not the published ${expected}; it was not opened`,
+        ));
+      }
+      return { bytes, fileName: `${name}.tgz`, folders: ['package/bin/'] };
+    } catch (error) {
+      // Bytes that fail verification end the install. Nothing else is tried after them.
+      if (runtimeFailureStage(error) === 'runtime_integrity') throw error;
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+/**
+ * Move a staged executable into place. Security programs on some Windows PCs
+ * keep a new program open for longer than the rename waits. They still let the
+ * same verified bytes be written, so with nothing there to lose, write them.
+ */
+async function placeRuntimeExecutable(
+  staged: string,
+  target: string,
+  bytes: Buffer,
+  platform: NodeJS.Platform,
+  runs: RuntimeExecutableProbe | null,
+): Promise<void> {
+  try {
+    renameWithWindowsRetry(staged, target, renameSync, platform === 'win32');
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? '';
+    if (platform !== 'win32' || !WINDOWS_RENAME_RETRY_CODES.has(code) || existsSync(target)) throw error;
+    let created = false;
+    try {
+      const file = openSync(target, 'wx');
+      created = true;
+      try { writeFileSync(file, bytes); } finally { closeSync(file); }
+      if (!runs || await runs(target)) return;
+    } catch {
+      // Report why the move failed, not why the second try did.
+    }
+    if (created) {
+      try { rmSync(target, { force: true, maxRetries: 3 }); } catch { /* The next install repairs a file that doesn't run. */ }
+    }
+    throw error;
+  }
+}
+
 /**
  * Verify before opening the archive; stage complete binaries beside their
  * destination and install them only after the staged primary runs.
@@ -445,26 +599,54 @@ export async function installRuntimeRelease(
     : [assetName];
   const baseUrl = `https://github.com/${tool === 'bun' ? 'oven-sh/bun' : 'astral-sh/uv'}/releases/latest/download`;
   const deadline = INSTALL_TIMEOUT_MS === 0 ? undefined : Date.now() + INSTALL_TIMEOUT_MS;
-  const download = async (name: string, stage: RuntimeFailureStage): Promise<Buffer> => {
+  const download = async (url: string, stage: RuntimeFailureStage, options?: RuntimeDownloadOptions): Promise<Buffer> => {
     try {
       const remainingMs = deadline === undefined ? 0 : deadline - Date.now();
       if (deadline !== undefined && remainingMs <= 0) throw new Error(`${tool} release download timed out`);
-      return await downloadReleaseAsset(`${baseUrl}/${name}`, remainingMs);
+      return await downloadReleaseAsset(url, remainingMs, options);
     } catch (error) { throw new RuntimeProvisionError(stage, error); }
   };
-  const checksums = (await download(tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`, 'runtime_checksum_download')).toString('utf8');
+  let checksums: string | undefined;
+  // Only Bun has a second source, and only Bun is required to install.
+  const hasBackup = tool === 'bun';
+  const archiveFromGitHub = async (name: string): Promise<RuntimeArchive> => {
+    checksums ??= (await download(`${baseUrl}/${tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`}`, 'runtime_checksum_download', { abandonIfStuck: hasBackup })).toString('utf8');
+    const published = checksums;
+    const expected = runtimeStage('runtime_checksum_invalid', () => parseRuntimeChecksum(published, name));
+    // Downloads stay in memory, so a failed request or verification leaves no partial file.
+    const bytes = await download(`${baseUrl}/${name}`, 'runtime_asset_download', { abandonIfStuck: hasBackup });
+    const actual = createHash('sha256').update(bytes).digest('hex');
+    if (actual !== expected) {
+      throw new RuntimeProvisionError('runtime_integrity', new Error(`${name} has SHA-256 ${actual}, not the vendor's ${expected}; it was not opened`));
+    }
+    return { bytes, fileName: name, folders: ['', `${name.replace(/\.(zip|tar\.gz)$/, '')}/`] };
+  };
+  let gitHubError: unknown;
+  const verifiedArchive = async (name: string): Promise<RuntimeArchive> => {
+    if (gitHubError === undefined) {
+      try { return await archiveFromGitHub(name); }
+      catch (error) {
+        // Only a download that never arrived has a backup. Bytes or checksums that are wrong still stop the install.
+        if (!hasBackup || !['runtime_checksum_download', 'runtime_asset_download'].includes(runtimeFailureStage(error) ?? '')) throw error;
+        gitHubError = error;
+      }
+    }
+    try { return await bunArchiveFromNpm(name, download); }
+    catch (error) {
+      const stage = runtimeFailureStage(error);
+      if (stage === 'runtime_integrity') throw error;
+      throw new RuntimeProvisionError(runtimeFailureStage(gitHubError)!, new Error(
+        `${(gitHubError as Error).message}; the backup download failed too: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: gitHubError },
+      ));
+    }
+  };
   const suffix = platform === 'win32' ? '.exe' : '';
   const binaries = tool === 'bun' ? [`bun${suffix}`] : [`uv${suffix}`, `uvx${suffix}`];
   const notRunnable: string[] = [];
   for (const name of assetNames) {
-    const expected = runtimeStage('runtime_checksum_invalid', () => parseRuntimeChecksum(checksums, name));
-    // Downloads stay in memory, so a failed request or verification leaves no partial file.
-    const archive = await download(name, 'runtime_asset_download');
-    const actual = createHash('sha256').update(archive).digest('hex');
-    if (actual !== expected) {
-      throw new RuntimeProvisionError('runtime_integrity', new Error(`${name} has SHA-256 ${actual}, not the vendor's ${expected}; it was not opened`));
-    }
-    const extracted = runtimeStage('runtime_archive', () => runtimeExecutables(archive, name, binaries));
+    const archive = await verifiedArchive(name);
+    const extracted = runtimeStage('runtime_archive', () => runtimeExecutables(archive.bytes, archive.fileName, binaries, archive.folders));
     const binDir = dirname(executablePath);
     const stagingDir = runtimeStage('runtime_filesystem', () => {
       mkdirSync(binDir, { recursive: true });
@@ -488,10 +670,12 @@ export async function installRuntimeRelease(
       }
       // Install the primary executable last, after its optional companion.
       for (const binary of [...binaries].reverse()) {
-        if (extracted.has(binary)) {
-          const target = binary === binaries[0] ? executablePath : join(binDir, binary);
-          runtimeStage('runtime_filesystem', () =>
-            renameWithWindowsRetry(join(stagingDir, binary), target, renameSync, platform === 'win32'));
+        const bytes = extracted.get(binary);
+        if (bytes) {
+          const primary = binary === binaries[0];
+          try {
+            await placeRuntimeExecutable(join(stagingDir, binary), primary ? executablePath : join(binDir, binary), bytes, platform, primary ? probeExecutable : null);
+          } catch (error) { throw new RuntimeProvisionError('runtime_filesystem', error); }
         }
       }
       return;
