@@ -234,7 +234,8 @@ interface RecordRowProps {
   repeats?: UserPrompt[];
   /** This row's delete, held by the list so it outlives the row (observations and summaries; a prompt has none). */
   deletion?: FeedItemDeletion;
-  search?: { title: React.ReactNode; excerpt?: React.ReactNode; match?: string };
+  /** Why a search shows this row: its title and an excerpt with the words marked. `withDate` where no day heading is over it. */
+  search?: { title: React.ReactNode; excerpt?: React.ReactNode; match?: string; withDate?: boolean };
 }
 
 /**
@@ -289,7 +290,7 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
       <button ref={rowRef} type="button" className="mem-row mem-row--record mem-record-row" aria-expanded={open}
         aria-controls={open ? detailsId : undefined} onClick={() => onToggle(key)}>
         <time className="mem-time" dateTime={time.iso} title={time.full}>
-          {search && time.iso && <span>{new Date(time.iso).toLocaleDateString(locale, { year: '2-digit', month: 'numeric', day: 'numeric' })}</span>}
+          {search?.withDate && time.iso && <span>{new Date(time.iso).toLocaleDateString(locale, { year: '2-digit', month: 'numeric', day: 'numeric' })}</span>}
           {time.short}
         </time>
         <KindMark kind={kind} />

@@ -180,6 +180,7 @@ export function SessionDetailPage({
       header={header}
       items={items}
       matches={matches}
+      query={query}
       showProject={false}
       showLoadedCount={false}
       onLoadMore={onLoadMore}
