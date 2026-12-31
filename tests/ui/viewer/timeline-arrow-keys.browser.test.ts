@@ -93,3 +93,22 @@ browserIt('Up and Down move between the rows of the timeline and the Sessions li
     expect(await page.evaluate(focusedTitle)).toBe('Session 2');
   });
 }, 60_000);
+
+browserIt('ArrowUp keeps the last action visible when the record menu opens above its button', async () => {
+  await withApp('#/', url => url.pathname === '/api/observations'
+    ? { items: Array.from({ length: 10 }, (_, i) => observation(i + 1)), hasMore: false }
+    : undefined, async page => {
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: false });
+    await until(page, `!!document.querySelector('.mem-record-row')`, 'the timeline');
+    await page.evaluate(`document.querySelector('.mem-record-row').click()`);
+    await until(page, `!!document.querySelector('.mem-record-menu')`, 'Record actions');
+    await page.evaluate(`document.querySelector('.mem-record-menu').focus()`);
+    await press(page, 'ArrowUp');
+    expect(await page.evaluate(`document.activeElement.textContent`)).toBe('Delete observation…');
+    // The focused item can end up behind the page header if the list scrolls as the menu opens.
+    expect(await page.evaluate(`(() => {
+      const item = document.activeElement, box = item.getBoundingClientRect();
+      return item.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    })()`)).toBe(true);
+  });
+}, 60_000);
