@@ -251,6 +251,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   planetscale_token: (t) => t.includes('pscale_'),
   contentful_token: (t) => t.includes('CFPAT-'),
   npm_token: (t) => t.includes('npm_'),
+  npmrc_auth_token: (t) => t.includes(':_authToken'),
   docker_pat: (t) => t.includes('dckr_'),
   onepassword_token: (t) => t.includes('ops_eyJ') || t.includes('A3-'),
   linear_key: (t) => t.includes('lin_api_'),
@@ -470,6 +471,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // commands, SDK `accessToken` options and `Authorization: Bearer` headers print.
   { name: 'contentful_token', regex: /\bCFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g },
   { name: 'npm_token',       regex: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  // The token of a registry line in .npmrc (`//registry.example.com/:_authToken=…`).
+  // Tokens npm issued before `npm_` and those of private registries (Verdaccio,
+  // Nexus, Azure Artifacts) have no prefix. A `${NPM_TOKEN}` reference stays.
+  { name: 'npmrc_auth_token', regex: /(?<=:_authToken\s{0,8}=\s{0,8}(?:\\{0,3}[\"'])?)[A-Za-z0-9_.+\/=-]{16,}/g },
   { name: 'docker_pat',     regex: /\bdckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g },
   // 1Password service account tokens (`ops_` + base64 JSON, so `ops_eyJ…`) and
   // account Secret Keys (`A3-…`), per Gitleaks `1password-service-account-token`

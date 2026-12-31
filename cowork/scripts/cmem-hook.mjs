@@ -324,6 +324,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)(?:AIza[0-9A-Za-z_-]{35}\b|AQ\.Ab[0-9A-Za-z_-]{40,})/g,                                    // Google API keys
   /(?<=\\[nrt]|\b)pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g,                // Pinecone API keys
   /(?<=\\[nrt]|\b)npm_[A-Za-z0-9]{36}\b/g,                                      // npm tokens
+  /(?<=:_authToken\s{0,8}=\s{0,8}(?:\\{0,3}[\"'])?)[A-Za-z0-9_.+/=-]{16,}/g, // registry tokens in .npmrc without an npm_ prefix
   // Vendor provider keys, matching the worker's redaction set
   // (src/utils/redaction.ts): NVIDIA NIM, Runcrate, Groq, xAI and Perplexity
   // all issue prefixed keys that no pattern above claims, so a key pasted as

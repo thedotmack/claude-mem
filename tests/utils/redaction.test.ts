@@ -1044,6 +1044,21 @@ describe('redactSensitive built-in patterns', () => {
     }
   });
 
+  it('redacts registry tokens in .npmrc that have no npm_ prefix', () => {
+    const line = '//registry.example.com/:_auth' + 'Token=';
+    const marker = "<redacted type='npmrc_auth_token'/>";
+    for (const token of ['01234567-89ab-cdef-0123-456789abcdef', 'dGVzdHVzZXI6dGVzdHBhc3M=/+abc']) {
+      expect(redactSensitive(`${line}${token}\nregistry=https://registry.example.com/`, cfg).redacted)
+        .toBe(`${line}${marker}\nregistry=https://registry.example.com/`);
+      expect(redactSensitive(JSON.stringify({ stdout: `${line}"${token}"\n` }), cfg).redacted)
+        .toBe(JSON.stringify({ stdout: `${line}"MARKER"\n` }).replace('MARKER', marker));
+    }
+    expect(redactSensitive(line + 'np' + 'm_' + 'a'.repeat(36), cfg).redacted).toBe(`${line}<redacted type='npm_token'/>`);
+    for (const text of [line + '${NPM_TOKEN}', 'the _authToken setting', line + '<your-token-goes-right-here>']) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it('redacts Pinecone API keys, and leaves key names and placeholders alone', () => {
     const key = 'pc' + 'sk_' + 'aB3dE9' + '_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ01234' + '56789aBcDeFgHiJkLmNoPqRsTuVwXyZ0';
     const marker = "<redacted type='pinecone_key'/>";
@@ -2224,6 +2239,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'planetscale_token', input: 'pscale_tkn_' + 'a'.repeat(43) },
     { name: 'contentful_token', input: 'CF' + 'PAT-' + 'a'.repeat(43) },
     { name: 'npm_token', input: 'npm_' + 'a'.repeat(36) },
+    { name: 'npmrc_auth_token', input: '//registry.npmjs.org/:_auth' + 'Token=' + 'fake-registry-token-' + 'a'.repeat(16) },
     { name: 'docker_pat', input: 'dckr_pat_' + 'a'.repeat(27) },
     { name: 'onepassword_token', input: 'op' + 's_eyJ' + 'a'.repeat(250) + ' A' + '3-ABC123-DEFGHJKLMNP-QRSTV-WXYZ2-34567' },
     { name: 'linear_key', input: 'lin_api_' + 'a'.repeat(40) },
