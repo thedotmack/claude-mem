@@ -55,7 +55,8 @@ export const fileEditHandler: EventHandler = {
     // The file edit is a write: in server runtime it must reach the server, not
     // a local hook spool no worker exists to drain (that silently dropped every
     // edit). Mirror observation.ts — record the event, and fall back to the
-    // worker spool only when the failure is transient.
+    // worker spool only when the failure is transient. The local mirror setting
+    // sends the worker a copy as well.
     const runtime = resolveRuntimeContext();
     if (runtime.runtime === 'server') {
       // Worker ingest applies CLAUDE_MEM_SKIP_TOOLS; server events bypass it.
@@ -81,7 +82,9 @@ export const fileEditHandler: EventHandler = {
       try {
         await runtime.client.recordEvent(event);
         logger.debug('HOOK', 'File edit sent successfully via server', { filePath });
-        return { continue: true, suppressOutput: true };
+        if (settings.CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true') {
+          return { continue: true, suppressOutput: true };
+        }
       } catch (error: unknown) {
         if (isServerClientError(error) && error.isFallbackEligible()) {
           logServerFallback(error.kind, { status: error.status, message: error.message, route: '/v1/events' });
