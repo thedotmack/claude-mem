@@ -527,6 +527,23 @@ describe("Observation I/O event handlers", () => {
     assert.ok(!completeRequest, "should not send complete (worker self-completes)");
   });
 
+  it("sends the workspace with the prompt, the tool call and the reply, so an excluded one is recognized", async () => {
+    const { api, fireEvent } = createMockApi({ workerPort });
+    claudeMemPlugin(api);
+    const session = { sessionKey: "workspace-test" };
+    const ctx = { ...session, workspaceDir: "/work/secret-client" };
+
+    await fireEvent("before_prompt_build", { currentUserMessage: "Draft the memo" }, ctx);
+    // OpenClaw's tool context has no workspaceDir.
+    await fireEvent("after_tool_call", { toolName: "Read", params: {}, result: "memo" }, session);
+    await fireEvent("agent_end", { messages: [{ role: "assistant", content: "Here is the memo." }] }, ctx);
+    await waitFor(() => receivedRequests.some((r) => r.url === "/api/sessions/observations"));
+
+    for (const url of ["/api/sessions/init", "/api/sessions/observations", "/api/sessions/summarize"]) {
+      assert.equal(receivedRequests.find((r) => r.url === url)?.body.cwd, "/work/secret-client", url);
+    }
+  });
+
   it("agent_end never attaches a previous reply to a blocked turn", async () => {
     const { api, fireEvent } = createMockApi({ workerPort });
     claudeMemPlugin(api);

@@ -280,9 +280,10 @@ export async function ingestSessionInit(
   // the key itself sends `project` and `projectKeySource`, and those win.
   const checkoutCwd = typeof payload.cwd === 'string' ? payload.cwd : '';
   const checkoutContext = !payload.project && checkoutCwd.trim() ? getProjectContext(checkoutCwd) : null;
-  // Such a host cannot check the user's project exclusions either (the CLI
-  // hooks do, before they call): skip before any session row exists.
-  if (checkoutContext) {
+  // Such a host cannot check the user's project exclusions, and neither can
+  // OpenClaw, which sends its own project name with the checkout. The CLI hooks
+  // check before they call. Skip before any session row exists.
+  if (checkoutCwd.trim()) {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     if (isProjectExcluded(checkoutCwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) {
       return { status: 'skipped', reason: 'project_excluded' };
