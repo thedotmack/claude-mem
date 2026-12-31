@@ -7,6 +7,7 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { recordObserverFailure, readObserverHealth } from '../../../src/shared/observer-health.js';
 import { recordQuotaExhausted, getQuotaCooldown, resetQuotaCooldownsForTesting } from '../../../src/shared/quota-cooldown.js';
 import { logger } from '../../../src/utils/logger.js';
+import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
 
 // Capture real exports before mock.module mutates the live namespace, then
 // re-register the snapshots in afterAll so these partial stubs do not leak
@@ -563,6 +564,22 @@ describe('ResponseProcessor', () => {
   });
 
   describe('file evidence sanitization', () => {
+    it('records the file a Qwen Code edit changed', () => {
+      // Qwen Code runs the Claude Code hooks and sends its own tool id, `edit`.
+      const input = claudeCodeAdapter.normalizeInput({
+        session_id: 'qwen-session',
+        cwd: '/workspace',
+        tool_name: 'edit',
+        tool_input: { file_path: '/workspace/src/app.ts', old_string: 'a', new_string: 'b' },
+        tool_response: { llmContent: 'The file has been updated.', returnDisplay: '' },
+      });
+      const evidence = extractObservationFileEvidence([
+        { type: 'observation', tool_name: input.toolName, tool_input: input.toolInput, tool_response: input.toolResponse },
+      ]);
+
+      expect(evidence).toEqual({ files_read: [], files_modified: ['/workspace/src/app.ts'] });
+    });
+
     it('enforces the provenance contract for read and write evidence', () => {
       const evidence = extractObservationFileEvidence([
         { type: 'observation', tool_name: 'Read', tool_input: { file_path: 'src/read.ts' } },
