@@ -776,6 +776,50 @@ describe("Observation I/O event handlers", () => {
     });
   }
 
+  it("keeps two OpenClaw sessions on the same key separate when the old end arrives late", async () => {
+    const { api, fireEvent } = createMockApi({ workerPort, syncMemoryFile: false });
+    claudeMemPlugin(api);
+    const route = { sessionKey: "agent:main:telegram:direct:42", channelId: "42" };
+    const first = { ...route, sessionId: "old", workspaceDir: "/work/old" };
+    const second = { ...route, sessionId: "new", workspaceDir: "/work/new" };
+    await fireEvent("session_start", { sessionId: "old" }, route);
+    await fireEvent("before_prompt_build", { currentUserMessage: "old task" }, first);
+    await fireEvent("session_start", { sessionId: "new", resumedFrom: "old" }, route);
+    await fireEvent("before_prompt_build", { currentUserMessage: "new task" }, second);
+    const inits = receivedRequests.filter((r) => r.url === "/api/sessions/init").map((r) => r.body);
+    assert.equal(inits.length, 4);
+    assert.equal(inits[0].contentSessionId, inits[1].contentSessionId);
+    assert.notEqual(inits[1].contentSessionId, inits[2].contentSessionId);
+    assert.equal(inits[2].contentSessionId, inits[3].contentSessionId);
+    assert.equal(inits[2].cwd, undefined);
+
+    await fireEvent("agent_end", { messages: [] }, first);
+    await fireEvent("session_end", { sessionId: "old" }, route);
+    await fireEvent("after_tool_call", { toolName: "read", result: "new" }, route);
+    await fireEvent("agent_end", { messages: [] }, { channelId: "42" });
+    const observation = () => receivedRequests.find((r) => r.url === "/api/sessions/observations");
+    await waitFor(() => Boolean(observation()));
+    assert.equal(observation()!.body.contentSessionId, inits[3].contentSessionId);
+    assert.equal(observation()!.body.cwd, "/work/new");
+    const summaries = receivedRequests.filter((r) => r.url === "/api/sessions/summarize");
+    assert.deepEqual(summaries.map((r) => r.body.contentSessionId), [inits[1].contentSessionId, inits[3].contentSessionId]);
+  });
+
+  it("reuses the worker session for a rebuilt native request after a gateway restart", async () => {
+    const { api, fireEvent } = createMockApi({ workerPort, syncMemoryFile: false });
+    claudeMemPlugin(api);
+    const ctx = { sessionKey: "agent:main:main", sessionId: "conversation-a" };
+    const prompt = { currentUserMessage: "continue", currentUserMessageId: "request-1" };
+    await fireEvent("before_prompt_build", prompt, ctx);
+    await fireEvent("gateway_start", {});
+    await fireEvent("before_prompt_build", prompt, ctx);
+    await fireEvent("before_prompt_build", prompt, { ...ctx, sessionId: "conversation-b" });
+    const ids = receivedRequests.map((r) => r.body.contentSessionId);
+    assert.equal(ids.length, 3);
+    assert.equal(ids[0], ids[1]);
+    assert.notEqual(ids[1], ids[2]);
+  });
+
   it("keeps conversation and channel aliases connected on hosts without a session key", async () => {
     const { api, fireEvent } = createMockApi({ workerPort }, LEGACY_OPENCLAW_HOST);
     claudeMemPlugin(api);
