@@ -19,7 +19,7 @@ export const STANDING_RULES_HEADING = '## Active User Rules (standing)';
 export const MATCHED_RULES_HEADING = '## Applicable User Rules (matched for this prompt)';
 
 const DAY_MS = 86_400_000;
-const SET_BY_ORDER: Record<string, number> = { owner: 0, approved: 1, learned: 2 };
+const SET_BY_ORDER: Record<SavedRule['setBy'], number> = { owner: 0, approved: 1, learned: 2 };
 
 /** Times seen, worth less the longer ago: the order MY-RULES.md uses (my-rules.mjs `strength`). */
 function ruleStrength(rule: SavedRule, now: number): number {

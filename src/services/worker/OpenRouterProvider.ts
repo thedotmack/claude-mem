@@ -238,7 +238,8 @@ const OPENROUTER_MODEL_LIST_URL = 'https://openrouter.ai/models';
 
 /**
  * Machine-readable context-length refusals from OpenAI-compatible servers:
- * OpenAI's error code, and llama.cpp's error type and message. The prose forms
+ * OpenAI's error code, llama.cpp's error type and message, and LM Studio's
+ * messages (they vary by engine and version). The prose forms
  * ("maximum context length", "prompt is too long", "reduce the length of the
  * messages") are the ones the observer-text classifier already recognizes.
  */
@@ -246,11 +247,23 @@ const CONTEXT_OVERFLOW_MARKERS = [
   'context_length_exceeded',
   'exceed_context_size_error',
   'exceeds the available context size',
+  'input does not fit in context length',
+  'tokens to keep from the initial prompt is greater than the context length',
+  'tokens when context the overflows',
 ];
 
-export function isContextOverflowBody(body: string): boolean {
+/**
+ * Whether the server refused the request as too long for the model's window: a
+ * 413, a 400 that says so, or an error envelope inside a 200, which is how LM
+ * Studio refuses a streamed request. The prose forms count only on a 400:
+ * inside a 200, "too many tokens" can be a throttle.
+ */
+export function isContextOverflowRefusal(status: number | undefined, body: string): boolean {
+  if (status === 413) return true;
+  if (status !== 400 && status !== 200) return false;
   const lower = body.toLowerCase();
-  return CONTEXT_OVERFLOW_MARKERS.some(marker => lower.includes(marker)) || isContextOverflowObserverOutput(body);
+  return CONTEXT_OVERFLOW_MARKERS.some(marker => lower.includes(marker))
+    || (status === 400 && isContextOverflowObserverOutput(body));
 }
 
 
@@ -315,7 +328,7 @@ export function classifyOpenRouterError(input: {
   // its size outright (413). Retiring the conversation fixes both, so neither
   // may finalize the session as a bad request (#3625). Checked before the quota
   // markers: "context limit exceeded" is not a spend limit.
-  if (status === 413 || (status === 400 && isContextOverflowBody(body))) {
+  if (isContextOverflowRefusal(status, body)) {
     return new ClassifiedProviderError(
       describe('context overflow'),
       { kind: 'context_overflow', cause: input.cause, ...detail },

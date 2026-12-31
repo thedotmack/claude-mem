@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { upsertToolUse } from '../../../src/services/sqlite/tool-uses.js';
-import { buildAgentView, readAgentRecords } from '../../../src/services/work-view/agent-view.mjs';
+import { buildAgentView, readAgentRecords, REQUEST_WINDOW_MS } from '../../../src/services/work-view/agent-view.mjs';
 import { reduceWorkState } from '../../../src/services/work-view/data-source.mjs';
 import { currentOwnerMove } from '../../../src/ui/my-work/src/live/status-normalization.ts';
 
@@ -77,6 +77,23 @@ test('an older product never moves newer work-state evidence or a later human as
     expect(request.updatedAtEpoch).toBe(workAt);
     h.ask(1, 2, NOW - 5000);
     expect(h.first(h.read()).updatedAtEpoch).toBe(NOW - 5000);
+  } finally { h.database.close(); }
+});
+
+test.each([
+  ['before every work-state update', NOW - 1_800_000, NOW - 600_000],
+  ['before the request window, after an older work-state update', NOW - REQUEST_WINDOW_MS - 86_400_000, NOW - 2 * REQUEST_WINDOW_MS],
+])('a product recorded %s stays on its request', (_when, publishedAt, workAt) => {
+  const h = history();
+  try {
+    const callId = h.publish(publishedAt);
+    const fields = { task: 'Send the report', status: 'done' };
+    h.database.prepare(`INSERT INTO work_state_entries(project, list_name, fields, created_at, created_at_epoch)
+      VALUES ('repo', 'report', ?, ?, ?)`).run(JSON.stringify(fields), new Date(workAt).toISOString(), workAt);
+    h.capture(workAt, 'work_state_write', { list: 'report', fields }, { ok: true });
+    const request = h.first(h.read());
+    expect(request.items).toHaveLength(1);
+    expect(request.workProduct.map((product: any) => product.sourceRef)).toEqual([{ kind: 'tool-use', id: callId }]);
   } finally { h.database.close(); }
 });
 
