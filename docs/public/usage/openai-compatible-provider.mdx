@@ -489,8 +489,9 @@ Reasoning models such as the M2 family can open their reply with a
 `<think>…</think>` block. claude-mem removes a leading block like that on every
 preset (it also covers DeepSeek R1 or Qwen3 on Ollama and vLLM), so the reasoning
 is never stored or re-sent with the next request. Some chat templates, such as
-Qwen3.8's, put `<think>` in the prompt, so the reply has only a `</think>` line;
-everything up to that line is removed too.
+Qwen3.8's and GLM-4.7's, put `<think>` in the prompt, so the reply has only a
+`</think>`; everything up to it is removed too, whether the tag is on a line of
+its own or the observation follows it directly.
 
 ## iFlytek Spark
 
