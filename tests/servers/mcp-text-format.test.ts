@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText } from '../../src/servers/mcp-text-format.js';
+import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, withMissingObservationIds, workerFailureText } from '../../src/servers/mcp-text-format.js';
 import { MEMORY_SAVE_REFUSAL_REASONS } from '../../src/shared/memory-save-refusal.js';
 
 describe('complete work-state read guidance', () => {
@@ -253,6 +253,18 @@ describe('purpose-specific model responses', () => {
     expect(turn).toEndWith(` "${'n'.repeat(239)}…"`);
     const whole = formatMcpPayload('search', { transcriptEvents: [{ ...event, excerpt: `${'x'.repeat(358)}😀` }] }).content[0].text;
     expect(whole).toEndWith(`\n  "${'x'.repeat(358)}😀"`);
+  });
+  it('names the requested observations that did not come back', () => {
+    const payload = [{ id: 5, title: 'Kept', narrative: 'text' }];
+    const read = (body: Record<string, unknown>) => {
+      const result = withMissingObservationIds(formatWorkerMcpResponse('observations', payload), body, payload);
+      return result.content.map(part => part.text).join('\n');
+    };
+    expect(read({ ids: [5, '7', 9, 9] })).toStartWith('Not returned: #7, #9.');
+    expect(read({ ids: [5, '7'] })).toContain('Kept');
+    for (const body of [{ ids: ['5'] }, { ids: [5, 7], limit: 1 }, { ids: [5, 'observation:abc'] }]) {
+      expect(read(body)).not.toContain('Not returned');
+    }
   });
   it('preserves operation receipts, actionable error advice, and valid bounded UTF-8', () => {
     expect(formatMcpPayload('event', { event: { id: 'e' }, generationJob: { id: 'j', status: 'queued', payload: 'PRIVATE_PAYLOAD' } }).content[0].text).toBe('Recorded event #e. Generation job j: queued.');

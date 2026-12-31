@@ -450,6 +450,19 @@ export function formatWorkerMcpResponse(purpose: McpTextPurpose, payload: unknow
   return formatMcpPayload(purpose, payload);
 }
 
+/** Adds which requested observations did not come back, so a partial answer does not read as a complete one. */
+export function withMissingObservationIds(result: McpTextResult, request: Record<string, unknown>, payload: unknown): McpTextResult {
+  // A limit leaves records out on purpose; those are not missing.
+  if (result.isError || !Array.isArray(request.ids) || request.limit != null) return result;
+  const returned = new Set(rows(payload, 'observations').map(value => Number(record(value).id)));
+  // References that are not local IDs resolve in the worker to an ID the caller has not seen.
+  const missing = [...new Set(request.ids.flatMap(id => /^\s*#?\d+\s*$/.test(String(id)) ? [Number(String(id).replace('#', ''))] : []))]
+    .filter(id => !returned.has(id));
+  if (!missing.length) return result;
+  const note = `Not returned: ${missing.map(id => `#${id}`).join(', ')}. No observation has that ID, or it belongs to another project.`;
+  return { ...result, content: [{ type: 'text', text: note }, ...result.content] };
+}
+
 /** Fits a whole close refusal, and a write guard's reason, which the worker caps at 1,000 characters. */
 const MAX_NOT_SAVED_REASON_CHARS = 1_000;
 
