@@ -7,6 +7,7 @@ import { ClaudeProvider } from '../../src/services/worker/ClaudeProvider.js';
 import { OpenAICompatProvider } from '../../src/services/worker/OpenAICompatProvider.js';
 import { handleGeneratorExit } from '../../src/services/worker/session/GeneratorExitHandler.js';
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
+import { drexClientFromSettings } from '../../src/services/work-view/request-judge.mjs';
 import { logger } from '../../src/utils/logger.js';
 import { resetWriteTriageBackoff, shouldSummarizeObservation } from '../../src/services/worker/write-triage-model.js';
 import { ingestObservation, setIngestContext } from '../../src/services/worker/http/shared.js';
@@ -131,6 +132,19 @@ test('per-event answer errors fail open without backing off, and updating creden
   expect(await shouldSummarizeObservation(read, { ...enabled, CLAUDE_MEM_DECISION_API_KEY: 'good-key' },
     { name: 'keyed', scoreBinary: succeeding })).toEqual({ decision: 'skip', score: 0 });
   expect(succeeding).toHaveBeenCalledTimes(1);
+});
+
+test('an event too large to send is kept and does not stop scoring for the next one', async () => {
+  const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+  const fetchImpl = mock(async () => new Response(JSON.stringify({ answers: { triage: { noul: 0.1 } } })));
+  const scorer = new decision.DrexDecisionProvider(drexClientFromSettings(
+    { CLAUDE_MEM_DREX_API_KEY: 'k' }, { fetchImpl: fetchImpl as unknown as typeof fetch })!);
+  const largeRead = { ...read, tool_response: JSON.stringify({ file: { filePath: 'a.ts', content: 'x'.repeat(80_000) } }) };
+
+  expect(await shouldSummarizeObservation(largeRead, enabled, scorer)).toEqual(failOpen);
+  expect(fetchImpl).not.toHaveBeenCalled();
+  expect(await shouldSummarizeObservation(read, enabled, scorer)).toEqual({ decision: 'skip', score: 0.1 });
+  expect(warn).not.toHaveBeenCalled();
 });
 
 test('concurrent failures warn once without exposing credentials and other targets can score', async () => {

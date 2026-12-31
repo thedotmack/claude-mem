@@ -226,6 +226,7 @@ describe('mutating shell events', () => {
   });
 
   it('protects argv array commands (e.g. Codex shell tool)', () => {
+    expect(isProtectedMutatingShellCommand('execute_pwsh', { command: 'Remove-Item old.txt' })).toBe(true);
     expect(isProtectedMutatingShellCommand('shell', { command: ['bash', '-lc', 'git add .'] })).toBe(true);
     expect(isProtectedMutatingShellCommand('shell', { command: ['rm', '-f', 'tmp.txt'] })).toBe(true);
     expect(isProtectedMutatingShellCommand('shell', { command: ['git', 'status'] })).toBe(false);

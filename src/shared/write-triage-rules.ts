@@ -9,6 +9,7 @@ const MUTATIONS = new Set([
 const DISCOVERY = new Set(['glob', 'ls', 'list_dir', 'find_by_name']);
 const SHELL = new Set([
   'bash', 'shell', 'sh', 'zsh', 'run_command', 'exec_command', 'run_shell_command', 'terminal', 'powershell',
+  'execute_pwsh', // Kiro's native name
 ]);
 const READ = new Set(['read', 'read_file', 'view_file']);
 
