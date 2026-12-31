@@ -79,6 +79,9 @@ describe('extractTranscriptFileActivityFromJsonl', () => {
     expect(isPrivatePrompt('Write the report <private>for the acquisition</private>')).toBe(false);
     expect(isPrivatePrompt('explain how <private> works')).toBe(false);
     expect(isPrivatePrompt('')).toBe(false);
+    expect(isPrivatePrompt('<system-reminder>notice</system-reminder>')).toBe(false);
+    expect(isPrivatePrompt('<claude-mem-context>history</claude-mem-context>')).toBe(false);
+    expect(isPrivatePrompt('<system-reminder>notice</system-reminder><private>secret</private>')).toBe(true);
 
     const privateTurn = [
       user('Write the launch report'),

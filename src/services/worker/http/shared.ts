@@ -5,7 +5,7 @@ import type { DatabaseManager } from '../DatabaseManager.js';
 import type { SessionStore } from '../../sqlite/SessionStore.js';
 import type { SessionEventBroadcaster } from '../events/SessionEventBroadcaster.js';
 import type { SessionCompletionHandler } from '../session/SessionCompletionHandler.js';
-import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload, stripMemoryTags } from '../../../utils/tag-stripping.js';
+import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload, stripMemoryTags, stripPromptTags } from '../../../utils/tag-stripping.js';
 import { isProjectExcluded } from '../../../utils/project-filter.js';
 import { shouldSkipAgentObservation } from '../../../shared/should-skip-agent-observation.js';
 import { isToolSkipped } from '../../../shared/is-tool-skipped.js';
@@ -305,26 +305,29 @@ export async function ingestSessionInit(
   // Strip tagged private sections before any length cap: cutting first
   // could sever a </private> closer and leave the rest of the block visible
   // to storage (the stripper keeps unbalanced tags verbatim by design).
-  let prompt = stripMemoryTags(rawPrompt || MEDIA_PROMPT_PLACEHOLDER);
+  const { stripped, isPrivate } = stripPromptTags(rawPrompt ?? '');
+  // An image can arrive with only system reminders or injected context.
+  const fullPrompt = isPrivate ? '' : stripped || MEDIA_PROMPT_PLACEHOLDER;
+  let cleanedPrompt = fullPrompt;
 
-  const promptByteLength = Buffer.byteLength(prompt, 'utf8');
+  const promptByteLength = Buffer.byteLength(fullPrompt, 'utf8');
   if (promptByteLength > MAX_USER_PROMPT_BYTES) {
     logger.warn('HTTP', 'SessionRoutes: oversized prompt truncated at session-init boundary', {
       project,
       contentSessionId,
       promptByteLength,
       maxBytes: MAX_USER_PROMPT_BYTES,
-      preview: prompt.slice(0, 200)
+      preview: fullPrompt.slice(0, 200)
     });
-    const buf = Buffer.from(prompt, 'utf8');
-    prompt = buf.subarray(0, utf8CutIndex(buf, MAX_USER_PROMPT_BYTES)).toString('utf8');
+    const buf = Buffer.from(fullPrompt, 'utf8');
+    cleanedPrompt = buf.subarray(0, utf8CutIndex(buf, MAX_USER_PROMPT_BYTES)).toString('utf8').trimEnd();
   }
 
   logger.info('HTTP', 'SessionRoutes: handleSessionInitByClaudeId called', {
     contentSessionId,
     project,
     platformSource,
-    prompt_length: prompt?.length,
+    prompt_length: cleanedPrompt.length,
     customTitle
   });
 
@@ -337,7 +340,7 @@ export async function ingestSessionInit(
     : payload.enqueuedAtEpochMs ?? Date.now();
   let sessionDbId: number;
   try {
-    sessionDbId = store.createSDKSession(contentSessionId, project, prompt, customTitle, platformSource, eventOccurredAtEpochMs);
+    sessionDbId = store.createSDKSession(contentSessionId, project, cleanedPrompt, customTitle, platformSource, eventOccurredAtEpochMs);
   } catch (error) {
     if (error instanceof Error && error.message === 'session_deleted') {
       logDeletedSessionSkip('a user prompt', 'not_newer_than_deletion', platformSource, contentSessionId, {
@@ -377,7 +380,6 @@ export async function ingestSessionInit(
     logger.debug('HTTP', `[ALIGNMENT] New Session | contentSessionId=${contentSessionId} | prompt#=${promptNumber} | memorySessionId will be captured on first SDK response`);
   }
 
-  const cleanedPrompt = stripMemoryTags(prompt);
   const telemetryAttribution = {
     contentSessionId,
     enqueuedAtEpochMs: payload.telemetryPromptEpochMs,
@@ -386,7 +388,7 @@ export async function ingestSessionInit(
     agentType: payload.agentType,
   };
 
-  if (!cleanedPrompt || cleanedPrompt.trim() === '') {
+  if (isPrivate) {
     // v77: anchor the private turn so tool uses during it resolve to it and
     // are suppressed (PrivacyCheckValidator's entirely-private branch), and
     // so the next public turn is numbered after it. The anchor holds no
@@ -396,8 +398,7 @@ export async function ingestSessionInit(
     recordWorkStatePrivacy(store.db, telemetryAttribution, true);
     logger.debug('HOOK', 'Session init - prompt entirely private', {
       sessionId: sessionDbId,
-      promptNumber: anchoredPromptNumber,
-      originalLength: prompt.length
+      promptNumber: anchoredPromptNumber
     });
     return { status: 'skipped', reason: 'private', sessionDbId, promptNumber: anchoredPromptNumber };
   }
@@ -414,7 +415,7 @@ export async function ingestSessionInit(
   if (nativePromptId) {
     try {
       nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt,
-        rawPrompt || MEDIA_PROMPT_PLACEHOLDER, { createdAtEpoch: payload.enqueuedAtEpochMs, submittedByAgentId });
+        fullPrompt, { createdAtEpoch: payload.enqueuedAtEpochMs, submittedByAgentId });
     } catch (error) {
       if (error instanceof Error && error.message === 'Native prompt identity was reused with different text') {
         return { status: 'conflict', error: error.message };
