@@ -521,7 +521,13 @@ export class TranscriptEventProcessor {
           // memory, it left the session at prompt 0, so the observer got a
           // continuation with no user request and the batch was dropped (#3653).
           const prompt = this.resolveMessageText(fields.message) ?? this.resolveMessageText(fields.prompt);
-          if (prompt) await this.anchorUserPrompt(session, prompt, eventOccurredAtEpochMs, promptTurn);
+          if (!prompt) break;
+          // DSH numbers each log entry within its session, including the first (seq 0).
+          // A repeated request has a new sequence even when its text and time match.
+          const seq = schema.name === 'dsh' && session.platformSource === 'dsh' && getValueByPath(entry, 'type') === 'user/message'
+            ? getValueByPath(entry, 'seq') : undefined;
+          const turnId = typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0 ? String(seq) : promptTurn;
+          await this.anchorUserPrompt(session, prompt, eventOccurredAtEpochMs, turnId);
           break;
         }
         case 'assistant_message': {
