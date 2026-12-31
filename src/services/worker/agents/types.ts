@@ -1,3 +1,4 @@
+import type { ObservationProvenance } from '../../../shared/observation-provenance.js';
 import type { MediaManifest } from '../../../shared/media-contract.js';
 
 export interface WorkerRef {
@@ -9,6 +10,7 @@ export interface WorkerRef {
 }
 
 export interface ObservationSSEPayload {
+  provenance?: ObservationProvenance;
   id: number;
   memory_session_id: string | null;
   session_id: string;

@@ -259,12 +259,12 @@ export interface WorkViewGoalList {
 export interface WorkViewRule {
   ruleId: string
   scopeId: string
-  scopeTier: 'everywhere' | 'project' | 'situation'
+  scopeTier: SavedRule['scopeTier']
   scopeName: string
   /** Empty when the rule is one sentence (learned preferences are). */
   when: string
   then: string
-  setBy: 'owner' | 'approved' | 'learned'
+  setBy: SavedRule['setBy']
   status: SavedRule['status']
   kind: string
   source: string
@@ -316,7 +316,7 @@ export interface WorkViewFocusArea {
   subFocuses?: WorkViewSubFocus[]
 }
 
-export interface WorkViewRuleScope { id: string; tier: 'everywhere' | 'project' | 'situation'; name: string }
+export interface WorkViewRuleScope { id: string; tier: SavedRule['scopeTier']; name: string }
 
 /** What the last request-progress story found; null when it has not run. */
 export interface WorkViewRulesLearning {

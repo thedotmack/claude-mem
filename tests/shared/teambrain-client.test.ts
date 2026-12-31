@@ -37,6 +37,8 @@ import {
 let mock: TeamBrainMock;
 let connection: TeamBrainConnection;
 
+const guardrails = { revision: 3, since: 1, rule: { projects: ['proj-a'], repositories: [] } };
+
 beforeAll(async () => {
   mock = await startTeamBrainMock();
   connection = { teambrainUrl: mock.origin, syncToken: MOCK_SEAT_SETUP_TOKEN, syncUserId: MOCK_SEAT_USER_ID, teamId: MOCK_TEAM.id };
@@ -48,6 +50,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   mock.requests.length = 0;
+  mock.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: false, projects: null, seats_used: 2, seat_limit: 5 }];
   mock.state.brief = {};
   mock.state.search = {};
   mock.state.membership = {};
@@ -150,9 +153,9 @@ describe('TeamBrain client requests', () => {
     mock.state.status = { once: { status: 500 }, body: { teams: mock.state.teams } };
     expect((await fetchTeamBrainStatus(connection, 1_000)).ok).toBe(true);
     mock.state.backfill = { status: 500 };
-    expect((await backfillTeamBrain(connection, { teamId: MOCK_TEAM.id, days: 90 }, 1_000)).ok).toBe(false);
+    expect((await backfillTeamBrain(connection, { guardrails, teamId: MOCK_TEAM.id, days: 90 }, 1_000)).ok).toBe(false);
     expect(mock.requestsTo('/api/teambrain/cli/status')).toHaveLength(2);
-    expect(mock.requestsTo('/api/teambrain/cli/backfill')).toHaveLength(1);
+    expect(mock.requestsTo('/api/teambrain/cli/guardrails/backfill')).toHaveLength(1);
   });
 
   it('stops on refusal, rate limits, explicit backoff or a mismatched workspace', async () => {
@@ -363,27 +366,27 @@ describe('TeamBrain client requests', () => {
   });
 
   it('posts a bounded backfill and parses the audit result', async () => {
-    mock.state.backfill = { body: { ok: true, run_id: 42, copied: 3, truncated: true, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
-    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+    mock.state.backfill = { body: { ok: true, team_id: MOCK_TEAM.id, applied_revision: 3, run_id: 42, copied: 3, truncated: true, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+    expect(await backfillTeamBrain(connection, { guardrails, teamId: 'team_1', days: 30 }, 2_000)).toEqual({
       ok: true,
       value: { runId: 42, copied: 3, truncated: true, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' },
     });
-    expect(mock.requestsTo('/api/teambrain/cli/backfill')[0].body).toEqual({ team_id: 'team_1', days: 30 });
+    expect(mock.requestsTo('/api/teambrain/cli/guardrails/backfill')[0].body).toEqual({ team_id: 'team_1', days: 30, expected_revision: 3 });
   });
 
   it('rejects a backfill answer missing its fields and relays not_sharing plainly', async () => {
     mock.state.backfill = { body: { ok: true, copied: 3 } };
-    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toMatchObject({ ok: false, kind: 'bad_response' });
+    expect(await backfillTeamBrain(connection, { guardrails, teamId: 'team_1', days: 30 }, 2_000)).toMatchObject({ ok: false, kind: 'bad_response' });
 
     mock.state.backfill = { status: 409, body: { error: 'Turn on sharing for this team before backfilling recent work.', code: 'not_sharing' } };
-    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+    expect(await backfillTeamBrain(connection, { guardrails, teamId: 'team_1', days: 30 }, 2_000)).toEqual({
       ok: false, kind: 'refused', reason: 'turn on sharing for this team before backfilling recent work', status: 409,
     });
   });
 
   it('relays a rate-limited backfill plainly', async () => {
     mock.state.backfill = { status: 429, body: { error: 'Too many backfills.', code: 'rate_limited' } };
-    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+    expect(await backfillTeamBrain(connection, { guardrails, teamId: 'team_1', days: 30 }, 2_000)).toEqual({
       ok: false, kind: 'http_error', reason: 'a backfill for this team ran in the last 30 seconds; try again shortly', status: 429,
     });
   });

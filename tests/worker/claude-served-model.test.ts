@@ -2,7 +2,8 @@ import { afterAll, expect, it, spyOn } from 'bun:test';
 import { installScriptedClaudeSdk } from '../fixtures/worker/scripted-claude-sdk.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
 
-const sdkFixture = installScriptedClaudeSdk({ eager: true });
+const sdkOptions = { eager: true };
+const sdkFixture = installScriptedClaudeSdk(sdkOptions);
 afterAll(() => sdkFixture.restore());
 const { ClaudeProvider } = await import('../../src/services/worker/ClaudeProvider.js');
 const { SessionStore } = await import('../../src/services/sqlite/SessionStore.js');
@@ -58,7 +59,7 @@ it.each(['observation', 'override', 'summary', 'control', 'absent'])(
       expect(rows).toEqual([{
         title: 'Owned SDK model attribution',
         ...(kind === 'summary' ? {} : {
-          generated_by_model: kind === 'absent' ? requestedModel : 'claude-haiku-4-5-20251001',
+          generated_by_model: kind === 'absent' ? null : 'claude-haiku-4-5-20251001',
         }),
       }]);
     } finally {
@@ -70,3 +71,33 @@ it.each(['observation', 'override', 'summary', 'control', 'absent'])(
     }
   },
 );
+
+it('attributes a standalone conversation only to a model reported consistently on its text frames', async () => {
+  // Standalone prompts use a string input, so supply the scripted frames directly.
+  sdkOptions.eager = false;
+  const store = new SessionStore(':memory:');
+  const db = { getSessionStore: () => store } as unknown as DatabaseManager;
+  const provider = new ClaudeProvider(db, new SessionManager(db));
+  const input = {
+    sessionDbId: store.createSDKSession('conversation', 'project', 'Read file'),
+    contentSessionId: 'conversation', project: 'project', platformSource: 'claude',
+    promptNumber: 1, prompt: 'Observe the conversation',
+  };
+  try {
+    for (const models of [['resolved', 'resolved'], [undefined], ['resolved', undefined], ['a', 'b']]) {
+      sdkFixture.messages = [
+        { type: 'assistant', message: { model: 'thinking-only', content: [{ type: 'thinking' }] } },
+        ...models.map(model => ({ type: 'assistant', message: { model, content: [{ type: 'text', text: 'reply' }] } })),
+        { type: 'assistant', message: { model: '<synthetic>', content: 'notice' } },
+        { type: 'result', subtype: 'success', is_error: false },
+      ];
+      const reply = await provider.observeConversation(input, 'haiku');
+      expect(reply.text).toBe('reply'.repeat(models.length));
+      expect(reply.model).toBe(models.every(model => model === 'resolved') ? 'resolved' : undefined);
+    }
+  } finally {
+    sdkFixture.messages = [];
+    sdkOptions.eager = true;
+    store.close();
+  }
+});

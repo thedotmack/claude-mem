@@ -1,6 +1,7 @@
+import type { ObservationAttribution } from '../../types/database.js';
 import type { BranchScope } from '../git/branch-visibility.js';
 
-export interface ObservationRow {
+export interface ObservationRow extends ObservationAttribution {
   /** Branch-scoped memory: the branch it was learned on, when stamped. */
   branch?: string | null;
   id: number;
@@ -57,6 +58,8 @@ export interface DateRange {
 }
 
 export interface SearchFilters {
+  /** Automatic context uses current observations. Explicit recall includes history. */
+  excludeSuperseded?: boolean;
   recordId?: number;
   viewerSearch?: boolean;
   project?: string;

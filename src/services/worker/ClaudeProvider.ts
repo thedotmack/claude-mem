@@ -15,9 +15,10 @@ import {
 import { sessionObserverConfigDir } from '../../shared/observer-account.js';
 import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
 import type { ActiveSession, PendingMessageWithId, SDKUserMessage } from '../worker-types.js';
-import { extendObservationPrompt } from './observation-batch.js';
+import { canTriageClaim, shouldSummarizeObservation } from './write-triage-model.js';
+import { extendObservationPrompt, queuedObservationFields } from './observation-batch.js';
 import { boundedInteger } from './CodexAppServerPool.js';
-import { processAgentResponse, snapshotResponseContext, takeObserverSchemaReminder, type WorkerRef } from './agents/index.js';
+import { confirmWithoutStorage, processAgentResponse, snapshotResponseContext, takeObserverSchemaReminder, type WorkerRef } from './agents/index.js';
 import {
   createSdkSpawnFactory,
   createStandaloneSdkSpawnFactory,
@@ -53,7 +54,7 @@ import { recycleObserverConversation, loadSessionStartContext, openObserverGener
 import { MAX_CONSECUTIVE_SDK_STREAM_EXITS, RESPONSE_STALL_MS, ObserverResponsePacer } from './session/response-pacer.js';
 import { recordObserverFailure } from '../../shared/observer-health.js';
 import type { ClaudeCredential } from '../../shared/quota-cooldown.js';
-import { optimizeObservationFields, buildFieldCompressionPrompt, type CompressedField, type FieldCompressor } from './field-optimizer.js';
+import { prepareObservationFields, optimizeObservationFields, buildFieldCompressionPrompt, type CompressedField, type FieldCompressor } from './field-optimizer.js';
 import {
   resolveFieldCondenseEnabled,
   resolveFieldCondenseMaxReplyChars,
@@ -946,12 +947,9 @@ export class ClaudeProvider {
             throw claudeModelRefused(textContent.trim(), null);
           }
 
-          // The frame names the model that served the turn (an alias such as
-          // `haiku` arrives as its dated id). It is read off the CLI's stdout,
-          // so a frame without one keeps the requested model, as the other
-          // providers do.
+          // Only the assistant frame can resolve an alias such as `haiku`.
           const reportedModel = message.message.model;
-          const servedModel = typeof reportedModel === 'string' && reportedModel ? reportedModel : modelId;
+          const servedModel = typeof reportedModel === 'string' ? reportedModel : undefined;
 
           settleLiveSend(activeResponseContext,
             isRateLimitedObserverOutput(textContent) || isContextOverflowObserverOutput(textContent));
@@ -1149,7 +1147,7 @@ export class ClaudeProvider {
                   session.earliestPendingTimestamp,
                   'SDK',
                   cwdTracker.lastCwd,
-                  modelId,
+                  undefined,
                   activeResponseContext.current,
                   turnEmptyOutputReason ?? 'no-content-blocks'
                 );
@@ -1388,7 +1386,7 @@ export class ClaudeProvider {
     },
     modelId: string,
     claudePath: string,
-  ): Promise<{ text: string; stopReason: 'end_turn' | 'max_tokens' } | null> {
+  ): Promise<{ text: string; stopReason: 'end_turn' | 'max_tokens'; servedModel?: string } | null> {
     const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, {
       standIn: context.standIn,
       ...(Object.prototype.hasOwnProperty.call(context, 'sessionConfigDir')
@@ -1478,6 +1476,7 @@ export class ClaudeProvider {
       let replyChars = 0;
       let stoppedByBudget: 'thinking' | 'reply' | null = null;
       let out = '';
+      let servedModel: string | undefined;
       let completed = false;
       try {
         for await (const message of result) {
@@ -1521,9 +1520,15 @@ export class ClaudeProvider {
             // model. They are never model text: not condensed text, not a wrap-up.
             if (synthetic) continue;
             const content = (message as any).message.content;
-            out += Array.isArray(content)
+            const text = Array.isArray(content)
               ? content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n')
               : typeof content === 'string' ? content : '';
+            // A combined reply has a known writer only when all text frames agree.
+            if (text) {
+              const reported = typeof message.message.model === 'string' ? message.message.model : undefined;
+              servedModel = !out || servedModel === reported ? reported : undefined;
+              out += text;
+            }
           }
           if (message.type === 'result') {
             turnUsage?.finish(message.usage, !message.is_error && message.subtype === 'success');
@@ -1551,7 +1556,7 @@ export class ClaudeProvider {
         return { text: '', stopReason: 'max_tokens' };
       }
       if (!completed) throw new Error('Claude standalone prompt ended without a result');
-      return out ? { text: out, stopReason: 'end_turn' } : null;
+      return out ? { text: out, stopReason: 'end_turn', servedModel } : null;
     } finally {
       turnUsage?.finish();
       for (const source of signals) source.removeEventListener('abort', abort);
@@ -1661,7 +1666,7 @@ export class ClaudeProvider {
       recordFieldCompressionUsage: true,
       maxApiRetries: 0,
     }, modelId, claudePath);
-    return { text: reply?.text ?? '', model: modelId };
+    return { text: reply?.text ?? '', model: reply?.servedModel, provider: 'claude' };
   }
 
   private async *createMessageGenerator(
@@ -1819,6 +1824,22 @@ export class ClaudeProvider {
           project: message.captureProject ?? session.project,
           promptNumber: message.prompt_number ?? session.lastPromptNumber,
         };
+        const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+        const sanitize = settings.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false';
+        // Decide only the current claim. A later edit must never share its skip receipt.
+        if (settings.CLAUDE_MEM_WRITE_TRIAGE_MODEL === 'true' && canTriageClaim(session, message._persistentId)) {
+          const { signal } = session.abortController;
+          const triage = await shouldSummarizeObservation({
+            ...message, isTransientRecovery: session.isTransientRecovery, fixedPaidSendBudget: session.fixedPaidSendBudget,
+          }, settings, undefined, signal);
+          if (await stopIfCaptureDisabled()) return;
+          if (triage.decision === 'abort' || signal.aborted || !canTriageClaim(session, message._persistentId)) return;
+          if (triage.decision === 'skip') {
+            await confirmWithoutStorage(session, activeResponseContext.current, this.dbManager, this.sessionManager, worker);
+            this.sessionManager.recordTriageModelSkipped();
+            continue;
+          }
+        }
         const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
         const optimized = compressField
           ? await optimizeObservationFields(
@@ -1830,13 +1851,16 @@ export class ClaudeProvider {
               session.observerContextWindowTokens,
               () => this.fieldCompressionMaxOutputTokens(),
               resolveFieldCondenseEnabled,
+              sanitize,
             )
-          : { toolInput: message.tool_input, toolOutput: message.tool_response };
+          : prepareObservationFields({
+              toolName: message.tool_name, toolInput: message.tool_input, toolOutput: message.tool_response,
+            }, fieldMaxChars, sanitize, false);
 
         // Field compression is itself a provider request. If capture was
         // disabled while it was in flight, do not follow it with the paid
         // observation request.
-        if (await stopIfCaptureDisabled()) return;
+        if (await stopIfCaptureDisabled() || session.abortController.signal.aborted) return;
 
         const obsPrompt = buildObservationPrompt({
           id: 0, // Not used in prompt
@@ -1929,8 +1953,7 @@ export class ClaudeProvider {
       render: candidate => buildObservationPrompt({
         id: 0,
         tool_name: candidate.tool_name!,
-        tool_input: JSON.stringify(candidate.tool_input),
-        tool_output: JSON.stringify(candidate.tool_response),
+        ...queuedObservationFields(candidate, fieldMaxChars, settings.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false'),
         created_at_epoch: session.isTransientRecovery ? candidate._originalTimestamp : Date.now(),
         cwd: candidate.cwd,
       }, fieldMaxChars),

@@ -1,3 +1,4 @@
+import type { ReadFingerprint } from '../../shared/write-triage-rules.js';
 import { mcpAppFromTool } from '../../shared/mcp-app.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
@@ -67,6 +68,15 @@ type ReadyTransportResume = {
 const REMEMBERED_MODES_MAX = 1000;
 
 export class SessionManager {
+  private readonly triageStats = { received: 0, ruleSkipped: 0, modelSkipped: 0, summarized: 0 };
+  readonly lastReadFingerprint = new Map<number, { fingerprint: ReadFingerprint; messageId: number; toolUseId?: string }>();
+
+  recordTriageReceived(): void { this.triageStats.received++; }
+  recordTriageRuleSkipped(): void { this.triageStats.ruleSkipped++; }
+  recordTriageModelSkipped(): void { this.triageStats.modelSkipped++; }
+  recordTriageSummarized(count = 1): void { this.triageStats.summarized += count; }
+  getTriageStats() { return { ...this.triageStats }; }
+
   private dbManager: DatabaseManager;
   private sessions: Map<number, ActiveSession> = new Map();
   /**
@@ -846,6 +856,7 @@ export class SessionManager {
     gitHead?: { branch: string | null; commitSha: string } | null,
     userRequest?: string,
     turnProject?: string,
+    observedModel?: string,
   ): number {
     let session = this.sessions.get(sessionDbId);
     if (!session) {
@@ -857,6 +868,7 @@ export class SessionManager {
       prompt_number: promptNumber ?? session.lastPromptNumber,
       userRequest,
       last_assistant_message: lastAssistantMessage,
+      ...(observedModel ? { observedModel } : {}),
       // Codex can move to another checkout before the observer runs. A late
       // Stop may already name a different checkout from the active prompt.
       ...(session.platformSource === 'codex' ? {
@@ -895,6 +907,7 @@ export class SessionManager {
       session.claimedMessageIds = [];
       session.earliestPendingTimestamp = null;
     }
+    this.lastReadFingerprint.delete(sessionDbId);
     return this.buffer.discardKeepingDedup(sessionDbId);
   }
 
@@ -905,6 +918,7 @@ export class SessionManager {
       session.claimedMessageIds = [];
       session.earliestPendingTimestamp = null;
     }
+    this.lastReadFingerprint.delete(sessionDbId);
     return this.buffer.discardKeepingDedup(sessionDbId);
   }
 
@@ -1125,6 +1139,7 @@ export class SessionManager {
         pendingCount,
       });
     }
+    this.lastReadFingerprint.delete(sessionDbId);
     this.buffer.dispose(sessionDbId);
   }
 

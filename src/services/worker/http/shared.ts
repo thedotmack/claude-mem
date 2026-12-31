@@ -1,4 +1,4 @@
-
+import { evaluateWriteTriageRule } from '../../../shared/write-triage-rules.js';
 import { logger } from '../../../utils/logger.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { DatabaseManager } from '../DatabaseManager.js';
@@ -1021,6 +1021,36 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
       project,
     });
   }
+  sessionManager.recordTriageReceived?.();
+  const reads = sessionManager.lastReadFingerprint;
+  const rulesEnabled = settings.CLAUDE_MEM_WRITE_TRIAGE_RULES === 'true';
+  // Redelivery of a live claim is not a new read and cannot earn a completion receipt.
+  if (rulesEnabled && payload.toolUseId && sessionManager.getMessageBuffer().hasSeenToolUse(sessionDbId, payload.toolUseId)) {
+    return { ok: true, status: 'skipped', reason: 'duplicate_or_live_buffer_limit' };
+  }
+  const prevRead = reads?.get(sessionDbId);
+  const prevReadSurvives = prevRead !== undefined && (
+    sessionManager.getMessageBuffer().getMessagesByIds(sessionDbId, [prevRead.messageId]).length > 0
+    || (prevRead.toolUseId ? store.hasCommittedToolUse(platformSource, payload.contentSessionId, prevRead.toolUseId) : false)
+  );
+  const rule = rulesEnabled && !media.refs.length
+    ? evaluateWriteTriageRule({ ...payload, promptNumber, cwd }, prevReadSurvives ? prevRead.fingerprint : undefined)
+    : undefined;
+  if (rule?.action === 'skip') {
+    if (payload.toolUseId) {
+      try {
+        store.markCommittedToolUses({
+          platformSource, contentSessionId: payload.contentSessionId, toolUseIds: [payload.toolUseId],
+        });
+      } catch {
+        logger.warn('DB', 'Could not save the completion receipt for a triaged tool use', { sessionDbId });
+      }
+    }
+    if (!rule.readFingerprint) reads.delete(sessionDbId);
+    sessionManager.recordTriageRuleSkipped();
+    return { ok: true, status: 'skipped', reason: 'write_triage_rule' };
+  }
+  reads?.delete(sessionDbId);
   const queuedMessageId = sessionManager.queueObservation(sessionDbId, {
     ...(payload.mcpToolName ? { mcpToolName: payload.mcpToolName } : {}),
     captureProject: platformSource === 'openclaw' || (platformSource === 'codex' && projectContext?.primary) ? captureProject : payload.turnProject,
@@ -1038,6 +1068,13 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     ...(media.failures.length ? { mediaFailures: media.failures } : {}),
   }, payload.enqueuedAtEpochMs);
   if (queuedMessageId === 0) return { ok: true, status: 'skipped', reason: 'duplicate_or_live_buffer_limit' };
+  if (rule?.readFingerprint) {
+    reads.set(sessionDbId, {
+      fingerprint: rule.readFingerprint,
+      messageId: queuedMessageId,
+      toolUseId: typeof payload.toolUseId === 'string' ? payload.toolUseId : undefined,
+    });
+  }
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();
   // A session that runs GStack records GStack's decisions, unless its project
@@ -1217,7 +1254,7 @@ export async function ingestSummarize(
   }
   const gitHead = sanitizeGitHeadFields(payload.branch, payload.commitSha);
   const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd,
-    gitHead, privacy.prompt, payload.turnProject);
+    gitHead, privacy.prompt, payload.turnProject, observedModel);
   if (queuedMessageId === 0) return { status: 'skipped', reason: 'live_buffer_limit' };
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();
@@ -1244,7 +1281,7 @@ export async function ingestSummarize(
         // The session's own mode (project or GStack), so its concepts match what startup reads back.
         mode: () => resolveSessionMode(sessionManager.getSession?.(sessionDbId)),
       },
-      { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage, gitHead, captureProject },
+      { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage, gitHead, captureProject, observedModel },
     ).catch(error => {
       logger.warn('SESSION', 'Conversation observation skipped after an error', { sessionId: sessionDbId },
         error instanceof Error ? error : new Error(String(error)));

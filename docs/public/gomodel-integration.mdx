@@ -1,0 +1,57 @@
+---
+title: "GoModel MCP Gateway with Claude-Mem"
+sidebarTitle: "GoModel"
+description: Connect hosted or local Claude-Mem memory to your agents through GoModel's MCP Gateway.
+icon: plug
+---
+
+[GoModel](https://github.com/ENTERPILOT/GoModel) includes a built-in **Claude-Mem** preset in its [MCP Gateway](https://gomodel.enterpilot.io/features/mcp-gateway), letting you share persistent cross-session memory (`search`, `timeline`, `get_observations`, and optional `save_memory`) across agents behind one authenticated `/mcp` endpoint.
+
+## Option 1: Hosted Claude-Mem (Dashboard OAuth Preset)
+
+Use this option when connecting GoModel to `cmem.ai` Cloud Sync (`https://cmem.ai/api/mcp`) with OAuth 2.1 PKCE and Dynamic Client Registration:
+
+1. Open the GoModel dashboard and go to **MCP Servers** → **Add MCP Server**.
+2. Pick **Claude-Mem** under **Server** (the endpoint `https://cmem.ai/api/mcp` is pre-filled).
+3. Click **Save and sign in**, then complete OAuth approval in your browser.
+4. *(Optional)* Under **Tools** or **Advanced**, filter exposed tools (for example, allowlisting `search`, `timeline`, and `get_observations` for read-only recall) or scope visibility with `user_paths` and `disallowed_user_paths`.
+
+GoModel holds the upstream OAuth token on the gateway and exposes the server to any client authenticated against `/mcp` (or `/mcp/claude-mem` for original tool names).
+
+## Option 2: Local Stdio (`config.yaml`)
+
+When GoModel runs on the same machine as your local Claude-Mem worker, you can configure a declarative `stdio` server in `config.yaml` (no `cmem.ai` account or API key required for local SQLite/FTS5 reads).
+
+First, initialize the local Claude-Mem worker (requires Node.js `^20.19.0 || >=22.12.0` and Bun `>=1.2.16`):
+
+```bash
+npx claude-mem install
+```
+
+Then add `claude-mem` under `mcp.servers` in GoModel's `config.yaml`:
+
+```yaml
+mcp:
+  servers:
+    claude-mem:
+      transport: stdio
+      command: npx
+      args: ["-y", "claude-mem", "mcp"]
+      # Optional: restrict to read-only recall tools
+      # allowed_tools: ["search", "timeline", "get_observations"]
+```
+
+<Note>
+  Local `stdio` servers declared in `config.yaml` or `MCP_SERVERS` appear read-only in the GoModel dashboard. A remotely hosted GoModel instance cannot reach a `stdio` or loopback worker on your laptop—use Option 1 (`https://cmem.ai/api/mcp`) for remote gateways.
+</Note>
+
+## Connect an Agent Client
+
+Point Claude Code, Codex, Cursor, or VS Code at your GoModel `/mcp` (or `/mcp/{slug}` / virtual server) endpoint with your GoModel API key, as covered in GoModel's [MCP Gateway guide](https://gomodel.enterpilot.io/features/mcp-gateway).
+
+## Remove or Disconnect
+
+- **Dashboard preset:** Delete or disable the `Claude-Mem` server row on GoModel's **MCP Servers** page.
+- **Declarative `config.yaml`:** Remove the `claude-mem` block under `mcp.servers` and reload GoModel.
+
+Disconnecting GoModel does not delete local observations stored in `~/.claude-mem/` or synced data in `cmem.ai`.

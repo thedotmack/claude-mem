@@ -1,5 +1,6 @@
 
 import { retainTextHeadTail } from '../shared/text-truncation.js';
+import { APPROVAL_LOG, APPROVAL_SUMMARY } from './approval-guidance.js';
 import { epochMs } from '../shared/epoch-ms.js';
 import { logger } from '../utils/logger.js';
 import { REDACTION_MARKER_HINT, hasRedactionMarker } from '../utils/redaction.js';
@@ -113,6 +114,8 @@ When the work records a decision or handoff, copy its exact non-secret identifie
 When an observation you are writing includes a rule, ban, cap, required tool or required approval that agents are to follow in later work, say whose it is: the user's, with their words and the task they were about; the agent's own choice; or a file's, by name. Put that in <facts> and in the <narrative>, and start the <title> with the source, or with each one when the rules come from several: a later agent often sees only the title, and long ones are cut. A file or an agent saying the user asked for it is that file's or agent's claim. If the source is not visible, say so.
 
 ${getPrompt(mode, 'skip_guidance')}
+
+${APPROVAL_LOG}
 
 ${SUMMARY_TASK_PROTOCOL}
 
@@ -555,6 +558,7 @@ ${getPrompt(mode, 'summary_format_instruction')}
 
 REMINDER: Unless you are skipping, your response MUST use <summary> as the root tag, NOT <observation>.
 Retain the exact non-secret decisions, identifiers, values and filenames already established in the observed work when they are needed to resume it.
+${APPROVAL_SUMMARY}
 Include known progress in at least one of <investigated>, <learned>, <completed>, or <notes>. Neither <request> nor <next_steps>, alone or together, counts as progress. Do not invent progress to fill fields; notes-only summaries are accepted.
 If there is genuinely nothing to summarize, reply with exactly <skip_summary reason="nothing durable" /> instead of an empty response or prose.
 When returning a <summary> block rather than the skip sentinel:

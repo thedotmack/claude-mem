@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { ParsedObservation } from '../../sdk/parser.js';
+import { observationModelLabel, withObservationProvenance } from '../../shared/observation-provenance.js';
 import { isTranscriptArchiveEnabled } from '../../shared/archived-turn.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
@@ -193,8 +193,7 @@ export class TitansBackfill {
         const now = readCandidate(store, candidate, excluded, account);
         return !!now && now !== 'existing' && now.digest === digest;
       };
-      const observations: ParsedObservation[] = [];
-      let generatedBy: string | undefined;
+      const observations: Parameters<SessionStore['storeObservations']>[2] = [];
       for (const prompt of titansPrompts(turn.exchange, mode)) {
         if (!allowed()) { result.stopped = true; break turns; }
         if (!current()) { result.changed++; continue turns; }
@@ -202,10 +201,16 @@ export class TitansBackfill {
         result.calls++;
         progress?.(result);
         const reply = await configured!({ sessionDbId, contentSessionId, project, platformSource, promptNumber, prompt });
-        generatedBy = reply.model;
         const parsed = parseTitansReply(reply.text);
         if (!parsed) { result.failed++; continue turns; }
-        observations.push(...parsed);
+        // Keep the identity of each answering window, even when the last
+        // window skips or a later reply was served by a different model.
+        const metadata = withObservationProvenance(JSON.stringify({ sourceFingerprint: key }), {
+          platformSource, producer: 'conversation-observer', provider: reply.provider,
+        });
+        for (const { attachments: _, ...note } of parsed) {
+          observations.push({ ...note, metadata, generated_by_model: observationModelLabel(reply.model) });
+        }
       }
 
       // A competing save, edit, opt-out or deletion during inference wins.
@@ -215,9 +220,8 @@ export class TitansBackfill {
         let inserted: number[] = [];
         if (observations.length) {
           const memoryId = turn.memoryId ?? store.ensureMemorySessionIdRegistered(sessionDbId, randomUUID());
-          inserted = store.storeObservations(memoryId, project,
-            observations.map(({ attachments: _, ...o }) => ({ ...o, metadata: JSON.stringify({ sourceFingerprint: key }) })),
-            null, promptNumber, 0, turn.at, generatedBy, { skipTitleDedup: true, sourceEventKey: key }).insertedObservationIds;
+          inserted = store.storeObservations(memoryId, project, observations,
+            null, promptNumber, 0, turn.at, undefined, { skipTitleDedup: true, sourceEventKey: key }).insertedObservationIds;
         }
         store.db.query('INSERT INTO history_replay_receipts(source_key,source_digest,observation_ids) VALUES (?,?,?)')
           .run(key, digest, JSON.stringify(inserted));

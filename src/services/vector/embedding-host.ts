@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { LocalEmbedder } from './LocalEmbedder.js';
 import { prepareEmbeddingModel } from './embedding-model-cache.js';
-import { EMBEDDING_MODELS, WORKER_MODEL_DTYPE, WORKER_MODEL_FILES, type EmbeddingModelName } from './models.js';
+import { EMBEDDING_MODELS, WORKER_MODEL_DTYPE, WORKER_MODEL_FILES, type EmbeddingModel, type EmbeddingModelName } from './models.js';
 
 export type EmbeddingHostInput =
   | { type: 'embedQuery'; text: string }
@@ -25,7 +25,7 @@ function isEmbeddingModel(name: string): name is EmbeddingModelName {
   return Object.hasOwn(EMBEDDING_MODELS, name);
 }
 
-const [model, runtimeDir, modelsDir, threadsArg] = process.argv.slice(2);
+const [model, runtimeDir, modelsDir, threadsArg, truncateDimsArg] = process.argv.slice(2);
 const send = process.send?.bind(process);
 if (!send || !model || !isEmbeddingModel(model) || !runtimeDir || !modelsDir) {
   throw new Error('The embedding host requires a model, runtime, cache, and IPC channel');
@@ -37,10 +37,14 @@ const parsedThreads = threadsArg !== undefined && /^\d+$/.test(threadsArg) ? Num
 // the worker dies abruptly and the OS closes the IPC channel.
 process.on('disconnect', () => { process.kill(process.pid, 'SIGTERM'); });
 
-const definition = EMBEDDING_MODELS[model];
+const definition: EmbeddingModel = EMBEDDING_MODELS[model];
 const { revision, files } = WORKER_MODEL_FILES[model];
 
-const embedder = new LocalEmbedder({ ...definition, dtype: WORKER_MODEL_DTYPE }, parsedThreads, {
+const embedder = new LocalEmbedder({
+  ...definition,
+  dtype: definition.workerDtype ?? WORKER_MODEL_DTYPE,
+  truncateDimensions: truncateDimsArg === undefined ? undefined : Number(truncateDimsArg),
+}, parsedThreads, {
   revision,
   loadTransformers: async () => {
     const requireFromRuntime = createRequire(join(runtimeDir, 'package.json'));

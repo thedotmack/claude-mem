@@ -11,8 +11,8 @@ import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin 
 export function readLastLines(filePath: string, lineCount: number): { lines: string; totalEstimate: number } {
   const fd = openSync(filePath, 'r');
   try {
-    const stat = fstatSync(fd);
-    const fileSize = stat.size;
+    let fileSize = fstatSync(fd).size;
+    let retried = false;
 
     if (fileSize === 0) {
       return { lines: '', totalEstimate: 0 };
@@ -29,8 +29,21 @@ export function readLastLines(filePath: string, lineCount: number): { lines: str
       const startPosition = Math.max(0, fileSize - readSize);
       const bytesToRead = fileSize - startPosition;
       const buffer = Buffer.alloc(bytesToRead);
-      readSync(fd, buffer, 0, bytesToRead, startPosition);
-      content = buffer.toString('utf-8');
+      let filled = 0;
+      while (filled < bytesToRead) {
+        const n = readSync(fd, buffer, filled, bytesToRead - filled, startPosition + filled);
+        if (n === 0) break;
+        filled += n;
+      }
+      // Clearing the log can move EOF before this window. Locate the new tail
+      // once, then decode only the bytes actually read even if it shrinks again.
+      if (filled < bytesToRead && !retried) {
+        retried = true;
+        fileSize = fstatSync(fd).size;
+        readSize = Math.min(readSize, fileSize);
+        continue;
+      }
+      content = buffer.toString('utf-8', 0, filled);
 
       newlineCount = 0;
       for (let i = 0; i < content.length; i++) {

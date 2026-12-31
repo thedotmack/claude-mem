@@ -50,6 +50,67 @@ retrieval and background native-memory generation have no verified plugin
 interception API. Use direct memory search instructions and the optional file
 bridge for those paths.
 
+## Attribute an explicit note
+
+Send JSON to the local worker's `POST /api/memory/save`. In this example
+Skydive wrote the note and Shortcuts delivered it. The model is unknown.
+
+```json
+{
+  "text": "The note to keep",
+  "project": "Skydive",
+  "metadata": {
+    "platformSource": "skydive",
+    "producer": "Skydive",
+    "transport": "Shortcuts"
+  }
+}
+```
+
+If only the source is known, use `"metadata": {"platformSource": "skydive"}`.
+The project selects where to file the note. It says nothing about who wrote
+it. A manual save runs no observer and infers no author, model or provider.
+Use `metadata.model` only when the caller knows which model wrote the note.
+The worker treats it as a caller-supplied label and cannot verify it. Use
+`metadata.provider` for a known provider. Omit unknown fields.
+
+**Worker 17.13.0** accepts only `text`, `title`, `project`, `metadata` and
+`cwd` at the top level. It uses `metadata.platformSource` for routing and
+stores the other labels as JSON only. `GET /api/observation/:id` returns
+`metadata` as JSON text and omits `platform_source`. The observations feed
+returns `platform_source` and omits raw metadata. Expand a viewer row to
+see its source. That version does not show the producer or model.
+
+**Updated workers** promote known labels on new saves into the observation's
+`provenance`. For older manual saves, they also read explicit `producer`,
+`transport` and `model` labels from flat metadata. Structured attribution
+takes precedence. Reading a note leaves its stored fields intact and never
+fills in missing facts. A manual save without a source retains legacy Claude
+routing and appears as Manual in the updated viewer.
+
+The updated HTTP route and local MCP `save_memory` also accept attribution
+fields at the top level. Top-level values take precedence. Source precedence
+is `platformSource`, its top-level alias `source`, `metadata.platformSource`,
+then the MCP host's `CLAUDE_MEM_PLATFORM_SOURCE`. `metadata.source` remains
+available for bridge and import information.
+
+Only top-level `agentType` and `agentId` set agent identity. Supplying both
+classifies a note as a subagent observation for deduplication and SessionStart
+filtering. Use short, non-secret labels. Display labels are limited to 200
+characters. The same limit applies to top-level attribution fields except
+`model`. A longer writing model identifier is stored in full and omitted
+from display labels.
+
+For automatic observations, the worker records the writing model only
+when the provider reports it for the reply. A requested model or a model
+from Codex thread setup alone leaves the writer unknown. Older automatic
+rows can contain a requested model in `generated_by_model`. This raw value
+can still appear in detail, batch and search results, exports and integrations.
+Use `provenance.model` to display the writing model. The worker omits it for
+automatic rows unless their versioned attribution includes a valid producer.
+`observedModel` identifies the model whose activity was summarized when
+the originating turn reported one.
+
 ## Enable a note-folder bridge
 
 Add this string-valued setting in claude-mem's `settings.json`, preserving
@@ -66,7 +127,8 @@ Restart the local worker when idle. Empty roots disable import. Each configured
 root must have an explicit project. The bridge never scans all native projects
 or global Codex memories by default. It polls for Markdown changes, waits for
 stable contents, skips hidden files, symlinks and files larger than 64 KiB, and
-never rewrites source files. Exact content fingerprints deduplicate committed
+never rewrites source files. `<private>` blocks are left out of the stored copy,
+and a note that holds nothing else is not stored. Exact content fingerprints deduplicate committed
 snapshots across watcher restarts and simultaneous processes. Updates create
 new historical snapshots; deleting a source note does not delete its archive.
 Imported notes follow the user's existing cloud-sync settings. No model calls
@@ -74,10 +136,8 @@ are made to import a note.
 The worker stays running while an explicit folder watcher is active; the idle
 exit timer would otherwise stop capture of external note changes.
 
-A watch root may set `platformSource` (for example, `"codex"`). Direct
-`/api/memory/save` calls use `metadata.platformSource`. The source is retained
-in SQLite and the local search index so source-scoped searches can recall the
-note. Omitting it preserves the default `claude` source.
+A watch root may set `platformSource` (for example, `"codex"`). SQLite and
+the local search index retain this value for source-scoped searches.
 
 Claude's native notes may use `autoMemoryDirectory` in settings; see [Claude
 Code memory](https://code.claude.com/docs/en/memory). Codex generated state lives

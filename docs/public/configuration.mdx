@@ -198,7 +198,8 @@ plugin copy is rewritten. See [Windows Smart App Control](/troubleshooting#windo
 | `CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES` | _(empty)_ | Comma-separated active-mode observation type IDs to include in per-prompt semantic context. Empty keeps the current unfiltered selection. Filtering happens before the result limit, for both `index` and `narrative` output. |
 | `CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS` | _(empty)_ | Comma-separated active-mode concept IDs to include in per-prompt semantic context. Empty keeps the current unfiltered selection. Unknown type/concept IDs are ignored; if a configured list contains no valid IDs, it falls back to the active mode's complete list. |
 | `CLAUDE_MEM_SEMANTIC_INJECT_FORMAT` | `narrative`              | `narrative` adds each match's title and full narrative. `index` adds one line per match with its id, title and subtitle and points Claude to `get_observations` for the details. `narrative` is the default because it works without Claude making a tool call: in `index` mode a match it does not expand only contributes its title and subtitle. An `index` line costs a fraction of a narrative, so `index` can carry more matches for the same tokens; pair it with a higher limit. |
-| `CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL` | _(empty)_ | How per-prompt injection picks observations. Empty uses search, as before. `drex` has [Drex](https://console.nace.ai) read your memory instead, down claude-mem's own hierarchy: it scores every session summary in scope (a session without one is described by its observations' titles), keeps the 5 most likely to help with the prompt, then scores those sessions' observations together with search's top 20 and injects the best. It reads only rows search could inject: the same project, branch, platform, type, concept, recency (`CLAUDE_MEM_SEARCH_RECENCY_DAYS`) and privacy rules, at most the newest 2000 observations and 500 summaries. Needs `CLAUDE_MEM_DREX_API_KEY`; the prompt and those summaries and observations are sent to Nace. It adds about 1 s per prompt for a small project and 3–4 s for one with a few hundred sessions. If Drex fails or the prompt budget (`CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS`) runs out, search's own result is injected. Worker runtime only; the server runtime keeps search. Measured on LoCoMo: [evaluation](https://gist.github.com/chichengmessi/41370d864513254328d9d48f81d76a95). Set in `settings.json` or the worker environment. |
+| `CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL` | _(empty)_ | How per-prompt injection picks observations. Empty uses search, as before. `drex` has [Drex](https://console.nace.ai) read your memory instead, down claude-mem's own hierarchy: it scores every session summary in scope (a session without one is described by its observations' titles), keeps the 5 most likely to help with the prompt, then scores those sessions' observations together with search's top 20 and injects the best. It reads only rows search could inject: the same project, branch, platform, type, concept, recency (`CLAUDE_MEM_SEARCH_RECENCY_DAYS`) and privacy rules, at most the newest 2000 observations and 500 summaries. Needs `CLAUDE_MEM_DREX_API_KEY`; the prompt and those summaries and observations are sent to Nace. It adds about 1 s per prompt for a small project and 3–4 s for one with a few hundred sessions. If Drex fails or the prompt budget (`CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS`) runs out, search's own result is injected. `decision` does the same with the model in [Decision model for memory search](#decision-model-for-memory-search), and asks whether a memory changes what to do next rather than whether it is related. Worker runtime only; the server runtime keeps search. Measured on LoCoMo: [evaluation](https://gist.github.com/chichengmessi/41370d864513254328d9d48f81d76a95). Set in `settings.json` or the worker environment. |
+| `CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE` | `0` | With a decision model picking observations, leave out any it scores below this (0–1). When none reaches it, nothing is injected for that prompt. |
 | `CLAUDE_MEM_ENRICH_ALL_TOOLS` | `false` | `true` extends the same-turn validation-error guidance of the OpenCode plugin to third-party tools, both called directly and through Code Mode (e.g. a `cmd` argument answered with the `command` key the schema expects). OpenCode V2 only; off keeps the claude-mem-only scope. No argument value is added to the message. An environment variable of the same name overrides `settings.json`. |
 | `CLAUDE_MEM_TOP_OF_MIND` | `true` | Top of mind: before each prompt, the prompt hook asks your memory model (the provider and model set for capture: Claude with `CLAUDE_MEM_MODEL`, or OpenRouter, the claude-mem observer or an OpenAI-compatible endpoint with its own model) which of the rules and tools marked with the `top_of_mind_mark` tool fit the prompt, and adds only those lines. Nothing marked means no call. The answer has to arrive inside the prompt hook's time budget, or nothing is added. It follows the same per-source provider, account and quota rules as capture. As providers, Gemini and Codex add nothing. Windsurf, OpenCode and the server runtime have no automatic check. `false` turns the check off. Marks, how-to steps and misses are observations in a hidden project, so they sync with Cloud Sync; installs from before this change don't receive them. Once anything is marked, Claude, OpenRouter, the claude-mem observer and OpenAI-compatible endpoints are asked against a copy of all of them with their full notes, cached by the provider where it can, so a repeated prompt costs mostly cache reads and the first one after the cache expires (one hour on Claude) pays for the whole copy. |
 | `CLAUDE_MEM_TOP_OF_MIND_LAYER3` | `true` | Layer 3 of top of mind: when a prompt asked for a job your how-to graph doesn't cover (or an agent's own `top_of_mind` call missed, or its memory search found nothing), after the turn ends Claude-Mem hands that turn's work and earlier archived work that matches the job (assistant replies and tool events, at most 16 events and 12,000 characters) to your memory observer, through its normal queue. The observer re-observes it and writes the observation the way it writes every other one, with your provider and under your capture, quota and `<private>` rules; layer 3 makes no model call of its own. That observation is saved as a how-to node, and the next prompt for that job can match it; `status: off` takes a wrong one out. It runs only after a real miss, never for a thank-you or a question, and each miss is handed over once. Needs the transcript archive. `false` turns it off. |
@@ -407,6 +408,57 @@ Every Drex call sends `X-Nace-Client` and `User-Agent` headers of `claude-mem/<v
 
 Each model bands the request judge's check score on its own lines, set in `request-judge.mjs`. A conversation joins the picked request at Jev 0.8 (`JOIN_THRESHOLD`) or Drex 0.93 (`DREX_JOIN_THRESHOLD`). Between that line and 0.5 (`SUGGEST_THRESHOLD` and `DREX_SUGGEST_THRESHOLD`) the pick is shown to you as a suggestion; below 0.5 the conversation starts a request of its own. Drex's check scores run higher than Jev's, so its join line is higher. The work-state label line (`LABEL_THRESHOLD`, 0.8) was measured with Jev only and is shared. `scripts/calibrate-focus-routing.mjs` uses the selected decision model, so the focus cutoff can be measured for Drex on your own data.
 
+### Decision Model for Memory Search
+
+Off by default. A decision model answers yes/no questions with a probability. It can pick the memories injected into each prompt (`CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL=decision`) and reorder search results. The prompt or search text, and the summaries and observations being scored, are sent to the provider you name, which bills you for them. Text inside `<private>` tags is removed first. If the model fails or runs out of time, search's own order is used.
+
+Set these in `settings.json` or the worker environment; the settings API refuses the provider, key, model, URL and rerank switch.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_DECISION_PROVIDER` | empty | `drex`, `jev`, `gemini`, or `openai-logprobs` (also `local`) for any OpenAI-compatible server that returns token logprobs, such as llama-server or vLLM. |
+| `CLAUDE_MEM_DECISION_API_KEY` | empty | Key for that provider only. Drex uses it when `CLAUDE_MEM_DREX_API_KEY` is empty. Gemini without it uses your Gemini key, only on Google's own host. `jev` ignores it and uses your CMEM Pro or OpenRouter setup. |
+| `CLAUDE_MEM_DECISION_MODEL` | empty | Empty uses the provider's default (`gemini-decision-1` for Gemini). Required for `openai-logprobs`. |
+| `CLAUDE_MEM_DECISION_BASE_URL` | empty | Empty uses the provider's own endpoint. Required for `openai-logprobs`. Must be HTTPS, or HTTP to this machine. |
+| `CLAUDE_MEM_DECISION_TIMEOUT_MS` | `5000` | Time allowed for each request. |
+| `CLAUDE_MEM_SEARCH_RERANK_ENABLED` | `false` | `true` reorders the first page of search results with the decision model, or with an HTTP reranker when `remote-embeddings.json` has a `reranker` block (`baseUrl`, `model`, optional `apiKey`). |
+
+`openai-logprobs`, and Gemini models other than its decision models, take one request per item, so they read at most 20 sessions and 30 observations per prompt.
+
+### Payload Sanitization and Write-Time Triage
+
+Set these in `settings.json` or the worker environment. The worker keeps the raw tool evidence in `tool_uses`, even when it skips an event. See `triageStats` on `/api/processing-status` for the counts.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_SANITIZE_PAYLOADS` | `true` | Omits large lockfile bodies and diffs for lockfiles, `.min.js`, `.min.css` and `.map` files from the observer's view. Collapses four or more identical lines in a row. Field condensation (#3800) and the 16,000-character limit per field in a batch still apply. |
+| `CLAUDE_MEM_WRITE_TRIAGE_RULES` | `false` | Skips routine navigation before queuing an event, including `Glob`, `LS`, clean `git status` and `git diff` results, and consecutive identical `Read` calls. |
+| `CLAUDE_MEM_WRITE_TRIAGE_MODEL` | `false` | Asks the [Decision Model for Memory Search](#decision-model-for-memory-search) whether each eligible event is worth remembering before the observer starts a batch. Events added to that batch are not scored separately. The provider receives the tool input and output, sanitized by default, and bills you for them. |
+| `CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD` | `0.4` | Minimum score from `0` to `1` to keep an event when `CLAUDE_MEM_WRITE_TRIAGE_MODEL` is `true`. |
+
+Neither check skips errors, write tools or recognized shell commands that make changes, such as `git commit` and `sed -i`. The model also keeps media events, and events over about 56 KB, without scoring them. If the scorer is unavailable, the worker logs one warning and continues observing without scoring, waiting one minute before probing again on a new event (doubling up to five minutes) until a probe succeeds.
+
+### Memory Supersession
+
+Off by default. The worker compares each new high-signal observation (`decision`, `bugfix`, `feature`, `refactor` or `change`) with older active observations from the same tool, project and branch. The [decision model](#decision-model-for-memory-search) provider receives the compared observations (with `<private>` tags stripped); remote providers bill you for those calls, while local servers do not. Hand-saved memories, security alerts and security notes are never superseded.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_MEMORY_SUPERSEDE` | `false` | `true` compares new observations and marks replaced ones so they stay out of automatic context: session start, prompt context and the file history shown before a Read. Explicit search and folder `CLAUDE.md` files still list them. Setting this back to `false` stops marking new rows; rows already marked stay hidden until restored. |
+| `CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD` | `0.75` | Minimum score from `0` to `1` for the new observation to replace an older one. |
+| `CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES` | `5` | Maximum number of older observations to compare with each new one, capped at 20. |
+
+Recording the same observation again clears its superseded marker. To see what changed, use `GET /api/observations/superseded` with optional `project`, `limit` and `offset` parameters. Each item includes the title of its replacement. To restore one observation, call `POST /api/observation/:id/restore` on the local worker.
+
+### Pre-Tool Edit Memory Guard
+
+The shipped `hooks.json` registers no PreToolUse hook for `Edit`, `Write` or `MultiEdit`, so the guard adds no overhead while off. Set `CLAUDE_MEM_PRE_TOOL_GUARD` to `true` in `settings.json` (prefer `settings.json` over per-project environment variables, because the installed `hooks/hooks.json` is shared across sessions). At session start, Claude-Mem updates the installed `hooks/hooks.json` and asks you to restart Claude Code, just as it does for `CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED`. Turning it off removes the hook the same way.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_PRE_TOOL_GUARD` | `false` | `true` looks up active decisions, security alerts and security notes (`decision`, `security_alert`, `security_note`) and observations tagged `gotcha` or `trade-off` for the target files before an edit. |
+| `CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS` | `300` | Time in milliseconds to wait for the worker's answer, bounded to 50–1,000, on top of starting the hook process. The guard never denies an edit: if the worker is stopped or too slow, the edit goes ahead without a reminder. |
+
 ### My Work Refresh Models
 
 The My Work refresh (goals, grouping, review, naming, focus and story steps) runs on one agent: Claude Code, Codex, Gemini, or the API provider you selected (see `CLAUDE_MEM_WORK_VIEW_AGENT` below for which one). You can choose it in **Settings → Advanced → My Work refresh agent**; select Codex to use your Codex login for refreshes without requiring Claude Code. This setting is separate from the AI provider that generates memory observations. The naming step gives each request card a short title, about 5 to 7 words, that says what the task is, written from the request's review, in place of the first sentence of its ask. By default the light steps (grouping, naming, focus) use a small model and the others a stronger one: `haiku`/`sonnet` on Claude Code, `flash-lite`/`flash` on Gemini, and Codex's CLI default for the careful steps. On Claude Code the refresh runs on your Claude subscription, so set a model here to cap it, for example `haiku`. Each setting puts every step of that agent on one model and is read at the start of every refresh.
@@ -539,6 +591,17 @@ If an Anthropic-compatible gateway rejects the `thinking` parameter with a 400, 
 
 The model runs in a child process that exits after five minutes without embedding calls. A query or indexing job starts it again as needed. Search waits up to 2.5 seconds for a query embedding. If the model is still loading at the deadline, the response contains keyword results and the current search state. Use `GET /api/search/status` to check the state and index progress.
 
+#### Another local model or shorter vectors
+
+Set these in `settings.json` or the environment, then restart the worker. They apply to the local model only and have no effect while remote embeddings are on.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_WORKER_EMBEDDING_MODEL` | empty | The local search model. Empty is `granite-embedding-97m-multilingual-r2`. The others are `embeddinggemma-2` (multilingual and code, about 210 MB to download), `multilingual-e5-small`, `paraphrase-multilingual-MiniLM-L12-v2` and `all-MiniLM-L6-v2` (English only). |
+| `CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS` | empty | A shorter vector length, which takes less disk space and memory for slightly less precise search. Empty keeps the full length. Only `embeddinggemma-2` supports it: `128`, `256` or `512` (full length `768`). |
+
+**Changing either one indexes all your memories again, on your computer, and then deletes the old local vectors.** Until that finishes, search by meaning covers only the memories already indexed again, and keyword search covers the rest. Changing back indexes everything once more. With an unknown model or an unsupported length, search uses keywords only and the worker log says which values are valid.
+
 #### Optional remote embeddings (SQLite worker only)
 
 Granite stays local by default. **Opting in authorizes background indexing of all existing and future memories across projects.** Searchable observation text, prompts, summaries and search queries go to your provider. Charges may apply even for automatic searches and historical indexing. Check its retention policy first.
@@ -556,11 +619,11 @@ With search by meaning enabled, create `remote-embeddings.json` in the worker da
 }
 ```
 
-The worker appends `/embeddings` to `baseUrl`. Use HTTPS without credentials, query, fragment or redirects. HTTP is allowed only on `127.0.0.1` or `[::1]`. Omit `apiKey` for endpoints without authentication. `dimensions` is the expected vector length (1–4096), not a request to resize. The endpoint must accept batches of up to 10 strings and return indexed float arrays.
+The worker appends `/embeddings` to `baseUrl`. Use HTTPS without credentials, query, fragment or redirects. HTTP is allowed only on `127.0.0.1` or `[::1]`. Omit `apiKey` for endpoints without authentication. `dimensions` is the expected vector length (1–4096), not a request to resize. To store shorter vectors, add `"truncateDimensions": 256` (1 up to `dimensions`): the worker keeps the first 256 values of each vector it receives. Use it only with a model trained for shortened (Matryoshka) vectors. The endpoint must accept batches of up to 10 strings and return indexed float arrays.
 
 The worker embeds up to four 1,024-character chunks per record and the first chunk per query. Replay reranking never uses the remote endpoint. A failed query falls back to keywords. An indexing failure stops remote processing until you correct the problem and restart. Restarting can resend an unfinished batch.
 
-Vectors stay in SQLite. Changing the base, model or dimensions selects a separate index and can incur new charges. Previous indexes take disk space but remain reusable. Set `enabled` to `false` and restart to return to Granite.
+Vectors stay in SQLite. Changing the base, model, `dimensions` or `truncateDimensions` indexes everything again in a separate index and can incur new charges. Previous indexes take disk space but remain reusable. Set `enabled` to `false` and restart to return to Granite.
 
 ### Upgrading from Chroma
 
@@ -572,6 +635,8 @@ A saved `CLAUDE_MEM_CHROMA_ENABLED=false` migrates once to `CLAUDE_MEM_SEARCH_BY
 |-------------------------------|---------------------------------|---------------------------------------|
 | `CLAUDE_MEM_DATA_DIR`         | `~/.claude-mem`                 | Data directory location               |
 | `CLAUDE_MEM_LOG_LEVEL`        | `INFO`                          | Log verbosity (DEBUG, INFO, WARN, ERROR, SILENT) |
+| `CLAUDE_MEM_LOCAL_MIRROR_ENABLED` | `false` | Server runtime only. `true` also sends each hook event to the local worker, so this computer keeps its own copy of the memories. Your server and the local observer each process every event, so model use is paid for twice. |
+| `CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED` | `false` | Antigravity App only. Set to `true` in `settings.json` to disable the built-in MCP App memory board panel while keeping hooks and MCP search tools active. |
 | `CLAUDE_MEM_FETCH_VERBOSE`    | _(unset / off)_                 | Opt-in worker-IPC `fetch()` diagnostics (`1`/`true`/`on`/`yes`). Passes Node/undici `{ verbose: true }` and writes the error cause chain on socket-level hook failures. Default stays off. |
 | `CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS` | `10000` (`7000` on Windows) | Total time the UserPromptSubmit hook may spend reaching the worker for each prompt (startup check, session init, semantic context). When it runs out, the prompt goes through without memory for that turn. Accepts 500–14000; it has to stay under Claude Code's 15 s timeout for that hook. The clock starts after the hook process has loaded, which takes 4–5 s on Windows, so on Windows the default is 7000 and any higher value is cut to 7000. Codex keeps its own bounded worker-startup wait, and its requests stay within this budget. Also read from the environment. |
 | `CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS` | `250` (`1000` on Windows)       | Per-event timeout (ms) for live hook observation, file-edit, and summary delivery to the worker. The hook waits up to this long before it exits, so a larger value adds that much to the hook's time on a slow worker. When the deadline expires, the hook skips the event and logs it at `WARN`; nothing is retried or written to a replay spool. Accepts 1–14000 (larger values are cut to 14000, which keeps the hook under Claude Code's 15 s hook timeout). Also read from the environment. |
@@ -917,7 +982,7 @@ These switches are read from the hook's environment only, not from `~/.claude-me
 |----------|------------------------|
 | `CLAUDE_MEM_DISABLE_TOOL_HOOKS` | PreToolUse (`file-context`), PostToolUse (`observation`) and the opt-in Bash result preview return a no-op right away. SessionStart, UserPromptSubmit and Stop keep working. |
 | `CLAUDE_MEM_DISABLE_OBSERVATION` | Only PostToolUse `observation` returns a no-op (tool calls are no longer captured). The opt-in Bash result preview records nothing and keeps working. |
-| `CLAUDE_MEM_DISABLE_FILE_CONTEXT` | Only PreToolUse `file-context` returns a no-op: no file history is injected before `Read`, and the [File Read Gate](/file-read-gate) never blocks a Read. |
+| `CLAUDE_MEM_DISABLE_FILE_CONTEXT` | PreToolUse `file-context` and the opt-in [edit guard](#pre-tool-edit-memory-guard) return a no-op: no file history is injected before `Read`, and the [File Read Gate](/file-read-gate) never blocks a Read. |
 
 Claude Code still launches each hook. The `claude-mem` hook launcher checks these switches before resolving the plugin or starting Bun, so a disabled tool hook does not load the worker bundle. The Codex shell hooks check them before starting Node; the Codex Windows launcher still starts Node, then checks the switch before resolving scripts or starting Bun. These switches do not change the feature settings in `settings.json`.
 
@@ -1053,6 +1118,12 @@ Claude-mem can automatically generate `CLAUDE.md` files in your project folders 
 | `CLAUDE_MEM_FOLDER_MD_PROJECTS` | `[]` | JSON list of folders (project names) that get CLAUDE.md files while the switch above is off. [TeamBrain](/usage/teambrain#add-context-to-shared-folders) writes it when you answer for a folder you share. |
 
 TeamBrain also writes `CLAUDE_MEM_TEAMBRAIN_BRIEF_EXCLUDE` (default `[]`): a JSON list of folders whose sessions start without the team brief.
+
+### Root AGENTS.md
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED` | `false` | `true` keeps a list of the project's recent memories in `AGENTS.md` at the root of its git checkout, refreshed whenever a memory is saved. It lists the same memories session start would, so notes marked private stay out, and only the part inside the `<claude-mem-context>` tags changes. If you commit `AGENTS.md`, the titles go with it. |
 
 ## Grok Bot live INDEX
 

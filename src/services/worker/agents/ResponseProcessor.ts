@@ -21,11 +21,14 @@ import { updateWindsurfContextForProject } from '../../integrations/WindsurfHook
 import { notifyTelegram } from '../../integrations/TelegramNotifier.js';
 import { notifyNotion } from '../../integrations/NotionExporter.js';
 import { notifyHindsight } from '../../integrations/HindsightExporter.js';
+import { supersedeMemories } from '../memory-supersede.js';
 import { notifyGbrain } from '../../integrations/GbrainExporter.js';
 import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPusher.js';
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
 import { updateFolderClaudeMdFiles } from '../../../utils/claude-md-utils.js';
+import { syncRootAgentsMd } from '../../memory/agents-md-sync.js';
+import { emitContextInvalidation } from '../../../shared/context-invalidation.js';
 import { folderFilesOn } from '../../../shared/folder-context.js';
 import { ACCESS_REQUEST_TYPE } from '../../../shared/access-requests.js';
 import { getWorkerPort } from '../../../shared/worker-utils.js';
@@ -57,6 +60,8 @@ import {
   summarizeBatchToolErrorQualification,
   withToolErrorQualification,
 } from '../../../shared/tool-error-qualification.js';
+import { observationModelLabel, projectObservationProvenance, withObservationProvenance } from '../../../shared/observation-provenance.js';
+import { SELECTABLE_PROVIDERS } from '../../../ui/provider-options.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
 import { hasSummaryProgress } from './summary-content.js';
 import type { Database } from 'bun:sqlite';
@@ -542,7 +547,7 @@ function releaseQuotaBreaker(session: ActiveSession): void {
 }
 
 /** End a turn without a memory row, keeping its source and any existing receipts. */
-async function confirmWithoutStorage(
+export async function confirmWithoutStorage(
   session: ActiveSession,
   context: ResponseContext,
   dbManager: DatabaseManager,
@@ -1227,9 +1232,7 @@ export async function processAgentResponse(
       dropped: sanitizedObservations.length - storableObservations.length,
     });
   }
-  // Line anchors (#4943): an observation without any gets no metadata key,
-  // so with the setting off (the default) every row is stored as before. A
-  // batch that stores no observation reads no file for them.
+  // A batch that stores no observation reads no file for line anchors (#4943).
   const lineAnchors = storableObservations.length > 0
     ? captureLineAnchors(claimedMessages, session.sessionDbId, session.platformSource)
     : [];
@@ -1237,8 +1240,19 @@ export async function processAgentResponse(
   // qualification, and re-parsing each tool_response per observation is wasted work.
   const batchError = summarizeBatchToolErrorQualification(claimedMessages);
   const gitHeads = claimedGitHeads(claimedMessages);
+  // Keep the telemetry fallback out of durable attribution. Standalone
+  // providers can supply their own name even without an active generator.
+  const provider = session.currentProvider ?? (agentName === 'SDK'
+    ? 'claude' : SELECTABLE_PROVIDERS.find(name => name === agentName.toLowerCase()));
+  // The session-level telemetry value could describe another turn.
+  const observedModel = claimedMessages.find(message =>
+    message.type === 'summarize' && message.prompt_number === context.promptNumber
+  )?.observedModel;
   const labeledObservations = storableObservations.map(({ attachments: _attachmentLabels, ...obs }) => {
-    const metadata = deriveObservationMetadata(obs, lineAnchors, claimedMessages, batchError);
+    const metadata = withObservationProvenance(
+      deriveObservationMetadata(obs, lineAnchors, claimedMessages, batchError),
+      { platformSource: session.platformSource, producer: 'observer', provider, observedModel },
+    );
     return {
       ...obs,
       agent_type: context.pendingAgentType,
@@ -1259,8 +1273,9 @@ export async function processAgentResponse(
       context.promptNumber,
       discoveryTokens,
       originalTimestamp ?? undefined,
-      modelId,
+      observationModelLabel(modelId),
       {
+        deferRestoreInvalidation: true,
         // A cut-off reply is terminal too: the lost tail is logged above, and
         // replaying its tool uses after a restart would be unrequested spend.
         committedToolUses: claimedToolUseIds.length > 0
@@ -1329,7 +1344,18 @@ export async function processAgentResponse(
   // Storage is the irreversible step: confirm the batch at once, before the
   // telemetry and integration side effects below, so an exception in any of
   // them cannot replay an already-stored batch as duplicate observations.
-  await confirmClaimedFor(session, sessionManager);
+  try {
+    await confirmClaimedFor(session, sessionManager);
+  } finally {
+    if (result.restoredObservationIds?.length) {
+      // Always evict the cached block that omitted a reconfirmed decision, even if confirmation throws.
+      emitContextInvalidation({ projects: [context.project] }, 'storeObservations', 'removal');
+    }
+  }
+  if (!session.isTransientRecovery) {
+    const obsCount = claimedMessages.filter(m => m.type === 'observation').length;
+    if (obsCount > 0) sessionManager.recordTriageSummarized?.(obsCount);
+  }
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
 
@@ -1464,6 +1490,15 @@ export async function processAgentResponse(
   // re-confirms a row that already alerted.
   const fresh = freshlyStoredObservations(labeledObservations, result);
 
+  if (!session.isTransientRecovery) {
+    void supersedeMemories(sessionStore, {
+      ...fresh,
+      project: context.project,
+      insertedObservationIds: result.insertedObservationIds,
+      createdAtEpoch: result.createdAtEpoch,
+    });
+  }
+
   void notifyTelegram({
     observations: fresh.observations,
     observationIds: fresh.observationIds,
@@ -1540,7 +1575,6 @@ export async function processAgentResponse(
     worker,
     agentName,
     registeredMemorySessionId,
-    new Set((mediaLinkResult as MediaLinkageWriteResult | null)?.changedNativeRows ?? []),
     projectRoot
   );
 
@@ -1674,8 +1708,6 @@ async function syncAndBroadcastObservations(
   worker: WorkerRef | undefined,
   agentName: string,
   memorySessionId: string,
-  /** Rows whose manifest this turn's linkage changed. */
-  mediaLinkedObservationIds: ReadonlySet<number>,
   projectRoot?: string
 ): Promise<void> {
   if (!memorySessionId) {
@@ -1700,27 +1732,19 @@ async function syncAndBroadcastObservations(
     }
     dbManager.getCloudSync()?.notify();
 
-    // Media refs come from the committed row, so SSE carries exactly what the
-    // paged and by-id feeds serialize. A row can hold a manifest when this
-    // turn delivered pixels, when this turn's capture-only linkage wrote one,
-    // or when the turn reused an earlier stored row, which may already have
-    // images; any other newly inserted row cannot, so it skips the read.
-    const reusedStoredRow = result.insertedObservationIds !== undefined && !result.insertedObservationIds.includes(obsId);
-    const media = context.media?.imagesDelivered || mediaLinkedObservationIds.has(obsId) || reusedStoredRow
-      ? observationMediaFromMetadata(
-          (dbManager.getSessionStore().db.prepare('SELECT metadata FROM observations WHERE id = ?').get(obsId) as { metadata: unknown } | null)?.metadata,
-        )
-      : undefined;
-
-    const qualification = projectToolErrorQualification(obs.metadata);
-    // Read from the saved row: a reused row may have lost its stamp.
-    const branch = savedRowBranch(dbManager, 'observations', obsId);
+    // Exact retries reuse a prior observation. Its model, agents, media,
+    // qualifications and branch must match the saved row after a reload.
+    const saved = savedObservationFields(dbManager, obsId);
+    const media = observationMediaFromMetadata(saved?.metadata);
+    const qualification = projectToolErrorQualification(saved ? saved.metadata : obs.metadata);
+    const branch = saved?.branch;
     broadcastObservation(worker, {
       id: obsId,
       memory_session_id: memorySessionId,
       session_id: session.contentSessionId,
       content_session_id: session.contentSessionId,
       platform_source: session.platformSource,
+      ...projectObservationProvenance({ ...saved, memory_session_id: memorySessionId, platform_source: session.platformSource }),
       type: obs.type,
       title: obs.title,
       subtitle: obs.subtitle,
@@ -1745,29 +1769,53 @@ async function syncAndBroadcastObservations(
   }
 
   // On for every folder, or for the folders chosen when joining a TeamBrain.
-  if (folderFilesOn(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), context.project)) {
-    const allFilePaths: string[] = [];
-    for (const obs of observations) {
-      allFilePaths.push(...(obs.files_modified || []));
-      allFilePaths.push(...(obs.files_read || []));
-    }
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+  const allFilePaths: string[] = [];
+  for (const obs of observations) {
+    allFilePaths.push(...(obs.files_modified || []));
+    allFilePaths.push(...(obs.files_read || []));
+  }
 
-    if (allFilePaths.length > 0) {
-      updateFolderClaudeMdFiles(
-        allFilePaths,
-        context.project,
-        projectRoot
-      ).catch(error => {
-        logger.warn('FOLDER_INDEX', 'CLAUDE.md update failed (non-critical)', { project: context.project }, error as Error);
-      });
-    }
+  if (folderFilesOn(settings, context.project) && allFilePaths.length > 0) {
+    updateFolderClaudeMdFiles(
+      allFilePaths,
+      context.project,
+      projectRoot
+    ).catch(error => {
+      logger.warn('FOLDER_INDEX', 'CLAUDE.md update failed (non-critical)', { project: context.project }, error as Error);
+    });
+  }
+
+  if (handledObservationIds.size > 0) {
+    void syncRootAgentsMd({
+      dbManager,
+      project: context.project,
+      projectRoot,
+      filePaths: allFilePaths,
+      settings,
+    });
   }
 }
 
-/** The branch a saved row carries, so a live viewer row matches the paged feed. */
-function savedRowBranch(dbManager: DatabaseManager, table: 'observations' | 'session_summaries', id: number): string | null {
+/** A failed display lookup after commit must not fail the paid turn. */
+function savedObservationFields(dbManager: DatabaseManager, id: number) {
   try {
-    const row = dbManager.getSessionStore().db.prepare(`SELECT branch FROM ${table} WHERE id = ?`).get(id) as { branch: unknown } | null;
+    return dbManager.getSessionStore().db.prepare(`
+      SELECT branch, metadata, generated_by_model, agent_type, agent_id
+      FROM observations WHERE id = ?
+    `).get(id) as {
+      branch: string | null; metadata: string | null; generated_by_model: string | null;
+      agent_type: string | null; agent_id: string | null;
+    } | null;
+  } catch {
+    return null;
+  }
+}
+
+/** The branch a saved summary carries, so a live viewer row matches the paged feed. */
+function savedSummaryBranch(dbManager: DatabaseManager, id: number): string | null {
+  try {
+    const row = dbManager.getSessionStore().db.prepare(`SELECT branch FROM session_summaries WHERE id = ?`).get(id) as { branch: unknown } | null;
     return typeof row?.branch === 'string' && row.branch ? row.branch : null;
   } catch {
     return null;
@@ -1792,7 +1840,7 @@ async function syncAndBroadcastSummary(
 
   dbManager.getCloudSync()?.notify();
 
-  const branch = savedRowBranch(dbManager, 'session_summaries', result.summaryId);
+  const branch = savedSummaryBranch(dbManager, result.summaryId);
   broadcastSummary(worker, {
     id: result.summaryId,
     session_id: session.contentSessionId,

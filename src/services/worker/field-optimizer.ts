@@ -34,6 +34,7 @@ import {
 } from '../../sdk/prompts.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { CHARS_PER_TOKEN_ESTIMATE } from '../context/types.js';
+import { sanitizeObservationFields } from './payload-sanitizer.js';
 import { logger } from '../../utils/logger.js';
 import { condenseInputMaxTokens, estimateCondenseTokens } from './context-window.js';
 
@@ -116,6 +117,8 @@ It is going into an observation record, so preserve everything that carries
 signal: file paths, identifiers, commands, counts, error text, status codes, and
 any concrete values a later reader would need. Drop repetition, boilerplate and
 filler. Keep the original ordering.
+Preserve each distinct approval with its scope, approver, time, stated reason
+and decision ID. Keep requests and denials distinct from grants.
 
 Reply with a single <condensed_payload>...</condensed_payload> block containing
 only the condensed payload. Put nothing before or after the block: no preamble,
@@ -395,6 +398,26 @@ function compactEditOutput(fields: { toolInput: unknown; toolOutput: unknown }, 
   }
 }
 
+export function prepareObservationFields(
+  fields: { toolName?: string; toolInput: unknown; toolOutput: unknown },
+  maxChars: number,
+  enabled: boolean,
+  truncate: boolean = true,
+): { toolInput: unknown; toolOutput: unknown } {
+  // Inlined image payloads come out before anything measures or compresses the
+  // field. `buildObservationPrompt` strips too, but it runs after this: a
+  // screenshot still in place here is a screenshot sent to the compressor
+  // model, and that is the most expensive call the observer can make — #3606
+  // measured 225k-501k input tokens per condense of a video frame read off
+  // disk. Stripping first also makes the oversize check honest, since it then
+  // measures what the prompt will actually carry.
+  return sanitizeObservationFields({
+    toolName: fields.toolName,
+    toolInput: stripImagePayloadsFromField(fields.toolInput),
+    toolOutput: stripImagePayloadsFromField(fields.toolOutput),
+  }, { enabled, maxOutputChars: maxChars, truncate });
+}
+
 export async function optimizeObservationFields(
   fields: { toolInput: unknown; toolOutput: unknown },
   compress: FieldCompressor,
@@ -404,18 +427,12 @@ export async function optimizeObservationFields(
   contextWindowTokens?: number,
   maxOutputTokens?: number | (() => number | undefined),
   condenseEnabled: boolean | (() => boolean) = true,
+  sanitizeEnabled: boolean = process.env.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false',
 ): Promise<{ toolInput: unknown; toolOutput: unknown }> {
-  // Inlined image payloads come out before anything measures or compresses the
-  // field. `buildObservationPrompt` strips too, but it runs after this: a
-  // screenshot still in place here is a screenshot sent to the compressor
-  // model, and that is the most expensive call the observer can make — #3606
-  // measured 225k-501k input tokens per condense of a video frame read off
-  // disk. Stripping first also makes the oversize check honest, since it then
-  // measures what the prompt will actually carry.
-  const stripped = {
-    toolInput: stripImagePayloadsFromField(fields.toolInput),
-    toolOutput: stripImagePayloadsFromField(fields.toolOutput),
-  };
+  // Strip images and deterministic structural noise (lockfiles, generated diffs,
+  // repeated stack frames) before measuring, without head/tail chopping genuine
+  // oversized signal ahead of LLM field condensation (#3800).
+  const stripped = prepareObservationFields({ ...fields, toolName: context.toolName }, maxChars, sanitizeEnabled, false);
 
   // Concurrent, deliberately: the session abort must cancel both live
   // compression requests at once, and each compression rides its own

@@ -119,10 +119,18 @@ describe('observer image stripping on the real ingest path (#3606)', () => {
     expect(prompt).toContain('image/png');
   });
 
-  test('oversized text still goes to the compressor — the condense pass is untouched', async () => {
+  test('repeated stdout is collapsed before the compressor sees it', async () => {
+    const queued = await ingest('Bash', { command: 'make' }, { stdout: 'error: cannot open file\n'.repeat(8_000) });
+    const { compressed, prompt } = await observe(queued);
+    expect(compressed).toHaveLength(0);
+    expect(prompt).toContain('error: cannot open file');
+    expect(prompt).toContain('[... repeated 7999 more times]');
+  });
+
+  test('oversized text outside stdout and stderr still goes to the compressor', async () => {
     // Over the field cap, under the fallback window's condense ceiling.
     const wall = 'error: cannot open file\n'.repeat(8_000);
-    const queued = await ingest('Bash', { command: 'make' }, { stdout: wall });
+    const queued = await ingest('Bash', { command: 'make' }, { body: wall });
     const { compressed } = await observe(queued);
 
     expect(compressed.length).toBe(1);

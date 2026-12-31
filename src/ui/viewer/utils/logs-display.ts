@@ -117,6 +117,13 @@ export function severityCount(counts: Record<LogLevel, number>, severity: LogSev
   return SEVERITY_LEVELS[severity].reduce((sum, level) => sum + counts[level], 0);
 }
 
+/** A line can contain every word of the search even when a filter hides it. */
+export function searchLogLines(lines: ParsedLogLine[], query: string): ParsedLogLine[] {
+  if (!query.trim()) return lines;
+  const matches = matchesEveryWord(query);
+  return lines.filter(line => matches(line.raw));
+}
+
 export interface LogFilters {
   levels: ReadonlySet<LogLevel>;
   components: ReadonlySet<LogComponent>;
@@ -125,11 +132,9 @@ export interface LogFilters {
    * still have to pass the severity and component choices, so the severity shown as chosen is always true of the list.
    */
   alignmentOnly: boolean;
-  query: string;
 }
 
 export function logLineFilter(filters: LogFilters): (line: ParsedLogLine) => boolean {
-  const matchesQuery = matchesEveryWord(filters.query);
   return line => {
     if (filters.alignmentOnly && !line.raw.includes('[ALIGNMENT]')) return false;
     if (!line.level || !line.component) {
@@ -138,7 +143,7 @@ export function logLineFilter(filters: LogFilters): (line: ParsedLogLine) => boo
     } else if (!filters.levels.has(line.level as LogLevel) || !filters.components.has(componentChip(line.component))) {
       return false;
     }
-    return matchesQuery(line.raw);
+    return true;
   };
 }
 
@@ -172,7 +177,7 @@ export const LOGS_VIEW_STATE_WORDS: Record<LogsViewState, ((t: (english: string)
   loaded: null,
 };
 
-export function logsViewState({ hasRead, readFailed, isLoading, lineCount, shownCount, searching }: {
+export function logsViewState({ hasRead, readFailed, isLoading, lineCount, shownCount, matchCount }: {
   /** A read has succeeded since the page was first opened (or the logs were cleared). */
   hasRead: boolean;
   /** The last read failed. */
@@ -184,12 +189,13 @@ export function logsViewState({ hasRead, readFailed, isLoading, lineCount, shown
   isLoading: boolean;
   lineCount: number;
   shownCount: number;
-  searching: boolean;
+  /** Lines containing the search words before applying severity, component and alignment filters. */
+  matchCount: number;
 }): LogsViewState {
   if (!hasRead) return readFailed && !isLoading ? 'failed' : 'loading';
   if (lineCount === 0) return 'empty';
   if (shownCount > 0) return 'loaded';
-  return searching ? 'no-search-match' : 'no-match';
+  return matchCount === 0 ? 'no-search-match' : 'no-match';
 }
 
 /** "18:12:41.118" out of "2026-11-16 18:12:41.118": the day is the log file's own (today's). */

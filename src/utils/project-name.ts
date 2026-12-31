@@ -45,17 +45,20 @@ const GIT_TIMEOUT_FALLBACK_MS = 30_000;
 // again, so a long-lived worker's map stays small.
 const MAX_GIT_TIMEOUT_ENTRIES = 128;
 const gitTimeouts = new Map<string, number>();
-function projectGit(dir: string, args: string[]): string | null {
+function projectGit(dir: string, args: string[], deadlineAt?: number): string | null {
+  const timeout = deadlineAt === undefined ? GIT_PROBE_TIMEOUT_MS : Math.min(GIT_PROBE_TIMEOUT_MS, deadlineAt - Date.now());
+  if (timeout <= 0) return null;
   const retryAt = gitTimeouts.get(dir);
   if (retryAt !== undefined && retryAt > Date.now()) return null;
   gitTimeouts.delete(dir);
   try {
     return execFileSync('git', args, {
       cwd: dir, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true, timeout: GIT_PROBE_TIMEOUT_MS, killSignal: 'SIGKILL',
+      windowsHide: true, timeout, killSignal: 'SIGKILL',
     });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
+      if (deadlineAt !== undefined) throw error;
       if (gitTimeouts.size >= MAX_GIT_TIMEOUT_ENTRIES) gitTimeouts.delete(gitTimeouts.keys().next().value!);
       gitTimeouts.set(dir, Date.now() + GIT_TIMEOUT_FALLBACK_MS);
       logger.warn('PROJECT_NAME', 'Git project lookup timed out. Using the path fallback for 30 seconds.');
@@ -72,9 +75,9 @@ function projectGit(dir: string, args: string[]): string | null {
  * unavailable). `--show-toplevel` resolves to the working-tree root even when
  * invoked from a worktree or a nested subdirectory.
  */
-function probeGitRepoRoot(dir: string): string | null {
+function probeGitRepoRoot(dir: string, deadlineAt?: number): string | null {
   try {
-    const root = projectGit(dir, ['rev-parse', '--show-toplevel'])?.replace(/\n$/, '');
+    const root = projectGit(dir, ['rev-parse', '--show-toplevel'], deadlineAt)?.replace(/\n$/, '');
     // Git adds one LF. Whitespace before it belongs to the checkout path:
     // trim() collapses distinct repositories and can point worktree detection
     // at a different checkout (for example `topic ` versus `topic`).
@@ -115,14 +118,15 @@ function nearestGitEntry(dir: string): string | null {
 const MAX_GIT_ROOT_CACHE_ENTRIES = 512;
 const gitRoots = new Map<string, { root: string | null; gitEntry: string | null; expiresAtMs: number }>();
 
-function findGitRepoRoot(dir: string): string | null {
+function findGitRepoRoot(dir: string, deadlineAt?: number): string | null {
   // Git resolves symlinks in its working directory, so key and walk the real path.
   const key = realpathOrSelf(path.resolve(dir));
   const gitEntry = nearestGitEntry(key);
   const cached = gitRoots.get(key);
   if (cached && cached.gitEntry === gitEntry && cached.expiresAtMs > Date.now()) return cached.root;
   gitRoots.delete(key);
-  const root = probeGitRepoRoot(dir);
+  const root = probeGitRepoRoot(dir, deadlineAt);
+  if (deadlineAt !== undefined) return root;
   if (gitRoots.size >= MAX_GIT_ROOT_CACHE_ENTRIES) gitRoots.delete(gitRoots.keys().next().value!);
   gitRoots.set(key, { root, gitEntry, expiresAtMs: root === null ? Date.now() + GIT_TIMEOUT_FALLBACK_MS : Number.POSITIVE_INFINITY });
   return root;
@@ -356,9 +360,9 @@ function slugFromPath(pathPart: string): string | null {
   return null;
 }
 
-function deriveRemoteProject(repoRoot: string): RemoteProjectKeys | null {
+function deriveRemoteProject(repoRoot: string, deadlineAt?: number): RemoteProjectKeys | null {
   try {
-    const url = projectGit(repoRoot, ['remote', 'get-url', 'origin'])?.trim() ?? '';
+    const url = projectGit(repoRoot, ['remote', 'get-url', 'origin'], deadlineAt)?.trim() ?? '';
     return remoteProjectKeys(url);
   } catch (error: unknown) {
     const err = error instanceof Error ? error : new Error(String(error));
@@ -383,12 +387,13 @@ function gitConfigStamp(repoRoot: string): string | null {
 // Run git remote get-url once per checkout while its config is unchanged.
 const remoteKeysByRepoRoot = new Map<string, { stamp: string | null; keys: RemoteProjectKeys | null }>();
 
-function gitRemoteProject(repoRoot: string): RemoteProjectKeys | null {
+function gitRemoteProject(repoRoot: string, deadlineAt?: number): RemoteProjectKeys | null {
   if (!useGitRemoteProjectNames()) return null;
   const stamp = gitConfigStamp(repoRoot);
   const cached = remoteKeysByRepoRoot.get(repoRoot);
   if (cached && cached.stamp === stamp) return cached.keys;
-  const keys = deriveRemoteProject(repoRoot);
+  const keys = deriveRemoteProject(repoRoot, deadlineAt);
+  if (deadlineAt !== undefined) return keys;
   if (!gitTimeouts.has(repoRoot)) remoteKeysByRepoRoot.set(repoRoot, { stamp, keys });
   return keys;
 }
@@ -493,6 +498,7 @@ export function getProjectContext(
 export function getProjectContextWithRoot(
   cwd: string | null | undefined,
   platform: NodeJS.Platform = process.platform,
+  deadlineAt?: number,
 ): { context: ProjectContext; repoRoot: string | null } {
   if (!cwd || cwd.trim() === '') {
     const fallback = getProjectName(cwd, platform);
@@ -507,7 +513,7 @@ export function getProjectContextWithRoot(
   // anchors worktree detection. #3262 — detectWorktree stats `<dir>/.git`, which
   // only exists at the worktree root, so a session started in a subdirectory
   // must detect from the toplevel to get the parent/worktree compound key.
-  const repoRoot = findGitRepoRoot(expandedCwd);
+  const repoRoot = findGitRepoRoot(expandedCwd, deadlineAt);
   const pathContext = getPathProjectContext(cwd, expandedCwd, repoRoot);
 
   // #2827 — opt-in: the origin remote's `org/repo` slug names every checkout of
@@ -516,7 +522,7 @@ export function getProjectContextWithRoot(
   // so switching modes never hides memory stored before the switch. Only when a
   // slug was actually derived: without one, path mode applies unchanged,
   // worktree compositing included.
-  const remote = repoRoot ? gitRemoteProject(repoRoot) : null;
+  const remote = repoRoot ? gitRemoteProject(repoRoot, deadlineAt) : null;
   const derivedContext = remote
     ? withPrimaryKey(pathContext, remote.primary, 'git-remote',
       remote.legacy ? [...pathContext.allProjects, remote.legacy] : undefined)

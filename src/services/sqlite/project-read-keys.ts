@@ -30,6 +30,37 @@ export function projectScopeSql(
   };
 }
 
+/** Above this many rows a project shows up often enough in date order to find a page there. */
+const SMALL_PROJECT_ROWS = 1000;
+
+/** The row ids of a project with few rows, as a JSON array; null for a larger one. */
+export function smallProjectRowIds(
+  db: Database, table: 'observations' | 'session_summaries', projects: string[],
+): string | null {
+  // The ids stay in SQL: a row id can exceed what a JavaScript number holds.
+  const rows = db.query<{ total: number; ids: string }, [string, number]>(`
+    SELECT COUNT(*) AS total, json_group_array(id) AS ids FROM (
+      SELECT id FROM ${table} WHERE project COLLATE NOCASE IN (SELECT value FROM json_each(?1))
+      UNION ALL
+      SELECT id FROM ${table} WHERE merged_into_project COLLATE NOCASE IN (SELECT value FROM json_each(?1))
+      LIMIT ?2
+    )`).get(JSON.stringify(projects), SMALL_PROJECT_ROWS + 1)!;
+  return rows.total > SMALL_PROJECT_ROWS ? null : rows.ids;
+}
+
+/**
+ * `projectScopeSql` with merged rows, for a read in date order. SQLite walks a
+ * date index until the page is full, and for a project with few rows that walk
+ * passes the rows of every other project first. Name those few rows by id.
+ */
+export function projectRowScopeSql(
+  db: Database, table: 'observations' | 'session_summaries', alias: string, projects: string[],
+): { sql: string; params: string[] } {
+  const ids = smallProjectRowIds(db, table, projects);
+  if (ids === null) return projectScopeSql(alias, projects, { includeMerged: true });
+  return { sql: `${alias}.id IN (SELECT value FROM json_each(?))`, params: [ids] };
+}
+
 /** SQLite NOCASE folds ASCII only. */
 export function foldSqliteProjectKey(key: string): string {
   return key.replace(/[A-Z]/g, letter => letter.toLowerCase());
@@ -86,7 +117,7 @@ export function projectReadKeys(
 function mergeStamps(db: Database, table: 'observations' | 'session_summaries'): Array<{ source: string; target: string | null }> {
   return db.query<{ source: string; target: string | null }, []>(`
     WITH RECURSIVE targets(target) AS (
-      SELECT (SELECT merged_into_project FROM ${table} WHERE merged_into_project COLLATE NOCASE IS NOT NULL
+      SELECT (SELECT merged_into_project FROM ${table} WHERE merged_into_project COLLATE NOCASE >= ''
         ORDER BY merged_into_project COLLATE NOCASE LIMIT 1)
       UNION ALL
       SELECT (SELECT merged_into_project FROM ${table} WHERE merged_into_project COLLATE NOCASE > targets.target

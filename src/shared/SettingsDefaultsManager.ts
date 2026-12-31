@@ -441,10 +441,13 @@ export interface SettingsDefaults {
   CLAUDE_MEM_AUTO_CLEAR_PERCENT: string;
   CLAUDE_MEM_ENDLESS_MODE_ENABLED: string;
   CLAUDE_MEM_FILE_READ_GATE_ENABLED: string;
+  CLAUDE_MEM_PRE_TOOL_GUARD: string;
+  CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS: string;
   CLAUDE_MEM_LINE_ANCHORS_ENABLED: string;
   CLAUDE_MEM_PI_TOOL_HINT_ENABLED: string;
   CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: string;
   CLAUDE_MEM_FOLDER_USE_LOCAL_MD: string;  
+  CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: string;
   CLAUDE_MEM_TRANSCRIPTS_ENABLED: string;  
   CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: string;  
   CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: string;
@@ -472,6 +475,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: string;
   CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: string;
   CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: string;
+  CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE: string;
+  CLAUDE_MEM_SEARCH_RERANK_ENABLED: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: string;
   CLAUDE_MEM_RULES_INJECT_MODE: string;
@@ -488,6 +493,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_EMBEDDING_PROCESS_NICE: string;     // niceness for local embedding host (non-Windows, needs `nice`); 0 = off, 0-19
   CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: string; // local backfill sleeps embed-time x ratio after each batch; 0 = off, 0-10
   CLAUDE_MEM_EMBEDDING_MAX_THREADS: string;      // local embedding host intra-op thread cap; '' = half cores, 0 = uncapped
+  CLAUDE_MEM_WORKER_EMBEDDING_MODEL: string;     // local worker's search model; '' = granite-embedding-97m-multilingual-r2
+  CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: string;    // local worker's shorter vector width, where the model supports it; '' = full width
   CLAUDE_MEM_EMBEDDING_MODEL: string;            // in-process embedding model for server search by meaning
   CLAUDE_MEM_SEARCH_RECENCY_DAYS: string;        // Implicit 90-day recency window on date-less semantic searches (#4770); 0 = no window
   CLAUDE_MEM_SEARCH_MAX_DISTANCE: string;
@@ -534,6 +541,8 @@ export interface SettingsDefaults {
   // switch it. Read once at boot; restart to change. Mint with:
   //   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
   CLAUDE_MEM_LOCAL_API_TOKEN: string;
+  CLAUDE_MEM_LOCAL_MIRROR_ENABLED: string;
+  CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED: string;
   // The one non-loopback worker that may receive that token (#6390). EMPTY = none,
   // so the token stays on loopback and nothing changes. It must equal
   // CLAUDE_MEM_WORKER_HOST exactly, or no client sends the token: a token that
@@ -578,6 +587,18 @@ export interface SettingsDefaults {
   CLAUDE_MEM_DREX_API_KEY: string;
   CLAUDE_MEM_DREX_MODEL: string;
   CLAUDE_MEM_DREX_BASE_URL: string;
+  CLAUDE_MEM_DECISION_PROVIDER: string;
+  CLAUDE_MEM_DECISION_API_KEY: string;
+  CLAUDE_MEM_DECISION_MODEL: string;
+  CLAUDE_MEM_DECISION_BASE_URL: string;
+  CLAUDE_MEM_DECISION_TIMEOUT_MS: string;
+  CLAUDE_MEM_SANITIZE_PAYLOADS: string;
+  CLAUDE_MEM_WRITE_TRIAGE_RULES: string;
+  CLAUDE_MEM_WRITE_TRIAGE_MODEL: string;
+  CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD: string;
+  CLAUDE_MEM_MEMORY_SUPERSEDE: string;
+  CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD: string;
+  CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES: string;
   CLAUDE_MEM_WORK_VIEW_AGENT: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: string;
@@ -860,10 +881,13 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_AUTO_CLEAR_PERCENT: '40',    // Context window use (1-95) that starts the auto-clear. 40: the maintainer's choice (raised from 33 on 2026-11-17); src/mods/auto-clear/settings.ts keeps the same value
     CLAUDE_MEM_ENDLESS_MODE_ENABLED: 'false', // Claude Code mod (src/mods/endless-mode, in plugin/hooks/hooks-module.js): after a turn, tool calls that have an observation leave the conversation and the observations' timeline rows stand in their place. Off unless set to 'true'. The Wire Gateway's Endless Mode is CLAUDE_MEM_WIRE_GATEWAY_ENDLESS_MODE
     CLAUDE_MEM_FILE_READ_GATE_ENABLED: 'true',  // 'false' = never block a full-file Read; the file's observation timeline is still added as context
+    CLAUDE_MEM_PRE_TOOL_GUARD: 'false',
+    CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS: '300',
     CLAUDE_MEM_LINE_ANCHORS_ENABLED: 'false',  // #4943, opt-in: the worker records line anchors in observation metadata and the file-context timeline shows where that code is now (@L123) or "(code changed since)". Only 'true' turns it on
     CLAUDE_MEM_PI_TOOL_HINT_ENABLED: 'false',  // opt-in: inject a bounded allowlisted one-shot <claude-mem-tool-hint> block into Pi's next turn after a rejected tool validation error
     CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
     CLAUDE_MEM_FOLDER_USE_LOCAL_MD: 'false',  // When true, writes to CLAUDE.local.md instead of CLAUDE.md
+    CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: 'false',  // Opt-in: keep project root AGENTS.md updated from saved memories; off unless 'true'
     CLAUDE_MEM_TRANSCRIPTS_ENABLED: 'true',
     CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join(homedir(), '.claude-mem', 'transcript-watch.json'),
     CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: 'false',
@@ -897,7 +921,9 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: '5',           // Top-N most relevant observations to inject per prompt
     CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: '0',
     CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: 'narrative',  // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
-    CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: '', // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY)
+    CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: '', // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY); 'decision' = the same with CLAUDE_MEM_DECISION_PROVIDER, or name a provider
+    CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE: '0', // Decision retrieval leaves out memories scored below this (0-1)
+    CLAUDE_MEM_SEARCH_RERANK_ENABLED: 'false', // Rerank /api/search results with an HTTP reranker or the decision model
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: '',
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: '',
     CLAUDE_MEM_RULES_INJECT_MODE: 'file',            // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
@@ -922,14 +948,16 @@ export class SettingsDefaultsManager {
     // restart: empty is half the machine's threads, 0 is every thread.
     CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: '',
     // Embedding model the server's search by meaning uses: a key of
-    // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-    // their vector widths. 'all-MiniLM-L6-v2' is the English default
+    // EMBEDDING_MODELS in src/services/vector/models.ts that is not workerOnly.
+    // The table also lists their vector widths. 'all-MiniLM-L6-v2' is the English default
     // (English-tuned). Any other value is rejected. Changing it re-embeds
     // every observation, and search by meaning covers only rows already
     // re-embedded until that finishes.
     CLAUDE_MEM_EMBEDDING_PROCESS_NICE: '10',           // Local embedding host starts under `nice -n N` where `nice` exists (non-Windows). 0 = off, max 19.
     CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: '1',    // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
     CLAUDE_MEM_EMBEDDING_MAX_THREADS: '',              // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
+    CLAUDE_MEM_WORKER_EMBEDDING_MODEL: '',             // Local worker's search model, a key of EMBEDDING_MODELS: '' = granite-embedding-97m-multilingual-r2. A change re-indexes everything, then deletes the old local vectors. Restart after changing it.
+    CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS: '',            // Local worker's vector width: '' = full. Only widths in the model's matryoshkaDims (embeddinggemma-2: 128, 256, 512). Re-indexes like a model change.
     CLAUDE_MEM_EMBEDDING_MODEL: 'all-MiniLM-L6-v2',
     CLAUDE_MEM_SEARCH_RECENCY_DAYS: '90',      // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
     CLAUDE_MEM_SEARCH_MAX_DISTANCE: '',       // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
@@ -961,6 +989,8 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_LLM_STREAM_IDLE_TIMEOUT_MS: '90000',  // Streamed request idle window (streamed-chat-completion.ts): silence that ends a stream. Self-hosted backends queue behind a load balancer, and the queue wait reads as idle (#4737) — raise it there. Literal because shared cannot import from the worker; a drift test pins it to the shipped constant
     CLAUDE_MEM_WORKER_HEARTBEAT_STALE_MS: '120000', // A silent worker whose liveness heartbeat is younger than this is slow, not dead (10000-3600000).
     CLAUDE_MEM_LOCAL_API_TOKEN: '', // Local API token. Empty = off. See the declaration above.
+    CLAUDE_MEM_LOCAL_MIRROR_ENABLED: 'false', // Opt-in: the server runtime's events also go to the local worker, which spends its own observer tokens on them; off unless 'true'
+    CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED: 'false', // Set 'true' in settings.json to hide the Antigravity App MCP memory board panel while keeping hooks and MCP search active
     CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: '', // The one remote worker that may receive it. Empty = loopback only.
     // claude-mem sign-in funnel state: all empty until the installer's
     // browser-login step writes them.
@@ -991,6 +1021,18 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_DREX_API_KEY: '', // Drex key from console.nace.ai; used when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER or CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL is 'drex'
     CLAUDE_MEM_DREX_MODEL: 'drex-latest', // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
     CLAUDE_MEM_DREX_BASE_URL: '', // Empty = https://console.nace.ai/v1
+    CLAUDE_MEM_DECISION_PROVIDER: '', // drex, jev, gemini, openai-logprobs (alias local)
+    CLAUDE_MEM_DECISION_API_KEY: '', // Sent only to the provider named above
+    CLAUDE_MEM_DECISION_MODEL: '',
+    CLAUDE_MEM_DECISION_BASE_URL: '', // Empty = the provider's own endpoint; openai-logprobs needs one
+    CLAUDE_MEM_DECISION_TIMEOUT_MS: '5000',
+    CLAUDE_MEM_SANITIZE_PAYLOADS: 'true',
+    CLAUDE_MEM_WRITE_TRIAGE_RULES: 'false',
+    CLAUDE_MEM_WRITE_TRIAGE_MODEL: 'false',
+    CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD: '0.4',
+    CLAUDE_MEM_MEMORY_SUPERSEDE: 'false',
+    CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD: '0.75',
+    CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES: '5',
     CLAUDE_MEM_WORK_VIEW_AGENT: '', // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
     CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: '', // #5164 — model for every My Work refresh step on Claude Code (an alias like 'haiku'); empty keeps haiku/sonnet per step
     CLAUDE_MEM_WORK_VIEW_CLAUDE_EFFORT: '', // #8040 — effort for My Work refresh steps on Claude Code and its card summaries; empty sends none, except 'low' for summaries on explicit Opus/Sonnet 5.5 and 5.6 model IDs

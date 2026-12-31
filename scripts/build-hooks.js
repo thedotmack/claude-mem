@@ -12,6 +12,7 @@ import { allowScriptsMap } from './postinstall-allowlist.js';
 import { refusedEventsHooked } from './code-mode-refused-events.js';
 import { OPENCODE_PLUGIN_BUILD_OPTIONS } from './opencode-plugin-build-options.js';
 import { preparePiExtensionBuild, preflightDshAttribution, DSH_PLUGIN_BUILD_OPTIONS } from './harness-plugin-build-options.js';
+import { buildMemoryBoard } from './build-memory-board.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -727,6 +728,9 @@ async function buildHooks() {
         }
       });
     });
+
+    console.log('\n📋 Building Antigravity memory board MCP App...');
+    await buildMemoryBoard();
 
     console.log(`\n🔧 Building worker service...`);
     const workerLocationOptions = {
@@ -1512,6 +1516,7 @@ async function buildHooks() {
       'plugin/skills/mem-search/SKILL.md',
       'plugin/skills/codex-setup/SKILL.md',
       'plugin/ui/claude-mem-logo-stylized.png',
+      'plugin/ui/memory-board.html',
       'plugin/skills/mode-creator/SKILL.md',
       'plugin/skills/mode-creator/scripts/install-mode.mjs',
       'plugin/skills/mode-creator/scripts/configure-telegram.mjs',

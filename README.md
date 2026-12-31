@@ -357,7 +357,7 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 - **[Search Tools](https://docs.claude-mem.ai/usage/search-tools)** - Query your project history with natural language
 - **[Cloud Sync](https://docs.claude-mem.ai/cloud-sync)** - Back up your memory to cmem.ai — no daemon, the worker syncs on write
   - Already on CMEM Pro (paid, trial or complimentary) or a TeamBrain seat, but this computer has no Pro settings yet? Choose Cloud Sync in setup: it connects through your plan and keeps your current memory provider.
-- **[TeamBrain filing](docs/public/usage/teambrain.mdx#automatic-filing)** - Use `team_guardrails` to preview which projects and Git repositories can feed your team. Automatic filing waits for your choice on each computer.
+- **[TeamBrain filing](docs/public/usage/teambrain.mdx#automatic-filing)** - Use `team_guardrails` to preview which projects and Git repositories can feed your team. The same rule covers automatic filing and explicit backfills across devices on a compatible host.
 
 ### Best Practices
 

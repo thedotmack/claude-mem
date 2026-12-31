@@ -12,6 +12,7 @@ import type { ObservationType } from '../services/domain/types.js';
 export const CONVERSATION_OBSERVATION_TYPES = [
   { id: 'insight', label: 'Insight', description: 'Surprise, delight or an unexpected discovery in the conversation', emoji: '💡', work_emoji: '🧠' },
   { id: 'commitment', label: 'Commitment', description: 'A promise about future behavior ("I\'ll remember this", "won\'t do that again")', emoji: '🤝', work_emoji: '🧠' },
+  { id: 'approval', label: 'Approval', description: 'A speaker explicitly grants permission in this exchange', emoji: '✓', work_emoji: '⚖' },
   { id: 'correction', label: 'Correction', description: 'The user corrected the assistant and the assistant acknowledged it', emoji: '📐', work_emoji: '🧠' },
   { id: 'frustration', label: 'Frustration', description: 'User pain, dissatisfaction or a repeated request', emoji: '😤', work_emoji: '🧠' },
   { id: 'pattern_recognition', label: 'Pattern', description: 'Connecting this moment to an earlier one ("this is like...")', emoji: '🔗', work_emoji: '🧠' },

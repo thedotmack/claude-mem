@@ -512,6 +512,8 @@ describe('ResponseProcessor', () => {
     it('stores observations against the dispatched prompt context when the live session has already advanced', async () => {
       const session = createMockSession({
         project: 'repo-b/worktree',
+        observedModel: 'later-turn-model',
+        currentProvider: null,
         lastPromptNumber: 2,
         pendingAgentId: 'agent-new',
         pendingAgentType: 'coder',
@@ -544,15 +546,17 @@ describe('ResponseProcessor', () => {
         null,
         'TestAgent',
         undefined,
-        undefined,
+        '<synthetic>',
         responseContext
       );
 
-      const [, project, observations, , promptNumber] = mockStoreObservations.mock.calls[0];
+      const [, project, observations, , promptNumber, , , model] = mockStoreObservations.mock.calls[0];
+      expect(model).toBeUndefined();
       expect(project).toBe('repo-a');
       expect(promptNumber).toBe(1);
       expect(observations[0].agent_id).toBe('agent-old');
       expect(observations[0].agent_type).toBe('planner');
+      expect(JSON.parse(observations[0].metadata).cmem_provenance_v1).toEqual({ producer: 'observer' });
       expect(mockBroadcast.mock.calls[0][0].observation.project).toBe('repo-a');
       expect(mockBroadcast.mock.calls[0][0].observation.prompt_number).toBe(1);
     });
@@ -678,7 +682,7 @@ describe('ResponseProcessor', () => {
     it('stores an Edit\'s line anchor in metadata under cmem_line_anchors_v1', async () => {
       claimedMessages = [raiseLimit()];
 
-      expect(storedMetadata(await storeOneObservation())).toEqual({
+      expect(storedMetadata(await storeOneObservation())).toMatchObject({
         cmem_line_anchors_v1: [{ path: chargeFile, line: 3, text: 'export const MAX_CHARGE_RETRIES = 4;' }],
       });
     });
@@ -691,7 +695,7 @@ describe('ResponseProcessor', () => {
       claimedMessages = [raiseLimit()];
       const observation = await storeOneObservation(createMockSession({ platformSource }));
 
-      expect('metadata' in observation).toBe(anchored);
+      expect('cmem_line_anchors_v1' in storedMetadata(observation)).toBe(anchored);
     });
 
     it('stores a targeted Read\'s line when the stored tool_response holds it', async () => {
@@ -701,7 +705,7 @@ describe('ResponseProcessor', () => {
         tool_response: storedReadResponse(CHARGE_LINES.slice(4, 7)),
       }];
 
-      expect(storedMetadata(await storeOneObservation())).toEqual({
+      expect(storedMetadata(await storeOneObservation())).toMatchObject({
         cmem_line_anchors_v1: [{ path: chargeFile, line: 5, text: 'export function chargeCard(card: Card) {' }],
       });
     });
@@ -714,7 +718,7 @@ describe('ResponseProcessor', () => {
         tool_response: storedReadResponse(['', CHARGE_LINES[5], CHARGE_LINES[6]]),
       }];
 
-      expect(storedMetadata(await storeOneObservation())).toEqual({
+      expect(storedMetadata(await storeOneObservation())).toMatchObject({
         cmem_line_anchors_v1: [{ path: chargeFile, line: 6, text: '  if (!card.token) {' }],
       });
     });
@@ -729,12 +733,12 @@ describe('ResponseProcessor', () => {
         raiseLimit(),
       ];
 
-      expect(storedMetadata(await storeOneObservation())).toEqual({
+      expect(storedMetadata(await storeOneObservation())).toMatchObject({
         cmem_line_anchors_v1: [{ path: chargeFile, line: 3, text: CHARGE_LINES[2] }],
       });
     });
 
-    it('stores no metadata key for a whole-file Read or a Read from line 1', async () => {
+    it('stores no anchor key for a whole-file Read or a Read from line 1', async () => {
       claimedMessages = [
         { type: 'observation', tool_name: 'Read', tool_input: { file_path: chargeFile }, tool_response: storedReadResponse(CHARGE_LINES) },
         {
@@ -744,14 +748,14 @@ describe('ResponseProcessor', () => {
         },
       ];
 
-      expect(await storeOneObservation()).not.toHaveProperty('metadata');
+      expect(storedMetadata(await storeOneObservation())).not.toHaveProperty('cmem_line_anchors_v1');
     });
 
-    it.each([undefined, 'false', 'TRUE', '1'])('stores no metadata key with the setting %p, even for an Edit it would anchor', async (setting) => {
+    it.each([undefined, 'false', 'TRUE', '1'])('stores no anchor key with the setting %p, even for an Edit it would anchor', async (setting) => {
       extraMockSettings = setting === undefined ? {} : { CLAUDE_MEM_LINE_ANCHORS_ENABLED: setting };
       claimedMessages = [raiseLimit()];
 
-      expect(await storeOneObservation()).not.toHaveProperty('metadata');
+      expect(storedMetadata(await storeOneObservation())).not.toHaveProperty('cmem_line_anchors_v1');
     });
 
     it('stores the batch without anchors when capturing them throws', async () => {
@@ -763,7 +767,7 @@ describe('ResponseProcessor', () => {
         },
       }];
 
-      expect(await storeOneObservation()).not.toHaveProperty('metadata');
+      expect(storedMetadata(await storeOneObservation())).not.toHaveProperty('cmem_line_anchors_v1');
       const debugMessages = (loggerSpies[1] as ReturnType<typeof spyOn>).mock.calls.map((call: unknown[]) => call[1]);
       expect(debugMessages).toContain('Line anchors skipped for this batch');
     });

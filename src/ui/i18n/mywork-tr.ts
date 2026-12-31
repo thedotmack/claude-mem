@@ -1317,7 +1317,7 @@ export const myworkTr: Record<string, string> = {
   "Default": "Varsayılan",
   "Comfortable": "Rahat",
   "Give Guardrails": "Sınırları belirleyin",
-  "Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.": "Bu bilgisayarda otomatik sınıflandırmayı önizlemek veya değiştirmek için asistanınızdan team_guardrails kullanmasını isteyin. Doğrudan klasör paylaşımı ayrıdır.",
+  "Use team_guardrails to choose sources for automatic filing and backfills across devices. Direct folder sharing is separate.": "Tüm cihazlarda otomatik dosyalama ve geçmişi içe aktarma kaynaklarını team_guardrails ile seçin. Doğrudan klasör paylaşımı ayrıdır.",
   "Allowed projects: {sources}": "İzin verilen projeler: {sources}",
   "Allowed repositories: {sources}": "İzin verilen depolar: {sources}",
   "Both filters must match.": "Her iki filtre de eşleşmelidir.",

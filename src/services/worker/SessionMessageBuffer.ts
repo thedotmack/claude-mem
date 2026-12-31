@@ -134,6 +134,10 @@ export class SessionMessageBuffer {
     };
   }
 
+  hasSeenToolUse(sessionDbId: number, toolUseId: string): boolean {
+    return this.seenToolUseIds.get(sessionDbId)?.has(toolUseId) ?? false;
+  }
+
   /**
    * Append a message. Returns its id, or 0 for a duplicate/full buffer.
    * Dedup matches the old partial UNIQUE(content_session_id,
@@ -143,12 +147,7 @@ export class SessionMessageBuffer {
   enqueue(sessionDbId: number, message: PendingMessage, enqueuedAt = Date.now()): number {
     this.pruneExpired();
     const toolUseId = message.toolUseId;
-    if (toolUseId) {
-      const seen = this.getSeen(sessionDbId);
-      if (seen.has(toolUseId)) {
-        return 0;
-      }
-    }
+    if (toolUseId && this.hasSeenToolUse(sessionDbId, toolUseId)) return 0;
 
     // Never build a catch-up obligation. Keep in-flight paid work intact;
     // reject new work when this short-lived buffer is full. Parked messages

@@ -8,7 +8,7 @@ import { isTeamProject, readTeamApps, writeTeamApps, type TeamApps } from '../..
 import { isTempOrFixtureFolder } from '../../shared/team-sharing.js';
 import {
   fetchTeamBrainStatus, teamBrainConnection,
-  type TeamBrainConnection, type TeamBrainMembership, type TeamBrainResult,
+  type TeamBrainConnection, type TeamBrainMembership,
 } from '../../shared/teambrain.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
@@ -20,7 +20,7 @@ import { isTopOfMindReobservation } from '../../shared/top-of-mind-reobserve.js'
 import { findSecretSpans, getRedactionConfig, hasRedactionMarker, redactSensitive } from '../../utils/redaction.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { matchProjectEnvironment, parseProjectEnvironments } from '../../utils/project-environments.js';
-import { gitHosts, matchesGuardrails, readGuardrails } from './guardrails.js';
+import { gitHosts, matchesGuardrails } from '../../shared/team-guardrails.js';
 import { locateGitRepository } from '../../utils/git-head.js';
 import { logger } from '../../utils/logger.js';
 import { mcpNames } from './team-app-gate.js';
@@ -30,7 +30,6 @@ import type { PendingMessageWithId } from '../worker-types.js';
 const words = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const settings = () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
 
-const STATUS_CACHE_TTL_MS = 20_000;
 const MAX_QUEUED_FILING_JOBS = 64;
 const MAX_REMOTE_CACHE_ENTRIES = 256;
 
@@ -45,7 +44,7 @@ const BLOCKED_HOST_SERVERS = new Set([
 ]);
 
 const ECHO_OR_PERSONAL_TOOLS = new Set([
-  'team_guardrails', 'team_set_guardrails', 'team_search', 'team_brief', 'team_requests', 'team_request_answer', 'top_of_mind', 'top_of_mind_mark',
+  'team_guardrails', 'team_set_guardrails', 'team_backfill', 'team_search', 'team_brief', 'team_connections', 'team_requests', 'team_request_answer', 'top_of_mind', 'top_of_mind_mark',
   'work_state_read', 'work_state_write', 'save_memory',
   'teambrain_ask', 'teambrain_standup', 'teambrain_inbox',
   'teambrain_memory_search', 'teambrain_memory_detail', 'teambrain_team_pulse',
@@ -159,7 +158,7 @@ export function guardrailSource(cwd: string, config: Partial<SettingsDefaults>) 
 }
 
 function eligibleSources(source: string, batch: PendingMessageWithId[], config: SettingsDefaults,
-  local: TeamApps, connection: TeamBrainConnection) {
+  local: TeamApps, connection: TeamBrainConnection, teams: TeamBrainMembership[]) {
   if (isInternalOrBlockedProject(source) || batch.some(m => !m.cwd?.trim())) return [];
   const candidates = Object.entries(local.categoryEnrollment ?? {}).filter(([, e]) =>
     e.origin === connection.teambrainUrl && e.user === connection.syncUserId);
@@ -176,7 +175,7 @@ function eligibleSources(source: string, batch: PendingMessageWithId[], config: 
     if (!parts || ![first.repository, parts.slice(1).join('/'), parts.slice(-2).join('/')].includes(source)) return [];
   }
   return candidates.flatMap(([id, enrollment]) => {
-    const saved = readGuardrails(connection, id);
+    const saved = teams.find(t => t.id === id)?.guardrails;
     if (!saved || !matchesGuardrails(saved.rule, first.project, first.repository)) return [];
     return [{ id, enrollment, saved }];
   });
@@ -249,42 +248,6 @@ export function matchFolder(note: ParsedObservation, folders: FolderCatalog['fol
     && f.id === fallback[note.type as keyof typeof fallback] && f.name.toLowerCase() === f.id);
 }
 
-// Brief TTL cache + in-flight coalescing for GET /api/teambrain/cli/status so
-// bursts of turns do not pay an HTTP round-trip on every observation batch.
-const statusCache = new Map<string, { expiresAt: number; value: TeamBrainMembership[] }>();
-const inFlightStatus = new Map<string, Promise<TeamBrainResult<TeamBrainMembership[]>>>();
-
-export function resetTeamOutcomeStatusCache(): void {
-  statusCache.clear();
-  inFlightStatus.clear();
-}
-
-async function cachedTeamBrainStatus(
-  connection: TeamBrainConnection,
-  checkedAt: number,
-): Promise<TeamBrainResult<TeamBrainMembership[]>> {
-  const key = `${connection.teambrainUrl}\0${connection.syncUserId}\0${connection.syncToken}\0${checkedAt}`;
-  const now = Date.now();
-  const cached = statusCache.get(key);
-  if (cached && cached.expiresAt > now) {
-    return { ok: true, value: cached.value };
-  }
-  const existing = inFlightStatus.get(key);
-  if (existing) return existing;
-  const pending = fetchTeamBrainStatus(connection, 3000, true).then(result => {
-    inFlightStatus.delete(key);
-    if (result.ok) {
-      statusCache.set(key, { expiresAt: Date.now() + STATUS_CACHE_TTL_MS, value: result.value });
-    }
-    return result;
-  }, error => {
-    inFlightStatus.delete(key);
-    throw error;
-  });
-  inFlightStatus.set(key, pending);
-  return pending;
-}
-
 function pruneCategoryEnrollment(teamId: string, expectedSince: number): void {
   const current = readTeamApps();
   if (!current?.categoryEnrollment || current.categoryEnrollment[teamId]?.since !== expectedSince) return;
@@ -320,25 +283,26 @@ export async function fileTeamOutcomes(
   const connection = teamBrainConnection(start);
   if (!connection || isBatchExcluded(source, batch, start.CLAUDE_MEM_EXCLUDED_PROJECTS)) return;
 
-  const eligible = eligibleSources(source, batch, start, local, connection);
-  if (eligible.length !== 1) return;
-  const [{ id, enrollment, saved }] = eligible;
-  const since = Math.max(enrollment.since, saved.since);
-  if (!local.teamProjects?.[id]?.length || batch.some(m => !(m._originalTimestamp >= since))) return;
-
-  const status = await cachedTeamBrainStatus(connection, local.checkedAt);
-  if (!status.ok) return;
+  // An approval cached here would outlive a pause from another computer.
+  // Only account membership is requested. The checkout and note stay local.
+  if (isInternalOrBlockedProject(source) || batch.some(m => !m.cwd?.trim())
+    || !Object.values(local.categoryEnrollment).some(e => e.user === connection.syncUserId
+      && e.origin === connection.teambrainUrl && batch.every(m => m._originalTimestamp >= e.since))) return;
+  const status = await fetchTeamBrainStatus(connection, 3000, true);
+  if (!status.ok || status.value.some(t => local.categoryEnrollment?.[t.id] && t.guardrails === undefined)) return;
 
   const finish = settings();
   const current = teamBrainConnection(finish);
   const latest = readTeamApps();
   if (!current || current.syncToken !== connection.syncToken || current.syncUserId !== connection.syncUserId
     || current.teambrainUrl !== connection.teambrainUrl || isBatchExcluded(source, batch, finish.CLAUDE_MEM_EXCLUDED_PROJECTS)
-    || !latest?.checkedAt || latest.categoryEnrollment?.[id]?.since !== enrollment.since || !latest.teamProjects?.[id]?.length) return;
+    || !latest?.checkedAt || latest.checkedAt !== local.checkedAt) return;
 
-  // A member may have paused, changed sources or added an overlapping rule during the status read.
-  const confirmed = eligibleSources(source, batch, finish, latest, current);
-  if (confirmed.length !== 1 || confirmed[0].id !== id || JSON.stringify(confirmed[0].saved) !== JSON.stringify(saved)) return;
+  const eligible = eligibleSources(source, batch, finish, latest, current, status.value);
+  if (eligible.length !== 1) return;
+  const [{ id, enrollment, saved }] = eligible;
+  if (local.categoryEnrollment[id]?.since !== enrollment.since || !latest.teamProjects?.[id]?.length
+    || batch.some(m => !(m._originalTimestamp >= Math.max(enrollment.since, saved.since)))) return;
 
   const team = status.value.find(t => t.id === id);
   if (!team || !team.broadcasting || !team.projects?.length) {

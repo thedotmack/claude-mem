@@ -100,7 +100,7 @@ import {
   startReasoningRetryDeadline,
 } from './reasoning-budget.js';
 import type { PaidSendBudget } from './paid-send-budget.js';
-import { isContextOverflowBody } from './OpenRouterProvider.js';
+import { isContextOverflowRefusal } from './OpenRouterProvider.js';
 import { resolveSummaryTierModel } from './model-aliases.js';
 import { namesPeriodRateLimit } from '../../shared/period-rate-limit.js';
 import { withRetry, parseRetryAfterMs } from './retry.js';
@@ -862,11 +862,11 @@ export function classifyOpenAICompatError(input: {
     });
   }
 
-  // The request did not fit the model's context window (vLLM, llama.cpp, the
-  // OpenAI shape), or the server refused its size outright (413). Retiring the
-  // conversation fixes both, so neither may finalize the session as a bad
-  // request (#3625). Local models have small windows, so this is common here.
-  if (status === 413 || (status === 400 && isContextOverflowBody(body))) {
+  // The request did not fit the model's context window (vLLM, llama.cpp, LM
+  // Studio, the OpenAI shape), or the server refused its size outright (413).
+  // Retiring the conversation fixes both, so neither may finalize the session as
+  // a bad request (#3625). Local models have small windows, so this is common here.
+  if (isContextOverflowRefusal(status, body)) {
     return new ClassifiedProviderError(describe('context overflow'), {
       kind: 'context_overflow',
       cause: input.cause,
@@ -1825,7 +1825,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       }
     };
     try {
-      const { result, candidate, hopped } = await withFailoverPool(
+      const { result, candidate } = await withFailoverPool(
         {
           primary: failoverPrimary,
           initial: config,
@@ -1863,9 +1863,6 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       const kind = label?.kind ?? 'observation';
       if (candidate.model && (kind === 'init' || kind === 'observation')) {
         rememberServedModel(candidate.apiUrl, candidate.model);
-      }
-      if (hopped && !result.servedModel) {
-        return { ...result, servedModel: candidate.model };
       }
       return result;
     } catch (error) {

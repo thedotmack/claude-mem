@@ -25,7 +25,7 @@ npx claude-mem install --ide antigravity
 Automatic detection checks for `agy` on `PATH` or any of `~/.gemini/antigravity`,
 `~/.gemini/antigravity-cli`, and `~/.gemini/antigravity-ide`.
 
-The plugin includes `plugin.json`, `hooks.json`, `mcp_config.json`, an always-on
+The plugin includes `plugin.json`, `assets/logo.svg`, `hooks.json`, `mcp_config.json`, an always-on
 `rules/AGENTS.md`, and `skills/mem-search/SKILL.md`. Hooks use the lightweight
 `hook-service.cjs` when available. Older bundles use `worker-service.cjs`.
 
@@ -119,6 +119,45 @@ your project and use `/mem-search` to recall prior decisions. The skill
 searches the index, checks the timeline, and fetches selected observations.
 Use `save_memory` for durable project decisions and verified fixes. Keep
 secrets and private material out of saved notes.
+
+## Memory Board Panel (Antigravity App)
+
+The built-in MCP App memory board (`open_memory_board`) appears in the
+**Antigravity App** (as both a left-sidebar `global` entry and a side-pane
+`aux_pane` entry) when the `claude-mem` MCP server runs in local worker mode
+(`CLAUDE_MEM_PLATFORM_SOURCE=antigravity-cli`) and the client advertises the
+`io.modelcontextprotocol/ui` MCP Apps capability.
+
+It does **not** appear in the standalone Antigravity CLI (`agy`), which does
+not advertise `io.modelcontextprotocol/ui` — in the CLI, the memory board and
+its internal app-only tools remain completely hidden from the model.
+
+<Frame caption="Claude-Mem memory board panel in the Antigravity App (adapts automatically to light and dark themes)">
+  <img
+    className="block dark:hidden"
+    src="/antigravity-cli/memory-board-light.webp"
+    alt="Claude-Mem memory board panel in light mode showing worker status, summary counts, project and keyword filters, and captured memory cards"
+  />
+  <img
+    className="hidden dark:block"
+    src="/antigravity-cli/memory-board-dark.webp"
+    alt="Claude-Mem memory board panel in dark mode showing worker status, summary counts, project and keyword filters, and captured memory cards"
+  />
+</Frame>
+
+From the Antigravity App board you can:
+
+- Inspect worker status, memory counts, and database size
+- Browse and filter observations, session summaries, and recent sessions by project or keyword
+- Manually save new long-term memories or permanently delete existing observations via the worker HTTP API
+- Trigger local SQLite snapshot backups when `CLAUDE_MEM_BACKUP_ENABLED` is enabled
+- Open the full web viewer in your browser
+
+To hide the Antigravity App panel while keeping hooks and MCP search tools
+active, set `CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED` to `"true"` in
+`~/.claude-mem/settings.json` (or `$CLAUDE_MEM_DATA_DIR/settings.json`) and
+restart the MCP server. Do not edit the generated `mcp_config.json`, or the
+installer will treat it as user-managed and stop updating it.
 
 ## What gets captured
 

@@ -28,7 +28,9 @@ import {
   resolveEmbeddingMaxThreads,
   resolveEmbeddingNiceness,
 } from './EmbeddingService.js';
-import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, localIndexName, type EmbeddingModelName } from './models.js';
+import {
+  LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, localIndexName, resolveWorkerEmbeddingConfig, type EmbeddingModelName,
+} from './models.js';
 
 // The pause is the batch time times the ratio, and only a slow machine reaches
 // this cap: a batch of 32 took 0.7 s (1.2 s at most) on an Apple laptop. It stays
@@ -317,6 +319,8 @@ export interface MeaningSearchIndex {
 }
 
 export interface MeaningSearchIndexSettings {
+  CLAUDE_MEM_WORKER_EMBEDDING_MODEL?: string;
+  CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS?: string;
   CLAUDE_MEM_EMBEDDING_PROCESS_NICE?: string;
   CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO?: string;
   CLAUDE_MEM_EMBEDDING_MAX_THREADS?: string;
@@ -330,7 +334,6 @@ export function createMeaningSearchIndex(
   dataDir?: string,
 ): MeaningSearchIndex | null {
   if (setting === 'false') return null;
-  const model = WORKER_DEFAULT_EMBEDDING_MODEL;
   const niceness = resolveEmbeddingNiceness(pacingSettings?.CLAUDE_MEM_EMBEDDING_PROCESS_NICE);
   const threads = resolveEmbeddingMaxThreads(pacingSettings?.CLAUDE_MEM_EMBEDDING_MAX_THREADS);
   const pauseRatio = resolveEmbeddingBackfillPauseRatio(pacingSettings?.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO);
@@ -341,10 +344,27 @@ export function createMeaningSearchIndex(
     logger.warn('SEARCH', 'Check remote-embeddings.json and its permissions; meaning search disabled');
     return null;
   }
+  let model: EmbeddingModelName = WORKER_DEFAULT_EMBEDDING_MODEL;
+  let truncateDims: number | undefined;
+  if (!remote) {
+    try {
+      ({ model, truncateDims } = resolveWorkerEmbeddingConfig({
+        CLAUDE_MEM_WORKER_EMBEDDING_MODEL:
+          process.env.CLAUDE_MEM_WORKER_EMBEDDING_MODEL ?? pacingSettings?.CLAUDE_MEM_WORKER_EMBEDDING_MODEL,
+        CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS:
+          process.env.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS ?? pacingSettings?.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS,
+      }));
+    } catch (error) {
+      logger.warn('SEARCH', 'Invalid embedding setting; meaning search disabled', {
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
   const embeddings = createEmbeddings
     ? createEmbeddings(model)
-    : new EmbeddingService({ model, niceness, threads, remote });
-  const namespace = remote?.namespace ?? localIndexName(model);
+    : new EmbeddingService({ model, truncateDims, niceness, threads, remote });
+  const namespace = remote?.namespace ?? localIndexName(model, process.arch, truncateDims);
   const indexer = new VectorIndexer(db, embeddings, namespace, { pauseRatio, batchSize: remote ? REMOTE_DOCUMENT_BATCH : undefined });
   return { model: namespace, embeddings, indexer };
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ModeManager } from '../../../../services/domain/ModeManager.js';
+import { APPROVAL_LOG, APPROVAL_SUMMARY } from '../../../../sdk/approval-guidance.js';
 import type { ModeConfig, ObservationType } from '../../../../services/domain/types.js';
 import { stripTags } from '../../../../utils/tag-stripping.js';
 import { REDACTION_MARKER_HINT, hasRedactionMarker } from '../../../../utils/redaction.js';
@@ -93,6 +94,7 @@ export function buildServerGenerationPrompt(
     'session contains nothing worth recording (e.g., everything was scrubbed by',
     'privacy filters or the activity was trivial), return a single self-closing',
     '<skip_summary /> tag and nothing else. Do not include any prose outside the XML.',
+    APPROVAL_SUMMARY,
     '',
     'Schema for the <summary> block (at least one field must contain content):',
     '<summary>',
@@ -112,6 +114,7 @@ export function buildServerGenerationPrompt(
     'recording (e.g., everything was scrubbed by privacy filters or the',
     'activity was trivial), return a single self-closing <skip_summary />',
     'tag and nothing else. Do not include any prose outside the XML.',
+    APPROVAL_LOG,
     '',
     'Schema for each <observation> block:',
     observationOutputSchema,

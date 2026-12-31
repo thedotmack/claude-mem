@@ -23,6 +23,7 @@ import { workStatePlatform } from '../../shared/work-state-telemetry.js';
 import { boundObservationDispatch, scanMediaFields } from '../../shared/media-ingress.js';
 import { gitHeadFields } from '../../utils/git-head.js';
 import { claudeTurnProject } from '../claude-turn-project.js';
+import { isPrivateTurn } from '../private-turn.js';
 
 // Derived from the Codex PostToolUse wire timeout of 5 s (`timeout: 5` on
 // 'PostToolUse.0.0' in scripts/build-hooks.js). Measured hook startup plus
@@ -116,6 +117,9 @@ export const observationHandler: EventHandler = {
     // value. `runtime-selector.selectRuntime()` continues to accept the legacy
     // `'server-beta'` literal in settings.json and normalizes it to `'server'`.
     if (runtime.runtime === 'server') {
+      if (isPrivateTurn(input)) {
+        return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+      }
       // Server events never pass through worker ingest, which is where
       // CLAUDE_MEM_SKIP_TOOLS applies in worker runtime, so apply it here.
       if (isToolSkipped(toolName, loadFromFileOnce().CLAUDE_MEM_SKIP_TOOLS, input.nativeToolName)) {
@@ -153,6 +157,9 @@ export const observationHandler: EventHandler = {
           input.platform === 'codex' ? { timeoutMs: Math.min(SERVER_OBSERVATION_TIMEOUT_MS, remaining) } : undefined,
         );
         logger.debug('HOOK', 'Observation sent successfully via server', { toolName });
+        if (loadFromFileOnce().CLAUDE_MEM_LOCAL_MIRROR_ENABLED === 'true') {
+          return spoolObservation(input, platformSource);
+        }
         return { continue: true, suppressOutput: true };
       } catch (error: unknown) {
         if (isServerClientError(error) && error.isFallbackEligible()) {

@@ -223,7 +223,7 @@ export async function searchCodebase(
 
   const foldedFiles: FoldedFile[] = [];
   const matchingSymbols: SymbolMatch[] = [];
-  const symbolScores = new Map<SymbolMatch, number>();
+  const symbolScores = new Map<SymbolMatch, { exact: boolean; score: number }>();
   let totalSymbolsFound = 0;
 
   for (const [relPath, parsed] of parsedFiles) {
@@ -260,10 +260,11 @@ export async function searchCodebase(
           && queryLower.length > ownerPrefix.length
           ? matchScore(qualifiedName.toLowerCase(), [queryLower]) : 0;
         const rubyQualifiedQuery = parsed.language === 'ruby' && /[#.]/.test(queryLower);
+        const nameLower = sym.name.toLowerCase();
         const ownNameScore = rubyQualifiedQuery
           ? (sym.kind === 'method' ? qualifiedRubyScore
             : matchScore(qualifiedName.toLowerCase(), [queryLower]))
-          : matchScore(sym.name.toLowerCase(), symbolQueryParts);
+          : matchScore(nameLower, symbolQueryParts);
         const nameScore = parsed.language === "go" && sym.kind === "method"
           ? scoreGoMethodName(qualifiedName.toLowerCase(), queryLower, queryParts, sym.shortName?.toLowerCase())
           : ownNameScore || (qualifiedName.toLowerCase() === queryLower ? 10 : 0);
@@ -299,7 +300,7 @@ export async function searchCodebase(
             matchReason: reason,
           };
           fileSymbolMatches.push(match);
-          symbolScores.set(match, score);
+          symbolScores.set(match, { exact: nameLower === queryLower, score });
         }
 
         if (sym.children) {
@@ -316,11 +317,16 @@ export async function searchCodebase(
     }
   }
 
-  // Computed relevance first. Equal relevance falls back to the qualified
-  // identity, so `Beta.run` keeps Beta's method ahead of `Alpha.run`.
+  // Splitting `fetch_user` gives `fetch_users` the same name score. Prefer the
+  // whole name first, then relevance and finally the qualified identity
+  // so `Beta.run` keeps Beta's method ahead of `Alpha.run`.
   const qualifiedRank = (symbol: SymbolMatch): number => matchScore(symbol.symbolName.toLowerCase(),
     symbolPartsFor(parsedFiles.get(symbol.filePath)?.language));
-  matchingSymbols.sort((a, b) => (symbolScores.get(b)! - symbolScores.get(a)!) || (qualifiedRank(b) - qualifiedRank(a)));
+  matchingSymbols.sort((a, b) => {
+    const left = symbolScores.get(a)!;
+    const right = symbolScores.get(b)!;
+    return Number(right.exact) - Number(left.exact) || right.score - left.score || qualifiedRank(b) - qualifiedRank(a);
+  });
 
   const trimmedSymbols = matchingSymbols.slice(0, maxResults);
   const relevantFiles = new Set(trimmedSymbols.map(s => s.filePath));

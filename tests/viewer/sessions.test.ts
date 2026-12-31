@@ -97,7 +97,8 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
 
   it('writes every route back to an address that reads as the same route', () => {
     const routes: ViewRoute[] = [
-      { view: 'timeline', find: null }, { view: 'timeline', find: 'a/b & c' }, { view: 'sessions' },
+      { view: 'timeline', find: null }, { view: 'timeline', find: 'a/b & c' },
+      { view: 'timeline', find: null, filters: { project: 'a & b/c', kinds: new Set(['bugfix', 'other']), start: '2026-11-01', end: '', toolErrors: true } }, { view: 'sessions' },
       { view: 'session', session: { platformSource: 'codex', contentSessionId: 'x y' } },
       { view: 'settings', section: 'record-and-summarize', setting: 'CLAUDE_MEM_PROVIDER' },
       ...SETTINGS_SECTIONS.map(section => ({ view: 'settings', section }) as const), { view: 'context-preview' }, { view: 'logs' },

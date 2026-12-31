@@ -412,7 +412,7 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
       claim: (accepts, mayPassOver) => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
         : this.sessionManager.claimNextObservation(session.sessionDbId, accepts, mayPassOver),
-      render: candidate => queuedObservationPrompt(candidate, fieldLimit),
+      render: candidate => queuedObservationPrompt(candidate, fieldLimit, settings.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false'),
       // Keep media isolated. A bounded addition must still fit the batch.
       needsOwnPass: candidate => {
         if (bounded) return !!candidate.mediaRefs?.length;

@@ -9,6 +9,8 @@ import { ACCESS_REQUEST_ANSWERS, ACCESS_REQUEST_STATE_WORDS, formatAccessRequest
 import { forgetAccessRequest } from '../../../teambrain/access-requests.js';
 import {
   answerAccessRequest,
+  backfillTeamBrain,
+  saveTeamGuardrails,
   fetchAccessRequests,
   fetchTeamBrief,
   fetchTeamActivity,
@@ -29,8 +31,9 @@ import {
 import { acknowledgeTeamViewer, sameTeamViewer, TEAM_VIEWER_HEADER } from './teambrain-viewer.js';
 import { folderCatalogSchema, type FolderCatalog } from '../../../../shared/team-folder-catalog.js';
 import { guardrailSource } from '../../../teambrain/automatic-filing.js';
-import { matchesGuardrails, previewId, readGuardrails, ruleSchema, saveGuardrails } from '../../../teambrain/guardrails.js';
-import { readTeamApps } from '../../../../shared/team-apps.js';
+import { previewId, legacySuggestion } from '../../../teambrain/guardrails.js';
+import { matchesGuardrails, ruleSchema, activeRule } from '../../../../shared/team-guardrails.js';
+import { backfillDays, readTeamApps } from '../../../../shared/team-apps.js';
 import { teamCategories } from '../../../../shared/team-categories.js';
 import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
@@ -59,6 +62,10 @@ const teamFoldersSchema = z.object({
 }).strict();
 
 const teamId = z.string().trim().min(1).max(128);
+const days = z.number().int().min(1).max(90);
+const guardrailBackfill = z.object({
+  team_id: teamId, days, preview_id: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+}).strict();
 const guardrailPreview = z.object({
   cwd: z.string().max(4096), team_id: teamId.optional(), rule: ruleSchema.optional(),
 }).strict().refine(input => !input.rule || input.team_id, 'Choose a team before previewing a rule.');
@@ -86,13 +93,18 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     private readSettings: () => Partial<TeamBrainSettings>,
     private upstreamTimeoutMs: number = TEAMBRAIN_PROXY_TIMEOUT_MS,
     private readDiskSettings?: () => Partial<TeamBrainSettings>,
+    private connections?: (user: string, includeAccounts: boolean) => Promise<unknown>,
   ) {
     super();
   }
 
   setupRoutes(app: express.Application): void {
+    app.post('/api/teambrain/connections', workViewLoopbackOnly, requireTeamBrainOrigin, requireWorkViewOrigin,
+      validateBody(z.object({ include_accounts: z.boolean().optional() }).strict()), this.handleConnections);
     app.post('/api/teambrain/folders', workViewLoopbackOnly, requireWorkViewOrigin,
       validateBody(teamFoldersSchema), this.handleFolders);
+    app.post('/api/teambrain/guardrails/backfill', workViewLoopbackOnly, requireTeamBrainOrigin, requireWorkViewOrigin,
+      validateBody(guardrailBackfill), this.handleGuardrails);
     app.post('/api/teambrain/guardrails', workViewLoopbackOnly, requireTeamBrainOrigin, requireWorkViewOrigin,
       validateBody(guardrailPreview), this.handleGuardrails);
     app.post('/api/teambrain/guardrails/save', workViewLoopbackOnly, requireTeamBrainOrigin, requireWorkViewOrigin,
@@ -164,7 +176,7 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     const read = this.beginRead(req, res);
     if (!read) return;
     const { connection } = read;
-    const input = req.body as z.infer<typeof guardrailPreview> | z.infer<typeof guardrailSave>;
+    const input = req.body as z.infer<typeof guardrailPreview> | z.infer<typeof guardrailSave> | z.infer<typeof guardrailBackfill>;
     const status = await fetchTeamBrainStatus(connection, this.upstreamTimeoutMs, true);
     if (!read.finish(status.ok)) return;
     if (!status.ok) { this.sendUpstreamFailure(res, 'status', status); return; }
@@ -180,21 +192,68 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     const enrolled = enrollment?.user === connection.syncUserId && enrollment.origin === connection.teambrainUrl
       && team.broadcasting && !!team.projects?.some(key => destinations.includes(key));
     const directSharing = team.broadcasting && (team.projects === null || team.projects.some(key => !destinations.includes(key)));
-    const current = readGuardrails(connection, team.id)?.rule ?? null;
+    const saved = team.guardrails;
+    if (saved === undefined) {
+      res.status(409).json({ error: 'This host did not confirm cross-device guardrails. Filing and backfill are paused.' });
+      return;
+    }
+    const info = { team: { id: team.id, name: team.name }, enrolled, directSharing };
+    if ('days' in input) {
+      const allowedDays = backfillDays(apps, status.value, input.days);
+      if (!team.broadcasting || !activeRule(saved) || !allowedDays) {
+        res.status(409).json({ error: 'Backfill requires sharing, an active rule and a whole day allowed by app choices.' });
+        return;
+      }
+      const id = previewId(connection, team.id, saved, { days: input.days, allowedDays, projects: team.projects });
+      const plan = { ...info, days: input.days, allowedDays, rule: saved.rule, revision: saved.revision };
+      if (!input.preview_id) {
+        res.json({ ...plan, preview_id: id, applied: false });
+        return;
+      }
+      if (input.preview_id !== id) {
+        res.status(409).json({ error: 'Backfill scope changed. Preview again.' });
+        return;
+      }
+      const run = await backfillTeamBrain(connection, { teamId: team.id, days: allowedDays, guardrails: saved }, 120_000);
+      if (!read.finish(run.ok)) return;
+      if (!run.ok) { this.sendUpstreamFailure(res, 'backfill', run); return; }
+      res.json({ ...plan, applied: true, ...run.value });
+      return;
+    }
+    const current = saved?.rule ?? null;
     const rule = input.rule ?? current;
     const source = guardrailSource(input.cwd, this.readSettings());
     const matches = !!rule && !!source && matchesGuardrails(rule, source.project, source.repository);
     const saving = 'preview_id' in input;
-    if (saving && !saveGuardrails(connection, team.id, input.rule, input.preview_id)) {
-      res.status(409).json({ error: 'The team, rule or saved settings changed. Preview again.' });
-      return;
+    let revision = saved?.revision ?? 0;
+    if (saving) {
+      if (input.preview_id !== previewId(connection, team.id, saved, { rule: input.rule })) {
+        res.status(409).json({ error: 'The team, rule or saved settings changed. Preview again.' });
+        return;
+      }
+      const result = await saveTeamGuardrails(connection, team.id, saved, input.rule, this.upstreamTimeoutMs);
+      if (!read.finish(result.ok)) return;
+      if (!result.ok) { this.sendUpstreamFailure(res, 'guardrails', result); return; }
+      revision = result.value.revision;
     }
     res.json({
-      team: { id: team.id, name: team.name }, enrolled, directSharing,
-      current: saving ? rule : current, checkout: source, matches, saved: saving,
-      ...(input.rule && !saving ? { proposed: input.rule, preview_id: previewId(connection, team.id, input.rule) } : {}),
-      scope: 'Automatic filing on this computer only. Both nonempty lists must match. Two empty lists pause filing. Sharing folders directly is separate.',
+      ...info, revision, current: saving ? rule : current, checkout: source, matches, saved: saving,
+      ...(!saved && !saving ? { previous_local_suggestion: legacySuggestion(connection, team.id) } : {}),
+      ...(input.rule && !saving ? { proposed: input.rule, preview_id: previewId(connection, team.id, saved, { rule: input.rule }) } : {}),
+      scope: 'Automatic filing and explicit backfills across devices for this membership. Both nonempty lists must match. Two empty lists pause both. Direct sharing is separate.',
     });
+  });
+
+  private handleConnections = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    if (!this.connections || !read.connection.syncUserId || !read.connection.syncToken) {
+      res.status(409).json({ error: 'Connect this worker to Cloud Sync first.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const report = await this.connections(read.connection.syncUserId, req.body.include_accounts === true);
+    if (read.finish(true)) res.json(report);
   });
 
   private handleStatus = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -407,10 +466,18 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   }
 
   /** Native readers must see denials, even on a single-team brief. Preserve headerless tool behavior. */
-  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories' | 'folders' | 'activity' | 'access requests', failure: TeamBrainFailure, bound = false): void {
+  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories' | 'folders' | 'activity' | 'access requests' | 'guardrails' | 'backfill', failure: TeamBrainFailure, bound = false): void {
     logger.warn('HTTP', `TeamBrain ${what} failed`, { kind: failure.kind, status: failure.status });
     if (failure.kind === 'scope_mismatch') {
       res.status(bound ? 403 : 502).json({ error: failure.reason });
+      return;
+    }
+    if ((what === 'guardrails' || what === 'backfill') && failure.status === 409) {
+      res.status(409).json({ error: 'Sharing or guardrails changed. Preview again.' });
+      return;
+    }
+    if (what === 'backfill' && failure.kind === 'timeout') {
+      res.status(504).json({ error: 'Backfill timed out and may still finish. Check the team feed before retrying.' });
       return;
     }
     const preserveDenial = ['status', 'board', 'memories', 'scoped brief', 'folders', 'activity'].includes(what)

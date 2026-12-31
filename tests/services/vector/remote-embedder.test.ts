@@ -1,10 +1,11 @@
-import { expect, it } from 'bun:test';
+import { expect, it, spyOn } from 'bun:test';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRemoteEmbedder, remoteEmbedder } from '../../../src/services/vector/RemoteEmbedder.js';
 import { EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
 import { WORKER_DEFAULT_EMBEDDING_MODEL } from '../../../src/services/vector/models.js';
+import { REMOTE_INDEX_PREFIX, textHash } from '../../../src/services/vector/search-documents.js';
 
 const config = {
   enabled: true, provider: 'openai-compatible',
@@ -40,6 +41,38 @@ it('requires explicit opt-in and a safe base; only credential changes reuse the 
   for (const change of [{ baseUrl: 'https://example.invalid/v2' }, { model: 'other' }, { dimensions: 3 }]) {
     expect(remoteEmbedder({ ...config, ...change })!.namespace).not.toBe(space);
   }
+});
+
+it('preserves the native namespace and only appends an effective reduction to its hash input', () => {
+  const tuple = [config.baseUrl + '/embeddings', config.model, config.dimensions, 1024, 4];
+  const native = REMOTE_INDEX_PREFIX + textHash(JSON.stringify(tuple));
+  const reduced = REMOTE_INDEX_PREFIX + textHash(JSON.stringify([...tuple, 1]));
+  expect(remoteEmbedder(config)!.namespace).toBe(native);
+  expect(remoteEmbedder({ ...config, truncateDimensions: 2 })!.namespace).toBe(native);
+  expect(remoteEmbedder({ ...config, truncateDimensions: 1 })!.namespace).toBe(reduced);
+});
+
+it('rejects invalid truncated dimensions', () => {
+  for (const value of [0, -1, 1.5, 3, '1', null, false, NaN, Infinity]) {
+    expect(() => remoteEmbedder({ ...config, truncateDimensions: value })).toThrow();
+  }
+});
+
+it('normalizes the retained prefix for documents and queries after validating the entire native vector', async () => {
+  const remote = remoteEmbedder({ ...config, dimensions: 3, truncateDimensions: 2 })!;
+  const network = spyOn(globalThis, 'fetch');
+  try {
+    for (const query of [true, false]) {
+      network.mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [3, 4, 12] }] }));
+      expect(await remote.embed(['text'], query)).toEqual([[Float32Array.of(0.6, 0.8)]]);
+    }
+    network.mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [3e-50, 4e-50, 12] }] }));
+    expect(await remote.embed(['tiny'], true)).toEqual([[Float32Array.of(0.6, 0.8)]]);
+    for (const embedding of ['[0,0,1]', '[3,4]', '[3,4,1e999]']) {
+      network.mockResolvedValueOnce(new Response(`{"data":[{"index":0,"embedding":${embedding}}]}`));
+      await expect(remote.embed(['text'], false)).rejects.toThrow();
+    }
+  } finally { network.mockRestore(); }
 });
 
 it('rejects incomplete, duplicate, out of range, malformed and zero vectors without leaking response text', async () => {

@@ -34,10 +34,11 @@ import {
   LATEST_SCHEMA_VERSION,
   SchemaNewerThanBinaryError,
 } from './connection.js';
-import { scopedProjects } from './project-read-keys.js';
+import { projectRowScopeSql, scopedProjects, smallProjectRowIds } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
 import { hydratePageById, pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
+import { withObservationAttribution } from './observations/get.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 import type { DocKind } from '../vector/doc-kind.js';
 import { eventLoopSlices } from '../vector/event-loop-slices.js';
@@ -46,6 +47,11 @@ import { branchScopeSql } from '../git/branch-visibility.js';
 type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
 type ObservationFileEvidence<Id = number> = { id: Id; files_read?: string | null; files_modified?: string | null };
 type SummaryFileEvidence = { id: bigint; files_read: string | null; files_edited: string | null };
+// Fetch the source alongside the result bodies, leaving the ID-only ranking queries unchanged.
+function observationColumns(alias: 'o' | 'observations' = 'o'): string {
+  return `${alias}.*, (SELECT s.platform_source FROM sdk_sessions s WHERE s.memory_session_id = ${alias}.memory_session_id) AS platform_source`;
+}
+
 const OBSERVATION_FILE_EVIDENCE = 'o.id, o.files_read, o.files_modified';
 
 // Records one read of a search scope covers. It takes about 1 ms, so a scope over
@@ -166,6 +172,9 @@ interface DocFrequency {
   rows: (word: string) => number;
   total: number;
 }
+
+/** Across all projects, a type with this many observations is common enough to find its newest ones in date order. */
+const COMMON_TYPE_ROWS = 2000;
 
 export class SessionSearch {
   private db: Database;
@@ -407,14 +416,27 @@ export class SessionSearch {
     }
   }
 
+  /** A project's own and merged-in rows, counted in the project indexes without reading a row. */
+  private countProjectObservations(projects: string[]): number {
+    return this.db.query<{ total: number }, [string]>(`
+      SELECT (SELECT COUNT(*) FROM observations WHERE project COLLATE NOCASE IN (SELECT value FROM json_each(?1)))
+        + (SELECT COUNT(*) FROM observations WHERE merged_into_project COLLATE NOCASE IN (SELECT value FROM json_each(?1))) AS total
+    `).get(JSON.stringify(projects))!.total;
+  }
+
   private buildFilterClause(
     filters: VectorScopeFilters,
     params: any[],
     tableAlias: string = 'o',
     requireCriterion = false,
     excludeTopOfMind = true,
+    dateOrdered = false,
   ): string {
     const conditions: string[] = [];
+
+    if (tableAlias === 'o' && filters.excludeSuperseded === true) {
+      conditions.push('o.superseded_by IS NULL');
+    }
 
     if (filters.recordId !== undefined) {
       conditions.push(`${tableAlias}.id = ?`);
@@ -435,14 +457,24 @@ export class SessionSearch {
     }
 
     if (filters.type) {
-      if (Array.isArray(filters.type)) {
-        const placeholders = filters.type.map(() => '?').join(',');
-        conditions.push(`${tableAlias}.type IN (${placeholders})`);
-        params.push(...filters.type);
-      } else {
-        conditions.push(`${tableAlias}.type = ?`);
-        params.push(filters.type);
+      const types = Array.isArray(filters.type) ? filters.type : [filters.type];
+      const ofType = `type IN (${types.map(() => '?').join(',')})`;
+      // The type index holds no dates, so SQLite reads and sorts every row of a type.
+      // A common type fills a page sooner by date: `+` leaves that index out. These
+      // other filters can leave too few rows to fill one, so they keep it.
+      const narrowed = filters.concepts || filters.files || filters.hasToolError || filters.platformSource;
+      let common = false;
+      if (dateOrdered && !narrowed) {
+        // Without the type index a project read goes through the project's own rows,
+        // which only pays off when the type has at least as many.
+        const projects = scopedProjects(filters);
+        const commonFrom = projects.length > 0 ? this.countProjectObservations(projects) : COMMON_TYPE_ROWS;
+        common = this.db.query<{ total: number }, Array<string | number>>(
+          `SELECT COUNT(*) AS total FROM (SELECT 1 FROM observations WHERE ${ofType} LIMIT ?)`,
+        ).get(...types, commonFrom)!.total === commonFrom;
       }
+      conditions.push(`${common ? '+' : ''}${tableAlias}.${ofType}`);
+      params.push(...types);
     }
 
     if (filters.dateRange) {
@@ -500,12 +532,14 @@ export class SessionSearch {
     }
 
     // An explicit project is a criterion. The viewer's default exclusion only narrows a search.
-    const scope = searchProjectScopeSql(tableAlias, {
-      ...filters,
-      viewerSearch: filters.viewerSearch && (!requireCriterion || conditions.length > 0),
-      // Outside the viewer only observations need it: top of mind writes no summaries or prompts.
-      defaultExclusion: (!requireCriterion || conditions.length > 0) && (filters.viewerSearch === true || (tableAlias === 'o' && excludeTopOfMind)),
-    }, { includeMerged: true });
+    const projects = scopedProjects(filters);
+    const scope = projects.length > 0
+      ? projectRowScopeSql(this.db, tableAlias === 's' ? 'session_summaries' : 'observations', tableAlias, projects)
+      : searchProjectScopeSql(tableAlias, {
+        viewerSearch: filters.viewerSearch && (!requireCriterion || conditions.length > 0),
+        // Outside the viewer only observations need it: top of mind writes no summaries or prompts.
+        defaultExclusion: (!requireCriterion || conditions.length > 0) && (filters.viewerSearch === true || (tableAlias === 'o' && excludeTopOfMind)),
+      }, { includeMerged: true });
     if (scope) {
       conditions.push(scope.sql);
       params.push(...scope.params);
@@ -818,7 +852,7 @@ export class SessionSearch {
     row: ObservationSearchResult & { metadata?: unknown },
     keepMetadata = false,
   ): ObservationSearchResult {
-    const { metadata, ...rest } = row;
+    const { metadata, ...rest } = withObservationAttribution(row);
     return {
       ...rest,
       ...(keepMetadata ? { metadata } : {}),
@@ -832,10 +866,11 @@ export class SessionSearch {
    */
   async getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): Promise<{ has(id: number): boolean } | undefined> {
     const params: any[] = [];
+    const maxId = (table: string) =>
+      this.db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${table}`).get()?.id ?? 0;
     const readScope = (table: string, id: string, from: string, where: string) => {
       const statement = this.db.query(`SELECT ${id} FROM ${from} WHERE (${where}) AND ${id} > ? AND ${id} <= ? ORDER BY ${id}`);
-      const maxId = this.db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${table}`).get()?.id ?? 0;
-      return compactScopeIds(maxId, (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>);
+      return compactScopeIds(maxId(table), (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>);
     };
     if (kind === 'prompt') {
       const conditions = this.promptFilterConditions(filters, params);
@@ -851,7 +886,19 @@ export class SessionSearch {
     const where = this.buildFilterClause(scoped, params, alias, false, false);
     if (!where) return undefined;
     const table = kind === 'summary' ? 'session_summaries' : 'observations';
-    return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
+    const projects = scopedProjects(scoped);
+    const onlyProject = projects.length > 0 && where === projectRowScopeSql(this.db, table, alias, projects).sql;
+    if (!onlyProject) return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
+
+    // The project and merged-project indexes hold the row id, so a project's ids come from them alone.
+    // `project = … OR merged_into_project = …` can make SQLite read every row of the store, bodies included.
+    // Another filter needs the rows anyway. Looking each one up by id was up to six times slower on macOS's SQLite.
+    const statement = this.db.query(`${['project', 'merged_into_project'].map(column => `
+      SELECT id FROM ${table}
+      WHERE ${column} COLLATE NOCASE IN (SELECT value FROM json_each(?1)) AND id > ?2 AND id <= ?3`).join(' UNION ')} ORDER BY id`);
+    return compactScopeIds(maxId(table), (above, upTo) => streamRows(
+      statement, JSON.stringify(projects), above, upTo,
+    ) as Iterable<{ id: number }>);
   }
 
   /**
@@ -901,7 +948,7 @@ export class SessionSearch {
     `;
 
     return pageMemorySubstringMatches<ObservationSearchResult & { metadata?: unknown }>(this.db, {
-      idsSql, params: [...match.params, ...filterParams, ...(relevance?.params ?? [])], source: 'observations o', alias: 'o', projection: 'o.*',
+      idsSql, params: [...match.params, ...filterParams, ...(relevance?.params ?? [])], source: 'observations o', alias: 'o', projection: observationColumns(),
     }, match, limit, offset).rows.map(row => SessionSearch.projectObservationRow(row));
   }
 
@@ -950,7 +997,7 @@ export class SessionSearch {
     const epoch = viewerSearch ? asMs('o.created_at_epoch') : undefined;
 
     if (!query) {
-      const filterClause = this.buildFilterClause(filters, params, 'o', true);
+      const filterClause = this.buildFilterClause(filters, params, 'o', true, true, true);
       if (!filterClause) {
         // No query text and no filters: nothing to match, so return an empty
         // result set rather than treating a benign empty search as an error.
@@ -960,7 +1007,7 @@ export class SessionSearch {
       const orderClause = this.buildOrderClause(orderBy, false, undefined, epoch);
 
       const sql = `
-        SELECT o.*, o.discovery_tokens
+        SELECT ${observationColumns()}
         FROM observations o
         WHERE ${filterClause}
         ${orderClause}
@@ -983,15 +1030,7 @@ export class SessionSearch {
       const filterClause = this.buildFilterClause(filters, params, 'o');
       const orderClause = this.buildOrderClause(orderBy, true, 'observations_fts', epoch);
 
-      const sql = `
-        SELECT o.*, o.discovery_tokens
-        FROM observations o
-        JOIN observations_fts ON observations_fts.rowid = o.id
-        WHERE observations_fts MATCH ?
-        ${filterClause ? 'AND ' + filterClause : ''}
-        ${orderClause}
-        LIMIT ? OFFSET ?
-      `;
+      const sql = SessionSearch.ftsPageSql('observations', 'o', filterClause, orderClause, orderBy);
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
@@ -1135,15 +1174,7 @@ export class SessionSearch {
           ? `ORDER BY ${epoch} DESC, s.id DESC`
           : `ORDER BY session_summaries_fts.rank ASC${viewerSearch ? ', s.id DESC' : ''}`;
 
-      const sql = `
-        SELECT s.*, s.discovery_tokens
-        FROM session_summaries s
-        JOIN session_summaries_fts ON session_summaries_fts.rowid = s.id
-        WHERE session_summaries_fts MATCH ?
-        ${filterClause ? 'AND ' + filterClause : ''}
-        ${orderClause}
-        LIMIT ? OFFSET ?
-      `;
+      const sql = SessionSearch.ftsPageSql('session_summaries', 's', filterClause, orderClause, orderBy);
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
@@ -1178,6 +1209,29 @@ export class SessionSearch {
     }
 
     return { rows: this.searchSessionsBySubstring(query, filters, orderBy, limit, offset), widened: false };
+  }
+
+  /**
+   * One page of keyword matches; bind the MATCH query, the filters, then limit and offset.
+   * FTS5 returns rows already in rank order, but a date order is sorted by SQLite, and every
+   * match goes through that sort. Sort ids alone and read the bodies of the page afterwards.
+   */
+  private static ftsPageSql(
+    table: 'observations' | 'session_summaries', alias: string, filterClause: string, orderClause: string,
+    orderBy: SearchOptions['orderBy'],
+  ): string {
+    const page = (columns: string) => `
+      SELECT ${columns}
+      FROM ${table} ${alias}
+      JOIN ${table}_fts ON ${table}_fts.rowid = ${alias}.id
+      WHERE ${table}_fts MATCH ?
+      ${filterClause ? 'AND ' + filterClause : ''}
+      ${orderClause}
+      LIMIT ? OFFSET ?
+    `;
+    const row = table === 'observations' ? observationColumns() : `${alias}.*, ${alias}.discovery_tokens`;
+    if (orderBy !== 'date_desc' && orderBy !== 'date_asc') return page(row);
+    return `SELECT ${row} FROM (${page(`${alias}.id`)}) page JOIN ${table} ${alias} ON ${alias}.id = page.id ${orderClause}`;
   }
 
   /** Run FTS independently, merge the two legs by id, then page their union. */
@@ -1221,7 +1275,7 @@ export class SessionSearch {
       params: [matchQuery, ...filterParams, ...match.params, ...filterParams],
     };
     const { rows, hasMatches } = pageMemorySubstringMatches<T>(this.db, {
-      idsSql, params: bindings, source, alias, projection: `${alias}.*`, existenceProbe,
+      idsSql, params: bindings, source, alias, projection: ftsTable === 'observations_fts' ? observationColumns() : `${alias}.*`, existenceProbe,
     }, match, limit, offset);
     return hasMatches || requiresLiteralMatch ? rows : null;
   }
@@ -1443,7 +1497,7 @@ export class SessionSearch {
     const orderClause = this.buildOrderClause(orderBy, false);
 
     const sql = `
-      SELECT o.*, o.discovery_tokens
+      SELECT ${observationColumns()}
       FROM observations o
       WHERE ${filterClause}
       ${orderClause}
@@ -1547,6 +1601,27 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
+  /**
+   * The same test for one file, read from observation_files, which holds every
+   * path of both observation lists. Each distinct path is tested once, instead of
+   * parsing the lists of every observation. A folder matches too many rows for
+   * that to pay off: its page fills sooner in date order. Nor does it for a project
+   * with few rows, whose own lists are fewer than the paths of the whole store.
+   * Bind every pattern once.
+   */
+  private static indexedFileClause(patternCount: number): string {
+    const anyPattern = Array.from({ length: patternCount }, () => "replace(paths.path, '\\', '/') LIKE ? ESCAPE '\\'").join(' OR ');
+    return `o.id IN (
+      WITH RECURSIVE paths(path) AS (
+        SELECT MIN(path) FROM observation_files
+        UNION ALL
+        SELECT (SELECT MIN(f.path) FROM observation_files f WHERE f.path > paths.path) FROM paths WHERE path IS NOT NULL
+      )
+      SELECT f.observation_id FROM paths CROSS JOIN observation_files f ON f.path = paths.path
+      WHERE ${anyPattern}
+    )`;
+  }
+
   private fileObservationQuery(filePath: string, options: SearchOptions, columns: string): { sql: string; params: any[] } {
     const params: any[] = [];
     const { orderBy = 'date_desc', isFolder = false, ...filters } = options;
@@ -1555,10 +1630,14 @@ export class SessionSearch {
 
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
     const filterClause = this.buildFilterClause(filters, params, 'o');
-    params.push(...pathPatterns, ...pathPatterns);
+    const projects = scopedProjects(filters);
+    const parseLists = isFolder || (projects.length > 0 && smallProjectRowIds(this.db, 'observations', projects) !== null);
+    params.push(...pathPatterns, ...(parseLists ? pathPatterns : []));
     const whereClause = [
       filterClause,
-      SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length),
+      parseLists
+        ? SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length)
+        : SessionSearch.indexedFileClause(pathPatterns.length),
     ].filter(Boolean).join(' AND ');
     const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
 
@@ -1602,7 +1681,8 @@ export class SessionSearch {
   ): Row[] {
     return this.db.transaction(() => {
       const rows = pageMatchingRows(this.db.prepare(sql).safeIntegers(true), params, matches, page);
-      return hydratePageById<Row>(this.db, rows, { source: table, alias: table, projection: `${table}.*` });
+      const projection = table === 'observations' ? observationColumns(table) : `${table}.*`;
+      return hydratePageById<Row>(this.db, rows, { source: table, alias: table, projection });
     })();
   }
 
@@ -1611,7 +1691,7 @@ export class SessionSearch {
     sessions: SessionSummarySearchResult[];
   } {
     const { limit = 50, offset = 0, isFolder = false } = options;
-    const columns = isFolder ? OBSERVATION_FILE_EVIDENCE : 'o.*, o.discovery_tokens';
+    const columns = isFolder ? OBSERVATION_FILE_EVIDENCE : observationColumns();
     const { sql, params } = this.fileObservationQuery(filePath, options, columns);
     const observations = (isFolder
       ? this.folderPage<ObservationFileEvidence<bigint>, ObservationSearchResult>(
@@ -1661,11 +1741,11 @@ export class SessionSearch {
     const { limit = 50, offset = 0, orderBy = 'date_desc', ...filters } = options;
 
     const typeFilters = { ...filters, type };
-    const filterClause = this.buildFilterClause(typeFilters, params, 'o');
+    const filterClause = this.buildFilterClause(typeFilters, params, 'o', false, true, true);
     const orderClause = this.buildOrderClause(orderBy, false);
 
     const sql = `
-      SELECT o.*, o.discovery_tokens
+      SELECT ${observationColumns()}
       FROM observations o
       WHERE ${filterClause}
       ${orderClause}

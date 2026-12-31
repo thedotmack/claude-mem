@@ -99,9 +99,19 @@ const CFG = loadConfig();
 // Root Cowork sessions land on cmem_work_root; project folders get cmem_work_<folder>.
 const GENERIC_DIRS = new Set(['', '/', 'root', 'claude', 'user', 'home', 'work', 'workspace', 'tmp', 'uploads', 'outputs']);
 
+// Hosted ingest drops an event whose project has anything but A-Z a-z 0-9 _ . -, so
+// letters of other scripts can't stay in the name. A hash of the folder name stands
+// in for them, or "Клиент 2026" and "Налоги 2026" would share one project. Accented
+// Latin letters are just left out, so those folders keep the project they have.
+const NON_LATIN_LETTER = /(?![\p{Script=Latin}\p{Script=Common}])\p{L}/u;
+
 function resolveProject(cwd) {
   const base = String(cwd || process.cwd() || '').replace(/\/+$/, '').split('/').pop() || '';
   const slug = base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  if (NON_LATIN_LETTER.test(base)) {
+    const hash = createHash('sha256').update(base.normalize('NFC').toLowerCase()).digest('hex').slice(0, 8);
+    return 'cmem_work_' + (slug ? slug + '-' : '') + hash;
+  }
   return 'cmem_work_' + (GENERIC_DIRS.has(slug) ? 'root' : slug);
 }
 
@@ -469,7 +479,7 @@ function redactSecrets(s) {
 // claude-mem's documented privacy convention: <private>…</private> regions are
 // never stored. Same tag list as the local plugin's src/utils/tag-stripping.ts
 // (context/system tags are dropped too so injected blocks don't echo back in).
-const STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
+const STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/gi;
 const ESCAPED_PRIVATE_TAG_RE = /&lt;(\/(?=private\s*&gt;))?(private)(?![\w-])(?:\s*&gt;)?/gi;
 
 // Each closing tag ends the earliest region of its name still open, as in
@@ -907,7 +917,7 @@ function stripPrivate(s) {
 // prompt with every tag stripped. Used as the relevance query for injection.
 function promptQuery(prompt, cap = 500) {
   if (typeof prompt !== 'string' || !prompt) return '';
-  const body = stripPrivate(prompt).replace(/<(system-note|system-reminder|project-instructions|claude-mem-context)\b[^>]*>[\s\S]*?<\/\1>/g, ' ');
+  const body = stripPrivate(prompt).replace(/<(system-note|system-reminder|project-instructions|claude-mem-context)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
   const parts = [];
   for (const m of body.matchAll(/<(message|cited|note)\b([^>]*)>([\s\S]*?)<\/\1>/g)) {
     if (m[1] === 'message' && !/trigger="true"/.test(m[2])) continue;

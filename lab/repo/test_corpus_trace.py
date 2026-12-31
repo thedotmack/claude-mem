@@ -639,6 +639,80 @@ class CorpusTraceDecisionTests(unittest.TestCase):
             self.assertNotIn("secret/mid.ts", item["path"])
             self.assertNotIn("secret/mid.ts", item["via"])
 
+    def test_trace_resolves_explicit_node_module_extensions(self):
+        repo = self.root / "work" / "node-modules"
+        source = "src/entry.mts"
+        matches = {
+            "./esm.mjs": "src/esm.mts",
+            "./common.cjs": "src/common.cts",
+            "./actual.mjs": "src/actual.mjs",
+            "./actual.cjs": "src/actual.cjs",
+            "./types.mjs": "src/types.d.mts",
+            "./types.cjs": "src/types.d.cts",
+            "./normal.js": "src/normal.ts",
+            "./plain": "src/plain.ts",
+        }
+        specs = (*matches, "./missing.mjs", "./missing.cjs", "./folder.mjs")
+        files = {source: "\n".join(f'import "{spec}";' for spec in specs) + "\n"}
+        files.update({path: "export {};\n" for path in matches.values()})
+        files["src/actual.cjs"] = "module.exports = {};\n"
+        # Lookalike files must not steal the module-format-specific edge.
+        files.update({
+            path: "export {};\n"
+            for path in (
+                "src/esm.ts", "src/common.ts", "src/esm.d.mts", "src/common.d.cts",
+                "src/actual.mts", "src/actual.cts", "src/missing.ts",
+                "src/missing.cjs.ts", "src/folder/index.ts",
+            )
+        })
+        init_git(repo, files)
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            result = graph_trace.trace(c, str(repo), source, max_depth=1)
+            targets = {row["path"] for row in result["dependencies"]}
+            for spec, target in matches.items():
+                with self.subTest(spec=spec):
+                    self.assertIn(target, targets)
+                    reverse = graph_trace.trace(c, str(repo), target, max_depth=1)
+                    self.assertIn(source, {row["path"] for row in reverse["blast_radius"]})
+            for unwanted in files.keys() - {source, *matches.values()}:
+                with self.subTest(unwanted=unwanted):
+                    self.assertNotIn(unwanted, targets)
+            self.assertEqual(targets, set(matches.values()))
+
+    def test_refresh_rebuilds_legacy_module_edges_without_reparsing(self):
+        repo = self.root / "work" / "legacy-node-modules"
+        init_git(
+            repo,
+            {
+                "src/entry.mts": 'import "./mod.mjs";\n',
+                "src/mod.mts": "export {};\n",
+                "src/mod.ts": "export {};\n",
+            },
+        )
+        root = str(repo)
+        with closing(indexer.db()) as c:
+            indexer.scan(c, repo, fingerprints=True)
+            # An index from before the resolver update has the wrong edge and
+            # the legacy exclusion-only policy key (empty when no exclusions).
+            with c:
+                c.execute("delete from scan_scope where root=?", (root,))
+                c.execute("delete from edges where root=?", (root,))
+                c.execute(
+                    "insert into edges values(?,?,?)",
+                    (root, "src/entry.mts", "src/mod.ts"),
+                )
+            with patch.object(indexer, "rebuild_edges", wraps=indexer.rebuild_edges) as rebuild:
+                _, parsed = indexer.scan(c, repo, fingerprints=True)
+                self.assertEqual(parsed, 0)
+                self.assertEqual(rebuild.call_count, 1)
+                result = graph_trace.trace(c, root, "src/entry.mts", max_depth=1)
+                self.assertEqual(
+                    [row["path"] for row in result["dependencies"]], ["src/mod.mts"]
+                )
+                indexer.scan(c, repo, fingerprints=True)
+                self.assertEqual(rebuild.call_count, 1)
+
     def test_many_generated_importers_do_not_hide_real_callers(self):
         repo = self.root / "work" / "gen-flood"
         files = {
@@ -1182,6 +1256,67 @@ class CorpusTraceDecisionTests(unittest.TestCase):
 
         # Already-current observation IDs are reported in alreadyCurrentIds
         self.assertIn(204, filtered["alreadyCurrentIds"])
+
+    def test_unenroll_preserves_decisions_when_parent_folder_still_covers_checkout(self):
+        parent = self.root / "work" / "repos"
+        checkout = parent / "nested"
+        sibling = self.root / "work" / "repos-other"
+        init_git(checkout, {"src/a.ts": "export const alpha = 1;\n"})
+        init_git(sibling, {"src/b.ts": "export const beta = 2;\n"})
+
+        # CLI enable can explicitly select both a directory and its child checkout.
+        workspace.cli(
+            ["enable", str(parent), str(checkout), str(sibling), "--no-watch"]
+        )
+        saved = workspace.record_decision_request(
+            {
+                "root": str(checkout),
+                "path": "src/a.ts",
+                "approach": "Keep the declaration stable",
+                "reason": "Preserve callers",
+                "evidence": "Reviewed regression",
+                "share": False,
+            }
+        )
+        self.assertTrue(saved["ok"])
+        before = workspace.settings()
+        state_before = workspace.ui_state()
+
+        # Removing a checkout still covered by another selected folder cannot
+        # unenroll it. Do not discard its reviewed decisions in the process.
+        output = io.StringIO()
+        with (
+            patch("sys.stdin", io.StringIO(json.dumps({"root": str(checkout)}))),
+            redirect_stdout(output),
+        ):
+            workspace.cli(["unenroll", "--json-request"])
+        result = json.loads(output.getvalue())
+        self.assertFalse(result["ok"])
+        self.assertIn("parent folder", result["error"])
+        self.assertEqual(workspace.settings(), before)
+        self.assertEqual(workspace.ui_state(), state_before)
+        self.assertEqual(workspace.sync_workspace(before), (2, 0))
+        self.assertIn(
+            saved["id"],
+            [
+                decision["id"]
+                for item in workspace.ui_state()["checkouts"]
+                if item["root"] == str(checkout)
+                for decision in item["decisions"]
+            ],
+        )
+
+        # A similarly named sibling directory is not a descendant.
+        removed = workspace.unenroll_request({"root": str(sibling)})
+        self.assertTrue(removed["ok"])
+        self.assertEqual(removed["folders"], [str(parent), str(checkout)])
+        # Removing the covering parent first keeps the explicit child enrollment.
+        self.assertTrue(workspace.unenroll_request({"root": str(parent)})["ok"])
+        self.assertEqual(workspace.settings()["folders"], [str(checkout)])
+        self.assertEqual(
+            workspace.ui_state()["checkouts"][0]["decisions"][0]["id"], saved["id"]
+        )
+        self.assertTrue(workspace.unenroll_request({"root": str(checkout)})["disabled"])
 
     def test_enroll_and_unenroll_manage_individual_repositories_cleanly(self):
         repo_a = self.root / "work" / "repo-alpha"

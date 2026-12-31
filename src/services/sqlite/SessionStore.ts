@@ -7,7 +7,7 @@ import { logger } from '../../utils/logger.js';
 import { historyContentId, isHistoryMemorySessionOf } from '../history-import/content-id.js';
 import type { ProjectKeySource } from '../../utils/project-name.js';
 import type { ProjectExclusionCatalog } from '../../shared/project-list.js';
-import { foldSqliteProjectKey, projectMergeTargets, projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
+import { foldSqliteProjectKey, projectMergeTargets, projectReadKeys, projectScopeSql, projectRowScopeSql, scopedProjects } from './project-read-keys.js';
 import { searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
@@ -24,6 +24,8 @@ import {
 } from '../../types/database.js';
 import type { ObservationSearchResult, SessionSummarySearchResult } from './types.js';
 import { computeObservationContentHash, computeLegacyObservationContentHash, computeObservationDetailsHash, hasStorableTitle, type ObservationDetails } from './observations/store.js';
+import { withObservationAttribution } from './observations/get.js';
+import { rowPlatformSourceSql, SUPERSEDE_TYPES } from './observations/supersede.js';
 import { parseFileList, parseIndexedFilePaths, replaceObservationFileIndex } from './observations/files.js';
 import { seedReinforcement, reinforceObservation } from '../reinforcement/persist.js';
 import {
@@ -430,6 +432,7 @@ export class SessionStore {
     this.ensureBranchScopeColumns();
     this.ensureSyncAccountExclusionsTable();
     this.ensureObservationAccessColumn();
+    this.ensureObservationSupersededColumn();
     this.ensureObservationOpensTable();
     ensureMediaSchema(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
@@ -450,6 +453,23 @@ export class SessionStore {
       this.db.run('ALTER TABLE observations ADD COLUMN last_accessed_at_epoch INTEGER');
     }
   }
+
+  // Row IDs are device-local. Like last_accessed_at_epoch, this nullable column
+  // stays unstamped for rollback and outside the CanonicalContent, CloudSync
+  // and SyncApply allowlists.
+  private ensureObservationSupersededColumn(): void {
+    const columns = this.db.query('PRAGMA table_info(observations)').all() as TableColumnInfo[];
+    if (!columns.some(col => col.name === 'superseded_by')) {
+      this.db.run('ALTER TABLE observations ADD COLUMN superseded_by INTEGER');
+    }
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_observations_superseded_by
+      ON observations(superseded_by) WHERE superseded_by IS NOT NULL`);
+    this.db.run(`CREATE TRIGGER IF NOT EXISTS clear_superseded_by_on_delete
+      AFTER DELETE ON observations BEGIN
+        UPDATE observations SET superseded_by = NULL WHERE superseded_by = OLD.id;
+      END`);
+  }
+
   /**
    * One append-only row per observation an agent opened, in the order opened:
    * the timeline of opens that relevance_count and last_accessed_at_epoch
@@ -3635,12 +3655,14 @@ export class SessionStore {
         // DISTINCT in each arm: the UNION merge sorts each arm's output, so
         // reduce it to distinct (source, target) pairs first instead of
         // sorting one row per merged observation or summary.
+        // `>= ''` is every stored target, as IS NOT NULL is, but SQLite can seek to it:
+        // most rows were never merged, and IS NOT NULL reads all of them.
         projectMerges: this.db.query<ProjectExclusionCatalog['projectMerges'][number], []>(`
           SELECT DISTINCT project AS source, merged_into_project AS target FROM observations
-          WHERE merged_into_project COLLATE NOCASE IS NOT NULL
+          WHERE merged_into_project COLLATE NOCASE >= ''
           UNION
           SELECT DISTINCT project, merged_into_project FROM session_summaries
-          WHERE merged_into_project COLLATE NOCASE IS NOT NULL
+          WHERE merged_into_project COLLATE NOCASE >= ''
         `).all(),
       }),
       projectsBySource: Object.fromEntries(
@@ -3868,26 +3890,126 @@ export class SessionStore {
     return stmt.all(...params) as SessionObservationRow[];
   }
 
+  /** Rows confirmed again while a supersession score is pending; each open watch collects their ids. */
+  private readonly reconfirmationWatches = new Set<Set<number>>();
+
+  /**
+   * A score describes the rows as they were read. Watch from before that read
+   * until the last write, so a late score cannot hide a memory recorded again
+   * in between. Always stop the watch.
+   */
+  watchReconfirmations(): { has(id: number): boolean; stop(): void } {
+    const ids = new Set<number>();
+    this.reconfirmationWatches.add(ids);
+    return { has: id => ids.has(id), stop: () => { this.reconfirmationWatches.delete(ids); } };
+  }
+
+  markObservationSuperseded(olderId: number, newerId: number): boolean {
+    if (!(olderId < newerId)) return false;
+    // During scoring, deletion can remove the replacement, a later pass can
+    // supersede it, and deduplication can widen either row to all branches.
+    // Recheck scope, liveness, and main/subagent boundary in the same write.
+    // Automatic context reads one tool's rows by default, so a Codex row that
+    // retired a Claude row would leave Claude with neither.
+    return this.db.query(`
+      UPDATE observations SET superseded_by = ?
+      WHERE id = ? AND superseded_by IS NULL
+        AND substr(observations.memory_session_id, 1, 7) <> 'manual-'
+        AND observations.type NOT IN ('security_alert', 'security_note')
+        AND EXISTS (
+          SELECT 1 FROM observations newer WHERE newer.id = ?
+            AND newer.superseded_by IS NULL
+            AND newer.project COLLATE NOCASE = observations.project
+            AND newer.branch IS observations.branch
+            AND (${mainAgentRowSql('newer')} = ${mainAgentRowSql('observations')})
+            AND ${rowPlatformSourceSql('newer')} = ${rowPlatformSourceSql('observations')}
+        )
+    `).run(newerId, olderId, newerId).changes === 1;
+  }
+
+  findSupersedeCandidates(input: {
+    project: string;
+    excludeId: number;
+    maxId: number;
+    maxCreatedAtEpoch: number;
+    branch?: string | null;
+    isSubagent?: boolean;
+    filesModified?: string[];
+    title?: string | null;
+    limit: number;
+  }): ObservationRecord[] {
+    if (!Number.isSafeInteger(input.limit) || input.limit <= 0) return [];
+    const epoch = asMs('o.created_at_epoch');
+    const agentBoundary = input.isSubagent ? `NOT ${mainAgentRowSql('o')}` : mainAgentRowSql('o');
+    // IS matches NULL only to NULL. Unstamped observations cannot cross branches.
+    return this.db.query(`
+      SELECT o.* FROM observations o
+      WHERE o.project COLLATE NOCASE = ? AND o.branch IS ?
+        AND substr(o.memory_session_id, 1, 7) <> 'manual-'
+        AND o.type NOT IN ('security_alert', 'security_note')
+        AND ${agentBoundary}
+        AND ${rowPlatformSourceSql('o')} = (SELECT ${rowPlatformSourceSql('fresh')} FROM observations fresh WHERE fresh.id = ?)
+        AND o.superseded_by IS NULL AND o.id <> ? AND o.id < ? AND ${epoch} <= ?
+      ORDER BY o.id IN (
+        SELECT observation_id FROM observation_files WHERE path IN (SELECT value FROM json_each(?))
+      ) DESC, (o.title COLLATE NOCASE IS ?) DESC,
+        o.type IN (${SUPERSEDE_TYPES.map(() => '?').join(', ')}) DESC, ${epoch} DESC, o.id DESC
+      LIMIT ?
+    `).all(input.project, input.branch || null, input.excludeId, input.excludeId, input.maxId, input.maxCreatedAtEpoch,
+      JSON.stringify(input.filesModified ?? []), input.title ?? '', ...SUPERSEDE_TYPES, input.limit) as ObservationRecord[];
+  }
+
+  listSupersededObservations({ project, limit = 20, offset = 0 }: {
+    project?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): { items: Array<ObservationRecord & { superseded_by_title: string | null }>; total: number } {
+    const where = 'o.superseded_by IS NOT NULL' + (project ? ' AND o.project COLLATE NOCASE = ?' : '');
+    const params = project ? [project] : [];
+    const pageSize = Number.isSafeInteger(limit) ? Math.min(100, Math.max(1, limit)) : 20;
+    const start = Number.isSafeInteger(offset) ? Math.max(0, offset) : 0;
+    return this.db.transaction(() => {
+      const { total } = this.db.query(`SELECT COUNT(*) AS total FROM observations o WHERE ${where}`)
+        .get(...params) as { total: number };
+      const items = this.db.query(`
+        SELECT o.*, r.title AS superseded_by_title
+        FROM observations o LEFT JOIN observations r ON r.id = o.superseded_by
+        WHERE ${where}
+        ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC
+        LIMIT ? OFFSET ?
+      `).all(...params, pageSize, start) as Array<ObservationRecord & { superseded_by_title: string | null }>;
+      return { items, total };
+    })();
+  }
+
+  private clearSupersededIfSet(id: number): boolean {
+    for (const ids of this.reconfirmationWatches) ids.add(id);
+    return this.cachedStatement(
+      'UPDATE observations SET superseded_by = NULL WHERE id = ? AND superseded_by IS NOT NULL'
+    ).run(id).changes === 1;
+  }
+
+  restoreSupersededObservation(id: number): { found: boolean; restored: boolean; project: string | null } {
+    return this.db.transaction(() => {
+      const row = this.db.query('SELECT project, superseded_by FROM observations WHERE id = ?')
+        .get(id) as Pick<ObservationRecord, 'project' | 'superseded_by'> | null;
+      if (!row) return { found: false, restored: false, project: null };
+      const restored = this.clearSupersededIfSet(id);
+      return { found: true, restored, project: row.project };
+    }).immediate();
+  }
+
   getObservationById(id: number, platformSource?: string): ObservationRecord | null {
-    if (!platformSource) {
-      const stmt = this.db.prepare(`
-        SELECT *
-        FROM observations
-        WHERE id = ?
-      `);
-
-      return stmt.get(id) as ObservationRecord | undefined || null;
-    }
-
-    const stmt = this.db.prepare(`
-      SELECT o.*
+    const params: SQLQueryBindings[] = [id];
+    if (platformSource) params.push(normalizePlatformSource(platformSource));
+    const row = this.db.prepare(`
+      SELECT o.*, s.platform_source
       FROM observations o
       LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
       WHERE o.id = ?
-        AND COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?
-    `);
-
-    return stmt.get(id, normalizePlatformSource(platformSource)) as ObservationRecord | undefined || null;
+      ${platformSource ? `AND COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?` : ''}
+    `).get(...params) as ObservationRecord | null;
+    return row && withObservationAttribution(row);
   }
 
   // ---------------------------------------------------------------------
@@ -4023,7 +4145,7 @@ export class SessionStore {
 
   getObservationsByIds(
     ids: number[],
-    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[]; hasToolError?: boolean; omitMetadata?: boolean; branchScope?: BranchScope | null } = {}
+    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[]; hasToolError?: boolean; omitMetadata?: boolean; branchScope?: BranchScope | null; excludeSuperseded?: boolean } = {}
   ): ObservationSearchResult[] {
     if (ids.length === 0) return [];
 
@@ -4038,6 +4160,7 @@ export class SessionStore {
     // Keep one native ID membership query, with filters/order/limit applied once.
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];
+    if (options.excludeSuperseded) additionalConditions.push('o.superseded_by IS NULL');
 
     // Opening by id is never narrowed by the default exclusion (top of mind's records open by id).
     const scope = searchProjectScopeSql('o', { ...options, defaultExclusion: options.viewerSearch === true }, { includeMerged: true });
@@ -4108,7 +4231,7 @@ export class SessionStore {
     if (limitClause) params.push(limit);
 
     const stmt = this.db.prepare(`
-      SELECT o.*
+      SELECT o.*, s.platform_source
       FROM observations o
       LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
       ${whereClause}
@@ -4117,12 +4240,8 @@ export class SessionStore {
     `);
 
     const rows: ObservationSearchResult[] = (stmt.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>).map(row => {
-      const qualification = projectToolErrorQualification(row.metadata);
-      if (omitMetadata) {
-        const { metadata, ...rest } = row;
-        return { ...rest, ...qualification };
-      }
-      return { ...row, ...qualification };
+      const { metadata, ...rest } = withObservationAttribution(row);
+      return { ...rest, ...(!omitMetadata && { metadata }), ...projectToolErrorQualification(metadata) };
     });
     if (!preserveIdOrder) return rows;
 
@@ -5144,6 +5263,8 @@ export class SessionStore {
       agent_type?: string | null;
       agent_id?: string | null;
       metadata?: string | null;
+      /** A historical turn can combine replies from multiple models in one atomic write. */
+      generated_by_model?: string;
       /** Checkout branch at capture (null when detached); see utils/git-head.ts. */
       branch?: string | null;
       /** Checkout HEAD commit at capture; branch-scoped reads filter on it. */
@@ -5165,6 +5286,8 @@ export class SessionStore {
     generatedByModel?: string,
     options: {
       skipTitleDedup?: boolean;
+      /** The live worker invalidates restored rows after confirming the batch. */
+      deferRestoreInvalidation?: boolean;
       /** Historical replay records distinct source turns even when the observer gives them identical text. */
       sourceEventKey?: string;
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
@@ -5183,6 +5306,7 @@ export class SessionStore {
      * correction to this turn's discovery_tokens.
      */
     insertedObservationIds: number[];
+    restoredObservationIds?: number[];
     summaryId: number | null;
     createdAtEpoch: number;
     summaryUpdated?: boolean;
@@ -5206,6 +5330,7 @@ export class SessionStore {
       const observationIds: number[] = [];
       const mergedIntoExisting: boolean[] = [];
       const insertedObservationIds: number[] = [];
+      const restoredObservationIds: number[] = [];
 
       const obsStmt = this.cachedStatement(`
         INSERT INTO observations
@@ -5242,6 +5367,15 @@ export class SessionStore {
           'UPDATE observations SET branch = NULL, commit_sha = NULL WHERE id = ? AND commit_sha IS NOT NULL AND commit_sha <> ?'
         ).run(id, incomingSha);
       };
+
+      const reconfirm = (id: number, commitSha: string | null | undefined, merged = false) => {
+        if (this.clearSupersededIfSet(id)) restoredObservationIds.push(id);
+        widenReusedStamp(id, commitSha);
+        reinforceObservation(this.db, id, reconfirmedOn);
+        observationIds.push(id);
+        mergedIntoExisting.push(merged);
+      };
+
       for (const observation of observations) {
         // Skip observations with an empty title (see hasStorableTitle). The worker
         // drops them before calling, so its stored ids stay paired by position.
@@ -5271,10 +5405,7 @@ export class SessionStore {
               observation.title, observation.narrative ?? '', previousDetailsHash) as ExistingObservation[])
             .find(row => sameScope(row) && computeObservationDetailsHash(previousHash, row) === previousDetailsHash);
           if (previous) {
-            widenReusedStamp(previous.id, observation.commit_sha);
-            reinforceObservation(this.db, previous.id, reconfirmedOn);
-            observationIds.push(previous.id);
-            mergedIntoExisting.push(false);
+            reconfirm(previous.id, observation.commit_sha);
             continue;
           }
         }
@@ -5290,10 +5421,7 @@ export class SessionStore {
         ) as (StoredScope & { content_hash: string })[];
         const detailedRetry = variants.find(sameScope);
         if (detailedRetry) {
-          widenReusedStamp(detailedRetry.id, observation.commit_sha);
-          reinforceObservation(this.db, detailedRetry.id, reconfirmedOn);
-          observationIds.push(detailedRetry.id);
-          mergedIntoExisting.push(false);
+          reconfirm(detailedRetry.id, observation.commit_sha);
           continue;
         }
         // A project may be renamed. Match its stored name above and allocate
@@ -5317,23 +5445,19 @@ export class SessionStore {
             retry = null;
           }
           if (retry) {
-            widenReusedStamp(retry.id, observation.commit_sha);
-            reinforceObservation(this.db, retry.id, reconfirmedOn);
-            observationIds.push(retry.id);
-            mergedIntoExisting.push(false);
+            reconfirm(retry.id, observation.commit_sha);
             continue;
           }
 
-          // Authored note revisions may keep a title while changing their facts.
-          // They still dedupe exact content, but must not collapse by title alone.
-          const canonical = options.skipTitleDedup ? null : findTier0Canonical(this.db, project, titleNormKey, observation.title,
+          // Two grants for the same action can differ only in their facts. The
+          // conversation observer has a dedicated type, while tool observers
+          // keep their mode's type and mark the title. Exact retries still match above.
+          const approval = observation.type === 'approval' || /^Approval\b/i.test(observation.title);
+          const canonical = options.skipTitleDedup || approval ? null : findTier0Canonical(this.db, project, titleNormKey, observation.title,
             computePreFoldCaseTitleNormKey(project, sessionPlatform, observation.title, subagent));
           if (canonical) {
             this.cachedStatement('UPDATE observations SET occurrence_count = occurrence_count + 1 WHERE id = ?').run(canonical.id);
-            widenReusedStamp(canonical.id, observation.commit_sha);
-            reinforceObservation(this.db, canonical.id, reconfirmedOn);
-            observationIds.push(canonical.id);
-            mergedIntoExisting.push(true);
+            reconfirm(canonical.id, observation.commit_sha, true);
             continue;
           }
         }
@@ -5356,7 +5480,7 @@ export class SessionStore {
           contentHash,
           timestampIso,
           timestampEpoch,
-          generatedByModel || null,
+          (observation.generated_by_model ?? generatedByModel) || null,
           observation.metadata ?? null,
           titleNormKey,
           reinforcementSeed.dates,
@@ -5390,10 +5514,7 @@ export class SessionStore {
         }
         // An exact duplicate re-confirms the stored observation instead of being
         // dropped silently.
-        widenReusedStamp(existing.id, observation.commit_sha);
-        reinforceObservation(this.db, existing.id, reconfirmedOn);
-        observationIds.push(existing.id);
-        mergedIntoExisting.push(false);
+        reconfirm(existing.id, observation.commit_sha);
       }
 
       if (insertedObservationIds.length > 1) {
@@ -5544,7 +5665,7 @@ export class SessionStore {
       if (options.committedToolUses?.toolUseIds.length) {
         this.markCommittedToolUses(options.committedToolUses);
       }
-      return { observationIds, mergedIntoExisting, insertedObservationIds, summaryId, createdAtEpoch: timestampEpoch, summaryUpdated };
+      return { observationIds, mergedIntoExisting, insertedObservationIds, restoredObservationIds, summaryId, createdAtEpoch: timestampEpoch, summaryUpdated };
     });
 
     // Identity reads and their writes share the writer lock, avoiding a stale
@@ -5553,7 +5674,10 @@ export class SessionStore {
     this.notifySearchDocumentsSaved(stored.observationIds, stored.summaryId);
     // A later stop replaces the same prompt's summary, including clearing
     // completed next steps. Do not serve that previous text while rendering.
-    emitContextInvalidation({ projects: [project] }, 'storeObservations', stored.summaryUpdated ? 'removal' : 'additive');
+    const restored = stored.restoredObservationIds.length > 0;
+    if (!restored || !options.deferRestoreInvalidation) {
+      emitContextInvalidation({ projects: [project] }, 'storeObservations', stored.summaryUpdated || restored ? 'removal' : 'additive');
+    }
     return stored;
   }
 
@@ -5766,7 +5890,9 @@ export class SessionStore {
       }
 
       if (readProjects.length > 0) {
-        const scope = projectScopeSql(rowAlias, readProjects, { includeMerged: includeMergedProject });
+        const scope = includeMergedProject
+          ? projectRowScopeSql(this.db, rowAlias === 'o' ? 'observations' : 'session_summaries', rowAlias, readProjects)
+          : projectScopeSql(rowAlias, readProjects, { includeMerged: false });
         conditions.push(scope.sql);
         params.push(...scope.params);
       }
@@ -5891,9 +6017,9 @@ export class SessionStore {
         observationBounds.end = Math.max(observationBounds.end, epochMs(rows[rows.length - 1].created_at_epoch));
       }
     }
-    const observations = readCandidates<ObservationRecord>('o.*',
+    const observations = readCandidates<ObservationRecord>('o.*, src.platform_source',
       'observations o LEFT JOIN sdk_sessions src ON src.memory_session_id = o.memory_session_id',
-      'o', observationScope, observationBounds);
+      'o', observationScope, observationBounds).map(withObservationAttribution);
 
     return {
       observations,

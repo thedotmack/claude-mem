@@ -1,3 +1,4 @@
+import type { ObservationProvenance } from '../shared/observation-provenance.js';
 
 export interface TableColumnInfo {
   cid: number;
@@ -23,7 +24,22 @@ export interface SchemaVersion {
   version: number;
 }
 
-export interface ObservationRecord {
+/** Detail reads keep the original storage fields for backup. Public labels are projected separately. */
+export interface ObservationAttribution {
+  provenance?: ObservationProvenance;
+  platform_source?: string;
+  generated_by_model?: string | null;
+  agent_type?: string | null;
+  agent_id?: string | null;
+  metadata?: string | null;
+}
+
+export interface ObservationRecord extends ObservationAttribution {
+  branch?: string | null;
+  superseded_by?: number | null;
+  subtitle?: string | null;
+  narrative?: string | null;
+  facts?: string | null;
   id: number;
   memory_session_id: string;
   project: string;

@@ -49,6 +49,21 @@ describe('storeObservation dedup integration (#3038)', () => {
   });
 
   for (const enabled of ['false', 'true']) {
+    it(`retains separate approvals with the same title and deduplicates retries (dedup ${enabled})`, () => {
+      process.env.CLAUDE_MEM_DEDUP_ENABLED = enabled;
+      const mem = session('grants');
+      for (const [type, title] of [['decision', 'Approval for staging'], ['approval', 'Staging permission']]) {
+        const first = { ...obs(title), type, facts: ['Approver qa-7', '10:01 UTC'] };
+        const second = { ...first, facts: ['Approver qa-8', '10:03 UTC'] };
+        const result = store.storeObservations(mem, 'p', [first, second, first, second], null);
+        const [a, b] = result.observationIds;
+        expect(a).not.toBe(b);
+        expect(result.observationIds).toEqual([a, b, a, b]);
+        expect(result.insertedObservationIds).toEqual([a, b]);
+        expect(store.getObservationById(b)?.facts).toBe(JSON.stringify(second.facts));
+      }
+    });
+
     it(`keeps identical findings searchable in each checkout of one session (dedup ${enabled})`, () => {
       process.env.CLAUDE_MEM_DEDUP_ENABLED = enabled;
       const mem = session('moving', 'alpha', 'codex');

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { saveMemory } from '../../src/services/memory/save-memory.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { PaginationHelper } from '../../src/services/worker/PaginationHelper.js';
 import { _resetRedactionConfigCache } from '../../src/utils/redaction.js';
 import { getNativeContentOperation } from '../../src/services/sync/CloudSync.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
@@ -94,6 +95,66 @@ describe('saveMemory redaction', () => {
       const replay = saveMemory(manager as any, 'notes', input);
       expect(replay.id).toBe(first.id);
       expect(replay.duplicate).toBe(true);
+    } finally { store.close(); }
+  });
+
+  for (const key of ['platformSource', 'source'] as const) {
+    it(`keeps a redacted ${key} from falling back to a nested source during save and replay`, () => {
+      const { manager, store } = fakeManager();
+      try {
+        const metadata = Object.freeze({ platformSource: 'nested', sourceFingerprint: 'shared', source: 'memory-file' });
+        const nested = saveMemory(manager as any, 'notes', { text: 'nested note', metadata });
+        const valid = saveMemory(manager as any, 'notes', { text: 'valid override', [key]: 'Other', metadata });
+        expect(store.getObservationById(nested.id)?.provenance?.platformSource).toBe('nested');
+        expect(store.getObservationById(valid.id)?.provenance?.platformSource).toBe('other');
+
+        const input = Object.freeze({ text: 'redacted source', [key]: SECRET, metadata });
+        const saved = saveMemory(manager as any, 'notes', input);
+        expect(saved.id).not.toBe(nested.id);
+        const row = store.getObservationById(saved.id)!;
+        expect(row.provenance).toBeUndefined();
+        expect(JSON.parse(row.metadata!)).toEqual({ sourceFingerprint: 'shared', source: 'memory-file' });
+        expect(JSON.stringify(row)).not.toContain(SECRET);
+        const feed = new PaginationHelper(manager as any);
+        const manual = feed.getObservations(0, 10, 'notes', 'claude').items;
+        expect(manual.map(item => item.id)).toEqual([saved.id]);
+        expect(manual[0].provenance).toBeUndefined();
+        expect(feed.getObservations(0, 10, 'notes', 'nested').items.map(item => item.id)).toEqual([nested.id]);
+        expect(saveMemory(manager as any, 'notes', input)).toMatchObject({ duplicate: true, id: saved.id });
+        expect(metadata.platformSource).toBe('nested');
+      } finally { store.close(); }
+    });
+  }
+
+  it('drops a rejected source without mutating caller metadata when redaction is off', () => {
+    enableRedaction(false);
+    const { manager, store } = fakeManager();
+    try {
+      const metadata = Object.freeze({ platformSource: 'nested', producer: 'older', extra: 'kept' });
+      const saved = saveMemory(manager as any, 'notes', {
+        text: 'unknown source', platformSource: 'unknown', source: 'alias', producer: 'unknown', metadata,
+      });
+      const row = store.getObservationById(saved.id)!;
+      expect(row.provenance).toBeUndefined();
+      const stored = JSON.parse(row.metadata!);
+      expect(stored.extra).toBe('kept');
+      expect(stored).not.toHaveProperty('platformSource');
+      expect(metadata.platformSource).toBe('nested');
+    } finally { store.close(); }
+  });
+
+  it('never copies secrets or redaction markers into model, agent or producer attribution', () => {
+    const { manager, store } = fakeManager();
+    try {
+      const saved = saveMemory(manager as any, 'notes', {
+        text: 'a note', source: 'Skydive', model: SECRET, agentId: SECRET,
+        metadata: { producer: SECRET, transport: SECRET, observedModel: SECRET, provider: 'example' },
+      });
+      const row = store.getObservationById(saved.id);
+      expect(JSON.stringify(row)).not.toContain(SECRET);
+      expect(row?.generated_by_model).toBeNull();
+      expect(row?.agent_id).toBeNull();
+      expect(row?.provenance).toEqual({ platformSource: 'skydive', provider: 'example' });
     } finally { store.close(); }
   });
 

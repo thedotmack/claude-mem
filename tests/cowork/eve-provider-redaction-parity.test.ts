@@ -110,6 +110,15 @@ const NESTED_PRIVACY_SAMPLES: Array<[string, string]> = [
   ['keep <private>drop</private x> too</private> keep', 'keep  keep'],
 ];
 
+// Tag names count in any case, as in tag-stripping.ts: [input, what is kept].
+const CASE_PRIVACY_SAMPLES: Array<[string, string]> = [
+  ['keep <PRIVATE>drop</PRIVATE> keep', 'keep  keep'],
+  ['keep <Private>drop</Private> keep', 'keep  keep'],
+  ['keep <PRIVATE>drop</private> keep', 'keep  keep'],
+  ['a<System-Reminder>drop</SYSTEM-REMINDER>b', 'ab'],
+  ['an unclosed <Private> region stays', 'an unclosed <Private> region stays'],
+];
+
 // One input per stripped form: each tag in the list, attributes, multiline
 // regions, the HTML-escaped <private> form, an unclosed region (left for the
 // server, in both copies), and plain text.
@@ -122,6 +131,7 @@ const PRIVACY_SAMPLES = [
   'escaped &lt;private&gt;drop&lt;/private&gt; and &LT;PRIVATE&GT;drop too&LT;/PRIVATE&GT; kept',
   '{"note":"<private>in json</private>","path":"a.ts"}',
   ...NESTED_PRIVACY_SAMPLES.map(([text]) => text),
+  ...CASE_PRIVACY_SAMPLES.map(([text]) => text),
   'an unclosed <private> region stays for the server',
   'plain text with <b>html</b> and src/a.ts stays as it is',
 ];
@@ -143,6 +153,13 @@ describe('eve provider privacy tag stripping matches the Cowork shim', () => {
   for (const [text, kept] of NESTED_PRIVACY_SAMPLES) {
     it(`strips the whole region: ${text.slice(0, 60)}`, () => {
       expect(cowork.stripPrivacyRegions(text)).toBe(kept);
+    });
+  }
+
+  for (const [text, kept] of CASE_PRIVACY_SAMPLES) {
+    it(`strips a tag name in any case, in both copies: ${text}`, () => {
+      expect(cowork.stripPrivacyRegions(text)).toBe(kept);
+      expect(eve.stripPrivacyRegions(text)).toBe(kept);
     });
   }
 

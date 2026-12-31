@@ -242,6 +242,18 @@ check('private region gone from session-init prompt', init2c?.body.payload.promp
 check('surrounding signal kept', in2c.includes('before') && in2c.includes('after'), in2c);
 const nested2c = String(received.find(r => r.body?.payload?.tool_use_id === 'tu_2c_nested')?.body.payload.tool_response || '');
 check('a private region holding another one is gone whole', !nested2c.includes('SECRET-REST') && nested2c.includes('ok') && nested2c.includes('done'), nested2c);
+// a tag name counts in any case, and an unclosed one stays, like its lowercase form
+for (const [label, text, kept] of [
+  ['uppercase', 'ok <PRIVATE>CASE-SECRET</PRIVATE> done', 'ok  done'],
+  ['capitalized', 'ok <Private>CASE-SECRET</Private> done', 'ok  done'],
+  ['mismatched-case', 'ok <PRIVATE>CASE-SECRET</private> done', 'ok  done'],
+  ['unclosed capitalized', 'explain how <Private> works', 'explain how <Private> works'],
+]) {
+  received = [];
+  await run('observation', { session_id: 's1', cwd: '/home/claude', tool_name: 'Bash', tool_use_id: 'tu_2c_case', tool_input: { command: 'ls' }, tool_response: text });
+  const case2c = received.find(r => r.body?.payload?.tool_use_id === 'tu_2c_case')?.body.payload.tool_response;
+  check(`${label} private tag: server receives "${kept}"`, case2c === kept, case2c);
+}
 
 // ---- 3. memory-tool feedback guard ----
 console.log('\n[3] skip guard');
@@ -493,6 +505,18 @@ const projOf = id => received.find(r => r.body?.payload?.tool_use_id === id)?.bo
 check('root cwd → cmem_work_root', projOf('tu_20') === 'cmem_work_root', projOf('tu_20'));
 check('project folder → cmem_work_<slug>', projOf('tu_21') === 'cmem_work_leads-dashboard', projOf('tu_21'));
 check('generic dir (/tmp) → cmem_work_root', projOf('tu_22') === 'cmem_work_root', projOf('tu_22'));
+// folders named in other scripts: hosted ingest takes only ASCII names, so a hash keeps them apart
+const folderProjects = {};
+for (const [i, folder] of ['Мой проект', '研究员', 'Клиент 2026', 'Налоги 2026', 'налоги 2026', 'Йод', 'Йод'.normalize('NFD'), 'José', '🤖🚀'].entries()) {
+  await run('observation', { session_id: 's3', cwd: '/home/claude/work/' + folder, tool_name: 'Bash', tool_use_id: `tu_name${i}` });
+  folderProjects[folder] = projOf(`tu_name${i}`);
+}
+const named = ['Мой проект', '研究员', 'Клиент 2026', 'Налоги 2026', 'Йод'].map(folder => folderProjects[folder]);
+check('folders named in other scripts get their own projects', new Set([...named, 'cmem_work_root']).size === 6, JSON.stringify(folderProjects));
+check('…with names hosted ingest accepts', named.every(p => /^cmem_work_[a-z0-9-]+$/.test(p)), JSON.stringify(named));
+check('…that keep their ASCII part readable', /^cmem_work_2026-[0-9a-f]{8}$/.test(folderProjects['Клиент 2026']), folderProjects['Клиент 2026']);
+check('…and do not depend on case or Unicode form', folderProjects['Налоги 2026'] === folderProjects['налоги 2026'] && folderProjects['Йод'] === folderProjects['Йод'.normalize('NFD')], JSON.stringify(folderProjects));
+check('accented Latin and emoji folders keep the project they have', folderProjects['José'] === 'cmem_work_jos' && folderProjects['🤖🚀'] === 'cmem_work_root', JSON.stringify(folderProjects));
 received = [];
 await run('observation', { session_id: 's3', cwd: '/home/claude', tool_name: 'Bash', tool_use_id: 'tu_23' }, { CMEM_PROJECT: 'my-explicit' });
 check('project is NOT a setting — env override ignored', received[0]?.body.project === 'cmem_work_root', received[0]?.body.project);
@@ -636,6 +660,8 @@ const q4 = await qOf('d12-nested', 'open &lt;private&gt;one &lt;private&gt;two&l
 check('nested private region dropped whole from the query', !q4.includes('SECRET-FIVE') && q4.includes('open') && q4.includes('close'), q4);
 const q5 = await qOf('d12-malformed', 'open <private>one</private x> SECRET-SIX</private> close');
 check('a malformed closing tag does not end a private region in the query', !q5.includes('SECRET-SIX') && q5.includes('open') && q5.includes('close'), q5);
+const q6 = await qOf('d12-case', 'fix login <System-Reminder>INJECTED</System-Reminder> now');
+check('a system tag in any case is dropped from the query', q6 === 'fix login now', q6);
 
 received = [];
 await run('session-init', { session_id: 'd9', cwd: '/home/user', prompt: wake('chan_3Prv', 'Priv', 'cmsg_P', 'ship &lt;private&gt;SECRET-FOUR&lt;/private&gt; it') }, DUET);

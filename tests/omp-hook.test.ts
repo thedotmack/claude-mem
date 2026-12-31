@@ -433,6 +433,25 @@ describe('OMP Claude Mem hook', () => {
     expect(responses).toEqual(['before  after', `${'a'.repeat(990)}tail`]);
   });
 
+  it.each([
+    ['uppercase', 'before <PRIVATE>SECRET</PRIVATE> after', 'before  after'],
+    ['capitalized', 'before <Private>SECRET</Private> after', 'before  after'],
+    ['mismatched-case', 'before <PRIVATE>SECRET</private> after', 'before  after'],
+    // Capping first severs the closer, and then the worker cannot strip the block either.
+    ['cap-straddling capitalized', `${'a'.repeat(990)}<Private>${'TOKEN'.repeat(10)}</Private>tail`, `${'a'.repeat(990)}tail`],
+    ['unclosed capitalized', 'explain how <Private> works', 'explain how <Private> works'],
+  ])('treats a private tag in a tool result like its lowercase form: %s', async (_label, content, kept) => {
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    await handlers.tool_result?.({ toolName: 'read', content }, { cwd: '/tmp/omp-private-case' });
+    await drainMicrotasks();
+
+    expect(requests.find(request => request.path === '/api/sessions/observations')?.body.tool_response).toBe(kept);
+  });
+
   it('bounds every worker request with a timeout that counts as a breaker failure (R5-7)', async () => {
     // Every request's timeout has already elapsed: fetch rejects with the
     // signal's reason, as it does for a hung worker. A request with no signal
@@ -1573,6 +1592,22 @@ describe('OMP Claude Mem hook', () => {
       await handlers.before_agent_start?.({ prompt: '  <private>my token is abc</private>  ' }, { cwd });
       await handlers.tool_result?.({ toolName: 'read', content: 'private turn' }, { cwd });
       await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'private reply' }] });
+      await handlers.session_shutdown?.();
+      await drainMicrotasks();
+
+      expect(requests).toEqual([]);
+    });
+
+    it('records nothing for a wholly private prompt whose tag is capitalized', async () => {
+      writeServerSettings();
+      const requests: CapturedRequest[] = [];
+      installServerCapture(requests);
+      const handlers = registerHook();
+      const cwd = '/work/acme';
+
+      await handlers.session_start?.();
+      await handlers.before_agent_start?.({ prompt: '<Private>my token is abc</Private>' }, { cwd });
+      await handlers.tool_result?.({ toolName: 'read', content: 'private turn' }, { cwd });
       await handlers.session_shutdown?.();
       await drainMicrotasks();
 

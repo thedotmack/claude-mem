@@ -45,6 +45,13 @@ describe('Find work', () => {
     assert.equal(findWork(waiting.then, MODEL).rules.some((rule) => rule.id === waiting.id), false, 'a suggestion or a rejected rule is not in use')
   })
 
+  it('does not scan the loaded work when Find opens or the query is cleared', () => {
+    const unread = new Proxy(MODEL, { get: (_, key) => assert.fail(`unexpected read of ${String(key)}`) })
+    for (const query of ['', ' \t\n', '\u00a0\u3000']) {
+      assert.deepEqual(findWork(query, unread), { areas: [], requests: [], rules: [] })
+    }
+  })
+
   it('counts every area\'s requests and keeps nothing a match did not earn; nothing typed finds nothing', () => {
     const empty = findWork('', MODEL)
     for (const group of FIND_RESULT_GROUPS) assert.deepEqual(empty[group], [], group)

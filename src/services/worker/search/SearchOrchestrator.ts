@@ -219,7 +219,10 @@ export class SearchOrchestrator {
     };
     const dateRange = options.dateRange ?? (!ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
       ? { start: Date.now() - this.defaultRecencyWindowMs } : undefined);
-    const observationFilters = { type: obsType, concepts, files, ...(hasToolError === true && { hasToolError: true }) };
+    const observationFilters = {
+      type: obsType, concepts, files, ...(hasToolError === true && { hasToolError: true }),
+      ...(options.excludeSuperseded === true && { excludeSuperseded: true }),
+    };
     // Only observations carry tool-error evidence.
     const kinds = SEARCH_CATEGORIES
       .filter(category => isCategoryRequested(searchType, category) && (category === 'observations' || !hasToolError))

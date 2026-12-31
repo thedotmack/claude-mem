@@ -47,7 +47,7 @@
  *   CLAUDE_MEM_HOOKS_MODULE_DISABLED (hooks-module-selection.ts) changed the
  *   installed hooks.json, or could not, sharing the one systemMessage the same way.
  *   CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED (tool-result-preview-hook-selection.ts)
- *   does the same for the opt-in Bash result preview hook.
+ *   and CLAUDE_MEM_PRE_TOOL_GUARD do the same for their opt-in hooks.
  * - Never exits non-zero. Diagnostics go to stderr, which for an exit-0 hook
  *   "goes to the debug log only, never the transcript" (same page).
  * - Fast when current: one `claude-mem --version` spawn plus the POSIX rc-file
@@ -68,8 +68,8 @@
  *   auto-update state file's reader, and the skill selection
  *   (skill-selection.ts, with runtime-skills.ts, settings-document-shape.ts
  *   and atomic-json.ts) with the hooks module selection
- *   (hooks-module-selection.ts) and the Bash result preview selection
- *   (tool-result-preview-hook-selection.ts), never the worker.
+ *   (hooks-module-selection.ts), Bash result preview and edit memory guard
+ *   selections, never the worker.
  */
 import { applyConfiguredSkillSelection, skillSelectionFailureMessage } from '../shared/skill-selection.js';
 import {
@@ -77,6 +77,7 @@ import {
   HOOKS_MODULE_SELECTION_RESTART_NOTICE,
   hooksModuleSelectionFailureMessage,
 } from '../shared/hooks-module-selection.js';
+import { applyConfiguredPreToolGuardHookSelection } from '../shared/pre-tool-guard-hook-selection.js';
 import { applyConfiguredToolResultPreviewHookSelection } from '../shared/tool-result-preview-hook-selection.js';
 import {
   applyConfiguredHooksLauncherSelection,
@@ -380,6 +381,15 @@ try {
   toolResultPreviewNotice = `claude-mem: could not apply the Bash result preview setting: ${error instanceof Error ? error.message : String(error)}`;
 }
 
+let preToolGuardNotice: string | null = null;
+try {
+  if (process.env.CLAUDE_PLUGIN_ROOT && applyConfiguredPreToolGuardHookSelection(process.env.CLAUDE_PLUGIN_ROOT)) {
+    preToolGuardNotice = 'claude-mem: edit memory guard setting updated. Restart Claude Code to apply it.';
+  }
+} catch (error) {
+  preToolGuardNotice = `claude-mem: could not apply the edit memory guard setting: ${error instanceof Error ? error.message : String(error)}`;
+}
+
 // A marketplace update also brings back the compiled-launcher hook entries.
 // Keep the installed hooks on the mode this machine can run; the fallback
 // marker is written when a Windows app-control policy refused the probe.
@@ -417,6 +427,6 @@ try {
 }
 if (failure !== null) writeStderrLine(failure.reason);
 const systemMessage = autoUpdateNotice ?? (failure === null ? null : launcherFailureMessage(failure));
-const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice, toolResultPreviewNotice, launcherSelectionNotice].filter(Boolean);
+const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice, toolResultPreviewNotice, preToolGuardNotice, launcherSelectionNotice].filter(Boolean);
 if (notices.length) printUserVisibleSystemMessage(notices.join('\n'));
 process.exit(0);

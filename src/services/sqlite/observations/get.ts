@@ -1,16 +1,27 @@
 
+import { CONCEPT_ARRAY_JSON_SQL } from '../concept-array-sql.js';
+import { hasSupersededByColumn } from './supersede.js';
 import { Database } from 'bun:sqlite';
 import { projectReadKeys, projectScopeSql } from '../project-read-keys.js';
 import { asMs } from '../../telemetry/common.js';
 import { branchScopeSql, type BranchScope } from '../../git/branch-visibility.js';
 import type { ObservationRecord } from '../../../types/database.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../../shared/platform-source.js';
+import { projectObservationProvenance } from '../../../shared/observation-provenance.js';
 import { logger } from '../../../utils/logger.js';
+
+/** Project only supported labels. A manual session's legacy routing default is not evidence of its source. */
+export function withObservationAttribution<T extends { platform_source?: string }>(row: T) {
+  const labels = projectObservationProvenance(row);
+  const { platform_source, ...rest } = row;
+  const source = labels.provenance?.platformSource;
+  return { ...rest, ...(source && { platform_source: source }), ...labels };
+}
 
 export function getObservationsByFilePath(
   db: Database,
   filePath: string | string[],
-  options?: { projects?: string[]; limit?: number; platformSource?: string; branchScope?: BranchScope | null }
+  options?: { projects?: string[]; limit?: number; platformSource?: string; branchScope?: BranchScope | null; activeGuardOnly?: boolean }
 ): ObservationRecord[] {
   const rawLimit = options?.limit;
   const limit = Number.isInteger(rawLimit) && (rawLimit as number) > 0
@@ -71,24 +82,36 @@ export function getObservationsByFilePath(
   if (branchFilter) params.push(...branchFilter.params);
   params.push(limit);
 
+  // Filter before ranking, so a busy file's ordinary history cannot hide a constraint.
+  // Keep the path index on the outside of the guard join. Otherwise SQLite
+  // can evaluate json_each for every observation in the project first.
+  const join = options?.activeGuardOnly ? 'CROSS JOIN' : 'JOIN';
+  const supersededFilter = hasSupersededByColumn(db) ? 'AND o.superseded_by IS NULL' : '';
+  const guardClause = options?.activeGuardOnly ? `
+    AND (o.type IN ('decision', 'security_alert', 'security_note')
+      OR EXISTS (SELECT 1 FROM json_each(${CONCEPT_ARRAY_JSON_SQL})
+                 WHERE type = 'text' AND value IN ('gotcha', 'trade-off')))` : '';
+
   // Several path aliases can match the same observation. Deduplicate and
   // rank just IDs and timestamps, then load bodies for the selected rows.
   const stmt = db.prepare(`
     WITH recent AS (
-      SELECT DISTINCT o.id, ${asMs('o.created_at_epoch')} AS created_ms
+      SELECT DISTINCT o.id, ${asMs('o.created_at_epoch')} AS created_ms, s.platform_source
       FROM observation_files f
-      JOIN observations o ON o.id = f.observation_id
+      ${join} observations o ON o.id = f.observation_id
       LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
       WHERE f.path IN (${pathPlaceholders})
+      ${supersededFilter}
+      ${guardClause}
       ${projectClause}
       ${platformClause}
       ${branchFilter ? `AND ${branchFilter.sql}` : ''}
       ORDER BY created_ms DESC, o.id DESC
       LIMIT ?
     )
-    SELECT o.* FROM recent JOIN observations o ON o.id = recent.id
+    SELECT o.*, recent.platform_source FROM recent JOIN observations o ON o.id = recent.id
     ORDER BY recent.created_ms DESC, recent.id DESC
   `);
 
-  return stmt.all(...params) as ObservationRecord[];
+  return (stmt.all(...params) as ObservationRecord[]).map(withObservationAttribution);
 }

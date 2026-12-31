@@ -1,0 +1,10 @@
+{
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "rootDir": "..",
+    "types": []
+  },
+  "include": ["./**/*", "../memory-search-contract.ts"],
+  "exclude": []
+}

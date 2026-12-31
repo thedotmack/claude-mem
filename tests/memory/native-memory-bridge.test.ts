@@ -136,6 +136,24 @@ describe('memory folder watcher', () => {
     }
   });
 
+  it('leaves <private> blocks out of a note, and skips a note that holds nothing else', () => {
+    const root = temp();
+    const saved: SaveMemoryInput[] = [];
+    const watcher = new MemoryFileWatcher([{ path: root, project: 'p' }], note => saved.push(note), 10);
+    const client = path.join(root, 'client.md');
+    writeFileSync(client, '# Client\n\nUse the blue cluster.\n\n<private>\nThe client is Acme.\n</private>\n');
+    writeFileSync(path.join(root, 'secret.md'), '<private>The client is Acme.</private>\n');
+    watcher.scan(0);
+    watcher.scan(11);
+    expect(saved.map(note => note.text)).toEqual(['# Client\n\nUse the blue cluster.']);
+    // Only the private words changed, so there is nothing new to keep.
+    writeFileSync(client, '# Client\n\nUse the blue cluster.\n\n<private>\nThe client is Globex.\n</private>\n');
+    watcher.scan(20);
+    watcher.scan(31);
+    expect(saved).toHaveLength(1);
+    watcher.stop();
+  });
+
   it('debounces bursts, captures atomic writes and new files, and ignores source-only instruction blocks', () => {
     const root = temp();
     const saved: SaveMemoryInput[] = [];

@@ -173,6 +173,7 @@ import type { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
 import { epochMs } from '../../shared/epoch-ms.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
+import { projectObservationProvenance } from '../../shared/observation-provenance.js';
 import { replaceObservationFileIndex } from '../sqlite/observations/files.js';
 import { hasTranscriptArchive } from '../sqlite/transcript-archive.js';
 import { asMs } from '../telemetry/common.js';
@@ -1523,12 +1524,15 @@ export class SyncApply {
     }
     const createdAt = fieldString(op, body, 'created_at') ?? isoFromEpoch(createdAtEpoch);
 
+    // Observation-only saves have no prompt to establish the platform of a new replica session.
+    // Leave existing session identities alone, including sessions owned by a local client.
+    const platformSource = projectObservationProvenance({ metadata: body.metadata }).provenance?.platformSource;
     const existing = nativeId === undefined
       ? this.findByOrigin('observations', op.origin_device, op.origin_id)
       : this.findNativeRow('observations', nativeId);
     if (existing) {
       if (compareCanonicalDecimals(op.rev, existing.sync_rev) <= 0) return 'stale';
-      this.ensureSessionForMemoryId(memorySessionId, project, createdAtEpoch); // FK holds even if the body re-homed the row
+      this.ensureSessionForMemoryId(memorySessionId, project, createdAtEpoch, undefined, platformSource); // FK holds even if the body re-homed the row
       this.db.prepare(`
         UPDATE observations SET
           memory_session_id = ?, project = ?, text = ?, type = ?, title = ?, subtitle = ?,
@@ -1553,7 +1557,7 @@ export class SyncApply {
       return 'applied';
     }
 
-    this.ensureSessionForMemoryId(memorySessionId, project, createdAtEpoch);
+    this.ensureSessionForMemoryId(memorySessionId, project, createdAtEpoch, undefined, platformSource);
     // synced_at is pre-stamped (NEVER NULL on an applied row) — the push
     // drain's WHERE synced_at IS NULL structurally cannot re-push this row.
     // ON CONFLICT on the content-hash identity (migration v29): identical

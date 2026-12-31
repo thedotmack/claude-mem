@@ -239,6 +239,29 @@ describe('SearchManager.timeline() anchor dispatch', () => {
     expect(text).not.toContain('CLAUDE_LEAK_SUMMARY');
     expect(text).not.toContain('CLAUDE_LEAK_PROMPT');
   });
+
+  it.each([
+    ['a narrative and facts', 'The check compared milliseconds with seconds, so every token looked valid.'],
+    ['facts only', null],
+  ])('(h) shows the token estimate that search shows for a note with %s', async (_label, narrative) => {
+    const { id } = store.storeObservation(MEMORY_SESSION_ID, PROJECT, {
+      type: 'bugfix',
+      title: 'Token expiry compared in the wrong unit',
+      subtitle: 'Expired sessions are refused again',
+      facts: ['Expiry is stored in milliseconds', 'Date.now() / 1000 was compared with it'],
+      narrative,
+      concepts: [],
+      files_read: [],
+      files_modified: ['src/auth/refresh.ts'],
+    });
+    const lastCell = (text: string) => text.split('\n').find(line => line.startsWith(`| #${id} |`))?.split(' | ').at(-1);
+
+    const found = await manager.search({ query: 'wrong unit', project: PROJECT, type: 'observations' });
+    const timeline = await manager.timeline({ anchor: id, depth_before: 0, depth_after: 0 });
+
+    expect(lastCell(found.content[0].text)).toMatch(/^~[1-9]\d* \|$/);
+    expect(lastCell(timeline.content[0].text)).toBe(lastCell(found.content[0].text));
+  });
 });
 
 // storeObservations() stamps a turn's observations and its summary with one epoch, so an

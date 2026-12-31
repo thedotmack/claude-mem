@@ -40,8 +40,10 @@ import {
 } from '../../../../shared/semantic-context.js';
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
 import { observationsForInjection } from '../../../context/ManualMemory.js';
-import { drexClientFromSettings } from '../../../work-view/request-judge.mjs';
-import { retrieveWithDrex, universeCapsHit, UNIVERSE_OBSERVATIONS, UNIVERSE_SESSIONS } from '../../drex-memory-retrieval.js';
+import { decisionProviderFromSettings, normalizeDecisionProviderName } from '../../../decision/DecisionProvider.js';
+import { rerankObservations } from '../../../decision/reranker.js';
+import { retrieveWithDecisionProvider, universeCapsHit, UNIVERSE_OBSERVATIONS, UNIVERSE_SESSIONS } from '../../decision-memory-retrieval.js';
+import { DREX_OBSERVATION_QUESTION, DREX_SESSION_QUESTION } from '../../drex-memory-retrieval.js';
 import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
 import { platformModeId } from '../../session/session-mode.js';
@@ -112,7 +114,7 @@ import { isWelcomeHintEnabled } from '../../../../shared/welcome-hint-setting.js
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { RUNTIME_SKILLS } from '../../../../shared/runtime-skills.js';
 import { getViewerBaseUrl } from '../../../../shared/worker-utils.js';
-import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
+import { DATA_DIR, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { readObserverHealth } from '../../../../shared/observer-health.js';
 import { replayObserver } from '../../../history-import/observer-replay.js';
 import type { ConversationObserverCall } from '../../conversation-observation.js';
@@ -542,7 +544,10 @@ export class SearchRoutes extends BaseRouteHandler {
       res.json(await this.searchManager.search(args, searchTelemetry, { viewer }));
       return;
     }
-    const result = await this.searchManager.search(args, searchTelemetry);
+    const rerank = this.searchRerank(req, args);
+    const result = rerank
+      ? await this.searchManager.search(args, searchTelemetry, { rerank })
+      : await this.searchManager.search(args, searchTelemetry);
     const { state, indexed, total } = await this.searchManager.getMeaningSearchStatus();
     const meaningSearch = { state, indexed, total };
     const notice = meaningSearchResultNotice(meaningSearch, result.keywordFallback === true);
@@ -1352,10 +1357,11 @@ export class SearchRoutes extends BaseRouteHandler {
       ...(isForeignBrowserRead(req) ? {} : branchHeadBody(parseBranchHead(req.body?.headRepo, req.body?.headBranch, req.body?.headSha))),
     };
     const observationFilters = {
+      excludeSuperseded: true,
       ...(observationTypes ? { obs_type: observationTypes } : {}),
       ...(observationConcepts ? { concepts: observationConcepts } : {}),
     };
-    const drex = this.semanticDrexClient(settings);
+    const decision = this.semanticDecisionProvider(settings);
 
     // Nobody asked for these rows, so an old match stays out of the prompt:
     // both legs keep the recency window (#6539).
@@ -1382,8 +1388,8 @@ export class SearchRoutes extends BaseRouteHandler {
     // under the same vector deadline.
     let observations: ObservationSearchResult[];
     try {
-      // Drex reads as many candidates as it was measured with.
-      let candidateLimit = drex ? SEMANTIC_CONTEXT_MAX_LIMIT : searchLimit;
+      // A decision model reads as many candidates as Drex was measured with.
+      let candidateLimit = decision ? SEMANTIC_CONTEXT_MAX_LIMIT : searchLimit;
       let candidates = (await search(candidateLimit))?.observations ?? [];
       observations = observationsForInjection(candidates);
       while (observations.length < searchLimit && candidates.length >= candidateLimit
@@ -1406,8 +1412,8 @@ export class SearchRoutes extends BaseRouteHandler {
       return;
     }
 
-    if (drex) {
-      // The rows Drex reads come from the same scope and filters as search, so
+    if (decision) {
+      // The rows the model reads come from the same scope and filters as search, so
       // it can only pick what search could have injected. Any failure, the
       // budget running out included, keeps search's own order.
       const deadline = receivedAt + (req.body.budgetMs ?? DREX_RETRIEVAL_DEFAULT_BUDGET_MS) - SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS;
@@ -1426,25 +1432,27 @@ export class SearchRoutes extends BaseRouteHandler {
         ]);
         const capsHit = universeCapsHit(universe?.observations?.length ?? 0, sessions?.sessions?.length ?? 0);
         if (capsHit.length) {
-          logger.info('HTTP', 'Drex memory retrieval read only the newest rows in scope; older ones were not read', { project, capsHit });
+          logger.info('HTTP', 'Decision memory retrieval read only the newest rows in scope; older ones were not read', { project, capsHit });
         }
-        const retrieved = await retrieveWithDrex({
+        const retrieved = await retrieveWithDecisionProvider({
           prompt: query,
           candidates: observations,
           universe: observationsForInjection<ObservationSearchResult>(universe?.observations ?? []),
           summaries: (sessions?.sessions ?? []) as SessionSummarySearchResult[],
-          client: drex,
+          ...decision,
+          minScore: Number(process.env.CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE ?? settings.CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE) || 0,
           signal: controller.signal,
         });
-        logger.debug('HTTP', 'Drex memory retrieval', {
-          project, sessionsScored: retrieved.sessionsScored, observationsScored: retrieved.observationsScored, ms: Date.now() - receivedAt,
+        logger.debug('HTTP', 'Decision memory retrieval', {
+          project, provider: decision.provider.name, sessionsScored: retrieved.sessionsScored,
+          observationsScored: retrieved.observationsScored, filteredOut: retrieved.filteredOut, ms: Date.now() - receivedAt,
         });
         observations = retrieved.observations;
       } catch (error) {
         const normalizedError = error instanceof Error ? error : new Error(String(error));
-        logger.warn('HTTP', 'Drex memory retrieval failed; injecting search results', { project }, normalizedError);
+        logger.warn('HTTP', 'Decision memory retrieval failed; injecting search results', { project }, normalizedError);
       } finally {
-        // Retrieval is over either way: cancel any Drex call still running.
+        // Retrieval is over either way: cancel any model call still running.
         controller.abort();
         clearTimeout(timer);
       }
@@ -1508,18 +1516,39 @@ export class SearchRoutes extends BaseRouteHandler {
     res.json({ context, count, ...(scoreHits !== undefined ? { hits: scoreHits } : {}) });
   });
 
-  /** Drex for per-prompt retrieval when CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL is `drex` and a key is set, else null: search. */
-  private semanticDrexClient(settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>) {
-    const setting = (key: 'CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL' | 'CLAUDE_MEM_DREX_API_KEY' | 'CLAUDE_MEM_DREX_MODEL' | 'CLAUDE_MEM_DREX_BASE_URL') =>
-      process.env[key] ?? settings[key];
-    if (String(setting('CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL') ?? '').trim().toLowerCase() !== 'drex') return null;
-    const client = drexClientFromSettings({
-      CLAUDE_MEM_DREX_API_KEY: setting('CLAUDE_MEM_DREX_API_KEY'),
-      CLAUDE_MEM_DREX_MODEL: setting('CLAUDE_MEM_DREX_MODEL'),
-      CLAUDE_MEM_DREX_BASE_URL: setting('CLAUDE_MEM_DREX_BASE_URL'),
-    });
-    if (!client) logger.debug('HTTP', 'Drex memory retrieval is selected without CLAUDE_MEM_DREX_API_KEY; using search');
-    return client;
+  /**
+   * The decision model for per-prompt retrieval when CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL names one (`decision`,
+   * or a provider) and it is configured, else null: search. `drex` keeps its measured question wording.
+   */
+  private semanticDecisionProvider(settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>) {
+    const current = SearchRoutes.withEnv(settings);
+    const selector = String(current.CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL ?? '').trim().toLowerCase();
+    if (selector !== 'decision' && !normalizeDecisionProviderName(selector)) return null;
+    try {
+      const provider = decisionProviderFromSettings(current, { selector });
+      if (!provider) return null;
+      return {
+        provider,
+        ...(selector === 'drex' ? { sessionQuestion: DREX_SESSION_QUESTION, observationQuestion: DREX_OBSERVATION_QUESTION } : {}),
+      };
+    } catch (error) {
+      logger.warn('HTTP', 'The decision provider is misconfigured; using search', {}, error instanceof Error ? error : new Error(String(error)));
+      return null;
+    }
+  }
+
+  /** The reranker for an explicit search, when the owner opted in. Transcript searches are left alone. */
+  private searchRerank(req: Request, args: Record<string, any>) {
+    const settings = SearchRoutes.withEnv(this.getCachedSettings());
+    const { query } = args;
+    // Another browser page must not spend the owner's model calls.
+    if (settings.CLAUDE_MEM_SEARCH_RERANK_ENABLED !== 'true' || typeof query !== 'string' || !query.trim()
+      || args.includeTranscripts === 'true' || args.format === 'export' || isForeignBrowserRead(req)) return undefined;
+    return (rows: ObservationSearchResult[]) => rerankObservations(rows, query, { dataDir: DATA_DIR, settings });
+  }
+
+  private static withEnv(settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>) {
+    return Object.fromEntries(Object.entries(settings).map(([key, value]) => [key, process.env[key] ?? value])) as typeof settings;
   }
 
   private rulesInjectMode() {

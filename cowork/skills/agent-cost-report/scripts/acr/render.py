@@ -394,6 +394,11 @@ def _unmeasured(li):
     return not li.get("has_transcript") and li.get("cost_extrapolated") is None
 
 
+def _prices(p):
+    text = "/".join(str(p.get(k)) for k in ("input", "output", "cache_read", "cache_write", "cache_write_1h"))
+    return text + "".join(f"; over {t['min_prompt_tokens']:,} prompt tokens: {_prices(t)}" for t in p.get("long_prompt", ()))
+
+
 def _li_money(li):
     return "unmeasured" if _unmeasured(li) else usd2(li["attributed_usd"])
 
@@ -458,7 +463,7 @@ def details(d, open_):
         ("Grok Bot usage", "unavailable (Cursor exposes seat usage only on the plan screen) · sources checked: " + esc(", ".join((s.get("grok_bot_usage") or {}).get("checked_sources") or []))), ("pricing", f'{esc(d["pricing"].get("source") or "")} fetched {esc(d["pricing"].get("fetched") or "")} · 1h rule: {esc(d["pricing"].get("rule_1h") or "")}')]))
     out.append("<h4>Models</h4>" + _table(["source", "model", "calls", "input", "output", "cache write 5m", "cache write 1h", "cache read", "est. $", "$/MTok in/out/read/write/write1h"],
                                        [(esc(m["source"]), esc(m["model"]), m["calls"], f'{m["input"]:,}', f'{m["output"]:,}', f'{m["cache_write_5m"]:,}', f'{m["cache_write_1h"]:,}', f'{m["cache_read"]:,}', usd2(m["agent_estimated_usd"]),
-                                         esc("/".join(str(m["prices_usd_per_mtok"].get(k)) for k in ("input", "output", "cache_read", "cache_write", "cache_write_1h")) if m.get("prices_usd_per_mtok") else "unpriced")) for m in d["by_model"]]))
+                                         esc(_prices(m["prices_usd_per_mtok"]) if m.get("prices_usd_per_mtok") else "unpriced")) for m in d["by_model"]]))
     out.append("<h4>Failure accounting</h4>" + (_table(["failure type", "sessions", "attributed", "wasted", "recovery", "items"], [(esc(f["failure_type"]), f["sessions"], usd2(f["attributed_usd"]), usd2(f["wasted_usd"]), usd2(f["recovery_usd"]), esc(", ".join(f["work_item_ids"][:12]))) for f in d.get("failure_economics") or []]) if d.get("failure_economics") else '<div class="muted">none</div>'))
     out.append("<h4>Line items</h4>" + _table(["id", "title", "status", "category", "label", "attributed", "basis", "wasted", "tokens in/out/cw5/cw1h/read", "model", "device", "sessions", "evidence ids"],
                                            [(esc(li["work_item_id"]), esc(li["title"][:70]), esc(li["status"]), esc(li["category"]), esc(li["label_source"]), _li_money(li), _li_basis(li), usd2(li["wasted_cost"]),

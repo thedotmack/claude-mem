@@ -38,11 +38,13 @@ import { buildTelegramWrapupPrompt, type TelegramWrapupFormatterInput } from '..
 import type { ConversationObserverInput, ConversationObserverReply } from './conversation-observation.js';
 import { freezeResponseMedia, type PreparedTurnMedia, type TurnImageRequest } from '../media/inference.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
-import { extendObservationPrompt } from './observation-batch.js';
+import { canTriageClaim, shouldSummarizeObservation } from './write-triage-model.js';
+import { extendObservationPrompt, queuedObservationFields } from './observation-batch.js';
 
 import {
   processAgentResponse,
   settleProviderOutputFailure,
+  confirmWithoutStorage,
   snapshotResponseContext,
   takeObserverSchemaReminder,
   isAbortError,
@@ -403,7 +405,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       new PaidSendBudget(0, 1),
       label,
     );
-    return { text: result.content ?? '', model, ...(reported ? { usage: reported } : {}) };
+    return { text: result.content ?? '', model: result.servedModel, provider, ...(reported ? { usage: reported } : {}) };
   }
 
   /** Estimate token count for a single message body. */
@@ -708,6 +710,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
   /** Providers may extend an observation request with immediately available work. */
   protected observationTurnPrompt(session: ActiveSession, first: PendingMessageWithId, prompt: ObservationPromptParts): string {
     const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     return extendObservationPrompt(first, {
       count: this.observationBatchSize(),
       // The first event keeps its normal condensation/rendering path: the
@@ -719,8 +722,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       render: candidate => buildObservationPrompt({
         id: candidate._persistentId,
         tool_name: candidate.tool_name!,
-        tool_input: JSON.stringify(candidate.tool_input),
-        tool_output: JSON.stringify(candidate.tool_response),
+        ...queuedObservationFields(candidate, fieldMaxChars, settings.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false'),
         created_at_epoch: candidate._originalTimestamp,
         cwd: candidate.cwd,
       }, fieldMaxChars),
@@ -795,6 +797,22 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       project: message.captureProject ?? session.project,
       promptNumber: message.prompt_number ?? session.lastPromptNumber,
     };
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const sanitize = settings.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false';
+    // Decide only the current claim. A later edit must never share its skip receipt.
+    if (settings.CLAUDE_MEM_WRITE_TRIAGE_MODEL === 'true' && canTriageClaim(session, message._persistentId)) {
+      const { signal } = session.abortController;
+      const triage = await shouldSummarizeObservation({
+        ...message, isTransientRecovery: session.isTransientRecovery, fixedPaidSendBudget: session.fixedPaidSendBudget,
+      }, settings, undefined, signal);
+      if (await this.stopIfCaptureDisabled(session)) return false;
+      if (triage.decision === 'abort' || signal.aborted || !canTriageClaim(session, message._persistentId)) return false;
+      if (triage.decision === 'skip') {
+        await confirmWithoutStorage(session, responseContext, this.dbManager, this.sessionManager, worker);
+        this.sessionManager.recordTriageModelSkipped();
+        return true;
+      }
+    }
     const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
     const optimized = await optimizeObservationFields(
       { toolInput: message.tool_input, toolOutput: message.tool_response },
@@ -808,6 +826,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       session.observerContextWindowTokens,
       () => this.fieldCompressionMaxOutputTokens(),
       () => !this.preferBoundedFields(session) && resolveFieldCondenseEnabled(),
+      sanitize,
     );
     // A cancelled field pass falls back to its raw value. Its ended session
     // must not turn that fallback into another paid observation request.
@@ -882,7 +901,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       session.lastFinishReason = obsResponse.finishReason ?? null;
       await processAgentResponse(
         obsResponse.content || '', session, this.dbManager, this.sessionManager,
-        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, obsResponse.servedModel ?? config.model, responseContext
+        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, obsResponse.servedModel, responseContext
       );
     } else {
       logger.warn('SDK', `Empty ${this.providerName} observation response, leaving queue intact`, {
@@ -968,7 +987,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       session.lastFinishReason = summaryResponse.finishReason ?? null;
       await processAgentResponse(
         summaryResponse.content || '', session, this.dbManager, this.sessionManager,
-        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, summaryResponse.servedModel ?? summaryConfig.model, responseContext
+        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, summaryResponse.servedModel, responseContext
       );
     } else {
       logger.warn('SDK', `Empty ${this.providerName} summary response, leaving queue intact`, {

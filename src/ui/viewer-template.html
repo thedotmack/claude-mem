@@ -1540,6 +1540,9 @@
     .mem-toolbar .project-picker-trigger { width: auto; max-width: 280px; height: auto; font-size: 15px; text-align: left; }
     .mem-toolbar .project-picker--filtered .project-picker-trigger, .mem-types-trigger--chosen { border-color: var(--color-accent-primary); color: var(--color-accent-primary); }
     .mem-find-note { margin: -6px 0 18px; }
+    .mem-subject { margin: -6px 0 18px; }
+    .mem-subject .mem-btn { max-width: 100%; background: var(--color-tone-green-bg); box-shadow: none; }
+    .mem-subject .mem-btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .mem-ending { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 20px 0; color: var(--color-text-secondary); font-size: 14px; }
     .mem-ending--failed { align-items: flex-start; justify-content: flex-start; margin-top: 16px; padding: 16px 18px; border: 1px solid var(--color-border-primary); border-radius: 14px; background: var(--color-bg-card); color: var(--color-text-primary); }
     .mem-ending--failed > svg { flex: none; margin-top: 3px; color: var(--color-log-warn); }
@@ -1632,11 +1635,15 @@
     .mem-meaning-search, .mem-search-message { margin: 0; padding: 14px 0; }
     .mem-search-message[role="alert"] { color: var(--color-text-primary); }
     .mem-search-actions { padding: 16px 0; }
+    .mem-search-order { display: flex; justify-content: flex-end; gap: 4px; margin: -8px 0 6px; }
+    .mem-search-order-choice { min-height: 44px; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--color-text-secondary); font: inherit; font-size: 14px; cursor: pointer; }
+    .mem-search-order-choice:hover { background: var(--color-bg-control-hover); color: var(--color-text-primary); }
+    .mem-search-order-choice[aria-pressed="true"] { color: var(--color-accent-primary); font-weight: 620; text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 2px; }
     .mem-search-actions button[aria-disabled="true"] { color: var(--color-text-secondary); cursor: wait; }
     .mem-search-results .mem-time { overflow-wrap: anywhere; }
     .mem-search-results .mem-time span { display: block; }
     .mem-search-excerpt { display: block; margin-block-start: 6px; color: var(--color-text-secondary); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
-    .mem-search-results mark { color: var(--color-tone-green); background: var(--color-tone-green-bg); border-radius: 2px; }
+    .mem-record-row mark { color: var(--color-tone-green); background: var(--color-tone-green-bg); border-radius: 2px; }
     @media (max-width: 767px) {
       .mem-search-dates { position: static; }
       .mem-search-dates > summary { min-width: 44px; padding-inline: 10px; }
@@ -1695,6 +1702,8 @@
     .mem-record-chips li { padding: 2px 8px; border: 1px solid var(--color-border-primary); border-radius: 4px; color: var(--color-text-secondary); font-size: 13px; }
     .mem-record-files { margin: 0 0 4px; color: var(--color-text-secondary); font-family: var(--font-terminal); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
     .mem-record-files-label { color: var(--color-text-primary); }
+    .mem-subject-link { min-height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--color-accent-primary); font: inherit; text-align: start; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; cursor: pointer; }
+    .mem-subject-link:hover { background: var(--color-tone-green-bg); }
     .mem-record-repeats { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
     .mem-record-repeats li { display: grid; gap: 2px; }
     .mem-record-repeat-text { color: var(--color-text-primary); font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1807,7 +1816,7 @@
     @media (pointer: coarse), (max-width: 767px) { .mem-session-lead .short-time { min-height: 44px; } }
     .mem-session-utility { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 0 0 34px; color: var(--color-text-secondary); font-size: 14px; }
     .mem-session-project { color: var(--color-text-secondary); font-size: 13px; }
-    .mem-session-utility .mem-session-copy { font-size: 14px; }
+    .mem-session-utility .mem-session-copy, .mem-session-utility .mem-session-save { font-size: 14px; }
     .mem-session-utility .copy-button svg { width: 18px; height: 18px; }
 
     @media (max-width: 767px) {

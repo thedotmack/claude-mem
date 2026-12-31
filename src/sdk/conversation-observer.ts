@@ -10,7 +10,7 @@ import { parseAgentXml, type ParsedObservation } from './parser.js';
 /**
  * TITANS: the conversation observer. The main observer records what was done
  * (tool calls); this one reads one turn's words, the user's prompt and the
- * assistant's reply, for what was said: corrections, commitments, frustration,
+ * assistant's reply, for what was said: approvals, corrections, commitments, frustration,
  * and claims made without evidence. One request per turn, nothing persisted
  * or replayed (worker/conversation-observation.ts runs it).
  */
@@ -72,6 +72,7 @@ Put the claim itself in <facts> and what in this exchange shows it is unsupporte
 Tag each observation with at least one concept from this list, so later sessions can find it: ${conceptIds.join(', ')}.
 
 Record significant moments only and skip routine exchanges. Most exchanges have none: then reply with ${explicitSkip ? 'exactly <skip/>' : 'nothing at all'}.
+Always log each direct grant separately with "Approval" first in the title. Facts include scope, approving agent or person, time with zone, stated reason and source. Mark gaps unknown. Exclude secrets, requests, denials, examples and hearsay. Never reuse a grant.
 ${language}
 
 ${explicitSkip ? 'Otherwise reply with one' : 'Reply only with zero'} or more of these blocks; any other text is discarded:

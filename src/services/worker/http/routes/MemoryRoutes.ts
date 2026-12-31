@@ -13,11 +13,22 @@ import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { jsonTextBytes, noteTextMaxBytes, PROJECT_MAX_UTF8_BYTES } from '../../../../shared/setup-note-limits.js';
 import type { MemorySaveRefusalReason } from '../../../../shared/memory-save-refusal.js';
+import { observationLabel, observationModelLabel } from '../../../../shared/observation-provenance.js';
 
+const optionalLabel = z.string().trim().refine(value => !!observationLabel(value), 'Expected a known identifier of up to 200 characters').optional();
 const saveMemorySchema = z.object({
   text: z.string().trim().min(1),
   title: z.string().optional(),
   project: z.string().optional(),
+  platformSource: optionalLabel,
+  source: optionalLabel,
+  model: z.string().trim().refine(value => !!observationModelLabel(value), 'Expected a known model identifier').optional(),
+  provider: optionalLabel,
+  producer: optionalLabel,
+  transport: optionalLabel,
+  observedModel: optionalLabel,
+  agentType: optionalLabel,
+  agentId: optionalLabel,
   metadata: z.record(z.string(), z.unknown()).optional(),
   cwd: z.string().optional(),
 }).strict();
@@ -103,7 +114,7 @@ export class MemoryRoutes extends BaseRouteHandler {
         return;
       }
     }
-    const result = saveMemory(this.dbManager, this.defaultProject, input);
+    const result = saveMemory(this.dbManager, this.defaultProject, input, checkout ? { projectRoot: checkout } : undefined);
     logger.debug('HTTP', 'Explicit memory request completed', { id: result.id });
     res.json(result);
   });

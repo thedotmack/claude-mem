@@ -292,6 +292,30 @@ describe('checkout and file selection', () => {
     expect(selectMatchingRules([ui], 'edit ui/a.tsx', { ...options, cwd: '/repo/src' })).toHaveLength(1);
   });
 
+  it('pairs corner quotes around paths with spaces and separates fullwidth punctuation', () => {
+    for (const prompt of ['「docs/user guide.md」を確認', '請更新『docs/user guide.md』', '｢docs/user guide.md｣を開く']) {
+      expect(ruleFiles(prompt, options), prompt).toEqual(['docs/user guide.md']);
+    }
+    expect(ids('「src/ui/card.tsx」と『docs/user guide.md』を修正').sort()).toEqual(['docs', 'ui']);
+    expect(ids('請修正（src/ui/card.tsx:12）和【docs/guide.md】').sort()).toEqual(['docs', 'ui']);
+    expect(ids('The error says “找不到「src/ui/card.tsx」”')).toEqual(['ui']);
+    expect(ids('報告『Cannot find 「src/ui/card.tsx」』')).toEqual(['ui']);
+    expect(ruleFiles('docs/a.md and 【src/ui/card.tsx】', options)).toEqual(['docs/a.md', 'src/ui/card.tsx']);
+    expect(ids('「src/ui/card.tsx」を修正', ['docs/guide.md'])).toEqual(['docs']);
+    expect(ids('edit src/ui/概要（旧）.tsx')).toEqual(['ui']);
+    expect(ids('edit docs/【重要】readme.md')).toEqual(['docs']);
+    expect(ids('「please edit src/ui/card.tsx today」')).toEqual(['ui']);
+  });
+
+  it('still finds each path when CJK brackets hold prose or several paths', () => {
+    for (const prompt of ['「edit src/ui/card.tsx」', '（see src/ui/card.tsx）', "（don't touch src/ui/card.tsx）", '「修正 src/ui/card.tsx:12」']) {
+      expect(ids(prompt), prompt).toEqual(['ui']);
+    }
+    for (const prompt of ['（src/ui/card.tsx, docs/guide.md）', '（src/ui/card.tsx、docs/guide.md）', '「src/ui/card.tsx:12 と docs/guide.md」', '【src/ui/card.tsx docs/guide.md】']) {
+      expect(ids(prompt).sort(), prompt).toEqual(['docs', 'ui']);
+    }
+  });
+
   it('matches one Unicode character per ? in prompt and tool paths', () => {
     const glyph = makeRule({ ...ui, ruleId: 'glyph', when: 'files: glyphs/?.svg', then: 'Check glyph widths.' });
     const pair = makeRule({ ...ui, ruleId: 'pair', when: 'files: glyphs/??.svg', then: 'Check pair kerning.' });
