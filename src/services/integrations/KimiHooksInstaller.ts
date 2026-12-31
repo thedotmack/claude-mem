@@ -113,6 +113,13 @@ export function installKimiHooks(): number {
   }
 }
 
+type KimiMcpServer = { type?: unknown; command?: unknown; args?: unknown };
+
+/** The name `mcp-search` is generic, so an entry is claude-mem's only when its args name a file called exactly mcp-server.cjs. */
+function isOurMcpServer(server: KimiMcpServer | undefined): boolean {
+  return Array.isArray(server?.args) && server.args.some((arg) => typeof arg === 'string' && arg.split(/[\\/]/).pop() === 'mcp-server.cjs');
+}
+
 export function configureKimiMcp(): number {
   const serverPath = getMcpServerAbsolutePath();
   if (!serverPath) {
@@ -122,15 +129,18 @@ export function configureKimiMcp(): number {
   const mcpPath = kimiMcpJsonPath();
   try {
     mkdirSync(kimiCodeHome(), { recursive: true });
-    const config: { mcpServers?: Record<string, unknown> } = existsSync(mcpPath)
+    const config: { mcpServers?: Record<string, KimiMcpServer> } = existsSync(mcpPath)
       ? parseJsonWithBom(readFileSync(mcpPath, 'utf-8'))
       : {};
     config.mcpServers ??= {};
-    if (config.mcpServers['mcp-search']) {
+    const existing = config.mcpServers['mcp-search'];
+    if (existing && !isOurMcpServer(existing)) {
       console.log('  MCP server mcp-search already configured in mcp.json');
       return 0;
     }
+    // Our own entry holds absolute paths, which go stale when Node or the plugin moves.
     config.mcpServers['mcp-search'] = {
+      ...existing,
       type: 'stdio',
       command: getNodeAbsolutePath(),
       args: [serverPath],
@@ -146,16 +156,13 @@ export function configureKimiMcp(): number {
 
 /**
  * Remove the `mcp-search` server from mcp.json, but only the entry claude-mem
- * wrote (its args point at our mcp-server.cjs): the name is generic, and
- * configureKimiMcp leaves a pre-existing entry of that name alone.
+ * wrote: configureKimiMcp leaves someone else's entry of that name alone.
  */
 function removeKimiMcpServer(): void {
   const mcpPath = kimiMcpJsonPath();
   if (!existsSync(mcpPath)) return;
-  const config: { mcpServers?: Record<string, { args?: unknown }> } = parseJsonWithBom(readFileSync(mcpPath, 'utf-8'));
-  const args = config.mcpServers?.['mcp-search']?.args;
-  const isOurs = Array.isArray(args) && args.some((arg) => typeof arg === 'string' && arg.endsWith('mcp-server.cjs'));
-  if (!isOurs) return;
+  const config: { mcpServers?: Record<string, KimiMcpServer> } = parseJsonWithBom(readFileSync(mcpPath, 'utf-8'));
+  if (!isOurMcpServer(config.mcpServers?.['mcp-search'])) return;
   delete config.mcpServers!['mcp-search'];
   writeJsonFileAtomic(mcpPath, config);
   console.log(`  Removed MCP server mcp-search from ${mcpPath}`);
