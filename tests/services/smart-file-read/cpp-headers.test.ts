@@ -75,6 +75,15 @@ static struct RECT origin{0, 0};
     .toEqual(['struct header', 'function after']);
 }, 120000);
 
+test('a header that never opens a body is read in one pass', () => {
+  // Took minutes when one pattern matched the whole header from every keyword.
+  const source = 'class A B <> : a '.repeat(4000);
+  const started = performance.now();
+  parseFile(source, 'hostile.cpp');
+  parseFile(source + '{', 'hostile.cpp');
+  expect(performance.now() - started).toBeLessThan(30_000);
+}, 120000);
+
 test('a C header stays C, whatever its comments and names say', () => {
   const file = parseFile(cHeader, 'shape.h');
   expect(file.language).toBe('c');

@@ -2141,7 +2141,25 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
 // grammars expect the name, and they read the class as a function called `Button`.
 // Spaces of the same width take its place. In `enum MODE mode : 2;` and
 // `struct POINT p{1, 2};` the first name is a type: no body, or one without a `;`.
-const EXPORT_MACRO = /\b(class|struct|union|enum)(\s+(?:[A-Z][A-Z0-9_]*\s+)+)(?=(?!final\b)[A-Za-z_]\w*(?:::\w+)*(?:\s*<[^;{}]*>)?(?:\s+final)?\s*(?::[^:;{}][^;{}]*)?\{(?:(?<=\benum\b[^;{}]*\{)|(?![^;{}]*\}\s*[;,])))/g;
+const MACRO_BEFORE_NAME = /\b(?:class|struct|union|enum)(\s+(?:[A-Z][A-Z0-9_]*\s+)+)(?=(?!final\b)[A-Za-z_])/g;
+const REST_OF_TYPE_HEADER = /^\w+(?:::\w+)*(?:\s*<[^]*>)?(?:\s+final)?\s*(?::[^:][^]*)?$/;
+
+function blankExportMacros(content: string): string {
+  // One pass over the text between `;`, `{` and `}`. A single pattern for the whole
+  // header rescans it from every keyword, which takes minutes on a hostile file.
+  return content.replace(/([^;{}]*)([;{}]|$)/g, (chunk: string, header: string, end: string, offset: number) => {
+    if (end !== "{") return chunk;
+    const macro = [...header.matchAll(MACRO_BEFORE_NAME)].at(-1);
+    if (!macro) return chunk;
+    const nameStart = macro.index + macro[0].length;
+    if (!REST_OF_TYPE_HEADER.test(header.slice(nameStart))) return chunk;
+    const initializer = /[^;{}]*\}\s*[;,]/y;
+    initializer.lastIndex = offset + chunk.length;
+    if (!/\benum\b/.test(header) && initializer.test(content)) return chunk;
+    const macroStart = nameStart - macro[1].length;
+    return header.slice(0, macroStart) + macro[1].replace(/\S/g, " ") + header.slice(nameStart) + end;
+  });
+}
 
 // The Kotlin grammar predates `fun interface` and reads its body as a lambda. An
 // annotation of the same width parses in its place and leaves every position as it
@@ -2149,7 +2167,7 @@ const EXPORT_MACRO = /\b(class|struct|union|enum)(\s+(?:[A-Z][A-Z0-9_]*\s+)+)(?=
 function sourceForGrammar(content: string, language: string): string {
   if (language === "kotlin") return content.replace(/\bfun(?=\s+interface\s)/g, "@F_");
   if (language === "c" || language === "cpp") {
-    return content.replace(EXPORT_MACRO, (_, keyword: string, macros: string) => keyword + macros.replace(/\S/g, " "));
+    return blankExportMacros(content);
   }
   return content;
 }
