@@ -56,6 +56,33 @@ for (const filename of ['exports.js', 'exports.ts', 'exports.tsx']) {
  }, 120000);
 }
 
+for (const filename of ['named.js', 'named.ts', 'named.tsx']) {
+ test(`marks what a later export statement names as exported in ${filename}`, () => {
+  const file = parseFile([
+    'const open = () => 1, close = () => 2;',
+    'function card() {}',
+    'class Store { get() {} }',
+    'function local() { function card() {} }',
+    'function other() {}',
+    'function App() {}',
+    'export { open, close, card as panel, Store };',
+    'export { other } from "./other.js";',
+    'export default App;',
+  ].join('\n'), filename);
+  expect(file.symbols.map(({ name, exported }) => [name, exported])).toEqual([
+    ['open', true], ['close', true], ['card', true], ['Store', true],
+    ['local', false], ['card', false], ['other', false], ['App', true],
+  ]);
+  expect(file.symbols[3].children?.map(({ name, exported }) => [name, exported])).toEqual([['get', true]]);
+  expect(formatFoldedView(file)).toContain('App [exported]');
+ }, 120000);
+}
+
+test('marks a type exported by a later statement', () => {
+ const file = parseFile('interface Props {}\ntype Size = "s";\nexport type { Props };', 'types.ts');
+ expect(file.symbols.map(({ name, exported }) => [name, exported])).toEqual([['Props', true], ['Size', false]]);
+}, 120000);
+
 for (const filename of ['decorated.js', 'decorated.ts', 'decorated.tsx']) {
  test(`keeps export keywords after decorators in ${filename}`, () => {
   const file = parseFile('@Injectable()\nexport class FooService {}', filename);
