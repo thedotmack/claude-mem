@@ -26,6 +26,7 @@ import { isShellRcSkipRequested, SKIP_SHELL_RC_ENV_VAR } from '../../launcher/in
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, WIRE_GATEWAY_DIR, paths, resolveDataDir } from '../../shared/paths.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
+import { buildSpawnSyncInvocation } from '../../shared/spawn.js';
 import { shutdownWorkerAndWait, type ShutdownResult } from '../../services/install/shutdown-helper.js';
 import { getWorkerPort, resolvePluginRoot } from '../../shared/worker-utils.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
@@ -449,7 +450,9 @@ export function disconnectWireGatewayAgents(onStart: () => void = () => {}): { s
     return { status: 'gateway-missing', output: '' };
   }
   onStart();
-  const child = spawnSync(bunPath, [script, 'disconnect', '--all'], { cwd: pluginRoot, env: sanitizeEnv(process.env), encoding: 'utf-8', windowsHide: true });
+  // npm's Bun is a bun.cmd shim on Windows, which spawnSync cannot start by itself.
+  const invocation = buildSpawnSyncInvocation(bunPath, [script, 'disconnect', '--all'], { cwd: pluginRoot, env: sanitizeEnv(process.env), encoding: 'utf-8' });
+  const child = spawnSync(invocation.command, invocation.args, invocation.options);
   const output = `${child.stdout ?? ''}${child.stderr ?? ''}${child.error ? child.error.message : ''}`.trim();
   return { status: child.status === 0 ? 'disconnected' : 'failed', output };
 }
