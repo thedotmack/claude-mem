@@ -296,6 +296,16 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   heroku_key: (t) => t.includes('HRKU-AA'),
   prefect_key: (t) => t.includes('pnu_'),
   atlassian_token: (t) => t.includes('ATATT3'),
+  elevenlabs_key: (t) => t.includes('sk_'),
+  fireworks_key: (t) => t.includes('fw_'),
+  tavily_key: (t) => t.includes('tvly-'),
+  firecrawl_key: (t) => t.includes('fc-'),
+  hubspot_token: (t) => t.includes('pat-'),
+  vercel_blob_token: (t) => t.includes('vercel_blob_rw_'),
+  dropbox_token: (t) => t.includes('sl.'),
+  typeform_token: (t) => t.includes('tfp_'),
+  jfrog_token: (t) => t.includes('AKCp') || t.includes('cmVmdGtu'),
+  mailchimp_key: (t) => t.includes('-us'),
   slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
   discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
   claude_mem_key: (t) => t.includes('cmem_') || t.includes('cm_pro_'),
@@ -652,6 +662,38 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // dumps and `Authorization: Bearer` headers print.
   { name: 'prefect_key',     regex: /\bpnu_[A-Za-z0-9]{36}(?!\w)/g },
   { name: 'atlassian_token', regex: /\bATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g },
+  // ElevenLabs API keys (`sk_` + 48 hex, TruffleHog's elevenlabs detector), which
+  // ELEVENLABS_API_KEY lines, MCP server configs and `xi-api-key` headers print.
+  { name: 'elevenlabs_key', regex: /\bsk_[a-f0-9]{48}(?!\w)/g },
+  // Fireworks AI API keys (`fw_` + 20-40 characters, TruffleHog's fireworks
+  // detector), which FIREWORKS_API_KEY lines print.
+  { name: 'fireworks_key', regex: /\bfw_[A-Za-z0-9]{20,40}(?!\w)/g },
+  // Tavily API keys (`tvly-`, also `tvly-dev-` and `tvly-prod-`), which
+  // TAVILY_API_KEY lines and Tavily MCP server configs print. Tavily documents
+  // the prefix but no length; 20 keeps placeholders such as `tvly-YOUR_API_KEY`.
+  { name: 'tavily_key', regex: /\btvly-[A-Za-z0-9_-]{20,}(?!\w)/g },
+  // Firecrawl API keys (`fc-` + 32 hex), which FIRECRAWL_API_KEY lines and
+  // Firecrawl MCP server configs print.
+  { name: 'firecrawl_key', regex: /\bfc-[a-f0-9]{32}(?![\w-])/g },
+  // HubSpot private app access tokens (`pat-na1-` or another region + a UUID,
+  // TruffleHog's hubspot detector), which HUBSPOT_ACCESS_TOKEN lines print.
+  { name: 'hubspot_token', regex: /\bpat-(?:na|eu|ap)[0-9]-[A-Za-z0-9]{8}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{12}(?![\w-])/g },
+  // Vercel Blob read-write tokens (`vercel_blob_rw_` + the store id + `_` + the
+  // secret), which BLOB_READ_WRITE_TOKEN lines from `vercel env pull` print.
+  { name: 'vercel_blob_token', regex: /\bvercel_blob_rw_[A-Za-z0-9]+_[A-Za-z0-9]{20,}(?!\w)/g },
+  // Dropbox access tokens (`sl.` or `sl.u.` + 130 or more characters,
+  // TruffleHog's dropbox detector), which DROPBOX_ACCESS_TOKEN lines print.
+  { name: 'dropbox_token', regex: /\bsl\.(?:u\.)?[A-Za-z0-9_-]{130,}(?!\w)/g },
+  // Typeform personal access tokens (`tfp_` + 40-59 characters, TruffleHog's
+  // typeform detector), which TYPEFORM_TOKEN lines print.
+  { name: 'typeform_token', regex: /\btfp_[A-Za-z0-9_]{40,59}(?!\w)/g },
+  // JFrog Artifactory API keys (`AKCp` + 69) and reference tokens (`cmVmdGtu` +
+  // 56), Gitleaks' and TruffleHog's formats, which `jf config` dumps, .npmrc
+  // files and `curl -H "X-JFrog-Art-Api: …"` commands print.
+  { name: 'jfrog_token', regex: /\b(?:AKCp[A-Za-z0-9]{69}|cmVmdGtu[A-Za-z0-9]{56})(?!\w)/g },
+  // Mailchimp Marketing API keys (32 hex + `-us` + the data center number, the
+  // format in Gitleaks and TruffleHog), which MAILCHIMP_API_KEY lines print.
+  { name: 'mailchimp_key', regex: /\b[0-9a-f]{32}-us[0-9]{1,2}(?![\w-])/g },
   // Incoming webhook URLs carry their secret in the path, so anyone holding
   // one can post to the channel: Slack (`hooks.slack.com/services/T…/B…/…`,
   // plus workflow and trigger URLs) and Discord (`discord.com/api/webhooks/

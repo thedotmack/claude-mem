@@ -421,6 +421,16 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b)HRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g,                          // Heroku API keys
   /(?<=\\[nrt]|\b)pnu_[A-Za-z0-9]{36}(?!\w)/g,                                  // Prefect Cloud API keys
   /(?<=\\[nrt]|\b)ATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g,                        // Atlassian API tokens
+  /(?<=\\[nrt]|\b)sk_[a-f0-9]{48}(?!\w)/g, // ElevenLabs API keys
+  /(?<=\\[nrt]|\b)fw_[A-Za-z0-9]{20,40}(?!\w)/g, // Fireworks AI API keys
+  /(?<=\\[nrt]|\b)tvly-[A-Za-z0-9_-]{20,}(?!\w)/g, // Tavily API keys
+  /(?<=\\[nrt]|\b)fc-[a-f0-9]{32}(?![\w-])/g, // Firecrawl API keys
+  /(?<=\\[nrt]|\b)pat-(?:na|eu|ap)[0-9]-[A-Za-z0-9]{8}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{12}(?![\w-])/g, // HubSpot private app tokens
+  /(?<=\\[nrt]|\b)vercel_blob_rw_[A-Za-z0-9]+_[A-Za-z0-9]{20,}(?!\w)/g, // Vercel Blob read-write tokens
+  /(?<=\\[nrt]|\b)sl\.(?:u\.)?[A-Za-z0-9_-]{130,}(?!\w)/g, // Dropbox access tokens
+  /(?<=\\[nrt]|\b)tfp_[A-Za-z0-9_]{40,59}(?!\w)/g, // Typeform personal access tokens
+  /(?<=\\[nrt]|\b)(?:AKCp[A-Za-z0-9]{69}|cmVmdGtu[A-Za-z0-9]{56})(?!\w)/g, // JFrog Artifactory API keys and reference tokens
+  /(?<=\\[nrt]|\b)[0-9a-f]{32}-us[0-9]{1,2}(?![\w-])/g, // Mailchimp API keys
   /(?<=\\[nrt]|\b)cmem_[A-Za-z0-9_-]{32,}(?!\w)/g,                              // claude-mem server API keys
   /(?<=\\[nrt]|\b)cm_pro_[A-Za-z0-9_-]{8,}(?!\w)/g,                             // claude-mem Pro memory keys
   new RegExp(String.raw`(?<=${webhookHost(String.raw`hooks\.slack\.com`)}\/(?:services|workflows|triggers)\/T[A-Z0-9]+\/[A-Z0-9]+\/(?:[0-9]+\/)?)[A-Za-z0-9]{20,}(?!\w)`, "g"), // Slack incoming/workflow/trigger webhooks
