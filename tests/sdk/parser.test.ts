@@ -63,6 +63,28 @@ describe('parseAgentXml — observations', () => {
     }
   });
 
+  it('accepts a skip sentinel written as an opening and closing tag', () => {
+    const cases: Array<[string, string | null]> = [
+      ['<skip_summary reason="noise"></skip_summary>', 'noise'],
+      ['<skip_summary></skip_summary>', null],
+      ['<skip_summary>\n  routine read\n</skip_summary>', null],
+      ['<skip_summary><![CDATA[routine read]]></skip_summary>', null],
+    ];
+    for (const [raw, reason] of cases) {
+      const result = parseAgentXml(raw);
+      if (!result.valid) throw new Error(`Expected a valid skip sentinel: ${raw}`);
+      expect(result.observations).toEqual([]);
+      expect(result.summary?.skipped).toBe(true);
+      expect(result.summary?.skip_reason).toBe(reason);
+    }
+  });
+
+  it('does not read a skip sentinel that is cut off or holds a record as a skip', () => {
+    expect(parseAgentXml('<skip_summary>').valid).toBe(false);
+    const result = expectObservation('<skip_summary><observation><type>discovery</type><title>Kept</title></observation></skip_summary>');
+    expect(result[0].title).toBe('Kept');
+  });
+
   it('preserves an observation that documents a skip sentinel inside its narrative', () => {
     const narrative = '<![CDATA[The observer returned <skip_summary reason="no change"/> for bookkeeping.]]>';
     const result = expectObservation(`<observation><type>discovery</type><title>Skip behavior</title><narrative>${narrative}</narrative></observation>`);
