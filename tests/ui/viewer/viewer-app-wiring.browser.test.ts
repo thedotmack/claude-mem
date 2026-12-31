@@ -132,7 +132,7 @@ const chooseType = (words: string) => `(async () => {
     await page.evaluate(clickByText('.context-preview-note button', 'Show all in the timeline'));
     await until(page, `!document.querySelector('.context-preview-page')`, 'the preview to close');
     await until(page, `document.querySelector('.project-picker-trigger')?.textContent.includes(${JSON.stringify(PROJECT)})`, 'the project filter on the project');
-    expect(await page.evaluate(`({ hash: location.hash, timeline: !!document.querySelector('main.mem-feed') })`)).toEqual({ hash: '#/', timeline: true });
+    expect(await page.evaluate(`({ hash: location.hash, timeline: !!document.querySelector('main.mem-feed') })`)).toEqual({ hash: `#/?project=${encodeURIComponent(PROJECT)}`, timeline: true });
     expect(await page.evaluate(`({ search: document.querySelector('.mem-feed .mem-search input').value, types: document.querySelector('.mem-types-value').textContent })`))
       .toEqual({ search: '', types: 'All types' });
     await until(page, `document.querySelectorAll('.mem-feed .mem-record--observation').length > 0`, "the project's observations");
