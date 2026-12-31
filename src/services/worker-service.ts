@@ -2557,7 +2557,12 @@ export async function main() {
       await httpShutdown(port);
       const freed = await waitForPortFree(port, getPlatformTimeout(15000));
       if (!freed) {
+        // Leave the PID file: it may name the worker that is still running.
         logger.warn('SYSTEM', 'Port did not free up after shutdown', { port });
+        console.error(stoppedPid === null
+          ? `Nothing was stopped: port ${port} is still in use by a worker that does not answer or by another program.`
+          : `The worker has not stopped: port ${port} is still in use (worker pid ${stoppedPid}).`);
+        process.exit(1);
       }
       removePidFileIfOwner(stoppedPid);
       logger.info('SYSTEM', 'Worker stopped successfully');
