@@ -444,6 +444,8 @@ interface OmpSession {
   // resolves true once the runtime recorded that prompt. Observations and the
   // summary wait on it so they land after the prompts they belong to.
   lastInit?: Promise<boolean>;
+  // The last reply to a prompt the runtime recorded, sent at summarize.
+  reply?: Promise<string>;
   // All observations dispatched for this identity, including HTTP still in flight.
   observations?: Promise<void>;
   // The runtime recorded at least one prompt for this id (finalize needs one).
@@ -475,7 +477,6 @@ interface RuleQuery {
 }
 
 let session: OmpSession | undefined;
-let lastAssistant = ""; // captured on agent_end, sent at summarize
 
 function newSession(): OmpSession {
   session = { id: `omp-${process.pid}-${randomUUID()}`, anchored: false, excluded: false };
@@ -811,14 +812,16 @@ async function finalizeServerSession(
 // init and all dispatched observations, so the summary cannot overtake them; a session
 // with no recorded prompt (every init failed, or the checkout is excluded) is
 // left alone.
-function finalize(target: OmpSession | undefined, assistantMessage: string): void {
+function finalize(target: OmpSession | undefined): void {
   if (!target) return;
-  void Promise.all([target.lastInit ?? Promise.resolve(false), target.observations]).then(([lastRecorded]) => {
+  void Promise.all([
+    target.lastInit ?? Promise.resolve(false), target.reply, target.observations,
+  ]).then(([lastRecorded, reply = ""]) => {
     if (!target.anchored || target.excluded) return;
     const rt = target.runtime ?? runtime();
     // When the last prompt was not recorded (wholly private, or its send
     // failed) its closing reply is dropped too; the session still ends.
-    const closingReply = lastRecorded ? assistantMessage : "";
+    const closingReply = lastRecorded ? reply : "";
     if (rt.mode === "server") return finalizeServerSession(rt, target, closingReply);
     // No enqueue time: it would place the summary on a private last prompt and
     // drop it, losing the earlier public work.
@@ -862,10 +865,9 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
       && typeof currentFile === "string" && currentFile !== ""
       && resolve(previousFile) === resolve(currentFile)
     ) return;
-    finalize(session, lastAssistant);
+    finalize(session);
     newSession();
     runtimeTarget = undefined;
-    lastAssistant = "";
   };
   pi.on("session_switch", switchSession);
   pi.on("session_branch", switchSession);
@@ -875,17 +877,16 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   // ending, then rotate the id. The next before_agent_start inits the new id
   // with the post-compact prompt.
   pi.on("session_compact", async () => {
-    finalize(session, lastAssistant);
-    newSession();
-    // lastAssistant belongs to the logical session that just ended, so a
-    // compact followed directly by session_shutdown must not attribute the
-    // pre-compaction response to the replacement id.
-    lastAssistant = "";
+    const turn = session?.lastInit;
+    finalize(session);
+    // OMP also compacts in the middle of a turn. What is left of that turn still
+    // belongs to its prompt, so it stays back when the prompt was not recorded.
+    newSession().lastInit = turn;
   });
 
   // /clear resets context in place without changing session id, file, or
   // history. Drop cached injected context and turn rules so the next turn
-  // fetches fresh memory without rotating contentSessionId. Keep lastAssistant:
+  // fetches fresh memory without rotating contentSessionId. Keep the reply:
   // the same session is finalized later and its summary needs the last reply.
   pi.on("session_clear", async () => {
     if (session) {
@@ -987,10 +988,16 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
     target.observations = Promise.all([target.observations, observation]).then(() => {});
   });
 
-  // agent_end: remember the last assistant message so summarize has an anchor.
-  // (fires every prompt loop; just overwrites — cheap)
+  // agent_end: remember the last assistant message so summarize has an anchor
+  // (fires every prompt loop). A reply counts only when its own prompt was
+  // recorded: the session can end before the next prompt has a reply, and the
+  // one to a private prompt must not be sent in its place.
   pi.on("agent_end", async event => {
-    if (Array.isArray(event?.messages)) lastAssistant = lastMessageText(event.messages, "assistant");
+    const target = session;
+    if (!target || !Array.isArray(event?.messages)) return;
+    const text = lastMessageText(event.messages, "assistant");
+    target.reply = Promise.all([target.lastInit, target.reply])
+      .then(([recorded, earlier = ""]) => (recorded ? text : earlier));
   });
 
   // Take one snapshot per logical session. Moving it before each new prompt or
@@ -1076,12 +1083,11 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   });
 
   // session_shutdown: finalize the claude-mem session and drop in-memory state.
-  // finalize captures the session and assistant message before the reset
-  // below: its detached chain runs after this handler has cleared them.
+  // finalize captures the session before the reset below: its detached chain
+  // runs after this handler has cleared it.
   pi.on("session_shutdown", async () => {
-    finalize(session, lastAssistant);
+    finalize(session);
 
     session = undefined;
-    lastAssistant = "";
   });
 }

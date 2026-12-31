@@ -20,12 +20,13 @@ the provider had nothing to say.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional
 
 from agent.memory_provider import MemoryProvider
 
-from .client import ClaudeMemClient
+from .client import ClaudeMemClient, strip_tags
 
 PROVIDER_NAME = "claude-mem"
 SESSION_BLOCK_MAX = 6000
@@ -92,19 +93,36 @@ def _resolve_cwd(fallback: str = "") -> str:
         return ""
 
 
-def _last_assistant_text(messages: Any) -> str:
-    if not isinstance(messages, list):
-        return ""
-    for message in reversed(messages):
-        if isinstance(message, dict) and message.get("role") == "assistant":
-            content = message.get("content")
-            if isinstance(content, str):
-                return content
-            if isinstance(content, list):
-                return "\n".join(
-                    str(part.get("text", "")) for part in content
-                    if isinstance(part, dict) and part.get("type") == "text").strip()
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            str(part.get("text", "")) for part in content
+            if isinstance(part, dict) and part.get("type") == "text").strip()
     return ""
+
+
+def _reply_so_far(messages: Any, prompt: str) -> str:
+    """The newest assistant text after ``prompt``, the prompt of the turn in progress.
+    Empty when the list does not end in that turn: Hermes can hand over the list as it
+    was before the turn began, and the reply at its end may answer a private prompt."""
+    reply = ""
+    for message in reversed(messages if isinstance(messages, list) else []):
+        if not isinstance(message, dict):
+            continue
+        text = _content_text(message.get("content"))
+        if message.get("role") == "user":
+            return reply if prompt and text.strip().endswith(prompt) else ""
+        if message.get("role") == "assistant":
+            reply = reply or text
+    return ""
+
+
+def _has_public_text(prompt: str) -> bool:
+    """Whether a finished turn's prompt had any text to record. Hermes puts a marker such as
+    ``[1 image]`` in front of the text of a turn with attachments."""
+    return bool(strip_tags(re.sub(r"^(?:\[\d+ (?:image|audio clip)s?\]\s*)+", "", prompt)).strip())
 
 
 def _bounded(text: str, limit: int) -> str:
@@ -119,6 +137,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         self._cwd_hint = ""
         self._turn_start_seen = False
         self._writes = True
+        self._prompt = ""
         self._last_assistant = ""
         self._finished = False
 
@@ -142,6 +161,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         context = kwargs.get("agent_context")
         self._writes = not context or context == "primary"
         self._turn_start_seen = False
+        self._prompt = ""
         self._last_assistant = ""
         self._finished = False
         _deactivate(self)
@@ -174,6 +194,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         if self._client is None or not self._writes or not isinstance(message, str):
             return
         self._client.record_prompt(self._session_id, self._cwd(), message)
+        self._prompt = message.strip()
         self._turn_start_seen = True
         self._finished = False
 
@@ -192,7 +213,10 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         if not self._turn_start_seen and isinstance(user_content, str) and user_content:
             self._client.record_prompt(self._session_id, self._cwd(), user_content)
             self._finished = False
-        if isinstance(assistant_content, str) and assistant_content:
+        # The session can end before the next prompt has a reply. The reply to a
+        # private prompt must not be sent in its place.
+        if (isinstance(assistant_content, str) and assistant_content
+                and isinstance(user_content, str) and _has_public_text(user_content)):
             self._last_assistant = assistant_content
 
     def record_tool_call(self, tool_name: str, args: Any, result: Any, session_id: str = "",
@@ -226,7 +250,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         self._client.finish_session(self._session_id, self._cwd(), assistant or self._last_assistant)
 
     def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
-        self._finish(_last_assistant_text(messages))
+        self._finish(_reply_so_far(messages, self._prompt))
 
     def on_session_switch(self, new_session_id: str, *, parent_session_id: str = "",
                           reset: bool = False, rewound: bool = False, **kwargs: Any) -> None:
@@ -236,6 +260,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         old_id, self._session_id = self._session_id, new_session_id or ""
         if self._writes:
             _activate(self, old_id)
+        self._prompt = ""
         self._last_assistant = ""
         self._finished = False
 

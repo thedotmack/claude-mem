@@ -134,7 +134,7 @@ class ProviderTest(unittest.TestCase):
         self.provider.on_turn_start(1, "Fix the failing login test")
         self.provider.record_tool_call("terminal", {"command": "npm test"}, {"exit": 1}, "sess-1", "call-7")
         self.provider.sync_turn("Fix the failing login test", "Fixed it", session_id="sess-1")
-        self.provider.on_session_end([{"role": "user", "content": "x"},
+        self.provider.on_session_end([{"role": "user", "content": "Fix the failing login test"},
                                       {"role": "assistant", "content": [{"type": "text", "text": "All green"}]}])
         self.drain()
         self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/observations", "/api/sessions/summarize"])
@@ -998,7 +998,8 @@ class ServerModeTest(unittest.TestCase):
         provider.record_tool_call("terminal", {"command": "make deploy <private>TOKEN=xyz</private>"}, "done", "sess-s")
         provider.record_tool_call("todo", {}, "skipped by CLAUDE_MEM_SKIP_TOOLS", "sess-s")
         provider.on_memory_write("add", "memory", "Deploys need VPN")
-        provider.on_session_end([{"role": "assistant", "content": "Deployed"}])
+        provider.on_session_end([{"role": "user", "content": "deploy the app"},
+                                 {"role": "assistant", "content": "Deployed"}])
         self.assertTrue(client.flush(5.0))
         self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/events", "/v1/events", "/v1/memories",
                                         "/v1/events", "/v1/sessions/srv-1/end"])
@@ -1059,6 +1060,69 @@ class ServerModeTest(unittest.TestCase):
         self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/events",
                                         "/v1/sessions/srv-2/end"])
         self.assertNotIn("hunter2", json.dumps([r["body"] for r in fake.requests]))
+
+
+class UnansweredPromptTest(unittest.TestCase):
+    """A session that ends while its newest prompt still waits for a reply."""
+
+    SECRET = "<private>what do I earn</private>"
+    BEFORE = [{"role": "user", "content": "Fix the parser"}, {"role": "assistant", "content": "Parser fixed"},
+              {"role": "user", "content": SECRET}, {"role": "assistant", "content": "You earn 5000"}]
+    NEWEST = {"role": "user", "content": "Rename the module"}
+
+    def replies_sent(self, server, end, private_user=SECRET, late_sync=False):
+        fake = FakeClaudeMem()
+        self.addCleanup(fake.close)
+        fake.replies["/v1/sessions/start"] = (200, {"session": {"id": "srv-1"}})
+        config = client_module.Config("", fake.base, "key", "project") if server else client_module.Config(fake.base)
+        client = client_module.ClaudeMemClient(config)
+        provider = claude_mem.ClaudeMemMemoryProvider(client=client)
+        self.addCleanup(provider.shutdown)
+        provider.initialize("sess-1", cwd="/work/app")
+        provider.on_turn_start(1, "Fix the parser")
+        provider.sync_turn("Fix the parser", "Parser fixed", session_id="sess-1")
+        provider.on_turn_start(2, self.SECRET)
+        if not late_sync:
+            provider.sync_turn(private_user, "You earn 5000", session_id="sess-1")
+        provider.on_turn_start(3, "Rename the module")
+        if late_sync:
+            provider.sync_turn(private_user, "You earn 5000", session_id="sess-1")
+        end(provider)
+        self.assertTrue(client.flush(5.0))
+        self.assertNotIn("5000", json.dumps([r["body"] for r in fake.requests]))
+        bodies = [r["body"].get("payload") or r["body"] for r in fake.requests]
+        return [body["last_assistant_message"] for body in bodies if "last_assistant_message" in body]
+
+    def test_the_last_public_reply_is_sent_and_never_a_private_one(self):
+        def compact(provider):
+            # Hermes compacts in place: the session ends and goes on under the same id.
+            provider.on_session_end([*self.BEFORE, self.NEWEST])
+            provider.on_session_switch("sess-1", parent_session_id="sess-1", reason="compression")
+
+        nudged = [*self.BEFORE[:3], {"role": "user", "content": "[System: keep going]"}, self.BEFORE[3]]
+        for server in (False, True):
+            for label, end in (
+                ("close", lambda p: p.on_session_end([*self.BEFORE, self.NEWEST])),
+                # The TUI hands over the list as it was before the turn began.
+                ("close with an older list", lambda p: p.on_session_end(self.BEFORE)),
+                ("close with an older list that has a nudge", lambda p: p.on_session_end(nudged)),
+                ("switch", lambda p: p.on_session_switch("sess-2")),
+                ("compact", compact),
+            ):
+                with self.subTest(server=server, end=label):
+                    self.assertEqual(self.replies_sent(server, end), ["Parser fixed"])
+
+    def test_a_private_reply_is_known_by_its_own_prompt(self):
+        def close(provider):
+            provider.on_session_end([])
+
+        # Hermes syncs on a background thread, and marks attachments in the prompt.
+        self.assertEqual(self.replies_sent(False, close, late_sync=True), ["Parser fixed"])
+        self.assertEqual(self.replies_sent(False, close, private_user="[1 image] " + self.SECRET), ["Parser fixed"])
+
+    def test_text_of_the_unfinished_turn_is_still_used(self):
+        messages = [*self.BEFORE, self.NEWEST, {"role": "assistant", "content": "Renaming it now"}]
+        self.assertEqual(self.replies_sent(False, lambda p: p.on_session_end(messages)), ["Renaming it now"])
 
 
 class ManifestTests(unittest.TestCase):
