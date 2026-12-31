@@ -221,6 +221,23 @@ describe('isAuthFailureObserverOutput', () => {
     expect(isAuthFailureObserverOutput('Request failed with 403')).toBe(true);
   });
 
+  it('detects a refusal behind the CLI\'s own lead-in', () => {
+    expect(isAuthFailureObserverOutput('Please run /login · API Error: 401 {"type":"error"}')).toBe(true);
+    expect(isAuthFailureObserverOutput('Claude Code returned an error result: Failed to authenticate. API Error: 401')).toBe(true);
+    expect(isAuthFailureObserverOutput('Error: 401 Unauthorized')).toBe(true);
+  });
+
+  it('does not treat a reply about a 401 in the observed work as the observer being signed out', () => {
+    for (const reply of [
+      'No observation recorded: the test only confirmed that an expired token gets HTTP 401.',
+      'Skipping. The login endpoint returned 401 Unauthorized as expected.',
+      'Nothing new to record. The user only reworded the "Authentication failed" banner.',
+      'The curl call shows status 403 again, already covered by an earlier observation.',
+    ]) {
+      expect(isAuthFailureObserverOutput(reply)).toBe(false);
+    }
+  });
+
   it('detects the organization-disabled subscription notice (#4677)', () => {
     // Returned as the whole assistant response when the account's org has
     // disabled Claude subscription access for Claude Code.
