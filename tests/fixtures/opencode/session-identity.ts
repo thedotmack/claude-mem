@@ -9,6 +9,7 @@ const sessionID = 'ses_owned_resume';
 const cwd = process.env.CLAUDE_MEM_DATA_DIR!;
 const withAttachment = process.argv.includes('--attachment');
 const withComment = process.argv.includes('--comment');
+const repeated = process.argv.includes('--repeat');
 const semanticInject = withAttachment || withComment;
 const commentPath = 'src/config.ts';
 const comment = 'Keep this default consistent with the worker.';
@@ -19,6 +20,7 @@ function hasComment(turn: number): boolean {
 }
 
 function bodyForTurn(turn: number): string {
+  if (repeated) return 'continue';
   if (withAttachment && turn === 1) return 'Review @notes.txt before updating the config.';
   if (hasComment(turn)) return '';
   return `Owned continuation turn ${turn}`;
@@ -50,6 +52,7 @@ if (process.argv[2] === 'emit') {
     // referenced file after the typed text and any @file mentions.
     const parts = [
       ...(prompt ? [{ type: 'text', text: prompt }] : []),
+      ...(repeated ? [{ type: 'text', text: 'ignored context', ignored: true }] : []),
       ...(withAttachment && turn === 1 ? expandedFileParts('notes.txt') : []),
       ...(hasComment(turn) ? [{
         type: 'text', synthetic: true, text: commentText,
@@ -58,7 +61,7 @@ if (process.argv[2] === 'emit') {
         } },
       }, ...expandedFileParts(commentPath, 7)] : []),
     ];
-    await hooks['chat.message']({}, { message: { role: 'user', sessionID }, parts });
+    await hooks['chat.message']({}, { message: { role: 'user', sessionID, id: repeated ? `msg_${turn}` : undefined }, parts });
     if (semanticInject) await hooks['experimental.chat.system.transform']({ sessionID }, { system: [] });
     await hooks['tool.execute.after']({ tool: 'ownedTool', sessionID, callID: `owned-call-${turn}`, args: { turn } }, { output: `Owned result ${turn}`, title: 'Owned tool', metadata: {} });
     await hooks.event({ event: { type: 'session.idle', properties: { sessionID } } });
@@ -130,9 +133,28 @@ if (process.argv[2] === 'emit') {
     if (semanticInject) assert.deepEqual(semanticQueries, expectedPrompts);
     assert.equal(manager.getSession(sessions[0].id)?.lastPromptNumber, 2);
     assert.equal(manager.getMessageBuffer().peekTypes(sessions[0].id).filter(message => message.message_type === 'observation').length, 2);
+    const tools = store.db.query('SELECT content_session_id, session_db_id, prompt_number FROM tool_uses ORDER BY id').all();
+    assert.deepEqual(tools, [1, 2].map(prompt_number => ({ content_session_id: sessionID, session_db_id: sessions[0].id, prompt_number })));
+    if (repeated) {
+      const buffer = manager.getMessageBuffer();
+      for (const turn of [1, 2]) {
+        const observation = buffer.claimNextMatching(sessions[0].id, msg => msg.type === 'observation', () => true);
+        assert.equal(observation?.prompt_number, turn);
+      }
+      const rows = store.db.query('SELECT id, native_prompt_id FROM user_prompts ORDER BY prompt_number')
+        .all() as Array<{ id: number; native_prompt_id: string }>;
+      assert.deepEqual(rows.map(row => row.native_prompt_id), ['msg_1', 'msg_2']);
+      const claimedHookRowIds = new Set<number>();
+      for (const row of rows) {
+        const imported = store.importTranscriptUserPrompt({
+          platformSource: 'opencode', contentSessionId: sessionID, project: 'fixture',
+          nativePromptId: row.native_prompt_id, promptText: 'continue', createdAtEpoch: Date.now() - 60_000,
+          hookMatchWindowMs: 1000, claimedHookRowIds,
+        });
+        assert.deepEqual(imported, { reason: 'recorded-by-hook', hookRowId: row.id });
+      }
+    }
     if (version === 'v1') {
-      const tools = store.db.query('SELECT content_session_id, session_db_id, prompt_number FROM tool_uses ORDER BY id').all();
-      assert.deepEqual(tools, [1, 2].map(prompt_number => ({ content_session_id: sessionID, session_db_id: sessions[0].id, prompt_number })));
       assert.deepEqual(summaries.mock.calls.map(call => [call[0], call[1], call[2]]), [1, 2].map(turn => [sessions[0].id, `Finished turn ${turn}`, turn]));
     }
   } finally {

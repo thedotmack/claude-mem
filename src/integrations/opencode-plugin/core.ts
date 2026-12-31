@@ -322,9 +322,9 @@ function resolveContentSessionId(openCodeSessionId: string): string {
 }
 
 /**
- * Records a real user prompt with the worker. Every user prompt posts init,
- * matching the Claude Code path; the worker de-duplicates identical prompts
- * within its time window (#3803).
+ * OpenCode gives each submitted message its own ID. Two consecutive asks
+ * can have identical text; only hosts without an ID need the worker's
+ * time-window deduplication.
  *
  * The body carries the checkout, not a project key. `ctx.project?.name` is not
  * the repository (it resolves to "opencode" for every project), and resolving
@@ -340,6 +340,7 @@ async function initializeSessionForUserPrompt(
   prompt: string,
   observerModel?: string,
   observerProvider?: string,
+  messageID?: string,
 ): Promise<void> {
   // This helper is entered only from live v1/v2 user-prompt hooks.
   const telemetryPromptEpochMs = Date.now();
@@ -347,6 +348,8 @@ async function initializeSessionForUserPrompt(
   await workerPost("/api/sessions/init", {
     contentSessionId,
     prompt,
+    ...(typeof messageID === "string" && /^msg_[^\s\x00-\x1f\x7f]{1,252}$/.test(messageID)
+      ? { nativePromptId: messageID } : {}),
     cwd,
     platform_source: PLATFORM_SOURCE,
     telemetryPromptEpochMs,
@@ -441,7 +444,7 @@ export interface ClaudeMemCore {
     failed?: boolean;
   }): Promise<void>;
   /** Capture a real user prompt with session init. */
-  captureUserPrompt(sessionID: string, promptText: string, observerModel?: string, observerProvider?: string): Promise<void>;
+  captureUserPrompt(sessionID: string, promptText: string, observerModel?: string, observerProvider?: string, messageID?: string): Promise<void>;
   /** Capture an assistant message as an observation. */
   captureAssistantMessage(sessionID: string, messageText: string): Promise<void>;
   /**
@@ -563,8 +566,8 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       });
     },
 
-    async captureUserPrompt(sessionID, promptText, observerModel, observerProvider) {
-      await initializeSessionForUserPrompt(sessionID, ctx.directory, promptText, observerModel, observerProvider);
+    async captureUserPrompt(sessionID, promptText, observerModel, observerProvider, messageID) {
+      await initializeSessionForUserPrompt(sessionID, ctx.directory, promptText, observerModel, observerProvider, messageID);
     },
 
     async captureAssistantMessage(sessionID, messageText) {

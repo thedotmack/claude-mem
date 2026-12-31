@@ -877,7 +877,7 @@ export async function setupV2(
         const isChild = rememberChildSession(event.sessionID, meta.isChild);
         if (!(isChild && skipObservations)) {
           trackSession(event.sessionID);
-          await core.captureUserPrompt(event.sessionID, promptText, meta.model, meta.provider);
+          await core.captureUserPrompt(event.sessionID, promptText, meta.model, meta.provider, event.messageID);
         }
         if (isChild && skipContext) {
           core.forgetSemanticContext(event.sessionID);

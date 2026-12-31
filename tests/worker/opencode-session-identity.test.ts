@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 for (const { version, flags, name } of [
   { version: 'v1', flags: [], name: 'keeps a resumed v1 native session together across plugin processes' },
   { version: 'v2', flags: [], name: 'keeps a resumed v2 native session together across plugin processes' },
+  { version: 'v1', flags: ['--repeat'], name: 'keeps repeated v1 prompts distinct through tool capture and transcript import' },
+  { version: 'v2', flags: ['--repeat'], name: 'keeps repeated v2 prompts distinct through tool capture and transcript import' },
   { version: 'v1', flags: ['--attachment'], name: 'stores only the typed OpenCode v1 prompt when it references a file' },
   { version: 'v1', flags: ['--comment'], name: 'stores an OpenCode v1 comment-only submission as the next prompt' },
   { version: 'v1', flags: ['--attachment', '--comment'], name: 'stores the OpenCode v1 typed prompt and comment without expanded file contents' },

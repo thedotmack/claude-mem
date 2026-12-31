@@ -64,6 +64,7 @@ export interface ChatMessageOutput {
     type: string;
     text?: string;
     synthetic?: boolean;
+    ignored?: boolean;
     metadata?: Record<string, unknown>;
   }>;
 }
@@ -144,7 +145,7 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
       if (output.message?.role === "user") {
         // OpenCode marks both attachment expansions and user-authored line comments as synthetic.
         const userParts = output.parts?.filter((part) =>
-          part.synthetic !== true || part.metadata?.opencodeComment !== undefined
+          part.ignored !== true && (part.synthetic !== true || part.metadata?.opencodeComment !== undefined)
         ) ?? [];
         const promptText = textOfParts(userParts).trim();
         if (promptText) {
@@ -160,7 +161,8 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
           const providerID = input.model?.providerID;
           const observerProvider =
             typeof providerID === "string" && providerID.trim() ? providerID.trim() : undefined;
-          await core.captureUserPrompt(sessionID, promptText, observerModel, observerProvider);
+          const messageID = output.message.id;
+          await core.captureUserPrompt(sessionID, promptText, observerModel, observerProvider, messageID);
           core.primeSemanticContext(sessionID, promptText);
           // Attach per-prompt semantic recall as a synthetic part on the user
           // message instead of mutating `output.system`, preserving prompt KV
@@ -168,7 +170,6 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
           // its own row under its id, session and message, so the part needs
           // all three; without a message id the recall stays in the system
           // prompt for this turn rather than being lost.
-          const messageID = output.message?.id;
           if (typeof messageID !== "string" || !messageID || !Array.isArray(output.parts)) {
             recallInSystemPrompt.add(sessionID);
             return;

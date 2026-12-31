@@ -36,6 +36,18 @@ test('an existing native identity still validates its text before any hook match
   expect(replay.claimedHookRowIds.size).toBe(0);
 });
 
+test('a late OpenCode hook reuses the imported message without changing its source or reopening the session', () => {
+  const turn = { ...prompt('msg_1'), platformSource: 'opencode' };
+  const imported = store.importTranscriptUserPrompt(turn);
+  const id = sessionId();
+  expect(store.saveNativeUserPrompt('conversation', id, 'msg_1', 'continue'))
+    .toEqual({ id: imported.promptRowId!, promptNumber: 1, duplicate: true });
+  expect(store.getSessionById(id)?.status).toBe('completed');
+  expect(store.listHookRecordedPrompts(0)).toEqual([]);
+  expect(() => store.saveNativeUserPrompt('conversation', id, 'msg_1', 'changed')).toThrow('different text');
+  expect(store.saveNativeUserPrompt('conversation', id, 'msg_2', 'continue').promptNumber).toBe(2);
+});
+
 test.each([
   ['claude', 'another-conversation'],
   ['codex', 'conversation'],
