@@ -197,7 +197,7 @@ export class SearchManager {
    * markdown tables (with session/prompt rows interleaved). Returns the body
    * lines only; callers prepend their own title/window header. An item is the
    * anchor when its id matches a numeric anchorId (observation) or an "S{id}"
-   * string anchorId (session).
+   * (session) or "P{id}" (prompt) string anchorId.
    */
   private renderTimeline(
     filteredItems: TimelineItem[],
@@ -217,7 +217,8 @@ export class SearchManager {
       for (const item of dayItems) {
         const isAnchor = (
           (typeof anchorId === 'number' && item.type === 'observation' && item.data.id === anchorId) ||
-          (typeof anchorId === 'string' && anchorId.startsWith('S') && item.type === 'session' && `S${item.data.id}` === anchorId)
+          (typeof anchorId === 'string' && anchorId.startsWith('S') && item.type === 'session' && `S${item.data.id}` === anchorId) ||
+          (typeof anchorId === 'string' && item.type === 'prompt' && `P${item.data.id}` === anchorId)
         );
 
         if (item.type === 'session') {
@@ -247,7 +248,7 @@ export class SearchManager {
           const text = singleLineTitle(prompt.prompt_text);
           const truncated = text.length > 100 ? retainTextHeadTail(text, 100, 0).head + '...' : text;
 
-          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(item.epoch)})`);
+          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(item.epoch)})${isAnchor ? ' <- **ANCHOR**' : ''}`);
           lines.push(`> ${truncated}`);
           lines.push('');
         } else if (item.type === 'observation') {
@@ -983,7 +984,7 @@ export class SearchManager {
   private parseNumericAnchor(anchor: unknown): number | null {
     if (typeof anchor === 'number') return anchor;
     if (typeof anchor !== 'string') return null;
-    // Search output names observations "#123" (sessions "#S5", accepted below).
+    // Search output names observations "#123" (sessions "#S5" and prompts "#P5", accepted below).
     const value = anchor.trim();
     const id = value.replace(/^#/, '');
     if (/^\d+$/.test(id)) return Number(id);
@@ -1109,6 +1110,18 @@ export class SearchManager {
         anchorEpoch = epochMs(sessions[0].created_at_epoch);
         anchorId = `S${sessionNum}`;
         timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project), branchScope);
+      } else if (/^#?P\d+$/.test(anchor)) {
+        const promptNum = Number(anchor.replace(/^#?P/, ''));
+        if (!Number.isSafeInteger(promptNum) || promptNum <= 0) {
+          return { content: [{ type: 'text' as const, text: 'Invalid prompt anchor: must be P followed by a positive safe integer' }], isError: true };
+        }
+        const [prompt] = this.sessionStore.getUserPromptsByIds([promptNum], scope);
+        if (!prompt) {
+          return { content: [{ type: 'text' as const, text: `Prompt #${promptNum} not found` }], isError: true };
+        }
+        anchorEpoch = epochMs(prompt.created_at_epoch);
+        anchorId = `P${promptNum}`;
+        timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, prompt.project ? readKeysForAnchor(prompt.project) : readKeys, branchScope);
       } else {
         const date = new Date(anchor);
         if (isNaN(date.getTime()) || !isCalendarDatePrefix(anchor.trim())) {
@@ -1128,7 +1141,7 @@ export class SearchManager {
       return {
         content: [{
           type: 'text' as const,
-          text: 'Invalid anchor: must be observation ID (number), session ID (e.g., "S123"), or ISO timestamp'
+          text: 'Invalid anchor: must be observation ID (number), session ID (e.g., "S123"), prompt ID (e.g., "P123"), or ISO timestamp'
         }],
         isError: true
       };

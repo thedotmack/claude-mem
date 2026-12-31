@@ -883,11 +883,11 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'timeline',
-    description: 'Step 2: Get context around an observation ID or query. Use an S-prefixed summary ID (e.g. S42) as anchor to read its recorded progress and next steps. Params: anchor OR query, depth_before, depth_after, project',
+    description: 'Step 2: Get context around an observation ID or query. Use an S-prefixed summary ID (e.g. S42) as anchor to read its recorded progress and next steps, or a P-prefixed prompt ID (e.g. P7) for the work around a prompt. Params: anchor OR query, depth_before, depth_after, project',
     inputSchema: {
       type: 'object',
       properties: {
-        anchor: { type: ['number', 'string'], description: 'Observation ID (string ID in server runtime) or S-prefixed session summary ID (worker only)' },
+        anchor: { type: ['number', 'string'], description: 'Observation ID (string ID in server runtime), or S-prefixed session summary ID or P-prefixed prompt ID (worker only)' },
         query: { type: 'string', description: 'Query to find anchor automatically' },
         depth_before: { type: 'number', description: 'Items before anchor (default 3)' },
         depth_after: { type: 'number', description: 'Items after anchor (default 3)' },
