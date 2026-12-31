@@ -17,6 +17,7 @@ const legacyKeys = [
   'CLAUDE_MEM_CORPUS_AGENT',
   'CLAUDE_MEM_CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
   'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES', 'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS', 'CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED',
+  'CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED',
   'CLAUDE_MEM_LOCAL_MIRROR_ENABLED',
   'CLAUDE_MEM_GEMINI_API_KEYS', 'CLAUDE_MEM_OPENROUTER_API_KEYS',
 ] as const satisfies readonly (keyof SettingsDefaults)[];
@@ -51,6 +52,7 @@ function validateLegacySetting(key: typeof legacyKeys[number], value: unknown): 
         return refuse(key, 'option', `${key} must be empty (Claude Agent SDK) or ${choices} (the selected openrouter / openai-compatible provider)`);
       }
       break;
+    case 'CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED':
     case 'CLAUDE_MEM_LOCAL_MIRROR_ENABLED':
       if (value !== 'true' && value !== 'false') {
         return refuse(key, 'boolean', `${key} must be "true" or "false"`);
