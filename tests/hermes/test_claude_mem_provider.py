@@ -1092,6 +1092,22 @@ class ServerModeTest(unittest.TestCase):
         self.assertIn("deploy or application", query)
         provider.shutdown()
 
+    def test_hosted_skip_tools_also_match_the_common_tool_names(self):
+        tools = ["terminal", "read_file", "write_file", "patch", "custom_terminal"]
+        for skip, dropped in (("Bash", ["terminal"]), ("Read", ["read_file"]), ("write, EDIT", ["write_file", "patch"]),
+                              ("terminal", ["terminal"])):
+            with self.subTest(skip=skip):
+                fake = FakeClaudeMem()
+                self.addCleanup(fake.close)
+                client = client_module.ClaudeMemClient(
+                    client_module.Config("", fake.base, "key", "project", skip_tools=skip))
+                self.addCleanup(client.close)
+                for tool in tools:
+                    client.record_tool("session", REPO, tool, {}, "done")
+                self.assertTrue(client.flush(3.0))
+                self.assertEqual([r["body"]["payload"]["tool_name"] for r in fake.requests],
+                                 [tool for tool in tools if tool not in dropped])
+
     def test_no_event_and_no_session_end_when_capture_is_off(self):
         for off in ("false", False):
             with self.subTest(saved=off):
