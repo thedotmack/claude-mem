@@ -659,6 +659,16 @@ export function App() {
       )}
     </>
   );
+  // A search that matched nothing: look in every project, or drop the words and filters. The button goes away with the
+  // empty results, so the reader is put back in the search box.
+  const widenSearch = (widen: () => void) => () => {
+    widen();
+    timelineSearchRef.current?.focus({ preventScroll: true });
+  };
+  const searchEmptyActions: FeedEmptyHint['actions'] = [
+    ...(currentFilter ? [{ label: t('Show all projects'), onClick: widenSearch(() => setCurrentFilter('')) }] : []),
+    { label: t('Clear filters'), onClick: widenSearch(clearTimelineFilters) },
+  ];
   const timelineEmptyHint: FeedEmptyHint | undefined = timelineFiltered
     ? { actions: [{ label: t('Clear filters'), onClick: clearTimelineFilters }] }
     : currentFilter
@@ -747,7 +757,7 @@ export function App() {
         header={timelineHeader}
         supportsSearch={supportsMemorySearch}
         searchResults={memorySearch.page && <MemorySearchResults key={memorySearch.page.url} page={memorySearch.page} query={searchQuery}
-          onLoadMore={memorySearch.loadMore} deletes={feedDeletes} />}
+          onLoadMore={memorySearch.loadMore} deletes={feedDeletes} emptyActions={searchEmptyActions} />}
         items={feedItems}
         matches={timelineMatches}
         onLoadMore={handleLoadMore}
