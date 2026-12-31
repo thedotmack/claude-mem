@@ -203,7 +203,8 @@ export function cleanText(value: unknown, max = 150): string {
   const text = value
     .replace(/<(environment_context|instructions|system-reminder|INSTRUCTIONS|AGENTS)[\s\S]*?<\/\1>/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/<[^>]*>/g, ' ')
+    // A tag name ends at the closing bracket or an attribute. Keep comparisons like x < 5 and x<min && y>max.
+    .replace(/<(?:[!?]|\/?[a-z][\w:.-]*(?=\s*\/?>|\s+[\w:-]))[^<>]*>/gi, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1')
     .replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').trim()

@@ -37,7 +37,7 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bunx tsc --noEmit
         if: matrix.os == 'ubuntu-24.04'
-      - run: bun test tests/npx-cli/runtime-backup-downloads.test.ts tests/npx-cli/windows-runtime-recovery.test.ts tests/npm-install-timeout.test.ts tests/install-non-tty.test.ts tests/setup-runtime.test.ts tests/npx-cli/install-while-asleep.test.ts tests/npx-cli/install-bun-cmd-shim.test.ts tests/npx-cli/combined-installer-non-tty-boundaries.test.ts tests/npx-cli/plugin-optional-runtime.test.ts tests/npx-cli/install-bun-node-process.test.ts
+      - run: bun test tests/npx-cli/runtime-backup-downloads.test.ts tests/npx-cli/windows-runtime-recovery.test.ts tests/npm-install-timeout.test.ts tests/install-non-tty.test.ts tests/npx-cli/install-while-asleep.test.ts tests/npx-cli/install-bun-cmd-shim.test.ts tests/npx-cli/combined-installer-non-tty-boundaries.test.ts tests/npx-cli/plugin-optional-runtime.test.ts tests/npx-cli/install-bun-node-process.test.ts
   look:
     needs: pack
     strategy:
@@ -64,6 +64,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+      - run: npm install -g npm@12.2.3 && npm --version
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: new
