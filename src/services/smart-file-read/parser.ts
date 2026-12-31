@@ -603,6 +603,8 @@ ${C_NESTED_TYPEDEFS_QUERY}
 `,
 
   markdown: `
+[(block_quote [(section) (setext_heading)])
+ (list_item [(section) (setext_heading)])] @heading_block
 (atx_heading [(atx_h1_marker) (atx_h2_marker) (atx_h3_marker) (atx_h4_marker) (atx_h5_marker) (atx_h6_marker)] @atx_marker heading_content: (inline) @name) @heading
 (setext_heading heading_content: (paragraph (inline) @name) [(setext_h1_underline) @setext_h1 (setext_h2_underline) @setext_h2]) @heading
 (fenced_code_block (info_string (language) @name)) @code_block
@@ -2126,7 +2128,7 @@ export function parseFile(content: string, filePath: string): FoldedFile {
   return parseFileWithRanges(content, filePath).file;
 }
 
-function parseFileWithRanges(content: string, filePath: string): { file: FoldedFile; ranges: Map<CodeSymbol, RawCapture>; docRows: DocRows } {
+function parseFileWithRanges(content: string, filePath: string): { file: FoldedFile; ranges: Map<CodeSymbol, RawCapture>; docRows: DocRows; headingBlocks?: RawCapture[] } {
   const language = detectLanguage(filePath);
   const lines = content.split("\n");
 
@@ -2148,6 +2150,9 @@ function parseFileWithRanges(content: string, filePath: string): { file: FoldedF
   try {
     const matches = runQuery(queryFile, tmpFile, grammarPath, language);
     const result = buildSymbols(matches, lines, language);
+    const headingBlocks = language === "markdown"
+      ? matches.flatMap(m => m.captures.filter(c => c.tag === "heading_block"))
+      : undefined;
 
     const folded = formatFoldedView({
       filePath, language,
@@ -2160,7 +2165,7 @@ function parseFileWithRanges(content: string, filePath: string): { file: FoldedF
       symbols: result.symbols, imports: result.imports,
       totalLines: lines.length,
       foldedTokenEstimate: Math.ceil(folded.length / 4),
-    }, ranges: result.ranges, docRows: result.docRows };
+    }, ranges: result.ranges, docRows: result.docRows, headingBlocks };
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -2527,7 +2532,7 @@ function bareHaskellOperators(name: string): string {
 }
 
 export function unfoldSymbol(content: string, filePath: string, symbolName: string): string | null {
-  const { file, ranges, docRows } = parseFileWithRanges(content, filePath);
+  const { file, ranges, docRows, headingBlocks } = parseFileWithRanges(content, filePath);
   if (file.language === "haskell") symbolName = bareHaskellOperators(symbolName);
   // `const api = { run: () => run() }` lists an ownerless `run`. The function of
   // that name comes first, wherever the object sits in the file.
@@ -2600,19 +2605,29 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     const level = hashMatch ? hashMatch[1].length : 1;
     const start = symbol.lineStart;
 
+    // A heading in a quote or list item ends inside that block. Its level
+    // cannot close an outer section, even when both headings are H1.
+    const blocks = indexExportRanges(headingBlocks ?? []);
     let end = lines.length - 1;
+    for (const block of blocks.containing(ranges.get(symbol)!)) {
+      // A nested block can end after the enclosing quote's prefix on the next line.
+      const endsOnText = block.endCol > 0 && block.endCol === Buffer.byteLength(lines[block.endRow]);
+      end = Math.min(end, endsOnText ? block.endRow : block.endRow - 1);
+    }
     for (const sym of file.symbols) {
-      if (sym.kind === "section" && sym.lineStart > start) {
+      if (sym.kind === "section" && sym.lineStart > start && sym.lineStart <= end) {
         const otherHashMatch = sym.signature.match(/^(#{1,6})\s/);
         const otherLevel = otherHashMatch ? otherHashMatch[1].length : 1;
-        if (otherLevel <= level) {
+        if (otherLevel <= level && !blocks.containing(ranges.get(sym)!).some(block => block.startRow > start)) {
           end = sym.lineStart - 1;
-          while (end > start && lines[end].trim() === "") end--;
           break;
         }
       }
     }
 
+    if (end < lines.length - 1) {
+      while (end > start && lines[end].trim() === "") end--;
+    }
     const extracted = lines.slice(start, end + 1).join("\n");
     return `<!-- 📍 ${filePath} L${start + 1}-${end + 1} -->\n${extracted}`;
   }
