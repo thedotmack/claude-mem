@@ -101,6 +101,9 @@ describe('DataRoutes Type Coercion', () => {
       ['1,2,3', [1, 2, 3]],
       [['1', ' 2 ', 3], [1, 2, 3]],
       ['["1","2"]', [1, 2]],
+      // As search, timeline and context print them.
+      [['#1', ' #2 '], [1, 2]],
+      ['#1, #2', [1, 2]],
     ])('coerces ids %j', (ids, expectedIds) => {
       const { req, res, jsonSpy } = createMockReqRes({ ids });
       handler(req as Request, res as Response);
@@ -117,7 +120,7 @@ describe('DataRoutes Type Coercion', () => {
       expect(mockGetObservationsByIds).not.toHaveBeenCalled();
     });
 
-    for (const invalidElement of [true, null, '1.5', '1e2', ' ']) {
+    for (const invalidElement of [true, null, '1.5', '1e2', ' ', '#', '##1', '#S5']) {
       it(`should reject ${JSON.stringify(invalidElement)} as an array element`, () => {
         const { req, res, statusSpy } = createMockReqRes({ ids: [invalidElement] });
         handler(req as Request, res as Response);

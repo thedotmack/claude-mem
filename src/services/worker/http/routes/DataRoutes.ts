@@ -93,13 +93,14 @@ const OBSERVATIONS_BATCH_MAX_IDS = 100;
 /**
  * Integer ids, plus the two cross-device references top of mind hands out:
  * `observation:<43>` doc ids and `top-of-mind:<node>` links
- * (docs/architecture/top-of-mind.md). Digit strings stay integer ids.
+ * (docs/architecture/top-of-mind.md). Digit strings stay integer ids, also with
+ * the `#` that search, timeline and context print in front of them.
  */
 const observationReferenceArrayLike = z.preprocess((value) => {
   const split = (input: unknown): unknown => {
     if (typeof input !== 'string') return input;
     const trimmed = input.trim();
-    return /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed;
+    return /^#?\d+$/.test(trimmed) ? Number(trimmed.replace('#', '')) : trimmed;
   };
   if (Array.isArray(value)) return value.map(split);
   if (typeof value === 'string') {
@@ -171,17 +172,24 @@ const sdkSessionsBatchSchema = z.object({
 // and the adapters' advertised `maxItems`.
 const TOOL_USES_BATCH_MAX_IDS = 100;
 
+// Observations and deep search name a tool call `#T42`: its numeric id. An opaque
+// tool_use_id never has that form, and stays as it is.
+const toolUseReference = (item: unknown): unknown => {
+  const listed = typeof item === 'string' ? /^#?T(\d+)$/.exec(item.trim()) : null;
+  return listed ? Number(listed[1]) : item;
+};
+
 const toolUsesBatchSchema = z.object({
   ids: z.preprocess((value) => {
-    if (Array.isArray(value)) return value;
+    if (Array.isArray(value)) return value.map(toolUseReference);
     if (typeof value === 'string') {
       try {
         const parsed = JSON.parse(value);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return parsed.map(toolUseReference);
       } catch {
         // not JSON, fall through to comma split
       }
-      return value.split(',').map((part) => part.trim()).filter(Boolean);
+      return value.split(',').map((part) => part.trim()).filter(Boolean).map(toolUseReference);
     }
     return value;
   }, z.array(z.union([z.number().int(), z.string()])).max(TOOL_USES_BATCH_MAX_IDS)),
