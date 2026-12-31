@@ -620,6 +620,7 @@ function render(): void {
   const d = state.data;
   const online = Boolean(d?.worker?.online);
   const projects = d?.projects || [];
+  const disabled = state.busyAction ? 'disabled' : '';
   const hasViewer = Boolean(d?.worker?.viewerUrl && isSafeHttpUrl(d.worker.viewerUrl));
   const dbSizeLabel = d?.stats?.dbSizeBytes !== null && d?.stats?.dbSizeBytes !== undefined
     ? formatBytes(d.stats.dbSizeBytes)
@@ -665,8 +666,8 @@ function render(): void {
           ${d ? `<div class="brand-sub">${escapeHtml(t.subtitle(dbSizeLabel, d.worker.port))}</div>` : ''}
         </div>
         <div class="actions">
-          <button class="btn btn-primary" data-action="open-modal">${escapeHtml(t.btnAddMemory)}</button>
-          <button class="btn" data-action="backup" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnBackup)}</button>
+          <button class="btn btn-primary" data-action="open-modal" ${disabled}>${escapeHtml(t.btnAddMemory)}</button>
+          <button class="btn" data-action="backup" ${disabled}>${escapeHtml(t.btnBackup)}</button>
           ${hasViewer ? `<button class="btn" data-action="open-web">${escapeHtml(t.btnWebViewer)}</button>` : ''}
           <button class="btn" data-action="refresh">${escapeHtml(t.btnRefresh)}</button>
           <button class="btn btn-lang" data-action="toggle-locale">${state.locale === 'zh' ? 'EN' : '中文'}</button>
@@ -732,22 +733,22 @@ function render(): void {
         <div class="modal" role="dialog" aria-modal="true">
           <div class="modal-head">
             <h3>${escapeHtml(t.modalTitle)}</h3>
-            <button type="button" class="btn-icon" data-action="close-modal" aria-label="${escapeHtml(t.btnCancel)}">✕</button>
+            <button type="button" class="btn-icon" data-action="close-modal" ${disabled} aria-label="${escapeHtml(t.btnCancel)}">✕</button>
           </div>
           ${state.modalError ? `<div class="modal-error" role="alert">${escapeHtml(state.modalError)}</div>` : ''}
           <form id="add-form" class="modal-form">
             <label>${escapeHtml(t.fieldTitle)}
-              <input id="f-title" class="input" required placeholder="${escapeHtml(t.fieldTitlePlaceholder)}" value="${escapeHtml(state.draft.title)}" />
+              <input id="f-title" ${disabled} class="input" required placeholder="${escapeHtml(t.fieldTitlePlaceholder)}" value="${escapeHtml(state.draft.title)}" />
             </label>
             <label>${escapeHtml(t.fieldProject)}
-              <input id="f-project" class="input" value="${escapeHtml(state.draft.project)}" placeholder="global" />
+              <input id="f-project" ${disabled} class="input" value="${escapeHtml(state.draft.project)}" placeholder="global" />
             </label>
             <label>${escapeHtml(t.fieldContent)}
-              <textarea id="f-content" class="input textarea" rows="4" required placeholder="${escapeHtml(t.fieldContentPlaceholder)}">${escapeHtml(state.draft.content)}</textarea>
+              <textarea id="f-content" ${disabled} class="input textarea" rows="4" required placeholder="${escapeHtml(t.fieldContentPlaceholder)}">${escapeHtml(state.draft.content)}</textarea>
             </label>
             <div class="modal-foot">
-              <button type="button" class="btn" data-action="close-modal" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnCancel)}</button>
-              <button type="submit" class="btn btn-primary" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnSave)}</button>
+              <button type="button" class="btn" data-action="close-modal" ${disabled}>${escapeHtml(t.btnCancel)}</button>
+              <button type="submit" class="btn btn-primary" ${disabled}>${escapeHtml(t.btnSave)}</button>
             </div>
           </form>
         </div>
@@ -812,7 +813,7 @@ function bindEvents(): void {
         }
         state.modalOpen = true;
         render();
-      } else if (action === 'close-modal') {
+      } else if (action === 'close-modal' && !state.busyAction) {
         if (ev.target === el || (el as HTMLElement).tagName === 'BUTTON') {
           state.modalOpen = false;
           resetDraft();
