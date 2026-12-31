@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
-import { explainTelemetryConsent, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
+import { consentedInstallId, explainTelemetryConsent, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
 import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
@@ -2141,12 +2141,21 @@ export async function startInstallerOAuthPairing(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? OAUTH_START_TIMEOUT_MS);
   const { webRef, ...installFacts } = signupContext;
+  const config = loadTelemetryConfig();
+  const telemetryEnabled = resolveTelemetryConsent(process.env, config);
   const startBody = buildInstallerOAuthStartBody(source, hostname(), {
     ...installFacts,
-    ...(isSetupId(opts.setupFlowId) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { setupFlowId: opts.setupFlowId } : {}),
+    ...(isSetupId(opts.setupFlowId) && telemetryEnabled ? { setupFlowId: opts.setupFlowId } : {}),
     // The website's trial code follows the same consent rule as the setup id.
-    ...(parseWebRef(webRef) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { webRef } : {}),
+    ...(parseWebRef(webRef) && telemetryEnabled ? { webRef } : {}),
   }, opts.teamInvite);
+  // Sign-in has no verified account yet. Never reuse a reserved ID on a
+  // shared install, or forward one to another command or a dev server.
+  if (installFacts.installState && source === 'npx-installer' && !opts.teamInvite
+      && !config?.linkedCloudSyncUserId && CMEM_INSTALLER_OAUTH_START_URL === 'https://cmem.ai/api/installer/oauth/start') {
+    const installId = consentedInstallId(process.env, config);
+    if (installId) startBody.install_id = installId;
+  }
   if (opts.cloudSyncOffer) {
     startBody.cloud_sync_contract = CLOUD_SYNC_SETUP_CONTRACT;
     startBody.cloud_sync_offer = opts.cloudSyncOffer;
@@ -2157,6 +2166,7 @@ export async function startInstallerOAuthPairing(
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...installHeaders },
       body: JSON.stringify(startBody),
+      redirect: startBody.install_id ? 'error' : undefined,
       signal: controller.signal,
     });
     if (!response.ok) {
