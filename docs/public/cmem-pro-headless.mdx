@@ -100,7 +100,7 @@ npx claude-mem restart
 
 The interactive installer stops the worker after it persists the provider for the same reason.
 
-5. Verify (port is `CLAUDE_MEM_WORKER_PORT` or `~/.claude-mem/.worker.port`):
+5. Verify (port is `CLAUDE_MEM_WORKER_PORT` or `port` in `~/.claude-mem/worker.pid`):
 
 ```bash
 curl -s "http://127.0.0.1:${CLAUDE_MEM_WORKER_PORT}/api/health"

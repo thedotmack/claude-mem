@@ -43,7 +43,7 @@ Close and reopen Cursor so hooks load.
 
 ## Verify
 
-Health: `curl -s "http://127.0.0.1:${CLAUDE_MEM_WORKER_PORT}/api/health"` (port also in `~/.claude-mem/.worker.port`). Open the worker URL from install to see notes.
+Health: `curl -s "http://127.0.0.1:$(jq -r .port ~/.claude-mem/worker.pid)/api/health"` (the running worker writes its port to that file). Open the worker URL from install to see notes.
 
 ## Models
 

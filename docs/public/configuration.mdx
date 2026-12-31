@@ -1394,7 +1394,7 @@ The default worker port is `37700 + (uid % 100)`, so different OS users on the s
 
 3. Verify new port:
    ```bash
-   curl -s http://127.0.0.1:$CLAUDE_MEM_WORKER_PORT/api/health | jq .port
+   jq .port ~/.claude-mem/worker.pid
    ```
 
 ## Next Steps

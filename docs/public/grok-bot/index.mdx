@@ -187,7 +187,7 @@ exposes an agent-data root at a different location, use its supported export and
 set `GROK_BOT_AGENT_DATA` to that root at installation. When the host does not
 provide a transcript, use on-demand MCP recall where the client supports it.
 
-1. Worker health: open `http://127.0.0.1:<worker-port>/api/health` (port is in `~/.claude-mem/.worker.port` or settings).
+1. Worker health: open `http://127.0.0.1:<worker-port>/api/health` (the port is `port` in `~/.claude-mem/worker.pid`).
 2. Memory viewer: open the worker URL printed at install.
 3. Do a small unit of work in Grok Bot, then search. New observations should show `platformSource=grok-bot`.
 4. Default observer: first real observation stores via model `cmem-observer`. Host observer: if the queue sits idle, the reply is probably prose instead of `skip_summary`.
