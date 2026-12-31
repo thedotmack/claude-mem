@@ -197,6 +197,7 @@ export const viewerRu: Record<string, string> = {
   'Theme': 'Тема',
   'Copy id #{id}': 'Копировать ID #{id}',
   'Copy text': 'Копировать текст',
+  'Open session': 'Открыть сессию',
   'Choose a project': 'Выберите проект',
   'Find a project': 'Найти проект',
   'No project matches': 'Проекты не найдены',

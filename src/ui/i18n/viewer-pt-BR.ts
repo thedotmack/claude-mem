@@ -196,6 +196,7 @@ export const viewerPtBr: Record<string, string> = {
   'Theme': 'Tema',
   'Copy id #{id}': 'Copiar ID nº {id}',
   'Copy text': 'Copiar texto',
+  'Open session': 'Abrir sessão',
   'Choose a project': 'Escolher um projeto',
   'Find a project': 'Buscar um projeto',
   'No project matches': 'Nenhum projeto encontrado',

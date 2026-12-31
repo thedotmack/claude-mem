@@ -196,6 +196,7 @@ export const viewerFr: Record<string, string> = {
   'Theme': 'Thème',
   'Copy id #{id}': 'Copier l’ID #{id}',
   'Copy text': 'Copier le texte',
+  'Open session': 'Ouvrir la session',
   'Choose a project': 'Choisir un projet',
   'Find a project': 'Chercher un projet',
   'No project matches': 'Aucun projet ne correspond',

@@ -196,6 +196,7 @@ export const viewerKo: Record<string, string> = {
   'Theme': '테마',
   'Copy id #{id}': 'ID #{id} 복사',
   'Copy text': '텍스트 복사',
+  'Open session': '세션 열기',
   'Choose a project': '프로젝트 선택',
   'Find a project': '프로젝트 찾기',
   'No project matches': '일치하는 프로젝트가 없습니다',

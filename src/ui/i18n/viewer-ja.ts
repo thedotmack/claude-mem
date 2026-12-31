@@ -196,6 +196,7 @@ export const viewerJa: Record<string, string> = {
   'Theme': 'テーマ',
   'Copy id #{id}': 'ID #{id} をコピー',
   'Copy text': 'テキストをコピー',
+  'Open session': 'セッションを開く',
   'Choose a project': 'プロジェクトを選択',
   'Find a project': 'プロジェクトを検索',
   'No project matches': '一致するプロジェクトがありません',
