@@ -1047,6 +1047,22 @@ export async function ensureUv(
 const BUN_INSTALL_MAX_BUFFER = 16 * 1024 * 1024;
 
 /**
+ * Bun takes a proxy from the environment only, and npm often has it in .npmrc.
+ * npx passes that on as npm_config_*, so hand it to Bun under the names it reads.
+ * A proxy already in the environment wins.
+ */
+export function bunInstallEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { npm_config_proxy: proxy, npm_config_https_proxy: httpsProxy = proxy, npm_config_noproxy: noProxy } = env;
+  if (!httpsProxy || env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY) return env;
+  return {
+    ...env,
+    HTTPS_PROXY: httpsProxy,
+    HTTP_PROXY: proxy || httpsProxy,
+    ...(noProxy && !env.no_proxy && !env.NO_PROXY ? { NO_PROXY: noProxy } : {}),
+  };
+}
+
+/**
  * A Windows batch shim is a cmd.exe parent of Bun, not Bun itself. Do not
  * let execFile's timeout or maxBuffer kill that parent before taskkill can
  * enumerate its descendants. Wait for the tree kill before reporting failure.
@@ -1055,6 +1071,7 @@ function runBunShimInstall(invocation: CommandInvocation, cwd: string): Promise<
   return new Promise((resolve, reject) => {
     const child = spawn(invocation.command, invocation.args, {
       cwd,
+      env: bunInstallEnv(),
       windowsVerbatimArguments: true,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1149,6 +1166,7 @@ export async function installPluginDependencies(
       const child = execFile(invocation.command, invocation.args, {
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         cwd: targetDir,
+        env: bunInstallEnv(),
         maxBuffer: BUN_INSTALL_MAX_BUFFER,
         ...(IS_WINDOWS ? { windowsHide: true } : {}),
       }, (error, stdout, stderr) => {
