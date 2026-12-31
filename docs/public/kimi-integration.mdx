@@ -121,7 +121,7 @@ timeout = 60
 
 Only the four fields `event`, `matcher`, `command`, and `timeout` are written. Timeouts range from 60–120 seconds.
 
-The installer also merges the `mcp-search` stdio MCP server into `$KIMI_CODE_HOME/mcp.json` under `mcpServers` if it is absent, preserving any servers already configured.
+The installer also merges the `mcp-search` stdio MCP server into `$KIMI_CODE_HOME/mcp.json` under `mcpServers`. Reinstalling refreshes the paths in the entry claude-mem wrote; other servers, and an `mcp-search` entry that is not claude-mem's, are left alone.
 
 <Info>
 `KIMI_CODE_HOME` is honored when set; otherwise the default root is `~/.kimi-code`.

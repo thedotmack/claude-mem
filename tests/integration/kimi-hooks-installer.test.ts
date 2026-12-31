@@ -124,6 +124,26 @@ describe('configureKimiMcp', () => {
     expect(configureKimiMcp()).toBe(0);
   });
 
+  test('reinstall refreshes stale paths in its own entry and leaves a foreign one alone', () => {
+    const home = makeScratchHome();
+    const mcpPath = path.join(home, 'mcp.json');
+    const read = () => JSON.parse(readFileSync(mcpPath, 'utf-8'));
+    expect(configureKimiMcp()).toBe(0);
+    const fresh = read().mcpServers['mcp-search'];
+
+    const stale = { type: 'stdio', command: '/gone/node', args: ['/gone/scripts/mcp-server.cjs'], env: { KEEP: 'me' } };
+    writeFileSync(mcpPath, JSON.stringify({ mcpServers: { 'mcp-search': stale } }, null, 2));
+    expect(configureKimiMcp()).toBe(0);
+    expect(read().mcpServers['mcp-search']).toEqual({ ...fresh, env: { KEEP: 'me' } });
+
+    for (const args of [['serve'], ['C:\\tools\\acme-mcp-server.cjs'], ['/opt/acme-mcp-server.cjs']]) {
+      const foreign = { mcpServers: { 'mcp-search': { type: 'stdio', command: 'other-tool', args } } };
+      writeFileSync(mcpPath, JSON.stringify(foreign, null, 2));
+      expect(configureKimiMcp()).toBe(0);
+      expect(read()).toEqual(foreign);
+    }
+  });
+
   test('uninstall removes only the mcp-search entry claude-mem wrote', () => {
     const home = makeScratchHome();
     writeFileSync(path.join(home, 'mcp.json'), JSON.stringify({ mcpServers: { context7: { url: 'https://mcp.context7.com/mcp' } } }, null, 2));
