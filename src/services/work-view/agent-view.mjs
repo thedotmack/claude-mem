@@ -340,9 +340,10 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     if (!groups.has(id)) {
       const label = platformLabel(platform);
       const lifecycle = session && agentId ? lifecycleKey(platform, session.content_session_id, agentId) : null;
-      // Claude Code sets agent_id only inside a subagent. Other hosts (Codex)
-      // also tag the main thread, so their groups keep the per-prompt layout.
-      const isSubagent = Boolean(lifecycle && platform === 'claude');
+      // Claude Code only tags child threads. Muse Code marks a child with
+      // agent_type = 'subagent'. Other hosts (Codex) can tag the main thread.
+      const isSubagent = Boolean(lifecycle && (platform === 'claude'
+        || (platform === 'muse-code' && agentType === 'subagent')));
       const launch = launches.get(lifecycle) ?? null;
       const backgroundStart = launch?.isAsync ? launch.launchedAtEpoch : null;
       groups.set(id, {
