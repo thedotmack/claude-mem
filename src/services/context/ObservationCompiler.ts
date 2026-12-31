@@ -4,6 +4,7 @@ import { existsSync } from 'fs';
 import type { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { isPrivatePromptRow } from '../../shared/deliverables-transcript.js';
 import { findLastJsonlEntryBackward } from '../../shared/transcript-parser.js';
 import { CLAUDE_CONFIG_DIR } from '../../shared/paths.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
@@ -374,7 +375,19 @@ export function extractPriorMessages(transcriptPath: string): PriorMessages {
     // SessionStart needs one reply, not an in-memory copy of a long session.
     // Reuse the chunked reader while keeping this path's text-only semantics
     // (no synthetic tool-only reply).
-    return { assistantMessage: findLastJsonlEntryBackward(transcriptPath, assistantTextFromEntry) ?? '' };
+    // Hold the reply until its prompt is in view: a wholly private prompt's
+    // turn leaves no memory, so its reply stays out too.
+    let reply: string | undefined;
+    findLastJsonlEntryBackward(transcriptPath, entry => {
+      if (!reply) {
+        reply = assistantTextFromEntry(entry);
+        return undefined;
+      }
+      const isPrivate = isPrivatePromptRow(entry);
+      if (isPrivate) reply = undefined;
+      return isPrivate === false ? true : undefined;
+    });
+    return { assistantMessage: reply ?? '' };
   } catch (error) {
     if (error instanceof Error) {
       logger.failure('WORKER', 'Failed to extract prior messages from transcript', { transcriptPath }, error);

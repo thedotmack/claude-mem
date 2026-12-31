@@ -85,6 +85,19 @@ export function isPrivatePrompt(text: string): boolean {
   return text.trim() !== '' && stripMemoryTags(text).trim() === '';
 }
 
+/**
+ * isPrivatePrompt for a Claude Code transcript row; undefined when the row is
+ * not a prompt the user sent (a reply, a tool result, a notice, a subagent's).
+ */
+export function isPrivatePromptRow(row: any): boolean | undefined {
+  if (row.type !== 'user' || row.isSidechain || row.isMeta || row.isCompactSummary) return undefined;
+  if (row.origin && row.origin.kind !== 'human') return undefined;
+  const content = row.message?.content;
+  const prompt = stripSystemReminderBlocks(textFromContent(content)).trim();
+  const hasMedia = Array.isArray(content) && content.some(block => block?.type === 'image' || block?.type === 'document');
+  return prompt || hasMedia ? isPrivatePrompt(stripEditorContext(prompt)) : undefined;
+}
+
 function textFromContent(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
