@@ -125,6 +125,19 @@ for (const replica of [false, true]) {
     expect(claude.presence.finishedAt).toBe(new Date(NOW).toISOString());
   });
 
+  test(`${location}: an unlinked task update does not resume the subagent that wrote the earlier entry`, () => {
+    const source = fixture(false);
+    source.appendWorkStateEntry({ project: 'repo', listName: 'claude', createdAtEpoch: NOW,
+      fields: { task: 'claude task', progress: 'Checked the result' } });
+    const child = view(source, replica).agents.find((agent: any) => agent.isSubagent);
+    expect(child.presence).toMatchObject({
+      status: 'finished', evidence: 'agent-call-returned', lastActivityAt: new Date(NOW - 500).toISOString(),
+    });
+    expect(child.canMarkFinished).toBe(false);
+    expect(child.work[0].progress.text).toBe('Checked the result');
+    expect(child.activity[0]).toMatchObject({ atEpoch: NOW, conversationKey: null });
+  });
+
   test(`${location}: another platform's returned launch does not finish a Claude subagent`, () => {
     const result = view(fixture(true), replica);
     const claude = result.agents.find((agent: any) => agent.platformSource === 'claude' && agent.agentId === AGENT);
