@@ -92,6 +92,22 @@ describe('observeConversationTurn (TITANS)', () => {
     expect(JSON.parse(row.metadata).cmem_provenance_v1).toEqual({ producer: 'conversation-observer' });
   });
 
+  it('stores two grants for the same action and skips a duplicate Stop', async () => {
+    const times = ['2026-06-01T10:01:00Z', '2026-06-01T10:03:00Z'];
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 2, role: 'user', text: 'Review both staging runs.' });
+    const grant = (time: string) => `<observation><type>approval</type><title>Approval for staging</title>
+      <facts><fact>Approver qa-7</fact><fact>${time}</fact><fact>Reason unknown</fact></facts>
+      <narrative>qa-7 approved staging only.</narrative></observation>`;
+    const observe = () => run({ observer: async () => ({ text: times.map(grant).join('\n') }) },
+      times.map(t => `I, qa-7, approve staging only at ${t}.`).join(' '), { promptNumber: 2 });
+    expect((await observe()).status).toBe('stored');
+    expect(await observe()).toEqual({ status: 'skipped', reason: 'already_observed' });
+    const rows = store.db.prepare("SELECT facts, agent_id FROM observations WHERE type = 'approval' ORDER BY id")
+      .all() as Array<{ facts: string; agent_id: string | null }>;
+    expect(rows.map(row => JSON.parse(row.facts))).toEqual(times.map(t => ['Approver qa-7', t, 'Reason unknown']));
+    expect(rows.map(row => row.agent_id)).toEqual([null, null]);
+  });
+
   it('spends nothing when the conversation observer is off', async () => {
     settings.CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED = 'false';
     expect(await run()).toEqual({ status: 'skipped', reason: 'disabled' });

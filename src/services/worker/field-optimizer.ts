@@ -117,6 +117,8 @@ It is going into an observation record, so preserve everything that carries
 signal: file paths, identifiers, commands, counts, error text, status codes, and
 any concrete values a later reader would need. Drop repetition, boilerplate and
 filler. Keep the original ordering.
+Preserve each distinct approval with its scope, approver, time, stated reason
+and decision ID. Keep requests and denials distinct from grants.
 
 Reply with a single <condensed_payload>...</condensed_payload> block containing
 only the condensed payload. Put nothing before or after the block: no preamble,

@@ -103,6 +103,19 @@ describe('buildObservationPrompt', () => {
     expect(redacted).toContain(`If you see a "<redacted type='...'/>" marker`);
   });
 
+  it('keeps the decision time and approver separate from the tool event', () => {
+    const prompt = buildObservationPrompt({
+      id: 1, tool_name: 'review', tool_input: '{"requester":"worker-4"}',
+      tool_output: JSON.stringify({ approved_by: 'qa-7', approved_at: '2026-06-01T10:01:00Z', reason: 'isolated fixtures' }),
+      created_at_epoch: Date.parse('2026-06-01T10:05:00Z'),
+    });
+    expect(prompt).toContain('<occurred_at>2026-06-01T10:05:00.000Z</occurred_at>');
+    expect(prompt).toContain('"approved_at": "2026-06-01T10:01:00Z"');
+    expect(prompt).toContain('"approved_by": "qa-7"');
+    expect(prompt).toContain('isolated fixtures');
+    expect(prompt).not.toContain('each distinct, explicit approval in its own <observation>');
+  });
+
   it('explains redacted markers in summary prompts', () => {
     const prompt = buildSummaryPrompt({
       id: 1,
@@ -638,6 +651,8 @@ describe('summary prompt accepts the skip sentinel in every bundled mode (#7400)
       expect(mode.id).toBe(id);
 
       const prompt = buildSummaryPrompt(session, mode);
+      expect(prompt).toContain('Preserve each distinct, explicit approval separately in <notes>');
+      expect(prompt).not.toContain('approval in its own <observation>');
       const scopedFooterIndex = prompt.indexOf(footerScope);
       expect(scopedFooterIndex).toBeGreaterThan(0);
       expect(prompt).toContain('reply with exactly <skip_summary reason="nothing durable" /> instead of an empty response or prose');
@@ -658,7 +673,7 @@ describe('summary prompt accepts the skip sentinel in every bundled mode (#7400)
   }
 });
 
-describe('an observation says whose limit it records, in every bundled mode', () => {
+describe('limits and approvals in every bundled mode', () => {
   const modeIds = readdirSync(join(import.meta.dir, '../../plugin/modes'))
     .filter(name => name.endsWith('.json'))
     .map(name => name.slice(0, -'.json'.length))
@@ -669,6 +684,24 @@ describe('an observation says whose limit it records, in every bundled mode', ()
   });
 
   for (const id of modeIds) {
+    it(`${id} makes each grant an exception to routine skips and requires evidence`, () => {
+      const mode = ModeManager.getInstance().resolveMode(id);
+      const system = buildObserverSystemPrompt(mode);
+      expect(system.indexOf('each distinct, explicit approval in its own <observation>'))
+        .toBeGreaterThan(system.indexOf(mode.prompts.skip_guidance));
+      expect(system).toContain('Skip only a repeat report of the same grant');
+      expect(system).toContain('Start the <title> with "Approval", in English in every output language');
+      expect(system).toContain("approving agent's name or ID");
+      expect(system).toContain('approval time with timezone, stated reason, and source or decision ID');
+      expect(system).toContain('Mark missing details unknown');
+      expect(system).toContain('observed, never approved');
+      expect(system).toContain('Requests, requirements, denials, examples, secondhand claims and successful execution alone do not prove approval');
+      expect(system).toContain('Never assume the requester, executor or observer approved it');
+      expect(system).toContain('A past grant gives no new permission');
+      expect(buildInitPrompt('demo', 's', 'test', mode)).toContain(system);
+      expect(buildContinuationPrompt('test', 2, 's', mode)).toContain(system);
+    });
+
     it(`${id} asks for the user's words, the agent's choice or the file`, () => {
       const systemPrompt = buildObserverSystemPrompt(ModeManager.getInstance().resolveMode(id));
       expect(systemPrompt).toContain("say whose it is: the user's, with their words and the task they were about; the agent's own choice; or a file's, by name. Put that in <facts> and in the <narrative>, and start the <title> with the source, or with each one when the rules come from several: a later agent often sees only the title, and long ones are cut.");

@@ -5449,9 +5449,11 @@ export class SessionStore {
             continue;
           }
 
-          // Authored note revisions may keep a title while changing their facts.
-          // They still dedupe exact content, but must not collapse by title alone.
-          const canonical = options.skipTitleDedup ? null : findTier0Canonical(this.db, project, titleNormKey, observation.title,
+          // Two grants for the same action can differ only in their facts. The
+          // conversation observer has a dedicated type, while tool observers
+          // keep their mode's type and mark the title. Exact retries still match above.
+          const approval = observation.type === 'approval' || /^Approval\b/i.test(observation.title);
+          const canonical = options.skipTitleDedup || approval ? null : findTier0Canonical(this.db, project, titleNormKey, observation.title,
             computePreFoldCaseTitleNormKey(project, sessionPlatform, observation.title, subagent));
           if (canonical) {
             this.cachedStatement('UPDATE observations SET occurrence_count = occurrence_count + 1 WHERE id = ?').run(canonical.id);

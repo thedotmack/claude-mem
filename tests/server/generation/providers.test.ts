@@ -203,7 +203,12 @@ describe('buildServerGenerationPrompt', () => {
       expect(prompt).toContain(isSummary ? '<summary>...</summary>' : '<observation>...</observation>');
       expect(prompt).not.toContain(isSummary ? '<observation>...</observation>' : '<summary>...</summary>');
       if (isSummary) {
+        expect(prompt).toContain('Preserve each distinct, explicit approval separately in <notes>');
+        expect(prompt).not.toContain('approval in its own <observation>');
         for (const field of ['<request>', '<learned>', '<next_steps>']) expect(prompt).toContain(field);
+      } else {
+        expect(prompt).toContain('each distinct, explicit approval in its own <observation>');
+        expect(prompt).toContain('observed, never approved');
       }
     }
   });

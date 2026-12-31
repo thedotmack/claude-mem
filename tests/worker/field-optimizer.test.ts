@@ -134,6 +134,7 @@ describe('oversized observation fields are condensed, not cut (#3800)', () => {
     expect(prompt).toContain('500');
     expect(prompt).toContain('some payload');
     expect(prompt).toContain('file paths');
+    expect(prompt).toContain('Preserve each distinct approval with its scope, approver, time, stated reason');
     expect(prompt).toContain('no code');
     expect(prompt).toContain('<condensed_payload>');
     expect(prompt).toContain('</condensed_payload>');

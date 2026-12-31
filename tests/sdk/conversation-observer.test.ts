@@ -12,6 +12,16 @@ import { CONVERSATION_OBSERVATION_TYPES, CONVERSATION_OBSERVATION_TYPE_IDS } fro
 const codeMode = JSON.parse(readFileSync(join(import.meta.dir, '../../plugin/modes/code.json'), 'utf8')) as ModeConfig;
 
 describe('buildConversationObservationPrompt', () => {
+  it('protects direct grants from routine skips without treating a request as a grant', () => {
+    const prompt = buildConversationObservationPrompt({
+      promptNumber: 3, userText: 'I approve staging only.', assistantText: 'May I also deploy to production?',
+    }, codeMode);
+    expect(prompt).toContain('approval: A speaker explicitly grants permission in this exchange');
+    expect(prompt).toContain('Always log each direct grant separately');
+    expect(prompt).toContain('approving agent or person, time with zone, stated reason and source');
+    expect(prompt).toContain("Exclude secrets, requests, denials, examples and hearsay");
+  });
+
   it('escapes the session’s words so they cannot open or close a tag', () => {
     const prompt = buildConversationObservationPrompt({
       promptNumber: 3,
