@@ -48,6 +48,20 @@ describe('listing the newest observations of a type', () => {
     expect(search.findByType(['bugfix', 'decision'], { limit: 2 }).map(row => row.id)).toEqual([4601, 4600]);
   });
 
+  it('keeps the type index in a project with more rows than the type', () => {
+    // 'other' holds 2,300 rows; there are 2,100 refactors, more than the common-type limit.
+    const insert = store.db.query(`INSERT INTO observations (memory_session_id, project, type, text, created_at, created_at_epoch)
+      VALUES ('memory', 'third', 'refactor', ?, '', ?)`);
+    store.db.transaction(() => { for (let i = 1; i <= 2100; i++) insert.run(`refactor ${i}`, START - i); })();
+
+    const larger = read(() => search.findByType('refactor', { limit: 2, project: 'other' }));
+    expect(larger.ids).toEqual([]);
+    expect(larger.plan).toContain('idx_observations_type');
+    const smaller = read(() => search.findByType('bugfix', { limit: 2, project: 'other' }));
+    expect(smaller.ids).toEqual([4598, 4596]);
+    expect(smaller.plan).not.toContain('idx_observations_type');
+  });
+
   it('keeps the type index for a rare type and for a filter that can match few rows', () => {
     const rare = read(() => search.findByType('decision', { limit: 2 }));
     expect(rare.ids).toEqual([4600, 4590]);

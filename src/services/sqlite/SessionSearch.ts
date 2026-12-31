@@ -173,7 +173,7 @@ interface DocFrequency {
   total: number;
 }
 
-/** From this many observations on, a type is common enough to find its newest ones in date order. */
+/** Across all projects, a type with this many observations is common enough to find its newest ones in date order. */
 const COMMON_TYPE_ROWS = 2000;
 
 export class SessionSearch {
@@ -416,6 +416,14 @@ export class SessionSearch {
     }
   }
 
+  /** A project's own and merged-in rows, counted in the project indexes without reading a row. */
+  private countProjectObservations(projects: string[]): number {
+    return this.db.query<{ total: number }, [string]>(`
+      SELECT (SELECT COUNT(*) FROM observations WHERE project COLLATE NOCASE IN (SELECT value FROM json_each(?1)))
+        + (SELECT COUNT(*) FROM observations WHERE merged_into_project COLLATE NOCASE IN (SELECT value FROM json_each(?1))) AS total
+    `).get(JSON.stringify(projects))!.total;
+  }
+
   private buildFilterClause(
     filters: VectorScopeFilters,
     params: any[],
@@ -455,9 +463,16 @@ export class SessionSearch {
       // A common type fills a page sooner by date: `+` leaves that index out. These
       // other filters can leave too few rows to fill one, so they keep it.
       const narrowed = filters.concepts || filters.files || filters.hasToolError || filters.platformSource;
-      const common = dateOrdered && !narrowed && this.db.query<{ total: number }, string[]>(
-        `SELECT COUNT(*) AS total FROM (SELECT 1 FROM observations WHERE ${ofType} LIMIT ${COMMON_TYPE_ROWS})`,
-      ).get(...types)!.total === COMMON_TYPE_ROWS;
+      let common = false;
+      if (dateOrdered && !narrowed) {
+        // Without the type index a project read goes through the project's own rows,
+        // which only pays off when the type has at least as many.
+        const projects = scopedProjects(filters);
+        const commonFrom = projects.length > 0 ? this.countProjectObservations(projects) : COMMON_TYPE_ROWS;
+        common = this.db.query<{ total: number }, Array<string | number>>(
+          `SELECT COUNT(*) AS total FROM (SELECT 1 FROM observations WHERE ${ofType} LIMIT ?)`,
+        ).get(...types, commonFrom)!.total === commonFrom;
+      }
       conditions.push(`${common ? '+' : ''}${tableAlias}.${ofType}`);
       params.push(...types);
     }
