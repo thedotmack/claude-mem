@@ -300,6 +300,7 @@ interface SemanticCacheEntry {
   request: Promise<string>;
   failedAt?: number;
 }
+export type SemanticLookup = Pick<SemanticCacheEntry, "scope" | "request">;
 const semanticByOpenCodeSessionId = new Map<string, SemanticCacheEntry>();
 
 // A failed context fetch is remembered this long before the next build tries
@@ -459,10 +460,10 @@ export interface ClaudeMemCore {
    * re-fetched after a failure window. Returns null/empty when there is none.
    */
   memoryContext(sessionID: string): Promise<string | null>;
-  /** Prime per-prompt semantic recall for the current turn, or clear stale cache when skipped. */
-  primeSemanticContext(sessionID: string, promptText: string): void;
-  /** Read the cached semantic block for the current turn without issuing a new request. */
-  semanticContext(sessionID: string): Promise<string>;
+  /** Start recall and let a queued turn retain its lookup without retaining the prompt. */
+  primeSemanticContext(sessionID: string, promptText: string): SemanticLookup | undefined;
+  /** Read a lookup on its original branch, defaulting to the session's latest turn. */
+  semanticContext(sessionID: string, lookup?: SemanticLookup): Promise<string>;
   /** Drop the cached semantic block for this session. */
   forgetSemanticContext(sessionID: string): void;
   /** The `claude_mem_search` tool body. */
@@ -634,10 +635,11 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       void entry.request.then((context) => {
         if (!context) entry.failedAt = Date.now();
       });
+      return { scope, request: entry.request };
     },
 
-    semanticContext(sessionID) {
-      const entry = semanticByOpenCodeSessionId.get(contextKeyFor(sessionID));
+    semanticContext(sessionID, lookup) {
+      const entry = lookup ?? semanticByOpenCodeSessionId.get(contextKeyFor(sessionID));
       return entry && entry.scope === branchScope(checkoutHead(ctx.directory)) ? entry.request : Promise.resolve("");
     },
 
