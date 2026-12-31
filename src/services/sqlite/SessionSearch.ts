@@ -64,18 +64,30 @@ const SCOPE_IDS_PER_READ = 4_096;
  */
 async function compactScopeIds(
   maxId: number, read: (from: number, to: number) => Iterable<{ id: number }>,
+  nextIdAfter: (id: number) => number | undefined,
 ): Promise<{ has(id: number): boolean }> {
   let ids = new Float64Array(256);
   let count = 0;
+  let from = 0;
   const nextSlice = eventLoopSlices();
-  for (let from = 0; from < maxId; from += SCOPE_IDS_PER_READ) {
-    for (const { id } of read(from, from + SCOPE_IDS_PER_READ)) {
+  while (from < maxId) {
+    const before = count;
+    const to = Math.min(from + SCOPE_IDS_PER_READ, maxId);
+    for (const { id } of read(from, to)) {
       if (count === ids.length) {
         const expanded = new Float64Array(count * 2);
         expanded.set(ids);
         ids = expanded;
       }
       ids[count++] = id;
+    }
+    from = to;
+    // Deletions leave gaps in AUTOINCREMENT ids. After an empty slice seek
+    // to the next candidate instead of visiting every missing id range.
+    if (count === before && from < maxId) {
+      const next = nextIdAfter(from);
+      if (next === undefined) break;
+      from = next - 1; // The lower bound is exclusive.
     }
     await nextSlice();
   }
@@ -870,7 +882,13 @@ export class SessionSearch {
       this.db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${table}`).get()?.id ?? 0;
     const readScope = (table: string, id: string, from: string, where: string) => {
       const statement = this.db.query(`SELECT ${id} FROM ${from} WHERE (${where}) AND ${id} > ? AND ${id} <= ? ORDER BY ${id}`);
-      return compactScopeIds(maxId(table), (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>);
+      // Seek by primary key only. Searching for the next filtered match
+      // could scan the entire table without yielding to the event loop.
+      return compactScopeIds(
+        maxId(table),
+        (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>,
+        above => this.db.query<{ id: number }, [number]>(`SELECT id FROM ${table} WHERE id > ? ORDER BY id LIMIT 1`).get(above)?.id,
+      );
     };
     if (kind === 'prompt') {
       const conditions = this.promptFilterConditions(filters, params);
@@ -893,12 +911,21 @@ export class SessionSearch {
     // The project and merged-project indexes hold the row id, so a project's ids come from them alone.
     // `project = … OR merged_into_project = …` can make SQLite read every row of the store, bodies included.
     // Another filter needs the rows anyway. Looking each one up by id was up to six times slower on macOS's SQLite.
-    const statement = this.db.query(`${['project', 'merged_into_project'].map(column => `
+    const keys = JSON.stringify(projects);
+    const columns = ['project', 'merged_into_project'];
+    const statement = this.db.query(`${columns.map(column => `
       SELECT id FROM ${table}
       WHERE ${column} COLLATE NOCASE IN (SELECT value FROM json_each(?1)) AND id > ?2 AND id <= ?3`).join(' UNION ')} ORDER BY id`);
-    return compactScopeIds(maxId(table), (above, upTo) => streamRows(
-      statement, JSON.stringify(projects), above, upTo,
-    ) as Iterable<{ id: number }>);
+    // Seek in the same covering indexes, one entry per project and column.
+    const next = this.db.query<{ id: number | null }, [string, number]>(`
+      SELECT MIN(id) AS id FROM (${columns.map(column => `
+        SELECT (SELECT id FROM ${table} WHERE ${column} COLLATE NOCASE = p.value AND id > ?2 ORDER BY id LIMIT 1) AS id
+        FROM json_each(?1) p`).join(' UNION ALL ')})`);
+    return compactScopeIds(
+      maxId(table),
+      (above, upTo) => streamRows(statement, keys, above, upTo) as Iterable<{ id: number }>,
+      above => next.get(keys, above)?.id ?? undefined,
+    );
   }
 
   /**
