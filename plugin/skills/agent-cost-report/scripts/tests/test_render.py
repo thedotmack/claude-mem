@@ -54,6 +54,7 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(one.count('class="cax"'), 1 + 1)                     # one day column label + one timeline label
         self.assertIn("no agent work", empty); self.assertIn("Nothing finished yet", empty)
         self.assertIn("No merged PR or published version found", empty)
+        self.assertIn("about <b>$0.09 each</b></div>", one)                   # a report from before priced_outcomes
         self.assertGreater(thirty.count("no agent work"), 20)
 
     def test_date_range_across_years_names_both_years(self):
