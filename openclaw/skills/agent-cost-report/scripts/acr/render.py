@@ -144,7 +144,11 @@ def hero(d):
             meas = f'{esc(ref["label"])}: {usd2(ref["usd"])} {tag("meas")} · {esc(ref.get("note") or "")} · {esc(ref.get("note_taker") or "")}'
         else: meas = "Measured provider spend: unavailable" + (f' ({esc(s["measured_status"])})' if s.get("measured_status") not in (None, "unavailable") else "")
     n = t["finished_outcomes"]; cpo = t.get("cost_per_completed_outcome")
-    sub = (f"<b>{n} thing{'s' if n != 1 else ''} finished</b>, about <b>{usd2(cpo)} each</b>" if n and cpo is not None else "<b>Nothing finished yet</b>")
+    k = t.get("priced_outcomes", n)                       # absent in reports written before it existed
+    if not n: sub = "<b>Nothing finished yet</b>"
+    else:
+        sub = f"<b>{n} thing{'s' if n != 1 else ''} finished</b>, " + (f"about <b>{usd2(cpo)} each</b>" if cpo is not None else "cost unmeasured")
+        if cpo is not None and k < n: sub += f" ({k} of {n} with a known cost)"
     ex = s.get("extrapolated_unmeasured_usd")
     if ex: extra = f'<div class="meas">+ {usd2(ex)} extrapolated for sessions without transcripts {tag("extra")}</div>'
     elif str(s.get("extrapolation_basis", "")).startswith("all sessions measured"): extra = '<div class="meas">All sessions measured; nothing extrapolated.</div>'

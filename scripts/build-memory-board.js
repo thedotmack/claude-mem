@@ -56,6 +56,7 @@ export async function buildMemoryBoard() {
       font-size: 14px;
       line-height: 1.5;
     }
+    html:lang(ja) { line-break: strict; }
     .shell { max-width: 1080px; margin: 0 auto; padding: 18px 22px 40px; }
     .topbar {
       display: flex;
@@ -97,7 +98,15 @@ export async function buildMemoryBoard() {
     .btn:disabled { opacity: .55; cursor: not-allowed; }
     .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 500; }
     .btn-primary:hover:not(:disabled) { opacity: .9; }
-    .btn-lang { min-width: 44px; text-align: center; }
+    .btn-lang {
+      appearance: auto;
+      padding: 5px 8px;
+      min-width: 88px;
+      max-width: 168px;
+      text-align: left;
+    }
+    .btn-lang:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn-lang option { background: var(--bg); color: var(--fg); }
     .stats-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));

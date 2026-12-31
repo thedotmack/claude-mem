@@ -6,7 +6,15 @@ import {
 import { epochMs } from '../epoch-ms.js';
 import { KNOWN_OBSERVATION_TYPES } from '../memory-search-contract.js';
 import { CLAUDE_MEM_FEEDBACK_URL, CLAUDE_MEM_RELEASES_URL } from '../update-check-contract.js';
-import { detectLocale, getStrings, type BoardLocale } from './i18n.js';
+import {
+  LANGUAGE_STORAGE_KEY,
+  LOCALE_NAMES,
+  LOCALES,
+  detectLocale,
+  getStrings,
+  parseBoardLocale,
+  type BoardLocale,
+} from './i18n.js';
 import type {
   MemoryBoardAddResult,
   MemoryBoardBackupResult,
@@ -58,9 +66,27 @@ interface BoardState {
   data: MemoryBoardDashboardData | null;
 }
 
+function readSavedLocale(): BoardLocale | null {
+  try {
+    return parseBoardLocale(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedLocale(locale: BoardLocale): void {
+  try {
+    window.localStorage.setItem(LANGUAGE_STORAGE_KEY, locale);
+  } catch {
+    // Sandboxed MCP App iframes may block storage access; keep the choice in memory.
+  }
+}
+
+const initialSavedLocale = readSavedLocale();
+
 const state: BoardState = {
-  locale: detectLocale(),
-  manualLocale: false,
+  locale: initialSavedLocale ?? detectLocale(),
+  manualLocale: initialSavedLocale !== null,
   tab: 'observations',
   query: '',
   queryInput: '',
@@ -767,7 +793,7 @@ function render(): void {
         </select>`
       : '';
 
-  document.documentElement.lang = state.locale === 'zh' ? 'zh-CN' : 'en';
+  document.documentElement.lang = state.locale;
 
   root.innerHTML = `
     <div class="shell">
@@ -787,7 +813,12 @@ function render(): void {
           <button class="btn" data-action="open-feedback">${escapeHtml(t.btnFeedback)}</button>
           ${hasViewer ? `<button class="btn" data-action="open-web">${escapeHtml(t.btnWebViewer)}</button>` : ''}
           <button class="btn" data-action="refresh">${escapeHtml(t.btnRefresh)}</button>
-          <button class="btn btn-lang" data-action="toggle-locale">${state.locale === 'zh' ? 'EN' : '中文'}</button>
+          <select id="locale-select" class="btn btn-lang" aria-label="${escapeHtml(t.languageLabel)}">
+            ${LOCALES.map(
+              (loc) =>
+                `<option value="${escapeHtml(loc)}" ${state.locale === loc ? 'selected' : ''}>${escapeHtml(LOCALE_NAMES[loc])}</option>`,
+            ).join('')}
+          </select>
         </div>
       </header>
 
@@ -935,10 +966,6 @@ function bindEvents(): void {
         void openExternalUrl(url);
       } else if (action === 'open-web') {
         void handleOpenWebViewer();
-      } else if (action === 'toggle-locale') {
-        state.manualLocale = true;
-        state.locale = state.locale === 'zh' ? 'en' : 'zh';
-        render();
       } else if (action === 'open-modal') {
         if (!state.draft.title && !state.draft.content) {
           resetDraft();
@@ -979,6 +1006,16 @@ function bindEvents(): void {
   const contentInput = document.getElementById('f-content') as HTMLTextAreaElement | null;
   contentInput?.addEventListener('input', () => {
     state.draft.content = contentInput.value;
+  });
+
+  const localeSel = document.getElementById('locale-select') as HTMLSelectElement | null;
+  localeSel?.addEventListener('change', () => {
+    const nextLocale = parseBoardLocale(localeSel.value);
+    if (!nextLocale) return;
+    state.manualLocale = true;
+    state.locale = nextLocale;
+    writeSavedLocale(nextLocale);
+    render();
   });
 
   const typeSel = document.getElementById('type-select') as HTMLSelectElement | null;
