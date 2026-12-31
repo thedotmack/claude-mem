@@ -5,6 +5,8 @@ import { categoryOf } from '../utils/category';
 import { feedItemKey } from '../utils/feed-display';
 import { epochMs, formatCount, formatDate, formatShortTime } from '../utils/formatters';
 import { parseStoredStringList } from '../utils/stored-string-list';
+import { sessionHash } from '../utils/memory-route';
+import { sessionRefOf } from '../utils/sessions';
 import { observationProvenanceDetails } from '../../../shared/observation-provenance.js';
 import { unwrapLeadingFieldLabel } from '../../../shared/semantic-context.js';
 import type { FeedItemDeletion } from '../hooks/useFeedItemDelete';
@@ -16,7 +18,7 @@ import { CopyButton, CopyMenuItem } from './CopyButton';
 import { MemorySubjectLink } from './MemorySubject';
 import { PinRepoRuleButton } from './PinRepoRuleButton';
 import { KIND_LOOK, KindMark } from './RecordKind';
-import { ChevronRightIcon, MoreHorizontalIcon, TrashIcon } from './icons';
+import { ChevronRightIcon, MessagesSquareIcon, MoreHorizontalIcon, TrashIcon } from './icons';
 
 type Translate = (english: string) => string;
 
@@ -267,6 +269,8 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
   // Observations and summaries can be deleted; a prompt cannot (DeletableItemType).
   const deleteType: DeletableItemType | null = item.itemType === 'prompt' ? null : item.itemType;
   const rowDeletion = deleteType ? deletion : undefined;
+  // A session's own page is already there (showProject is off), and an older row may not say its session.
+  const session = showProject ? sessionRefOf(item) : null;
 
   // A row opened near the foot of the window opens out of sight: scroll up by what is hidden, but never so far that
   // the row itself goes under the pinned bar (the room the list's own scroll-padding-top keeps clear for it, read from
@@ -360,6 +364,7 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
           <div className="mem-record-actions">
             <CopyButton className="mem-textbtn" label={t('Copy text')} text={() => recordText(item, t)} />
             <PinRepoRuleButton key={item.id} item={item} />
+            {session && <a className="mem-textbtn" href={sessionHash(session)}><MessagesSquareIcon size={18} />{t('Open session')}</a>}
             <MenuButton label={t('Record actions')} align="start" triggerClassName="mem-textbtn mem-record-menu"
               icon={<><MoreHorizontalIcon size={18} /><span>{t('Record actions')}</span></>}>
               {close => (

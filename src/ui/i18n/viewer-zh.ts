@@ -197,6 +197,7 @@ export const viewerZh: Record<string, string> = {
   'Theme': '主题',
   'Copy id #{id}': '复制 ID #{id}',
   'Copy text': '复制文本',
+  'Open session': '打开会话',
   'Choose a project': '选择项目',
   'Find a project': '查找项目',
   'No project matches': '没有匹配的项目',
