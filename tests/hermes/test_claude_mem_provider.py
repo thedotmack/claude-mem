@@ -363,6 +363,18 @@ class ProviderTest(unittest.TestCase):
             ("/work/private", "/work/**/private", True),
             ("/work/team/private", "/work/**/private", True),
             ("/work/notprivate", "/work/**/private", False),
+            # Slashes at the end count for nothing, except in `/` and `C:/`.
+            ("/work/secret", "/work/secret/", True),
+            (os.path.expanduser("~/clients/acme"), "~/clients/acme/", True),
+            (os.path.expanduser("~/clients/acme"), "~//clients//acme", True),
+            ("/work/secret", "secret/", True),
+            ("/work/secret", "/work/secret/**/", True),
+            ("c:\\work\\secret", "C:\\work\\secret\\", True),
+            ("/work/secret/", "/work/secret", True),
+            ("/", "/", True),
+            ("C:/", "C:\\", True),
+            ("/work/secret/app", "/work/secret/", False),
+            ("/work/secret", "/", False),
         ):
             with self.subTest(cwd=cwd, pattern=pattern):
                 self.assertEqual(client_module.is_project_excluded(cwd, pattern), excluded)

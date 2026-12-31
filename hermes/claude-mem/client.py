@@ -165,8 +165,20 @@ def setting(settings: Dict[str, Any], key: str, default: str = "",
     return default
 
 
+def _normalize_path(path: str) -> str:
+    """normalizePath of src/utils/project-filter.ts: forward slashes, and none at
+    the end except in `/` and `C:/`."""
+    forward = path.replace("\\", "/")
+    root = re.fullmatch(r"((?:[A-Za-z]:)?/)/*", forward)
+    return root.group(1) if root else forward.rstrip("/")
+
+
 def _glob_regex(pattern: str, ignore_case: bool) -> "re.Pattern[str]":
-    expanded = os.path.expanduser(pattern.replace("\\", "/")).replace("\\", "/")
+    expanded = pattern.replace("\\", "/")
+    if expanded.startswith("~"):
+        # The worker joins the home folder and the rest, which also folds a doubled slash.
+        expanded = os.path.normpath(os.path.expanduser(expanded))
+    expanded = _normalize_path(expanded)
     regex = re.sub(r"[.+^${}()|\[\]\\]", lambda m: "\\" + m.group(0), expanded)
     # A complete `**/` segment also matches no directory.
     regex = re.sub(r"(^|/)\*\*(?=/)", "\\1\1", regex)
@@ -181,18 +193,17 @@ def is_project_excluded(cwd: str, patterns: str) -> bool:
     `dir/**` also covers `dir` itself, and Windows drive paths ignore case."""
     if not cwd or not patterns or not patterns.strip():
         return False
-    path = cwd.replace("\\", "/")
+    path = _normalize_path(cwd)
     name = path.rstrip("/").rsplit("/", 1)[-1]
     ignore_case = re.match(r"[A-Za-z]:(?:/|$)", path) is not None
-    for pattern in (p.strip() for p in patterns.split(",")):
+    for pattern in (_normalize_path(p.strip()) for p in patterns.split(",")):
         if not pattern:
             continue
         try:
             regex = _glob_regex(pattern, ignore_case)
             if regex.fullmatch(path) or regex.fullmatch(name):
                 return True
-            if (pattern.replace("\\", "/").endswith("/**")
-                    and _glob_regex(pattern[:-3], ignore_case).fullmatch(path.rstrip("/"))):
+            if pattern.endswith("/**") and _glob_regex(pattern[:-3], ignore_case).fullmatch(path):
                 return True
         except re.error:
             continue

@@ -272,12 +272,20 @@ function resolveRuntime(): RuntimeTarget {
   return { mode: "worker", baseUrl, token: resolveWorkerToken(settings, baseUrl) };
 }
 
+/** normalizePath of src/utils/project-filter.ts: forward slashes, and none at the end except in `/` and `C:/`. */
+function normalizePath(path: string): string {
+  const forward = path.replace(/\\/g, "/");
+  if (/^\/+$/.test(forward)) return "/";
+  if (/^[A-Za-z]:\/+$/.test(forward)) return `${forward.slice(0, 2)}/`;
+  return forward.replace(/\/+$/, "");
+}
+
 /** Port of the worker's glob (src/utils/project-filter.ts globToRegex). Keep the two in step. */
 function globToRegex(pattern: string, ignoreCase: boolean): RegExp {
   let expanded = pattern.replace(/\\/g, "/");
   if (expanded === "~") expanded = homedir();
   else if (expanded.startsWith("~/")) expanded = join(homedir(), expanded.slice(2));
-  expanded = expanded.replace(/\\/g, "/");
+  expanded = normalizePath(expanded);
   const regex = expanded.replace(/[.+^${}()|[\]\\]/g, "\\$&")
     .replace(/(^|\/)\*\*(?=\/)/g, "$1<<<GLOBSTAR_DIR>>>")
     .replace(/\*\*/g, "<<<GLOBSTAR>>>")
@@ -296,17 +304,16 @@ function globToRegex(pattern: string, ignoreCase: boolean): RegExp {
  */
 function isProjectExcluded(cwd: string, patterns: string): boolean {
   if (!cwd || !patterns.trim()) return false;
-  const path = cwd.replace(/\\/g, "/");
+  const path = normalizePath(cwd);
   const name = projectLabelFromCwd(path);
   const ignoreCase = /^[A-Za-z]:(?:\/|$)/.test(path);
   for (const raw of patterns.split(",")) {
-    const pattern = raw.trim();
+    const pattern = normalizePath(raw.trim());
     if (!pattern) continue;
     try {
       const regex = globToRegex(pattern, ignoreCase);
       if (regex.test(path) || regex.test(name)) return true;
-      if (pattern.replace(/\\/g, "/").endsWith("/**")
-        && globToRegex(pattern.slice(0, -3), ignoreCase).test(path.replace(/\/+$/, ""))) return true;
+      if (pattern.endsWith("/**") && globToRegex(pattern.slice(0, -3), ignoreCase).test(path)) return true;
     } catch {
       continue; // an invalid pattern excludes nothing, as in the worker
     }
