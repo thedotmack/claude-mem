@@ -3,7 +3,9 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { fileContextHandler, shouldDenyFullFileRead } from '../../src/cli/handlers/file-context.js';
+import { getEventHandler } from '../../src/cli/handlers/index.js';
+import { PRE_TOOL_GUARD_MATCHER } from '../../src/shared/pre-tool-guard-hook-selection.js';
+import { shouldDenyFullFileRead } from '../../src/cli/handlers/file-context.js';
 import * as fileContextDedupe from '../../src/cli/handlers/file-context-dedupe.js';
 import { isEditGuardTool } from '../../src/cli/handlers/pre-tool-guard.js';
 import type { NormalizedHookInput } from '../../src/cli/types.js';
@@ -24,7 +26,7 @@ function input(overrides: Partial<NormalizedHookInput> = {}): NormalizedHookInpu
   return { sessionId: 'one', cwd, platform: 'claude-code', toolName: 'Edit', toolInput: { file_path: 'a.ts' }, ...overrides };
 }
 function run(overrides: Partial<NormalizedHookInput> = {}) {
-  return fileContextHandler.execute(input(overrides));
+  return getEventHandler('pre-tool-guard').execute(input(overrides));
 }
 function add(id: number, type = 'decision', concepts = '[]', file = 'a.ts') {
   db.run('INSERT INTO observations(id, project, memory_session_id, type, title, subtitle, concepts, created_at_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -63,10 +65,12 @@ describe('PreToolUse edit guard', () => {
     rmSync(cwd, { recursive: true, force: true });
   });
 
-  it('matches exact edit names alongside the existing read tools', () => {
+  it('matches exact edit names only in the opt-in group', () => {
     const hooks = JSON.parse(readFileSync(join(import.meta.dir, '../../plugin/hooks/hooks.json'), 'utf8'));
-    const matcher = new RegExp(hooks.hooks.PreToolUse[0].matcher);
+    const shippedMatches = (name: string) => hooks.hooks.PreToolUse.some(({ matcher }: { matcher: string }) => new RegExp(matcher).test(name));
+    const matcher = new RegExp(PRE_TOOL_GUARD_MATCHER);
     for (const name of ['Edit', 'Write', 'MultiEdit']) {
+      expect(shippedMatches(name)).toBe(false);
       expect(matcher.test(name)).toBe(true);
       expect(isEditGuardTool(name)).toBe(true);
     }
@@ -74,7 +78,16 @@ describe('PreToolUse edit guard', () => {
       expect(matcher.test(name)).toBe(false);
       expect(isEditGuardTool(name)).toBe(false);
     }
-    expect(matcher.test('Read')).toBe(true);
+    expect(shippedMatches('Read')).toBe(true);
+    expect(matcher.test('Read')).toBe(false);
+  });
+
+  it('handles edits through the dedicated event and legacy file-context path', async () => {
+    add(1);
+    const dedicated = await run();
+    expect(dedicated.hookSpecificOutput?.additionalContext).toContain('#1');
+    expect(await getEventHandler('file-context').execute(input({ sessionId: 'legacy' }))).toEqual(dedicated);
+    expect(await run({ toolName: 'Read' })).toEqual(skip);
   });
 
   it('never gates edits, even on a large file with history and the Read gate enabled', async () => {
@@ -85,6 +98,7 @@ describe('PreToolUse edit guard', () => {
     config.CLAUDE_MEM_FILE_READ_GATE_ENABLED = 'true';
     for (const toolName of ['Edit', 'Write', 'MultiEdit']) {
       expect(await run({ toolName })).toEqual(skip);
+      expect(await getEventHandler('file-context').execute(input({ toolName }))).toEqual(skip);
       expect(shouldDenyFullFileRead(input({ toolName }), {
         absolutePath, fileStatVerified: true, fileSizeBytes: 32768, fileChangedSinceObservations: false,
       }, 'true', true, () => false, () => true)).toBe(false);

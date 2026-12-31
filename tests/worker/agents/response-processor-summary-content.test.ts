@@ -3,6 +3,7 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SessionManager } from '../../../src/services/worker/SessionManager.js';
 import { processAgentResponse, snapshotResponseContext } from '../../../src/services/worker/agents/ResponseProcessor.js';
+import { onContextInvalidation } from '../../../src/shared/context-invalidation.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { parseAgentXml } from '../../../src/sdk/parser.js';
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
@@ -67,6 +68,35 @@ async function claimSummary(prompt = 1) {
   manager.queueSummarize(session.sessionDbId, 'Synthetic assistant response', prompt);
   expect((await messages.next()).value.type).toBe('summarize');
 }
+
+it('evicts stale context once after confirming a repeated decision', async () => {
+  async function record(title: string) {
+    manager.queueObservation(session.sessionDbId, {
+      tool_name: 'Edit', tool_input: { file_path: 'cache.ts' }, tool_response: 'ok', prompt_number: 1,
+    });
+    expect((await messages.next()).value.type).toBe('observation');
+    session.lastGeneratorSource = 'ingest';
+    await respond(`<observation><type>decision</type><title>${title}</title></observation>`);
+  }
+  await record('Keep the cache');
+  await record('Remove the cache');
+  const [old, replacement] = store.db.query('SELECT id FROM observations ORDER BY id').all() as { id: number }[];
+  expect(store.markObservationSuperseded(old.id, replacement.id)).toBe(true);
+  const notifications: unknown[] = [];
+  const unsubscribe = onContextInvalidation(event => {
+    if (event.reason === 'storeObservations') {
+      notifications.push({ ...event, pending: manager.getClaimedMessages(session.sessionDbId).length });
+    }
+  });
+  try {
+    await record('Keep the cache');
+    expect(notifications).toEqual([{
+      reason: 'storeObservations', kind: 'removal', scope: { projects: [session.project] }, pending: 0,
+    }]);
+  } finally {
+    unsubscribe();
+  }
+});
 
 describe('files on a separate Stop response', () => {
   it('finds the handoff by a file read or edited earlier in the same turn', async () => {

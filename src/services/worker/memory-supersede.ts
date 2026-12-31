@@ -6,7 +6,7 @@ import type { ObservationRecord } from '../../types/database.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { logger } from '../../utils/logger.js';
 import { observationsForInjection } from '../context/ManualMemory.js';
-import { decisionProviderFromSettings, decisionTimeoutMs, type DecisionProvider } from '../decision/DecisionProvider.js';
+import { DecisionHttpError, decisionProviderFromSettings, decisionTimeoutMs, type DecisionProvider } from '../decision/DecisionProvider.js';
 import { SUPERSEDE_TYPES } from '../sqlite/observations/supersede.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 
@@ -30,6 +30,33 @@ function evidence(row: ParsedObservation | ObservationRecord): string {
   return stripMemoryTags(fields.filter(Boolean).join('\n')).slice(0, 2000);
 }
 
+function warnSupersessionFailure(error: unknown): void {
+  const warn = (reason: string, cause: string, status?: number) =>
+    logger.warn('SDK', `Memory supersession stopped for this turn. ${cause}`,
+      status === undefined ? { reason } : { reason, status });
+  const message = error instanceof Error ? error.message : '';
+  // Drex and Jev append the response body. Never log raw error bodies or messages that could echo credentials.
+  const status = error instanceof DecisionHttpError ? error.status : Number(/\banswered (\d{3})\b/i.exec(message)?.[1]);
+  if (status === 401 || status === 403) {
+    return warn('rejected_key', `The decision provider rejected the API key (HTTP ${status}).`, status);
+  }
+  if (Number.isFinite(status)) return warn('http_error', `The decision provider returned HTTP ${status}.`, status);
+  if ((error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+      || /timeout|timed out/i.test(message)) {
+    return warn('timeout', 'The decision request timed out.');
+  }
+  if (/key may not be sent/i.test(message)) {
+    return warn('rejected_key', 'The API key cannot be sent to the configured decision base URL.');
+  }
+  if (/decision base URL|invalid URL|must use https/i.test(message)) {
+    return warn('bad_url', 'The decision base URL is invalid. Use HTTPS or local HTTP.');
+  }
+  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code : '';
+  const detail = [error instanceof Error ? error.name : 'Error', /^[A-Z0-9_]{2,40}$/.test(code) ? code : ''].filter(Boolean).join(' ');
+  warn('provider_error', `Decision scoring failed (${detail}).`);
+}
+
 /** One live, best-effort pass after confirmation. Never scan saved rows for work to resume. */
 export async function supersedeMemories(
   store: Pick<SessionStore, 'findSupersedeCandidates' | 'markObservationSuperseded'>,
@@ -41,8 +68,9 @@ export async function supersedeMemories(
   // Keep even settings and candidate reads off the response processor's synchronous path.
   await new Promise<void>(resolve => setImmediate(resolve));
   let changed = false;
+  let config = settings;
   try {
-    const config = settings ?? SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    config ??= SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     if (config.CLAUDE_MEM_MEMORY_SUPERSEDE !== 'true') return;
     const threshold = Number(config.CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD?.trim() || '0.75');
     const limit = Number(config.CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES ?? 5);
@@ -55,19 +83,20 @@ export async function supersedeMemories(
     const deadlineAt = Date.now() + timeoutMs;
     const controller = new AbortController();
     const { signal } = controller;
+    const timeout = new Error('Memory supersession timed out');
     let timer: ReturnType<typeof setTimeout>;
     // Bound the entire turn even when a provider ignores cancellation or splits requests.
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort();
-        reject(new Error('Memory supersession timed out'));
+        reject(timeout);
       }, timeoutMs);
     });
     try {
       for (const [index, observation] of batch.observations.entries()) {
         const id = batch.observationIds[index];
         if (!inserted.delete(id) || !eligible.has(observation.type)) continue;
-        if (Date.now() >= deadlineAt) return;
+        if (Date.now() >= deadlineAt) throw timeout;
         const candidates = observationsForInjection(store.findSupersedeCandidates({
           project: batch.project, branch: observation.branch, excludeId: id,
           maxId: id, maxCreatedAtEpoch: batch.createdAtEpoch,
@@ -82,12 +111,12 @@ export async function supersedeMemories(
         }));
         const newObservation = evidence(observation);
         const remaining = deadlineAt - Date.now();
-        if (remaining <= 0) return;
+        if (remaining <= 0) throw timeout;
         const scores = await Promise.race([
           scorer.scoreBinary({ newObservation }, items, { signal, timeoutMs: remaining }),
           deadline,
         ]);
-        if (Date.now() >= deadlineAt) return;
+        if (Date.now() >= deadlineAt) throw timeout;
         for (const row of candidates) {
           const score = scores[row.id];
           if (Number.isFinite(score) && score >= threshold && score <= 1) {
@@ -101,7 +130,7 @@ export async function supersedeMemories(
         emitContextInvalidation({ projects: [batch.project] }, 'supersedeMemories', 'removal', { kinds: ['observation'] });
       }
     }
-  } catch {
-    logger.warn('SDK', 'Memory supersession stopped for this turn, skipping remaining comparisons');
+  } catch (error) {
+    warnSupersessionFailure(error);
   }
 }

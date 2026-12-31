@@ -305,6 +305,8 @@ export class DataRoutes extends BaseRouteHandler {
 
     app.get('/api/observation/:id', this.handleGetObservationById.bind(this));
     app.get('/api/observations/by-file', this.handleGetObservationsByFile.bind(this));
+    app.get('/api/observations/superseded', this.handleListSupersededObservations.bind(this));
+    app.post('/api/observation/:id/restore', requireLocalhost, this.handleRestoreObservation.bind(this));
     app.post('/api/observations/batch', validateBody(observationsBatchSchema), this.handleGetObservationsByIds.bind(this));
     app.get('/api/session/:id', this.handleGetSessionById.bind(this));
     app.post('/api/sdk-sessions/batch', validateBody(sdkSessionsBatchSchema), this.handleGetSdkSessionsByIds.bind(this));
@@ -369,6 +371,37 @@ export class DataRoutes extends BaseRouteHandler {
 
     // Same media projection as the paged feed and SSE (media/feed.ts).
     res.json(withObservationMedia(observation, true));
+  });
+
+  private handleListSupersededObservations = this.wrapHandler((req: Request, res: Response): void => {
+    // This listing always uses OFFSET. Cursor requests skip the feed's offset cap.
+    if (req.query.cursor !== undefined || (req.query.project !== undefined && typeof req.query.project !== 'string')) {
+      this.badRequest(res, 'Use offset pagination and at most one project');
+      return;
+    }
+    const page = this.parsePaginationParams(req, res);
+    if (!page) return;
+    const { project, limit, offset } = page;
+    const { items, total } = this.dbManager.getSessionStore().listSupersededObservations({ project, limit, offset });
+    res.json({ items: items.map(row => withObservationMedia(row, true)), total, limit, offset });
+  });
+
+  private handleRestoreObservation = this.wrapHandler((req: Request, res: Response): void => {
+    if (isForeignLoopbackBrowserWrite(req)) {
+      res.status(403).json({ error: 'Observation restores from a different origin are not allowed' });
+      return;
+    }
+    const id = this.parseIntParam(req, res, 'id');
+    if (id === null) return;
+    const { found, restored, project } = this.dbManager.getSessionStore().restoreSupersededObservation(id);
+    if (!found) {
+      this.notFound(res, `Observation #${id} not found`);
+      return;
+    }
+    if (restored && project) {
+      emitContextInvalidation({ projects: [project] }, 'restoreObservation', 'removal');
+    }
+    res.json({ id, restored, alreadyActive: !restored });
   });
 
   private handleGetObservationsByFile = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

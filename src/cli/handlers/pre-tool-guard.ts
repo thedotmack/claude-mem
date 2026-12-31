@@ -7,6 +7,7 @@ import { selectRuntime } from '../../services/hooks/runtime-selector.js';
 import { getObservationsByFilePath } from '../../services/sqlite/observations/get.js';
 import { epochMs } from '../../shared/epoch-ms.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
+import { isPreToolGuardEnabled, PRE_TOOL_GUARD_MATCHER } from '../../shared/pre-tool-guard-hook-selection.js';
 import { resolveDbPath } from '../../shared/paths.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import type { ObservationRecord } from '../../types/database.js';
@@ -19,11 +20,11 @@ import { claimFileContextInjection } from './file-context-dedupe.js';
 import { fileHistoryQueryPaths, isReplInnerToolCall, MAX_FILE_CONTEXT_PATHS } from './file-context-input.js';
 import { preToolBranchHead } from './memory-search.js';
 
-const EDIT_GUARD_TOOLS = new Set(['Edit', 'Write', 'MultiEdit']);
+const EDIT_GUARD_TOOLS = new RegExp(PRE_TOOL_GUARD_MATCHER);
 const SKIP = { continue: true, suppressOutput: true };
 
 export function isEditGuardTool(name: string | undefined): boolean {
-  return !!name && EDIT_GUARD_TOOLS.has(name);
+  return !!name && EDIT_GUARD_TOOLS.test(name);
 }
 
 function editPaths({ cwd, toolInput }: NormalizedHookInput): Set<string> {
@@ -63,7 +64,7 @@ export const preToolGuardHandler: EventHandler = {
     try {
       const started = Date.now();
       const settings = loadFromFileOnce();
-      if (settings.CLAUDE_MEM_PRE_TOOL_GUARD !== 'true' || selectRuntime() === 'server' ||
+      if (!isPreToolGuardEnabled(settings.CLAUDE_MEM_PRE_TOOL_GUARD) || selectRuntime() === 'server' ||
           !shouldTrackProject(input.cwd)) return SKIP;
       const configured = Number.parseInt(settings.CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS, 10);
       const budget = Number.isFinite(configured) ? Math.min(1000, Math.max(50, configured)) : 300;

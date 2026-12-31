@@ -28,6 +28,7 @@ import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
 import { updateFolderClaudeMdFiles } from '../../../utils/claude-md-utils.js';
 import { syncRootAgentsMd } from '../../memory/agents-md-sync.js';
+import { emitContextInvalidation } from '../../../shared/context-invalidation.js';
 import { folderFilesOn } from '../../../shared/folder-context.js';
 import { ACCESS_REQUEST_TYPE } from '../../../shared/access-requests.js';
 import { getWorkerPort } from '../../../shared/worker-utils.js';
@@ -1263,6 +1264,7 @@ export async function processAgentResponse(
       originalTimestamp ?? undefined,
       modelId,
       {
+        deferRestoreInvalidation: true,
         // A cut-off reply is terminal too: the lost tail is logged above, and
         // replaying its tool uses after a restart would be unrequested spend.
         committedToolUses: claimedToolUseIds.length > 0
@@ -1331,7 +1333,14 @@ export async function processAgentResponse(
   // Storage is the irreversible step: confirm the batch at once, before the
   // telemetry and integration side effects below, so an exception in any of
   // them cannot replay an already-stored batch as duplicate observations.
-  await confirmClaimedFor(session, sessionManager);
+  try {
+    await confirmClaimedFor(session, sessionManager);
+  } finally {
+    if (result.restoredObservationIds?.length) {
+      // Always evict the cached block that omitted a reconfirmed decision, even if confirmation throws.
+      emitContextInvalidation({ projects: [context.project] }, 'storeObservations', 'removal');
+    }
+  }
   if (!session.isTransientRecovery) {
     const obsCount = claimedMessages.filter(m => m.type === 'observation').length;
     if (obsCount > 0) sessionManager.recordTriageSummarized?.(obsCount);

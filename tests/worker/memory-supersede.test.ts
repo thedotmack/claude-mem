@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { DecisionHttpError } from '../../src/services/decision/DecisionProvider.js';
+import { logger } from '../../src/utils/logger.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { supersedeMemories } from '../../src/services/worker/memory-supersede.js';
 import { onContextInvalidation, type ContextInvalidation } from '../../src/shared/context-invalidation.js';
@@ -50,6 +52,8 @@ describe('post-confirmation memory supersession', () => {
 
 describe('memory supersession with SQLite', () => {
   let store: SessionStore;
+  const captureWarnings = () => spyOn(logger, 'warn').mockImplementation(() => {});
+  let warn: ReturnType<typeof captureWarnings>;
   let restore: () => void;
   let unsubscribe: () => void;
   let changes: ContextInvalidation[];
@@ -72,11 +76,13 @@ describe('memory supersession with SQLite', () => {
     otherBranch = save('Cache uses SQLite', 'release');
     const id = save(observation.title, 'main', batch.createdAtEpoch);
     fresh = { ...batch, observationIds: [id], insertedObservationIds: [id] };
+    warn = captureWarnings();
     changes = [];
     unsubscribe = onContextInvalidation(change => changes.push(change));
   });
 
   afterEach(() => {
+    warn.mockRestore();
     unsubscribe();
     store.close();
     restore();
@@ -93,20 +99,108 @@ describe('memory supersession with SQLite', () => {
     expect(changes).toEqual([expect.objectContaining({ scope: { projects: [batch.project] }, kind: 'removal' })]);
   });
 
-  it('keeps private manual content out of provider requests', async () => {
-    const lookup = () => [old, weak].map(id => ({
-      ...store.getObservationById(id)!, memory_session_id: 'manual-note',
-      narrative: (id === old ? 'Public rule' : '') + '<private>hidden</private>',
-      text: 'hidden copy',
-    }));
+  it('never scores or supersedes manual memories and security observations', async () => {
+    const branch = 'protected';
+    const save = (session: string, type: string, title: string) =>
+      store.storeObservation(session, batch.project, {
+        ...observation, type, title, branch, narrative: title,
+      }, 1, 0, batch.createdAtEpoch).id;
+    const protectedIds = [
+      save(store.getOrCreateManualSession(batch.project), 'decision', 'Manual rule'),
+      save('memory', 'security_alert', 'Security alert'),
+      save('memory', 'security_note', 'Security note'),
+    ];
+    const id = save('memory', 'decision', 'Updated rule');
+    expect(store.findSupersedeCandidates({
+      project: batch.project, branch, excludeId: id, maxId: id, maxCreatedAtEpoch: batch.createdAtEpoch, limit: 5,
+    })).toEqual([]);
     const scoreBinary = mock(async () => ({}));
-    await supersedeMemories({ findSupersedeCandidates: lookup, markObservationSuperseded: () => false },
-      fresh, enabled, { scoreBinary });
-    const request = JSON.stringify(scoreBinary.mock.calls);
-    expect(request).toContain('Public rule');
-    expect(request).not.toContain('hidden');
-    expect(scoreBinary.mock.calls[0][1]).toHaveLength(1);
+    await supersedeMemories(store, {
+      ...batch, observations: [{ ...observation, branch }], observationIds: [id], insertedObservationIds: [id],
+    }, enabled, { scoreBinary });
+    expect(scoreBinary).not.toHaveBeenCalled();
+    for (const older of protectedIds) {
+      expect(store.markObservationSuperseded(older, id)).toBe(false);
+      expect(store.getObservationById(older)?.superseded_by).toBeNull();
+    }
   });
+
+  it('distinguishes an invalid endpoint from a key refused before dispatch', async () => {
+    const config = {
+      ...enabled, CLAUDE_MEM_DECISION_PROVIDER: 'local', CLAUDE_MEM_DECISION_MODEL: 'test',
+      CLAUDE_MEM_DECISION_API_KEY: 'cm_pro_test_only_value',
+    };
+    await supersedeMemories(store, fresh, { ...config, CLAUDE_MEM_DECISION_BASE_URL: 'invalid' });
+    await supersedeMemories(store, fresh, { ...config, CLAUDE_MEM_DECISION_BASE_URL: 'https://example.invalid' });
+    expect(warn.mock.calls).toEqual([
+      ['SDK', expect.stringContaining('base URL is invalid'), { reason: 'bad_url' }],
+      ['SDK', expect.stringContaining('key cannot be sent'), { reason: 'rejected_key' }],
+    ]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(config.CLAUDE_MEM_DECISION_API_KEY);
+  });
+
+  for (const [error, status, reason] of [
+    [new DecisionHttpError(401), 401, 'rejected_key'],
+    [new Error('Jev answered 403: private body'), 403, 'rejected_key'],
+    [new DecisionHttpError(503), 503, 'http_error'],
+    [new Error('Drex answered 429: private body timeout'), 429, 'http_error'],
+  ] as const) {
+    it(`reports HTTP ${status} without the response body`, async () => {
+      await supersedeMemories(store, fresh, enabled, { scoreBinary: async () => { throw error; } });
+      expect(warn.mock.calls).toEqual([['SDK', expect.stringContaining(`HTTP ${status}`), { reason, status }]]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private body');
+    });
+  }
+
+  it('never logs raw error text or credentials on unexpected provider errors', async () => {
+    const netErr = Object.assign(new TypeError('fetch failed opaque-secret Bearer other-secret'), { code: 'ECONNREFUSED' });
+    await supersedeMemories(store, fresh, { ...enabled, CLAUDE_MEM_DECISION_PROVIDER: 'jev' }, {
+      scoreBinary: async () => { throw netErr; },
+    });
+    expect(warn.mock.calls).toEqual([['SDK', expect.stringContaining('TypeError ECONNREFUSED'), { reason: 'provider_error' }]]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('fetch failed');
+  });
+
+  it('strips <private> blocks from non-manual observations before sending them to the scorer', async () => {
+    const tOld = batch.createdAtEpoch - 2000;
+    const tNew = batch.createdAtEpoch - 1000;
+    const priorWithPrivate = store.storeObservation('memory', batch.project, {
+      type: 'decision', title: 'Keep <private>hidden-old</private> cache', subtitle: 'old',
+      facts: ['fact <private>hidden-fact</private>'], narrative: 'body', concepts: [],
+      files_read: [], files_modified: ['priv.ts'], branch: 'priv-branch',
+    }, 1, 0, tOld).id;
+    const replacement = {
+      type: 'decision', title: 'Replace <private>hidden-new</private> cache', subtitle: 'new',
+      facts: [], narrative: 'new body', concepts: [], files_read: [], files_modified: ['priv.ts'], branch: 'priv-branch',
+    };
+    const nextId = store.storeObservation('memory', batch.project, replacement, 2, 0, tNew).id;
+    const sent: unknown[] = [];
+    await supersedeMemories(store, {
+      project: batch.project, observations: [replacement], observationIds: [nextId],
+      insertedObservationIds: [nextId], createdAtEpoch: tNew,
+    }, enabled, {
+      scoreBinary: async (state, items) => {
+        sent.push({ state, items });
+        return { [priorWithPrivate]: 0 };
+      },
+    });
+    expect(sent).toHaveLength(1);
+    const payload = JSON.stringify(sent);
+    expect(payload).toContain('Keep');
+    expect(payload).not.toContain('hidden-old');
+    expect(payload).not.toContain('hidden-fact');
+    expect(payload).not.toContain('hidden-new');
+  });
+
+  for (const name of ['TimeoutError', 'AbortError']) {
+    it(`reports ${name} as a timeout`, async () => {
+      await supersedeMemories(store, fresh, enabled, {
+        scoreBinary: async () => { throw new DOMException('cancelled', name); },
+      });
+      expect(warn.mock.calls).toEqual([['SDK', expect.stringContaining('timed out'), { reason: 'timeout' }]]);
+    });
+  }
 
   it('never retries a failed request or applies invalid probabilities', async () => {
     const scoreBinary = mock(async () => { throw new Error('unavailable'); });
@@ -124,6 +218,7 @@ describe('memory supersession with SQLite', () => {
     await supersedeMemories(store, fresh, { ...enabled, CLAUDE_MEM_DECISION_TIMEOUT_MS: '10' }, { scoreBinary });
     expect(scoreBinary).toHaveBeenCalledTimes(1);
     expect(scoreBinary.mock.calls[0][2].signal.aborted).toBe(true);
+    expect(warn.mock.calls).toEqual([['SDK', expect.stringContaining('timed out'), { reason: 'timeout' }]]);
     finish({ [old]: 1 });
     await pending;
     expect(store.getObservationById(old)?.superseded_by).toBeNull();

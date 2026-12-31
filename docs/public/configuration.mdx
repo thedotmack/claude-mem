@@ -438,6 +438,27 @@ Set these in `settings.json` or the worker environment. The worker keeps the raw
 
 Neither check skips errors, write tools or recognized shell commands that make changes, such as `git commit` and `sed -i`. The model also keeps media events without scoring them. If the scorer is unavailable, the worker logs one warning and continues observing without scoring, waiting one minute before probing again on a new event (doubling up to five minutes) until a probe succeeds.
 
+### Memory Supersession
+
+Off by default. The worker compares each new high-signal observation (`decision`, `bugfix`, `feature`, `refactor` or `change`) with older active observations on the same project and branch. The [decision model](#decision-model-for-memory-search) provider receives the compared observations (with `<private>` tags stripped); remote providers bill you for those calls, while local servers do not. Hand-saved memories, security alerts and security notes are never superseded.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_MEMORY_SUPERSEDE` | `false` | `true` compares new observations and marks replaced ones so they stay out of automatic context (explicit search still returns them). Setting this back to `false` stops marking new rows; rows already marked stay hidden until restored. |
+| `CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD` | `0.75` | Minimum score from `0` to `1` for the new observation to replace an older one. |
+| `CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES` | `5` | Maximum number of older observations to compare with each new one, capped at 20. |
+
+Recording the same observation again clears its superseded marker. To see what changed, use `GET /api/observations/superseded` with optional `project`, `limit` and `offset` parameters. Each item includes the title of its replacement. To restore one observation, call `POST /api/observation/:id/restore` on the local worker.
+
+### Pre-Tool Edit Memory Guard
+
+The shipped `hooks.json` registers no PreToolUse hook for `Edit`, `Write` or `MultiEdit`, so the guard adds no overhead while off. Set `CLAUDE_MEM_PRE_TOOL_GUARD` to `true` in `settings.json` (prefer `settings.json` over per-project environment variables, because the installed `hooks/hooks.json` is shared across sessions). At session start, Claude-Mem updates the installed `hooks/hooks.json` and asks you to restart Claude Code, just as it does for `CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED`. Turning it off removes the hook the same way.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_PRE_TOOL_GUARD` | `false` | `true` looks up active decisions, security alerts and security notes (`decision`, `security_alert`, `security_note`) and observations tagged `gotcha` or `trade-off` for the target files before an edit. |
+| `CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS` | `300` | Time in milliseconds for a read-only lookup in local SQLite, bounded to 50–1,000. The guard never denies an edit, even if the lookup times out. |
+
 ### My Work Refresh Models
 
 The My Work refresh (goals, grouping, review, naming, focus and story steps) runs on one agent: Claude Code, Codex, Gemini, or the API provider you selected (see `CLAUDE_MEM_WORK_VIEW_AGENT` below for which one). You can choose it in **Settings → Advanced → My Work refresh agent**; select Codex to use your Codex login for refreshes without requiring Claude Code. This setting is separate from the AI provider that generates memory observations. The naming step gives each request card a short title, about 5 to 7 words, that says what the task is, written from the request's review, in place of the first sentence of its ask. By default the light steps (grouping, naming, focus) use a small model and the others a stronger one: `haiku`/`sonnet` on Claude Code, `flash-lite`/`flash` on Gemini, and Codex's CLI default for the careful steps. On Claude Code the refresh runs on your Claude subscription, so set a model here to cap it, for example `haiku`. Each setting puts every step of that agent on one model and is read at the start of every refresh.
