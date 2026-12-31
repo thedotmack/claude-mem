@@ -18,3 +18,14 @@ export function filePatterns(when) {
 export function ruleActionKey(rule) {
   return rule.then.trim().replace(/\s+/g, ' ').replace(/[。.]$/, '');
 }
+
+/**
+ * A rule's then after "When …:", where it carries on the sentence and so starts lower case. A first word that is not
+ * just a capitalised word stays as the owner wrote it: "I", or one with a capital or a digit further in (PRs,
+ * TypeScript, README.md, S3). Lowering those makes another name: "pRs", "rEADME.md".
+ */
+export function thenAfterWhen(then) {
+  const [firstWord = ''] = /^\S+/.exec(then) ?? [];
+  if (/^.\S*[\p{Lu}\d]/u.test(firstWord) || /^I(?:['’]|$)/.test(firstWord)) return then;
+  return then.charAt(0).toLowerCase() + then.slice(1);
+}

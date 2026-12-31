@@ -238,6 +238,22 @@ describe('my-rules bilingual similarity, auto-dedup, and merge', () => {
     expect(rendered.markdown).toContain('When 导出月度账单时');
   });
 
+  it('writes a rule after its condition without respelling the name it starts with', () => {
+    const lineFor = (then: string) => {
+      const row = ruleRowFields({
+        ruleId: 'own_name', scopeTier: 'everywhere', scopeName: 'Everywhere', when: 'the work is done', then,
+        setBy: 'owner', status: 'on', source: 'you', timesSeen: 1, latestAt: '2026-12-10T10:00:00.000Z',
+        quotes: [], replacedBy: null, replacedAt: null,
+      });
+      return renderRulesFile(buildRules(workStateWithRows([row]), null).rules).markdown.split('\n').find(line => line.startsWith('- '));
+    };
+    for (const then of ['PRs stay in draft.', 'README.md gets the change too.', 'TypeScript must pass.', 'S3 holds the copy.', 'I merge it myself.', 'I’ll merge it myself.']) {
+      expect(lineFor(then)).toBe(`- When the work is done: ${then}`);
+    }
+    expect(lineFor('Open a PR.')).toBe('- When the work is done: open a PR.');
+    expect(lineFor('A PR is enough.')).toBe('- When the work is done: a PR is enough.');
+  });
+
   it('attaches similarTo hints for active rules that overlap moderately', () => {
     const r1 = ruleRowFields({
       ruleId: 'pref_rc1',
