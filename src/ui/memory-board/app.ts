@@ -862,6 +862,7 @@ function bindEvents(): void {
     state.queryInput = searchInput.value;
   });
   searchInput?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
       applySearchAndFetch();
     }
@@ -881,6 +882,7 @@ function bindEvents(): void {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Escape' && state.modalOpen && !state.busyAction) {
     state.modalOpen = false;
     resetDraft();
