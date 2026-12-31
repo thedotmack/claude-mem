@@ -228,6 +228,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (interface_body (method_signature (["get" "set"] @accessor)? name: [(property_identifier) (string) (number) (computed_property_name)] @name) @method @native_signature)
 (import_statement) @imp
 (export_statement) @exp
+(program (export_statement !source (export_clause (export_specifier name: (identifier) @exported_name))))
+(program (export_statement "default" value: (identifier) @exported_name))
 (export_statement source: (_)) @imp
 `,
 
@@ -279,6 +281,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (field_definition property: (_) @name value: (parenthesized_expression [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)])) @method @native_signature
 (import_statement) @imp
 (export_statement) @exp
+(program (export_statement !source (export_clause (export_specifier name: (identifier) @exported_name))))
+(program (export_statement "default" value: (identifier) @exported_name))
 (export_statement source: (_)) @imp
 `,
 
@@ -2030,6 +2034,22 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   }
 
   const roots = symbols.filter(s => !nested.has(s));
+  // `function Button() {}` can be exported further down, by `export { Button };` or
+  // `export default Button;`. A local function of that name is not what it exports.
+  const exportedNames = new Set(matches.flatMap(match => match.captures.filter(c => c.tag === "exported_name").map(c => captureText(lines, c))));
+  if (exportedNames.size) {
+    const markExported = (sym: CodeSymbol): void => {
+      sym.exported = true;
+      sym.children?.forEach(markExported);
+    };
+    for (const sym of roots) {
+      if (sym.exported || sym.kind === "method" || !exportedNames.has(sym.name)) continue;
+      const range = ranges.get(sym)!;
+      // Two functions of one `const` share a range; neither is inside the other.
+      const isLocal = roots.some(other => rangeContains(ranges.get(other)!, range) && !rangeContains(range, ranges.get(other)!));
+      if (!isLocal) markExported(sym);
+    }
+  }
   if (anonymousClasses.size) {
     // Two `new Runnable()` in one class need two names to stay addressable.
     for (const siblings of [roots, ...symbols.map(symbol => symbol.children ?? [])]) {
