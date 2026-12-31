@@ -17,7 +17,7 @@ const SEARCH_PHASE_WORDS: Record<SearchPage['phase'], (t: Translate, hasRows: bo
   error: (t, hasRows) => hasRows ? t('Could not load more search results.') : t('Could not search memory.'),
 };
 
-function Highlight({ text, query }: { text: string; query: string }) {
+export function Highlight({ text, query }: { text: string; query: string }) {
   return <>{highlightMatches(text, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text)}</>;
 }
 
@@ -49,6 +49,7 @@ export function MemorySearchResults({ page, query, onLoadMore, deletes, emptyAct
             <RecordRow key={key} item={item} open={openKey === key} onToggle={() => setOpenKey(current => current === key ? null : key)}
               deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)}
               search={{
+                withDate: true,
                 title: <Highlight text={title} query={query} />,
                 excerpt: excerpt && excerpt !== title ? <Highlight text={excerpt} query={query} /> : undefined,
                 match: item.matchedBy ? t(MEMORY_SEARCH_MATCH_WORDS[item.matchedBy]) : undefined,
