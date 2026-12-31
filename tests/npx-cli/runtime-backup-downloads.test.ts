@@ -149,7 +149,7 @@ describe('when GitHub cannot be reached', () => {
 describe("Bun's package through the person's own npm", () => {
   const archive = gzipSync(tarOf({ 'package/bin/bun.exe': executable, 'package/package.json': Buffer.from('{}') }));
   /** Answers `npm view` and `npm pack` as npm does, and writes the archive where npm would. */
-  function npm({ integrity = sha512(archive), version = '1.5.0', fails = {} as Record<string, string> } = {}) {
+  function npm({ integrity = sha512(archive), version = '1.5.0', fails = {} as Record<string, string>, listed = false } = {}) {
     const calls: string[][] = [];
     const folders: string[] = [];
     const runNpm = async (cwd: string, args: string[]) => {
@@ -158,7 +158,8 @@ describe("Bun's package through the person's own npm", () => {
       const stderr = fails[args[0]] ?? '';
       if (stderr) return { code: 1, stdout: '', stderr, timedOut: false };
       if (args[0] === 'pack') writeFileSync(join(cwd, 'oven-bun-windows-x64-1.5.0.tgz'), archive);
-      return { code: 0, stdout: args[0] === 'view' ? JSON.stringify({ version, 'dist.integrity': integrity }) : '[]', stderr: '', timedOut: false };
+      const entry = { version, 'dist.integrity': integrity };
+      return { code: 0, stdout: args[0] === 'view' ? JSON.stringify(listed ? [entry] : entry) : '[]', stderr: '', timedOut: false };
     };
     return { calls, folders, probes: { ...runs, runNpm } };
   }
@@ -171,6 +172,13 @@ describe("Bun's package through the person's own npm", () => {
     expect(asked).toHaveLength(1);
     expect(calls.map(args => args.slice(0, 2))).toEqual([['view', '@oven/bun-windows-x64@latest'], ['pack', '@oven/bun-windows-x64@1.5.0']]);
     expect(folders.some(existsSync)).toBe(false);
+  });
+
+  it('is read from the list npm 12 answers with, and packed where we look for it', async () => {
+    const { calls, probes } = npm({ listed: true });
+    await install('bun', reachable({}).download, probes);
+    expect(readFileSync(join(root, 'bun.exe'))).toEqual(executable);
+    expect(calls[1]).toEqual(expect.arrayContaining(['--pack-destination=.', '--dry-run=false']));
   });
 
   it('is not asked while GitHub works', async () => {
@@ -213,7 +221,7 @@ describe("Bun's own install step", () => {
     expect(bunInstallEnv({ PATH: 'p', npm_config_https_proxy: proxy, npm_config_noproxy: 'localhost' }))
       .toEqual({ PATH: 'p', npm_config_https_proxy: proxy, npm_config_noproxy: 'localhost', HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: 'localhost' });
     for (const env of [{ npm_config_proxy: proxy }, { npm_config_proxy: proxy, npm_config_https_proxy: '' }]) expect(bunInstallEnv(env)).toMatchObject({ HTTPS_PROXY: proxy, HTTP_PROXY: proxy });
-    for (const env of [{ PATH: 'p' }, { npm_config_https_proxy: proxy, https_proxy: 'http://other.example/' }]) expect(bunInstallEnv(env)).toBe(env);
+    for (const env of [{ PATH: 'p' }, { npm_config_https_proxy: proxy, https_proxy: 'http://other.example/' }, { npm_config_https_proxy: proxy, ALL_PROXY: 'socks5://other.example/' }]) expect(bunInstallEnv(env)).toBe(env);
   });
 });
 
