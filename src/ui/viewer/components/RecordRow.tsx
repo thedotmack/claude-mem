@@ -73,7 +73,7 @@ export function summaryText(summary: Summary, t: Translate): string {
 }
 
 // Older observations store their body in text. Both fields can contribute to a search hit.
-function observationBody({ narrative, text }: Observation): string {
+export function observationBody({ narrative, text }: Observation): string {
   return [narrative, text !== narrative && text].filter(Boolean).join('\n\n');
 }
 
@@ -116,7 +116,7 @@ export function recordTitle(item: FeedItem, t: Translate): string {
  * The kind under a row's title. An observation of a type outside the known kinds (another mode's types) keeps its own
  * type word, as its card did, rather than reading "Other"; the All types menu still files it under Other.
  */
-function kindWords(item: FeedItem, t: Translate): string {
+export function kindWords(item: FeedItem, t: Translate): string {
   const kind = categoryOf(item);
   return kind === 'other' && item.itemType === 'observation' && item.type ? t(item.type) : KIND_LOOK[kind].words(t);
 }

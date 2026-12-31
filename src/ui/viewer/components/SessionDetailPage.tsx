@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { interpolate, useI18n } from '../../i18n';
 import { Feed } from './Feed';
 import { CopyButton } from './CopyButton';
+import { SaveSessionButton } from './SaveSessionButton';
 import { StampToggle } from './ShortTime';
 import { BookOpenIcon, ChevronRightIcon, FileTextIcon, FolderIcon, MessageSquareIcon, SearchIcon, SquarePenIcon } from './icons';
 import { FeedItem, SessionCatalogEntry, Summary } from '../types';
@@ -149,6 +150,7 @@ export function SessionDetailPage({
       <div className="mem-session-utility">
         {project && <span className="mem-code mem-session-project">{project}</span>}
         <CopyButton text={() => session.contentSessionId} label={t('Copy session ID')} className="mem-textbtn mem-session-copy" />
+        {items.length > 0 && <SaveSessionButton key={currentSessionKey} session={session} title={title} project={project} />}
       </div>
       {notices}
       <div className="mem-sectionline mem-session-memories">

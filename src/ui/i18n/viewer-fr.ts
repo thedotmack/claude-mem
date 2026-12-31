@@ -308,6 +308,8 @@ export const viewerFr: Record<string, string> = {
   'From a record': 'D’après un enregistrement',
   'Session {id}': 'Session {id}',
   'Copy session ID': 'Copier l’ID de session',
+  'Save as Markdown': 'Enregistrer en Markdown',
+  'Could not save the session. Try again.': 'Impossible d’enregistrer la session. Réessayez.',
   'All levels': 'Tous les niveaux',
   'Warnings': 'Avertissements',
   'Errors': 'Erreurs',

@@ -309,6 +309,8 @@ export const viewerZh: Record<string, string> = {
   'From a record': '来自记录',
   'Session {id}': '会话 {id}',
   'Copy session ID': '复制会话 ID',
+  'Save as Markdown': '保存为 Markdown',
+  'Could not save the session. Try again.': '无法保存会话。请重试。',
   'All levels': '全部级别',
   'Warnings': '警告',
   'Errors': '错误',
