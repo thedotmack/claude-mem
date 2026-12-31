@@ -241,6 +241,49 @@ class Collector(unittest.TestCase):
         rows = [r for r in self.collect()["rows"] if r["src"] == "codex" and r["file"].endswith(uid + ".jsonl")]
         self.assertEqual([r["session"] for r in rows], [uid])   # claude-mem stores this id as content_session_id
 
+    def _codex_home(self):
+        """A Codex home with one session of 600,000 input, 2,400,000 cached and 100,000 output tokens; returns (home, uid, path)."""
+        home = tempfile.mkdtemp(prefix="acr-codex-"); self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        uid = "01a1f983-0bc8-7b60-a091-294b74858092"
+        path = os.path.join(home, "sessions", "2026", "09", "18", f"rollout-2026-09-18T09-00-00-{uid}.jsonl")
+        os.makedirs(os.path.dirname(path)); os.makedirs(os.path.join(home, "archived_sessions"))
+        with open(path, "w") as fh:
+            fh.write(json.dumps(dict(timestamp="2026-09-18T16:00:05.000Z", type="event_msg", payload=dict(type="token_count", info=dict(
+                total_token_usage=dict(input_tokens=3000000, cached_input_tokens=2400000, output_tokens=100000))))) + "\n")
+        return home, uid, path
+
+    def _collect_cli(self, home):
+        """`acr.py collect` for the fixture day, as a user with this Codex home runs it; returns (usage.json, stderr)."""
+        out = os.path.join(home, "out")
+        r = subprocess.run([sys.executable, _paths.ACR_PY, "collect", "--start", "2026-09-18", "--end", "2026-09-19", "--out", out],
+                           capture_output=True, text=True, env=dict(os.environ, CODEX_HOME=home, CLAUDE_CONFIG_DIR=home))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(out, "usage.json"), encoding="utf-8") as fh: return json.load(fh), r.stderr
+
+    def test_archiving_a_codex_session_keeps_its_usage(self):
+        home, uid, path = self._codex_home()
+        usage = lambda doc: [(r["session"], r["input"], r["cache_read"], r["output"]) for r in doc["rows"]]
+        before = usage(self._collect_cli(home)[0])
+        self.assertEqual(before, [(uid, 600000, 2400000, 100000)])
+        archived = os.path.join(home, "archived_sessions", os.path.basename(path)); shutil.move(path, archived)
+        self.assertEqual(usage(self._collect_cli(home)[0]), before)
+        shutil.copy(archived, path)                                          # in both folders: read once
+        doc, err = self._collect_cli(home)
+        self.assertEqual(usage(doc), before)
+        self.assertEqual((doc["collector"]["files_seen"], doc["collector"]["codex_files_compressed"], err), (1, 0, ""))
+
+    def test_compressed_codex_sessions_are_reported(self):
+        home, uid, path = self._codex_home()
+        packed = os.path.join(home, "archived_sessions", os.path.basename(path) + ".zst"); open(packed, "wb").close()
+        doc, err = self._collect_cli(home)                                   # the plain file is still there
+        self.assertEqual((len(doc["rows"]), doc["collector"]["codex_files_compressed"], err), (1, 0, ""))
+        os.remove(path)
+        doc, err = self._collect_cli(home)
+        self.assertEqual((doc["rows"], doc["collector"]["files_seen"], doc["collector"]["codex_files_compressed"]), ([], 0, 1))
+        self.assertIn("1 compressed Codex transcript(s)", err)
+        os.utime(packed, (0, 0))                                             # last used before the window
+        self.assertEqual(self._collect_cli(home)[0]["collector"]["codex_files_compressed"], 0)
+
     def test_codex_session_filter_takes_the_codex_session_id(self):
         uid = self._add_codex_rollout()
         doc = self.collect(window=None, session=uid, window_block=period.session_block(uid, now=self.now))
