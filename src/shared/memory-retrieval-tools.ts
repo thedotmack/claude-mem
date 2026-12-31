@@ -6,7 +6,7 @@ const RETRIEVAL_TOOLS = new Set([
   'team_guardrails', 'team_set_guardrails', 'team_backfill', 'team_connections', 'team_requests', 'team_request_answer', 'dumb_search', 'claude_mem_search', 'claude_mem_timeline', 'claude_mem_get_observations', 'mem_search', 'search', 'timeline', 'get_observations', 'get_summaries',
   'get_tool_uses', 'get_transcript_segment', 'reobserve_transcript', 'save_meta_observation', 'session_start_context', 'observation_search', 'observation_context',
   'memory_search', 'memory_context', 'get_review_stack', 'import_review_cards',
-  'open_memory_board', 'app_fetch_dashboard', 'app_add_memory', 'app_delete_memory', 'app_trigger_backup',
+  'open_memory_board', 'app_fetch_dashboard', 'app_add_memory', 'app_delete_memory', 'app_trigger_backup', 'app_check_update',
 ]);
 
 // Match complete slugs inside plugin namespaces and suffixed aliases (e.g.
@@ -47,6 +47,7 @@ export function isRecursiveMemoryTool(toolName: string): boolean {
     || toolName === 'app_add_memory'
     || toolName === 'app_delete_memory'
     || toolName === 'app_trigger_backup'
+    || toolName === 'app_check_update'
   ) return true;
   const tool = claudeMemToolName(toolName);
   return tool !== null && RETRIEVAL_TOOLS.has(tool);

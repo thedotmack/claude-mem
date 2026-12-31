@@ -11,6 +11,12 @@ import { getViewerBaseUrl, getWorkerPort, workerHttpRequest } from '../shared/wo
 import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { logger } from '../utils/logger.js';
 import { MAX_LISTING_OFFSET } from '../ui/listing-offset-limit.js';
+import {
+  CLAUDE_MEM_UPDATE_COMMAND,
+  UPDATE_CHECK_STATUSES,
+  claudeMemReleaseUrl,
+  type UpdateCheckResult,
+} from '../ui/update-check-contract.js';
 import type {
   MemoryBoardAddResult,
   MemoryBoardBackupResult,
@@ -23,6 +29,7 @@ import type {
   MemoryBoardSection,
   MemoryBoardSession,
   MemoryBoardSummary,
+  MemoryBoardUpdateCheckResult,
 } from '../ui/memory-board/types.js';
 
 export const MEMORY_BOARD_RESOURCE_URI = 'ui://claude-mem/memory-board.html';
@@ -41,6 +48,7 @@ export const ANTIGRAVITY_MEMORY_BOARD_TOOL_NAMES = [
   'app_add_memory',
   'app_delete_memory',
   'app_trigger_backup',
+  'app_check_update',
 ] as const;
 
 export interface MemoryBoardToolDefinition {
@@ -814,6 +822,50 @@ export async function deleteMemoryBoardEntry(
   }
 }
 
+export async function checkMemoryBoardUpdate(
+  args: { force?: boolean } = {},
+  restartWorker?: () => Promise<boolean>,
+): Promise<MemoryBoardUpdateCheckResult> {
+  const endpoint = args.force ? '/api/version/check?force=true' : '/api/version/check';
+  try {
+    const res = await fetchWorkerJson<Partial<UpdateCheckResult> & { error?: string }>(
+      endpoint,
+      { method: 'GET', timeoutMs: 20_000 },
+      restartWorker,
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        ...(typeof res.data?.currentVersion === 'string' ? { currentVersion: res.data.currentVersion } : {}),
+        error: formatHttpError(res.status, res.data, res.errorText),
+      };
+    }
+    const data = res.data;
+    if (
+      !data
+      || typeof data.currentVersion !== 'string'
+      || typeof data.latestVersion !== 'string'
+      || typeof data.updateAvailable !== 'boolean'
+      || typeof data.status !== 'string'
+      || !(UPDATE_CHECK_STATUSES as readonly string[]).includes(data.status)
+    ) {
+      return { ok: false, error: 'Invalid update check response from worker.' };
+    }
+    return {
+      ok: true,
+      status: data.status as UpdateCheckResult['status'],
+      currentVersion: data.currentVersion,
+      latestVersion: data.latestVersion,
+      updateAvailable: data.updateAvailable,
+      checkedAt: typeof data.checkedAt === 'string' ? data.checkedAt : new Date().toISOString(),
+      releaseUrl: typeof data.releaseUrl === 'string' && data.releaseUrl ? data.releaseUrl : claudeMemReleaseUrl(data.latestVersion),
+      updateCommand: typeof data.updateCommand === 'string' && data.updateCommand ? data.updateCommand : CLAUDE_MEM_UPDATE_COMMAND,
+    };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export async function triggerMemoryBoardBackup(
   restartWorker?: () => Promise<boolean>,
 ): Promise<MemoryBoardBackupResult> {
@@ -1058,6 +1110,38 @@ export function createMemoryBoardTools(restartWorker?: () => Promise<boolean>): 
         const result = await triggerMemoryBoardBackup(restartWorker);
         return {
           content: [{ type: 'text', text: result.ok ? 'backup complete' : result.error || 'backup failed' }],
+          structuredContent: result,
+          ...(result.ok ? {} : { isError: true }),
+        };
+      },
+    },
+    {
+      name: 'app_check_update',
+      title: 'Check for Updates',
+      description: 'Internal MCP App tool to check whether a newer promoted Claude-Mem release is available.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          force: { type: 'boolean', description: 'Bypass the short server cache window when allowed' },
+        },
+        additionalProperties: false,
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+      _meta: { ui: { visibility: ['app'] } },
+      handler: async (args) => {
+        const result = await checkMemoryBoardUpdate({ force: args.force === true }, restartWorker);
+        const text = result.ok
+          ? (result.updateAvailable
+            ? `update available: v${result.currentVersion} -> v${result.latestVersion}`
+            : `up to date: v${result.currentVersion}`)
+          : result.error || 'update check failed';
+        return {
+          content: [{ type: 'text', text }],
           structuredContent: result,
           ...(result.ok ? {} : { isError: true }),
         };

@@ -5,6 +5,7 @@ import {
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import { epochMs } from '../epoch-ms.js';
 import { KNOWN_OBSERVATION_TYPES } from '../memory-search-contract.js';
+import { CLAUDE_MEM_FEEDBACK_URL, CLAUDE_MEM_RELEASES_URL } from '../update-check-contract.js';
 import { detectLocale, getStrings, type BoardLocale } from './i18n.js';
 import type {
   MemoryBoardAddResult,
@@ -15,6 +16,7 @@ import type {
   MemoryBoardPageResult,
   MemoryBoardSession,
   MemoryBoardSummary,
+  MemoryBoardUpdateCheckResult,
 } from './types.js';
 
 const app = new App({ name: 'Claude-Mem Memory Board', version: '1.0.0' }, {});
@@ -44,6 +46,8 @@ interface BoardState {
   loading: boolean;
   loadingMore: boolean;
   loadMoreError: string;
+  checkingUpdate: boolean;
+  updateResult: MemoryBoardUpdateCheckResult | null;
   busyAction: boolean;
   error: string;
   toast: string;
@@ -65,6 +69,8 @@ const state: BoardState = {
   loading: true,
   loadingMore: false,
   loadMoreError: '',
+  checkingUpdate: false,
+  updateResult: null,
   busyAction: false,
   error: '',
   toast: '',
@@ -76,6 +82,7 @@ const state: BoardState = {
 };
 
 let fetchSeq = 0;
+let updateSeq = 0;
 let toastTimer: number | null = null;
 
 function strings() {
@@ -433,14 +440,100 @@ async function handleBackup(): Promise<void> {
   }
 }
 
-async function handleOpenWebViewer(): Promise<void> {
-  const url = state.data?.worker?.viewerUrl || '';
+async function openExternalUrl(url: string): Promise<void> {
   if (!isSafeHttpUrl(url)) return;
   try {
     await app.openLink({ url });
   } catch {
     showToast(strings().openLinkFallback(url));
   }
+}
+
+async function handleOpenWebViewer(): Promise<void> {
+  await openExternalUrl(state.data?.worker?.viewerUrl || '');
+}
+
+async function handleCheckUpdate(force = false): Promise<void> {
+  if (state.checkingUpdate) return;
+  const seq = ++updateSeq;
+  state.checkingUpdate = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'app_check_update',
+      arguments: force ? { force: true } : {},
+    });
+    if (seq !== updateSeq) return;
+    const typedRes = res as { structuredContent?: MemoryBoardUpdateCheckResult; content?: Array<{ text?: string }> };
+    const sc = typedRes?.structuredContent;
+    if (sc && typeof sc === 'object' && typeof sc.ok === 'boolean') {
+      state.updateResult = sc;
+    } else {
+      const msg = typedRes?.content?.map((c) => c.text).filter(Boolean).join(' ') || 'unknown error';
+      state.updateResult = { ok: false, error: msg };
+    }
+  } catch (err: unknown) {
+    if (seq !== updateSeq) return;
+    state.updateResult = { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    if (seq === updateSeq) {
+      state.checkingUpdate = false;
+      render();
+    }
+  }
+}
+
+async function handleCopyUpdateCommand(command: string): Promise<void> {
+  if (!command) return;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(command);
+      showToast(strings().copiedCommandToast);
+      return;
+    }
+  } catch {
+    // Sandboxed iframe may block clipboard API; fall through to readable toast.
+  }
+  showToast(strings().copyCommandFallback(command));
+}
+
+function renderUpdateBanner(): string {
+  const res = state.updateResult;
+  if (!res) return '';
+  const t = strings();
+  if (!res.ok) {
+    return `
+      <div class="update-banner update-banner--error" role="alert">
+        <div class="update-banner-text">${escapeHtml(t.updateCheckFailed(res.error))}</div>
+        <div class="update-banner-actions">
+          <button type="button" class="btn" data-action="check-update-force" ${state.checkingUpdate ? 'disabled' : ''}>${escapeHtml(t.retry)}</button>
+          <button type="button" class="btn-icon" data-action="dismiss-update" aria-label="${escapeHtml(t.btnDismiss)}">✕</button>
+        </div>
+      </div>`;
+  }
+  const releaseUrl = isSafeHttpUrl(res.releaseUrl) ? res.releaseUrl : CLAUDE_MEM_RELEASES_URL;
+  if (res.status === 'update-available') {
+    return `
+      <div class="update-banner update-banner--available" role="status">
+        <div class="update-banner-main">
+          <strong>${escapeHtml(t.updateAvailable(res.currentVersion, res.latestVersion))}</strong>
+          <code class="update-cmd">${escapeHtml(res.updateCommand)}</code>
+        </div>
+        <div class="update-banner-actions">
+          <button type="button" class="btn btn-primary" data-action="copy-update-cmd" data-cmd="${escapeHtml(res.updateCommand)}">${escapeHtml(t.btnCopyCommand)}</button>
+          <button type="button" class="btn" data-action="open-external" data-url="${escapeHtml(releaseUrl)}">${escapeHtml(t.btnReleaseNotes)}</button>
+          <button type="button" class="btn-icon" data-action="dismiss-update" aria-label="${escapeHtml(t.btnDismiss)}">✕</button>
+        </div>
+      </div>`;
+  }
+  return `
+    <div class="update-banner update-banner--ok" role="status">
+      <div class="update-banner-text">${escapeHtml(t.updateUpToDate(res.currentVersion))}</div>
+      <div class="update-banner-actions">
+        <button type="button" class="btn" data-action="open-external" data-url="${escapeHtml(releaseUrl)}">${escapeHtml(t.btnReleaseNotes)}</button>
+        <button type="button" class="btn-icon" data-action="dismiss-update" aria-label="${escapeHtml(t.btnDismiss)}">✕</button>
+      </div>
+    </div>`;
 }
 
 function renderErrorBox(title: string, detail: string): string {
@@ -668,6 +761,8 @@ function render(): void {
         <div class="actions">
           <button class="btn btn-primary" data-action="open-modal" ${disabled}>${escapeHtml(t.btnAddMemory)}</button>
           <button class="btn" data-action="backup" ${disabled}>${escapeHtml(t.btnBackup)}</button>
+          <button class="btn" data-action="check-update" ${state.checkingUpdate ? 'disabled' : ''}>${escapeHtml(state.checkingUpdate ? t.checkingUpdate : t.btnCheckUpdate)}</button>
+          <button class="btn" data-action="open-feedback">${escapeHtml(t.btnFeedback)}</button>
           ${hasViewer ? `<button class="btn" data-action="open-web">${escapeHtml(t.btnWebViewer)}</button>` : ''}
           <button class="btn" data-action="refresh">${escapeHtml(t.btnRefresh)}</button>
           <button class="btn btn-lang" data-action="toggle-locale">${state.locale === 'zh' ? 'EN' : '中文'}</button>
@@ -676,6 +771,7 @@ function render(): void {
 
       ${globalErrorBanner}
       ${statsErrorBanner}
+      ${renderUpdateBanner()}
 
       <section class="stats-grid">
         <button type="button" class="stat-card stat-card-btn ${state.tab === 'observations' ? 'active' : ''}" data-tab="observations">
@@ -799,6 +895,21 @@ function bindEvents(): void {
         }
       } else if (action === 'backup') {
         void handleBackup();
+      } else if (action === 'check-update') {
+        void handleCheckUpdate(false);
+      } else if (action === 'check-update-force') {
+        void handleCheckUpdate(true);
+      } else if (action === 'dismiss-update') {
+        state.updateResult = null;
+        render();
+      } else if (action === 'copy-update-cmd') {
+        const cmd = (el as HTMLElement).dataset.cmd || '';
+        void handleCopyUpdateCommand(cmd);
+      } else if (action === 'open-feedback') {
+        void openExternalUrl(CLAUDE_MEM_FEEDBACK_URL);
+      } else if (action === 'open-external') {
+        const url = (el as HTMLElement).dataset.url || '';
+        void openExternalUrl(url);
       } else if (action === 'open-web') {
         void handleOpenWebViewer();
       } else if (action === 'toggle-locale') {
