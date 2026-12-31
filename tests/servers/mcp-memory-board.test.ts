@@ -218,7 +218,7 @@ async function withBoardServer(
             platform_source: 'antigravity-cli',
             custom_title: 'Older auth session',
             summary_title: null,
-            first_prompt: 'Verify auth pagination',
+            first_prompt: 'Verify auth pagination for İstemci',
             started_at_epoch: 1798620000000,
             item_count: 3,
           },
@@ -244,7 +244,7 @@ async function withBoardServer(
           project: 'global',
           platform_source: 'antigravity-cli',
           custom_title: null,
-          summary_title: 'Docs cleanup',
+          summary_title: 'Docs cleanup for Café',
           first_prompt: 'Update README',
           started_at_epoch: 1798685000000,
           item_count: 2,
@@ -668,6 +668,18 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
         expect(searchPage2.structuredContent.observations[0].id).toBe(98);
         expect(searchPage2.structuredContent.hasMore).toBe(false);
         expect(searchPage2.structuredContent.nextOffset).toBe(2);
+
+        const byTitle = await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { query: 'Cafe\u0301' },
+        });
+        expect(byTitle.structuredContent).toMatchObject({ sessions: [{ contentSessionId: 'sess-2' }] });
+
+        const byPrompt = await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { section: 'sessions', offset: 2, query: 'istemci' },
+        });
+        expect(byPrompt.structuredContent).toMatchObject({ sessions: [{ contentSessionId: 'sess-3' }] });
 
         // Failed search & failed stats surface real errors + isError: true instead of fake 0 / empty
         workerState.failStats = true;
