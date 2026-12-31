@@ -165,6 +165,8 @@ let dataDir: string;
 let homeDir: string;
 const tempDirs: string[] = [];
 
+const guardrails = { revision: 3, since: 1, rule: { projects: ['proj-a'], repositories: [] } };
+
 beforeAll(async () => {
   server = await startTeamBrainMock();
 });
@@ -1051,12 +1053,22 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
   }, 30_000);
 
+  it('never downgrades a backfill on a host without an active member rule', async () => {
+    for (const saved of [undefined, null, { ...guardrails, rule: { projects: [], repositories: [] } }]) {
+      server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], guardrails: saved }];
+      const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '90'], joinedSettings());
+      expect(exitCode, output).toBe(1);
+      expect(output).toContain('No backfill was sent');
+    }
+    expect(server.requests.filter(r => r.path.endsWith('/backfill'))).toHaveLength(0);
+  }, 45_000);
+
   it('backfill --days copies recent shared observations for the install team', async () => {
-    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
-    server.state.backfill = { body: { ok: true, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+    server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = { body: { ok: true, team_id: MOCK_TEAM.id, applied_revision: 3, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
     const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '30'], joinedSettings());
     expect(exitCode, output).toBe(0);
-    expect(server.requestsTo('/api/teambrain/cli/backfill')[0].body).toEqual({ team_id: MOCK_TEAM.id, days: 30 });
+    expect(server.requestsTo('/api/teambrain/cli/guardrails/backfill')[0].body).toEqual({ team_id: MOCK_TEAM.id, days: 30, expected_revision: 3 });
     expect(output).toContain('Copied 2 observations from the last 30 days');
   }, 30_000);
 
@@ -1073,9 +1085,9 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     const notSharing = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
     expect(notSharing.exitCode).toBe(1);
     expect(notSharing.output).toContain('is not sharing projects');
-    expect(server.requestsTo('/api/teambrain/cli/backfill')).toHaveLength(0);
+    expect(server.requestsTo('/api/teambrain/cli/guardrails/backfill')).toHaveLength(0);
 
-    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
     server.state.backfill = { status: 409, body: { error: 'Turn on sharing for this team before backfilling recent work.', code: 'not_sharing' } };
     const refused = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
     expect(refused.exitCode).toBe(1);
@@ -1084,10 +1096,10 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
 
   it('backfill waits past the 15 s limit of other TeamBrain calls, up to the server\'s 120 s', async () => {
     expect(TEAMBRAIN_BACKFILL_TIMEOUT_MS).toBe(120_000);
-    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
     server.state.backfill = {
       delayMs: 15_500,
-      body: { ok: true, run_id: 8, copied: 500, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' },
+      body: { ok: true, team_id: MOCK_TEAM.id, applied_revision: 3, run_id: 8, copied: 500, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' },
     };
     const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '30'], joinedSettings());
     expect(exitCode, output).toBe(0);
@@ -1097,7 +1109,7 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
   it('backfill timeout says the copy may still finish and that re-running is safe', async () => {
     server.state.backfill = { delayMs: 1_000 };
     const connection = { teambrainUrl: server.origin, syncToken: MOCK_SEAT_SETUP_TOKEN, syncUserId: MOCK_SEAT_USER_ID, teamId: MOCK_TEAM.id };
-    const result = await backfillTeamBrain(connection, { teamId: MOCK_TEAM.id, days: 30 }, 150);
+    const result = await backfillTeamBrain(connection, { guardrails, teamId: MOCK_TEAM.id, days: 30 }, 150);
     if (result.ok) throw new Error('expected a timeout');
     expect(result.kind).toBe('timeout');
     const message = backfillFailureMessage('Acme', result);
@@ -1114,11 +1126,11 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
       apps: { slack: { label: 'Slack', included: false } }, ...change }) });
     const backfill = (days: string, files: Record<string, string>) =>
       runCli(['teambrain', 'backfill', '--days', days], joinedSettings(), {}, files);
-    const sentDays = () => server.requestsTo('/api/teambrain/cli/backfill').map(request => (request.body as { days: number }).days);
+    const sentDays = () => server.requestsTo('/api/teambrain/cli/guardrails/backfill').map(request => (request.body as { days: number }).days);
 
     beforeEach(() => {
-      server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
-      server.state.backfill = { body: { ok: true, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+      server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+      server.state.backfill = { body: { ok: true, team_id: MOCK_TEAM.id, applied_revision: 3, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
     });
 
     it('copies only whole days since left-out apps were held back', async () => {
@@ -1170,7 +1182,7 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
   });
 
   it('backfill relays a rate-limited answer plainly', async () => {
-    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
     server.state.backfill = { status: 429, body: { error: 'Too many backfills.', code: 'rate_limited' } };
     const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
     expect(exitCode).toBe(1);

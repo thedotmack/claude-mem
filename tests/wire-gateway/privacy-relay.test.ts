@@ -91,6 +91,23 @@ describe('outbound redaction through the relay', () => {
     expect(replyText).toContain('event: message_stop');
   });
 
+  it('sends no key from colored output, and streams it back with its codes when both are cut between events', async () => {
+    const output = `$ grep --color=always sk- .env\n\x1b[01;31m\x1b[Ksk-ant-\x1b[m\x1b[K${anthropicKey.slice(7)}\n\x1b[32m${anthropicKey}\x1b[0m done`;
+    upstream.setReply(request => {
+      const sent = JSON.parse(textOf(request.body)).messages[0].content as string;
+      const deltas = (sent.match(/[^]{1,5}/g) ?? []).map(text => `event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })}`);
+      return { kind: 'sse', chunks: [sse(...deltas, 'event: message_stop\ndata: {"type":"message_stop"}')] };
+    });
+    const response = await fetch(`${gateway.baseUrl}/r/redacted/v1/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...anthropicRequest, messages: [{ role: 'user', content: output }] }),
+    });
+    const replyText = await response.text();
+    expect(textOf(upstream.requests.at(-1)!.body)).not.toContain(anthropicKey.slice(7));
+    const joinedText = [...replyText.matchAll(/^data: (.*)$/gm)].map(([, data]) => (JSON.parse(data) as { delta?: { text?: string } }).delta?.text ?? '').join('');
+    expect(joinedText).toBe(output);
+  });
+
   it('masks a gzip body and sends it decoded, without its content-encoding', async () => {
     upstream.setReply(request => ({ kind: 'json', body: { echoed: placeholderSentIn(request) } }));
     const response = await fetch(`${gateway.baseUrl}/r/redacted/v1/messages`, {
