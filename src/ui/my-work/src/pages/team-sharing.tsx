@@ -173,7 +173,7 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
         }}>{t('Manage team folders')}</Button>
       )}
       <Panel title={t('Give Guardrails')}>
-        <p className="text-sm">{t('Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.')}</p>
+        <p className="text-sm">{t('Use team_guardrails to choose sources for automatic filing and backfills across devices. Direct folder sharing is separate.')}</p>
         {sharing.guardrails && (sharing.guardrails.projects.length || sharing.guardrails.repositories.length) ? (
           <div className="mt-3 space-y-2 text-sm">
             {sharing.guardrails.projects.length > 0 && <p className="break-words">{interpolate(t('Allowed projects: {sources}'), { sources: sharing.guardrails.projects.join(', ') })}</p>}

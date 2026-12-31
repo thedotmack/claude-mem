@@ -1,4 +1,4 @@
-import { matchesGuardrails, readGuardrails, previewId, saveGuardrails } from '../../../src/services/teambrain/guardrails.js';
+import { matchesGuardrails } from '../../../src/shared/team-guardrails.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,6 @@ import {
   isDisallowedAutoFilingTool,
   matchFolder,
   parseCanonicalGitRemote,
-  resetTeamOutcomeStatusCache,
 } from '../../../src/services/teambrain/automatic-filing.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionManager } from '../../../src/services/worker/SessionManager.js';
@@ -24,16 +23,12 @@ import { starterFolders } from '../../../src/shared/team-folder-catalog.js';
 import { fetchTeamBrainStatus } from '../../../src/shared/teambrain.js';
 import { startTeamBrainMock, MOCK_SEAT_SETUP_TOKEN, MOCK_SEAT_USER_ID, MOCK_TEAM } from '../../helpers/teambrain-mock-server.js';
 
-function allow(origin: string, repositories: string[], projects: string[] = [], id = MOCK_TEAM.id) {
-  const c = { syncToken: MOCK_SEAT_SETUP_TOKEN, syncUserId: MOCK_SEAT_USER_ID, teambrainUrl: origin, teamId: id };
-  const rule = { projects, repositories };
-  expect(saveGuardrails(c, id, rule, previewId(c, id, rule))).toBe(true);
-  return c;
+function allowed(repositories: string[], projects: string[] = []) {
+  return { revision: 1, since: 2, rule: { projects, repositories } };
 }
 
 afterEach(async () => {
   await flushTeamOutcomes();
-  resetTeamOutcomeStatusCache();
   clearTeamApps();
 });
 
@@ -130,7 +125,6 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
   const cwd = mkdtempSync(path.join(tmpdir(), 'cmem-outcomes-'));
   execFileSync('git', ['init', '-q', cwd]);
   execFileSync('git', ['-C', cwd, 'remote', 'add', 'origin', 'git@github.com:acme-eng/repo.git']);
-  allow(hub.origin, ['github.com/acme-eng/repo']);
   const config = spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => ({
     ...SettingsDefaultsManager.getAllDefaults(),
     CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
@@ -151,9 +145,8 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
   } as unknown as DatabaseManager;
   const manager = new SessionManager(db);
   const projects = teamCategories(hub.origin, MOCK_TEAM);
-  const member = { ...MOCK_TEAM, role: 'member', broadcasting: true, projects };
+  const member = { guardrails: allowed(['github.com/acme-eng/repo']), ...MOCK_TEAM, role: 'member', broadcasting: true, projects };
   const enroll = (since: number) => {
-    resetTeamOutcomeStatusCache();
     writeTeamApps({
       version: 1, projects, teams: [member.id], checkedAt: Date.now(), apps: {}, asks: {},
       teamProjects: { [member.id]: projects },
@@ -181,22 +174,23 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
     // folder_catalog: null must be accepted as absent (using starterFolders)
     await turn(titles);
     expect(rows()).toEqual(titles.map((title, i) => ({ project: projects[i], title, narrative: null })));
-    // Second turn within TTL reuses cached status and deduplicates identical rows
+    // Duplicates never reach the filing queue. A fresh row sees a pause on another device.
     const statusCallsBefore = hub.requestsTo('/api/teambrain/cli/status').length;
     await turn(titles);
     expect(hub.requestsTo('/api/teambrain/cli/status').length).toBe(statusCallsBefore);
+    hub.state.teams = [{ ...member, guardrails: allowed([]) }];
+    await turn(['Approved blocked launch']);
+    expect(hub.requestsTo('/api/teambrain/cli/status').length).toBe(statusCallsBefore + 1);
     expect(rows()).toHaveLength(6);
 
     // Custom catalog + team rename preserves immutable tb-<hash>-<folder> keys
     const folders = [...starterFolders, { id: 'eu', name: 'Partnerships', terms: ['reseller agreement'] }];
     const custom = teamCategories(hub.origin, { ...member, name: 'Acme Renamed', folderCatalog: { folders } });
     hub.state.teams = [{ ...member, name: 'Acme Renamed', projects: custom, folder_catalog: { revision: 1, folders } }];
-    resetTeamOutcomeStatusCache();
     await turn(['Finalized reseller agreement']);
     expect(rows().at(-1)).toMatchObject({ project: custom[6] });
 
     folders[6] = { id: 'eu', name: 'Events', terms: ['summit'] };
-    resetTeamOutcomeStatusCache();
     await turn(['Scheduled annual summit', 'Another reseller agreement']);
     expect(rows()).toHaveLength(8);
     expect(rows().at(-1)).toMatchObject({ project: custom[6], title: 'Scheduled annual summit' });
@@ -206,7 +200,6 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
       .get(custom[6])).toEqual({ project: custom[6], subtitle: 'Confirmed the autumn summit', narrative: null });
 
     hub.state.status = { status: 503 };
-    resetTeamOutcomeStatusCache();
     await turn(['Confirmed summit speakers']);
     hub.state.status = null;
 
@@ -215,12 +208,10 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
 
     // Another team already receives all projects
     hub.state.teams.push({ ...member, id: 'other', projects: null });
-    resetTeamOutcomeStatusCache();
     await turn(['New API build']);
 
     // Remote sharing OFF prunes stale local categoryEnrollment
     hub.state.teams = [{ ...member, broadcasting: false, projects: [] }];
-    resetTeamOutcomeStatusCache();
     await turn(['Revised roadmap']);
     expect(readTeamApps()?.categoryEnrollment?.[member.id]).toBeUndefined();
 
@@ -263,14 +254,12 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
     await fileBatch([obs({ title: 'Approved launch schedule', type: 'decision' })]);
     expect(notifyCount).toBe(1);
     // Pre-filter avoids HTTP calls when no notes are shareable
-    resetTeamOutcomeStatusCache();
     const statusCallsPreFilter = hub.requestsTo('/api/teambrain/cli/status').length;
     await fileBatch([obs({ title: 'Leaked 123-45-6789 roadmap', type: 'decision' })]);
     expect(hub.requestsTo('/api/teambrain/cli/status').length).toBe(statusCallsPreFilter);
 
     // Remote OFF prunes enrollment and does not wake sync
     hub.state.teams = [{ ...member, broadcasting: false, projects: [] }];
-    resetTeamOutcomeStatusCache();
     await fileBatch([obs({ title: 'Approved revised launch', type: 'decision' })]);
     expect(notifyCount).toBe(1);
     expect(readTeamApps()?.categoryEnrollment?.[member.id]).toBeUndefined();
@@ -290,7 +279,7 @@ it('files new observer outcomes asynchronously, follows folder edits, prunes rem
 it('enforces verified org scope (no bare path-mode matching, rejects subgroups/non-canonical hosts/system/temp/excluded cwds) and never blocks processAgentResponse', async () => {
   const hub = await startTeamBrainMock();
   const projects = teamCategories(hub.origin, MOCK_TEAM);
-  const member = { ...MOCK_TEAM, role: 'member', broadcasting: true, projects };
+  const member = { guardrails: null as ReturnType<typeof allowed> | null, ...MOCK_TEAM, role: 'member', broadcasting: true, projects };
   hub.state.teams = [member];
 
   const tmpRoot = mkdtempSync(path.join(tmpdir(), 'cmem-autofiling-'));
@@ -326,7 +315,6 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
   } as unknown as DatabaseManager;
 
   const writeEnrollment = () => {
-    resetTeamOutcomeStatusCache();
     writeTeamApps({
       version: 1, projects, teams: [member.id], checkedAt: Date.now(), apps: {}, asks: {},
       teamProjects: { [member.id]: projects },
@@ -341,15 +329,13 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
     const batch = [{ type: 'observation' as const, tool_name: 'Edit', cwd: validGithubRepo, _persistentId: 1, _originalTimestamp: Date.now() }];
     const attempt = (title: string, items = batch) => fileTeamOutcomes(db, 'acme-eng/backend', 'claude-code', items, [obs({ title, type: 'decision' })]);
     await attempt('No member choice');
-    const connection = allow(hub.origin, ['github.com/acme-eng/*']);
-    expect(readGuardrails({ ...connection, syncUserId: 'another' }, member.id)).toBeNull();
-    expect(readGuardrails(connection, 'another')).toBeNull();
+    member.guardrails = allowed(['github.com/acme-eng/*']);
     await attempt('Old work', [{ ...batch[0], _originalTimestamp: 1 }]);
     await attempt('Mixed checkout', [...batch, { ...batch[0], cwd: noRemoteRepo }]);
     await attempt('Missing checkout', [{ ...batch[0], cwd: '' }]);
     await attempt('Mixed missing checkout', [{ ...batch[0], _originalTimestamp: Date.now() }, { ...batch[0], cwd: '', _originalTimestamp: Date.now() }]);
     expect(countFiled()).toBe(0);
-    expect(hub.requests).toHaveLength(0);
+    expect(hub.requests.every(r => r.path === '/api/teambrain/cli/status')).toBe(true);
 
     // 1. Default 'path' mode: bare local folder named after the team MUST NOT file
     settingsOverride = { CLAUDE_MEM_PROJECT_NAME_SOURCE: 'path' };
@@ -405,15 +391,16 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
     expect(countFiled()).toBe(1);
 
     const current = readTeamApps()!;
-    allow(hub.origin, ['github.com/acme-eng/backend'], [], 'second');
+    hub.state.teams.push({ ...member, id: 'second' });
     writeTeamApps({ ...current, categoryEnrollment: { ...current.categoryEnrollment, second: current.categoryEnrollment![member.id] } });
     const fresh = () => [{ ...batch[0], _originalTimestamp: Date.now() }];
     await attempt('Ambiguous routing', fresh());
     expect(countFiled()).toBe(1);
     writeEnrollment();
+    hub.state.teams = [member];
     hub.state.status = { delayMs: 100, body: { teams: [member] } };
     const pending = attempt('Paused during lookup', fresh());
-    allow(hub.origin, []);
+    member.guardrails = allowed([]);
     await pending;
     hub.state.status = null;
     expect(countFiled()).toBe(1);
@@ -423,7 +410,7 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
       CLAUDE_MEM_PROJECT_NAME_SOURCE: 'path',
       CLAUDE_MEM_PROJECT_ENVIRONMENTS: JSON.stringify([{ name: 'acme-eng/custom', patterns: [`${envDir}/**`] }]),
     };
-    allow(hub.origin, [], ['acme-eng/custom']);
+    member.guardrails = allowed([], ['acme-eng/custom']);
     await fileTeamOutcomes(db, 'acme-eng/custom', 'claude-code', [
       { type: 'observation', tool_name: 'Edit', cwd: foreignHostRepo, _persistentId: 7, _originalTimestamp: Date.now() },
     ], [obs({ title: 'Approved outside env dir', type: 'decision' })]);
@@ -433,10 +420,9 @@ it('enforces verified org scope (no bare path-mode matching, rejects subgroups/n
     ], [obs({ title: 'Approved inside env dir', type: 'decision' })]);
     expect(countFiled()).toBe(2);
 
-    allow(hub.origin, ['github.com/acme-eng/backend']);
+    member.guardrails = allowed(['github.com/acme-eng/backend']);
     // 7. processAgentResponse does NOT block on slow /api/teambrain/cli/status
     settingsOverride = { CLAUDE_MEM_PROJECT_NAME_SOURCE: 'git-remote', CLAUDE_MEM_PROJECT_ENVIRONMENTS: '' };
-    resetTeamOutcomeStatusCache();
     hub.state.status = { delayMs: 350, status: 200, body: { teams: [member] } };
     const mode = ModeManager.getInstance() as unknown as { activeMode: unknown; activeModeId: unknown; loadMode(id: string): unknown };
     const { activeMode, activeModeId } = mode;

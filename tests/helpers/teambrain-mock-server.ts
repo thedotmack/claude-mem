@@ -1,3 +1,4 @@
+import { permitsHistoricalSource, ruleSchema, type SavedRule } from '../../src/shared/team-guardrails.js';
 /**
  * A stand-in for the TeamBrain server contract the client is built to:
  * the installer pairing (POST /api/installer/oauth/start, POST /api/pro/trial/poll),
@@ -68,6 +69,8 @@ export interface TeamBrainMockState {
   membership: MockReply;
   leave: MockReply;
   backfill: MockReply;
+  history: Array<{ id: string; environment: string | null; repository: string | null }>;
+  copied: Set<string>;
   projects: string[];
   workerPid: number;
   /** The worker's GET and POST /api/teambrain/sharing; null answers 404 (a worker without the route). */
@@ -183,11 +186,27 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
           if (!state.leave.status) state.teams = state.teams.filter(team => team.id !== leftTeamId);
           return reply(state.leave, { ok: true });
         }
-        if (route === 'POST /api/teambrain/cli/backfill') {
+        if (route.startsWith('POST /api/teambrain/cli/guardrails')) {
+          const input = body as { team_id: string; expected_revision: number; rule?: unknown };
+          const seat = state.teams.find(t => t.id === input.team_id);
+          if (!seat) return json({ code: 'not_a_member' }, 403);
+          const current = seat.guardrails as SavedRule | null;
+          if (route === 'POST /api/teambrain/cli/guardrails') {
+            const rule = ruleSchema.safeParse(input.rule);
+            if (!rule.success || (current?.revision ?? 0) !== input.expected_revision) return json({}, 409);
+            seat.guardrails = { revision: input.expected_revision + 1, since: Date.now(), rule: rule.data };
+            return json({ ok: true, team_id: seat.id, guardrails: seat.guardrails });
+          }
+          if (state.backfill.status || state.backfill.body || state.backfill.delayMs) return reply(state.backfill, {});
+          if (!seat.broadcasting || !current || current.revision !== input.expected_revision) return json({}, 409);
+          const before = state.copied.size;
+          for (const row of state.history) {
+            if (permitsHistoricalSource(current, input.expected_revision, row)) state.copied.add(row.id);
+          }
           return reply(state.backfill, {
             ok: true,
-            run_id: 1,
-            copied: 0,
+            run_id: 1, team_id: seat.id, applied_revision: current.revision,
+            copied: state.copied.size - before,
             truncated: false,
             since: '2026-11-01T00:00:00.000Z',
             until: '2026-12-01T00:00:00.000Z',
@@ -273,7 +292,7 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     memories: {},
     membership: {},
     leave: {},
-    backfill: {},
+    backfill: {}, history: [], copied: new Set<string>(),
     projects: ['proj-a', 'proj-b'],
     workerPid: 100,
     sharing: null,

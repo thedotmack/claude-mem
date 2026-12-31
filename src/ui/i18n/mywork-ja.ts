@@ -1304,7 +1304,7 @@ export const myworkJa: Record<string, string> = {
   'Default': '既定',
   'Comfortable': 'ゆったり',
   "Give Guardrails": "共有条件を設定",
-  "Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.": "このコンピューターの自動分類を確認または変更するには、エージェントに team_guardrails の使用を依頼してください。フォルダーの直接共有は別の設定です。",
+  "Use team_guardrails to choose sources for automatic filing and backfills across devices. Direct folder sharing is separate.": "team_guardrails で、全デバイスの自動分類と過去の取り込みの対象を選びます。フォルダの直接共有は別設定です。",
   "Allowed projects: {sources}": "許可されたプロジェクト：{sources}",
   "Allowed repositories: {sources}": "許可されたリポジトリ：{sources}",
   "Both filters must match.": "両方の条件を満たす必要があります。",

@@ -13,6 +13,7 @@ import { MOCK_SEAT_SETUP_TOKEN, MOCK_SEAT_USER_ID, MOCK_TEAM, startTeamBrainMock
 
 it('previews an actual checkout over MCP, saves only the confirmed team and shows the rule in sharing', async () => {
   const hub = await startTeamBrainMock();
+  Object.assign(hub.state.teams[0], { guardrails: null, broadcasting: true, projects: ['proj-a'] });
   hub.state.teams.push({ ...hub.state.teams[0], id: 'other', name: 'Other team' });
   const dir = mkdtempSync(join(tmpdir(), 'guardrails-'));
   const settings = {
@@ -46,6 +47,7 @@ it('previews an actual checkout over MCP, saves only the confirmed team and show
     expect(tools.find(t => t.name === 'team_guardrails')?.annotations?.readOnlyHint).toBe(true);
     expect(tools.find(t => t.name === 'team_set_guardrails')?.annotations?.readOnlyHint).toBe(false);
     expect(tools.find(t => t.name === 'team_connections')?.annotations?.readOnlyHint).toBe(true);
+    expect(tools.find(t => t.name === 'team_backfill')?.annotations?.readOnlyHint).toBe(false);
     const call = async (args: Record<string, unknown>, save: boolean | string = false) => {
       const response = await client.callTool({ name: typeof save === 'string' ? save : save ? 'team_set_guardrails' : 'team_guardrails', arguments: args }) as CallToolResult;
       const text = response.content.flatMap(c => c.type === 'text' ? [c.text] : []).join('');
@@ -71,9 +73,34 @@ it('previews an actual checkout over MCP, saves only the confirmed team and show
     expect((await call({ team_id: 'other' })).current).toBeNull();
     const sharing = await (await fetch(origin + '/api/teambrain/sharing')).json();
     expect(sharing.guardrails).toEqual(rule);
+    const backfill = (args: Record<string, unknown> = {}) => call({ team_id, days: 90, ...args }, 'team_backfill');
+    hub.state.history = [
+      { id: 'accepted', environment: null, repository: 'github.com/org/repo' },
+      { id: 'wrong', environment: null, repository: 'github.com/org-other/repo' },
+      { id: 'unknown', environment: 'org', repository: null },
+    ];
+    const plan = await backfill();
+    expect(plan).toMatchObject({ applied: false, allowedDays: 90, rule });
+    expect((await backfill({ days: 89, preview_id: plan.preview_id })).error).toBeTruthy();
+    expect(hub.state.copied.size).toBe(0);
+    expect(await backfill({ preview_id: plan.preview_id })).toMatchObject({ applied: true, copied: 1 });
+    expect([...hub.state.copied]).toEqual(['accepted']);
+    expect(await backfill({ preview_id: plan.preview_id })).toMatchObject({ copied: 0 });
     const next = await call({ team_id, rule: pause });
     expect(await call({ team_id, rule: pause, preview_id: next.preview_id }, true)).toMatchObject({ matches: false, saved: true });
-    expect(hub.requests.every(r => r.method === 'GET' && r.path === '/api/teambrain/cli/status')).toBe(true);
+    expect((await backfill({ preview_id: plan.preview_id })).error).toBeTruthy();
+    expect(hub.requestsTo('/api/teambrain/cli/backfill')).toHaveLength(0);
+    expect(hub.requestsTo('/api/teambrain/cli/guardrails/backfill')).toHaveLength(2);
+    expect(hub.requestsTo('/api/teambrain/cli/guardrails').map(r => r.body)).toEqual([
+      { team_id, rule, expected_revision: 0 }, { team_id, rule: pause, expected_revision: 1 },
+    ]);
+    // Simulate a write on a different device. The local worker has no authoritative copy.
+    hub.state.teams[0].guardrails = { revision: 3, since: Date.now(), rule };
+    expect((await call({ team_id })).current).toEqual(rule);
+    expect((await backfill({ preview_id: plan.preview_id })).error).toBeTruthy();
+    delete hub.state.teams[0].guardrails;
+    expect((await call({ team_id })).error).toBeTruthy();
+    expect((await backfill()).error).toBeTruthy();
     expect((await fetch(origin + '/api/teambrain/connections', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://example.invalid' }, body: '{}',
     })).status).toBe(403);
