@@ -6,7 +6,7 @@ import { Feed, type FeedEmptyHint } from './components/Feed';
 import { CategoryFilter } from './components/CategoryFilter';
 import { ProjectPicker } from './components/ProjectPicker';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { MemorySearchDateFilter, MemorySearchInput, MemorySearchToolErrorFilter, useMemorySearchKeys } from './components/MemorySearchControls';
+import { MemorySearchDateFilter, MemorySearchInput, MemorySearchOrderChoice, MemorySearchToolErrorFilter, useMemorySearchKeys } from './components/MemorySearchControls';
 import { MemorySearchResults } from './components/MemorySearchResults';
 import { MemorySubjectFilter, ShowMemorySubject } from './components/MemorySubject';
 import { ViewTabs, type ViewTab } from './components/ViewTabs';
@@ -724,6 +724,7 @@ export function App() {
           })}
         </p>
       )}
+      {searchUrl && searchQuery && <MemorySearchOrderChoice order={memorySearch.order} onChange={memorySearch.setOrder} />}
     </>
   );
   // A search that matched nothing: look in every project, or drop the words and filters. The button goes away with the

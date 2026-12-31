@@ -1,6 +1,8 @@
 import React, { useEffect, useId, useRef, type RefObject } from 'react';
 import { useI18n } from '../../i18n';
-import { LAST_MEMORY_SEARCH_DATE, memorySearchDateBound, type MemorySearchDates } from '../utils/memory-search';
+import {
+  LAST_MEMORY_SEARCH_DATE, MEMORY_SEARCH_ORDERS, memorySearchDateBound, type MemorySearchDates, type MemorySearchOrder,
+} from '../utils/memory-search';
 import { CalendarIcon, SearchIcon, XIcon } from './icons';
 
 export function useMemorySearchKeys(enabled: boolean, query: string, inputRef: RefObject<HTMLInputElement | null>, clear: () => void) {
@@ -140,5 +142,23 @@ export function MemorySearchToolErrorFilter({ active, onToggle }: { active: bool
     >
       {t('Tool errors')}
     </button>
+  );
+}
+
+const ORDER_WORDS: Record<MemorySearchOrder, (t: (english: string) => string) => string> = {
+  best: t => t('Best match'),
+  newest: t => t('Most recent'),
+};
+
+/** Best match or Most recent, over the results of a search with words. */
+export function MemorySearchOrderChoice({ order, onChange }: { order: MemorySearchOrder; onChange: (order: MemorySearchOrder) => void }) {
+  const { t } = useI18n();
+  return (
+    <div className="mem-search-order" role="group" aria-label={t('Order results by')}>
+      {MEMORY_SEARCH_ORDERS.map(choice => (
+        <button key={choice} type="button" className="mem-search-order-choice" aria-pressed={order === choice}
+          onClick={() => onChange(choice)}>{ORDER_WORDS[choice](t)}</button>
+      ))}
+    </div>
   );
 }
