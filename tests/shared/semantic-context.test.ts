@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { renderSemanticContext, unwrapLeadingFieldLabel } from '../../src/shared/semantic-context.js';
+import { renderSemanticContext, SEMANTIC_CONTEXT_MAX_CHARS, unwrapLeadingFieldLabel } from '../../src/shared/semantic-context.js';
 
 describe('renderSemanticContext', () => {
   it('renders a header, then title, date and narrative per item', () => {
@@ -18,6 +18,26 @@ describe('renderSemanticContext', () => {
 
   it('is empty for no items', () => {
     expect(renderSemanticContext([])).toBe('');
+  });
+
+  it('stays inside the hook output limit, keeping every title and the best matches in full', () => {
+    const note = 'Billing export: ' + 'check the ledger, then rerun the job. '.repeat(400);
+    const context = renderSemanticContext([
+      { title: 'Best match', narrative: 'Raised it to five.', date: '2026-10-04' },
+      { title: 'Long saved note', narrative: note, date: '2026-10-05' },
+      { title: 'Third match', narrative: 'Never reached. '.repeat(20), date: '2026-10-06' },
+    ]);
+    expect(context.length).toBeLessThanOrEqual(SEMANTIC_CONTEXT_MAX_CHARS);
+    expect(context).toContain('Raised it to five.');
+    expect(context).toContain('### Long saved note (2026-10-05)\nBilling export: check the ledger');
+    expect(context).toContain('… (shortened)');
+    expect(context).toContain('### Third match (2026-10-06)');
+
+    // Twenty matches of ordinary length are the most the limit setting allows.
+    const many = renderSemanticContext(Array.from({ length: 20 }, (_, i) => (
+      { title: `Match ${i}`, narrative: 'An ordinary narrative. '.repeat(35), date: '2026-10-04' })));
+    expect(many.length).toBeLessThanOrEqual(SEMANTIC_CONTEXT_MAX_CHARS);
+    expect(many).toContain('### Match 19 (2026-10-04)');
   });
 
   it('strips an echoed title label from stored titles but leaves narrative text untouched', () => {

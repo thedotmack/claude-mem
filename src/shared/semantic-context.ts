@@ -1,7 +1,16 @@
+import { retainTextHeadTail } from './text-truncation.js';
+
 /** Prompts shorter than this get no injection: too little to search on. */
 export const SEMANTIC_CONTEXT_MIN_QUERY_CHARS = 20;
 /** Most observations one prompt's injection returns. */
 export const SEMANTIC_CONTEXT_MAX_LIMIT = 20;
+/**
+ * Longest text one injection returns. Claude Code replaces a prompt hook's whole
+ * output past 10,000 characters with a short stub, so this leaves room for the
+ * saved rules and access requests that share it.
+ */
+export const SEMANTIC_CONTEXT_MAX_CHARS = 8_000;
+const SHORTENED = '… (shortened)';
 
 /**
  * Longest query one semantic inject searches on (#7399). A Claude Code subagent
@@ -73,16 +82,26 @@ export function unwrapLeadingFieldLabel(
  * observation's title, date and narrative. The worker's /api/context/semantic
  * and the server's /v1/context/semantic both render through this, so the
  * session-init hook sees the same text from either runtime. '' for no items.
+ * Narratives that do not fit in SEMANTIC_CONTEXT_MAX_CHARS are cut or left out.
  */
 export function renderSemanticContext(items: SemanticContextItem[]): string {
   if (items.length === 0) return '';
   const lines: string[] = ['## Relevant Past Work (semantic match)\n'];
-  for (const item of items) {
-    const title = unwrapLeadingFieldLabel(item.title, 'title', true);
-    lines.push(`### ${title || 'Observation'} (${item.date})`);
-    if (item.narrative) lines.push(item.narrative);
+  const headings = items.map(item => `### ${unwrapLeadingFieldLabel(item.title, 'title', true) || 'Observation'} (${item.date})`);
+  // Every title stays. Narratives take the room that is left, best match first.
+  let room = SEMANTIC_CONTEXT_MAX_CHARS - [...lines, ...headings.map(heading => heading + '\n')].join('\n').length;
+  items.forEach(({ narrative }, index) => {
+    lines.push(headings[index]);
+    if (narrative && narrative.length < room) {
+      lines.push(narrative);
+      room -= narrative.length + 1;
+    } else if (narrative) {
+      const { head } = retainTextHeadTail(narrative, room - SHORTENED.length - 1, 0);
+      if (head) lines.push(head + SHORTENED);
+      room = 0;
+    }
     lines.push('');
-  }
+  });
   return lines.join('\n');
 }
 
