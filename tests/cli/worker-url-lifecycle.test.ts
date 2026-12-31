@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { createServer } from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -216,5 +216,27 @@ describe('the plain HTTP warning on remote upload', () => {
 
   it('stays quiet for a loopback port forward over HTTP', async () => {
     expect(await warningsFromUpload('127.0.0.1', '', 'http')).not.toContainEqual(plainHttpWarning);
+  }, 30_000);
+});
+
+describe('stop with a local worker', () => {
+  it('fails, and keeps the PID file, when the worker does not stop', async () => {
+    // fakeWorker answers the shutdown request and keeps running. The pid is one no process can have.
+    const pidFile = join(dataDirectory, 'worker.pid');
+    const pidInfo = JSON.stringify({ pid: 2147483646, port: fakeWorker.port, startedAt: new Date().toISOString() });
+    writeFileSync(pidFile, pidInfo);
+    const { exitCode, stderr } = await runWorkerService(['stop'], {
+      ...clientEnvironment(''), CLAUDE_MEM_WORKER_PORT: String(fakeWorker.port),
+    });
+    expect(fakeWorkerRequests).toContain('POST /api/admin/shutdown');
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain(`port ${fakeWorker.port} is still in use`);
+    expect(readFileSync(pidFile, 'utf8')).toBe(pidInfo);
+  }, 60_000);
+
+  it('succeeds when no worker is running', async () => {
+    const { exitCode, stderr } = await runWorkerService(['stop'], clientEnvironment(''));
+    expect(exitCode).toBe(0);
+    expect(stderr).not.toContain('still in use');
   }, 30_000);
 });
