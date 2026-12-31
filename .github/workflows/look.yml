@@ -37,7 +37,7 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bunx tsc --noEmit
         if: matrix.os == 'ubuntu-24.04'
-      - run: bun test tests/npx-cli/runtime-backup-downloads.test.ts tests/npx-cli/windows-runtime-recovery.test.ts tests/npm-install-timeout.test.ts tests/install-non-tty.test.ts
+      - run: bun test tests/npx-cli/runtime-backup-downloads.test.ts tests/npx-cli/windows-runtime-recovery.test.ts tests/npm-install-timeout.test.ts tests/install-non-tty.test.ts tests/setup-runtime.test.ts tests/npx-cli/install-while-asleep.test.ts tests/npx-cli/install-bun-cmd-shim.test.ts tests/npx-cli/combined-installer-non-tty-boundaries.test.ts tests/npx-cli/plugin-optional-runtime.test.ts tests/npx-cli/install-bun-node-process.test.ts
   look:
     needs: pack
     strategy:
