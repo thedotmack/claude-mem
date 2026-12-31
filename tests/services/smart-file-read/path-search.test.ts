@@ -63,6 +63,22 @@ describe('smart search path matches', () => {
     expect(result.matchingFiles).toEqual([]);
     expect(result.totalFilesScanned).toBe(1);
   }, 120000);
+  test('reads a file pattern with a * as a glob', async () => {
+    const files = Object.fromEntries([
+      'src/a.ts', 'src/a.test.ts', 'src/ui/b.tsx', 'src/ui/deep/c.ts', 'lib/a,b.js', 'app/[id]/page.ts',
+    ].map(path => [`shop/${path}`, 'const x = 1;\n']));
+    const paths = async (filePattern: string) =>
+      (await searchFiles(files, 'shop', { filePattern, skipSymbolExtraction: true })).matchingFiles.map(file => file.filePath.split(sep).slice(1).join('/')).sort();
+    expect(await paths('*.TS')).toEqual(['app/[id]/page.ts', 'src/a.test.ts', 'src/a.ts', 'src/ui/deep/c.ts']);
+    expect(await paths('*.test.ts')).toEqual(['src/a.test.ts']);
+    expect(await paths('./src/*.ts')).toEqual(['src/a.test.ts', 'src/a.ts']);
+    expect(await paths('src/**/*.{ts,tsx}')).toEqual(['src/a.test.ts', 'src/a.ts', 'src/ui/b.tsx', 'src/ui/deep/c.ts']);
+    expect(await paths('ui\\**')).toEqual(['src/ui/b.tsx', 'src/ui/deep/c.ts']);
+    expect(await paths('a,*.js')).toEqual(['lib/a,b.js']);
+    expect(await paths('[id]/*.ts')).toEqual(['app/[id]/page.ts']);
+    // Without a *, still any part of the path.
+    expect(await paths('src/ui')).toEqual(['src/ui/b.tsx', 'src/ui/deep/c.ts']);
+  }, 120000);
   test('does not return files for an unmatched query', async () => {
     const result = await search('zzzzqqqq');
     expect(result.foldedFiles).toEqual([]);
