@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional
 
@@ -134,6 +135,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
     def __init__(self, client: Optional[ClaudeMemClient] = None) -> None:
         self._client = client
         self._session_id = ""
+        self._turn_scope = ""
         self._cwd_hint = ""
         self._turn_start_seen = False
         self._writes = True
@@ -154,6 +156,8 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         if self._client is None:
             self._client = ClaudeMemClient()
         self._session_id = session_id or ""
+        # A resumed provider can start counting again from a compacted history.
+        self._turn_scope = uuid.uuid4().hex
         cwd = kwargs.get("cwd")
         self._cwd_hint = cwd if isinstance(cwd, str) else ""
         # Hermes asks providers to record nothing for scheduled jobs and other
@@ -193,7 +197,17 @@ class ClaudeMemMemoryProvider(MemoryProvider):
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
         if self._client is None or not self._writes or not isinstance(message, str):
             return
-        self._client.record_prompt(self._session_id, self._cwd(), message)
+        # Repeating "continue" is a new prompt. Only a retry of the same turn
+        # should reuse the worker's prompt number.
+        # Prefer a host turn_id verbatim when supplied at turn start. A later
+        # post_tool_call is too late to identify the prompt being submitted.
+        receipt = ""
+        turn_id = kwargs.get("turn_id")
+        if isinstance(turn_id, str) and re.fullmatch(r"[^\s\x00-\x1f\x7f]{1,256}", turn_id):
+            receipt = turn_id
+        elif self._turn_scope and type(turn_number) is int and 0 < turn_number < 2**63:
+            receipt = f"hermes-turn:{self._turn_scope}:{turn_number}"
+        self._client.record_prompt(self._session_id, self._cwd(), message, native_prompt_id=receipt)
         self._prompt = message.strip()
         self._turn_start_seen = True
         self._finished = False
@@ -254,6 +268,9 @@ class ClaudeMemMemoryProvider(MemoryProvider):
 
     def on_session_switch(self, new_session_id: str, *, parent_session_id: str = "",
                           reset: bool = False, rewound: bool = False, **kwargs: Any) -> None:
+        # A rewind can reuse both the session id and the turn number.
+        if reset or rewound or new_session_id != self._session_id:
+            self._turn_scope = uuid.uuid4().hex
         if new_session_id == self._session_id:
             return
         self._finish("")
