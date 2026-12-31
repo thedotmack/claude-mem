@@ -108,6 +108,7 @@ describe('stripLeadingThinkBlock', () => {
   it.each([
     ['a whole block', '<think>private</think>\n<observation>kept</observation>'],
     ['only the closing tag', '<observation>draft</observation>\n</think>\n\n<observation>kept</observation>'],
+    ['the answer right behind the closing tag', '<observation>draft</observation>\nNo.</think><observation>kept</observation>'],
   ])('is applied to every openai-compatible reply: %s', async (_shape, content) => {
     const config = {
       apiKey: '', apiKeys: [], model: 'qwen3:8b', requiresApiKey: false,

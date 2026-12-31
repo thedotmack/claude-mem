@@ -17,6 +17,7 @@ import {
   type WorkerOriginPolicy,
 } from '../worker/http/middleware.js';
 import { errorHandler, notFoundHandler } from './ErrorHandler.js';
+import { isForeignBrowserRead, isOwnViewerOrigin } from '../worker/http/routes/SettingsRoutes.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import { isPidAlive } from '../../supervisor/process-registry.js';
 import { ENV_PREFIXES, ENV_EXACT_MATCHES } from '../../supervisor/env-sanitizer.js';
@@ -160,6 +161,12 @@ export interface ServerOptions {
    * unset: it authenticates with API keys and serves public DNS names.
    */
   originPolicy?: WorkerOriginPolicy;
+  /**
+   * Worker only: the viewer's published base URL (CLAUDE_MEM_PUBLIC_URL). The
+   * admin endpoints trust the viewer's own page on that origin, like the other
+   * read routes that refuse a foreign browser page.
+   */
+  publicViewerUrl?: string;
 }
 
 // #2572 — hand-rolled security headers.
@@ -620,7 +627,19 @@ export class Server {
       res.json({ content: [{ type: 'text', text: sectionText }] });
     });
 
-    this.app.post('/api/admin/restart', requireLocalhost, async (_req: Request, res: Response) => {
+    // Another localhost page (worker CORS admits every http://localhost:*
+    // page) must not restart or stop the worker, and must not read the admin
+    // doctor snapshot. Origin-less callers (the CLI, hooks, the viewer's
+    // same-origin fetch) and the viewer's own page keep working.
+    const refuseForeignBrowserPage = (req: Request, res: Response, next: () => void): void => {
+      if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.options.publicViewerUrl ?? ''))) {
+        res.status(403).json({ error: 'This endpoint is only available to the worker\'s own viewer' });
+        return;
+      }
+      next();
+    };
+
+    this.app.post('/api/admin/restart', requireLocalhost, refuseForeignBrowserPage, async (_req: Request, res: Response) => {
       const isWindowsManaged = process.platform === 'win32' &&
         process.env.CLAUDE_MEM_MANAGED === 'true' &&
         process.send;
@@ -634,7 +653,7 @@ export class Server {
       }
     });
 
-    this.app.post('/api/admin/shutdown', requireLocalhost, async (req: Request, res: Response) => {
+    this.app.post('/api/admin/shutdown', requireLocalhost, refuseForeignBrowserPage, async (req: Request, res: Response) => {
       // Closed-enum mapping for worker_stopped telemetry: only the exact
       // 'restart' tag (set by the CLI restart path) upgrades the reason;
       // anything else stays 'stop'.
@@ -655,7 +674,7 @@ export class Server {
       }
     });
 
-    this.app.get('/api/admin/doctor', requireLocalhost, async (_req: Request, res: Response) => {
+    this.app.get('/api/admin/doctor', requireLocalhost, refuseForeignBrowserPage, async (_req: Request, res: Response) => {
       const supervisor = getSupervisor();
       const registry = supervisor.getRegistry();
       const allRecords = registry.getAll();

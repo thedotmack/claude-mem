@@ -242,6 +242,33 @@ describe('what an agent gets from the how-to graph', () => {
     for (const line of lines.slice(1)) expect(line).toMatch(/Open: top-of-mind:[a-z0-9/-]+$/);
   });
 
+  it('shows the steps under a job by use, pinned first, and when lines must go the least used go first', async () => {
+    const nodes = ['a', 'b', 'c', 'd'].map(step => `trip/${step}`);
+    // All marked in one moment: two that nobody used then go by key, not by which was written a millisecond later.
+    const yesterday = Date.now() - 86_400_000;
+    markTopOfMind(store, { kind: 'how', node: 'trip', text: 'plan a trip' }, yesterday);
+    for (const node of nodes) markTopOfMind(store, { kind: 'how', node, parent: 'trip', text: `${node} step` }, yesterday);
+    markTopOfMind(store, { kind: 'how', node: 'trip/c', text: 'trip/c step' });
+    const pinned = await (await post('/api/top-of-mind/mark', { kind: 'how', node: 'trip/d', pinned: true, format: 'text' })).text();
+    expect(pinned).toStartWith('Now always kept up: [how] trip/d step');
+    answer = JSON.stringify({ matches: [{ id: topOfMindHowItemId('trip'), fit: 90 }], miss: '' });
+    const steps = (context: string) => [...context.matchAll(/^  - .*top-of-mind:(\S+)$/gm)].map(match => match[1]);
+    const all = (await ask('plan a trip')).context as string;
+    expect(steps(all)).toEqual(['trip/d', 'trip/c', 'trip/a', 'trip/b']);
+    expect(steps((await ask('plan a trip', { noteMaxChars: all.length - 1 })).context)).toEqual(['trip/d', 'trip/c', 'trip/a']);
+    expect(asked.at(-1)!.corpus!.tail).toMatch(new RegExp(`${topOfMindHowItemId('trip/d')} how [0-9.]+ pinned\\n`));
+    expect(await (await post('/api/top-of-mind/mark', { kind: 'how', node: 'trip/d', pinned: false, format: 'text' })).text()).toStartWith('No longer always kept up');
+    expect((await post('/api/top-of-mind/mark', { kind: 'how', node: 'trip/d', pinned: 'yes' })).status).toBe(400);
+  });
+
+  it('sends the same corpus bytes after a pin, which moves an item and changes no entry', async () => {
+    await service.runNow();
+    const before = service.snapshot();
+    await post('/api/top-of-mind/mark', { kind: 'how', node: 'plan', pinned: true });
+    await service.runNow();
+    expect(service.snapshot()).toEqual(before);
+  });
+
   it('sends the same corpus bytes on two prompts whose scores differ', async () => {
     await ask('first prompt');
     markTopOfMind(store, { kind: 'rule', key: 'rule/one-full-total', text: 'Give one full total, not pieces' });

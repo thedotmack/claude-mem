@@ -10,6 +10,25 @@ with member and project attribution and linked findings about overlapping work.
 My Work remains free and local. Opening the team view does not turn on sharing,
 change the memory provider, or merge shared work into your private review queue.
 
+## Install with a TeamBrain seat
+
+Run one command and approve this computer with the account invited to your team.
+
+```bash
+npx claude-mem@latest install --teambrain '<invite-link>'
+```
+
+Already accepted the invitation? Omit the link. If you belong to several
+teams, use `--team <id>` to select one. On a fresh installation the command
+sets up the calling Codex CLI or Cursor agent when detected, otherwise Claude
+Code. Pass `--ide <agent>` to specify a different supported host.
+
+Your seat includes personal Cloud Sync. The installer keeps your existing
+memory provider. It verifies the worker connection before setting up sharing
+for new organization work. Add `--no-share` to skip team sharing setup.
+Personal sync can include existing records. This command never imports
+transcripts or backfills the team feed.
+
 ## Set up or join a team
 
 Choose **Set up TeamBrain** to see the current team plan and checkout at
@@ -96,6 +115,23 @@ Limits:
   page or choose apps in the terminal. Until then, every app used in a shared
   folder is part of it.
 
+## Check your connections
+
+Ask your agent “Which integrations worked recently, and how many agents synced?”
+The read-only `team_connections` MCP tool checks Cloud Sync and counts distinct
+agent platforms with synced observations, summaries or prompts created in the
+last 24 hours and visible on this device. Multiple sessions of one platform
+count once. A failed sync check gives an unknown count. This measures recent
+activity, not how many processes are online.
+
+The integration list combines registrations on this computer with explicit
+MCP successes and failures from the latest 10,000 tool calls in that window.
+Ask for account details (`include_accounts: true`) to see available Claude
+registration addresses and the last provider address returned by a structured
+identity check. Check the timestamps. For current access, ask your agent to
+verify the account with the provider's read-only profile tool. This report
+stays out of the team feed.
+
 ## Automatic filing
 
 ### Give Guardrails
@@ -104,7 +140,7 @@ After joining, ask your agent “Only send this repository’s outcomes to Acme.
 Show me the rule first.” You can also ask for one named project, several
 repositories, or every repository directly under a Git owner. Automatic
 filing stays paused until you choose sources. Open **TeamBrain sharing** to
-see the saved choices for this team on this computer.
+see the saved choices for your membership. Each computer still needs to join the team.
 
 1. Call `team_guardrails` without arguments to list memberships. Pass the
    selected `team_id` to inspect the current checkout, enrollment and rule.
@@ -125,7 +161,7 @@ see the saved choices for this team on this computer.
    same arguments and the returned `preview_id` only after approval.
    Changing the account, team, rule or prior saved choice requires a new preview.
 
-Use `[]` for an unused filter. Two empty lists pause filing. Within each
+Use `[]` for an unused filter. Two empty lists pause filing and backfills. Within each
 list, any entry matches. Project names refer to configured
 `CLAUDE_MEM_PROJECT_ENVIRONMENTS` and must match the working directory.
 Repository rules match the checkout's Git origin, including the host and
@@ -134,10 +170,12 @@ repositories only. Team names, folder basenames and mentions in a note
 never qualify on their own. Missing working directories, mixed sources or
 more than one matching enrollment stop filing.
 
-Rules are local to one account, host, team and computer. A matching preview
+Each rule follows one account on one team across devices. On a new computer,
+configure the same named project environments or use repository rules.
+Previous device-only choices are suggestions until you confirm them. A matching preview
 checks the source only. Filing also requires enrollment in team folders and
-a destination the team still receives. Direct folder sharing and backfills
-are separate. Check those settings before relying on a source restriction.
+a destination the team still receives. Direct folder sharing remains separate.
+On a server without member rules, automatic filing and backfill stay paused.
 
 The worker checks the current membership and scores the generated title and
 short subtitle against folder names and phrases. Longer phrases count more.
@@ -150,6 +188,26 @@ before working with confidential information.
 The shared note contains the title, a short subtitle if present and the type.
 No transcript, tool input, file list or narrative is copied. This runs without
 an extra model call or manual save. It never backfills older observations.
+
+## Access requests from a group chat
+
+When the [iMessage group chat observer](https://github.com/thedotmack/claude-mem/blob/main/docs/imessage-group-observer.md)
+notes that someone asked for access ("can you share the repo with Jordan?"),
+TeamBrain passes the request to one person's agents:
+
+1. The teammate the message names, when exactly one matches.
+2. If nobody is named, the one teammate who shares that project.
+3. Otherwise, or when a name could be two teammates, the person whose chat it is.
+
+If the person named is not on your team, nothing is sent. Only the person picked
+can read the request. It holds who asked, for whom, for what, the chat's name and
+the time, not the messages.
+
+Their agent sees it at the next prompt in that project, or in another project if
+no session has seen it yet, and every new session starts with it until it is answered.
+The agent tells them and waits: a request never gives anyone access. `team_requests`
+lists what is waiting, and `team_request_answer` closes one as given or declined.
+When the chat itself shows the answer, the request closes by itself.
 
 ## Add context to shared folders
 
@@ -205,8 +263,14 @@ npx claude-mem teambrain share --share web,api --apps linear,slack
 `teambrain status` also prints the plugin version, worker version and launcher
 protocol this computer is using.
 
-To copy observations you already share from before you joined into the team
-feed, choose how many days back to go (1 to 90):
+To preview a backfill, call `team_backfill` with `team_id` and `days` (1–90).
+Check the destination, saved source rule and allowed days. After confirming,
+repeat with the returned `preview_id`. Changing the rule on any device
+invalidates the preview. Both the MCP and CLI require a host that enforces
+the saved revision. Records without evidence for every required source
+filter stay out. The checkout you happen to use today cannot qualify old notes.
+
+The CLI runs the copy directly when you explicitly request it.
 
 ```bash
 npx claude-mem teambrain backfill --days 30
@@ -227,3 +291,7 @@ once every 30 seconds.
 If the team connection is interrupted, the panel labels the last received
 board. If membership or access is refused, it clears that shared board. Your
 personal local workspace remains available either way.
+
+## Check member activity
+
+Team owners and admins can open **My Work → Workspace → TeamBrain sharing → Member activity** on their computer and pick a team to see who is sharing, where notes have arrived, and — for members who are currently sharing — their Cloud Sync status and last successful sync time. Cloud Sync status and last sync time are hidden for members who are not sharing. Delivery counts include only notes the viewer can read, and a seat alone does not establish a sync connection. Older hosts without the activity endpoint show only recent visible contributions with unknown member status.

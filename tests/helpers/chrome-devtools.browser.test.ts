@@ -1,10 +1,31 @@
 import { expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { REPOSITORY_ROOT, chromeExecutablePath, connectToPage, failOnCiWithoutChrome, launchChrome, type OwnedChrome } from './chrome-devtools';
 
 failOnCiWithoutChrome('CI requires Chrome for the Chrome teardown test');
+
+(process.platform === 'win32' ? it : it.skip)('finds a per-user Windows Chrome install only when browser tests are requested', () => {
+  const root = mkdtempSync(join(tmpdir(), 'chrome-discovery-'));
+  try {
+    const folder = join(root, 'Google', 'Chrome', 'Application');
+    mkdirSync(folder, { recursive: true });
+    const executable = join(folder, 'chrome.exe');
+    writeFileSync(executable, '');
+    const script = "import { chromeExecutablePath } from './tests/helpers/chrome-devtools.ts'; console.log(JSON.stringify(chromeExecutablePath))";
+    for (const requested of ['0', '1']) {
+      const result = Bun.spawnSync([process.execPath, '-e', script], {
+        cwd: REPOSITORY_ROOT,
+        env: { SystemRoot: process.env.SystemRoot, CLAUDE_MEM_BROWSER_TESTS: requested, PATH: root, LOCALAPPDATA: root },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toBe(requested === '1' ? executable : null);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 // close() falls back to SIGKILL after 5 s. Once Chrome exits sooner, nothing
 // from close() may keep the test process alive; 2 s leaves headroom for a

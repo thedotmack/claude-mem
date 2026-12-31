@@ -198,16 +198,31 @@ it('answers the next search after a loaded host is killed while idle', async () 
   expect(await embeddings.embedQuery('3')).toEqual(Float32Array.of(3));
 });
 
-it('starts the real host without a console window on Windows', async () => {
+it('passes the thread and dimension limits to the host and hides its console on Windows', async () => {
+  let command: string[] = [];
   let options: { windowsHide?: boolean } | undefined;
-  const spawn = spyOn(Bun, 'spawn').mockImplementation(((_command: string[], given: typeof options) => {
+  const spawn = spyOn(Bun, 'spawn').mockImplementation(((args: string[], given: typeof options) => {
+    command = args;
     options = given;
     throw new Error('not started in this test');
   }) as unknown as typeof Bun.spawn);
   try {
-    service = new EmbeddingService({ model: 'multilingual-e5-small', niceness: 0, ensureRuntime: async () => ({ ok: true, dir: import.meta.dir }) });
+    service = new EmbeddingService({
+      model: 'embeddinggemma-2', niceness: 0, threads: 2, truncateDims: 256,
+      ensureRuntime: async () => ({ ok: true, dir: import.meta.dir }),
+    });
     await expect(service.embedQuery('2')).rejects.toThrow('not started in this test');
     expect(options?.windowsHide).toBe(true);
+    expect(command.slice(-5)).toEqual(['embeddinggemma-2', import.meta.dir, expect.any(String), '2', '256']);
+
+    // A default install starts its host with the arguments it always had.
+    await service.dispose();
+    service = new EmbeddingService({
+      model: 'granite-embedding-97m-multilingual-r2', niceness: 0, threads: 2,
+      ensureRuntime: async () => ({ ok: true, dir: import.meta.dir }),
+    });
+    await expect(service.embedQuery('2')).rejects.toThrow('not started in this test');
+    expect(command.slice(2)).toEqual(['granite-embedding-97m-multilingual-r2', import.meta.dir, expect.any(String), '2']);
   } finally {
     spawn.mockRestore();
   }

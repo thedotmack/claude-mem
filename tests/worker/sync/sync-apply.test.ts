@@ -548,6 +548,27 @@ describe('SyncApply', () => {
     `).all() as Array<{ seq: string; kind: string | null; origin_local_id: string | null; reason: string; raw_body: string }>;
   }
 
+  it('sets aside an op whose timestamp is outside the JS Date range instead of wedging the pull', () => {
+    const apply = makeApply();
+    // 8.64e15 is the largest epoch a JS Date can hold; this value is a safe
+    // integer, so validation lets it through, then new Date(x).toISOString()
+    // throws a RangeError (not an "unapplicable op" error) and the batch —
+    // cursor included — rolled back forever.
+    const outOfRange = 8_640_000_000_000_001;
+
+    const result = apply.applyOps([
+      op(1, 'observation', '11', obsBody({ created_at_epoch: outOfRange })),
+      op(2, 'summary', '21', sumBody({ created_at_epoch: outOfRange })),
+      op(3, 'prompt', '31', promptBody({ created_at_epoch: outOfRange })),
+      op(4, 'observation', '12', obsBody({ memory_session_id: 'mem-remote-2', created_at_epoch: REMOTE_EPOCH })),
+    ]);
+
+    expect(result.quarantined).toBe(3);
+    expect(result.applied).toBe(1);
+    expect(apply.getCursor()).toBe('4');
+    expect(quarantined().map(row => row.seq)).toEqual(['1', '2', '3']);
+  });
+
   it('sets aside an op that can never apply and moves the cursor past it, keeping the rest of the batch', () => {
     const apply = makeApply();
     const poisoned = [

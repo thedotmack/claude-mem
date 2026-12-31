@@ -99,6 +99,37 @@ describe('secret detectors and the on-disk scrub (magpie TestScrub)', () => {
     }
   });
 
+  it('finds a secret next to, around or inside terminal color codes, and keeps the codes outside it', () => {
+    const ghToken = 'ghp_0123456789abcdefghijABCDEFGHIJ0123';
+    const cases: Array<[string, string]> = [
+      [`key \x1b[32m${ghToken} end`, 'key \x1b[32m[REDACTED:API_KEY] end'],
+      [`key ${ghToken}\x1b[0m end`, 'key [REDACTED:API_KEY]\x1b[0m end'],
+      [`\x1b[32m${anthropicKey}\x1b[0m`, '\x1b[32m[REDACTED:API_KEY]\x1b[0m'],
+      [`\x1b[32m${jwt}\x1b[0m`, '\x1b[32m[REDACTED:TOKEN]\x1b[0m'],
+      ['\x1b[32m+AWS=\x1b[32mAKIAIOSFODNN7EXAMPLE\x1b[m', '\x1b[32m+AWS=\x1b[32m[REDACTED:API_KEY]\x1b[m'],
+      [`\x1b[01;31m\x1b[Kghp_\x1b[m\x1b[K${ghToken.slice(4)} end`, '\x1b[01;31m\x1b[K[REDACTED:API_KEY] end'],
+      ['DB_PASSWORD=\x1b[32mhunter2abc1\x1b[0m', 'DB_PASSWORD=\x1b[32m[REDACTED:SECRET]\x1b[0m'],
+      ['DB_\x1b[01;31m\x1b[KPASS\x1b[m\x1b[KWORD=hunter2abc1', 'DB_\x1b[01;31m\x1b[KPASS\x1b[m\x1b[KWORD=[REDACTED:SECRET]'],
+      ['\x1b[36mDB_PASSWORD\x1b[0m\x1b[90m=\x1b[0mhunter2\x1b[Kabc1', '\x1b[36mDB_PASSWORD\x1b[0m\x1b[90m=\x1b[0m[REDACTED:SECRET]'],
+      ['\x1b[34mkey\x1b[0m: \x1b[32moc0sk0abcdef0123456789\x1b[0m', '\x1b[34mkey\x1b[0m: \x1b[32m[REDACTED:SECRET]\x1b[0m'],
+      ['postgres://\x1b[33mapp\x1b[0m:s3cret\x1b[KPass@db/app', 'postgres://\x1b[33mapp\x1b[0m:[REDACTED:PASSWORD]@db/app'],
+      ['-----BEGIN \x1b[31mRSA\x1b[m PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\x1b[m', '[REDACTED:PRIVATE_KEY]\x1b[m'],
+      [`\x1b[32m${ghToken}\x1b[0m \x1b[32m${jwt}\x1b[0m`, '\x1b[32m[REDACTED:API_KEY]\x1b[0m \x1b[32m[REDACTED:TOKEN]\x1b[0m'],
+      // Read without the code, the key runs on into the BEGIN line: the two findings overlap, and both go.
+      [`${anthropicKey}\x1b[0m-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----`, '[REDACTED:API_KEY]'],
+      // Only the codes stand between two keys: they go as one, so no part of either is left.
+      [`\x1b[32m${ghToken}\x1b[0m\x1b[32mAKIAIOSFODNN7EXAMPLE\x1b[0m`, '\x1b[32m[REDACTED:API_KEY]\x1b[0m'],
+    ];
+    const escaped = (text: string) => JSON.stringify(text).slice(1, -1);
+    for (const [input, expected] of cases) {
+      expect(scrubSecretsToKindMarkers(input)).toBe(expected);
+      expect(scrubSecretsToKindMarkers(escaped(input))).toBe(escaped(expected));
+      expect(scrubSecretsToKindMarkers(escaped(escaped(input)))).toBe(escaped(escaped(expected)));
+    }
+    const unchanged = '\x1b[35msrc/a.ts\x1b[m:4: \x1b[01;31mtoken\x1b[m count, \x1b[32mpassword\x1b[m = getPassword()';
+    expect(scrubSecretsToKindMarkers(unchanged)).toBe(unchanged);
+  });
+
   it('masks and restores empty-username and @-containing URL passwords in request bodies', () => {
     const placeholders = new OutboundRedactionPlaceholders({ keyFilePath: join(testRoot, 'redact.key') });
     const body = JSON.stringify({

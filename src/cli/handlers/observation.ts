@@ -153,6 +153,9 @@ export const observationHandler: EventHandler = {
           input.platform === 'codex' ? { timeoutMs: Math.min(SERVER_OBSERVATION_TIMEOUT_MS, remaining) } : undefined,
         );
         logger.debug('HOOK', 'Observation sent successfully via server', { toolName });
+        if (loadFromFileOnce().CLAUDE_MEM_LOCAL_MIRROR_ENABLED === 'true') {
+          return spoolObservation(input, platformSource);
+        }
         return { continue: true, suppressOutput: true };
       } catch (error: unknown) {
         if (isServerClientError(error) && error.isFallbackEligible()) {

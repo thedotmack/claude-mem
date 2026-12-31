@@ -86,7 +86,8 @@ const RULE_DECISION_MARK: Record<RuleDecision, { icon: LucideIcon; iconClass: st
 const RULE_DECISION_HEARD: Record<RuleDecision, (t: Translate) => string> = { approved: (t) => t('Approved {name}'), rejected: (t) => t('Rejected {name}') }
 
 const RULE_STATUS_WORDS: Record<RuleStatus, string> = { on: 'On', off: 'Off', suggested: 'Suggested', replaced: 'Replaced', dismissed: 'Rejected' }
-const setByText = (rule: OwnerRule) => t(rule.setBy === 'owner' ? 'Set by you' : rule.setBy === 'approved' ? 'Learned, approved by you' : 'Learned, not approved yet')
+const SET_BY_WORDS: Record<OwnerRule['setBy'], string> = { owner: 'Set by you', approved: 'Learned, approved by you', learned: 'Learned, not approved yet' }
+const setByText = (rule: OwnerRule) => t(SET_BY_WORDS[rule.setBy])
 const sourceText = (rule: OwnerRule) => rule.source === 'you' ? t('From your own instructions.') : interpolate(t('Found by {source}.'), { source: rule.source })
 /** Spell out file conditions on screen. The file preview keeps the literal syntax. */
 const ruleLine = (rule: Pick<OwnerRule, 'when' | 'then'>) => {

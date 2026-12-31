@@ -7,6 +7,7 @@ import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { resolveRuntimeContext } from '../../services/hooks/runtime-selector.js';
+import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { captureDeliverables } from '../deliverables-capture.js';
 
 const DONE: HookResult = { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
@@ -26,7 +27,7 @@ export const subagentStopHandler: EventHandler = {
       return DONE;
     }
     if (!shouldTrackProject(input.cwd ?? '')) return DONE;
-    if (resolveRuntimeContext().runtime === 'server') return DONE;
+    if (resolveRuntimeContext().runtime === 'server' && loadFromFileOnce().CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true') return DONE;
 
     spoolHookEvent('subagent_stop', {
       contentSessionId: sessionId,

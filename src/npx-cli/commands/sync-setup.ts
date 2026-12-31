@@ -13,14 +13,14 @@ import { clearPortCache, compareVersionsDescending, ensureWorkerRunning, getWork
 import { localWorkspaceRoot } from '../../utils/project-name.js';
 import { restartWorkerToPickUpCloudSync } from '../install/worker-sync-restart.js';
 import { marketplaceDirectory, readPluginVersion } from '../utils/paths.js';
-import { buildSyncConnectionSettings, installSyncCaptureHost, log, noteDeviceCode, openBrowser, runInstallCommand, startInstallerOAuthPairing, waitForInstallerPairing } from './install.js';
+import { buildSyncConnectionSettings, installSyncCaptureHost, keepPreviousAccountRecordsLocal, log, noteDeviceCode, openBrowser, runInstallCommand, startInstallerOAuthPairing, waitForInstallerPairing } from './install.js';
 
-const CAPTURE_HOSTS = ['claude-code', 'codex-cli', 'gemini-cli', 'cursor', 'opencode', 'antigravity-cli'];
+export const CAPTURE_HOSTS = ['claude-code', 'codex-cli', 'gemini-cli', 'cursor', 'opencode', 'antigravity-cli'];
 
 export const SYNC_SETUP_HELP = 'Usage: npx claude-mem sync connect --account <account-id>\nConnect this installation without importing history. Copy the command from your signed-in Cloud Sync page.\n'
   + '       npx claude-mem sync setup [--account <account-id>] [--agent <host>]\nConnect this local workspace to your existing cmem.ai account and sync its last 30 days of attributable user prompts.\nHosts: ' + CAPTURE_HOSTS.join(', ');
 
-async function syncConfigured(expectedAccount?: string): Promise<boolean> {
+export async function syncConfigured(expectedAccount?: string): Promise<boolean> {
   const response = expectedAccount
     ? await workerHttpRequest('/api/sync/setup/verify', {
       method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
@@ -89,7 +89,9 @@ async function approveExistingAccount(expected: string | undefined, configured: 
     if (attested.status === 'refused') throw new Error('Could not save the confirmed personal Cloud Sync plan.');
     return ready.userId;
   }
-  const written = updateSettingsDocument(USER_SETTINGS_PATH, approvedSettings(ready, savedId));
+  const written = updateSettingsDocument(USER_SETTINGS_PATH, approvedSettings(ready, savedId), {}, target => {
+    keepPreviousAccountRecordsLocal(target, ready.userId);
+  });
   if (written.status === 'refused') throw new Error('Device approval succeeded, but the sync connection could not be saved.');
   if (!await restartWorkerToPickUpCloudSync({ log, managedExternally: managed }) || !await syncConfigured()) {
     throw new Error('The local worker has not confirmed this connection. Restart it and rerun sync setup.');
@@ -108,7 +110,7 @@ const connection = {
 // An atomic file replacement alone cannot protect two processes that both
 // read an unpaired profile. Only lock the synchronous final read and write.
 // Never steal an old lock by age: the owning process could be suspended.
-function saveUnderConnectionLock<T>(settingsPath: string, save: () => T): T {
+export function saveUnderConnectionLock<T>(settingsPath: string, save: () => T): T {
   const lock = `${settingsPath}.sync-connect.lock`;
   mkdirSync(dirname(settingsPath), { recursive: true, mode: 0o700 });
   try {
@@ -193,6 +195,7 @@ export async function connectExistingInstallation(expected: string, deps = conne
     const written = updateSettingsDocument(deps.settingsPath, {}, {}, target => {
       assertCompatible(target, true);
       Object.assign(target, approvedSettings(ready, target.CLAUDE_MEM_CLOUD_SYNC_USER_ID));
+      keepPreviousAccountRecordsLocal(target, ready.userId);
     });
     if (written.status === 'refused') throw new Error('Could not save the approved Cloud Sync connection.');
     return current;

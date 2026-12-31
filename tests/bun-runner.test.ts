@@ -226,7 +226,8 @@ windowsDescribe('bun-runner.js Windows executable resolution', () => {
 
       return run(fixtureDir);
     } finally {
-      rmSync(fixtureDir, { recursive: true, force: true });
+      // Windows may briefly retain a lock on the copied executable after spawnSync returns.
+      rmSync(fixtureDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 

@@ -268,7 +268,7 @@ describe('across a history reset', () => {
       const queue = makeQueue(session, [
         observation(0),
         // Over the per-field cap, so it is condensed by a request of its own first.
-        observation(1, 'tool output line\n'.repeat(2_500)),
+        observation(1, Array.from({ length: 2_500 }, (_, i) => `tool output line ${i}`).join('\n')),
         observation(2),
         { type: 'summarize', last_assistant_message: 'done' },
       ]);
