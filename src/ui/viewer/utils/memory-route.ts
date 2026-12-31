@@ -1,4 +1,6 @@
 import { SETTINGS_SECTIONS, type SettingsSection } from './settings-form';
+import { CATEGORY_ORDER, type Category } from './category';
+import { memorySearchDateBound } from './memory-search';
 import type { SessionRef } from './sessions';
 
 /**
@@ -8,6 +10,7 @@ import type { SessionRef } from './sessions';
  * (MEMORY_SETTINGS_ADDRESS is `#/settings`, memoryFindAddress is `#/?find=<words>`).
  *
  * - `#/` (or no hash): the timeline; `#/?find=<words>` opens it with those words in "Find in loaded memories".
+ *   Its filters follow them (TimelineFilters), so a reload, Back and a copied link show the same list.
  * - `#/sessions`: the Sessions list; `#/sessions/<platform>/<id>`: one session.
  * - `#/settings`: Memory settings on its first category; `#/settings/<category>` on that one, with an optional `?setting=<key>` to focus a field.
  * - `#/context-preview`: the saved context preview, one action from the settings.
@@ -16,13 +19,24 @@ import type { SessionRef } from './sessions';
  * Anything else reads as the timeline, so an old or hand-edited link still opens Memory.
  */
 export type ViewRoute =
-  | { view: 'timeline'; find: string | null }
+  /** `filters` is there when the address names any: then it says all of them. Without it, the page keeps its own. */
+  | { view: 'timeline'; find: string | null; filters?: TimelineFilters }
   | { view: 'sessions' }
   | { view: 'session'; session: SessionRef }
   | { view: 'settings'; section: SettingsSection; setting?: string }
   | { view: 'context-preview' }
   | { view: 'repo-index' }
   | { view: 'logs' };
+
+/** What narrows the timeline besides its words. Empty values mean no filter. */
+export interface TimelineFilters {
+  project: string;
+  kinds: ReadonlySet<Category>;
+  /** Calendar days, YYYY-MM-DD. */
+  start: string;
+  end: string;
+  toolErrors: boolean;
+}
 
 /** Memory's pages, by the route that names them. */
 export type MemoryView = ViewRoute['view'];
@@ -45,10 +59,38 @@ const CONTEXT_PREVIEW_HASH = '#/context-preview';
 const REPO_INDEX_HASH = '#/repo-index';
 const LOGS_HASH = '#/logs';
 
-/** The timeline's address, with words in its find box when there are any. */
-export function timelineHash(find: string | null = null): string {
+/** A filter's parameters, as they are written and read; one that filters nothing has none. */
+function filterParameters({ project, kinds, start, end, toolErrors }: TimelineFilters): [string, string][] {
+  const parameters: [string, string][] = [
+    ['project', project],
+    ['type', CATEGORY_ORDER.filter(kind => kinds.has(kind)).join(',')],
+    ['from', memorySearchDateBound(start, false) ? start : ''],
+    ['to', memorySearchDateBound(end, true) ? end : ''],
+    ['errors', toolErrors ? '1' : ''],
+  ];
+  return parameters.filter(([, value]) => value !== '');
+}
+
+function readFilters(hash: string): TimelineFilters | undefined {
+  const query = hash.indexOf('?');
+  if (query < 0) return undefined;
+  const parameters = new URLSearchParams(hash.slice(query + 1));
+  const kinds = parameters.get('type')?.split(',') ?? [];
+  const filters: TimelineFilters = {
+    project: parameters.get('project') ?? '',
+    kinds: new Set(CATEGORY_ORDER.filter(kind => kinds.includes(kind))),
+    start: parameters.get('from') ?? '',
+    end: parameters.get('to') ?? '',
+    toolErrors: parameters.get('errors') === '1',
+  };
+  return filterParameters(filters).length ? filters : undefined;
+}
+
+/** The timeline's address, with the words in its find box and its filters when there are any. */
+export function timelineHash(find: string | null = null, filters?: TimelineFilters): string {
   const words = find?.trim();
-  return words ? `#/?${FIND_PARAMETER}=${encodeURIComponent(words)}` : '#/';
+  const parameters = [...(words ? [[FIND_PARAMETER, words]] : []), ...(filters ? filterParameters(filters) : [])];
+  return parameters.length ? `#/?${parameters.map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join('&')}` : '#/';
 }
 
 export function sessionsHash(): string {
@@ -57,6 +99,23 @@ export function sessionsHash(): string {
 
 export function sessionHash(ref: SessionRef): string {
   return `${SESSIONS_HASH}/${encodeURIComponent(ref.platformSource)}/${encodeURIComponent(ref.contentSessionId)}`;
+}
+
+const OPEN_PARAMETER = 'open';
+
+/**
+ * One record's address: the search for its #id, with that record opened. `key` is its feedItemKey, as an observation,
+ * a summary and a prompt can share an id. An address without a key it knows still finds the #id.
+ */
+export function recordHash(id: number, key: string): string {
+  return `${timelineHash(`#${id}`)}&${OPEN_PARAMETER}=${encodeURIComponent(key)}`;
+}
+
+/** The record a timeline address opens (recordHash), or null. */
+export function openRecordKey(hash = globalThis.location?.hash ?? ''): string | null {
+  const query = hash.indexOf('?');
+  if (query < 0 || parseViewRoute(hash).view !== 'timeline') return null;
+  return new URLSearchParams(hash.slice(query + 1)).get(OPEN_PARAMETER);
 }
 
 /** Memory settings, on one category when it is given. */
@@ -141,13 +200,14 @@ export function parseViewRoute(hash: string): ViewRoute {
   if (hash === CONTEXT_PREVIEW_HASH) return { view: 'context-preview' };
   if (hash === REPO_INDEX_HASH) return { view: 'repo-index' };
   if (hash === LOGS_HASH) return { view: 'logs' };
-  return { view: 'timeline', find: findWords(hash) };
+  const filters = readFilters(hash);
+  return { view: 'timeline', find: findWords(hash), ...(filters && { filters }) };
 }
 
 /** The hash of a route, so a route read from an address writes back to the same address. */
 export function routeHash(route: ViewRoute): string {
   switch (route.view) {
-    case 'timeline': return timelineHash(route.find);
+    case 'timeline': return timelineHash(route.find, route.filters);
     case 'sessions': return sessionsHash();
     case 'session': return sessionHash(route.session);
     case 'settings': return settingsHash(route.section, route.setting);

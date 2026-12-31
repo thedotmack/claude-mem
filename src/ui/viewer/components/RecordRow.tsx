@@ -3,8 +3,11 @@ import { useI18n, interpolate } from '../../i18n';
 import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
 import { categoryOf } from '../utils/category';
 import { feedItemKey } from '../utils/feed-display';
+import { recordHash } from '../utils/memory-route';
 import { epochMs, formatCount, formatDate, formatShortTime } from '../utils/formatters';
 import { parseStoredStringList } from '../utils/stored-string-list';
+import { sessionHash } from '../utils/memory-route';
+import { sessionRefOf } from '../utils/sessions';
 import { observationProvenanceDetails } from '../../../shared/observation-provenance.js';
 import { unwrapLeadingFieldLabel } from '../../../shared/semantic-context.js';
 import type { FeedItemDeletion } from '../hooks/useFeedItemDelete';
@@ -16,7 +19,7 @@ import { CopyButton, CopyMenuItem } from './CopyButton';
 import { MemorySubjectLink } from './MemorySubject';
 import { PinRepoRuleButton } from './PinRepoRuleButton';
 import { KIND_LOOK, KindMark } from './RecordKind';
-import { ChevronRightIcon, MoreHorizontalIcon, TrashIcon } from './icons';
+import { ChevronRightIcon, MessagesSquareIcon, MoreHorizontalIcon, TrashIcon } from './icons';
 
 type Translate = (english: string) => string;
 
@@ -74,7 +77,7 @@ export function summaryText(summary: Summary, t: Translate): string {
 }
 
 // Older observations store their body in text. Both fields can contribute to a search hit.
-function observationBody({ narrative, text }: Observation): string {
+export function observationBody({ narrative, text }: Observation): string {
   return [narrative, text !== narrative && text].filter(Boolean).join('\n\n');
 }
 
@@ -117,7 +120,7 @@ export function recordTitle(item: FeedItem, t: Translate): string {
  * The kind under a row's title. An observation of a type outside the known kinds (another mode's types) keeps its own
  * type word, as its card did, rather than reading "Other"; the All types menu still files it under Other.
  */
-function kindWords(item: FeedItem, t: Translate): string {
+export function kindWords(item: FeedItem, t: Translate): string {
   const kind = categoryOf(item);
   return kind === 'other' && item.itemType === 'observation' && item.type ? t(item.type) : KIND_LOOK[kind].words(t);
 }
@@ -235,11 +238,14 @@ interface RecordRowProps {
   onToggle: (key: string) => void;
   /** Say the project under the title; a session's own page leaves it out (every row there is that session's). */
   showProject?: boolean;
+  /** Offer Copy link. Off where the worker cannot search the whole memory, which is how the link finds its record. */
+  canLink?: boolean;
   /** Older prompts with the same words typed just before this one, newest first; folded into this row. */
   repeats?: UserPrompt[];
   /** This row's delete, held by the list so it outlives the row (observations and summaries; a prompt has none). */
   deletion?: FeedItemDeletion;
-  search?: { title: React.ReactNode; excerpt?: React.ReactNode; match?: string };
+  /** Why a search shows this row: its title and an excerpt with the words marked. `withDate` where no day heading is over it. */
+  search?: { title: React.ReactNode; excerpt?: React.ReactNode; match?: string; withDate?: boolean };
 }
 
 /**
@@ -249,7 +255,7 @@ interface RecordRowProps {
  * id and stamp, Copy text and Record actions (Copy id, Delete). The row's button says whether it is open and names
  * the details it controls, as a logs page row does (LogsPage.tsx).
  */
-export function RecordRow({ item, open, onToggle, showProject = true, repeats = [], deletion, search }: RecordRowProps) {
+export function RecordRow({ item, open, onToggle, showProject = true, repeats = [], deletion, canLink = false, search }: RecordRowProps) {
   const { t, locale } = useI18n();
   const key = feedItemKey(item);
   const kind = categoryOf(item);
@@ -267,6 +273,8 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
   // Observations and summaries can be deleted; a prompt cannot (DeletableItemType).
   const deleteType: DeletableItemType | null = item.itemType === 'prompt' ? null : item.itemType;
   const rowDeletion = deleteType ? deletion : undefined;
+  // A session's own page is already there (showProject is off), and an older row may not say its session.
+  const session = showProject ? sessionRefOf(item) : null;
 
   // A row opened near the foot of the window opens out of sight: scroll up by what is hidden, but never so far that
   // the row itself goes under the pinned bar (the room the list's own scroll-padding-top keeps clear for it, read from
@@ -294,7 +302,7 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
       <button ref={rowRef} type="button" className="mem-row mem-row--record mem-record-row" aria-expanded={open}
         aria-controls={open ? detailsId : undefined} onClick={() => onToggle(key)}>
         <time className="mem-time" dateTime={time.iso} title={time.full}>
-          {search && time.iso && <span>{new Date(time.iso).toLocaleDateString(locale, { year: '2-digit', month: 'numeric', day: 'numeric' })}</span>}
+          {search?.withDate && time.iso && <span>{new Date(time.iso).toLocaleDateString(locale, { year: '2-digit', month: 'numeric', day: 'numeric' })}</span>}
           {time.short}
         </time>
         <KindMark kind={kind} />
@@ -360,11 +368,13 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
           <div className="mem-record-actions">
             <CopyButton className="mem-textbtn" label={t('Copy text')} text={() => recordText(item, t)} />
             <PinRepoRuleButton key={item.id} item={item} />
+            {session && <a className="mem-textbtn" href={sessionHash(session)}><MessagesSquareIcon size={18} />{t('Open session')}</a>}
             <MenuButton label={t('Record actions')} align="start" triggerClassName="mem-textbtn mem-record-menu"
               icon={<><MoreHorizontalIcon size={18} /><span>{t('Record actions')}</span></>}>
               {close => (
                 <>
                   <CopyMenuItem label={interpolate(t('Copy id #{id}'), { id: item.id })} text={() => `#${item.id}`} />
+                  {canLink && <CopyMenuItem label={t('Copy link')} text={() => new URL(recordHash(item.id, key), window.location.href).href} />}
                   {deleteType && rowDeletion && (
                     <>
                       <MenuSeparator />

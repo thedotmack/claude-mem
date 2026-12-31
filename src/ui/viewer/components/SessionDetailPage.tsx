@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { interpolate, useI18n } from '../../i18n';
 import { Feed } from './Feed';
 import { CopyButton } from './CopyButton';
+import { SaveSessionButton } from './SaveSessionButton';
 import { StampToggle } from './ShortTime';
 import { BookOpenIcon, ChevronRightIcon, FileTextIcon, FolderIcon, MessageSquareIcon, SearchIcon, SquarePenIcon } from './icons';
 import { FeedItem, SessionCatalogEntry, Summary } from '../types';
@@ -14,6 +15,7 @@ import {
 import { sessionsHash } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 import { useFeedDeletes } from '../hooks/useFeedItemDelete';
+import { usePageTitle } from '../hooks/usePageTitle';
 
 interface SessionDetailPageProps {
   /** Page notices ("Refresh latest memories"), under the session's heading. */
@@ -28,6 +30,8 @@ interface SessionDetailPageProps {
   loadError?: string | null;
   canRetry?: boolean;
   offsetCapReachedAt?: number | null;
+  /** The worker searches the whole memory (Feed). */
+  supportsSearch?: boolean;
   onLoadMore: () => void;
   onDeleted: (itemType: DeletableItemType, id: number) => void;
   /** The rows' deletes, kept by the page above this one so a refusal outlives the view. */
@@ -74,7 +78,7 @@ function timeSpan(
  */
 export function SessionDetailPage({
   notices, session, catalogEntry = null, items, isLoading, hasMore, loadError, canRetry,
-  offsetCapReachedAt, onLoadMore, onDeleted, deletes: pageDeletes, onBack,
+  offsetCapReachedAt, supportsSearch, onLoadMore, onDeleted, deletes: pageDeletes, onBack,
 }: SessionDetailPageProps) {
   const { t, locale } = useI18n();
   const [query, setQuery] = useState('');
@@ -95,6 +99,7 @@ export function SessionDetailPage({
   // Until the first rows arrive, a session the list did not load yet has nothing to name it by but its record.
   const naming = isLoading && items.length === 0 && !catalogEntry;
   const title = naming ? t('Loading this session…') : sessionNameText(name, t);
+  usePageTitle(title);
   const project = catalogEntry?.project ?? items[0]?.project ?? null;
   // The catalog counts every memory of the session; without it, the loaded rows are a floor while older pages remain.
   const memoryCount = catalogEntry?.item_count ?? items.length;
@@ -149,6 +154,7 @@ export function SessionDetailPage({
       <div className="mem-session-utility">
         {project && <span className="mem-code mem-session-project">{project}</span>}
         <CopyButton text={() => session.contentSessionId} label={t('Copy session ID')} className="mem-textbtn mem-session-copy" />
+        {items.length > 0 && <SaveSessionButton key={currentSessionKey} session={session} title={title} project={project} />}
       </div>
       {notices}
       <div className="mem-sectionline mem-session-memories">
@@ -180,8 +186,10 @@ export function SessionDetailPage({
       header={header}
       items={items}
       matches={matches}
+      query={query}
       showProject={false}
       showLoadedCount={false}
+      supportsSearch={supportsSearch}
       onLoadMore={onLoadMore}
       onDeleted={onDeleted}
       deletes={deletes}
