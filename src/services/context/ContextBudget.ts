@@ -152,15 +152,21 @@ export function fitContextToBudget<T>(
       text = block;
       return true;
     };
+    const fitMore = (low: number, high: number, fits: (count: number) => boolean): void => {
+      while (low <= high) {
+        const mid = low + Math.floor((high - low) / 2);
+        if (fits(mid)) low = mid + 1;
+        else high = mid - 1;
+      }
+    };
     const allRows = currentCount;
-    const keepAll = tryFacts(1, allRows);
-    let low = keepAll ? 2 : Math.ceil(allRows / 2);
-    let high = keepAll ? Math.min(config.fullObservationCount, allRows) : allRows - 1;
-    while (low <= high) {
-      const mid = low + Math.floor((high - low) / 2);
-      const fits = keepAll ? tryFacts(mid, allRows) : tryFacts(1, mid);
-      if (fits) low = mid + 1;
-      else high = mid - 1;
+    if (!tryFacts(1, allRows)) {
+      fitMore(Math.ceil(allRows / 2), allRows - 1, rows => tryFacts(1, rows));
+    }
+    // Keep the chosen titles. Giving up one for the newest block can leave
+    // enough room for more complete facts without dropping another title.
+    if (currentConfig.fullObservationCount > 0) {
+      fitMore(2, Math.min(config.fullObservationCount, currentCount), count => tryFacts(count, currentCount));
     }
   }
 
