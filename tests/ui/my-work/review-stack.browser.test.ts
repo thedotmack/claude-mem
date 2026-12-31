@@ -55,13 +55,16 @@ async function drag(page: DevToolsPage, offset: number, hold: 'complete' | 'aban
 
 /** A real touch starts on a child that Chrome implicitly captures, unlike the mouse gesture above. */
 async function touchCard(page: DevToolsPage, selector: string, travel = 0, hold = false) {
-  const { x, y } = await page.evaluate(`(() => {
+  const touchPoint = `(() => {
     const child = document.querySelector(${JSON.stringify(selector)});
     child.scrollIntoView({ block: 'center' });
     const box = child.getBoundingClientRect();
-    return {x: box.left + Math.min(box.width / 2, 30), y: box.top + box.height / 2};
-  })()`);
-  expect(await page.evaluate(`document.elementFromPoint(${x}, ${y}).matches(${JSON.stringify(selector)})`)).toBe(true);
+    const x = box.left + Math.min(box.width / 2, 30), y = box.top + box.height / 2;
+    return document.elementFromPoint(x, y)?.matches(${JSON.stringify(selector)}) ? {x, y} : null;
+  })()`;
+  // The card can still be moving back from the gesture before. One that stays covered times out here.
+  await waitFor(page, `!!${touchPoint}`);
+  const { x, y } = await page.evaluate(touchPoint);
   const checkingSwipe = travel > 0 && !hold;
   // A mouse may still be over the card after opening an image. Its departure must not cancel this touch.
   if (checkingSwipe) await page.send('Input.dispatchMouseEvent', { type:'mouseMoved', x, y });
