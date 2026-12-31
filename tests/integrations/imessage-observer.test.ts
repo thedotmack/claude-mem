@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatWindowBatcher, type BatcherAction } from '../../src/integrations/imessage-observer/batcher';
 import { GroupChatObserver, projectNameFor, readState, slugify } from '../../src/integrations/imessage-observer/observer';
-import type { WindowUsage } from '../../src/integrations/imessage-observer/worker-sink';
+import { WorkerSink, type WindowUsage } from '../../src/integrations/imessage-observer/worker-sink';
 import { ReplaySource } from '../../src/integrations/imessage-observer/replay-source';
 import { cleanMessageText, formatTranscript, normalizeNames, personLabel } from '../../src/integrations/imessage-observer/transcript';
 import { stripMemoryTags, TAG_NAMES } from '../../src/utils/tag-stripping';
@@ -415,6 +415,22 @@ describe('GroupChatObserver end to end with a stub worker', () => {
     expect(requests).toHaveLength(0);
     expect(run.skippedWindows).toBeGreaterThan(0);
     expect(() => readFileSync(join(dir, 'chats.json'), 'utf8')).toThrow();
+  });
+
+  it('keeps whole characters when the recap of a long window is shortened', async () => {
+    const posted: Array<{ route: string; body: any }> = [];
+    const sink = new WorkerSink(async (route, body) => { posted.push({ route, body }); return {}; }, { names: {}, meLabel: 'Me' }, silent);
+    const chat = { guid: 'any;+;g', displayName: 'Trip', isGroup: true, participants: [] };
+    // One of the two cuts lands inside an emoji, whichever way the length falls.
+    for (const ending of ['', '!']) {
+      const conversation = { id: `c${ending}`, startedAt: new Date(), windowCount: 0 };
+      const entries = [{ id: 'm1', at: new Date(), kind: 'message' as const, speaker: '+15551230001', text: '\u{1F389}'.repeat(4000) + ending, attachments: [] }];
+      await sink.handle({ kind: 'window', chatGuid: chat.guid, conversation, first: true, entries }, chat, 'imessage-trip');
+      await sink.handle({ kind: 'end', chatGuid: chat.guid, conversation }, chat, 'imessage-trip');
+    }
+    const recaps = posted.filter(({ route }) => route === '/api/sessions/summarize').map(({ body }) => body.last_assistant_message);
+    expect(recaps).toHaveLength(2);
+    for (const recap of recaps) expect(recap.isWellFormed()).toBe(true);
   });
 
   it('keeps nothing of a window the worker skipped, so it is never summarized later', async () => {
