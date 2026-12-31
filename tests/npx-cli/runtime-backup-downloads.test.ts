@@ -53,7 +53,7 @@ function bunPackage(name: string, from = NPM, integrity?: string) {
   };
 }
 
-const install = (tool: 'bun' | 'uv', download: RuntimeReleaseAssetDownload, probes = runs) =>
+const install = (tool: 'bun' | 'uv', download: RuntimeReleaseAssetDownload, probes: Parameters<typeof installRuntimeRelease>[6] = runs) =>
   installRuntimeRelease(tool, join(root, `${tool}.exe`), download, 'win32', 'x64', 'glibc', probes);
 
 describe('when GitHub cannot be reached', () => {
@@ -142,6 +142,67 @@ describe('when GitHub cannot be reached', () => {
     });
     await expect(install('bun', download)).rejects.toThrow('it was not opened');
     expect(asked.every(url => url.startsWith(github))).toBe(true);
+  });
+});
+
+describe("Bun's package through the person's own npm", () => {
+  const archive = gzipSync(tarOf({ 'package/bin/bun.exe': executable, 'package/package.json': Buffer.from('{}') }));
+  /** Answers `npm view` and `npm pack` as npm does, and writes the archive where npm would. */
+  function npm({ integrity = sha512(archive), version = '1.5.0', fails = {} as Record<string, string> } = {}) {
+    const calls: string[][] = [];
+    const folders: string[] = [];
+    const runNpm = async (cwd: string, args: string[]) => {
+      calls.push(args);
+      folders.push(cwd);
+      const stderr = fails[args[0]] ?? '';
+      if (stderr) return { code: 1, stdout: '', stderr, timedOut: false };
+      if (args[0] === 'pack') writeFileSync(join(cwd, 'oven-bun-windows-x64-1.5.0.tgz'), archive);
+      return { code: 0, stdout: args[0] === 'view' ? JSON.stringify({ version, 'dist.integrity': integrity }) : '[]', stderr: '', timedOut: false };
+    };
+    return { calls, folders, probes: { ...runs, runNpm } };
+  }
+
+  it('is what an install behind an http mirror or an npm proxy gets, with no direct download', async () => {
+    const { asked, download } = reachable({});
+    const { calls, folders, probes } = npm();
+    await install('bun', download, probes);
+    expect(readFileSync(join(root, 'bun.exe'))).toEqual(executable);
+    expect(asked).toHaveLength(1);
+    expect(calls.map(args => args.slice(0, 2))).toEqual([['view', '@oven/bun-windows-x64@latest'], ['pack', '@oven/bun-windows-x64@1.5.0']]);
+    expect(folders.some(existsSync)).toBe(false);
+  });
+
+  it('is not asked while GitHub works', async () => {
+    const github = 'https://github.com/oven-sh/bun/releases/latest/download/';
+    const { calls, probes } = npm();
+    await install('bun', reachable({ [`${github}SHASUMS256.txt`]: 'no line for it' }).download, probes).catch(() => {});
+    expect(calls).toEqual([]);
+  });
+
+  it('gives way to a direct download when npm fails, and says both reasons when that fails too', async () => {
+    const broken = { fails: { view: 'npm error code ENOTFOUND' } };
+    await install('bun', reachable(bunPackage('bun-windows-x64')).download, npm(broken).probes);
+    expect(readFileSync(join(root, 'bun.exe'))).toEqual(executable);
+    rmSync(join(root, 'bun.exe'));
+    const failure = await install('bun', reachable({}).download, npm(broken).probes).catch(error => error);
+    expect(runtimeFailureStage(failure)).toBe('runtime_checksum_download');
+    expect(failure.message).toBe('fetch failed; the backup download failed too: npm could not download @oven/bun-windows-x64 (ENOTFOUND); fetch failed');
+  });
+
+  it('installs nothing when the bytes are not the published ones, and tries nothing else', async () => {
+    for (const wrong of [{ integrity: sha512(Buffer.from('other')) }, { fails: { pack: 'npm error code EINTEGRITY' } }]) {
+      const { asked, download } = reachable(bunPackage('bun-windows-x64'));
+      const failure = await install('bun', download, npm(wrong).probes).catch(error => error);
+      expect(runtimeFailureStage(failure)).toBe('runtime_integrity');
+      expect(asked).toHaveLength(1);
+      expect(readdirSync(root)).toEqual([]);
+    }
+  });
+
+  it('never puts an unexpected version into a command', async () => {
+    const { calls, probes } = npm({ version: '1.5.0 & calc' });
+    await expect(install('bun', reachable({}).download, probes)).rejects.toThrow('No usable version is published');
+    expect(calls).toHaveLength(1);
   });
 });
 
