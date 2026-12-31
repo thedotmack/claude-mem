@@ -38,7 +38,8 @@
  *    does the worker's ingest work itself, as hermes/claude-mem/client.py does:
  *    it derives the project key from git, checks CLAUDE_MEM_EXCLUDED_PROJECTS
  *    before every request, drops CLAUDE_MEM_SKIP_TOOLS tools, skips wholly
- *    private prompts, and posts each prompt as a user_prompt event.
+ *    private prompts, and posts each prompt as a user_prompt event. With
+ *    CLAUDE_MEM_OBSERVER_ENABLED=false it sends no event and no session end.
  */
 
 import { execFileSync } from "node:child_process";
@@ -148,7 +149,8 @@ const REQUEST_TIMEOUT_MS = 5_000;
 
 // Server mode sends events straight to the server, which never runs the
 // worker's ingest gates, so the hook applies them itself (as the Claude Code
-// hooks and the Hermes plugin do): project exclusion and CLAUDE_MEM_SKIP_TOOLS.
+// hooks and the Hermes plugin do): project exclusion, CLAUDE_MEM_SKIP_TOOLS and
+// CLAUDE_MEM_OBSERVER_ENABLED.
 type ServerTarget = {
   mode: "server";
   baseUrl: string;
@@ -157,6 +159,7 @@ type ServerTarget = {
   excludedProjects: string;
   // Lower-cased CLAUDE_MEM_SKIP_TOOLS entries.
   skipTools: Set<string>;
+  captureEnabled: boolean;
 };
 // `token` is the local API token, empty when the worker needs none.
 type RuntimeTarget = { mode: "worker"; baseUrl: string; token: string } | ServerTarget;
@@ -194,6 +197,8 @@ function setting(settings: Record<string, unknown>, key: string, fallback: strin
   const fromFile = settings[key];
   // The worker accepts a numeric JSON port as well as a string.
   if (typeof fromFile === "number" && Number.isFinite(fromFile)) return String(fromFile);
+  // A switch may be saved as a JSON boolean.
+  if (typeof fromFile === "boolean") return String(fromFile);
   // A comma-separated setting may be saved as a JSON list; String() joins it with commas.
   if (Array.isArray(fromFile)) return String(fromFile) || fallback;
   return typeof fromFile === "string" && fromFile ? fromFile : fallback;
@@ -265,6 +270,7 @@ function resolveRuntime(): RuntimeTarget {
         projectId,
         excludedProjects: setting(settings, "CLAUDE_MEM_EXCLUDED_PROJECTS", ""),
         skipTools,
+        captureEnabled: setting(settings, "CLAUDE_MEM_OBSERVER_ENABLED", "true") !== "false",
       };
     }
   }
@@ -711,6 +717,7 @@ async function recordPrompt(
       // The session row exists now, so finalize must end it even if the
       // prompt event below fails.
       target.anchored = true;
+      if (!rt.captureEnabled) return true;
       // Starting a session is idempotent and keeps only the first prompt, so
       // every prompt is also its own event. generate=false: recording a prompt
       // must not start server-side inference.
@@ -761,7 +768,8 @@ async function finalizeServerSession(
   target: OmpSession,
   assistantMessage: string,
 ): Promise<void> {
-  if (breakerOpen()) return;
+  // Ending the session starts a summary, so it is left open.
+  if (!rt.captureEnabled || breakerOpen()) return;
   if (serverExcludes(rt, target.cwd)) {
     target.excluded = true;
     return;
@@ -949,7 +957,7 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
           target.excluded = true;
           return;
         }
-        if (serverSkipsTool(rt, toolName, nativeToolName)) return;
+        if (!rt.captureEnabled || serverSkipsTool(rt, toolName, nativeToolName)) return;
         const payload: Record<string, unknown> = {
           tool_name: toolName,
           tool_input: stripPrivateFromValue(toolInput),

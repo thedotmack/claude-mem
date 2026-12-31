@@ -1053,6 +1053,31 @@ class ServerModeTest(unittest.TestCase):
         self.assertIn("deploy or application", query)
         provider.shutdown()
 
+    def test_no_event_and_no_session_end_when_capture_is_off(self):
+        for off in ("false", False):
+            with self.subTest(saved=off):
+                fake = FakeClaudeMem()
+                self.addCleanup(fake.close)
+                fake.replies["/v1/sessions/start"] = (200, {"session": {"id": "srv-off"}})
+                directory = tempfile.mkdtemp(prefix="claude_mem-data-")
+                self.addCleanup(remove_tree, directory)
+                with open(os.path.join(directory, "settings.json"), "w", encoding="utf-8") as handle:
+                    json.dump({"CLAUDE_MEM_RUNTIME": "server", "CLAUDE_MEM_SERVER_URL": fake.base,
+                               "CLAUDE_MEM_SERVER_API_KEY": "key-1", "CLAUDE_MEM_SERVER_PROJECT_ID": "proj-1",
+                               "CLAUDE_MEM_OBSERVER_ENABLED": off}, handle)
+                client = client_module.ClaudeMemClient(client_module.Config.resolve({"CLAUDE_MEM_DATA_DIR": directory}))
+                provider = claude_mem.ClaudeMemMemoryProvider(client=client)
+                self.addCleanup(provider.shutdown)
+                provider.initialize("sess-off", cwd="/work/app")
+                provider.on_turn_start(1, "deploy the app")
+                provider.record_tool_call("terminal", {"command": "make deploy"}, "done", "sess-off")
+                provider.on_memory_write("add", "memory", "Deploys need VPN")
+                provider.on_session_end([{"role": "user", "content": "deploy the app"},
+                                         {"role": "assistant", "content": "Deployed"}])
+                self.assertTrue(client.flush(5.0))
+                # A note the user saves is not capture.
+                self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/memories"])
+
     def test_failed_final_event_still_attempts_to_end_session(self):
         transport = mock.Mock()
         transport.server.side_effect = [client_module.RequestFailed("bad event"), b"{}"]

@@ -61,6 +61,8 @@ Behavioral notes (matching the OpenClaw adapter's conventions):
     events, context request or session end.
   - Tools listed in `CLAUDE_MEM_SKIP_TOOLS` (comma-separated, any case) are not
     sent.
+  - With `CLAUDE_MEM_OBSERVER_ENABLED=false`, no event and no session end is
+    sent. The session start and the context request still are.
   - A prompt that is wholly `<private>` (or empty) is not recorded, and neither
     are its tool calls or its closing reply.
   - `/v1/sessions/start` keeps only the first prompt, so every prompt is also
