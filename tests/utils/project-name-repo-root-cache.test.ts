@@ -1,6 +1,6 @@
 import { expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { getProjectName, getProjectContext } from '../../src/utils/project-name.js';
@@ -137,6 +137,18 @@ it.skipIf(process.platform === 'win32')('still asks git for core.worktree and in
     execFileSync(realGit, ['init', '-q'], { cwd: repo });
     execFileSync(realGit, ['-C', repo, 'config', 'core.worktree', worktree]);
     expect(getProjectName(join(repo, 'sub'))).toBe('worktree');
+
+    // Spellings git accepts but never writes itself.
+    for (const [name, config, expected] of [
+      ['one-line', `[core] worktree = ${worktree}`, 'worktree'],
+      ['quoted-bare', '[core]\n\tbare = "true"', 'sub'],
+    ] as const) {
+      const configured = join(dir, name);
+      mkdirSync(join(configured, 'sub'), { recursive: true });
+      execFileSync(realGit, ['init', '-q'], { cwd: configured });
+      appendFileSync(join(configured, '.git', 'config'), `\n${config}\n`);
+      expect(getProjectName(join(configured, 'sub'))).toBe(expected);
+    }
 
     const plain = join(dir, 'plain');
     mkdirSync(plain);

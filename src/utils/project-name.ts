@@ -144,28 +144,25 @@ function looksLikeBareRepository(dir: string): boolean {
     && existsSync(path.join(dir, 'refs'));
 }
 
-function configBoolIsTrue(value: string): boolean {
-  const first = value.trim().split(/[\s#;]/, 1)[0]?.toLowerCase() ?? '';
-  return first === '' || first === 'true' || first === 'yes' || first === 'on' || first === '1';
-}
-
 /** True when local config can change where the working tree lives or how git discovers it. */
 function gitConfigRequiresGit(text: string): boolean {
   let section = '';
   for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
+    let line = rawLine.trim();
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     const sectionMatch = line.match(/^\[([^\]]*)\]/);
     if (sectionMatch) {
       section = sectionMatch[1].trim().toLowerCase();
       if (section === 'include' || section.startsWith('includeif')) return true;
-      continue;
+      // Git also accepts a key on the section's own line: `[core] worktree = ../x`.
+      line = line.slice(sectionMatch[0].length).trim();
     }
     const eq = line.indexOf('=');
     const key = (eq === -1 ? line : line.slice(0, eq)).trim().toLowerCase();
     const value = eq === -1 ? '' : line.slice(eq + 1);
     if (section === 'core' && key === 'worktree' && value.trim() !== '') return true;
-    if (section === 'core' && key === 'bare' && configBoolIsTrue(value)) return true;
+    // Only the spelling git itself writes is trusted; quotes or a comment go to git.
+    if (section === 'core' && key === 'bare' && value.trim().toLowerCase() !== 'false') return true;
   }
   return false;
 }
@@ -194,6 +191,8 @@ function rootFromNearestGitEntry(key: string, gitEntry: string): string | null |
   let entryStat;
   try {
     entryStat = statSync(gitEntry);
+    // Git stops looking at a filesystem boundary, so a mount below a checkout is not part of it.
+    if (statSync(key).dev !== entryStat.dev) return undefined;
   } catch {
     return undefined;
   }
