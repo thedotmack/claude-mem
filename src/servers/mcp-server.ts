@@ -53,7 +53,7 @@ import { ensureWorkerStarted } from '../services/worker-spawner.js';
 import { searchCodebase, formatSearchResults } from '../services/smart-file-read/search.js';
 import { parseFile, formatFoldedView, unfoldSymbol, formatAvailableSymbols } from '../services/smart-file-read/parser.js';
 import { treeSitterCliUnavailableMessage } from '../services/smart-file-read/tree-sitter-bin-path.js';
-import { resolveWithinWorkspace } from '../services/smart-file-read/workspace-path.js';
+import { resolveSearchTarget, resolveWithinWorkspace } from '../services/smart-file-read/workspace-path.js';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { REVIEW_STACK_CARD_TOOL_SCHEMA, REVIEW_STACK_IMPORT_LIMIT } from '../shared/review-stack.js';
@@ -1377,7 +1377,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         },
         path: {
           type: 'string',
-          description: 'Root directory to search (default: current working directory)'
+          description: 'Directory, or a single file, to search (default: current working directory)'
         },
         max_results: {
           type: 'number',
@@ -1392,7 +1392,8 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
     },
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
     handler: async (args: any) => {
-      const rootDir = await resolveWithinWorkspace(args.path || getRequestCwd(), getRequestCwd());
+      const { rootDir, onlyFile } = await resolveSearchTarget(
+        await resolveWithinWorkspace(args.path || getRequestCwd(), getRequestCwd()), args.path);
       // Check the CLI before any parsing (#4758): with a broken install,
       // symbol extraction stalls on build/query timeouts, so skip it up
       // front while keeping path matches, which need no tree-sitter.
@@ -1400,6 +1401,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       const result = await searchCodebase(rootDir, args.query, {
         maxResults: args.max_results || 20,
         filePattern: args.file_pattern,
+        onlyFile,
         skipSymbolExtraction: unavailableCli !== null,
       });
       // smart_outline and smart_unfold resolve file_path from the workspace, so

@@ -146,6 +146,8 @@ export async function searchCodebase(
     maxResults?: number;
     includeImports?: boolean;
     filePattern?: string;
+    /** Search this one file, inside rootDir, instead of the whole directory. */
+    onlyFile?: string;
     /**
      * Skip tree-sitter symbol extraction entirely (#4758). With a
      * present-but-unloadable CLI, spawning it stalls on grammar build/query
@@ -173,7 +175,7 @@ export async function searchCodebase(
   const pathsByLanguage = new Map<string, string[]>();
   const pattern = options.filePattern?.toLowerCase();
   const portablePattern = pattern?.replaceAll("\\", "/") ?? "";
-  for await (const filePath of walkDir(rootDir, rootDir, 20)) {
+  for await (const filePath of options.onlyFile ? [options.onlyFile] : walkDir(rootDir, rootDir, 20)) {
     const relPath = relative(rootDir, filePath);
     if (pattern && !pathIncludes(relPath, pattern)
       && !pathIncludes(relPath.replaceAll("\\", "/"), portablePattern)) continue;
