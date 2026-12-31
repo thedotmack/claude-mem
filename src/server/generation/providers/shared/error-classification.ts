@@ -110,6 +110,29 @@ export function parseRetryAfterMs(value: string | null): number | undefined {
   return undefined;
 }
 
+/**
+ * How litellm says it could not parse the model's reply. The model ran and the
+ * call was billed; only its output was lost.
+ */
+const UPSTREAM_OUTPUT_FAILURE_MARKERS = ['unable to get json', 'expecting value'];
+
+function isUpstreamOutputFailure(lowerBody: string): boolean {
+  return UPSTREAM_OUTPUT_FAILURE_MARKERS.some(marker => lowerBody.includes(marker));
+}
+
+/**
+ * The status to classify an error envelope by. Once a request is accepted the
+ * HTTP status is already 200, so a later failure (a rate limit, an overloaded
+ * upstream) carries its real status as `error.code`. A litellm output failure
+ * keeps its 200 whatever its code: a 5xx would be resent and paid for twice.
+ * The worker's OpenRouter provider follows the same rule (#6448).
+ */
+export function errorEnvelopeStatus(httpStatus: number, code: unknown, bodyText: string): number {
+  if (isUpstreamOutputFailure(bodyText.toLowerCase())) return httpStatus;
+  const envelopeStatus = Number(code);
+  return envelopeStatus >= 400 && envelopeStatus < 600 ? envelopeStatus : httpStatus;
+}
+
 interface ClassifyHttpInput {
   status?: number;
   bodyText?: string;
@@ -204,7 +227,7 @@ export function classifyHttpProviderError(input: ClassifyHttpInput): ServerClass
   // failure, never retried ("never pay twice"). Kept marker-scoped so it keeps
   // its own words: this classifier is shared with Gemini, whose other 200
   // envelopes (FAILED_PRECONDITION, etc.) fall through to unrecoverable below.
-  if (lower.includes('unable to get json') || lower.includes('expecting value')) {
+  if (isUpstreamOutputFailure(lower)) {
     return new ServerClassifiedProviderError(
       `${providerLabel} upstream output failure (status ${status})`,
       { kind: 'unrecoverable', paidSendOutcome: 'output_failure', cause },

@@ -213,6 +213,7 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
       method: 'POST',
       ...((archive || localTeamTool) && { redirect: 'error' as const }),
       // An applied replay makes several observer requests and can take minutes. Preview keeps the normal deadline.
+      ...(endpoint === '/api/teambrain/guardrails/backfill' && { timeoutMs: 140_000 }),
       ...(reobserve && opts.body.apply === true && { timeoutMs: 10 * 60_000 }),
       headers: { 'Content-Type': 'application/json', ...(opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}) },
       body: JSON.stringify(opts.body)
@@ -1139,7 +1140,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'team_guardrails',
-    description: 'Give Guardrails for TeamBrain automatic filing on this computer. List teams with no arguments. Supply team_id to inspect this checkout and the saved rule, or include rule to preview a replacement. Show the team, both lists and any separate direct sharing to the member before saving.',
+    description: 'Give Guardrails for TeamBrain automatic filing and backfills across this member’s devices. List teams with no arguments. Supply team_id to inspect this checkout and the saved rule, or include rule to preview a replacement. Show the team, both lists and any separate direct sharing to the member before saving.',
     inputSchema: {
       type: 'object', properties: { team_id: { type: 'string' }, rule: sourceRuleSchema }, additionalProperties: false,
     },
@@ -1150,15 +1151,25 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
   },
   {
     name: 'team_set_guardrails',
-    description: 'Replace this member’s local TeamBrain filing rule only after they confirm the preview. Use the same team_id, rule and preview_id from team_guardrails. Does not enable sharing, backfill, or change direct folder shares.',
+    description: 'Replace this member’s TeamBrain rule across devices for automatic filing and backfills only after they confirm the preview. Use the same team_id, rule and preview_id from team_guardrails. Does not enable sharing, backfill, or change direct folder shares.',
     inputSchema: {
       type: 'object', properties: { team_id: { type: 'string' }, rule: sourceRuleSchema, preview_id: { type: 'string' } },
       required: ['team_id', 'rule', 'preview_id'], additionalProperties: false,
     },
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     handler: async (args: any) => callWorker('/api/teambrain/guardrails/save', {
       body: { ...args, cwd: getRequestCwd() }, text: true,
     }),
+  },
+  {
+    name: 'team_backfill',
+    description: 'Preview a guarded history copy for a team. Show the member the team, rule and allowed days. Only after explicit approval repeat with the returned preview_id to copy matching observations. A timeout may still commit.',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['team_id', 'days'],
+      properties: { team_id: { type: 'string' }, days: { type: 'integer', minimum: 1, maximum: 90 }, preview_id: { type: 'string' } },
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    handler: async (args: any) => callWorker('/api/teambrain/guardrails/backfill', { body: args, text: true }),
   },
   {
     name: 'team_brief',

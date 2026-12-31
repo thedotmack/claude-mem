@@ -1336,7 +1336,7 @@ export const myworkRu: Record<string, string> = {
   "Default": "По умолчанию",
   "Comfortable": "Просторный",
   "Give Guardrails": "Настроить ограничения",
-  "Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.": "Попросите агента использовать team_guardrails для просмотра или изменения правил автоматической сортировки на этом компьютере. Общий доступ к папкам настраивается отдельно.",
+  "Use team_guardrails to choose sources for automatic filing and backfills across devices. Direct folder sharing is separate.": "Используйте team_guardrails для выбора источников автоматической сортировки и импорта истории на всех устройствах. Общий доступ к папкам настраивается отдельно.",
   "Allowed projects: {sources}": "Разрешённые проекты: {sources}",
   "Allowed repositories: {sources}": "Разрешённые репозитории: {sources}",
   "Both filters must match.": "Оба фильтра должны совпадать.",

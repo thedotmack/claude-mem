@@ -1316,7 +1316,7 @@ export const myworkKo: Record<string, string> = {
   "Default": "기본값",
   "Comfortable": "넉넉하게",
   "Give Guardrails": "공유 조건 설정",
-  "Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.": "에이전트에게 team_guardrails로 이 컴퓨터의 자동 분류를 미리 보거나 변경해 달라고 요청하세요. 폴더 직접 공유는 별도 설정입니다.",
+  "Use team_guardrails to choose sources for automatic filing and backfills across devices. Direct folder sharing is separate.": "team_guardrails로 모든 기기에서 자동 분류와 이전 기록 가져오기에 사용할 소스를 선택하세요. 폴더 직접 공유는 별도입니다.",
   "Allowed projects: {sources}": "허용된 프로젝트: {sources}",
   "Allowed repositories: {sources}": "허용된 저장소: {sources}",
   "Both filters must match.": "두 조건을 모두 충족해야 합니다.",

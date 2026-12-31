@@ -58,6 +58,8 @@ export interface DateRange {
 }
 
 export interface SearchFilters {
+  /** Automatic context uses current observations. Explicit recall includes history. */
+  excludeSuperseded?: boolean;
   recordId?: number;
   viewerSearch?: boolean;
   project?: string;

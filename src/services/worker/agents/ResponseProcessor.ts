@@ -21,11 +21,14 @@ import { updateWindsurfContextForProject } from '../../integrations/WindsurfHook
 import { notifyTelegram } from '../../integrations/TelegramNotifier.js';
 import { notifyNotion } from '../../integrations/NotionExporter.js';
 import { notifyHindsight } from '../../integrations/HindsightExporter.js';
+import { supersedeMemories } from '../memory-supersede.js';
 import { notifyGbrain } from '../../integrations/GbrainExporter.js';
 import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPusher.js';
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
 import { updateFolderClaudeMdFiles } from '../../../utils/claude-md-utils.js';
+import { syncRootAgentsMd } from '../../memory/agents-md-sync.js';
+import { emitContextInvalidation } from '../../../shared/context-invalidation.js';
 import { folderFilesOn } from '../../../shared/folder-context.js';
 import { ACCESS_REQUEST_TYPE } from '../../../shared/access-requests.js';
 import { getWorkerPort } from '../../../shared/worker-utils.js';
@@ -544,7 +547,7 @@ function releaseQuotaBreaker(session: ActiveSession): void {
 }
 
 /** End a turn without a memory row, keeping its source and any existing receipts. */
-async function confirmWithoutStorage(
+export async function confirmWithoutStorage(
   session: ActiveSession,
   context: ResponseContext,
   dbManager: DatabaseManager,
@@ -1272,6 +1275,7 @@ export async function processAgentResponse(
       originalTimestamp ?? undefined,
       observationModelLabel(modelId),
       {
+        deferRestoreInvalidation: true,
         // A cut-off reply is terminal too: the lost tail is logged above, and
         // replaying its tool uses after a restart would be unrequested spend.
         committedToolUses: claimedToolUseIds.length > 0
@@ -1340,7 +1344,18 @@ export async function processAgentResponse(
   // Storage is the irreversible step: confirm the batch at once, before the
   // telemetry and integration side effects below, so an exception in any of
   // them cannot replay an already-stored batch as duplicate observations.
-  await confirmClaimedFor(session, sessionManager);
+  try {
+    await confirmClaimedFor(session, sessionManager);
+  } finally {
+    if (result.restoredObservationIds?.length) {
+      // Always evict the cached block that omitted a reconfirmed decision, even if confirmation throws.
+      emitContextInvalidation({ projects: [context.project] }, 'storeObservations', 'removal');
+    }
+  }
+  if (!session.isTransientRecovery) {
+    const obsCount = claimedMessages.filter(m => m.type === 'observation').length;
+    if (obsCount > 0) sessionManager.recordTriageSummarized?.(obsCount);
+  }
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
 
@@ -1474,6 +1489,15 @@ export async function processAgentResponse(
   // Alerts fire for newly stored observations only; a Tier-0 merge (#3038)
   // re-confirms a row that already alerted.
   const fresh = freshlyStoredObservations(labeledObservations, result);
+
+  if (!session.isTransientRecovery) {
+    void supersedeMemories(sessionStore, {
+      ...fresh,
+      project: context.project,
+      insertedObservationIds: result.insertedObservationIds,
+      createdAtEpoch: result.createdAtEpoch,
+    });
+  }
 
   void notifyTelegram({
     observations: fresh.observations,
@@ -1745,22 +1769,31 @@ async function syncAndBroadcastObservations(
   }
 
   // On for every folder, or for the folders chosen when joining a TeamBrain.
-  if (folderFilesOn(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), context.project)) {
-    const allFilePaths: string[] = [];
-    for (const obs of observations) {
-      allFilePaths.push(...(obs.files_modified || []));
-      allFilePaths.push(...(obs.files_read || []));
-    }
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+  const allFilePaths: string[] = [];
+  for (const obs of observations) {
+    allFilePaths.push(...(obs.files_modified || []));
+    allFilePaths.push(...(obs.files_read || []));
+  }
 
-    if (allFilePaths.length > 0) {
-      updateFolderClaudeMdFiles(
-        allFilePaths,
-        context.project,
-        projectRoot
-      ).catch(error => {
-        logger.warn('FOLDER_INDEX', 'CLAUDE.md update failed (non-critical)', { project: context.project }, error as Error);
-      });
-    }
+  if (folderFilesOn(settings, context.project) && allFilePaths.length > 0) {
+    updateFolderClaudeMdFiles(
+      allFilePaths,
+      context.project,
+      projectRoot
+    ).catch(error => {
+      logger.warn('FOLDER_INDEX', 'CLAUDE.md update failed (non-critical)', { project: context.project }, error as Error);
+    });
+  }
+
+  if (handledObservationIds.size > 0) {
+    void syncRootAgentsMd({
+      dbManager,
+      project: context.project,
+      projectRoot,
+      filePaths: allFilePaths,
+      settings,
+    });
   }
 }
 

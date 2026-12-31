@@ -9,6 +9,7 @@ import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { resolveRuntimeContext } from '../../services/hooks/runtime-selector.js';
+import { loadFromFileOnce } from '../../shared/hook-settings.js';
 
 // Claude Code gives plugin SessionEnd hooks a 1.5-second budget, so this hook
 // only spools the request and pokes the worker; it never waits on the worker.
@@ -30,7 +31,7 @@ export const sessionEndHandler: EventHandler = {
 
     const platformSource = normalizePlatformSource(input.platform);
     const runtime = resolveRuntimeContext();
-    if (runtime.runtime === 'server') {
+    if (runtime.runtime === 'server' && loadFromFileOnce().CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true') {
       logger.debug('HOOK', 'session-end: Server runtime handling is not implemented, skipping', {
         sessionId,
       });

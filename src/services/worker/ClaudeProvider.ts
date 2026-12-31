@@ -15,9 +15,10 @@ import {
 import { sessionObserverConfigDir } from '../../shared/observer-account.js';
 import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
 import type { ActiveSession, PendingMessageWithId, SDKUserMessage } from '../worker-types.js';
-import { extendObservationPrompt } from './observation-batch.js';
+import { canTriageClaim, shouldSummarizeObservation } from './write-triage-model.js';
+import { extendObservationPrompt, queuedObservationFields } from './observation-batch.js';
 import { boundedInteger } from './CodexAppServerPool.js';
-import { processAgentResponse, snapshotResponseContext, takeObserverSchemaReminder, type WorkerRef } from './agents/index.js';
+import { confirmWithoutStorage, processAgentResponse, snapshotResponseContext, takeObserverSchemaReminder, type WorkerRef } from './agents/index.js';
 import {
   createSdkSpawnFactory,
   createStandaloneSdkSpawnFactory,
@@ -53,7 +54,7 @@ import { recycleObserverConversation, loadSessionStartContext, openObserverGener
 import { MAX_CONSECUTIVE_SDK_STREAM_EXITS, RESPONSE_STALL_MS, ObserverResponsePacer } from './session/response-pacer.js';
 import { recordObserverFailure } from '../../shared/observer-health.js';
 import type { ClaudeCredential } from '../../shared/quota-cooldown.js';
-import { optimizeObservationFields, buildFieldCompressionPrompt, type CompressedField, type FieldCompressor } from './field-optimizer.js';
+import { prepareObservationFields, optimizeObservationFields, buildFieldCompressionPrompt, type CompressedField, type FieldCompressor } from './field-optimizer.js';
 import {
   resolveFieldCondenseEnabled,
   resolveFieldCondenseMaxReplyChars,
@@ -1823,6 +1824,22 @@ export class ClaudeProvider {
           project: message.captureProject ?? session.project,
           promptNumber: message.prompt_number ?? session.lastPromptNumber,
         };
+        const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+        const sanitize = settings.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false';
+        // Decide only the current claim. A later edit must never share its skip receipt.
+        if (settings.CLAUDE_MEM_WRITE_TRIAGE_MODEL === 'true' && canTriageClaim(session, message._persistentId)) {
+          const { signal } = session.abortController;
+          const triage = await shouldSummarizeObservation({
+            ...message, isTransientRecovery: session.isTransientRecovery, fixedPaidSendBudget: session.fixedPaidSendBudget,
+          }, settings, undefined, signal);
+          if (await stopIfCaptureDisabled()) return;
+          if (triage.decision === 'abort' || signal.aborted || !canTriageClaim(session, message._persistentId)) return;
+          if (triage.decision === 'skip') {
+            await confirmWithoutStorage(session, activeResponseContext.current, this.dbManager, this.sessionManager, worker);
+            this.sessionManager.recordTriageModelSkipped();
+            continue;
+          }
+        }
         const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
         const optimized = compressField
           ? await optimizeObservationFields(
@@ -1834,13 +1851,16 @@ export class ClaudeProvider {
               session.observerContextWindowTokens,
               () => this.fieldCompressionMaxOutputTokens(),
               resolveFieldCondenseEnabled,
+              sanitize,
             )
-          : { toolInput: message.tool_input, toolOutput: message.tool_response };
+          : prepareObservationFields({
+              toolName: message.tool_name, toolInput: message.tool_input, toolOutput: message.tool_response,
+            }, fieldMaxChars, sanitize, false);
 
         // Field compression is itself a provider request. If capture was
         // disabled while it was in flight, do not follow it with the paid
         // observation request.
-        if (await stopIfCaptureDisabled()) return;
+        if (await stopIfCaptureDisabled() || session.abortController.signal.aborted) return;
 
         const obsPrompt = buildObservationPrompt({
           id: 0, // Not used in prompt
@@ -1933,8 +1953,7 @@ export class ClaudeProvider {
       render: candidate => buildObservationPrompt({
         id: 0,
         tool_name: candidate.tool_name!,
-        tool_input: JSON.stringify(candidate.tool_input),
-        tool_output: JSON.stringify(candidate.tool_response),
+        ...queuedObservationFields(candidate, fieldMaxChars, settings.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false'),
         created_at_epoch: session.isTransientRecovery ? candidate._originalTimestamp : Date.now(),
         cwd: candidate.cwd,
       }, fieldMaxChars),

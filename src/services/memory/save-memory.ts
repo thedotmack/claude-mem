@@ -10,6 +10,7 @@ import { manualMemoryTitle } from '../../shared/text-truncation.js';
 import { LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY } from '../../shared/memory-save-replay.js';
 import { getRedactionConfig, redactJsonStrings, redactSensitive } from '../../utils/redaction.js';
 import { emitContextInvalidation } from '../../shared/context-invalidation.js';
+import { syncRootAgentsMd } from './agents-md-sync.js';
 
 export interface SaveMemoryInput extends ObservationProvenance {
   text: string;
@@ -28,7 +29,12 @@ export interface SaveMemoryInput extends ObservationProvenance {
 const REDACTION_IDENTITY_METADATA_KEYS = new Set(['sourceFingerprint', 'platformSource', 'project', LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY]);
 
 /** Shared by explicit MCP notes and the opt-in file bridge; no LLM call. */
-export function saveMemory(dbManager: DatabaseManager, defaultProject: string, input: SaveMemoryInput) {
+export function saveMemory(
+  dbManager: DatabaseManager,
+  defaultProject: string,
+  input: SaveMemoryInput,
+  options?: { projectRoot?: string; settingsPath?: string },
+) {
   // Redaction runs here, before the transaction and before storage, so every
   // channel that consumes the stored row or the in-memory observation (cloud
   // sync, GrokBot index, search index, Notion, gbrain) only ever sees the cleaned copy.
@@ -107,6 +113,12 @@ export function saveMemory(dbManager: DatabaseManager, defaultProject: string, i
     // instead of serving it until the debounced re-render. The hook takes the
     // live path until then; the save does not wait for any render.
     emitContextInvalidation({ projects: [result.project] }, 'saveMemory', 'removal', { kinds: ['observation'] });
+    void syncRootAgentsMd({
+      dbManager,
+      project: result.project,
+      projectRoot: options?.projectRoot,
+      settingsPath: options?.settingsPath,
+    });
   }
   return result;
 }

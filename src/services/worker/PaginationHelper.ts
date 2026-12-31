@@ -207,6 +207,24 @@ function feedPage<T extends { id: number; created_at_epoch?: number }>(
   };
 }
 
+/** From this many sessions on, a project's newest prompts turn up soon in date order. */
+const LARGE_PROJECT_SESSIONS = 500;
+
+/**
+ * SQLite starts from a project's sessions, so for the project someone works in
+ * most it reads and sorts every prompt they ever wrote there to show one page.
+ * CROSS JOIN keeps user_prompts outside: the feed then follows the date index
+ * and stops when the page is full. A session or platform filter can match few of
+ * the project's prompts, so those keep starting from its sessions.
+ */
+function promptFeedSelect(db: Database, projects: string[]): string {
+  const { total } = db.query<{ total: number }, [string]>(`
+    SELECT COUNT(*) AS total FROM (
+      SELECT 1 FROM sdk_sessions WHERE project COLLATE NOCASE IN (SELECT value FROM json_each(?)) LIMIT ${LARGE_PROJECT_SESSIONS}
+    )`).get(JSON.stringify(projects))!;
+  return total < LARGE_PROJECT_SESSIONS ? PROMPT_FEED_SELECT : PROMPT_FEED_SELECT.replace('JOIN sdk_sessions', 'CROSS JOIN sdk_sessions');
+}
+
 export class PaginationHelper {
   private dbManager: DatabaseManager;
 
@@ -308,7 +326,9 @@ export class PaginationHelper {
     const conditions: string[] = [];
 
     if (project) {
-      const scope = projectScopeSql('s', projectReadKeysFor(store, project, undefined), { includeMerged: false });
+      const readKeys = projectReadKeysFor(store, project, undefined);
+      if (!contentSessionId && !platformSource) query = promptFeedSelect(db, readKeys);
+      const scope = projectScopeSql('s', readKeys, { includeMerged: false });
       conditions.push(scope.sql);
       params.push(...scope.params);
     } else {

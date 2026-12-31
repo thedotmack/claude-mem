@@ -282,7 +282,7 @@ describe('semantic memory pagination', () => {
       expect(ids?.has(259)).toBe(true);
       expect(ids?.has(20_000)).toBe(true);
       expect(ids?.has(261)).toBe(false);
-      expect(query).toHaveBeenCalledWith(expect.stringContaining('AND o.id > ? AND o.id <= ? ORDER BY o.id'));
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('AND id > ?2 AND id <= ?3'));
     } finally {
       query.mockRestore();
     }

@@ -50,6 +50,7 @@ describe('attribution on saved observations', () => {
       store.getTimelineAroundObservation(id, createdAtEpoch).observations[0],
       getObservationsByFilePath(store.db, 'src/dive.ts')[0], search.findByFile('src/dive.ts').observations[0],
       search.findByFile('src', { isFolder: true }).observations[0], hit, page, viewer,
+      search.searchObservations('jump', { orderBy: 'date_desc' })[0],
     ]) {
       expect(row.provenance).toEqual(expected);
     }

@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isKeyAllowedForEndpoint } from '../../shared/cmem-gateway.js';
+import { truncateAndNormalize } from './models.js';
 import { REMOTE_INDEX_PREFIX, textHash } from './search-documents.js';
 
 const CHUNK_SIZE = 1024;
@@ -26,17 +27,19 @@ export function remoteEmbedder(config: Record<string, unknown>): RemoteEmbedder 
   const base = typeof config.baseUrl === 'string' ? config.baseUrl.trim() : '';
   const model = typeof config.model === 'string' ? config.model.trim() : '';
   const dims = config.dimensions;
+  const outputDims = config.truncateDimensions === undefined ? dims : config.truncateDimensions;
   const key = typeof config.apiKey === 'string' ? config.apiKey.trim() : undefined;
   const invalid = new Error('Invalid remote embedding configuration; check base URL, model and dimensions');
   if (config.enabled !== true || config.provider !== 'openai-compatible' ||
       (config.apiKey !== undefined && (!key || /\s/.test(key))) ||
       !model || model.length > 256 || typeof dims !== 'number' || !Number.isInteger(dims) || dims < 1 || dims > 4096 ||
+      typeof outputDims !== 'number' || !Number.isInteger(outputDims) || outputDims < 1 || outputDims > dims ||
       !/^https?:\/\//i.test(base) || /[?#@\\\s]/.test(base) || !URL.canParse(base)) throw invalid;
   const url = new URL(base);
   if (url.protocol !== 'https:' && !/^http:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(base)) throw invalid;
   url.pathname = url.pathname.replace(/\/+$/, '') + '/embeddings';
   if (key && !isKeyAllowedForEndpoint(url.href, key)) throw invalid;
-  return new RemoteEmbedder(url.href, model, dims, key);
+  return new RemoteEmbedder(url.href, model, dims, outputDims, key);
 }
 
 function chunks(text: string, limit: number): string[] {
@@ -55,7 +58,7 @@ function chunks(text: string, limit: number): string[] {
   return parts.length ? parts : [' '];
 }
 
-async function readVectors(response: Response, count: number, dims: number): Promise<Float32Array[]> {
+async function readVectors(response: Response, count: number, dims: number, outputDims: number): Promise<Float32Array[]> {
   if (!response.ok || !response.body) throw new Error('Remote embedding request failed');
   const invalid = new Error('Invalid embedding response');
   const decoder = new TextDecoder();
@@ -71,9 +74,7 @@ async function readVectors(response: Response, count: number, dims: number): Pro
   for (const { index, embedding } of data) {
     if (!Number.isInteger(index) || index < 0 || index >= count || vectors[index] ||
         !Array.isArray(embedding) || embedding.length !== dims || !embedding.every(Number.isFinite)) throw invalid;
-    const norm = Math.hypot(...embedding);
-    if (!Number.isFinite(norm) || !norm) throw invalid;
-    vectors[index] = Float32Array.from(embedding, value => value / norm);
+    vectors[index] = truncateAndNormalize(embedding, outputDims);
   }
   return vectors;
 }
@@ -83,9 +84,11 @@ class RemoteEmbedder {
   private readonly lifetime = new AbortController();
   readonly #key?: string;
 
-  constructor(private endpoint: string, private model: string, private dims: number, key?: string) {
+  constructor(private endpoint: string, private model: string, private dims: number, private outputDims: number, key?: string) {
     this.#key = key;
-    this.namespace = REMOTE_INDEX_PREFIX + textHash(JSON.stringify([endpoint, model, dims, CHUNK_SIZE, MAX_CHUNKS]));
+    const space = [endpoint, model, dims, CHUNK_SIZE, MAX_CHUNKS];
+    if (outputDims < dims) space.push(outputDims);
+    this.namespace = REMOTE_INDEX_PREFIX + textHash(JSON.stringify(space));
   }
 
   dispose(): void {
@@ -109,7 +112,7 @@ class RemoteEmbedder {
           headers: { 'Content-Type': 'application/json', ...(this.#key && { Authorization: `Bearer ${this.#key}` }) },
           body: JSON.stringify({ model: this.model, input: batch, encoding_format: 'float' }),
         });
-        vectors.push(...await readVectors(response, batch.length, this.dims));
+        vectors.push(...await readVectors(response, batch.length, this.dims, this.outputDims));
       }
       controller.signal.throwIfAborted();
       return groups.map(group => vectors.splice(0, group.length));

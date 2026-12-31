@@ -37,6 +37,7 @@ const allTools = [
   { name: 'team_request_answer', description: '', inputSchema: {} },
   { name: 'team_guardrails', description: '', inputSchema: {} },
   { name: 'team_set_guardrails', description: '', inputSchema: {} },
+  { name: 'team_backfill', description: '', inputSchema: {} },
   { name: 'repo_index_trace', description: '', inputSchema: {} },
   { name: 'top_of_mind', description: '', inputSchema: {} },
   { name: 'top_of_mind_mark', description: '', inputSchema: {} },

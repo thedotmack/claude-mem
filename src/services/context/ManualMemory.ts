@@ -2,8 +2,11 @@ import { manualMemoryTitle } from '../../shared/text-truncation.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import type { LocalObservation } from './types.js';
 
+type InjectionFields = Pick<LocalObservation, 'memory_session_id'> &
+  Partial<Pick<LocalObservation, 'title' | 'subtitle' | 'narrative'>>;
+
 /** Only automatic context gets a sanitized copy. Explicit searches retain the saved text. */
-export function observationsForInjection<Row extends LocalObservation>(rows: Row[]): Row[] {
+export function observationsForInjection<Row extends InjectionFields>(rows: Row[]): Row[] {
   return rows.map((row): Row | null => {
     if (!row.memory_session_id?.startsWith('manual-')) return row;
     const text = row.narrative ?? '';
