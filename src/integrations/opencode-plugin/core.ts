@@ -21,6 +21,7 @@ import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
 import { localApiTokenHeadersFor } from "../../shared/local-api-token.js";
+import { bypassProxyForLoopback } from "../../shared/loopback-proxy-bypass.js";
 import { isWorkStateEnabled } from "../../shared/work-state-setting.js";
 import { stripMemoryTags } from "../../utils/tag-stripping.js";
 import { branchHeadBody, branchHeadQuery, gitHeadFields, parseBranchHead, readBranchHead, readGitHead, type BranchHead } from "../../utils/git-head.js";
@@ -93,6 +94,8 @@ function resolveWorkerBaseUrl(): string {
 }
 
 const WORKER_BASE_URL = resolveWorkerBaseUrl();
+// OpenCode runs on Bun, whose fetch sends 127.0.0.1 through HTTP_PROXY too.
+bypassProxyForLoopback();
 const MAX_TOOL_RESPONSE_LENGTH = 1000;
 
 // SessionStart context is source-scoped by default: the worker filters
