@@ -337,6 +337,29 @@ class ProviderTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.fake.paths(), ["/api/sessions/init"])
 
+    def test_compaction_in_the_middle_of_a_turn_keeps_its_privacy(self):
+        for server in (False, True):
+            for new_id in ("sess-1", "sess-2"):  # Hermes goes on under the same id or a new one
+                for prompt, sent in (("<private>rotate the key</private>", []), ("rotate the key", ["key rotated"])):
+                    with self.subTest(server=server, new_id=new_id, prompt=prompt):
+                        fake = FakeClaudeMem()
+                        self.addCleanup(fake.close)
+                        fake.replies["/v1/sessions/start"] = (200, {"session": {"id": "srv-1"}})
+                        client = client_module.ClaudeMemClient(
+                            client_module.Config("", fake.base, "key", "project") if server
+                            else client_module.Config(fake.base))
+                        provider = claude_mem.ClaudeMemMemoryProvider(client=client)
+                        self.addCleanup(provider.shutdown)
+                        provider.initialize("sess-1", cwd=self.cwd)
+                        provider.on_turn_start(1, "an earlier prompt")
+                        provider.on_turn_start(2, prompt)
+                        provider.on_session_end([{"role": "user", "content": prompt}])
+                        provider.on_session_switch(new_id, parent_session_id="sess-1", reason="compression")
+                        provider.record_tool_call("terminal", {}, "key rotated", new_id)
+                        self.assertTrue(client.flush(5.0))
+                        bodies = [r["body"].get("payload") or r["body"] for r in fake.requests]
+                        self.assertEqual([b["tool_response"] for b in bodies if "tool_response" in b], sent)
+
     def test_an_excluded_checkout_never_leaves_hermes(self):
         config = client_module.Config(self.fake.base, excluded_projects="other, " + os.path.basename(self.cwd))
         client = client_module.ClaudeMemClient(config)
