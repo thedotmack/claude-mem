@@ -137,7 +137,7 @@ Platform Hook/Extension
     User settings CRUD
   </Card>
   <Card title="FormattingService" icon="code">
-    Result formatting (index vs full)
+    Formats search results as text
   </Card>
   <Card title="TimelineService" icon="clock">
     Unified timeline generation
@@ -402,7 +402,7 @@ a session can be parked with or without buffered messages.
 #### Unified Search
 
 ```http
-GET /api/search?query=authentication&type=observations&format=index&limit=20
+GET /api/search?query=authentication&type=observations&format=json&limit=20
 ```
 
 <ParamField query="query" type="string">
@@ -414,7 +414,7 @@ GET /api/search?query=authentication&type=observations&format=index&limit=20
 </ParamField>
 
 <ParamField query="format" type="string" default="index">
-  "index" | "full"
+  "index" | "json"
 </ParamField>
 
 <ParamField query="limit" type="number" default={20}>
@@ -436,7 +436,7 @@ GET /api/search?query=authentication&type=observations&format=index&limit=20
 </ParamField>
 
 <ParamField query="obs_type" type="string">
-  Filter by observation type (discovery, decision, bugfix, feature, refactor)
+  Filter by observation type (discovery, decision, bugfix, feature, refactor, change)
 </ParamField>
 
 <ParamField query="concepts" type="string">
@@ -459,14 +459,16 @@ GET /api/search?query=authentication&type=observations&format=index&limit=20
 {
   "observations": [...],
   "sessions": [...],
-  "prompts": [...]
+  "prompts": [...],
+  "totalResults": 12,
+  "query": "authentication"
 }
 ```
 
 <Info>
 **Format Options:**
-- `index`: Minimal fields for list display (id, title, preview)
-- `full`: Complete entity with all fields
+- `index`: A Markdown table for the agent to read, as `{ "content": [{ "type": "text", "text": "..." }] }`
+- `json`: The rows themselves, see [Search Results](#search-results)
 </Info>
 
 #### Unified Timeline
@@ -491,12 +493,12 @@ GET /api/timeline?anchor=123&depth_before=10&depth_after=10&project=my-project
   Filter by project
 </ParamField>
 
+The reply is a Markdown table for the agent to read:
+
 ```json Response
-[
-  { "type": "observation", "id": 120, "created_at_epoch": ..., ... },
-  { "type": "session", "id": 5, "created_at_epoch": ..., ... },
-  { "type": "observation", "id": 123, "created_at_epoch": ..., ... }
-]
+{
+  "content": [{ "type": "text", "text": "# Timeline around anchor: 123\n..." }]
+}
 ```
 
 #### Search by File Path
@@ -513,8 +515,7 @@ GET /api/context/recent?project=my-project&limit=3
 
 ```json Response
 {
-  "summaries": [...],
-  "observations": [...]
+  "content": [{ "type": "text", "text": "# Recent Session Context\n..." }]
 }
 ```
 
@@ -616,14 +617,13 @@ GET /stream
 <Info>
 **Server-Sent Events stream**
 
-Event Types:
-- `processing_status`: { type, isProcessing, queueDepth }
-- `session_started`: { type, sessionDbId, project }
-- `observation_queued`: { type, sessionDbId }
-- `summarize_queued`: { type }
-- `observation_created`: { type, observation }
-- `summary_created`: { type, summary }
-- `new_prompt`: { type, id, claude_session_id, project, prompt_number, prompt_text, created_at_epoch }
+Main event types:
+- `processing_status`: `{ type, isProcessing, queueDepth }`
+- `session_started`: `{ type, sessionDbId, project }`
+- `observation_queued`: `{ type, sessionDbId }`
+- `new_observation`: `{ type, observation }`
+- `new_summary`: `{ type, summary }`
+- `new_prompt`: `{ type, prompt: { id, content_session_id, project, platform_source, prompt_number, prompt_text, created_at_epoch } }`
 </Info>
 
 ## Data Models
@@ -631,51 +631,54 @@ Event Types:
 ### Active Session (In-Memory)
 
 ```typescript
-interface ActiveSession {
+interface ActiveSession {                // Main fields
   sessionDbId: number;                  // Database ID (numeric)
-  claudeSessionId: string;              // Claude session identifier (string)
-  sdkSessionId: string | null;          // SDK session ID
+  contentSessionId: string;             // Host session ID (string)
+  memorySessionId: string | null;       // Observer session ID, null until its first run
   project: string;                      // Project name
+  platformSource: string;               // Host, 'claude' by default
   userPrompt: string;                   // Current user prompt text
-  pendingMessages: PendingMessage[];    // Queue of pending operations
   abortController: AbortController;     // For cancellation
-  generatorPromise: Promise<void> | null; // SDK agent promise
+  generatorPromise: Promise<void> | null; // Observer agent promise
   lastPromptNumber: number;             // Last processed prompt number
   startTime: number;                    // Session start timestamp
   cumulativeInputTokens: number;        // Total input tokens
   cumulativeOutputTokens: number;       // Total output tokens
 }
 
-interface PendingMessage {
+interface PendingMessage {               // Main fields
   type: 'observation' | 'summarize';
   tool_name?: string;
   tool_input?: any;
   tool_response?: any;
   prompt_number?: number;
   cwd?: string;
-  last_user_message?: string;
   last_assistant_message?: string;
 }
 ```
 
 ### Database Entities
 
+The main fields of a row, as `GET /api/observation/:id`, `/api/session/:id` and `/api/prompt/:id` return it.
+
 <Tabs>
   <Tab title="Observation">
     ```typescript
     interface ObservationRow {
       id: number;
-      sdk_session_id: string;
-      title: string;
-      subtitle?: string;
-      summary: string;
-      facts: string;           // JSON array of fact strings
-      concepts: string;        // JSON array of concept strings
-      files_touched: string;   // JSON array of file paths
-      obs_type: string;        // discovery, decision, bugfix, feature, refactor
+      memory_session_id: string;
       project: string;
+      type: string;                  // discovery, decision, bugfix, feature, refactor, change
+      title: string | null;
+      subtitle: string | null;
+      narrative: string | null;
+      facts: string | null;          // JSON array of fact strings
+      concepts: string | null;       // JSON array of concept strings
+      files_read: string | null;     // JSON array of file paths
+      files_modified: string | null; // JSON array of file paths
+      prompt_number: number | null;
+      created_at: string;
       created_at_epoch: number;
-      prompt_number: number;
     }
     ```
   </Tab>
@@ -683,12 +686,18 @@ interface PendingMessage {
     ```typescript
     interface SessionSummaryRow {
       id: number;
-      sdk_session_id: string;
-      summary_text: string;
-      facts: string;           // JSON array
-      concepts: string;        // JSON array
-      files_touched: string;   // JSON array
+      memory_session_id: string;
       project: string;
+      request: string | null;
+      investigated: string | null;
+      learned: string | null;
+      completed: string | null;
+      next_steps: string | null;
+      notes: string | null;
+      files_read: string | null;     // JSON array of file paths
+      files_edited: string | null;   // JSON array of file paths
+      prompt_number: number | null;
+      created_at: string;
       created_at_epoch: number;
     }
     ```
@@ -697,11 +706,12 @@ interface PendingMessage {
     ```typescript
     interface UserPromptRow {
       id: number;
-      claude_session_id: string;
-      sdk_session_id: string;
+      content_session_id: string;
+      memory_session_id: string | null;
       project: string;
       prompt_number: number;
       prompt_text: string;
+      created_at: string;
       created_at_epoch: number;
     }
     ```
@@ -710,52 +720,15 @@ interface PendingMessage {
 
 ### Search Results
 
-```typescript
-interface ObservationSearchResult {
-  id: number;
-  title: string;
-  subtitle?: string;
-  summary: string;
-  facts: string[];         // Parsed from JSON
-  concepts: string[];      // Parsed from JSON
-  files_touched: string[]; // Parsed from JSON
-  obs_type: string;
-  project: string;
-  created_at_epoch: number;
-  prompt_number: number;
-  rank?: number;           // FTS5 rank score
-}
-
-interface SessionSummarySearchResult {
-  id: number;
-  summary_text: string;
-  facts: string[];
-  concepts: string[];
-  files_touched: string[];
-  project: string;
-  created_at_epoch: number;
-  rank?: number;
-}
-
-interface UserPromptSearchResult {
-  id: number;
-  claude_session_id: string;
-  project: string;
-  prompt_number: number;
-  prompt_text: string;
-  created_at_epoch: number;
-  rank?: number;
-}
-```
-
-### Timeline Item
+`GET /api/search?format=json` returns rows with the same fields. The JSON fields are still strings:
 
 ```typescript
-interface TimelineItem {
-  type: 'observation' | 'session' | 'prompt';
-  id: number;
-  created_at_epoch: number;
-  // Entity-specific fields based on type
+interface SearchReply {
+  observations: ObservationRow[];
+  sessions: SessionSummaryRow[];
+  prompts: UserPromptRow[];
+  totalResults: number;
+  query: string;
 }
 ```
 
@@ -893,7 +866,7 @@ const participant = vscode.chat.createChatParticipant('claude-mem', async (reque
   stream.markdown(`Searching memory for: ${request.prompt}\n\n`);
 
   const response = await fetch(
-    `${WORKER_BASE_URL}/api/search?query=${encodeURIComponent(request.prompt)}&format=index&limit=5`
+    `${WORKER_BASE_URL}/api/search?query=${encodeURIComponent(request.prompt)}&format=json&limit=5`
   );
 
   const results = await response.json();
@@ -1188,7 +1161,7 @@ describe('WorkerClient', () => {
 
   it('should search observations', async () => {
     const client = new WorkerClient();
-    const results = await client.search({ query: 'test', limit: 5 });
+    const results = await client.search({ query: 'test', format: 'json', limit: 5 });
     expect(results).toHaveProperty('observations');
   });
 });
@@ -1366,7 +1339,7 @@ export class WorkerClient {
   async search(params: {
     query?: string;
     type?: 'observations' | 'sessions' | 'prompts';
-    format?: 'index' | 'full';
+    format?: 'index' | 'json';
     limit?: number;
     project?: string;
   }): Promise<any> {
@@ -1448,7 +1421,7 @@ export function registerSearchTool(context: vscode.ExtensionContext) {
         const results = await client.search({
           query,
           type,
-          format: 'index',
+          format: 'json',
           limit
         });
 
@@ -1459,9 +1432,10 @@ export function registerSearchTool(context: vscode.ExtensionContext) {
           formatted += '## Observations\n\n';
           for (const obs of results.observations) {
             formatted += `- **${obs.title}** (${obs.project})\n`;
-            formatted += `  ${obs.summary}\n`;
-            if (obs.concepts?.length > 0) {
-              formatted += `  Concepts: ${obs.concepts.join(', ')}\n`;
+            formatted += `  ${obs.narrative ?? ''}\n`;
+            const concepts = JSON.parse(obs.concepts ?? '[]');
+            if (concepts.length > 0) {
+              formatted += `  Concepts: ${concepts.join(', ')}\n`;
             }
             formatted += '\n';
           }
@@ -1496,12 +1470,12 @@ export function registerSearchTool(context: vscode.ExtensionContext) {
 <Warning>
 ### JSON String Fields
 
-Fields like `facts`, `concepts`, and `files_touched` are stored as JSON strings and require parsing:
+Fields like `facts`, `concepts`, `files_read` and `files_modified` are stored as JSON strings and require parsing:
 
 ```typescript
 const observation = await client.getObservationById(123);
-const facts = JSON.parse(observation.facts); // string[] array
-const concepts = JSON.parse(observation.concepts); // string[] array
+const facts = JSON.parse(observation.facts ?? '[]'); // string[] array
+const concepts = JSON.parse(observation.concepts ?? '[]'); // string[] array
 ```
 </Warning>
 
