@@ -406,10 +406,10 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (parameter_list) @c_nonfunction_scope
 (init_declarator) @c_nonfunction_scope
 (type_definition type: (_) @aliased_type declarator: (type_identifier) @name) @tdef
-(class_specifier name: [(type_identifier) (template_type)] @name body: (field_declaration_list)) @cls
-(struct_specifier name: [(type_identifier) (template_type)] @name body: (field_declaration_list)) @struct_def
-(union_specifier name: (type_identifier) @name body: (field_declaration_list)) @struct_def
-(enum_specifier name: (type_identifier) @name body: (enumerator_list)) @enm
+(class_specifier name: [(type_identifier) (template_type) (qualified_identifier)] @name body: (field_declaration_list)) @cls
+(struct_specifier name: [(type_identifier) (template_type) (qualified_identifier)] @name body: (field_declaration_list)) @struct_def
+(union_specifier name: [(type_identifier) (qualified_identifier)] @name body: (field_declaration_list)) @struct_def
+(enum_specifier name: [(type_identifier) (qualified_identifier)] @name body: (enumerator_list)) @enm
 (namespace_definition name: (_) @name) @namespace_def
 (preproc_function_def name: (identifier) @name value: (_)? @signature_body) @macro_def @native_signature
 (preproc_include) @imp
