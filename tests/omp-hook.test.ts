@@ -526,6 +526,7 @@ describe('OMP Claude Mem hook', () => {
   // reply stays back. An enqueue time would drop the whole summary instead.
   for (const [label, laterInit, closingReply] of [
     ['a wholly private prompt', { body: { skipped: true, reason: 'private' } }, ''],
+    ['an internal notification', { body: { skipped: true, reason: 'internal_protocol' } }, ''],
     ['a prompt the worker failed to record', { status: 500 }, ''],
     ['a repeated prompt', { body: { skipped: true, reason: 'duplicate' } }, 'later reply'],
   ] as const) {

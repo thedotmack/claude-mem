@@ -663,15 +663,16 @@ function post(rt: RuntimeTarget, path: string, body: unknown): Promise<void> {
 /**
  * Record one user prompt for `target`. Every prompt posts init, so prompts 2+
  * are recorded too (the worker de-duplicates a repeated prompt; the server's
- * /v1/sessions/start is idempotent on externalSessionId). Each init waits for
- * the previous one, so overlapping prompts reach the runtime in order and
- * finalize, which waits for the chain's tail, covers all of them. A failed
+ * /v1/sessions/start is idempotent on externalSessionId). The worker files a
+ * tool result under the current prompt at ingest. Wait for the preceding init
+ * and its already dispatched tools before moving that pointer. A failed
  * init is counted by the breaker, and a later prompt simply tries again.
  */
 function sendPrompt(target: OmpSession, cwd: string | undefined, prompt: string): void {
   const telemetryPromptEpochMs = Date.now();
   if (cwd) target.cwd = cwd;
-  target.lastInit = (target.lastInit ?? Promise.resolve(true)).then(
+  // Snapshot both promises now. Later results wait on this init themselves.
+  target.lastInit = Promise.all([target.lastInit, target.observations]).then(
     () => recordPrompt(target, cwd, prompt, telemetryPromptEpochMs),
   );
 }
@@ -744,7 +745,10 @@ async function recordPrompt(
     if (cwd) body.cwd = cwd;
     const r = await postJson(rt, "/api/sessions/init", body);
     const reply = (await r.json()) as { skipped?: boolean; reason?: unknown } | null;
-    target.rulesAllowed = reply?.reason !== "private" && (!reply?.skipped || reply.reason === "duplicate");
+    // Only a duplicate refers to a recorded prompt. Other skips, including
+    // protocol-only notifications, must not contribute tools or a closing reply.
+    const recorded = reply?.reason !== "private" && (!reply?.skipped || reply.reason === "duplicate");
+    target.rulesAllowed = recorded;
     onOk();
     target.runtime = rt;
     // An excluded checkout is skipped before any session row exists.
@@ -752,9 +756,7 @@ async function recordPrompt(
       target.excluded = true;
       return false;
     }
-    // A wholly private prompt is not recorded here either: as in server mode,
-    // it anchors nothing, and its tool calls and closing reply stay back.
-    if (reply?.reason === "private") return false;
+    if (!recorded) return false;
     target.anchored = true;
     return true;
   } catch {
