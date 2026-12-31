@@ -34,6 +34,7 @@ import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
 import { MAX_STORED_PROMPT_CHARS } from '../../services/sqlite/prompt-storage.js';
 import { logger } from '../../utils/logger.js';
 import { ServerProcessingStatusEvents } from './ServerProcessingStatusEvents.js';
+import { createCachedUpdateChecker, type CachedUpdateChecker } from '../../services/auto-update/manual-update-check.js';
 
 const VIEWER_HTML_CANDIDATE_PATHS: readonly string[] = (() => {
   const packageRoot = getPackageRoot();
@@ -309,6 +310,17 @@ export class ServerViewerRoutes implements RouteHandler {
     app.get('/api/backup/status', read, (_req: Request, res: Response) => {
       res.json({ configured: false });
     });
+
+    const versionChecker: CachedUpdateChecker = createCachedUpdateChecker();
+    app.get('/api/version/check', read, this.handle(async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const outcome = await versionChecker(req.query.force === 'true');
+      if (!outcome.ok) {
+        res.status(502).json({ error: outcome.error, currentVersion: outcome.currentVersion });
+        return;
+      }
+      res.json(outcome.result);
+    }));
 
     // The log is server-wide, so a tenant key gets neither its content nor a
     // way to clear it. Answered after auth so the 401 contract matches the

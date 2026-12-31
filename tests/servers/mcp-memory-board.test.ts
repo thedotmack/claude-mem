@@ -40,6 +40,9 @@ interface StubWorkerState {
   failObservations: boolean;
   failSave: boolean;
   failDelete: boolean;
+  failVersionCheck: boolean;
+  latestPromotedVersion: string;
+  versionCheckQueries: Array<Record<string, unknown>>;
   statsHits: number;
   projectsHits: number;
   observationQueries: Array<Record<string, unknown>>;
@@ -66,6 +69,9 @@ async function withBoardServer(
     failObservations: false,
     failSave: false,
     failDelete: false,
+    failVersionCheck: false,
+    latestPromotedVersion: '18.4.0',
+    versionCheckQueries: [],
     statsHits: 0,
     projectsHits: 0,
     observationQueries: [],
@@ -109,6 +115,24 @@ async function withBoardServer(
       return;
     }
     res.json({ success: true, snapshot: { name: 'claude-mem-20261231.db', bytes: 204800 } });
+  });
+  app.get('/api/version/check', (req, res) => {
+    workerState.versionCheckQueries.push(req.query as Record<string, unknown>);
+    if (workerState.failVersionCheck) {
+      res.status(502).json({ error: 'promoted release unreachable', currentVersion: '18.4.0' });
+      return;
+    }
+    const latest = workerState.latestPromotedVersion;
+    const updateAvailable = latest !== '18.4.0';
+    res.json({
+      status: updateAvailable ? 'update-available' : 'up-to-date',
+      currentVersion: '18.4.0',
+      latestVersion: latest,
+      updateAvailable,
+      checkedAt: '2027-01-01T00:00:00.000Z',
+      releaseUrl: `https://github.com/thedotmack/claude-mem/releases/tag/v${latest}`,
+      updateCommand: 'npx claude-mem update',
+    });
   });
   app.get('/api/observations', (req, res) => {
     workerState.observationQueries.push(req.query as Record<string, unknown>);
@@ -526,7 +550,13 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
           'narrative',
         ]);
 
-        for (const appTool of ['app_fetch_dashboard', 'app_add_memory', 'app_delete_memory', 'app_trigger_backup']) {
+        for (const appTool of [
+          'app_fetch_dashboard',
+          'app_add_memory',
+          'app_delete_memory',
+          'app_trigger_backup',
+          'app_check_update',
+        ]) {
           expect(byName.get(appTool)?._meta?.ui?.visibility).toEqual(['app']);
         }
 
@@ -754,6 +784,49 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
         expect(backupOn.isError).toBeFalsy();
         expect(backupOn.structuredContent.ok).toBe(true);
         expect(backupOn.structuredContent.snapshot?.name).toBe('claude-mem-20261231.db');
+
+        // Update check (up-to-date, update-available with force, and failure with isError: true)
+        const updateUpToDate = (await client.callTool({ name: 'app_check_update', arguments: {} })) as {
+          isError?: boolean;
+          structuredContent: Record<string, any>;
+        };
+        expect(updateUpToDate.isError).toBeFalsy();
+        expect(updateUpToDate.structuredContent).toMatchObject({
+          ok: true,
+          status: 'up-to-date',
+          currentVersion: '18.4.0',
+          latestVersion: '18.4.0',
+          updateAvailable: false,
+        });
+
+        workerState.latestPromotedVersion = '18.5.0';
+        const updateAvailable = (await client.callTool({
+          name: 'app_check_update',
+          arguments: { force: true },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(updateAvailable.isError).toBeFalsy();
+        expect(workerState.versionCheckQueries[1]).toEqual({ force: 'true' });
+        expect(updateAvailable.structuredContent).toMatchObject({
+          ok: true,
+          status: 'update-available',
+          currentVersion: '18.4.0',
+          latestVersion: '18.5.0',
+          updateAvailable: true,
+          updateCommand: 'npx claude-mem update',
+        });
+
+        workerState.failVersionCheck = true;
+        const updateFail = (await client.callTool({ name: 'app_check_update', arguments: {} })) as {
+          isError?: boolean;
+          structuredContent: Record<string, any>;
+        };
+        expect(updateFail.isError).toBe(true);
+        expect(updateFail.structuredContent).toMatchObject({
+          ok: false,
+          currentVersion: '18.4.0',
+          error: 'promoted release unreachable',
+        });
+        workerState.failVersionCheck = false;
       },
     );
   }, 30_000);

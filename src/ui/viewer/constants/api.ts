@@ -7,6 +7,7 @@ export const API_ENDPOINTS = {
   SETTINGS_METADATA: '/api/settings/metadata',
   SESSIONS: '/api/sessions',
   BACKUP_STATUS: '/api/backup/status',
+  VERSION_CHECK: '/api/version/check',
   REPO_INDEX_STATE: '/api/repo-index/state',
   REPO_INDEX_RECENT_REPOS: '/api/repo-index/recent-repos',
   REPO_INDEX_ENROLL: '/api/repo-index/enroll',

@@ -1773,16 +1773,24 @@ export async function fetchJsonWithTimeout(url: string, timeoutMs: number): Prom
   return { ok: true, status: response.status, body: JSON.parse(text) as unknown };
 }
 
-type PromotedReleaseRead =
+export type PromotedReleaseRead =
   | { kind: 'promoted'; promotedVersion: string }
   | { kind: 'unknown-schema'; schemaVersion: unknown; message: string }
   | { kind: 'failed'; message: string; transient: boolean };
 
-async function readPromotedRelease(deps: AutoUpdateCheckDeps, settings: AutoUpdateSettings): Promise<PromotedReleaseRead> {
-  const url = resolvePromotedReleaseUrl(settings.CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL);
+/**
+ * Fetch and validate the owner's promoted-release JSON document.
+ * Shared by the background auto-updater and on-demand version checks so both
+ * enforce the same schemaVersion, exact X.Y.Z pattern, timeout, and size cap.
+ */
+export async function readPromotedReleaseFromUrl(
+  configuredUrl: unknown,
+  fetchJson: (url: string, timeoutMs: number) => Promise<FetchJsonResult> = fetchJsonWithTimeout,
+): Promise<PromotedReleaseRead> {
+  const url = resolvePromotedReleaseUrl(configuredUrl);
   let response: FetchJsonResult;
   try {
-    response = await deps.fetchJson(url, AUTO_UPDATE_FETCH_TIMEOUT_MS);
+    response = await fetchJson(url, AUTO_UPDATE_FETCH_TIMEOUT_MS);
   } catch (error: unknown) {
     return { kind: 'failed', message: `${url}: ${errorMessageOf(error)}`, transient: isTransientNetworkFailure(error) };
   }
@@ -1809,6 +1817,10 @@ async function readPromotedRelease(deps: AutoUpdateCheckDeps, settings: AutoUpda
     return { kind: 'failed', message: `${url}: promotedVersion ${JSON.stringify(promotedVersion)} is not an exact X.Y.Z version`, transient: false };
   }
   return { kind: 'promoted', promotedVersion };
+}
+
+async function readPromotedRelease(deps: AutoUpdateCheckDeps, settings: AutoUpdateSettings): Promise<PromotedReleaseRead> {
+  return readPromotedReleaseFromUrl(settings.CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL, deps.fetchJson);
 }
 
 export type NpmPublicationRead =

@@ -1,3 +1,5 @@
+import type { UpdateCheckResult } from '../update-check-contract.js';
+
 export type MemoryBoardSection = 'all' | 'observations' | 'summaries' | 'sessions';
 
 export interface MemoryBoardWorkerStatus {
@@ -121,3 +123,7 @@ export interface MemoryBoardBackupResult {
   };
   error?: string;
 }
+
+export type MemoryBoardUpdateCheckResult =
+  | ({ ok: true } & UpdateCheckResult)
+  | { ok: false; currentVersion?: string; error: string };

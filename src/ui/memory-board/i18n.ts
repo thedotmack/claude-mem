@@ -7,6 +7,9 @@ export interface BoardStrings {
   subtitle: (dbSize: string | null, port: number) => string;
   btnAddMemory: string;
   btnBackup: string;
+  btnCheckUpdate: string;
+  checkingUpdate: string;
+  btnFeedback: string;
   btnWebViewer: string;
   btnRefresh: string;
   btnSearch: string;
@@ -15,6 +18,14 @@ export interface BoardStrings {
   loadingMore: string;
   loadMoreFailed: (msg: string) => string;
   showingCount: (shown: number, total: number | null) => string;
+  updateUpToDate: (version: string) => string;
+  updateAvailable: (current: string, latest: string) => string;
+  updateCheckFailed: (msg: string) => string;
+  btnCopyCommand: string;
+  copiedCommandToast: string;
+  copyCommandFallback: (cmd: string) => string;
+  btnReleaseNotes: string;
+  btnDismiss: string;
   statObservations: string;
   statSummaries: string;
   statSessions: string;
@@ -90,6 +101,9 @@ const EN_STRINGS: BoardStrings = {
     dbSize ? `Local Worker :${port} · Database ${dbSize}` : `Local Worker :${port}`,
   btnAddMemory: '+ Add Memory',
   btnBackup: 'Backup',
+  btnCheckUpdate: 'Check Updates',
+  checkingUpdate: 'Checking…',
+  btnFeedback: 'Feedback ↗',
   btnWebViewer: 'Web Viewer ↗',
   btnRefresh: 'Refresh',
   btnSearch: 'Search',
@@ -99,6 +113,14 @@ const EN_STRINGS: BoardStrings = {
   loadMoreFailed: (msg) => `Failed to load more: ${msg}`,
   showingCount: (shown, total) =>
     total !== null ? `Showing ${shown} of ${total}` : `Showing ${shown}`,
+  updateUpToDate: (version) => `Up to date — running the latest promoted release (v${version}).`,
+  updateAvailable: (current, latest) => `Update available: v${current} → v${latest}`,
+  updateCheckFailed: (msg) => `Update check failed: ${msg}`,
+  btnCopyCommand: 'Copy command',
+  copiedCommandToast: 'Copied update command to clipboard',
+  copyCommandFallback: (cmd) => `Run in terminal: ${cmd}`,
+  btnReleaseNotes: 'Release notes ↗',
+  btnDismiss: 'Dismiss',
   statObservations: 'Memories',
   statSummaries: 'Summaries',
   statSessions: 'Sessions',
@@ -191,6 +213,9 @@ const ZH_STRINGS: BoardStrings = {
     dbSize ? `本地服务 :${port} · 数据库 ${dbSize}` : `本地服务 :${port}`,
   btnAddMemory: '+ 新增记忆',
   btnBackup: '快照备份',
+  btnCheckUpdate: '检查更新',
+  checkingUpdate: '检查中…',
+  btnFeedback: '反馈 ↗',
   btnWebViewer: '原版网页 ↗',
   btnRefresh: '刷新',
   btnSearch: '搜索',
@@ -200,6 +225,14 @@ const ZH_STRINGS: BoardStrings = {
   loadMoreFailed: (msg) => `加载更多失败：${msg}`,
   showingCount: (shown, total) =>
     total !== null ? `已显示 ${shown} / ${total} 条` : `已显示 ${shown} 条`,
+  updateUpToDate: (version) => `已是最新版本（当前 v${version}）。`,
+  updateAvailable: (current, latest) => `发现新版本：v${current} → v${latest}`,
+  updateCheckFailed: (msg) => `检查更新失败：${msg}`,
+  btnCopyCommand: '复制命令',
+  copiedCommandToast: '已复制更新命令到剪贴板',
+  copyCommandFallback: (cmd) => `请在终端运行：${cmd}`,
+  btnReleaseNotes: '更新日志 ↗',
+  btnDismiss: '关闭',
   statObservations: '记忆条目',
   statSummaries: '会话总结',
   statSessions: '已记录会话',
