@@ -652,6 +652,40 @@ describe('parseAgentXml — concept keyword emitted as the type (#3606)', () => 
     expect(result[0].concepts).toEqual(['pattern']);
   });
 
+  // Injection matches types and concepts exactly, so capitals hid the note.
+  it('stores a capitalized type and concepts under the ids the mode declares', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha', 'how-it-works']);
+    const result = expectObservation(`<observation>
+      <type>Bugfix</type>
+      <title>Session token refresh</title>
+      <concepts>
+        <concept>Gotcha</concept>
+        <concept>How-It-Works: the refresh runs first</concept>
+        <concept>BUGFIX</concept>
+        <concept>Team Term</concept>
+      </concepts>
+    </observation>
+    <observation><type>GOTCHA</type><title>Inline comments</title></observation>`);
+
+    expect(result[0].type).toBe('bugfix');
+    expect(result[0].concepts).toEqual(['gotcha', 'how-it-works', 'Team Term']);
+    expect(result[1].type).toBe('discovery');
+    expect(result[1].concepts).toEqual(['gotcha']);
+  });
+
+  it('keeps the capitals a mode declares and those of an undeclared type', () => {
+    useMode(['Decision', 'discovery'], ['Risk']);
+    const result = expectObservation(`<observation>
+      <type>decision</type><title>Declared with a capital</title>
+      <concepts><concept>risk</concept></concepts>
+    </observation>
+    <observation><type>Sample-Gate</type><title>Undeclared</title></observation>`);
+
+    expect(result[0].type).toBe('Decision');
+    expect(result[0].concepts).toEqual(['Risk']);
+    expect(result[1].type).toBe('Sample-Gate');
+  });
+
   it('leaves a non-concept unknown type as emitted', () => {
     useMode(['bugfix', 'discovery'], ['gotcha']);
     const result = expectObservation(`<observation>

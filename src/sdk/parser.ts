@@ -262,6 +262,12 @@ export function parseAgentXml(
   return { valid: true, observations: [], summary };
 }
 
+/** The mode's own spelling of a keyword the model capitalized; anything undeclared stays as emitted. */
+function declaredSpelling(value: string, declared: string[]): string {
+  if (declared.includes(value)) return value;
+  return declared.find(id => id.toLowerCase() === value.toLowerCase()) ?? value;
+}
+
 function parseObservationBlocks(
   text: string,
   correlationId?: string | number,
@@ -277,7 +283,7 @@ function parseObservationBlocks(
   while ((match = observationRegex.exec(markup)) !== null) {
     const obsContent = originalElementBody(text, match);
 
-    const type = extractTypeField(obsContent);
+    const emittedType = extractTypeField(obsContent);
     const title = unwrapEchoedFieldLabel(extractField(obsContent, 'title'), 'title', true);
     const subtitle = unwrapEchoedFieldLabel(extractField(obsContent, 'subtitle'), 'subtitle', false);
     const narrative = unwrapEchoedFieldLabel(extractField(obsContent, 'narrative'), 'narrative', false);
@@ -291,6 +297,10 @@ function parseObservationBlocks(
     const validTypes = options.observationTypes
       ? [...options.observationTypes]
       : activeMode!.observation_types.map(t => t.id);
+    const conceptIds = activeMode?.observation_concepts?.map(c => c.id) ?? [];
+    // Context injection matches types and concepts exactly, so `Bugfix` or
+    // `Gotcha` would be saved but never injected.
+    const type = emittedType && declaredSpelling(emittedType, [...validTypes, ...conceptIds]);
     const fallbackType = validTypes[0];
     let finalType = fallbackType;
     // #3606: a type that is one of the mode's concept keywords (`gotcha`,
@@ -301,7 +311,6 @@ function parseObservationBlocks(
     if (type) {
       finalType = type;
       if (!validTypes.includes(type)) {
-        const conceptIds = activeMode?.observation_concepts?.map(c => c.id) ?? [];
         if (conceptIds.includes(type) && validTypes.includes('discovery')) {
           finalType = 'discovery';
           conceptFromType = type;
@@ -320,7 +329,8 @@ function parseObservationBlocks(
     const cleanedConcepts = concepts
       .map(c => {
         const colonIndex = c.indexOf(':');
-        return (colonIndex === -1 ? c : c.slice(0, colonIndex)).trim();
+        const concept = (colonIndex === -1 ? c : c.slice(0, colonIndex)).trim();
+        return declaredSpelling(concept, [finalType, ...conceptIds]);
       })
       .filter(c => c !== '' && c !== finalType);
     let finalTitle = title;
