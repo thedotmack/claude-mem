@@ -816,7 +816,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     return baseProjectName;
   }
 
-  type TrackedSession = { canonicalKey: string; contentSessionId: string; aliases: Set<string> };
+  type TrackedSession = { canonicalKey: string; contentSessionId: string; aliases: Set<string>; workspaceDir?: string };
   const sessionsByKey = new Map<string, TrackedSession>();
   const sessionsByAlias = new Map<string, TrackedSession>();
   type RecentPromptInit = { contentSessionId: string; project: string; prompt: string; nativePromptId?: string; timestamp: number };
@@ -861,6 +861,8 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       aliases: new Set<string>(),
     };
     if (sessionKey && !session) sessionsByKey.set(sessionKey, current);
+    // after_tool_call carries no workspaceDir, so keep the one the prompt hooks report.
+    if (ctx.workspaceDir) current.workspaceDir = ctx.workspaceDir;
     for (const alias of aliases) {
       const previous = sessionsByAlias.get(alias);
       if (previous === current) continue;
@@ -943,7 +945,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
   // reach the prompt hook. A native prompt ID lets the worker recognize a
   // rebuilt or retried request as the prompt it already recorded.
   async function initSessionOnce(ctx: EventContext, promptText: string, via: string, nativePromptId?: string): Promise<void> {
-    const { contentSessionId } = rememberSessionContext(ctx);
+    const { contentSessionId, workspaceDir } = rememberSessionContext(ctx);
     const projectName = getProjectName(ctx);
 
     if (shouldSkipDuplicatePromptInit(contentSessionId, projectName, promptText, nativePromptId)) {
@@ -955,6 +957,8 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       contentSessionId,
       project: projectName,
       prompt: promptText,
+      // The worker checks CLAUDE_MEM_EXCLUDED_PROJECTS against the workspace.
+      ...(workspaceDir ? { cwd: workspaceDir } : {}),
       platformSource: PLATFORM_SOURCE,
       ...(nativePromptId ? { nativePromptId } : {}),
     }, api.logger);
@@ -1027,7 +1031,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
 
     if (toolName.startsWith("memory_")) return;
 
-    const { canonicalKey, contentSessionId } = rememberSessionContext(ctx);
+    const { canonicalKey, contentSessionId, workspaceDir } = rememberSessionContext(ctx);
 
     const failed = (typeof event.error === "string" && event.error.length > 0)
       || (event.result !== null && typeof event.result === "object"
@@ -1054,10 +1058,9 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       toolResponseText = toolResponseText.slice(0, MAX_TOOL_RESPONSE_LENGTH);
     }
 
-    // Fall back to the process cwd when the event carries no workspaceDir, so a
+    // Fall back to the process cwd when no hook reported a workspaceDir, so a
     // missing ctx field never silently drops a captured observation.
-    const workspaceDir = ctx.workspaceDir || process.cwd();
-    if (!ctx.workspaceDir) {
+    if (!workspaceDir) {
       api.logger.info(`[claude-mem] after_tool_call missing workspaceDir; using process.cwd(): session=${canonicalKey} tool=${toolName}`);
     }
 
@@ -1075,13 +1078,13 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       tool_response: failed ? { is_error: true, error: toolResponseText } : toolResponseText,
       // The worker needs the native ID to retain and link the raw tool receipt.
       ...(typeof event.toolCallId === "string" && event.toolCallId ? { tool_use_id: event.toolCallId } : {}),
-      cwd: workspaceDir,
+      cwd: workspaceDir || process.cwd(),
       platformSource: PLATFORM_SOURCE,
     }, api.logger);
   });
 
   api.on("agent_end", async (event, ctx) => {
-    const { contentSessionId } = rememberSessionContext(ctx);
+    const { contentSessionId, workspaceDir } = rememberSessionContext(ctx);
 
     let lastAssistantMessage = "";
     if (Array.isArray(event.messages)) {
@@ -1106,6 +1109,7 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     await workerPost(workerPort, "/api/sessions/summarize", {
       contentSessionId,
       last_assistant_message: lastAssistantMessage,
+      ...(workspaceDir ? { cwd: workspaceDir } : {}),
       platformSource: PLATFORM_SOURCE,
       // Without a time a private turn's reply is filed under the last public prompt.
       enqueuedAtEpochMs: Date.now(),
