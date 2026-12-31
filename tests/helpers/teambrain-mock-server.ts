@@ -216,6 +216,19 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
         state.syncConfigured = state.syncConfiguredAfterRestart;
         return json({ status: 'restarting' });
       }
+      if (route === 'POST /api/sync/setup/verify') {
+        const expected = (body as { expectedAccount?: unknown } | null)?.expectedAccount;
+        const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if (typeof expected !== 'string' || !uuidPattern.test(expected)) {
+          return json({ error: 'The approved Cloud Sync account ID is required.' }, 400);
+        }
+        if (state.syncStatus) return reply(state.syncStatus, {});
+        if (!state.syncConfigured) return json({ configured: false });
+        if (expected !== state.expectedUserId) {
+          return json({ error: 'The active connection does not match this account.' }, 409);
+        }
+        return json({ configured: true, hub: { reachable: true } });
+      }
       if (route === 'GET /api/sync/status') {
         if (state.syncStatus) return reply(state.syncStatus, {});
         return json(state.syncConfigured

@@ -35,6 +35,7 @@ ${styleText('bold', 'claude-mem')} v${version} — your coding agent remembers b
 ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem')}                     Interactive install
   ${styleText('cyan', 'npx claude-mem install')}              Interactive install (also puts the claude-mem hook launcher on PATH)
+  ${styleText('cyan', 'npx claude-mem install --teambrain [invite-link]')}   Install with included Cloud Sync and team folders (--no-share to skip sharing)
   ${styleText('cyan', 'npx claude-mem repo-index setup')}     Choose workspace folders for the local repository index
   Installing for a user who is available? Run npx claude-mem install --setup browser and keep it running.
   User unavailable? Use --setup defer to leave their choices for the first visit to the web GUI.
@@ -150,6 +151,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
       'server-url': { type: 'string' },
       'dsh-profile': { type: 'string' },
       ref: { type: 'string' },
+      'no-share': { type: 'boolean' },
       'no-auto-start': { type: 'boolean' },
       'disable-auto-memory': { type: 'boolean' },
     },
@@ -196,6 +198,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     // explicit product choices; install.ts only defaults when this is unset.
     providerSource: resolvedProvider ? 'flag' : undefined,
     model: flag('model'),
+    noShare: values['no-share'] === true,
     noAutoStart: values['no-auto-start'] === true,
     disableAutoMemory: values['disable-auto-memory'] === true,
     runtime: runtime as InstallOptions['runtime'],
@@ -299,6 +302,11 @@ async function runCommand(): Promise<void> {
     }
     case '':
     case 'install': {
+      if (args.includes('--teambrain')) {
+        const { runTeamInstall } = await import('./commands/teambrain-install.js');
+        process.exitCode = await runTeamInstall(firstArg === 'install' ? args.slice(1) : args);
+        break;
+      }
       const { runInstallCommand } = await import('./commands/install.js');
       await runInstallCommand(parseInstallOptions(args));
       break;
