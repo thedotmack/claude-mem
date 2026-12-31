@@ -411,10 +411,13 @@ const sessionInit = {
     logger.debug('HOOK', 'session-init: Calling /api/sessions/init', { contentSessionId: sessionId, project });
     // A retry has the same turn and body. Steering can submit a different
     // body in one turn, and separate turns may repeat exactly the same text.
-    const nativePromptId = platformSource === 'codex' && input.turnId && /^[\w-]{1,128}$/.test(input.turnId)
-      ? 'codex-turn:' + input.turnId + ':' +
-        createHash('sha256').update(input.turnId).update('\0').update(prompt).digest('hex')
-      : undefined;
+    let nativePromptId: string | undefined;
+    if (platformSource === 'codex' && input.turnId && /^[\w-]{1,128}$/.test(input.turnId)) {
+      nativePromptId = 'codex-turn:' + input.turnId + ':' +
+        createHash('sha256').update(input.turnId).update('\0').update(prompt).digest('hex');
+    } else if (requireRecordedPrompt && platformSource === 'dsh' && input.turnId && /^\d{1,16}$/.test(input.turnId)) {
+      nativePromptId = 'dsh-message:' + input.turnId;
+    }
     const initTimeoutMs = remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs);
     if (initTimeoutMs < SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) {
       logger.warn('HOOK', 'session-init: skipping the worker call because the prompt budget is spent', {
