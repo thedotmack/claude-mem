@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Join a TeamBrain with one command
+
+- **`npx claude-mem@latest install --teambrain '<invite-link>'` takes a computer from nothing to a working TeamBrain seat.** You approve it once in the browser. It installs Claude-Mem, connects the Cloud Sync that comes with the seat and sets up the team's own folders. (#8550)
+- Your memory provider stays as it is. Only the team's folders are shared, and nothing you made before is copied to the team. Add `--no-share` to skip sharing. [How it works](https://docs.claude-mem.ai/usage/teambrain)
+- If a seat arrives during an ordinary install, Claude-Mem asks before it shares anything.
+
+### Switching accounts keeps earlier work where it was
+
+- **After you leave a TeamBrain seat and sign in with a different account, records from before stay on your computer.** The ordinary install and `sync connect` now do this too. (#8592)
+
+### Installs can be matched to a sign-in, only if you said yes
+
+- **If you opted in to linking your install ID to your cmem.ai account, sign-in now carries that random ID.** It's off by default, and turning telemetry off keeps it off. [What is collected](https://docs.claude-mem.ai/telemetry) (#8581)
+
 ## [18.4.0] - 2026-12-31
 
 ### Access requests in a group chat reach the right agent
