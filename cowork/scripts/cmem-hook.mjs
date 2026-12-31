@@ -479,7 +479,7 @@ function redactSecrets(s) {
 // claude-mem's documented privacy convention: <private>…</private> regions are
 // never stored. Same tag list as the local plugin's src/utils/tag-stripping.ts
 // (context/system tags are dropped too so injected blocks don't echo back in).
-const STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/g;
+const STRIP_TAGS_RE = /<(\/(?=[\w-]+\s*>))?(private|claude-mem-context|system_instruction|system-instruction|persisted-output|system-reminder)(?![\w-])[^>]*>/gi;
 const ESCAPED_PRIVATE_TAG_RE = /&lt;(\/(?=private\s*&gt;))?(private)(?![\w-])(?:\s*&gt;)?/gi;
 
 // Each closing tag ends the earliest region of its name still open, as in
@@ -917,7 +917,7 @@ function stripPrivate(s) {
 // prompt with every tag stripped. Used as the relevance query for injection.
 function promptQuery(prompt, cap = 500) {
   if (typeof prompt !== 'string' || !prompt) return '';
-  const body = stripPrivate(prompt).replace(/<(system-note|system-reminder|project-instructions|claude-mem-context)\b[^>]*>[\s\S]*?<\/\1>/g, ' ');
+  const body = stripPrivate(prompt).replace(/<(system-note|system-reminder|project-instructions|claude-mem-context)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
   const parts = [];
   for (const m of body.matchAll(/<(message|cited|note)\b([^>]*)>([\s\S]*?)<\/\1>/g)) {
     if (m[1] === 'message' && !/trigger="true"/.test(m[2])) continue;

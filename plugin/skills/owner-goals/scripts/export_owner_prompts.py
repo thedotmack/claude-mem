@@ -51,16 +51,16 @@ def strip_memory_tags(text):
             continue
         close = CLOSE_TAG.match(text, i)
         if close:
-            pending = opens.get(close.group(1))
+            pending = opens.get(close.group(1).lower())
             if pending and i >= pending[0][1]:
                 start, _ = pending.pop(0)
                 removed.append((start, close.end()))
             i = close.end()
             continue
         opener = OPEN_TAG_NAME.match(text, i)
-        if opener and opener.group(1) in MEMORY_TAG_NAMES:
+        if opener and opener.group(1).lower() in MEMORY_TAG_NAMES:
             greater = text.find(">", opener.end())
-            opens.setdefault(opener.group(1), []).append((i, len(text) if greater < 0 else greater))
+            opens.setdefault(opener.group(1).lower(), []).append((i, len(text) if greater < 0 else greater))
             i = opener.end()
             continue
         i += 1

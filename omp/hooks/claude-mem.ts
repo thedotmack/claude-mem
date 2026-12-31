@@ -91,7 +91,7 @@ function stripPrivateBlocks(input: string): string {
     CLOSE_TAG_RE.lastIndex = i;
     const close = CLOSE_TAG_RE.exec(input);
     if (close) {
-      const entry = opens.get(close[1]);
+      const entry = opens.get(close[1].toLowerCase());
       const open = entry && entry.head < entry.items.length ? entry.items[entry.head] : undefined;
       if (entry && open && i >= open.attrEnd) {
         entry.head += 1;
@@ -102,12 +102,13 @@ function stripPrivateBlocks(input: string): string {
     }
     OPEN_TAG_NAME_RE.lastIndex = i;
     const open = OPEN_TAG_NAME_RE.exec(input);
-    if (open && PRIVATE_TAGS.has(open[1])) {
+    const openName = open ? open[1].toLowerCase() : "";
+    if (open && PRIVATE_TAGS.has(openName)) {
       const nameEnd = i + open[0].length;
       const item = { start: i, attrEnd: nextGt[nameEnd] };
-      const entry = opens.get(open[1]);
+      const entry = opens.get(openName);
       if (entry) entry.items.push(item);
-      else opens.set(open[1], { items: [item], head: 0 });
+      else opens.set(openName, { items: [item], head: 0 });
       i = nameEnd;
       continue;
     }

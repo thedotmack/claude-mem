@@ -212,6 +212,17 @@ describe('secret detectors and the on-disk scrub (magpie TestScrub)', () => {
     expect(JSON.stringify(observation)).not.toContain('secret plan');
   });
 
+  it.each(['<PRIVATE>secret plan</PRIVATE>', '<Private>secret plan</Private>', '<PRIVATE>secret plan</private>'])('writes nothing a private block held, with its tag in any case: %s', block => {
+    const base = { contentSessionId: 's1', platformSource: 'codex' };
+    const prompt = scrubWireSpoolPayload('session_init', { ...base, prompt: block }).prompt!;
+    expect(prompt).not.toContain('secret plan');
+    expect(prompt).toContain('<private>');
+    const observation = scrubWireSpoolPayload('observation', { ...base, toolName: 'write', cwd: '/repo', toolInput: { lines: [`a ${block}`] }, toolResponse: `ok ${block}` });
+    expect(JSON.stringify(observation)).not.toContain('secret plan');
+    const summarize = scrubWireSpoolPayload('summarize', { ...base, lastAssistantMessage: `ok ${block}` });
+    expect(summarize.lastAssistantMessage).not.toContain('secret plan');
+  });
+
   it('scrubs spooled capture events: prompt, tool input and response, last assistant message', async () => {
     const spool = new HookSpool(join(testRoot, 'hook-spool'));
     const sink = createHookSpoolCaptureEventSink({ spool, nudgeWorker: () => undefined });
