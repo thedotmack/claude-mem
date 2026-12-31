@@ -4,6 +4,7 @@ import { MEANING_SEARCH_COVERAGE_WORDS } from '../../meaning-search-state';
 import type { useFeedDeletes } from '../hooks/useFeedItemDelete';
 import type { useMemorySearch } from '../hooks/useMemorySearch';
 import { feedItemKey } from '../utils/feed-display';
+import type { FeedEmptyHint } from './Feed';
 import { highlightMatches, MEMORY_SEARCH_MATCH_WORDS, searchExcerpt } from '../utils/memory-search';
 import { RecordRow, recordTitle } from './RecordRow';
 
@@ -20,8 +21,10 @@ function Highlight({ text, query }: { text: string; query: string }) {
   return <>{highlightMatches(text, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text)}</>;
 }
 
-export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
+export function MemorySearchResults({ page, query, onLoadMore, deletes, emptyActions = [] }: {
   page: SearchPage; query: string; onLoadMore: () => void; deletes: ReturnType<typeof useFeedDeletes>;
+  /** Buttons that widen a search nothing matched, as the timeline's empty list has. */
+  emptyActions?: FeedEmptyHint['actions'];
 }) {
   const { t } = useI18n();
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -57,6 +60,11 @@ export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
       {message && <p className="mem-meta mem-search-message" role={retry ? 'alert' : 'status'}>{message}</p>}
       {phase === 'ready' && page.offsetCapReached && (
         <p className="mem-meta mem-search-message" role="status">{t('Search result limit reached. Narrow your search to see more.')}</p>
+      )}
+      {phase === 'ready' && !hasRows && emptyActions.length > 0 && (
+        <div className="mem-footeracts">
+          {emptyActions.map(action => <button key={action.label} type="button" className="mem-btn" onClick={action.onClick}>{action.label}</button>)}
+        </div>
       )}
       {(retry || (hasRows && nextOffset !== null)) && (
         <div className="mem-search-actions">
