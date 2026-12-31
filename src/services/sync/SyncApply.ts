@@ -426,6 +426,25 @@ function fieldNumber(op: SyncOp, obj: Record<string, unknown>, key: string): num
   throw invalidOp(op, `field ${key} must be a finite number, got ${typeof v}`);
 }
 
+/**
+ * A JS Date holds ±8.64e15 ms. A canonical epoch is a safe integer (up to
+ * 2^53 - 1), so a value past that range passes validation and then makes
+ * `new Date(x).toISOString()` throw a RangeError — not an "unapplicable op"
+ * error, so the whole batch (cursor included) rolled back forever and the
+ * pull wedged on that op. Treat it as a malformed op instead.
+ */
+function assertEpochInDateRange(op: SyncOp, key: string, epoch: number): number {
+  if (Number.isNaN(new Date(epochMs(epoch)).getTime())) {
+    throw invalidOp(op, `field ${key} (${epoch}) is outside the representable date range`);
+  }
+  return epoch;
+}
+
+function fieldEpoch(op: SyncOp, obj: Record<string, unknown>, key: string): number | null {
+  const v = fieldNumber(op, obj, key);
+  return v === null ? null : assertEpochInDateRange(op, key, v);
+}
+
 // Legacy rows can store seconds. Keep the synced epoch in its original units.
 function isoFromEpoch(epoch: number): string {
   return new Date(epochMs(epoch)).toISOString();
@@ -1202,7 +1221,7 @@ export class SyncApply {
       fieldString(op, body, 'memory_session_id'),
       fieldString(op, body, 'content_session_id'),
       fieldString(op, body, 'platform_source'),
-      fieldNumber(op, body, 'created_at_epoch'),
+      fieldEpoch(op, body, 'created_at_epoch'),
     )) return 'stale';
     switch (op.kind) {
       case 'observation':
@@ -1255,7 +1274,7 @@ export class SyncApply {
     const project = fieldString(op, body, 'project');
     const listName = fieldString(op, body, 'list_name');
     const fields = fieldString(op, body, 'fields');
-    const createdAtEpoch = fieldNumber(op, body, 'created_at_epoch');
+    const createdAtEpoch = fieldEpoch(op, body, 'created_at_epoch');
     if (!project || !listName || fields === null || createdAtEpoch === null) {
       throw invalidOp(op, 'work_state body requires project, list_name, fields, created_at_epoch');
     }
@@ -1498,7 +1517,7 @@ export class SyncApply {
     const memorySessionId = fieldString(op, body, 'memory_session_id');
     const project = fieldString(op, body, 'project');
     const type = fieldString(op, body, 'type');
-    const createdAtEpoch = fieldNumber(op, body, 'created_at_epoch');
+    const createdAtEpoch = fieldEpoch(op, body, 'created_at_epoch');
     if (!memorySessionId || !project || !type || createdAtEpoch === null) {
       throw invalidOp(op, 'observation body requires memory_session_id, project, type, created_at_epoch');
     }
@@ -1576,7 +1595,7 @@ export class SyncApply {
     body = redactInboundFields(body, SUMMARY_TEXT_FIELDS);
     const memorySessionId = fieldString(op, body, 'memory_session_id');
     const project = fieldString(op, body, 'project');
-    const createdAtEpoch = fieldNumber(op, body, 'created_at_epoch');
+    const createdAtEpoch = fieldEpoch(op, body, 'created_at_epoch');
     if (!memorySessionId || !project || createdAtEpoch === null) {
       throw invalidOp(op, 'summary body requires memory_session_id, project, created_at_epoch');
     }
@@ -1662,7 +1681,7 @@ export class SyncApply {
     const contentSessionId = fieldString(op, body, 'content_session_id');
     const promptNumber = fieldNumber(op, body, 'prompt_number');
     const promptText = fieldString(op, body, 'prompt_text');
-    const createdAtEpoch = fieldNumber(op, body, 'created_at_epoch');
+    const createdAtEpoch = fieldEpoch(op, body, 'created_at_epoch');
     if (!contentSessionId || promptNumber === null || promptText === null || createdAtEpoch === null) {
       throw invalidOp(op, 'prompt body requires content_session_id, prompt_number, prompt_text, created_at_epoch');
     }
@@ -1836,7 +1855,7 @@ export class SyncApply {
     const sessionDbId = this.ensureSessionForMemoryId(
       memorySessionId,
       (fields && fieldString(op, fields, 'project')) ?? 'unknown',
-      op.server_ts,
+      assertEpochInDateRange(op, 'server_ts', op.server_ts),
       fields ? fieldString(op, fields, 'content_session_id') : null,
       fields ? fieldString(op, fields, 'platform_source') : null,
     );

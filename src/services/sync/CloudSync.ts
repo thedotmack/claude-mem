@@ -1387,6 +1387,10 @@ export class CloudSync {
     }
   }
 
+  belongsToAccount(userId: string): boolean {
+    return !!userId && this.userId === userId;
+  }
+
   status(): CloudSyncStatus {
     this.queueEvidenceReader ??= new SyncQueueEvidenceReader(this.db.filename);
     return {

@@ -238,6 +238,10 @@ describe.skipIf(process.platform === 'win32')('repo_index_trace opt-in MCP tool'
     writeFileSync(join(repo, 'src', '启动'), '#!/bin/sh\necho start\n');
     writeFileSync(join(repo, '隔振控制器'), '#!/bin/sh\necho controller\n');
     writeFileSync(join(repo, 'src', 'checkout.ts'), "import { writeLedgerEntry } from './ledger';\nexport function pay(n: number) {\n  return writeLedgerEntry(n);\n}\n");
+    writeFileSync(join(repo, 'src', 'node-entry.mts'), "import './node-target.mjs';\nimport './node-helper.cjs';\n");
+    writeFileSync(join(repo, 'src', 'node-target.mts'), 'export {};\n');
+    writeFileSync(join(repo, 'src', 'node-target.ts'), 'export {};\n');
+    writeFileSync(join(repo, 'src', 'node-helper.cts'), 'export {};\n');
     const gitEnv = {
       ...process.env,
       GIT_AUTHOR_NAME: 'Test',
@@ -290,6 +294,17 @@ with closing(indexer.db(Path(${JSON.stringify(riDir)}))) as c:
         expect(body).toContain('### Blast Radius (Dependents)');
         expect(body).toContain('src/checkout.ts');
         expect(body).toContain('1 | export function writeLedgerEntry');
+
+        const nodeModules = await client.callTool({
+          name: 'repo_index_trace',
+          arguments: { query: 'src/node-entry.mts', depth: 1 },
+        }) as CallToolResult;
+        expect(nodeModules.isError).toBeFalsy();
+        const nodeModulesText = text(nodeModules);
+        expect(nodeModulesText).toContain('### Dependencies');
+        expect(nodeModulesText).toContain('`src/node-target.mts` (imported by `src/node-entry.mts`)');
+        expect(nodeModulesText).toContain('`src/node-helper.cts` (imported by `src/node-entry.mts`)');
+        expect(nodeModulesText).not.toContain('`src/node-target.ts` (imported by');
 
         const measured = await client.callTool({
           name: 'repo_index_trace',

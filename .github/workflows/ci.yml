@@ -526,6 +526,11 @@ jobs:
           (cd "$package_dir/install" && npx --no claude-mem import --help | grep -F -- '--from mem0')
           CLAUDE_MEM_IMPORT_TEST_PACKAGE="$package_dir/install/node_modules/claude-mem" python3 tests/fixtures/import-provider-smoke.py
 
+      # The same packed package takes an empty home folder to a working TeamBrain
+      # seat: real runtime install, real worker, stand-in cmem.ai and hub.
+      - name: One-command TeamBrain install from the packed package
+        run: bun tests/fixtures/teambrain-packed-install.ts "$RUNNER_TEMP/import-package/install"
+
   server-runtime-e2e-docker:
     name: server-runtime e2e (docker · pg + valkey)
     runs-on: ubuntu-latest

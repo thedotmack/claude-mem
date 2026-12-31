@@ -3,11 +3,13 @@
 // a real one (tests/fixtures/top-of-mind/example-how-to.json). Nothing outside
 // tests/ reads that file, and no shipped code names a graph.
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import {
   TOP_OF_MIND_PROJECT, formatTopOfMindListing, markTopOfMind, rankTopOfMind, rankTopOfMindHowNodes, readTopOfMind, readTopOfMindForRanking,
+  writeTopOfMindObservation,
 } from '../../../src/services/top-of-mind/top-of-mind.js';
 import { importTopOfMindGraph, validateTopOfMindGraph, type TopOfMindGraph } from '../../../src/services/top-of-mind/import-graph.js';
 import { runTopOfMindCommand } from '../../../src/npx-cli/commands/top-of-mind.js';
@@ -303,5 +305,97 @@ describe('npx claude-mem top-of-mind import', () => {
     expect(await runTopOfMindCommand(['export'], { fetchImpl, error })).toBe(1);
     expect(posts).toEqual([]);
     expect(errors[0]).toContain('Nothing was written');
+  });
+});
+
+describe('dates and pins in a graph file', () => {
+  let store: SessionStore;
+  beforeEach(() => {
+    store = new SessionStore(':memory:', { syncOpsEnabled: false });
+    store.setLocalSyncDeviceId('device-a');
+  });
+  afterEach(() => store.close());
+
+  const graphOf = (nodes: unknown[], rules: unknown[] = []): TopOfMindGraph => {
+    const checked = validateTopOfMindGraph({ graph: 'food', version: 1, nodes, rules });
+    if (!checked.ok) throw new Error(checked.error);
+    return checked.graph;
+  };
+  const bring = (nodes: unknown[], rules: unknown[] = [], at = NOW) => importTopOfMindGraph(store, graphOf(nodes, rules), { nowEpoch: at });
+  const order = (at = NOW) => { const { items, events } = readTopOfMindForRanking(store.db, 'device-a'); return rankTopOfMindHowNodes(items, events, at).map(item => item.node); };
+  const itemOf = (node: string) => readTopOfMindForRanking(store.db, 'device-a').items.find(item => item.node === node);
+
+  const NODES = [
+    { key: 'apples', title: 'apples' },
+    { key: 'bread', title: 'bread', dates: ['2004'] },
+    { key: 'cherries', title: 'cherries', dates: ['2004', '2019-07', '2026-12-26'] },
+    { key: 'dill', title: 'dill', pinned: true },
+  ];
+
+  it('starts in the order the dates give, pinned first, and writes one row for each entry', () => {
+    expect(bring(NODES)).toMatchObject({ added: 4 });
+    expect(order()).toEqual(['dill', 'cherries', 'bread', 'apples']);
+    expect(readTopOfMind(store.db, 'device-a').events).toEqual([]);
+    expect((store.db.prepare('SELECT COUNT(*) AS n FROM observations').get() as { n: number }).n).toBe(4);
+    expect(bring(NODES, [], NOW + 1)).toMatchObject({ added: 0, updated: 0, unchanged: 4 });
+  });
+
+  it('changes only the entry whose dates changed, and forgets the ones taken out', () => {
+    bring(NODES);
+    expect(bring([NODES[0], { ...NODES[1], dates: ['2004', '2026-12-20'] }, { key: 'cherries', title: 'cherries' }, NODES[3]], [], NOW + 1)).toMatchObject({ updated: 2, unchanged: 2 });
+    expect(itemOf('bread')?.dates).toEqual(['2004', '2026-12-20']);
+    expect(itemOf('cherries')?.dates).toEqual([]);
+    expect(order()).toEqual(['dill', 'bread', 'apples', 'cherries']);
+  });
+
+  it('says nothing of pins it does not name, and puts back the ones it does', () => {
+    bring(NODES);
+    markTopOfMind(store, { kind: 'how', node: 'apples', text: 'apples', pinned: true }, NOW + 1);
+    markTopOfMind(store, { kind: 'how', node: 'dill', text: 'dill', pinned: false }, NOW + 1);
+    expect(bring(NODES, [], NOW + 2)).toMatchObject({ updated: 1, unchanged: 3 });
+    expect([itemOf('apples')?.pinned, itemOf('dill')?.pinned]).toEqual([true, true]);
+  });
+
+  it('clears dates that left the file, though a version that does not know them imported it in between', () => {
+    bring(NODES);
+    const { text, title, node, parent, links, sources, itemId, importStamp } = itemOf('bread')!;
+    writeTopOfMindObservation(store, {
+      v: 1, event: 'mark', event_id: 'e-older', at_epoch: NOW + 1, item_id: itemId, kind: 'how', status: 'on', set_by: 'owner',
+      text, title, node, parent, links, sources, target: null, import: importStamp,
+    }, { title: 'older', narrative: text });
+    expect(itemOf('bread')?.dates).toEqual(['2004']);
+    expect(bring([{ key: 'bread', title: 'bread' }], [], NOW + 2)).toMatchObject({ updated: 1 });
+    expect(itemOf('bread')?.dates).toEqual([]);
+  });
+
+  it('settles in one import on an entry that had dates before it, so the second changes nothing', () => {
+    markTopOfMind(store, { kind: 'how', node: 'apples', text: 'apples', title: 'apples', dates: ['2003'] }, NOW - 1);
+    const file = [{ key: 'apples', title: 'apples' }];
+    expect(bring(file)).toMatchObject({ updated: 1 });
+    expect(itemOf('apples')?.dates).toEqual([]);
+    expect(bring(file, [], NOW + 1)).toMatchObject({ updated: 0, unchanged: 1 });
+  });
+
+  it('gives a graph imported before dates and pins the same hash it had', () => {
+    bring([{ key: 'apples', title: 'apples' }]);
+    // Written out, so a change to what the hash covers can't pass unseen: every graph out there would import again.
+    const hash = createHash('sha256').update(JSON.stringify(['how', {
+      text: 'apples', status: 'on', title: 'apples', node: 'apples', parent: null, links: [], sources: [], narrative: null, observation: null,
+    }])).digest('hex').slice(0, 32);
+    expect(itemOf('apples')?.importStamp?.hash).toBe(hash);
+  });
+
+  it('carries both on a rule', () => {
+    const rules = [{ key: 'rule/plain-links', text: 'Use plain links.', dates: ['2026-12-19'], pinned: true }];
+    bring([], rules);
+    const { items, events } = readTopOfMindForRanking(store.db, 'device-a');
+    expect(rankTopOfMind(items, events, NOW)[0]).toMatchObject({ pinned: true, dates: ['2026-12-19'] });
+    expect(bring([], rules, NOW + 1)).toMatchObject({ unchanged: 1 });
+  });
+
+  it('refuses a pin or a date it cannot read, before anything is written', () => {
+    expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', title: 'a', dates: ['April 2006'] }] })).toMatchObject({ ok: false, error: expect.stringContaining('nodes[0].dates') });
+    expect(validateTopOfMindGraph({ graph: 'g', version: 1, rules: [{ key: 'a', text: 'a', pinned: 'yes' }] })).toMatchObject({ ok: false, error: expect.stringContaining('rules[0].pinned') });
+    expect(validateTopOfMindGraph({ graph: 'g', version: 1, nodes: [{ key: 'a', title: 'a', dates: null, pinned: null }] }).ok).toBe(true);
   });
 });

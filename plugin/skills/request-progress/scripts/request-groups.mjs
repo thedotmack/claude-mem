@@ -1182,6 +1182,13 @@ import { parseEnv } from "util";
 function coercePersistedSettingValue(value) {
   return typeof value === "boolean" ? String(value) : value;
 }
+function listSettingAsText(key, value) {
+  if (!Array.isArray(value)) return value;
+  if (COMMA_SEPARATED_SETTINGS.has(key)) return value.join(",");
+  if (key !== "CLAUDE_MEM_SKIP_BASH_PATTERNS") return value;
+  const patterns = value.filter((entry) => typeof entry === "string" && entry.trim());
+  return patterns.map((pattern) => `(?:${pattern.trim()})`).join("|");
+}
 function envFileSetsAnthropicBaseUrl(settingsPath) {
   const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join7(dirname4(settingsPath), ".env");
   try {
@@ -1242,7 +1249,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, COMMA_SEPARATED_SETTINGS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1264,6 +1271,26 @@ var init_SettingsDefaultsManager = __esm({
       "cohere/north-mini-code:free",
       // Its endpoint list emptied around 2026-12-16 (#7440).
       "meta/muse-ember-1.1:free"
+    ]);
+    COMMA_SEPARATED_SETTINGS = /* @__PURE__ */ new Set([
+      "CLAUDE_MEM_ALLOWED_ORIGINS",
+      "CLAUDE_MEM_SKIP_AGENT_TYPES",
+      "CLAUDE_MEM_REDACT_DISABLED_BUILTINS",
+      "CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES",
+      "CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS",
+      "CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES",
+      "CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS",
+      "CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS",
+      "CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS",
+      "CLAUDE_MEM_TELEGRAM_TRIGGER_TYPES",
+      "CLAUDE_MEM_TELEGRAM_TRIGGER_CONCEPTS",
+      "CLAUDE_MEM_GROK_BOT_AWARENESS_AGENT_IDS",
+      "CLAUDE_MEM_GROK_BOT_AWARENESS_TRIGGER_TYPES",
+      "CLAUDE_MEM_GROK_BOT_AWARENESS_TRIGGER_CONCEPTS",
+      "CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS",
+      "CLAUDE_MEM_CCS_ALIGN_VIEWER_IDS",
+      "CLAUDE_MEM_CCS_ALIGN_TRIGGER_TYPES",
+      "CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS"
     ]);
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
@@ -2265,7 +2292,7 @@ var init_SettingsDefaultsManager = __esm({
           const result = { ...defaults };
           for (const key of Object.keys(defaults)) {
             if (flatSettings[key] !== void 0) {
-              result[key] = coercePersistedSettingValue(flatSettings[key]);
+              result[key] = listSettingAsText(key, coercePersistedSettingValue(flatSettings[key]));
             }
           }
           return finalize2(result);
@@ -2350,9 +2377,13 @@ function redactSensitive(input2, config2) {
     return `<redacted type='${name}'/>`;
   };
   let redacted = input2;
+  const coloredSpans = collectColoredSpans(input2, patterns);
   if (oversize) {
-    redacted = replaceSpans(input2, collectOversizeSpans(input2, patterns), marker);
+    redacted = replaceSpans(input2, [...collectOversizeSpans(input2, patterns), ...coloredSpans], marker);
   } else {
+    if (coloredSpans.length > 0) {
+      redacted = replaceSpans(input2, [...collectSpans(input2, patterns), ...coloredSpans], marker);
+    }
     for (const pattern of patterns) {
       if (pattern.prefilter && !pattern.prefilter(redacted)) continue;
       pattern.regex.lastIndex = 0;
@@ -2363,6 +2394,30 @@ function redactSensitive(input2, config2) {
     logger.debug("REDACT", "patterns matched", void 0, { counts });
   }
   return { redacted, counts, oversize };
+}
+function collectColoredSpans(input2, patterns) {
+  const separated = input2.replace(COLOR_CODE, (code) => "<".repeat(code.length));
+  if (separated === input2) return [];
+  let visible = "";
+  const positions = [];
+  let cursor = 0;
+  const keepUntil = (end) => {
+    visible += input2.slice(cursor, end);
+    for (; cursor < end; cursor++) positions.push(cursor);
+  };
+  for (const code of input2.matchAll(COLOR_CODE)) {
+    keepUntil(code.index);
+    cursor += code[0].length;
+  }
+  keepUntil(input2.length);
+  return [
+    ...collectSpans(separated, patterns),
+    ...collectSpans(visible, patterns).map((span) => ({ ...span, start: positions[span.start], end: positions[span.end - 1] + 1 }))
+  ];
+}
+function collectSpans(input2, patterns) {
+  if (input2.length > MAX_INPUT_CHARS) return collectOversizeSpans(input2, patterns);
+  return patterns.flatMap((pattern, priority) => pattern.prefilter && !pattern.prefilter(input2) ? [] : Array.from(input2.matchAll(pattern.regex), (match) => ({ start: match.index, end: match.index + match[0].length, name: pattern.name, priority })).filter((span) => span.end > span.start));
 }
 function collectOversizeSpans(input2, patterns) {
   const spans = [];
@@ -2556,7 +2611,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_INFISICAL, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, PREFILTER_RESEND, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY, ALPHANUMERIC_CHARACTERS, TOKEN_CHARACTERS, IDENTIFIER_CHARACTERS, SECRET_VALUE_CLASS, FIELD_QUOTE, SECRET_NAME_WORDS, SECRET_NAME_WORD_PATTERN, SECRET_ASSIGNMENT_AFTER_NAME, BARE_KEY_FIELD_PATTERN, URL_SCHEME_CHARACTERS, OUTBOUND_PLACEHOLDER, OUTBOUND_PLACEHOLDER_PATTERN, WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, SECRET_FIELD_NAME_PATTERN;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, COOKIE_NAME_CHAR, COOKIE_NAME, COOKIE_ID, COOKIE_ENV_VALUE, WHITESPACE_CHAR, FLAG_B, LINE_CONTINUATION, OPTION_GAP, CURL_PATH_END, COMMAND_END, ESCAPED_SINGLE_QUOTE, SINGLE_QUOTE, NOT_FLAG_B, ESCAPES_STRING_END, ESCAPES_STRING, QUOTED_WORD, CURL_WORDS, CURL_COOKIE_FLAG, COOKIE_LONG_OPTION, COOKIE_OPTION, UNQUOTED_COOKIE_CHAR, CURL_COOKIE_REGEX, PREFILTER_COOKIE, PREFILTER_CURL_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_AZURE_KEY, PREFILTER_GITHUB_PAT, PREFILTER_GITLAB, PREFILTER_INFISICAL, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, PREFILTER_RESEND, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, CREDENTIAL_READER_PATTERN_NAME, CREDENTIAL_READER_MARKER, SEGMENT, GAP, OPTIONS, CREDENTIAL_READER_COMMANDS, MAX_INPUT_CHARS, OVERLAP_CHARS, MATCH_CONTEXT_CHARS, customPatternCache, warnedCustomPatterns, COLOR_CODE, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY, ALPHANUMERIC_CHARACTERS, TOKEN_CHARACTERS, IDENTIFIER_CHARACTERS, SECRET_VALUE_CLASS, FIELD_QUOTE, SECRET_NAME_WORDS, SECRET_NAME_WORD_PATTERN, SECRET_ASSIGNMENT_AFTER_NAME, BARE_KEY_FIELD_PATTERN, URL_SCHEME_CHARACTERS, OUTBOUND_PLACEHOLDER, OUTBOUND_PLACEHOLDER_PATTERN, WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, SECRET_FIELD_NAME_PATTERN;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -3136,6 +3191,7 @@ var init_redaction = __esm({
     MATCH_CONTEXT_CHARS = 1024;
     customPatternCache = /* @__PURE__ */ new Map();
     warnedCustomPatterns = /* @__PURE__ */ new Set();
+    COLOR_CODE = /(?:\x1b|(?<!\\)\\+u001[bB])\[[0-9;:]*[mK]/g;
     cachedConfig = null;
     cacheStamp = 0;
     CACHE_TTL_MS = 5e3;
@@ -7003,7 +7059,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync10 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "18.3.0";
+  if (true) return "18.4.0";
   try {
     return JSON.parse(readFileSync10(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {

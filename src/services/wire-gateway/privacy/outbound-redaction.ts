@@ -34,7 +34,7 @@ import { createHmac, randomBytes } from 'crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname } from 'path';
 import { WIRE_GATEWAY_DIR_MODE, WIRE_GATEWAY_FILE_MODE, paths } from '../../../shared/paths.js';
-import { WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, findSecretSpans, isSecretFieldName, replaceSecretSpans, type SecretSpan } from '../../../utils/redaction.js';
+import { COLOR_CODE, WHOLE_OUTBOUND_PLACEHOLDER_PATTERN, collectColoredSpans, findSecretSpans, isSecretFieldName, replaceSecretSpans, type SecretSpan } from '../../../utils/redaction.js';
 import { logger } from '../../../utils/logger.js';
 import { applyByteSplices, type ByteSplice } from '../json/byte-splices.js';
 import {
@@ -153,10 +153,11 @@ const KEPT_KEYS = new Set([
 
 /**
  * A reply string's path inside a tool call's arguments: Gemini's
- * functionCall.args, or the input of Anthropic's streamed tool_use block.
- * Keys there are the tool's own, never the vendor's.
+ * functionCall.args, the input of Anthropic's tool_use block (content_block
+ * when streamed, an item of content in a whole reply), or Bedrock's
+ * toolUse.input. Keys there are the tool's own, never the vendor's.
  */
-const REPLY_TOOL_ARGUMENTS_PATH = /(?:^|\.)(?:(?:functionCall|function_call)\.args|content_block\.input)\./;
+const REPLY_TOOL_ARGUMENTS_PATH = /(?:^|\.)(?:(?:functionCall|function_call)\.args|(?:content_block|content(?:\.\d+)?|toolUse)\.input)\./;
 
 /**
  * magpie `keep`: a reply's string left alone when restoring. As with masking,
@@ -343,9 +344,16 @@ export class OutboundRedactionPlaceholders {
       }
       this.valuesByPlaceholder.set(placeholder, value);
       this.placeholderKinds.add(kind);
-      this.addKnownValue(placeholder, value);
+      this.indexKnownValue(placeholder, value);
     }
     return placeholder;
+  }
+
+  /** A value with color codes inside is known as it reads on screen too. */
+  private indexKnownValue(placeholder: string, value: string): void {
+    this.addKnownValue(placeholder, value);
+    const visible = value.replace(COLOR_CODE, '');
+    if (visible !== value) this.addKnownValue(placeholder, visible);
   }
 
   private addKnownValue(placeholder: string, value: string): void {
@@ -367,12 +375,19 @@ export class OutboundRedactionPlaceholders {
   private reindexKnownValues(): void {
     this.knownValuesByHead = new Map();
     this.knownValueFirstPairs = new Set();
-    for (const [placeholder, value] of this.valuesByPlaceholder) this.addKnownValue(placeholder, value);
+    for (const [placeholder, value] of this.valuesByPlaceholder) this.indexKnownValue(placeholder, value);
   }
 
-  /** Where `text` has a value masked before, the longer where two start at the same place (magpie `knownSpans`). */
+  /** Where `text` has a value masked before, color codes in it or not. */
   private knownValueSpans(text: string): SecretSpan[] {
-    if (this.knownValuesByHead.size === 0 || text.length < KNOWN_VALUE_MIN_LENGTH) return [];
+    if (this.knownValuesByHead.size === 0) return [];
+    const find = (view: string) => this.exactKnownValueSpans(view);
+    return [...find(text), ...collectColoredSpans(text, find)];
+  }
+
+  /** The longer where two start at the same place (magpie `knownSpans`). */
+  private exactKnownValueSpans(text: string): SecretSpan[] {
+    if (text.length < KNOWN_VALUE_MIN_LENGTH) return [];
     const spans: SecretSpan[] = [];
     for (let index = 0; index + KNOWN_VALUE_MIN_LENGTH <= text.length; index++) {
       if (!this.knownValueFirstPairs.has((text.charCodeAt(index) << 16) | text.charCodeAt(index + 1))) continue;
@@ -396,6 +411,16 @@ export class OutboundRedactionPlaceholders {
   private maskWith(text: string, put: (kind: string, value: string) => string): { text: string; maskedCount: number } {
     if (text.length < 3) return { text, maskedCount: 0 };
     const spans = [...findSecretSpans(text), ...this.knownValueSpans(text)];
+    if (text.search(COLOR_CODE) !== -1) {
+      // Findings that go as one in colored text are each known on their own from
+      // here on, by the first kind found, as replaceSecretSpans picks it.
+      const kindsByValue = new Map<string, string>();
+      for (const span of spans) {
+        const value = text.slice(span.start, span.end);
+        if (!kindsByValue.has(value)) kindsByValue.set(value, span.kind);
+      }
+      for (const [value, kind] of kindsByValue) this.placeholderFor(kind, value);
+    }
     const { text: masked, replacedCount } = replaceSecretSpans(text, spans, put);
     return { text: masked, maskedCount: replacedCount };
   }
@@ -475,6 +500,18 @@ export class OutboundRedactionPlaceholders {
       });
       return rewritten.text;
     };
+    /**
+     * Restore writes a value under `arguments` JSON-escaped, so one with a color
+     * code inside (`\u001b[0m` in that JSON text) is held as the JSON reads.
+     */
+    const rememberFromArguments = (kind: string, value: string): string => {
+      if (value.search(COLOR_CODE) === -1) return remember(kind, value);
+      try {
+        return remember(kind, JSON.parse(`"${value}"`) as string);
+      } catch {
+        return remember(kind, value);
+      }
+    };
     const sealedSites: typeof sites = [];
     for (const site of sites) {
       if (isExempt(site.path, site.key, site.value, site.context)) continue;
@@ -487,7 +524,7 @@ export class OutboundRedactionPlaceholders {
         splices.push(stringValueSplice(site.span, remember('SECRET', site.value)));
         continue;
       }
-      const masked = this.maskWith(maskSecretFieldsInJsonText(site.key, site.value), remember);
+      const masked = this.maskWith(maskSecretFieldsInJsonText(site.key, site.value), site.key === 'arguments' ? rememberFromArguments : remember);
       maskedCount += masked.maskedCount;
       if (masked.text !== site.value) splices.push(stringValueSplice(site.span, masked.text));
     }
@@ -575,6 +612,10 @@ export class OutboundRedactionPlaceholders {
     let eventType = '';
     const result = rewriteJsonStringsInText(body, (path, key, value) => {
       if (path === 'type') eventType = value;
+      // A kept key is never masked and is left alone on restore, like the
+      // streamed path: a placeholder that lands in one (url, model, id, ...)
+      // stays a placeholder instead of becoming the secret again.
+      if (isKeptReplyString(path, key, value)) return value;
       return this.restore(value, valueHoldsJson(key, eventType));
     });
     return result.ok ? result.text : this.restore(body, false);

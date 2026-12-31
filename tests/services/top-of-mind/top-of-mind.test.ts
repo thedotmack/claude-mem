@@ -10,8 +10,9 @@ import {
   recordTopOfMindOpens, topOfMindItemId, topOfMindScore, writeTopOfMindObservation,
   appendTopOfMindMiss, formatTopOfMindListing, rankTopOfMindHowNodes, topOfMindHowItemId, topOfMindKeyedItemId,
   TOP_OF_MIND_ITEM_OBSERVATION_EVENTS, readTopOfMindItems, readTopOfMindObservationRows, readTopOfMindRecord,
-  type TopOfMindEvent, type TopOfMindItem,
+  type TopOfMindEvent, type TopOfMindItem, type TopOfMindMarkInput,
 } from '../../../src/services/top-of-mind/top-of-mind.js';
+import { isTopOfMindDate } from '../../../src/services/top-of-mind/dates.js';
 import { readWorkStateRows, reduceWorkState } from '../../../src/services/work-view/work-state-reduce.mjs';
 import { workStateItems } from '../../../src/services/work-view/work-state-labels.mjs';
 import { isSessionStartWorkStateList } from '../../../src/services/context/sections/WorkStateRenderer.js';
@@ -494,5 +495,114 @@ describe('layer 3 records (a learned how node and a run record)', () => {
     store.db.prepare("UPDATE observations SET metadata = 'not json' WHERE id = ?").run(all[2].id);
     expect(readTopOfMindObservationRows(store.db, 0, TOP_OF_MIND_ITEM_OBSERVATION_EVENTS)).toHaveLength(1);
     expect(readTopOfMindForRanking(store.db, 'device-a').items.map(item => item.node)).toEqual(['learned-key-rotate-signing-abc123']);
+  });
+});
+
+describe('dates an item came up before it was marked', () => {
+  // NOW is January 15, 2027.
+  it('takes a day, a month or a year, and nothing else', () => {
+    for (const date of ['2006-04-09', '2024-02-29', '2006-04', '2005']) expect(isTopOfMindDate(date)).toBe(true);
+    for (const date of ['2005-6-7', '2005-02-30', '2005-13', '0050', '2006-04-09T10:00:00Z', 'April 2006', '', 2005, null]) expect(isTopOfMindDate(date)).toBe(false);
+  });
+
+  it('counts each like a repeat then: a day at its noon, a month and a year at their middle', () => {
+    const marked = item({ firstMarkedAtEpoch: NOW - DAY });
+    const at = (date: string) => 1 / (topOfMindScore({ ...marked, dates: [date] }, [], NOW) - 1) ** 2;
+    const age = (from: number, to: number) => (NOW - (from + to) / 2) / DAY;
+    expect(at('2026-12-01')).toBeCloseTo(age(Date.UTC(2026, 11, 1), Date.UTC(2026, 11, 2)), 6);
+    expect(at('2026-11')).toBeCloseTo(age(Date.UTC(2026, 10, 1), Date.UTC(2026, 11, 1)), 6);
+    expect(at('2005')).toBeCloseTo(age(Date.UTC(2005, 0, 1), Date.UTC(2006, 0, 1)), 4);
+    // The month still running counts from the middle of what has passed.
+    expect(at('2027-01')).toBeCloseTo(age(Date.UTC(2027, 0, 1), NOW), 6);
+  });
+
+  it('counts nothing for a date still to come', () => {
+    expect(topOfMindScore(item({ dates: ['2027-03-01', '2027-02', '2031'] }), [], NOW)).toBeCloseTo(1, 12);
+  });
+});
+
+describe('dates and pins on the timeline', () => {
+  let store: SessionStore;
+  beforeEach(() => {
+    store = new SessionStore(':memory:', { syncOpsEnabled: false });
+    store.setLocalSyncDeviceId('device-a');
+  });
+  afterEach(() => store.close());
+
+  const mark = (input: Partial<TopOfMindMarkInput>, at = NOW) => {
+    const result = markTopOfMind(store, { kind: 'how', node: 'food/plums', text: '', ...input }, at);
+    if (!result.ok) throw new Error(result.error);
+    return result;
+  };
+  const read = () => readTopOfMindForRanking(store.db, 'device-a');
+  const order = (at = NOW) => { const { items, events } = read(); return rankTopOfMindHowNodes(items, events, at).map(one => one.node); };
+
+  it('keeps a pinned item before the rest, whatever its score, until the pin comes off', () => {
+    mark({ text: 'Plums.' }, NOW - 400 * DAY);
+    mark({ node: 'food/toast', text: 'Toast.' }, NOW - DAY);
+    expect(order()).toEqual(['food/toast', 'food/plums']);
+    expect(mark({ pinned: true }).item).toMatchObject({ text: 'Plums.', pinned: true });
+    expect(order()).toEqual(['food/plums', 'food/toast']);
+    // Said again and corrected, by a caller that says nothing of the pin.
+    mark({ text: 'Plums.' });
+    mark({ text: 'Plums.', event: 'correction' });
+    expect(order()[0]).toBe('food/plums');
+    mark({ pinned: false });
+    mark({ text: 'Plums.', event: 'correction' });
+    expect(order()).toEqual(['food/toast', 'food/plums']);
+  });
+
+  it('a pin is not a repeat, said once or twice, and a repeat may carry one', () => {
+    mark({ text: 'Plums.' });
+    for (const pinned of [false, true, true, false]) expect(mark({ pinned }).event).toBeNull();
+    expect(read().events).toEqual([]);
+    expect(mark({ pinned: true, event: 'repeat' }).event).toBe('repeat');
+    expect(read().events).toHaveLength(1);
+  });
+
+  it('lets go of an item that is off without turning it on', () => {
+    mark({ text: 'Plums.', pinned: true });
+    mark({ status: 'off' });
+    expect(mark({ pinned: false }).item).toMatchObject({ status: 'off', pinned: false });
+    expect(mark({ pinned: true }).item).toMatchObject({ status: 'on', pinned: true });
+  });
+
+  it('keeps the words of an item marked again without them, new title or not, and refuses a new rule with none', () => {
+    mark({ title: 'plums', text: 'Plums, ripe.' });
+    expect(mark({ title: 'plums and jam' }).item).toMatchObject({ title: 'plums and jam', text: 'Plums, ripe.' });
+    const observation = `observation:${'b'.repeat(43)}`;
+    mark({ kind: 'rule', node: null, observation, text: 'Use plain links.' });
+    expect(mark({ kind: 'rule', node: null, observation, pinned: true }).item.text).toBe('Use plain links.');
+    expect(markTopOfMind(store, { kind: 'rule', observation: `observation:${'c'.repeat(43)}`, text: '' }, NOW).ok).toBe(false);
+    const { items, events } = read();
+    expect(rankTopOfMind(items, events, NOW)[0]).toMatchObject({ kind: 'rule', pinned: true });
+  });
+
+  it('keeps pins and dates through a write from a version that does not know them', () => {
+    mark({ text: 'Plums.', pinned: true, dates: ['2011-05-02', '2009', '2009'] });
+    const row = store.db.prepare('SELECT metadata FROM observations ORDER BY id DESC LIMIT 1').get() as { metadata: string };
+    const { pinned, dates, ...older } = readTopOfMindRecord(row.metadata)!;
+    expect([pinned, dates]).toEqual([true, ['2009', '2011-05-02']]);
+    writeTopOfMindObservation(store, { ...older, event: 'repeat', event_id: 'e-older', at_epoch: NOW + 1 }, { title: 'older', narrative: 'Plums.' });
+    expect(read().items[0]).toMatchObject({ pinned: true, dates: ['2009', '2011-05-02'], markedAtEpoch: NOW + 1 });
+  });
+
+  it('refuses a date it cannot read and writes nothing', () => {
+    expect(markTopOfMind(store, { kind: 'how', node: 'food/plums', text: 'Plums.', dates: ['May 2011'] }, NOW)).toMatchObject({ ok: false });
+    expect(read().items).toEqual([]);
+  });
+
+  it('lists every level of the graph by use, pinned first, and says what is always kept up', () => {
+    mark({ node: 'food', text: 'Food.' });
+    for (const [node, daysAgo] of [['apples', 300], ['bread', 3], ['cherries', 30], ['dates', 3]] as const) mark({ node: `food/${node}`, parent: 'food', text: node }, NOW - daysAgo * DAY);
+    mark({ node: 'food/cherries', pinned: true });
+    const { items, events } = read();
+    expect(formatTopOfMindListing([], rankTopOfMindHowNodes(items, events, NOW)).split('\n').slice(1)).toEqual([
+      '- food: Food. (top-of-mind:food)',
+      '  - cherries (top-of-mind:food/cherries) · always kept up',
+      '  - bread (top-of-mind:food/bread)', // The same score as dates, so by key.
+      '  - dates (top-of-mind:food/dates)',
+      '  - apples (top-of-mind:food/apples)',
+    ]);
   });
 });

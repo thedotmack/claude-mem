@@ -98,6 +98,17 @@ describe('stripLeadingThinkBlock', () => {
       .toBe('<observation>x</observation>');
   });
 
+  it.each([
+    '<observation>x</observation>',
+    '<summary>y</summary>',
+    '<skip_summary reason="nothing new" />',
+  ])('removes reasoning whose closing tag is directly followed by %s', (answer) => {
+    const reasoning = 'Draft: <observation>guess</observation>\nNo, it was the cache.';
+    expect(stripLeadingThinkBlock(`${reasoning}</think>${answer}`)).toBe(answer);
+    expect(stripLeadingThinkBlock(`${reasoning}</think>\n\n${answer}`)).toBe(answer);
+    expect(stripLeadingThinkBlock(`</think>${answer}`)).toBe(answer);
+  });
+
   it('leaves an answer that mentions the closing tag or quotes a whole block untouched', () => {
     const inlineMention = '<observation>the reply ended with </think> and no opening tag</observation>';
     expect(stripLeadingThinkBlock(inlineMention)).toBe(inlineMention);

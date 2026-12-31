@@ -127,6 +127,12 @@ export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   // point it elsewhere over HTTP would choose where those are written and what
   // the page reads back.
   'CLAUDE_MEM_PERSONAL_AI_DIR',
+  // Where memory text and a key go for decision scoring and reranking.
+  'CLAUDE_MEM_DECISION_PROVIDER',
+  'CLAUDE_MEM_DECISION_API_KEY',
+  'CLAUDE_MEM_DECISION_MODEL',
+  'CLAUDE_MEM_DECISION_BASE_URL',
+  'CLAUDE_MEM_SEARCH_RERANK_ENABLED',
 ]);
 
 // The GET mask set, derived: schema-flagged secrets (incl. the rotation
@@ -397,7 +403,14 @@ export class SettingsRoutes extends BaseRouteHandler {
     res.json(metadata);
   });
 
-  private handleGetDependencyHealth = this.wrapHandler((_req: Request, res: Response): void => {
+  private handleGetDependencyHealth = this.wrapHandler((req: Request, res: Response): void => {
+    // The snapshot names executable paths and recorded failure messages, so a
+    // page other than the worker's own viewer must not read it (worker CORS
+    // admits every http://localhost:* page). Origin-less callers keep working.
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Dependency health is only available to the worker\'s own viewer' });
+      return;
+    }
     res.json(snapshotDependencyHealth());
   });
 

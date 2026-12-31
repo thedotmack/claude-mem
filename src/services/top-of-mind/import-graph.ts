@@ -10,6 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { isTopOfMindDate } from './dates.js';
 import {
   TOP_OF_MIND_NARRATIVE_MAX_CHARS, isObservationDocId, isTopOfMindNodeKey, markTopOfMind, readTopOfMindItems,
   sameTopOfMindState, topOfMindHowItemId, topOfMindItemId, topOfMindKeyedItemId, topOfMindLine,
@@ -24,6 +25,10 @@ export interface TopOfMindGraphNode {
   narrative?: string | null;
   links?: string[];
   sources?: string[];
+  /** Always keep it up (true) or stop (false). Left out, a pin set by hand stays. */
+  pinned?: boolean | null;
+  /** When it came up before this import: `2006-04-09`, `2006-04` or `2006`. Each counts like a repeat then. */
+  dates?: string[] | null;
 }
 
 export interface TopOfMindGraphRule {
@@ -33,6 +38,8 @@ export interface TopOfMindGraphRule {
   /** A rule may name the observation it marks; a hand-marked rule on it is then reused. */
   target?: string | null;
   sources?: string[];
+  pinned?: boolean | null;
+  dates?: string[] | null;
 }
 
 export interface TopOfMindGraph {
@@ -58,6 +65,25 @@ const optionalString = (value: unknown, max: number): boolean =>
 
 const keyList = (value: unknown, valid: (entry: unknown) => boolean): boolean =>
   value === undefined || value === null || (Array.isArray(value) && value.every(valid));
+
+/** What is wrong with an entry's pin or dates, or null. */
+function checkUse(entry: Record<string, unknown>, where: string): string | null {
+  if (entry.pinned !== undefined && entry.pinned !== null && typeof entry.pinned !== 'boolean') return `${where}.pinned must be true or false.`;
+  if (!keyList(entry.dates, isTopOfMindDate)) return `${where}.dates must be days, months or years, like 2006-04-09, 2006-04 or 2006.`;
+  return null;
+}
+
+/**
+ * An entry's pin and dates as a mark takes them. They are compared by
+ * themselves (sameTopOfMindState) and are no part of the import hash, so a
+ * graph imported before they existed still imports as unchanged, and a pin or
+ * dates changed any other way since are put back.
+ */
+function useOf(entry: Pick<TopOfMindGraphNode, 'pinned' | 'dates'>, existing: TopOfMindItem | undefined): { pinned?: boolean; dates?: string[] } {
+  // Only a graph file gives dates, so the file has the last word on them, as on the text: none in it is none.
+  const dates = entry.dates ? [...new Set(entry.dates)].sort() : existing?.dates?.length ? [] : undefined;
+  return { ...(typeof entry.pinned === 'boolean' ? { pinned: entry.pinned } : {}), ...(dates ? { dates } : {}) };
+}
 
 /**
  * The graph file's shape, checked before anything is written: a name, a
@@ -87,6 +113,8 @@ export function validateTopOfMindGraph(input: unknown): Check {
     if (!keyList(entry.links, isTopOfMindNodeKey) || !keyList(entry.sources, isObservationDocId)) {
       return { ok: false, error: `${where}.links must be node keys and sources observation:<43> ids.` };
     }
+    const use = checkUse(entry, where);
+    if (use) return { ok: false, error: use };
     if (!(typeof entry.text === 'string' && entry.text.trim()) && !(typeof entry.title === 'string' && entry.title.trim())) {
       return { ok: false, error: `${where} needs a text or a title.` };
     }
@@ -101,6 +129,8 @@ export function validateTopOfMindGraph(input: unknown): Check {
     if (entry.node !== undefined && entry.node !== null && !isTopOfMindNodeKey(entry.node)) return { ok: false, error: `${where}.node must be a node key.` };
     if (entry.target !== undefined && entry.target !== null && !isObservationDocId(entry.target)) return { ok: false, error: `${where}.target must be an observation:<43> id.` };
     if (!keyList(entry.sources, isObservationDocId)) return { ok: false, error: `${where}.sources must be observation:<43> ids.` };
+    const use = checkUse(entry, where);
+    if (use) return { ok: false, error: use };
   }
   // A file whose parents loop would write the nodes before the loop and refuse the one that
   // closes it, so a loop refuses the whole file and nothing is written.
@@ -180,15 +210,16 @@ export function importTopOfMindGraph(
       text, status: 'on' as const, title, node: node.key, parent: node.parent ?? null,
       links: node.links ?? [], sources: node.sources ?? [], narrative: stripMemoryTags(node.narrative ?? '').slice(0, TOP_OF_MIND_NARRATIVE_MAX_CHARS).trim() || null, observation: null,
     };
-    const hash = entryHash(['how', next]);
     const existing = current().get(topOfMindHowItemId(node.key));
-    if (existing && sameTopOfMindState(existing, { ...next, skill: existing.skill, importHash: hash })) {
+    const use = useOf(node, existing);
+    const hash = entryHash(['how', next]);
+    if (existing && sameTopOfMindState(existing, { ...next, ...use, skill: existing.skill, importHash: hash })) {
       record(existing, false);
       continue;
     }
     const result = markTopOfMind(store, {
       kind: 'how', node: node.key, parent: next.parent, title, text, narrative: next.narrative,
-      links: next.links, sources: next.sources, setBy: 'owner', event: 'mark', importStamp: stamp(hash),
+      links: next.links, sources: next.sources, ...use, setBy: 'owner', event: 'mark', importStamp: stamp(hash),
     }, now);
     if (result.ok) record(existing, true);
   }
@@ -205,14 +236,15 @@ export function importTopOfMindGraph(
       text, status: 'on' as const, title: existing?.title ?? null, node: rule.node ?? null, parent: null,
       links: [] as string[], sources: rule.sources ?? [], narrative: existing?.narrative ?? null, observation: target ?? existing?.observation ?? null,
     };
+    const use = useOf(rule, existing);
     const hash = entryHash(['rule', rule.key, next.text, next.node, next.sources, target]);
-    if (existing && sameTopOfMindState(existing, { ...next, skill: existing.skill, importHash: hash })) {
+    if (existing && sameTopOfMindState(existing, { ...next, ...use, skill: existing.skill, importHash: hash })) {
       record(existing, false);
       continue;
     }
     const result = markTopOfMind(store, {
       kind: 'rule', ...(handMarked ? { observation: target } : { key: rule.key, observation: target }),
-      node: next.node, text, sources: next.sources, setBy: 'owner', event: 'mark', importStamp: stamp(hash),
+      node: next.node, text, sources: next.sources, ...use, setBy: 'owner', event: 'mark', importStamp: stamp(hash),
     }, now);
     if (result.ok) record(existing, true);
   }

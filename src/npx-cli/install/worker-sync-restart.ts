@@ -44,7 +44,7 @@ type WorkerHealth =
   | { state: 'unknown'; reason: string };
 
 /** Whether the worker answers its health check: a refused connection means it is not running. */
-async function workerHealth(): Promise<WorkerHealth> {
+export async function workerHealth(): Promise<WorkerHealth> {
   let response: Response;
   try {
     response = await workerHttpRequest('/api/health', { timeoutMs: WORKER_REQUEST_TIMEOUT_MS });

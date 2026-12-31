@@ -165,6 +165,8 @@ let dataDir: string;
 let homeDir: string;
 const tempDirs: string[] = [];
 
+const guardrails = { revision: 3, since: 1, rule: { projects: ['proj-a'], repositories: [] } };
+
 beforeAll(async () => {
   server = await startTeamBrainMock();
 });
@@ -272,6 +274,181 @@ const SHARING = {
   ],
 };
 const saved = () => server.requestsTo('/api/teambrain/sharing').filter(request => request.method === 'POST').map(request => request.body);
+
+describe('one-command TeamBrain install', () => {
+  const install = ['install', '--teambrain'];
+  it('pairs once, loads included sync and provisions just the approved team without a separate checkout', async () => {
+    const { exitCode, output } = await runCli([...install, MOCK_INVITE_TOKEN], OWN_OBSERVER);
+    expect(exitCode, output).toBe(0);
+    expect(server.requestsTo('/api/installer/oauth/start')).toHaveLength(1);
+    expect(server.requestsTo('/api/installer/oauth/start')[0].body).toMatchObject({ source: 'teambrain_join', team_invite: MOCK_INVITE_TOKEN });
+    expect(server.requestsTo('/api/pro/trial/poll')).toHaveLength(1);
+    expect(readSettingsFile()).toMatchObject({ ...JOINED, CLAUDE_MEM_PRO_PLAN: 'teambrain_seat',
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id, CLAUDE_MEM_TEAMBRAIN_URL: server.origin });
+    expect(server.requestsTo('/api/admin/restart')).toHaveLength(1);
+    expect(server.requestsTo('/api/sync/status').length).toBeGreaterThan(0);
+    expect(saved()).toEqual([{ defaults: 'join', userId: MOCK_SEAT_USER_ID, origin: server.origin, teamId: MOCK_TEAM.id }]);
+    expect(server.requestsTo('/api/sync/setup/import-prompts')).toHaveLength(0);
+    expect(output).not.toContain(MOCK_INVITE_TOKEN);
+    expect(output).not.toContain(MOCK_SEAT_SETUP_TOKEN);
+  }, 30000);
+
+  it('discovers the sole active membership for a previously accepted seat with no new invite', async () => {
+    delete server.state.readyBody.team;
+    const { exitCode, output } = await runCli(install, OWN_OBSERVER);
+    expect(exitCode, output).toBe(0);
+    expect(output).not.toContain('trial=7');
+    expect(readSettingsFile()).toMatchObject({ ...JOINED, CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id });
+    expect(saved()).toHaveLength(1);
+  }, 30000);
+
+  it('keeps cloud sync and device identity with --no-share and does not change a configured provider', async () => {
+    server.state.syncConfigured = true;
+    const original = { ...JOINED, CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'existing', CLAUDE_MEM_PRO_PLAN: 'teambrain_seat' };
+    const { exitCode, output } = await runCli([...install, '--no-share'], original);
+    expect(exitCode, output).toBe(0);
+    expect(readSettingsFile()).toMatchObject(original);
+    expect(saved()).toHaveLength(0);
+    expect(server.requestsTo('/api/admin/restart')).toHaveLength(0);
+    expect(server.requestsTo('/api/installer/oauth/start')).toHaveLength(0);
+  });
+
+  it('saves credentials on multi-team install, lists teams with --team <id>, and finishes on rerun without a second sign-in', async () => {
+    delete server.state.readyBody.team;
+    server.state.teams.push({ ...server.state.teams[0], id: 'team_2', name: 'Beta Ops' });
+    const first = await runCli(install, OWN_OBSERVER);
+    expect(first.exitCode).toBe(1);
+    expect(first.output).toContain('Acme Eng (team_1)');
+    expect(first.output).toContain('Beta Ops (team_2)');
+    expect(first.output).toContain('npx claude-mem install --teambrain --team');
+    expect(first.output).not.toContain('Fatal error:');
+    const savedAfterFirst = readSettingsFile();
+    expect(savedAfterFirst).toMatchObject({
+      ...JOINED,
+      CLAUDE_MEM_PRO_PLAN: 'teambrain_seat',
+      CLAUDE_MEM_TEAMBRAIN_URL: server.origin,
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: '',
+    });
+    expect(saved()).toHaveLength(0);
+
+    // Follow-up command reuses saved credentials with zero new OAuth pairing, restarts worker, and completes.
+    server.requests.length = 0;
+    server.state.syncConfigured = false;
+    server.state.sharingSave = { body: { ...SHARING, team: { id: 'team_2', name: 'Beta Ops' }, projects: ['tb-sample'] } };
+    const second = await runCli([...install, '--team', 'team_2'], savedAfterFirst);
+    expect(second.exitCode, second.output).toBe(0);
+    expect(server.requestsTo('/api/installer/oauth/start')).toHaveLength(0);
+    expect(server.requestsTo('/api/admin/restart')).toHaveLength(1);
+    expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe('team_2');
+    expect(saved()).toEqual([{ defaults: 'join', userId: MOCK_SEAT_USER_ID, origin: server.origin, teamId: 'team_2' }]);
+  }, 30000);
+
+  it('rejects cross-account and invalid invitations without modifying settings', async () => {
+    expect((await runCli([...install, MOCK_INVITE_TOKEN], { ...JOINED, CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'different' })).exitCode).toBe(1);
+    expect(readSettingsFile().CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('different');
+    expect((await runCli([...install, 'bad'], OWN_OBSERVER)).exitCode).toBe(1);
+    expect((await runCli([...install, '--share-all'], OWN_OBSERVER)).exitCode).toBe(1);
+    expect(saved()).toHaveLength(0);
+  }, 30000);
+
+  it('tolerates an older worker that rejects defaults on /api/teambrain/sharing (HTTP 400/404)', async () => {
+    for (const status of [400, 404]) {
+      server.state.sharing = status === 404 ? null : { body: SHARING };
+      server.state.sharingSave = status === 404 ? null : { status: 400, body: { error: 'Invalid request body' } };
+      const { exitCode, output } = await runCli([...install, MOCK_INVITE_TOKEN], OWN_OBSERVER);
+      expect(exitCode, output).toBe(0);
+      expect(output).toContain(`HTTP ${status}`);
+      expect(output).toContain('TeamBrain setup complete for Acme Eng');
+      expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe(MOCK_TEAM.id);
+    }
+  }, 30000);
+
+  it('verifies canonical https://sync.cmem.ai via POST /api/sync/setup/verify with UUID account', async () => {
+    const uuidUser = '11111111-1111-4111-8111-111111111111';
+    const prevExpected = server.state.expectedUserId;
+    server.state.expectedUserId = uuidUser;
+    server.state.readyBody = {
+      ...seatReadyBody(server.origin),
+      user_id: uuidUser,
+      hub_url: 'https://sync.cmem.ai',
+    };
+    try {
+      const { exitCode, output } = await runCli([...install, MOCK_INVITE_TOKEN], OWN_OBSERVER);
+      expect(exitCode, output).toBe(0);
+      const verifyCalls = server.requestsTo('/api/sync/setup/verify');
+      expect(verifyCalls).toHaveLength(1);
+      expect(verifyCalls[0].body).toEqual({ expectedAccount: uuidUser });
+      expect(readSettingsFile().CLAUDE_MEM_CLOUD_SYNC_HUB_URL).toBe('https://sync.cmem.ai');
+    } finally {
+      server.state.expectedUserId = prevExpected;
+    }
+  }, 30000);
+
+  it('never reports completion or enables sharing when the hub is unreachable', async () => {
+    server.state.syncStatus = { body: { configured: true, hub: { reachable: false } } };
+    const { exitCode, output } = await runCli([...install, MOCK_INVITE_TOKEN], OWN_OBSERVER);
+    expect(exitCode).toBe(1);
+    expect(output).not.toContain('TeamBrain setup complete');
+    expect(saved()).toHaveLength(0);
+  }, 30000);
+
+  it('teambrain join saves redeemed credentials before runtime bootstrap on server/remote/autostart-off setups', async () => {
+    // 1. Server runtime
+    const serverRun = await runCli(
+      ['teambrain', 'join', MOCK_INVITE_TOKEN],
+      { ...OWN_OBSERVER, CLAUDE_MEM_RUNTIME: 'server' },
+    );
+    expect(serverRun.exitCode, serverRun.output).toBe(0);
+    expect(readSettingsFile()).toMatchObject({
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: MOCK_SEAT_SETUP_TOKEN,
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: MOCK_SEAT_USER_ID,
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id,
+    });
+
+    // 2. Autostart disabled + stopped worker (closed port)
+    const closedPort = (() => {
+      const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('ok') });
+      const port = probe.port;
+      probe.stop(true);
+      return port;
+    })();
+    const autostartOff = await runCli(
+      ['teambrain', 'join', MOCK_INVITE_TOKEN],
+      { ...OWN_OBSERVER, CLAUDE_MEM_WORKER_AUTOSTART: 'false' },
+      { CLAUDE_MEM_WORKER_PORT: String(closedPort) },
+    );
+    expect(autostartOff.exitCode, autostartOff.output).toBe(0);
+    expect(readSettingsFile()).toMatchObject({
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: MOCK_SEAT_SETUP_TOKEN,
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: MOCK_SEAT_USER_ID,
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id,
+    });
+    expect(autostartOff.output).toContain('Joined Acme Eng');
+  }, 30000);
+
+  it('install --teambrain saves redeemed credentials before runtime bootstrap even when runtime setup fails', async () => {
+    const closedPort = (() => {
+      const probe = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('ok') });
+      const port = probe.port;
+      probe.stop(true);
+      return port;
+    })();
+    const failedRuntime = await runCli(
+      [...install, MOCK_INVITE_TOKEN],
+      { ...OWN_OBSERVER, CLAUDE_MEM_WORKER_AUTOSTART: 'false' },
+      { CLAUDE_MEM_WORKER_PORT: String(closedPort) },
+    );
+    expect(failedRuntime.exitCode).toBe(1);
+    expect(failedRuntime.output).toContain('externally managed worker');
+    expect(readSettingsFile()).toMatchObject({
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: MOCK_SEAT_SETUP_TOKEN,
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: MOCK_SEAT_USER_ID,
+      CLAUDE_MEM_PRO_PLAN: 'teambrain_seat',
+      CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id,
+      CLAUDE_MEM_TEAMBRAIN_URL: server.origin,
+    });
+  }, 30000);
+});
 
 describe('npx claude-mem teambrain join', () => {
   for (const status of [403, 500]) {
@@ -876,12 +1053,22 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
   }, 30_000);
 
+  it('never downgrades a backfill on a host without an active member rule', async () => {
+    for (const saved of [undefined, null, { ...guardrails, rule: { projects: [], repositories: [] } }]) {
+      server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], guardrails: saved }];
+      const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '90'], joinedSettings());
+      expect(exitCode, output).toBe(1);
+      expect(output).toContain('No backfill was sent');
+    }
+    expect(server.requests.filter(r => r.path.endsWith('/backfill'))).toHaveLength(0);
+  }, 45_000);
+
   it('backfill --days copies recent shared observations for the install team', async () => {
-    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
-    server.state.backfill = { body: { ok: true, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+    server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = { body: { ok: true, team_id: MOCK_TEAM.id, applied_revision: 3, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
     const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '30'], joinedSettings());
     expect(exitCode, output).toBe(0);
-    expect(server.requestsTo('/api/teambrain/cli/backfill')[0].body).toEqual({ team_id: MOCK_TEAM.id, days: 30 });
+    expect(server.requestsTo('/api/teambrain/cli/guardrails/backfill')[0].body).toEqual({ team_id: MOCK_TEAM.id, days: 30, expected_revision: 3 });
     expect(output).toContain('Copied 2 observations from the last 30 days');
   }, 30_000);
 
@@ -898,9 +1085,9 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     const notSharing = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
     expect(notSharing.exitCode).toBe(1);
     expect(notSharing.output).toContain('is not sharing projects');
-    expect(server.requestsTo('/api/teambrain/cli/backfill')).toHaveLength(0);
+    expect(server.requestsTo('/api/teambrain/cli/guardrails/backfill')).toHaveLength(0);
 
-    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
     server.state.backfill = { status: 409, body: { error: 'Turn on sharing for this team before backfilling recent work.', code: 'not_sharing' } };
     const refused = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
     expect(refused.exitCode).toBe(1);
@@ -909,10 +1096,10 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
 
   it('backfill waits past the 15 s limit of other TeamBrain calls, up to the server\'s 120 s', async () => {
     expect(TEAMBRAIN_BACKFILL_TIMEOUT_MS).toBe(120_000);
-    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
     server.state.backfill = {
       delayMs: 15_500,
-      body: { ok: true, run_id: 8, copied: 500, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' },
+      body: { ok: true, team_id: MOCK_TEAM.id, applied_revision: 3, run_id: 8, copied: 500, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' },
     };
     const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '30'], joinedSettings());
     expect(exitCode, output).toBe(0);
@@ -922,7 +1109,7 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
   it('backfill timeout says the copy may still finish and that re-running is safe', async () => {
     server.state.backfill = { delayMs: 1_000 };
     const connection = { teambrainUrl: server.origin, syncToken: MOCK_SEAT_SETUP_TOKEN, syncUserId: MOCK_SEAT_USER_ID, teamId: MOCK_TEAM.id };
-    const result = await backfillTeamBrain(connection, { teamId: MOCK_TEAM.id, days: 30 }, 150);
+    const result = await backfillTeamBrain(connection, { guardrails, teamId: MOCK_TEAM.id, days: 30 }, 150);
     if (result.ok) throw new Error('expected a timeout');
     expect(result.kind).toBe('timeout');
     const message = backfillFailureMessage('Acme', result);
@@ -939,11 +1126,11 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
       apps: { slack: { label: 'Slack', included: false } }, ...change }) });
     const backfill = (days: string, files: Record<string, string>) =>
       runCli(['teambrain', 'backfill', '--days', days], joinedSettings(), {}, files);
-    const sentDays = () => server.requestsTo('/api/teambrain/cli/backfill').map(request => (request.body as { days: number }).days);
+    const sentDays = () => server.requestsTo('/api/teambrain/cli/guardrails/backfill').map(request => (request.body as { days: number }).days);
 
     beforeEach(() => {
-      server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
-      server.state.backfill = { body: { ok: true, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+      server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+      server.state.backfill = { body: { ok: true, team_id: MOCK_TEAM.id, applied_revision: 3, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
     });
 
     it('copies only whole days since left-out apps were held back', async () => {
@@ -995,7 +1182,7 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
   });
 
   it('backfill relays a rate-limited answer plainly', async () => {
-    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.teams = [{ ...MOCK_TEAM, guardrails, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
     server.state.backfill = { status: 429, body: { error: 'Too many backfills.', code: 'rate_limited' } };
     const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
     expect(exitCode).toBe(1);

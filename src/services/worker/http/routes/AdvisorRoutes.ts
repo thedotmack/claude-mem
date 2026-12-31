@@ -5,7 +5,7 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { logger } from '../../../../utils/logger.js';
 import { ingestAdvisorCalls } from '../shared.js';
-import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { LISTING_OFFSET_CAP_MESSAGE, MAX_LISTING_OFFSET, capListingPage } from '../../../../shared/listing-offset-cap.js';
 
 const advisorCallsIngestSchema = z.object({
@@ -42,6 +42,13 @@ export class AdvisorRoutes extends BaseRouteHandler {
   }
 
   private handleGetAdvisorCalls = this.wrapHandler((req: Request, res: Response): void => {
+    // Stored advisor records carry the advice and the originating prompt, so a
+    // co-resident localhost page (worker CORS admits every http://localhost:*
+    // page) must not read them. Origin-less callers keep working.
+    if (isForeignBrowserRead(req)) {
+      res.status(403).json({ error: 'Advisor calls are only available to the worker\'s own viewer' });
+      return;
+    }
     const requestedOffset = parseInt(req.query.offset as string, 10) || 0;
     const offset = Math.max(Number.isSafeInteger(requestedOffset) ? requestedOffset : 0, 0);
     // Same ceiling as the observation, summary and prompt feeds: a deep OFFSET
@@ -66,6 +73,10 @@ export class AdvisorRoutes extends BaseRouteHandler {
   });
 
   private handleGetAdvisorCallById = this.wrapHandler((req: Request, res: Response): void => {
+    if (isForeignBrowserRead(req)) {
+      res.status(403).json({ error: 'Advisor calls are only available to the worker\'s own viewer' });
+      return;
+    }
     const id = this.parseIntParam(req, res, 'id');
     if (id === null) return;
 

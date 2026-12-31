@@ -268,6 +268,7 @@ import { runObserverCommand } from '../cli/observer-gaps.js';
 import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
 import { TeamSharingRoutes } from './worker/http/routes/TeamSharingRoutes.js';
+import { connectionReport } from './teambrain/connections.js';
 import { readLocalTeamWork } from './teambrain/connected-apps.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
 import { RepoIndexRoutes } from './worker/http/routes/RepoIndexRoutes.js';
@@ -580,6 +581,8 @@ export class WorkerService implements WorkerRef {
       // Browser access: same-host and CLAUDE_MEM_ALLOWED_ORIGINS for CORS, plus
       // the DNS-rebinding Host check. Read once at boot; restart to change it.
       originPolicy: this.originPolicy,
+      // Trusted like the other read routes' own-viewer check (admin routes).
+      publicViewerUrl: workerSettings.CLAUDE_MEM_PUBLIC_URL,
     });
 
     this.publicViewerUrl = workerSettings.CLAUDE_MEM_PUBLIC_URL;
@@ -1704,6 +1707,8 @@ export class WorkerService implements WorkerRef {
         () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }),
         undefined,
         () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false, { readOnly: true }),
+        (user, includeAccounts) => connectionReport(this.dbManager.getSessionStore().db,
+          this.dbManager.getCloudSync(), user, includeAccounts),
       ));
       this.server.registerRoutes(new TeamSharingRoutes(
         () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }),

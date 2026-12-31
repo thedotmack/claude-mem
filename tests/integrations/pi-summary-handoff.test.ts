@@ -79,12 +79,14 @@ describe('Pi summary live handoff', () => {
     } };
     const emit = async (name: string) => handlers.get(name)?.({}, ctx);
     await emit('session_start');
-    const turn = async (id: number) => {
-      await emit('before_agent_start');
+    // Pi delivers a queued message inside the current run, without before_agent_start.
+    const turn = async (id: number, { queued = false, stopReason = 'stop' } = {}) => {
+      if (!queued) await emit('before_agent_start');
       const user = { role: 'user', content: `Request ${id}`, timestamp: 1000 + id };
+      await handlers.get('message_end')!({ message: user }, ctx);
       entries = [{ type: 'message', id: `entry-${id}`, message: user }];
       await handlers.get('context_with_system')!({ messages: [{ role: 'system', content: 'System' }, user] }, ctx);
-      await handlers.get('message_end')!({ message: { role: 'assistant', content: `Answer ${id}` } }, ctx);
+      await handlers.get('message_end')!({ message: { role: 'assistant', content: `Answer ${id}`, stopReason } }, ctx);
     };
     return { emit, turn };
   }
@@ -140,5 +142,25 @@ describe('Pi summary live handoff', () => {
     await emit('session_before_compact');
     await emit('agent_end');
     expect(summaries.map(body => body.last_assistant_message)).toEqual(['Answer 1', 'Answer 2']);
+  });
+
+  it.each(['accepted', 'refused'] as const)('summarizes a finished turn once when a queued message follows it and the summary is %s', async outcome => {
+    const { emit, turn } = await session();
+    await turn(1);
+    if (outcome === 'refused') failure = 503;
+    await turn(2, { queued: true });
+    failure = undefined;
+    await emit('agent_end');
+    await emit('agent_settled');
+    await emit('session_shutdown');
+    expect(summaries.map(body => body.last_assistant_message)).toEqual(['Answer 1', 'Answer 2']);
+  });
+
+  it('does not summarize work in progress when a steering message arrives', async () => {
+    const { emit, turn } = await session();
+    await turn(1, { stopReason: 'toolUse' });
+    await turn(2, { queued: true });
+    await emit('agent_end');
+    expect(summaries.map(body => body.last_assistant_message)).toEqual(['Answer 2']);
   });
 });

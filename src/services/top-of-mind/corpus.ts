@@ -319,7 +319,8 @@ export function corpusPrefixHash(state: TopOfMindCorpusState): string {
 
 /**
  * The question after the cached part: every item id that is on now, with
- * scores (rules and tools highest first, then every on how node), the working
+ * scores (rules and tools highest first, then every on how node, pinned ones
+ * before the rest of their kind and marked `pinned`), the working
  * project, and the prompt.
  */
 export function renderCorpusTail(input: {
@@ -328,7 +329,7 @@ export function renderCorpusTail(input: {
   project?: string | null;
   prompt: string;
 }): string {
-  const line = (item: RankedTopOfMindItem) => `- ${item.itemId} ${item.kind} ${item.score.toFixed(3)}`;
+  const line = (item: RankedTopOfMindItem) => `- ${item.itemId} ${item.kind} ${item.score.toFixed(3)}${item.pinned ? ' pinned' : ''}`;
   return [
     'Top of mind now (item id, kind, score), highest first:',
     ...input.ranked.map(line),
