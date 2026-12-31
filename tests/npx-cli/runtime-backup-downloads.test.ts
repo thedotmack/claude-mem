@@ -221,7 +221,9 @@ describe("Bun's own install step", () => {
     expect(bunInstallEnv({ PATH: 'p', npm_config_https_proxy: proxy, npm_config_noproxy: 'localhost' }))
       .toEqual({ PATH: 'p', npm_config_https_proxy: proxy, npm_config_noproxy: 'localhost', HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: 'localhost' });
     for (const env of [{ npm_config_proxy: proxy }, { npm_config_proxy: proxy, npm_config_https_proxy: '' }]) expect(bunInstallEnv(env)).toMatchObject({ HTTPS_PROXY: proxy, HTTP_PROXY: proxy });
-    for (const env of [{ PATH: 'p' }, { npm_config_https_proxy: proxy, https_proxy: 'http://other.example/' }, { npm_config_https_proxy: proxy, ALL_PROXY: 'socks5://other.example/' }]) expect(bunInstallEnv(env)).toBe(env);
+    for (const env of [{ PATH: 'p' }, { npm_config_https_proxy: proxy, https_proxy: 'http://other.example/' }, { npm_config_https_proxy: proxy, ALL_PROXY: 'http://other.example/' }]) expect(bunInstallEnv(env)).toBe(env);
+    // Bun can't use a SOCKS proxy, so it must not cost it the one npm has.
+    expect(bunInstallEnv({ npm_config_https_proxy: proxy, ALL_PROXY: 'socks5://other.example/' })).toMatchObject({ HTTPS_PROXY: proxy });
   });
 });
 

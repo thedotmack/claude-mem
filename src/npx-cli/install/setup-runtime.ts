@@ -1050,13 +1050,13 @@ const BUN_INSTALL_MAX_BUFFER = 16 * 1024 * 1024;
 /**
  * Bun takes a proxy from the environment only, and npm often has it in .npmrc.
  * npx passes that on as npm_config_*, so hand it to Bun under the names it reads.
- * A proxy already in the environment wins.
+ * A proxy already in the environment wins, unless it is a SOCKS one, which Bun ignores.
  */
 export function bunInstallEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const { npm_config_proxy: proxy, npm_config_noproxy: noProxy } = env;
   // npm uses `proxy` for https too when `https-proxy` is unset or empty.
   const httpsProxy = env.npm_config_https_proxy || proxy;
-  if (!httpsProxy || ['https_proxy', 'http_proxy', 'all_proxy'].some(name => env[name] || env[name.toUpperCase()])) return env;
+  if (!httpsProxy || ['https_proxy', 'http_proxy', 'all_proxy'].some(name => /^(?!socks)./i.test(env[name] || env[name.toUpperCase()] || ''))) return env;
   return {
     ...env,
     HTTPS_PROXY: httpsProxy,
