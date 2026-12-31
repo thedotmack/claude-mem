@@ -2251,6 +2251,21 @@ export function buildSyncConnectionSettings(
   };
 }
 
+/**
+ * Leaving a seat-only team turns sync off and remembers whose it was. When a
+ * different account connects next, records made before now stay on this
+ * computer instead of uploading to it. Pass the settings about to be saved.
+ */
+export function keepPreviousAccountRecordsLocal(target: Record<string, unknown>, userId: string): void {
+  const previous = target.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID;
+  if (typeof previous !== 'string' || !previous.trim()) return;
+  if (previous.trim() !== userId) {
+    const existing = Number(target.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH) || 0;
+    target.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH = String(Math.max(Date.now(), existing));
+  }
+  target.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID = '';
+}
+
 export function buildTrialReadySettings(
   result: TrialReadyResult,
   deviceName: string = hostname(),
@@ -2576,6 +2591,7 @@ function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResu
   const canonicalHub = result.hubUrl.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL;
   const configuredHub = process.env.CLAUDE_MEM_CLOUD_SYNC_HUB_URL;
   return mergeSettings(buildTrialReadySettings(result), USER_SETTINGS_PATH, target => {
+    keepPreviousAccountRecordsLocal(target, result.userId);
     if (selectedWorkView && canonicalHub && (configuredHub === undefined || configuredHub.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL)
       && process.env.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined
       && (target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined || target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === '')) {

@@ -13,7 +13,7 @@ import { clearPortCache, compareVersionsDescending, ensureWorkerRunning, getWork
 import { readWorkerJson, restartWorkerForSyncChange, workerHealth } from '../install/worker-sync-restart.js';
 import { marketplaceDirectory } from '../utils/paths.js';
 import {
-  installSyncCaptureHost, log, noteDeviceCode, openBrowser, runInstallCommand,
+  installSyncCaptureHost, keepPreviousAccountRecordsLocal, log, noteDeviceCode, openBrowser, runInstallCommand,
   startInstallerOAuthPairing, waitForInstallerPairing, type TrialReadyResult,
 } from './install.js';
 import { CAPTURE_HOSTS, existingAccountApprovalUrl, saveUnderConnectionLock, syncConfigured } from './sync-setup.js';
@@ -117,14 +117,9 @@ export async function finishTeamInstall(ready: TrialReadyResult, options: Option
       const updates: Record<string, string> = options.alreadySaved
         ? selection
         : buildTeamBrainJoinSettings(ready, before, { teambrainUrl: host.url, teamId: selectedTeamId });
-      const previous = before.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID.trim();
-      if (!options.alreadySaved && previous) {
-        if (previous !== ready.userId) {
-          updates.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH = String(Math.max(Date.now(), Number(before.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH) || 0));
-        }
-        updates.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID = '';
-      }
-      const written = updateSettingsDocument(USER_SETTINGS_PATH, updates);
+      const written = updateSettingsDocument(USER_SETTINGS_PATH, updates, {}, target => {
+        if (!options.alreadySaved) keepPreviousAccountRecordsLocal(target, ready.userId);
+      });
       if (written.status === 'refused') throw new Error('Could not save the approved TeamBrain device.');
     });
   };
