@@ -69,6 +69,9 @@ def cmd_collect(args):
     span = f"session {args.session}" if args.session else f"{w['start_pt']} .. {w['end_exclusive_pt']} (exclusive) PT"
     print(f"collect: {span}; files_seen={c['files_seen']} rows={c['rows']} dedup_dropped={c['dedup_dropped']} "
           f"tokens={tokens} partial_last_day={w['partial_last_day']} -> {path}")
+    if c["codex_files_compressed"]:
+        print(f"collect: {c['codex_files_compressed']} compressed Codex transcript(s) (.jsonl.zst) can't be read; "
+              "their usage is missing from the report", file=sys.stderr)
     if args.export_device:                              # Phase 5: per-device export (ids, timestamps, tokens, models; no text)
         try:
             ep, doc = devices.export(args.export_device, doc, args.out, block, live_db=getattr(args, "db", None))

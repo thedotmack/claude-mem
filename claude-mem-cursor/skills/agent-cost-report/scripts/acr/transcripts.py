@@ -20,7 +20,9 @@ from .period import PT, session_block
 # copied from parse_transcripts.py:16 and :40 (glob patterns); each tool keeps its transcripts under its own
 # config folder variable when that is set
 CLAUDE_GLOB = os.path.join(glob.escape(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")), "projects", "**", "*.jsonl")
-CODEX_GLOB = os.path.join(glob.escape(os.environ.get("CODEX_HOME") or os.path.join("~", ".codex")), "sessions", "**", "*.jsonl")
+# Codex moves a session's file to archived_sessions/ when the session is archived.
+CODEX_GLOB = tuple(os.path.join(glob.escape(os.environ.get("CODEX_HOME") or os.path.join("~", ".codex")), folder, "**", "*.jsonl")
+                   for folder in ("sessions", "archived_sessions"))
 CODEX_ID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", re.I)
 DEVICE = "local"  # the collector only ever sees the machine it runs on
 
@@ -133,17 +135,30 @@ def codex_fork_id(meta):
     return meta.get("id") if meta.get("forked_from_id") and v and tuple(map(int, v.groups())) >= (0, 154, 0) else None
 
 
+def codex_files(s, session=None, pattern=CODEX_GLOB):
+    """(files to read, compressed files that can't be read): modified at or after `s` (None = all). A session found in
+    both folders is read once, from the first. Codex can compress a file to `.jsonl.zst`, which needs a library the
+    standard Python doesn't have, so those are only counted."""
+    files = {}; compressed = {}
+    for root in (pattern,) if isinstance(pattern, str) else pattern:
+        for ext, found in (("", files), (".zst", compressed)):
+            for f in glob.glob(os.path.expanduser(root) + ext, recursive=True):
+                name = os.path.basename(f)[:-len(ext) or None]
+                if s is not None and dt.datetime.fromtimestamp(os.path.getmtime(f), PT) < s: continue
+                if session is not None and codex_session_id(name) != session: continue  # (+) --session filter
+                found.setdefault(name, f)
+    return list(files.values()), len(compressed.keys() - files.keys())
+
+
 def collect_codex(s, e, session=None, pattern=CODEX_GLOB):
     """Codex: token_count events carry a cumulative total_token_usage per session file (parse_transcripts.py:39-57
     took the last one). Each event becomes one row holding the growth since the previous event, so usage before
     the window is subtracted and every day is charged its own tokens; a session that starts before the window
     contributes only its in-window growth. A fork repeats its parent's events with new timestamps; they only set
     the starting count, because the parent's own file already charges them."""
-    rows = []; files_seen = 0
-    for f in glob.glob(os.path.expanduser(pattern), recursive=True):
-        if s is not None and dt.datetime.fromtimestamp(os.path.getmtime(f), PT) < s: continue
-        if session is not None and codex_session_id(f) != session: continue  # (+) --session filter
-        files_seen += 1; sid = codex_session_id(f)
+    rows = []; files, compressed = codex_files(s, session, pattern)
+    for f in files:
+        sid = codex_session_id(f)
         prev = dict(input_tokens=0, cached_input_tokens=0, output_tokens=0); model = None; meta = None; fork = None
         with open(f, encoding="utf-8", errors="ignore") as fh:
             for line in fh:
@@ -166,7 +181,7 @@ def collect_codex(s, e, session=None, pattern=CODEX_GLOB):
                         ts=t.astimezone(PT).isoformat(), input=max(delta["input_tokens"] - delta["cached_input_tokens"], 0),
                         output=delta["output_tokens"], cache_write=0, cache_write_1h=0, cache_write_5m=0, cache_read=delta["cached_input_tokens"],
                         cost_usd_reported=None, device=DEVICE))
-    return rows, dict(files_seen=files_seen)
+    return rows, dict(files_seen=len(files), files_compressed=compressed)
 
 
 def collect(window=None, session=None, claude_glob=CLAUDE_GLOB, codex_glob=CODEX_GLOB, window_block=None):
@@ -181,8 +196,9 @@ def collect(window=None, session=None, claude_glob=CLAUDE_GLOB, codex_glob=CODEX
     if window_block is None:
         window_block = window.block() if window is not None else session_block(session)
     wblock = window_block
-    collector = dict(host_label=host_label(), glob=[claude_glob, codex_glob],
+    collector = dict(host_label=host_label(), glob=[claude_glob, *([codex_glob] if isinstance(codex_glob, str) else codex_glob)],
                      files_seen=cstats["files_seen"] + xstats["files_seen"],
                      files_seen_by_src={"claude-code": cstats["files_seen"], "codex": xstats["files_seen"]},
+                     codex_files_compressed=xstats["files_compressed"],
                      rows=len(rows), dedup_dropped=cstats["dedup_dropped"], window=wblock)
     return dict(window=wblock, collector=collector, rows=rows)
