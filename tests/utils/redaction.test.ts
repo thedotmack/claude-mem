@@ -94,6 +94,19 @@ describe('redactSensitive built-in patterns', () => {
     }
   });
 
+  it('redacts a GitHub App refresh token at its documented length', () => {
+    const token = 'gh' + 'r_' + '1B4a2e77838347a7E420'.repeat(3) + '1B4a2e77838347a7';
+    expect(token).toHaveLength(80);
+    const marker = "<redacted type='github_pat'/>";
+    for (const [input, expected] of [
+      [`GITHUB_REFRESH_TOKEN=${token} tail`, `GITHUB_REFRESH_TOKEN=${marker} tail`],
+      [JSON.stringify({ stdout: `{"refresh_token":"${token}"}\n${token}\n` }), JSON.stringify({ stdout: `{"refresh_token":"${marker}"}\n${marker}\n` })],
+    ]) {
+      expect(redactSensitive(input, cfg).redacted).toBe(expected);
+    }
+    expect(redactSensitive('gh' + 'r_' + 'a'.repeat(35), cfg).redacted).toBe('gh' + 'r_' + 'a'.repeat(35));
+  });
+
   it('redacts a GitHub App installation token in its JWT form, and leaves short names alone', () => {
     const token = 'gh' + 's_1234567_' + 'ey' + 'J' + 'hbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9' + '.' + 'ey' + 'J' + 'aB3_'.repeat(30) + '.' + 'cD5-'.repeat(85) + 'cD';
     const marker = "<redacted type='github_pat'/>";
