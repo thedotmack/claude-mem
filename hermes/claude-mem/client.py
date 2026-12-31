@@ -446,8 +446,6 @@ class Session:
 
     def __init__(self, session_id: str) -> None:
         self.id = session_id
-        self.prompts_sent = 0
-        self.last_prompt_recorded = False
         self.anchored = False
         self.excluded = False
         self.server_session_id = ""
@@ -470,6 +468,9 @@ class ClaudeMemClient:
         self._enqueue_lock = threading.Lock()
         self._closed = False
         self._sessions: Dict[str, Session] = {}
+        # Whether the prompt of the turn in progress was recorded. It outlives the session: when
+        # Hermes compacts in the middle of a turn, it ends the session and goes on with that turn.
+        self._turn_recorded = True
         self._thread = threading.Thread(target=self._run, name="claude-mem-sender", daemon=True)
         self._thread.start()
 
@@ -573,14 +574,13 @@ class ClaudeMemClient:
         self._enqueue(lambda: self._save_note(self._session(session_id), cwd, text, title, metadata))
 
     def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> None:
+        self._turn_recorded = False
         # Notes Hermes was handed come back inside the user message; they are
         # not part of what the user asked.
         if session.excluded or self._excluded(cwd):
             session.excluded = True
             return
         prompt = strip_tags(prompt).strip()
-        session.prompts_sent += 1
-        session.last_prompt_recorded = False
         if not prompt:
             # A wholly private prompt is not recorded, and neither are its tools.
             return
@@ -623,13 +623,13 @@ class ClaudeMemClient:
         except RequestFailed:
             return
         session.anchored = True
-        session.last_prompt_recorded = True
+        self._turn_recorded = True
 
     def _record_tool(self, session: Session, cwd: str, tool_name: str, tool_input: Any,
                      tool_response: str, tool_use_id: str) -> None:
         # A tool call belongs to the prompt before it: when the worker did not
         # record that prompt, the call is dropped rather than filed without one.
-        if session.excluded or self._excluded(cwd) or (session.prompts_sent and not session.last_prompt_recorded):
+        if session.excluded or self._excluded(cwd) or not self._turn_recorded:
             return
         try:
             if self.config.server:
@@ -673,7 +673,7 @@ class ClaudeMemClient:
         # turn was never recorded, so its closing assistant message is dropped
         # too — session.anchored is historical and does not cover the last turn.
         # The session itself still ends: its earlier public turns were recorded.
-        last_turn_private = bool(session.prompts_sent and not session.last_prompt_recorded)
+        last_turn_private = not self._turn_recorded
         try:
             if self.config.server:
                 server_id = session.server_session_id
