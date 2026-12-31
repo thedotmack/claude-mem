@@ -26,8 +26,12 @@ export function UpdateCheckDialog({ state, onCheckAgain, onClose }: UpdateCheckD
   const titleId = useId();
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
+  // Once, when it opens: the header re-renders while the dialog is up, and must not pull focus off a control in use.
   useEffect(() => {
     closeBtnRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
