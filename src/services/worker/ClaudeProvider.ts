@@ -947,12 +947,9 @@ export class ClaudeProvider {
             throw claudeModelRefused(textContent.trim(), null);
           }
 
-          // The frame names the model that served the turn (an alias such as
-          // `haiku` arrives as its dated id). It is read off the CLI's stdout,
-          // so a frame without one keeps the requested model, as the other
-          // providers do.
+          // Only the assistant frame can resolve an alias such as `haiku`.
           const reportedModel = message.message.model;
-          const servedModel = typeof reportedModel === 'string' && reportedModel ? reportedModel : modelId;
+          const servedModel = typeof reportedModel === 'string' ? reportedModel : undefined;
 
           settleLiveSend(activeResponseContext,
             isRateLimitedObserverOutput(textContent) || isContextOverflowObserverOutput(textContent));
@@ -1150,7 +1147,7 @@ export class ClaudeProvider {
                   session.earliestPendingTimestamp,
                   'SDK',
                   cwdTracker.lastCwd,
-                  modelId,
+                  undefined,
                   activeResponseContext.current,
                   turnEmptyOutputReason ?? 'no-content-blocks'
                 );
@@ -1389,7 +1386,7 @@ export class ClaudeProvider {
     },
     modelId: string,
     claudePath: string,
-  ): Promise<{ text: string; stopReason: 'end_turn' | 'max_tokens' } | null> {
+  ): Promise<{ text: string; stopReason: 'end_turn' | 'max_tokens'; servedModel?: string } | null> {
     const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, {
       standIn: context.standIn,
       ...(Object.prototype.hasOwnProperty.call(context, 'sessionConfigDir')
@@ -1479,6 +1476,7 @@ export class ClaudeProvider {
       let replyChars = 0;
       let stoppedByBudget: 'thinking' | 'reply' | null = null;
       let out = '';
+      let servedModel: string | undefined;
       let completed = false;
       try {
         for await (const message of result) {
@@ -1522,9 +1520,15 @@ export class ClaudeProvider {
             // model. They are never model text: not condensed text, not a wrap-up.
             if (synthetic) continue;
             const content = (message as any).message.content;
-            out += Array.isArray(content)
+            const text = Array.isArray(content)
               ? content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n')
               : typeof content === 'string' ? content : '';
+            // A combined reply has a known writer only when all text frames agree.
+            if (text) {
+              const reported = typeof message.message.model === 'string' ? message.message.model : undefined;
+              servedModel = !out || servedModel === reported ? reported : undefined;
+              out += text;
+            }
           }
           if (message.type === 'result') {
             turnUsage?.finish(message.usage, !message.is_error && message.subtype === 'success');
@@ -1552,7 +1556,7 @@ export class ClaudeProvider {
         return { text: '', stopReason: 'max_tokens' };
       }
       if (!completed) throw new Error('Claude standalone prompt ended without a result');
-      return out ? { text: out, stopReason: 'end_turn' } : null;
+      return out ? { text: out, stopReason: 'end_turn', servedModel } : null;
     } finally {
       turnUsage?.finish();
       for (const source of signals) source.removeEventListener('abort', abort);
@@ -1662,7 +1666,7 @@ export class ClaudeProvider {
       recordFieldCompressionUsage: true,
       maxApiRetries: 0,
     }, modelId, claudePath);
-    return { text: reply?.text ?? '', model: modelId };
+    return { text: reply?.text ?? '', model: reply?.servedModel, provider: 'claude' };
   }
 
   private async *createMessageGenerator(

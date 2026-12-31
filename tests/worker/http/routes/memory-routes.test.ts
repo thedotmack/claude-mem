@@ -160,6 +160,22 @@ describe('MemoryRoutes — POST /api/memory/save (#2116)', () => {
     expect(mockGetOrCreateManualSession).toHaveBeenCalledWith('claude-mem', 'cursor');
   });
 
+  it('rejects malformed attribution fields while leaving unrelated metadata opaque', () => {
+    const handler = buildHandler();
+    for (const field of [{ model: 7 }, { source: '  ' }, { producer: 'x'.repeat(201) }, { agentId: 'a\nb' }]) {
+      const { req, res, statusSpy } = createMockReqRes({ text: 'hello', ...field });
+      handler(req as Request, res as Response);
+      expect(statusSpy).toHaveBeenCalledWith(400);
+    }
+    expect(mockStoreObservation).not.toHaveBeenCalled();
+    const metadata = { source: 'memory-file', model: { custom: true }, producer: ['legacy'] };
+    const { req, res } = createMockReqRes({ text: 'hello', metadata });
+    handler(req as Request, res as Response);
+    expect(mockGetOrCreateManualSession).toHaveBeenCalledWith('claude-mem', undefined);
+    expect(storeObservationCalls[0][2].metadata).toBe(JSON.stringify(metadata));
+    expect(storeObservationCalls[0][6]).toBeUndefined();
+  });
+
   it('rejects unknown top-level fields with HTTP 400 (no silent drop)', () => {
     const handler = buildHandler();
     const { req, res, statusSpy } = createMockReqRes({ text: 'hello', foo: 'bar' });

@@ -480,7 +480,7 @@ describe('linkage and durable results', () => {
     expect(count('SELECT COUNT(*) n FROM observations')).toBe(2);
     expect(count('SELECT COUNT(*) n FROM observation_media_links')).toBe(0);
     expect(count('SELECT COUNT(*) n FROM media_event_refs')).toBe(2);
-    expect(rows('SELECT metadata FROM observations').every(row => row.metadata === null)).toBe(true);
+    expect(rows('SELECT metadata FROM observations').every(row => !('cmem_media_v1' in JSON.parse(row.metadata)))).toBe(true);
     expect(rows('SELECT result_state FROM media_events')).toEqual([{ result_state: 'stored' }]);
   });
 
@@ -665,7 +665,7 @@ describe('linkage and durable results', () => {
       { observation_id: observations[1].id, attachment_id: messages[1].mediaRefs![0].id, event_key: messages[1].mediaEventKey, label: 'event1_image1' },
     ]);
     // Cross-event refs on the third observation link nothing.
-    expect(rows('SELECT metadata FROM observations WHERE id=?', observations[2].id)[0].metadata).toBeNull();
+    expect(JSON.parse(rows('SELECT metadata FROM observations WHERE id=?', observations[2].id)[0].metadata)).not.toHaveProperty('cmem_media_v1');
     expect(rows('SELECT result_state FROM media_events ORDER BY event_key').map(row => row.result_state)).toEqual(['stored', 'stored']);
   });
 });
@@ -721,7 +721,7 @@ describe('verification fixes', () => {
     expect(count('SELECT COUNT(*) n FROM observations')).toBe(1);
     expect(count('SELECT COUNT(*) n FROM observation_media_links')).toBe(0);
     // The manifest write rolled back with the junctions (same savepoint).
-    expect(rows('SELECT metadata FROM observations')[0].metadata).toBeNull();
+    expect(JSON.parse(rows('SELECT metadata FROM observations')[0].metadata)).not.toHaveProperty('cmem_media_v1');
     expect(rows('SELECT result_state FROM media_events')).toEqual([{ result_state: 'stored' }]);
     expect(count('SELECT COUNT(*) n FROM media_event_results')).toBe(1);
     const errorCalls = (logSpies[3] as any).mock.calls.filter((call: any[]) => String(call[1]).includes('media links were not written'));
@@ -837,7 +837,7 @@ describe('observation media feeds (phase 6)', () => {
     return events.filter(event => event.type === 'new_observation').map(event => JSON.parse(JSON.stringify(event.observation)));
   }
 
-  it('paged, by-id, batch and SSE responses carry identical refs and no provenance', async () => {
+  it('paged, by-id, batch and SSE responses carry identical refs and no private attachment provenance', async () => {
     await ingest('toolu_feed', redPng, bluePng);
     const message = pending(queued[0]);
     const sse = await runTurnWithBroadcasts(message, directConfig(), fixtureText('observation-with-refs.xml'));
@@ -855,7 +855,11 @@ describe('observation media feeds (phase 6)', () => {
       const fromBatch = batch.find((row: any) => row.id === id);
       const fromSse = sse.find(row => row.id === id);
       expect(manifest.attachments.length).toBeGreaterThan(0);
-      for (const feedRow of [fromPage, byId, fromBatch, fromSse]) expect(feedRow.media).toEqual(manifest);
+      expect(fromSse.provenance).toMatchObject({ producer: 'observer', provider: 'openrouter' });
+      for (const feedRow of [fromPage, byId, fromBatch, fromSse]) {
+        expect(feedRow.media).toEqual(manifest);
+        expect(feedRow.provenance).toEqual(fromSse.provenance);
+      }
       // The paged feed keeps its pre-media shape: no raw metadata column.
       expect('metadata' in fromPage).toBe(false);
     }
@@ -880,7 +884,7 @@ describe('observation media feeds (phase 6)', () => {
     expect(reused.media).toEqual(first[0].media);
   });
 
-  it('image-free observations keep exactly their previous feed shape on every route', async () => {
+  it('image-free observations omit media on every route', async () => {
     await ingest('toolu_plain');
     const sse = await runTurnWithBroadcasts(pending(queued[0]), directConfig(), '<observation><type>discovery</type><title>Plain</title></observation>');
     const id = rows('SELECT id FROM observations')[0].id as number;
@@ -891,7 +895,7 @@ describe('observation media feeds (phase 6)', () => {
     for (const row of [paged.items[0], byId, batch[0], sse[0]]) expect('media' in row).toBe(false);
     expect(Object.keys(paged.items[0]).sort()).toEqual([
       'branch', 'concepts', 'content_session_id', 'created_at', 'created_at_epoch', 'facts', 'files_modified', 'files_read', 'hasToolError', 'id',
-      'memory_session_id', 'merged_into_project', 'narrative', 'platform_source', 'project', 'prompt_number', 'subtitle', 'text', 'title', 'type', 'validationIssueCount',
+      'memory_session_id', 'merged_into_project', 'narrative', 'platform_source', 'project', 'prompt_number', 'provenance', 'subtitle', 'text', 'title', 'type', 'validationIssueCount',
     ]);
   });
 
@@ -1073,7 +1077,7 @@ describe('capture-only linkage', () => {
     chatReplies.push(reply('<observation><type>discovery</type><title>Screenshot read</title></observation>'));
     await runTurn(pending(queued[0]), directConfig());
     expect(count('SELECT COUNT(*) n FROM observation_media_links')).toBe(0);
-    expect(rows('SELECT metadata FROM observations')[0].metadata).toBeNull();
+    expect(JSON.parse(rows('SELECT metadata FROM observations')[0].metadata)).not.toHaveProperty('cmem_media_v1');
     expect(rows('SELECT result_state FROM media_events')).toEqual([{ result_state: 'stored' }]);
   });
 
@@ -1149,6 +1153,7 @@ describe('capture-only linkage, a turn that stored no observation', () => {
     const [textMessage, imageMessage] = [pending(queued[0], 1), pending(queued[1], 2)];
     await turn(observation('Earlier') + observation('Latest'), 1, [textMessage]);
     const [earlier, latest] = observationIds();
+    const earlierMetadata = rows('SELECT metadata FROM observations WHERE id=?', earlier)[0].metadata;
     db.prepare(`UPDATE observations SET sync_rev='4', synced_at=123 WHERE id IN (?, ?)`).run(earlier, latest);
     cloudNotifies = 0;
 
@@ -1158,7 +1163,7 @@ describe('capture-only linkage, a turn that stored no observation', () => {
     expect(links()).toEqual([{ observation_id: latest, attachment_id: attachmentId, label: 'event1_image1', inspection: 'uninspected' }]);
     expect(manifestOf(latest)).toEqual({ version: 1, attachments: [{ id: attachmentId, label: 'event1_image1', inspection: 'uninspected' }] });
     // Only the most recent observation gets the images.
-    expect(rows('SELECT metadata, CAST(sync_rev AS TEXT) AS rev, synced_at FROM observations WHERE id=?', earlier)[0]).toEqual({ metadata: null, rev: '4', synced_at: 123 });
+    expect(rows('SELECT metadata, CAST(sync_rev AS TEXT) AS rev, synced_at FROM observations WHERE id=?', earlier)[0]).toEqual({ metadata: earlierMetadata, rev: '4', synced_at: 123 });
     // An earlier turn stored the row, so its manifest change is a new revision.
     expect(rows('SELECT CAST(sync_rev AS TEXT) AS rev, synced_at FROM observations WHERE id=?', latest)[0]).toEqual({ rev: '5', synced_at: null });
     expect(cloudNotifies).toBeGreaterThan(0);
@@ -1198,7 +1203,7 @@ describe('capture-only linkage, a turn that stored no observation', () => {
 
     // Once linked, an event no longer waits: a later storing turn of the prompt gets nothing.
     await turn(observation('Third'), 1, [textMessage]);
-    expect(rows('SELECT metadata FROM observations WHERE id=?', observationIds()[2])[0].metadata).toBeNull();
+    expect(JSON.parse(rows('SELECT metadata FROM observations WHERE id=?', observationIds()[2])[0].metadata)).not.toHaveProperty('cmem_media_v1');
   });
 
   it('waiting images come before the storing turn\'s own images', async () => {
@@ -1222,7 +1227,7 @@ describe('capture-only linkage, a turn that stored no observation', () => {
     expect(rows('SELECT carry_prompt_number FROM media_events')).toEqual([{ carry_prompt_number: 2 }]);
     await turn(observation('Prompt three'), 3, [textMessage]);
     expect(links()).toEqual([]);
-    for (const id of observationIds()) expect(rows('SELECT metadata FROM observations WHERE id=?', id)[0].metadata).toBeNull();
+    for (const id of observationIds()) expect(JSON.parse(rows('SELECT metadata FROM observations WHERE id=?', id)[0].metadata)).not.toHaveProperty('cmem_media_v1');
   });
 
   it('a prompt that never stores an observation leaves its images event-level', async () => {

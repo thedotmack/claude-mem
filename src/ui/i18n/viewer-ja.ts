@@ -1,4 +1,12 @@
 export const viewerJa: Record<string, string> = {
+  'Manual': '手動保存',
+  'Unknown source': 'ソース不明',
+  'Producer': '作成元',
+  'Transport': '転送ツール',
+  'Provider': 'プロバイダー',
+  'Observed model': '観察対象のモデル',
+  'Agent type': 'エージェントの種類',
+  'Agent ID': 'エージェント ID',
   'A gift for Claude-Mem users': 'claude-mem をお使いの方へ',
   'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer.': 'スマートフォンから Claude の最新の修正を確認できます。Cloud Sync とリモートの Work Viewer を30日間無料でお試しいただけます。',
   'Dismiss the Cloud Sync offer': 'Cloud Sync の案内を閉じる',

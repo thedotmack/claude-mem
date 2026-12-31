@@ -1,4 +1,12 @@
 export const viewerKo: Record<string, string> = {
+  'Manual': '수동 저장',
+  'Unknown source': '알 수 없는 출처',
+  'Producer': '작성자',
+  'Transport': '전송 도구',
+  'Provider': '제공업체',
+  'Observed model': '관찰 대상 모델',
+  'Agent type': '에이전트 유형',
+  'Agent ID': '에이전트 ID',
   'A gift for Claude-Mem users': 'Claude-Mem 사용자를 위한 선물',
   'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer.': '휴대폰에서 Claude가 최근에 수정한 내용을 확인하세요. Cloud Sync와 원격 작업 뷰어를 30일 동안 무료로 사용해 보세요.',
   'Dismiss the Cloud Sync offer': 'Cloud Sync 혜택 닫기',

@@ -5,6 +5,7 @@ import { categoryOf } from '../utils/category';
 import { feedItemKey } from '../utils/feed-display';
 import { epochMs, formatCount, formatDate, formatShortTime } from '../utils/formatters';
 import { parseStoredStringList } from '../utils/stored-string-list';
+import { observationProvenanceDetails } from '../../../shared/observation-provenance.js';
 import { unwrapLeadingFieldLabel } from '../../../shared/semantic-context.js';
 import type { FeedItemDeletion } from '../hooks/useFeedItemDelete';
 import type { DeletableItemType } from '../utils/feed-deletion';
@@ -253,7 +254,11 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
   const titleId = useId();
   const rowRef = useRef<HTMLButtonElement>(null);
   const detailsRef = useRef<HTMLDivElement>(null);
-  const source = item.platform_source || 'claude';
+  const provenance = item.itemType === 'observation' ? item.provenance : undefined;
+  // Older workers route unlabelled manual saves through Claude. Only an explicit source can confirm that label.
+  const manual = item.itemType === 'observation' && item.memory_session_id?.startsWith('manual-');
+  const source = provenance?.platformSource || (manual && (!item.platform_source || item.platform_source === 'claude')
+    ? t('Manual') : item.platform_source || t('Unknown source'));
   // Observations and summaries can be deleted; a prompt cannot (DeletableItemType).
   const deleteType: DeletableItemType | null = item.itemType === 'prompt' ? null : item.itemType;
   const rowDeletion = deleteType ? deletion : undefined;
@@ -329,6 +334,12 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
             <span>{time.full}</span>
             <span className="mem-sep" aria-hidden="true">·</span>
             <span>{source}</span>
+            {observationProvenanceDetails(provenance).map(([label, value]) => (
+              <React.Fragment key={label}>
+                <span className="mem-sep" aria-hidden="true">·</span>
+                <span style={{ overflowWrap: 'anywhere' }}>{t(label)} {value}</span>
+              </React.Fragment>
+            ))}
             {!showProject && <><span className="mem-sep" aria-hidden="true">·</span><span>{item.project}</span></>}
             {item.itemType !== 'prompt' && item.branch && (
               <><span className="mem-sep" aria-hidden="true">·</span>

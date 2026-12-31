@@ -34,10 +34,11 @@ import {
   LATEST_SCHEMA_VERSION,
   SchemaNewerThanBinaryError,
 } from './connection.js';
-import { projectScopeSql, scopedProjects } from './project-read-keys.js';
+import { projectScopeSql, scopedProjects, smallProjectRowIds } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
 import { hydratePageById, pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
+import { withObservationAttribution } from './observations/get.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 import type { DocKind } from '../vector/doc-kind.js';
 import { eventLoopSlices } from '../vector/event-loop-slices.js';
@@ -46,6 +47,11 @@ import { branchScopeSql } from '../git/branch-visibility.js';
 type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
 type ObservationFileEvidence<Id = number> = { id: Id; files_read?: string | null; files_modified?: string | null };
 type SummaryFileEvidence = { id: bigint; files_read: string | null; files_edited: string | null };
+// Fetch the source alongside the result bodies, leaving the ID-only ranking queries unchanged.
+function observationColumns(alias: 'o' | 'observations' = 'o'): string {
+  return `${alias}.*, (SELECT s.platform_source FROM sdk_sessions s WHERE s.memory_session_id = ${alias}.memory_session_id) AS platform_source`;
+}
+
 const OBSERVATION_FILE_EVIDENCE = 'o.id, o.files_read, o.files_modified';
 
 // Records one read of a search scope covers. It takes about 1 ms, so a scope over
@@ -822,7 +828,7 @@ export class SessionSearch {
     row: ObservationSearchResult & { metadata?: unknown },
     keepMetadata = false,
   ): ObservationSearchResult {
-    const { metadata, ...rest } = row;
+    const { metadata, ...rest } = withObservationAttribution(row);
     return {
       ...rest,
       ...(keepMetadata ? { metadata } : {}),
@@ -918,7 +924,7 @@ export class SessionSearch {
     `;
 
     return pageMemorySubstringMatches<ObservationSearchResult & { metadata?: unknown }>(this.db, {
-      idsSql, params: [...match.params, ...filterParams, ...(relevance?.params ?? [])], source: 'observations o', alias: 'o', projection: 'o.*',
+      idsSql, params: [...match.params, ...filterParams, ...(relevance?.params ?? [])], source: 'observations o', alias: 'o', projection: observationColumns(),
     }, match, limit, offset).rows.map(row => SessionSearch.projectObservationRow(row));
   }
 
@@ -977,7 +983,7 @@ export class SessionSearch {
       const orderClause = this.buildOrderClause(orderBy, false, undefined, epoch);
 
       const sql = `
-        SELECT o.*, o.discovery_tokens
+        SELECT ${observationColumns()}
         FROM observations o
         WHERE ${filterClause}
         ${orderClause}
@@ -1199,7 +1205,7 @@ export class SessionSearch {
       ${orderClause}
       LIMIT ? OFFSET ?
     `;
-    const row = `${alias}.*, ${alias}.discovery_tokens`;
+    const row = table === 'observations' ? observationColumns() : `${alias}.*, ${alias}.discovery_tokens`;
     if (orderBy !== 'date_desc' && orderBy !== 'date_asc') return page(row);
     return `SELECT ${row} FROM (${page(`${alias}.id`)}) page JOIN ${table} ${alias} ON ${alias}.id = page.id ${orderClause}`;
   }
@@ -1245,7 +1251,7 @@ export class SessionSearch {
       params: [matchQuery, ...filterParams, ...match.params, ...filterParams],
     };
     const { rows, hasMatches } = pageMemorySubstringMatches<T>(this.db, {
-      idsSql, params: bindings, source, alias, projection: `${alias}.*`, existenceProbe,
+      idsSql, params: bindings, source, alias, projection: ftsTable === 'observations_fts' ? observationColumns() : `${alias}.*`, existenceProbe,
     }, match, limit, offset);
     return hasMatches || requiresLiteralMatch ? rows : null;
   }
@@ -1467,7 +1473,7 @@ export class SessionSearch {
     const orderClause = this.buildOrderClause(orderBy, false);
 
     const sql = `
-      SELECT o.*, o.discovery_tokens
+      SELECT ${observationColumns()}
       FROM observations o
       WHERE ${filterClause}
       ${orderClause}
@@ -1571,6 +1577,27 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
+  /**
+   * The same test for one file, read from observation_files, which holds every
+   * path of both observation lists. Each distinct path is tested once, instead of
+   * parsing the lists of every observation. A folder matches too many rows for
+   * that to pay off: its page fills sooner in date order. Nor does it for a project
+   * with few rows, whose own lists are fewer than the paths of the whole store.
+   * Bind every pattern once.
+   */
+  private static indexedFileClause(patternCount: number): string {
+    const anyPattern = Array.from({ length: patternCount }, () => "replace(paths.path, '\\', '/') LIKE ? ESCAPE '\\'").join(' OR ');
+    return `o.id IN (
+      WITH RECURSIVE paths(path) AS (
+        SELECT MIN(path) FROM observation_files
+        UNION ALL
+        SELECT (SELECT MIN(f.path) FROM observation_files f WHERE f.path > paths.path) FROM paths WHERE path IS NOT NULL
+      )
+      SELECT f.observation_id FROM paths CROSS JOIN observation_files f ON f.path = paths.path
+      WHERE ${anyPattern}
+    )`;
+  }
+
   private fileObservationQuery(filePath: string, options: SearchOptions, columns: string): { sql: string; params: any[] } {
     const params: any[] = [];
     const { orderBy = 'date_desc', isFolder = false, ...filters } = options;
@@ -1579,10 +1606,14 @@ export class SessionSearch {
 
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
     const filterClause = this.buildFilterClause(filters, params, 'o');
-    params.push(...pathPatterns, ...pathPatterns);
+    const projects = scopedProjects(filters);
+    const parseLists = isFolder || (projects.length > 0 && smallProjectRowIds(this.db, 'observations', projects) !== null);
+    params.push(...pathPatterns, ...(parseLists ? pathPatterns : []));
     const whereClause = [
       filterClause,
-      SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length),
+      parseLists
+        ? SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length)
+        : SessionSearch.indexedFileClause(pathPatterns.length),
     ].filter(Boolean).join(' AND ');
     const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
 
@@ -1626,7 +1657,8 @@ export class SessionSearch {
   ): Row[] {
     return this.db.transaction(() => {
       const rows = pageMatchingRows(this.db.prepare(sql).safeIntegers(true), params, matches, page);
-      return hydratePageById<Row>(this.db, rows, { source: table, alias: table, projection: `${table}.*` });
+      const projection = table === 'observations' ? observationColumns(table) : `${table}.*`;
+      return hydratePageById<Row>(this.db, rows, { source: table, alias: table, projection });
     })();
   }
 
@@ -1635,7 +1667,7 @@ export class SessionSearch {
     sessions: SessionSummarySearchResult[];
   } {
     const { limit = 50, offset = 0, isFolder = false } = options;
-    const columns = isFolder ? OBSERVATION_FILE_EVIDENCE : 'o.*, o.discovery_tokens';
+    const columns = isFolder ? OBSERVATION_FILE_EVIDENCE : observationColumns();
     const { sql, params } = this.fileObservationQuery(filePath, options, columns);
     const observations = (isFolder
       ? this.folderPage<ObservationFileEvidence<bigint>, ObservationSearchResult>(
@@ -1689,7 +1721,7 @@ export class SessionSearch {
     const orderClause = this.buildOrderClause(orderBy, false);
 
     const sql = `
-      SELECT o.*, o.discovery_tokens
+      SELECT ${observationColumns()}
       FROM observations o
       WHERE ${filterClause}
       ${orderClause}

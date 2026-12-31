@@ -405,7 +405,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       new PaidSendBudget(0, 1),
       label,
     );
-    return { text: result.content ?? '', model, ...(reported ? { usage: reported } : {}) };
+    return { text: result.content ?? '', model: result.servedModel, provider, ...(reported ? { usage: reported } : {}) };
   }
 
   /** Estimate token count for a single message body. */
@@ -901,7 +901,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       session.lastFinishReason = obsResponse.finishReason ?? null;
       await processAgentResponse(
         obsResponse.content || '', session, this.dbManager, this.sessionManager,
-        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, obsResponse.servedModel ?? config.model, responseContext
+        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, obsResponse.servedModel, responseContext
       );
     } else {
       logger.warn('SDK', `Empty ${this.providerName} observation response, leaving queue intact`, {
@@ -987,7 +987,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       session.lastFinishReason = summaryResponse.finishReason ?? null;
       await processAgentResponse(
         summaryResponse.content || '', session, this.dbManager, this.sessionManager,
-        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, summaryResponse.servedModel ?? summaryConfig.model, responseContext
+        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, summaryResponse.servedModel, responseContext
       );
     } else {
       logger.warn('SDK', `Empty ${this.providerName} summary response, leaving queue intact`, {

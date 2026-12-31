@@ -24,6 +24,7 @@ import {
 } from '../../types/database.js';
 import type { ObservationSearchResult, SessionSummarySearchResult } from './types.js';
 import { computeObservationContentHash, computeLegacyObservationContentHash, computeObservationDetailsHash, hasStorableTitle, type ObservationDetails } from './observations/store.js';
+import { withObservationAttribution } from './observations/get.js';
 import { rowPlatformSourceSql, SUPERSEDE_TYPES } from './observations/supersede.js';
 import { parseFileList, parseIndexedFilePaths, replaceObservationFileIndex } from './observations/files.js';
 import { seedReinforcement, reinforceObservation } from '../reinforcement/persist.js';
@@ -3999,25 +4000,16 @@ export class SessionStore {
   }
 
   getObservationById(id: number, platformSource?: string): ObservationRecord | null {
-    if (!platformSource) {
-      const stmt = this.db.prepare(`
-        SELECT *
-        FROM observations
-        WHERE id = ?
-      `);
-
-      return stmt.get(id) as ObservationRecord | undefined || null;
-    }
-
-    const stmt = this.db.prepare(`
-      SELECT o.*
+    const params: SQLQueryBindings[] = [id];
+    if (platformSource) params.push(normalizePlatformSource(platformSource));
+    const row = this.db.prepare(`
+      SELECT o.*, s.platform_source
       FROM observations o
       LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
       WHERE o.id = ?
-        AND COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?
-    `);
-
-    return stmt.get(id, normalizePlatformSource(platformSource)) as ObservationRecord | undefined || null;
+      ${platformSource ? `AND COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?` : ''}
+    `).get(...params) as ObservationRecord | null;
+    return row && withObservationAttribution(row);
   }
 
   // ---------------------------------------------------------------------
@@ -4239,7 +4231,7 @@ export class SessionStore {
     if (limitClause) params.push(limit);
 
     const stmt = this.db.prepare(`
-      SELECT o.*
+      SELECT o.*, s.platform_source
       FROM observations o
       LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
       ${whereClause}
@@ -4248,12 +4240,8 @@ export class SessionStore {
     `);
 
     const rows: ObservationSearchResult[] = (stmt.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>).map(row => {
-      const qualification = projectToolErrorQualification(row.metadata);
-      if (omitMetadata) {
-        const { metadata, ...rest } = row;
-        return { ...rest, ...qualification };
-      }
-      return { ...row, ...qualification };
+      const { metadata, ...rest } = withObservationAttribution(row);
+      return { ...rest, ...(!omitMetadata && { metadata }), ...projectToolErrorQualification(metadata) };
     });
     if (!preserveIdOrder) return rows;
 
@@ -5275,6 +5263,8 @@ export class SessionStore {
       agent_type?: string | null;
       agent_id?: string | null;
       metadata?: string | null;
+      /** A historical turn can combine replies from multiple models in one atomic write. */
+      generated_by_model?: string;
       /** Checkout branch at capture (null when detached); see utils/git-head.ts. */
       branch?: string | null;
       /** Checkout HEAD commit at capture; branch-scoped reads filter on it. */
@@ -5490,7 +5480,7 @@ export class SessionStore {
           contentHash,
           timestampIso,
           timestampEpoch,
-          generatedByModel || null,
+          (observation.generated_by_model ?? generatedByModel) || null,
           observation.metadata ?? null,
           titleNormKey,
           reinforcementSeed.dates,
@@ -6027,9 +6017,9 @@ export class SessionStore {
         observationBounds.end = Math.max(observationBounds.end, epochMs(rows[rows.length - 1].created_at_epoch));
       }
     }
-    const observations = readCandidates<ObservationRecord>('o.*',
+    const observations = readCandidates<ObservationRecord>('o.*, src.platform_source',
       'observations o LEFT JOIN sdk_sessions src ON src.memory_session_id = o.memory_session_id',
-      'o', observationScope, observationBounds);
+      'o', observationScope, observationBounds).map(withObservationAttribution);
 
     return {
       observations,

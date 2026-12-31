@@ -5,6 +5,7 @@ import type { DatabaseManager } from './DatabaseManager.js';
 import { parseJsonArray } from '../../shared/timeline-formatting.js';
 import { hiddenDisplayProjectsSql } from '../../shared/hidden-projects.js';
 import { withObservationMedia } from '../media/feed.js';
+import { projectObservationProvenance } from '../../shared/observation-provenance.js';
 import { projectToolErrorQualification } from '../../shared/tool-error-qualification.js';
 import { projectScopeSql } from '../sqlite/project-read-keys.js';
 import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
@@ -19,7 +20,7 @@ const OBSERVATION_FEED_SELECT = `
     s.content_session_id,
     o.project,
     o.merged_into_project,
-    COALESCE(s.platform_source, 'claude') as platform_source,
+    s.platform_source,
     o.type,
     o.title,
     o.subtitle,
@@ -33,6 +34,9 @@ const OBSERVATION_FEED_SELECT = `
     o.created_at,
     o.created_at_epoch,
     o.metadata,
+    o.generated_by_model,
+    o.agent_type,
+    o.agent_id,
     o.branch
   FROM observations o
   LEFT JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
@@ -89,15 +93,27 @@ function stripProjectPaths(filePathsStr: string | null, projectName: string): st
   return JSON.stringify(parseJsonArray(filePathsStr).map(p => stripProjectPath(p, projectName)));
 }
 
-function observationFeedRow(row: Observation & { metadata?: unknown }): Observation {
-  // Only the validated media refs and privacy-safe tool-error summary belong in the feed.
-  const qualification = projectToolErrorQualification(row.metadata);
-  const obs = withObservationMedia(row, false);
+type ObservationFeedRow = Omit<Observation, 'platform_source'> & {
+  platform_source: string | null;
+  metadata: unknown;
+  generated_by_model: string | null;
+  agent_type: string | null;
+  agent_id: string | null;
+};
+
+function observationFeedRow(row: ObservationFeedRow): Observation {
+  // Only validated labels, media refs and the tool-error summary belong in the feed.
+  const { generated_by_model, agent_type, agent_id, ...record } = row;
+  const obs = withObservationMedia(record, false);
+  const labels = projectObservationProvenance(row);
   return {
     ...obs,
+    // Retain the session key for navigation. A missing join provides no source evidence.
+    platform_source: row.platform_source?.trim() || labels.provenance?.platformSource || '',
     files_read: stripProjectPaths(obs.files_read, obs.project),
     files_modified: stripProjectPaths(obs.files_modified, obs.project),
-    ...qualification,
+    ...projectToolErrorQualification(row.metadata),
+    ...labels,
   };
 }
 
@@ -121,7 +137,7 @@ export function hydrateViewerSearchRows(db: Database, hits: {
   prompts: readonly { id: number }[];
 }) {
   return db.transaction(() => ({
-    observations: feedRowsById<Observation & { metadata?: unknown }>(db, OBSERVATION_FEED_SELECT, 'o.id', hits.observations)
+    observations: feedRowsById<ObservationFeedRow>(db, OBSERVATION_FEED_SELECT, 'o.id', hits.observations)
       .map(observationFeedRow),
     sessions: feedRowsById<Summary>(db, SUMMARY_FEED_SELECT, 'ss.id', hits.sessions),
     prompts: feedRowsById<UserPrompt>(db, PROMPT_FEED_SELECT, 'up.id', hits.prompts),
@@ -253,7 +269,7 @@ export class PaginationHelper {
     params.push(limit + 1);
     if (cursor === undefined) params.push(offset);
 
-    const results = db.prepare<Observation & { metadata?: unknown }, SQLQueryBindings[]>(query).all(...params);
+    const results = db.prepare<ObservationFeedRow, SQLQueryBindings[]>(query).all(...params);
     return feedPage(results.map(observationFeedRow), limit, offset, cursor);
   }
 

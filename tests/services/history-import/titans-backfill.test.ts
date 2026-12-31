@@ -232,6 +232,23 @@ test('ignore malformed, deleted, edited and newly disabled turns without saving 
   expect(rows()).toEqual([]);
 });
 
+test('each window keeps its own provider and model, including an unidentified reply', async () => {
+  add(1, 'ask', 'a'.repeat(8500));
+  const replay = make({ configured: () => async () => {
+    const text = answer.replace('Archive first', 'Fragment ' + (++paid));
+    return paid === 1 ? { text, provider: 'gemini', model: 'first-model' }
+      : paid === 2 ? { text, provider: 'codex', model: 'codex-default' }
+      : { text: '<skip/>' };
+  } });
+  expect(await replay.run({ apply: true }, no)).toMatchObject({ stored: 2 });
+  expect(store.db.query(`SELECT generated_by_model, json_extract(metadata, '$.cmem_provenance_v1.provider') AS provider
+    FROM observations ORDER BY id`).all()).toEqual([
+    { generated_by_model: 'first-model', provider: 'gemini' },
+    { generated_by_model: null, provider: 'codex' },
+  ]);
+  expect(receipts()).toHaveLength(1);
+});
+
 test('one failed window or receipt rolls back the whole turn', async () => {
   add(1, 'ask', 'a'.repeat(8500));
   reply = async () => prompts.length === 2 ? '<observation>' : answer;

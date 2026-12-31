@@ -1,3 +1,5 @@
+import { observationModelLabel, withObservationProvenance } from '../../shared/observation-provenance.js';
+import type { SelectableProvider } from '../../ui/provider-options.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import type { ModeConfig } from '../domain/types.js';
@@ -43,6 +45,7 @@ export interface ConversationObserverReply {
   text: string;
   /** The model that answered, recorded on the stored rows when known. */
   model?: string;
+  provider?: SelectableProvider;
   /** The tokens the provider reported for this request, when it reported them. Never an estimate. */
   usage?: { inputTokens?: number; outputTokens?: number };
 }
@@ -68,6 +71,7 @@ export type ConversationObservationSkip =
   | 'nothing_noted';
 
 export interface ConversationTurn {
+  observedModel?: string;
   sessionDbId: number;
   promptNumber: number;
   /** The project that sent the Stop when the host can move between checkouts. */
@@ -185,11 +189,18 @@ export async function observeConversationTurn(
     const observations = parseConversationObservations(reply.text, turn.sessionDbId);
     if (observations.length === 0) return skip('nothing_noted');
 
+    const metadata = withObservationProvenance(null, {
+      platformSource: session.platform_source,
+      producer: 'conversation-observer',
+      provider: reply.provider,
+      observedModel: turn.observedModel,
+    });
     const stored = deps.store.storeObservations(
       session.memory_session_id,
       project,
       observations.map(({ attachments: _attachments, ...observation }) => ({
         ...observation,
+        metadata,
         agent_type: null,
         agent_id: null,
         branch: turn.gitHead?.branch ?? null,
@@ -199,7 +210,7 @@ export async function observeConversationTurn(
       turn.promptNumber,
       0,
       undefined,
-      reply.model,
+      observationModelLabel(reply.model),
     );
     logger.info('SESSION', 'Conversation observations stored', {
       sessionId: turn.sessionDbId,
