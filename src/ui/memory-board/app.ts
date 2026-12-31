@@ -77,6 +77,8 @@ const state: BoardState = {
 
 let fetchSeq = 0;
 let toastTimer: number | null = null;
+let composing = false;
+let renderAfterComposition = false;
 
 function strings() {
   return getStrings(state.locale);
@@ -613,9 +615,29 @@ function renderContent(): string {
   return `<div class="card-list">${cards}</div>${renderPaginationFooter(d.sessions.length, d.stats.sessions, Boolean(d.pagination?.sessionsHasMore))}`;
 }
 
+/** The field being typed in and its caret, to give back once a render has replaced the field. */
+function keepTypingPlace(): () => void {
+  const typed = document.activeElement;
+  if (!(typed instanceof HTMLInputElement || typed instanceof HTMLTextAreaElement)) return () => {};
+  const { id, selectionStart, selectionEnd, selectionDirection, scrollTop } = typed;
+  return () => {
+    const field = document.getElementById(id);
+    if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined);
+    field.scrollTop = scrollTop;
+  };
+}
+
 function render(): void {
+  // Replacing the field would end the IME's composition and lose what it holds.
+  if (composing) {
+    renderAfterComposition = true;
+    return;
+  }
   const root = document.getElementById('app');
   if (!root) return;
+  const restoreTypingPlace = keepTypingPlace();
   const t = strings();
   const d = state.data;
   const online = Boolean(d?.worker?.online);
@@ -760,6 +782,7 @@ function render(): void {
   `;
 
   bindEvents();
+  restoreTypingPlace();
 }
 
 function bindEvents(): void {
@@ -882,6 +905,16 @@ function bindEvents(): void {
     void handleAddMemory();
   });
 }
+
+document.addEventListener('compositionstart', () => {
+  composing = true;
+});
+document.addEventListener('compositionend', () => {
+  composing = false;
+  if (!renderAfterComposition) return;
+  renderAfterComposition = false;
+  render();
+});
 
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return;
