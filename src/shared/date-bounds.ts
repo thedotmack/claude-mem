@@ -63,6 +63,15 @@ export function isCalendarDatePrefix(value: string): boolean {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
+/**
+ * Refuse a range that ends before it starts. No record can match one, so it would
+ * read as a search with no matches.
+ */
+export function assertDateOrder(start: number | undefined, end: number | undefined): void {
+  if (start === undefined || end === undefined || start <= end) return;
+  throw new AppError('The start date is after the end date. Swap them, or drop one.', 400, 'INVALID_DATE');
+}
+
 // Rejects NaN and also anything a Date cannot hold (Infinity, beyond +/-8.64e15
 // ms): a digit string of 309 nines reads as Infinity.
 function requireValidEpoch(epoch: number, original: string | number, boundary: 'start' | 'end'): number {
