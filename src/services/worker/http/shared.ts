@@ -1254,7 +1254,7 @@ export async function ingestSummarize(
   }
   const gitHead = sanitizeGitHeadFields(payload.branch, payload.commitSha);
   const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd,
-    gitHead, privacy.prompt, payload.turnProject);
+    gitHead, privacy.prompt, payload.turnProject, observedModel);
   if (queuedMessageId === 0) return { status: 'skipped', reason: 'live_buffer_limit' };
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();
@@ -1281,7 +1281,7 @@ export async function ingestSummarize(
         // The session's own mode (project or GStack), so its concepts match what startup reads back.
         mode: () => resolveSessionMode(sessionManager.getSession?.(sessionDbId)),
       },
-      { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage, gitHead, captureProject },
+      { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage, gitHead, captureProject, observedModel },
     ).catch(error => {
       logger.warn('SESSION', 'Conversation observation skipped after an error', { sessionId: sessionDbId },
         error instanceof Error ? error : new Error(String(error)));

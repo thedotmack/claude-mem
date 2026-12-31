@@ -4,11 +4,13 @@ import { SessionManager } from '../../src/services/worker/SessionManager.js';
 import { GeminiProvider } from '../../src/services/worker/GeminiProvider.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
+import { formatMcpPayload } from '../../src/servers/mcp-text-format.js';
+import type { ObservationSSEPayload } from '../../src/services/worker/agents/types.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
 
 describe('Gemini served-model attribution', () => {
   for (const modelVersion of ['gemini-3.5-flash-001', undefined]) {
-    it(`stores ${modelVersion ?? 'the requested model when no version is reported'}`, async () => {
+    it(`preserves ${modelVersion ?? 'an unknown model'} in storage, live events, reads and MCP details`, async () => {
       const cleanup: Array<() => void> = [];
       try {
         const settings = spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => ({
@@ -51,14 +53,32 @@ describe('Gemini served-model attribution', () => {
           return realFetch(`http://127.0.0.1:${server.port}/v1`, init);
         });
         cleanup.push(() => fetchSpy.mockRestore());
+        const events: ObservationSSEPayload[] = [];
         await new GeminiProvider(dbManager, manager).startSession(session, {
+          sseBroadcaster: { broadcast(event) {
+            if (event.type === 'new_observation') events.push(event.observation);
+          } },
           broadcastProcessingStatus() {
             if (manager.getTotalQueueDepth() === 0) session.abortController.abort();
           },
         });
         expect(requestUrl).toContain('/models/gemini-flash-latest:generateContent');
-        const rows = store.db.query('SELECT generated_by_model FROM observations').all() as Array<{ generated_by_model: string }>;
-        expect(rows).toEqual([{ generated_by_model: modelVersion ?? 'gemini-flash-latest' }]);
+        const rows = store.db.query('SELECT id, generated_by_model FROM observations').all() as Array<{
+          id: number; generated_by_model: string | null;
+        }>;
+        expect(rows).toHaveLength(1);
+        expect(rows[0].generated_by_model).toBe(modelVersion ?? null);
+        const read = store.getObservationsByIds([rows[0].id]);
+        expect(read).toHaveLength(1);
+        expect(events).toHaveLength(1);
+        expect(read[0].provenance).toMatchObject({ producer: 'observer', provider: 'gemini' });
+        expect(events[0].provenance).toEqual(read[0].provenance);
+        expect(read[0].provenance?.model).toBe(modelVersion);
+        const details = formatMcpPayload('observations', read).content[0].text;
+        expect(details).toContain('Provider gemini');
+        if (modelVersion) expect(details).toContain(`Model ${modelVersion}`);
+        else expect(details).not.toContain('Model ');
+        expect(JSON.stringify({ events, read, details })).not.toContain('gemini-flash-latest');
         expect(manager.getTotalQueueDepth()).toBe(0);
       } finally {
         for (const release of cleanup.reverse()) release();

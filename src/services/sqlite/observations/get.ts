@@ -7,7 +7,16 @@ import { asMs } from '../../telemetry/common.js';
 import { branchScopeSql, type BranchScope } from '../../git/branch-visibility.js';
 import type { ObservationRecord } from '../../../types/database.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../../shared/platform-source.js';
+import { projectObservationProvenance } from '../../../shared/observation-provenance.js';
 import { logger } from '../../../utils/logger.js';
+
+/** Project only supported labels. A manual session's legacy routing default is not evidence of its source. */
+export function withObservationAttribution<T extends { platform_source?: string }>(row: T) {
+  const labels = projectObservationProvenance(row);
+  const { platform_source, ...rest } = row;
+  const source = labels.provenance?.platformSource;
+  return { ...rest, ...(source && { platform_source: source }), ...labels };
+}
 
 export function getObservationsByFilePath(
   db: Database,
@@ -87,7 +96,7 @@ export function getObservationsByFilePath(
   // rank just IDs and timestamps, then load bodies for the selected rows.
   const stmt = db.prepare(`
     WITH recent AS (
-      SELECT DISTINCT o.id, ${asMs('o.created_at_epoch')} AS created_ms
+      SELECT DISTINCT o.id, ${asMs('o.created_at_epoch')} AS created_ms, s.platform_source
       FROM observation_files f
       ${join} observations o ON o.id = f.observation_id
       LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
@@ -100,9 +109,9 @@ export function getObservationsByFilePath(
       ORDER BY created_ms DESC, o.id DESC
       LIMIT ?
     )
-    SELECT o.* FROM recent JOIN observations o ON o.id = recent.id
+    SELECT o.*, recent.platform_source FROM recent JOIN observations o ON o.id = recent.id
     ORDER BY recent.created_ms DESC, recent.id DESC
   `);
 
-  return stmt.all(...params) as ObservationRecord[];
+  return (stmt.all(...params) as ObservationRecord[]).map(withObservationAttribution);
 }

@@ -837,6 +837,8 @@ export class CodexAppServerClient {
         });
       }
       const { inputTokens, outputTokens } = completedUsage;
+      // thread/start describes the default before turn/start. The completed
+      // turn supplies no writer identity, even when an override was requested.
       return {
         content,
         ...(inputTokens !== undefined ? { inputTokens } : {}),

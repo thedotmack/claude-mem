@@ -3,6 +3,7 @@ import { MCP_TOOL_CALLS_SHOWN } from '../shared/memory-retrieval-tools.js';
 import { formatArchivedTurn, formatTranscriptMatches, metaObservationLinks } from '../shared/transcript-archive-format.js';
 import type { DeepSearchResult } from '../services/sqlite/tool-use-search.js';
 import { logger } from '../utils/logger.js';
+import { observationLabel, observationProvenanceDetails } from '../shared/observation-provenance.js';
 import { projectMemoryContent } from '../shared/progressive-search.js';
 import { retainTextHeadTail } from '../shared/text-truncation.js';
 import { isMemorySaveRefusalReason, type MemorySaveRefusalReason } from '../shared/memory-save-refusal.js';
@@ -155,7 +156,7 @@ function rows(payload: unknown, key: string): unknown[] {
 function identity(row: Record<string, unknown>): string {
   // Provenance: which agent made this record. Server rows are camelCase, local
   // rows snake_case; rows from before provenance carry neither and get no tag.
-  const platform = row.platformSource ?? row.platform_source;
+  const platform = observationLabel(record(row.provenance).platformSource) ?? row.platformSource ?? row.platform_source;
   const via = typeof platform === 'string' && platform.trim() ? ` [via ${line(platform.trim(), '', 100)}]` : '';
   // Branch-scoped memory: the branch the work was learned on, when it was stamped.
   const branch = typeof row.branch === 'string' && row.branch.trim() ? ` [branch ${line(row.branch.trim(), '', 100)}]` : '';
@@ -177,7 +178,8 @@ function memoryDetails(payload: unknown): string {
   const entries = memories.map(value => {
     const row = record(value);
     const projected = projectMemoryContent(row.content ?? row);
-    const meta = [line(row.type, '', 40), recordedAt(row)].filter(Boolean).join(' · ');
+    const labels = observationProvenanceDetails(row.provenance).map(([label, value]) => `${label} ${line(value, '', 100)}`);
+    const meta = [line(row.type, '', 40), recordedAt(row), ...labels].filter(Boolean).join(' · ');
     const refs = rows(row, 'tool_use_refs');
     const calls = refs.slice(0, MCP_TOOL_CALLS_SHOWN).map(record)
       .filter(ref => typeof ref.id === 'number' && Number.isSafeInteger(ref.id) && ref.id > 0)

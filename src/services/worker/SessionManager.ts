@@ -856,6 +856,7 @@ export class SessionManager {
     gitHead?: { branch: string | null; commitSha: string } | null,
     userRequest?: string,
     turnProject?: string,
+    observedModel?: string,
   ): number {
     let session = this.sessions.get(sessionDbId);
     if (!session) {
@@ -867,6 +868,7 @@ export class SessionManager {
       prompt_number: promptNumber ?? session.lastPromptNumber,
       userRequest,
       last_assistant_message: lastAssistantMessage,
+      ...(observedModel ? { observedModel } : {}),
       // Codex can move to another checkout before the observer runs. A late
       // Stop may already name a different checkout from the active prompt.
       ...(session.platformSource === 'codex' ? {

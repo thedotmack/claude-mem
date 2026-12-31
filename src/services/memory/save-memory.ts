@@ -5,16 +5,18 @@ import { notifyNotion } from '../integrations/NotionExporter.js';
 import { notifyHindsight } from '../integrations/HindsightExporter.js';
 import { notifyGbrain } from '../integrations/GbrainExporter.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
+import { observationLabel, observationModelLabel, withObservationProvenance, type ObservationProvenance } from '../../shared/observation-provenance.js';
 import { manualMemoryTitle } from '../../shared/text-truncation.js';
 import { LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY } from '../../shared/memory-save-replay.js';
 import { getRedactionConfig, redactJsonStrings, redactSensitive } from '../../utils/redaction.js';
 import { emitContextInvalidation } from '../../shared/context-invalidation.js';
 import { syncRootAgentsMd } from './agents-md-sync.js';
 
-export interface SaveMemoryInput {
+export interface SaveMemoryInput extends ObservationProvenance {
   text: string;
   title?: string;
   project?: string;
+  source?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -63,7 +65,42 @@ export function saveMemory(
     };
     return { ...(walkKeys(redactJsonStrings(rest, config)) as Record<string, unknown>), ...kept };
   })();
-  const cleaned: SaveMemoryInput = { ...input, text: text.redacted, title: cleanTitle, metadata: cleanMetadata };
+  // Only promote labels after redaction. metadata.source is a bridge/import kind,
+  // distinct from the top-level source alias and metadata.platformSource.
+  const label = (key: keyof ObservationProvenance) => {
+    const value = input[key] ?? (key === 'platformSource' ? input.source : undefined);
+    // Both agent columns together change deduplication and SessionStart scope.
+    // Only an explicit agent designation can opt a note into that behavior.
+    if (value === undefined && (key === 'agentType' || key === 'agentId')) return;
+    const clean = value === undefined ? cleanMetadata?.[key] : redactSensitive(value, config).redacted;
+    return key === 'model' || key === 'observedModel' ? observationModelLabel(clean) : observationLabel(clean);
+  };
+  const hasExplicitSource = input.platformSource !== undefined || input.source !== undefined;
+  const cleaned: SaveMemoryInput = {
+    project: input.project, text: text.redacted, title: cleanTitle, metadata: cleanMetadata,
+    // Keep an existing metadata.platformSource verbatim, including legacy aliases.
+    platformSource: hasExplicitSource ? label('platformSource') : undefined,
+    model: label('model'), provider: label('provider'), producer: label('producer'), transport: label('transport'),
+    observedModel: label('observedModel'), agentType: label('agentType'), agentId: label('agentId'),
+  };
+  // A rejected top-level label still overrides its legacy metadata equivalent.
+  // Mark the note as versioned so reading it cannot revive the lower-priority label.
+  if (cleanMetadata) {
+    const suppressed = (['producer', 'transport', 'model'] as const)
+      .filter(key => input[key] !== undefined && cleaned[key] === undefined);
+    if (suppressed.length) {
+      const prior = cleanMetadata.cmem_provenance_v1;
+      const fields: Record<string, unknown> = prior && typeof prior === 'object' ? { ...prior } : {};
+      for (const key of suppressed) delete fields[key];
+      cleaned.metadata = { ...cleanMetadata, cmem_provenance_v1: fields };
+    }
+  }
+  // A suppressed explicit source must also mask the nested routing key before
+  // fingerprint lookup, session selection and storage. Preserve caller metadata.
+  if (hasExplicitSource && cleaned.platformSource === undefined && cleaned.metadata) {
+    const { platformSource: _, ...metadata } = cleaned.metadata;
+    cleaned.metadata = metadata;
+  }
   const persist = () => persistMemory(dbManager, defaultProject, cleaned, refuseOversize);
   // Take the write lock BEFORE the replay lookup, including across processes.
   const hasSourceFingerprint = typeof cleaned.metadata?.sourceFingerprint === 'string';
@@ -92,7 +129,7 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
   const { title, metadata } = input;
   const metadataProject = typeof metadata?.project === 'string' && metadata.project.trim() ? metadata.project : '';
   const project = (input.project?.trim() ? input.project : '') || metadataProject || defaultProject;
-  const platformSource = typeof metadata?.platformSource === 'string' ? metadata.platformSource : undefined;
+  const platformSource = input.platformSource ?? (typeof metadata?.platformSource === 'string' ? metadata.platformSource : undefined);
   const sourceFingerprint = typeof metadata?.sourceFingerprint === 'string' ? metadata.sourceFingerprint : undefined;
   if (sourceFingerprint) {
     // Exact replay dedupe includes the project and source. It survives process crashes
@@ -124,11 +161,13 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
   const observation = {
     type: 'discovery', title: title?.trim() || manualMemoryTitle(text),
     subtitle: 'Manual memory', facts: [] as string[], narrative: text, concepts: [] as string[],
-    files_read: [] as string[], files_modified: [] as string[], metadata: storedMetadata ? JSON.stringify(storedMetadata) : null,
+    files_read: [] as string[], files_modified: [] as string[],
+    agent_type: input.agentType, agent_id: input.agentId,
+    metadata: withObservationProvenance(storedMetadata ? JSON.stringify(storedMetadata) : null, input),
   };
   // A person can reuse a note title while changing its facts. Keep exact
   // content replay detection, but never discard an explicit save by title.
-  const result = store.storeObservation(sessionId, project, observation, 0, 0, undefined, undefined, { skipTitleDedup: true });
+  const result = store.storeObservation(sessionId, project, observation, 0, 0, undefined, input.model, { skipTitleDedup: true });
   logger.info('HTTP', 'Manual observation saved', { id: result.id, project, title: observation.title });
   dbManager.getCloudSync()?.notify();
   notifyGrokBotIndex();

@@ -1,4 +1,12 @@
 export const viewerFr: Record<string, string> = {
+  'Manual': 'Enregistrement manuel',
+  'Unknown source': 'Source inconnue',
+  'Producer': 'Auteur',
+  'Transport': 'Outil de transmission',
+  'Provider': 'Fournisseur',
+  'Observed model': 'Modèle observé',
+  'Agent type': 'Type d’agent',
+  'Agent ID': 'ID de l’agent',
   'A gift for Claude-Mem users': 'Un cadeau pour les utilisateurs de Claude-Mem',
   'Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer.': 'Consultez le dernier correctif de Claude sur votre téléphone. Profitez de Cloud Sync et de la vue de travail à distance pendant 30 jours gratuits.',
   'Dismiss the Cloud Sync offer': 'Masquer l’offre Cloud Sync',

@@ -88,7 +88,7 @@ describe('built local MCP Dumb search stdio integration', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'progressive-memory-stdio-'));
     const transport = new StdioClientTransport({
       command: 'node', args: [join(process.cwd(), 'plugin/scripts/mcp-server.cjs')], cwd: process.cwd(), stderr: 'pipe',
-      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_WORKER_PORT: String(address.port), CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_AUTOSTART: 'false', CLAUDE_MEM_RUNTIME: 'worker' } as Record<string, string>,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_WORKER_PORT: String(address.port), CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_AUTOSTART: 'false', CLAUDE_MEM_RUNTIME: 'worker', CLAUDE_MEM_PLATFORM_SOURCE: 'cursor' } as Record<string, string>,
     });
     const client = new Client({ name: 'progressive-stdio-fixture', version: '1' });
     transport.stderr?.on('data', () => {});
@@ -99,7 +99,9 @@ describe('built local MCP Dumb search stdio integration', () => {
       expect(listing.tools.some(tool => tool.name === 'mem_search' || tool.name === 'flash_search')).toBe(false);
       expect(listing.tools.find(tool => tool.name === 'dumb_search')?.description).toContain('Doesn’t reason about the results. Fast, but shallow. Use Smart for reliable recall.');
       expect(listing.tools.find(tool => tool.name === 'search')?.description).toStartWith('Smart search (default), step 1:');
-      expect(listing.tools.some(tool => tool.name === 'save_memory')).toBe(true);
+      expect(listing.tools.find(tool => tool.name === 'save_memory')?.inputSchema.properties).toMatchObject({
+        source: { type: 'string' }, model: { type: 'string' }, producer: { type: 'string' }, transport: { type: 'string' },
+      });
       for (const format of [undefined, 'json']) {
         const index = modelText(await client.callTool({ name: 'search', arguments: {
           query: 'authentication', project, ...(format ? { format } : {}),
@@ -134,7 +136,27 @@ describe('built local MCP Dumb search stdio integration', () => {
       const note = modelText(await client.callTool({ name: 'save_memory', arguments: { text: 'A durable SQLite fixture note.', title: 'Saved fixture note', project } }) as CallToolResult);
       expect(note).toStartWith('Saved memory #');
       expect(note).not.toContain('A durable SQLite fixture note.');
-      expect(store.getObservationById(Number(/#(\d+):/.exec(note)?.[1]))?.narrative).toBe('A durable SQLite fixture note.');
+      expect(store.getObservationById(Number(/#(\d+):/.exec(note)?.[1]))).toMatchObject({
+        narrative: 'A durable SQLite fixture note.', provenance: { platformSource: 'cursor' },
+      });
+      const attributed = modelText(await client.callTool({ name: 'save_memory', arguments: {
+        title: 'Shortcut fixture', text: 'Saved by a different client.', project, source: 'Skydive',
+        model: 'fixture-model', producer: 'Skydive', transport: 'Shortcuts', metadata: { custom: 'PRIVATE_SHORTCUT_FIELD' },
+      } }) as CallToolResult);
+      const attributedId = Number(/#(\d+):/.exec(attributed)?.[1]);
+      expect(store.getObservationById(attributedId)?.provenance).toEqual({
+        platformSource: 'skydive', model: 'fixture-model', producer: 'Skydive', transport: 'Shortcuts',
+      });
+      const shortcut = modelText(await client.callTool({
+        name: 'get_observations', arguments: { ids: [attributedId], project },
+      }) as CallToolResult);
+      expect(shortcut).toContain('Shortcut fixture');
+      expect(shortcut).toContain('[via skydive]');
+      expect(shortcut).toContain('Model fixture-model');
+      expect(shortcut).toContain('Producer Skydive');
+      expect(shortcut).toContain('Transport Shortcuts');
+      expect(shortcut).not.toContain('PRIVATE_SHORTCUT_FIELD');
+      expect(shortcut).not.toContain('cmem_provenance_v1');
       const details = modelText(await client.callTool({ name: 'get_observations', arguments: { ids: [saved.id], project } }) as CallToolResult);
       expect(details).toContain('PRIVATE_STDIO_BODY');
       expect(details).not.toContain('sdk_session_id');

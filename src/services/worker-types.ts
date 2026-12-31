@@ -1,3 +1,4 @@
+import type { ObservationProvenance } from '../shared/observation-provenance.js';
 import type { MediaManifest } from '../shared/media-contract.js';
 
 import type { Response } from 'express';
@@ -337,6 +338,8 @@ export interface PendingMessage {
   prompt_number?: number;
   cwd?: string;
   last_assistant_message?: string;
+  /** Observed host model explicitly reported by this Stop, when available. */
+  observedModel?: string;
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
@@ -394,6 +397,7 @@ export interface ViewerSettings {
 }
 
 export interface Observation {
+  provenance?: ObservationProvenance;
   id: number;
   memory_session_id: string;
   content_session_id: string;

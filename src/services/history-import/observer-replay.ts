@@ -97,7 +97,9 @@ export function replayObserver(deps: ReplayObserverDeps, options: { reply?: 'jso
           prompt: `${system}${shape}\n\n${evidence}`,
           purpose: 'history_replay',
         });
-        if (reply.model) observer.model = reply.model;
+        // Never carry the preceding answer's identity onto this one.
+        observer.model = reply.model ?? '';
+        observer.provider = reply.provider;
         if (reply.usage) onUsage?.(reply.usage);
         return options.reply === 'text' ? reply.text : replayJson(reply.text);
       },

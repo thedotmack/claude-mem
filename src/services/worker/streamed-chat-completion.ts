@@ -411,6 +411,10 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
   let outputStarted = false;
   let finishReason: string | undefined;
   let usage: Record<string, unknown> | undefined;
+  let textModel: string | undefined;
+  let conflictingModels = false;
+  let usageModel: string | undefined;
+  // Keep the existing accounting hints separate from the writer of the reply.
   let model: string | undefined;
   let fallbackModel: string | undefined;
   let id: string | undefined;
@@ -473,6 +477,9 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
       }
 
       const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
+      // A final usage chunk can identify the completion. Keepalives, role
+      // deltas and unselected alternatives cannot identify its writer.
+      if (content && !choices.length && chunkUsage && Object.keys(chunkUsage).length) usageModel = chunkModel;
       for (const [position, choice] of choices.entries()) {
         if (!choice) continue;
         const delta = choice.delta ?? undefined;
@@ -488,6 +495,10 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
         // Stream frames can interleave or reorder alternatives. Keep the first
         // completion by its identity, with the existing index-less compatibility.
         if (choice.index !== 0 && !(choice.index === undefined && position === 0)) continue;
+        if (text && chunkModel) {
+          if (textModel && textModel !== chunkModel) conflictingModels = true;
+          textModel = chunkModel;
+        }
         content += text;
         if (typeof choice.finish_reason === 'string' && choice.finish_reason) finishReason = choice.finish_reason;
       }
@@ -510,7 +521,7 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
 
   // Some OpenAI-compatible servers ignore stream_options.include_usage. The
   // reply is still good; token counts and cost are just unknown (never estimated).
-  const servedModel = model ?? fallbackModel;
+  const servedModel = conflictingModels ? undefined : textModel ?? usageModel;
   if (!usage && !endpointsWarnedForMissingStreamUsage.has(request.url)) {
     endpointsWarnedForMissingStreamUsage.add(request.url);
     logger.warn('SDK', `${request.label} streamed reply carried no usage chunk; token counts and cost for this endpoint are not recorded`, {

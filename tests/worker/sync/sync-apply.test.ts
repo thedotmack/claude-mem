@@ -156,6 +156,23 @@ describe('SyncApply', () => {
     db.close();
   });
 
+  it('uses an observation’s explicit source for a new replica session without relabelling native sessions', () => {
+    const metadata = JSON.stringify({ platformSource: 'Skydive', cmem_provenance_v1: { producer: 'Skydive', transport: 'Shortcuts' } });
+    const body = obsBody({ metadata, generated_by_model: 'fixture-model' });
+    const apply = makeApply();
+    expect(apply.applyOps([
+      op(1, 'observation', '11', body),
+      op(2, 'observation', '12', { ...body, memory_session_id: 'mem-1' }),
+    ]).applied).toBe(2);
+    const session = db.prepare('SELECT platform_source FROM sdk_sessions WHERE memory_session_id = ?');
+    expect(session.get('mem-remote-1')).toEqual({ platform_source: 'skydive' });
+    expect(session.get('mem-1')).toEqual({ platform_source: 'claude' });
+    const search = new SessionSearch(db);
+    const [row] = search.searchObservations('remote', { platformSource: 'skydive' });
+    expect(row.provenance).toEqual({ platformSource: 'skydive', producer: 'Skydive', transport: 'Shortcuts', model: 'fixture-model' });
+    expect(row).not.toHaveProperty('metadata');
+  });
+
   it('announces committed search document changes without scanning on work-state or session-title changes', () => {
     const notify = mock(() => expect(db.inTransaction).toBe(false));
     const apply = new SyncApply(db, { deviceId: SELF, onSearchDocumentsChanged: notify });
