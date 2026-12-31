@@ -92,8 +92,10 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
   // Bind each unit separately so the existing timestamp indexes can limit
   // the cohort before we normalize and group it.
   db.query(`
+    -- Legacy timestamps can have only second precision. Keep different prompts
+    -- separate at the same instant, treating both NULL and 0 as unnumbered.
     WITH old_observations AS (
-      SELECT memory_session_id, prompt_number, generated_by_model AS model, discovery_tokens,
+      SELECT memory_session_id, COALESCE(prompt_number, 0) AS prompt_number, generated_by_model AS model, discovery_tokens,
         CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
       FROM observations
       WHERE origin_device_id IS NULL AND (
@@ -102,7 +104,7 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
       )
     ),
     old_summaries AS (
-      SELECT memory_session_id, prompt_number, discovery_tokens,
+      SELECT memory_session_id, COALESCE(prompt_number, 0) AS prompt_number, discovery_tokens,
         CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
       FROM session_summaries
       WHERE origin_device_id IS NULL AND discovery_tokens > 0 AND (
@@ -111,17 +113,16 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
       )
     ),
     observation_turns AS (
-      SELECT memory_session_id, stamp,
-        CASE WHEN MIN(prompt_number) = MAX(prompt_number) THEN MIN(prompt_number) END AS prompt_number,
+      SELECT memory_session_id, stamp, prompt_number,
         SUM(DISTINCT CASE WHEN discovery_tokens > 0 THEN discovery_tokens END) AS tokens,
         CASE WHEN COUNT(DISTINCT COALESCE(model, '')) = 1 THEN COALESCE(MIN(model), '') ELSE '' END AS model
       FROM old_observations
-      GROUP BY memory_session_id, stamp
+      GROUP BY memory_session_id, stamp, prompt_number
     ),
     evidence AS (
-      SELECT memory_session_id, stamp, tokens, model FROM observation_turns
+      SELECT memory_session_id, stamp, prompt_number, tokens, model FROM observation_turns
       UNION ALL
-      SELECT summary.memory_session_id, summary.stamp, MAX(summary.discovery_tokens), NULL
+      SELECT summary.memory_session_id, summary.stamp, summary.prompt_number, MAX(summary.discovery_tokens), NULL
       FROM old_summaries summary
       -- Updating a summary can move its timestamp while keeping the original token count.
       -- Only an equal count for the same prompt suggests a shared legacy call.
@@ -131,12 +132,12 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
           AND turn.prompt_number = summary.prompt_number AND summary.prompt_number <> 0
           AND turn.stamp < summary.stamp AND turn.tokens = summary.discovery_tokens
       )
-      GROUP BY memory_session_id, stamp
+      GROUP BY memory_session_id, stamp, prompt_number
     ),
     turns AS (
       SELECT stamp, MAX(tokens) AS tokens, COALESCE(MAX(model), '') AS model
       FROM evidence
-      GROUP BY memory_session_id, stamp
+      GROUP BY memory_session_id, stamp, prompt_number
     )
     INSERT INTO observer_usage_legacy_daily (day_utc, model, discovery_tokens)
     SELECT strftime('%Y-%m-%d', stamp / 1000.0, 'unixepoch'), model, SUM(tokens)

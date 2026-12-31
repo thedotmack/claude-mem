@@ -278,6 +278,37 @@ it('freezes the legacy cohort and deduplicates a same-turn summary', async () =>
   }
 });
 
+it('keeps distinct legacy prompts recorded in the same second', async () => {
+  const { ensureObserverUsageSchema, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
+  const store = new SessionStore(':memory:');
+  try {
+    const { db } = store;
+    dropObserverUsageSchema(db);
+    const id = store.createSDKSession('same-second', 'fixture', 'Fixture');
+    store.ensureMemorySessionIdRegistered(id, 'same-second-memory');
+    const then = now - hour;
+    for (const prompt of [1, 2]) {
+      store.storeObservation('same-second-memory', 'fixture', {
+        title: `Observation for prompt ${prompt}`, type: 'discovery', subtitle: null, narrative: 'Fixture narrative',
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, prompt, 60, prompt === 1 ? then / 1000 : then, row.model, { skipTitleDedup: true });
+    }
+    for (const prompt of [3, 4]) {
+      store.storeSummary('same-second-memory', 'fixture', {
+        request: 'Fixture', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+      }, prompt, 20, then);
+    }
+
+    ensureObserverUsageSchema(db, now);
+    const { windows } = readObserverUsageSummary(db, now);
+    for (const days of [7, 30] as const) {
+      expect(windows[days].legacy).toMatchObject({ discoveryTokens: 160, unpricedTokens: 40 });
+    }
+  } finally {
+    store.close();
+  }
+});
+
 it('does not count a moved legacy summary twice when its prompt already accounts for the tokens', async () => {
   const { ensureObserverUsageSchema, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
   const store = new SessionStore(':memory:');
