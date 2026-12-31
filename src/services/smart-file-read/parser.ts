@@ -1661,9 +1661,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         signature = exportPrefix + (prefix ? captureText(lines, prefix) + " " : "") + header;
         // A macro continued on the next line leaves its backslash in the header.
         if (kindCapture.tag === "macro_def") signature = signature.replace(/\s*\\$/, "");
-      } else if (kindCapture.tag === "tdef" && !captureText(lines, kindCapture).includes("{")) {
+      } else if (kindCapture.tag === "tdef" && !captureText(lines, kindCapture).replace(/\{\s*\}/g, "").includes("{")) {
         // An alias without braces has no body to leave out, and the type it
-        // names can start on the next line.
+        // names can start on the next line. Empty braces are part of a type:
+        // `map[string]struct{}`, `func(args map[string]interface{}) error`.
         signature = exportPrefix + captureText(lines, kindCapture);
       } else {
         signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow, kindCapture.startCol);
