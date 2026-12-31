@@ -36,6 +36,20 @@ test('an existing native identity still validates its text before any hook match
   expect(replay.claimedHookRowIds.size).toBe(0);
 });
 
+test('a later OpenCode plugin can edit a live prompt without interrupting transcript import', () => {
+  const session = store.createSDKSession('conversation', 'repo', 'fix it', undefined, 'opencode');
+  const live = store.saveNativeUserPrompt('conversation', session, 'msg_1', 'fix it');
+  const edited = { ...prompt('msg_1', '[mode: deep]\nfix it'), platformSource: 'opencode' };
+
+  expect(store.importTranscriptUserPrompt(edited)).toEqual({ reason: 'recorded-by-hook', hookRowId: live.id });
+  expect([...edited.claimedHookRowIds]).toEqual([live.id]);
+  expect(store.importWorkspaceSyncPrompt({ ...edited, claimedHookRowIds: new Set() }, 'account')).toBe(live.id);
+  expect(store.importWorkspaceSyncPrompt({ ...edited, nativePromptId: 'msg_2', promptText: 'next' }, 'account')).not.toBeNull();
+  expect(store.db.prepare('SELECT prompt_text FROM user_prompts ORDER BY id').all())
+    .toEqual([{ prompt_text: 'fix it' }, { prompt_text: 'next' }]);
+  expect(() => store.saveNativeUserPrompt('conversation', session, 'msg_1', edited.promptText)).toThrow('different text');
+});
+
 test('a late OpenCode hook reuses the imported message without changing its source or reopening the session', () => {
   const turn = { ...prompt('msg_1'), platformSource: 'opencode' };
   const imported = store.importTranscriptUserPrompt(turn);

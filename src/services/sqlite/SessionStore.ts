@@ -4947,9 +4947,8 @@ export class SessionStore {
       if (platformSource === 'opencode' && prompt.nativePromptId.startsWith('msg_')) {
         const live = this.localOpenCodePrompt(sessionDbId, prompt.nativePromptId);
         if (live) {
-          if (live.native_prompt_hash !== this.nativePromptHash(prompt.promptText)) {
-            throw new Error('Native prompt identity was reused with different text');
-          }
+          // A later OpenCode hook can edit the text before the transcript is written.
+          // Match the message ID without replacing what the live hook captured.
           prompt.claimedHookRowIds.add(live.id);
           return { reason: 'recorded-by-hook', hookRowId: live.id };
         }
