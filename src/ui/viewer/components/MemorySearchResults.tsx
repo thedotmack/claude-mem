@@ -5,6 +5,7 @@ import type { useFeedDeletes } from '../hooks/useFeedItemDelete';
 import type { useMemorySearch } from '../hooks/useMemorySearch';
 import { feedItemKey } from '../utils/feed-display';
 import { highlightMatches, MEMORY_SEARCH_MATCH_WORDS, searchExcerpt } from '../utils/memory-search';
+import { openRecordKey } from '../utils/memory-route';
 import { RecordRow, recordTitle } from './RecordRow';
 
 type SearchPage = NonNullable<ReturnType<typeof useMemorySearch>['page']>;
@@ -24,7 +25,7 @@ export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
   page: SearchPage; query: string; onLoadMore: () => void; deletes: ReturnType<typeof useFeedDeletes>;
 }) {
   const { t } = useI18n();
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [openKey, setOpenKey] = useState<string | null>(() => openRecordKey());
   const { rows, meaningSearch, phase, nextOffset } = page;
   const hasRows = rows.length > 0;
   const retry = phase === 'error';
@@ -44,7 +45,7 @@ export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
           const excerpt = searchExcerpt(item, query);
           return (
             <RecordRow key={key} item={item} open={openKey === key} onToggle={() => setOpenKey(current => current === key ? null : key)}
-              deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)}
+              canLink deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)}
               search={{
                 title: <Highlight text={title} query={query} />,
                 excerpt: excerpt && excerpt !== title ? <Highlight text={excerpt} query={query} /> : undefined,

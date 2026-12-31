@@ -59,6 +59,23 @@ export function sessionHash(ref: SessionRef): string {
   return `${SESSIONS_HASH}/${encodeURIComponent(ref.platformSource)}/${encodeURIComponent(ref.contentSessionId)}`;
 }
 
+const OPEN_PARAMETER = 'open';
+
+/**
+ * One record's address: the search for its #id, with that record opened. `key` is its feedItemKey, as an observation,
+ * a summary and a prompt can share an id. An address without a key it knows still finds the #id.
+ */
+export function recordHash(id: number, key: string): string {
+  return `${timelineHash(`#${id}`)}&${OPEN_PARAMETER}=${encodeURIComponent(key)}`;
+}
+
+/** The record a timeline address opens (recordHash), or null. */
+export function openRecordKey(hash = globalThis.location?.hash ?? ''): string | null {
+  const query = hash.indexOf('?');
+  if (query < 0 || parseViewRoute(hash).view !== 'timeline') return null;
+  return new URLSearchParams(hash.slice(query + 1)).get(OPEN_PARAMETER);
+}
+
 /** Memory settings, on one category when it is given. */
 export function settingsHash(section: SettingsSection | null = null, setting?: string): string {
   if (!section) return SETTINGS_HASH;

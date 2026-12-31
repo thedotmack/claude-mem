@@ -196,6 +196,7 @@ export const viewerRu: Record<string, string> = {
   'Star on GitHub': 'Звезда на GitHub',
   'Theme': 'Тема',
   'Copy id #{id}': 'Копировать ID #{id}',
+  'Copy link': 'Скопировать ссылку',
   'Copy text': 'Копировать текст',
   'Choose a project': 'Выберите проект',
   'Find a project': 'Найти проект',

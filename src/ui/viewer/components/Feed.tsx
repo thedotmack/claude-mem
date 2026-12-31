@@ -31,6 +31,7 @@ interface FeedProps {
   header?: React.ReactNode;
   /** The whole-memory results share the timeline's scroll area and mounted toolbar. */
   searchResults?: React.ReactNode;
+  /** The worker searches the whole memory, so a row can offer a link that finds it (RecordRow's canLink). */
   supportsSearch?: boolean;
   onLoadMore: () => void;
   onDeleted: (itemType: DeletableItemType, id: number) => void;
@@ -190,7 +191,7 @@ export function Feed({
         )}
         <RecordRow item={item} open={openKey === key} onToggle={toggle} showProject={showProject}
           repeats={item.itemType === 'prompt' ? repeats.get(key) : undefined}
-          deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)} />
+          deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)} canLink={supportsSearch} />
       </>
     );
   };

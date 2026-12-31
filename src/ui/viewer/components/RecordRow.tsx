@@ -3,6 +3,7 @@ import { useI18n, interpolate } from '../../i18n';
 import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
 import { categoryOf } from '../utils/category';
 import { feedItemKey } from '../utils/feed-display';
+import { recordHash } from '../utils/memory-route';
 import { epochMs, formatCount, formatDate, formatShortTime } from '../utils/formatters';
 import { parseStoredStringList } from '../utils/stored-string-list';
 import { observationProvenanceDetails } from '../../../shared/observation-provenance.js';
@@ -230,6 +231,8 @@ interface RecordRowProps {
   onToggle: (key: string) => void;
   /** Say the project under the title; a session's own page leaves it out (every row there is that session's). */
   showProject?: boolean;
+  /** Offer Copy link. Off where the worker cannot search the whole memory, which is how the link finds its record. */
+  canLink?: boolean;
   /** Older prompts with the same words typed just before this one, newest first; folded into this row. */
   repeats?: UserPrompt[];
   /** This row's delete, held by the list so it outlives the row (observations and summaries; a prompt has none). */
@@ -244,7 +247,7 @@ interface RecordRowProps {
  * id and stamp, Copy text and Record actions (Copy id, Delete). The row's button says whether it is open and names
  * the details it controls, as a logs page row does (LogsPage.tsx).
  */
-export function RecordRow({ item, open, onToggle, showProject = true, repeats = [], deletion, search }: RecordRowProps) {
+export function RecordRow({ item, open, onToggle, showProject = true, repeats = [], deletion, canLink = false, search }: RecordRowProps) {
   const { t, locale } = useI18n();
   const key = feedItemKey(item);
   const kind = categoryOf(item);
@@ -360,6 +363,7 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
               {close => (
                 <>
                   <CopyMenuItem label={interpolate(t('Copy id #{id}'), { id: item.id })} text={() => `#${item.id}`} />
+                  {canLink && <CopyMenuItem label={t('Copy link')} text={() => new URL(recordHash(item.id, key), window.location.href).href} />}
                   {deleteType && rowDeletion && (
                     <>
                       <MenuSeparator />

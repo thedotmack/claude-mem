@@ -196,6 +196,7 @@ export const viewerZh: Record<string, string> = {
   'Star on GitHub': '在 GitHub 上关注',
   'Theme': '主题',
   'Copy id #{id}': '复制 ID #{id}',
+  'Copy link': '复制链接',
   'Copy text': '复制文本',
   'Choose a project': '选择项目',
   'Find a project': '查找项目',

@@ -195,6 +195,7 @@ export const viewerFr: Record<string, string> = {
   'Star on GitHub': 'Ajouter aux favoris sur GitHub',
   'Theme': 'Thème',
   'Copy id #{id}': 'Copier l’ID #{id}',
+  'Copy link': 'Copier le lien',
   'Copy text': 'Copier le texte',
   'Choose a project': 'Choisir un projet',
   'Find a project': 'Chercher un projet',

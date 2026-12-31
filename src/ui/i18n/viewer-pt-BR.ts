@@ -195,6 +195,7 @@ export const viewerPtBr: Record<string, string> = {
   'Star on GitHub': 'Dar uma estrela no GitHub',
   'Theme': 'Tema',
   'Copy id #{id}': 'Copiar ID nº {id}',
+  'Copy link': 'Copiar link',
   'Copy text': 'Copiar texto',
   'Choose a project': 'Escolher um projeto',
   'Find a project': 'Buscar um projeto',
