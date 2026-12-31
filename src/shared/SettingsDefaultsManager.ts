@@ -904,7 +904,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: '5',           // Top-N most relevant observations to inject per prompt
     CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: '0',
     CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: 'narrative',  // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
-    CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: '', // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY)
+    CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL: '', // How per-prompt injection picks observations: '' = search (as before); 'drex' = Drex reads session summaries, then observations (needs CLAUDE_MEM_DREX_API_KEY); 'decision' = the same with CLAUDE_MEM_DECISION_PROVIDER, or name a provider
     CLAUDE_MEM_SEMANTIC_INJECT_MIN_SCORE: '0', // Decision retrieval leaves out memories scored below this (0-1)
     CLAUDE_MEM_SEARCH_RERANK_ENABLED: 'false', // Rerank /api/search results with an HTTP reranker or the decision model
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: '',
@@ -1001,9 +1001,9 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_DREX_MODEL: 'drex-latest', // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
     CLAUDE_MEM_DREX_BASE_URL: '', // Empty = https://console.nace.ai/v1
     CLAUDE_MEM_DECISION_PROVIDER: '', // drex, jev, gemini, openai-logprobs (alias local)
-    CLAUDE_MEM_DECISION_API_KEY: '',
+    CLAUDE_MEM_DECISION_API_KEY: '', // Sent only to the provider named above
     CLAUDE_MEM_DECISION_MODEL: '',
-    CLAUDE_MEM_DECISION_BASE_URL: '',
+    CLAUDE_MEM_DECISION_BASE_URL: '', // Empty = the provider's own endpoint; openai-logprobs needs one
     CLAUDE_MEM_DECISION_TIMEOUT_MS: '5000',
     CLAUDE_MEM_WORK_VIEW_AGENT: '', // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
     CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: '', // #5164 — model for every My Work refresh step on Claude Code (an alias like 'haiku'); empty keeps haiku/sonnet per step
