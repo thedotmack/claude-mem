@@ -2459,6 +2459,16 @@ export function formatAvailableSymbols(file: FoldedFile, missedName: string): st
 }
 
 /** Query relevance shared by smart_search and the unfold hints: exact 10, substring 5, in-order subsequence 1, per part. */
+/** Why an outline is empty, so the caller knows whether reading the file will help. */
+export function explainNoSymbols(file: FoldedFile, content: string, shownPath: string): string {
+  if (!content.trim()) return `${shownPath} is empty.`;
+  if (!resolveGrammarPath(file.language)) {
+    return `Could not parse ${shownPath}. Its language is not supported here; read the file instead.`;
+  }
+  return `No functions, classes or types found in ${shownPath} (${file.language}, ${file.totalLines} lines). `
+    + 'Top-level statements and plain values are not listed; read the file instead.';
+}
+
 export function matchScore(text: string, queryParts: string[]): number {
   let score = 0;
   for (const part of queryParts) {

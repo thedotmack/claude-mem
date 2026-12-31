@@ -51,7 +51,7 @@ import { getWorkerBaseUrl, getWorkerPort, workerHttpRequest, resolveWorkerScript
 import { isLoopbackHostname } from '../shared/worker-url.js';
 import { ensureWorkerStarted } from '../services/worker-spawner.js';
 import { searchCodebase, formatSearchResults } from '../services/smart-file-read/search.js';
-import { parseFile, formatFoldedView, unfoldSymbol, formatAvailableSymbols } from '../services/smart-file-read/parser.js';
+import { parseFile, explainNoSymbols, formatFoldedView, unfoldSymbol, formatAvailableSymbols } from '../services/smart-file-read/parser.js';
 import { treeSitterCliUnavailableMessage } from '../services/smart-file-read/tree-sitter-bin-path.js';
 import { resolveWithinWorkspace } from '../services/smart-file-read/workspace-path.js';
 import { readFile } from 'node:fs/promises';
@@ -1468,7 +1468,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       return {
         content: [{
           type: 'text' as const,
-          text: `Could not parse ${args.file_path}. File may be unsupported or empty.`
+          text: explainNoSymbols(parsed, content, args.file_path)
         }]
       };
     }
@@ -1505,7 +1505,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       return {
         content: [{
           type: 'text' as const,
-          text: `Could not parse ${args.file_path}. File may use an unsupported language or be empty.`
+          text: explainNoSymbols(parsed, content, args.file_path)
         }]
       };
     }
