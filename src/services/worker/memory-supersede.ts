@@ -2,6 +2,7 @@ import type { ParsedObservation } from '../../sdk/parser.js';
 import { emitContextInvalidation } from '../../shared/context-invalidation.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
+import { isSubagentEvent } from '../../shared/subagent-predicate.js';
 import type { ObservationRecord } from '../../types/database.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { logger } from '../../utils/logger.js';
@@ -12,7 +13,7 @@ import type { SessionStore } from '../sqlite/SessionStore.js';
 
 interface FreshBatch {
   project: string;
-  observations: readonly (ParsedObservation & { branch?: string | null })[];
+  observations: readonly (ParsedObservation & { branch?: string | null; agent_id?: string | null; agent_type?: string | null })[];
   observationIds: readonly number[];
   insertedObservationIds?: readonly number[];
   createdAtEpoch: number;
@@ -98,8 +99,9 @@ export async function supersedeMemories(
         if (!inserted.delete(id) || !eligible.has(observation.type)) continue;
         if (Date.now() >= deadlineAt) throw timeout;
         const candidates = observationsForInjection(store.findSupersedeCandidates({
-          project: batch.project, branch: observation.branch, excludeId: id,
-          maxId: id, maxCreatedAtEpoch: batch.createdAtEpoch,
+          project: batch.project, branch: observation.branch,
+          isSubagent: isSubagentEvent(observation.agent_id, observation.agent_type),
+          excludeId: id, maxId: id, maxCreatedAtEpoch: batch.createdAtEpoch,
           filesModified: observation.files_modified, title: observation.title, limit: Math.min(limit, 20),
         }));
         if (!candidates.length) continue;

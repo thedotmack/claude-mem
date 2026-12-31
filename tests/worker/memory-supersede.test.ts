@@ -42,7 +42,7 @@ describe('post-confirmation memory supersession', () => {
     }, { ...enabled, CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES: '3' }, provider);
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(lookup).toHaveBeenCalledWith({
-      project: batch.project, branch: observation.branch, maxId: 10, excludeId: 10,
+      project: batch.project, branch: observation.branch, isSubagent: false, maxId: 10, excludeId: 10,
       maxCreatedAtEpoch: batch.createdAtEpoch, filesModified: observation.files_modified,
       title: observation.title, limit: 3,
     });

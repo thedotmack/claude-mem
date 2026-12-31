@@ -134,6 +134,41 @@ describe('supersession in automatic context', () => {
 });
 
 describe('device-local observation replacements', () => {
+  it('enforces the main-agent boundary and rejects replacements that were already superseded', () => {
+    const { store, add } = fixture();
+    const mainOld = add('Main decision A');
+    const mainMid = add('Main decision B');
+    const mainNew = add('Main decision C');
+    // Overlapping pass: once C supersedes B, B's late answer must not supersede A.
+    expect(store.markObservationSuperseded(mainMid, mainNew)).toBe(true);
+    expect(store.markObservationSuperseded(mainOld, mainMid)).toBe(false);
+    expect(store.getObservationById(mainOld)?.superseded_by).toBeNull();
+
+    // Subagent rows carry BOTH agent_id and agent_type; they cannot retire main-agent rows.
+    const sub1 = store.storeObservation('memory', 'project', {
+      type: 'decision', title: 'Subagent old', subtitle: null, narrative: null,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+      agent_id: 'sub-1', agent_type: 'research',
+    }).id;
+    const sub2 = store.storeObservation('memory', 'project', {
+      type: 'decision', title: 'Subagent new', subtitle: null, narrative: null,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+      agent_id: 'sub-2', agent_type: 'research',
+    }).id;
+    expect(ids(store.findSupersedeCandidates({
+      project: 'project', excludeId: sub2, maxId: sub2, maxCreatedAtEpoch: Date.now() + 1000, isSubagent: true, limit: 10,
+    }))).toEqual([sub1]);
+    expect(store.markObservationSuperseded(mainOld, sub2)).toBe(false);
+    expect(store.markObservationSuperseded(sub1, sub2)).toBe(true);
+
+    // Main-agent rows cannot match subagent candidates either.
+    const mainLatest = add('Main decision D');
+    expect(ids(store.findSupersedeCandidates({
+      project: 'project', excludeId: mainLatest, maxId: mainLatest, maxCreatedAtEpoch: Date.now() + 1000, isSubagent: false, limit: 10,
+    }))).not.toContain(sub2);
+    expect(store.markObservationSuperseded(sub2, mainLatest)).toBe(false);
+  });
+
   it('protects manual memories and security observations during selection and the final write', () => {
     const { store, add } = fixture();
     const sid = store.createSDKSession('manual', 'project', 'prompt');

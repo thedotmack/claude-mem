@@ -3889,8 +3889,9 @@ export class SessionStore {
 
   markObservationSuperseded(olderId: number, newerId: number): boolean {
     if (!(olderId < newerId)) return false;
-    // During scoring, deletion can remove the replacement and deduplication
-    // can widen either row to all branches. Recheck scope in the same write.
+    // During scoring, deletion can remove the replacement, a later pass can
+    // supersede it, and deduplication can widen either row to all branches.
+    // Recheck scope, liveness, and main/subagent boundary in the same write.
     return this.db.query(`
       UPDATE observations SET superseded_by = ?
       WHERE id = ? AND superseded_by IS NULL
@@ -3898,8 +3899,10 @@ export class SessionStore {
         AND observations.type NOT IN ('security_alert', 'security_note')
         AND EXISTS (
           SELECT 1 FROM observations newer WHERE newer.id = ?
+            AND newer.superseded_by IS NULL
             AND newer.project COLLATE NOCASE = observations.project
             AND newer.branch IS observations.branch
+            AND (${mainAgentRowSql('newer')} = ${mainAgentRowSql('observations')})
         )
     `).run(newerId, olderId, newerId).changes === 1;
   }
@@ -3910,18 +3913,21 @@ export class SessionStore {
     maxId: number;
     maxCreatedAtEpoch: number;
     branch?: string | null;
+    isSubagent?: boolean;
     filesModified?: string[];
     title?: string | null;
     limit: number;
   }): ObservationRecord[] {
     if (!Number.isSafeInteger(input.limit) || input.limit <= 0) return [];
     const epoch = asMs('o.created_at_epoch');
+    const agentBoundary = input.isSubagent ? `NOT ${mainAgentRowSql('o')}` : mainAgentRowSql('o');
     // IS matches NULL only to NULL. Unstamped observations cannot cross branches.
     return this.db.query(`
       SELECT o.* FROM observations o
       WHERE o.project COLLATE NOCASE = ? AND o.branch IS ?
         AND substr(o.memory_session_id, 1, 7) <> 'manual-'
         AND o.type NOT IN ('security_alert', 'security_note')
+        AND ${agentBoundary}
         AND o.superseded_by IS NULL AND o.id <> ? AND o.id < ? AND ${epoch} <= ?
       ORDER BY o.id IN (
         SELECT observation_id FROM observation_files WHERE path IN (SELECT value FROM json_each(?))
