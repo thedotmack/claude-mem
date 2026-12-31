@@ -149,6 +149,22 @@ function buildSearchQuery(query: string) {
   return { words: words.join(' AND '), symbols, substrings };
 }
 
+function escapedListMatch(column: string, literal: string): string {
+  // A backslash or quote in a JSON entry always leaves a backslash in storage.
+  // Mirror parseJsonArray for legacy plain strings, including a raw NUL after
+  // a valid JSON prefix (which SQLite accepts but JSON.parse rejects).
+  const escaped = `instr(${column}, '\\') > 0`;
+  const plain = `NOT json_valid(${column}) OR instr(${column}, char(0)) > 0`;
+  const candidate = literal.includes('\\') ? escaped : `(${escaped} OR ${plain})`;
+  return `(${candidate} AND EXISTS (
+    SELECT 1 FROM json_each(CASE
+      WHEN ${plain} THEN json_array(${column})
+      WHEN json_type(${column}) IN ('array', 'text') THEN ${column}
+      ELSE '[]' END)
+    WHERE type = 'text' AND instr(lower(value), lower(?)) > 0
+  ))`;
+}
+
 export class MemoryItemsRepository {
   constructor(private db: Database) {
     ensureServerStorageSchema(this.db);
@@ -352,7 +368,11 @@ export class MemoryItemsRepository {
       const alternatives = [...new Set([term.literal, term.literal.normalize('NFKC')])];
       const clauses = alternatives.flatMap(literal => indexedFields.map(field => {
         parameters.push(literal);
-        return `instr(lower(COALESCE(memory_items.${field}, '')), lower(?)) > 0`;
+        const column = `memory_items.${field}`;
+        if ((field === 'facts' || field === 'concepts') && /["\\]/.test(literal)) {
+          return escapedListMatch(column, literal);
+        }
+        return `instr(lower(COALESCE(${column}, '')), lower(?)) > 0`;
       }));
       if (term.words) {
         clauses.push(ftsCondition);
