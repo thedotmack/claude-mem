@@ -1,4 +1,4 @@
-import { lstat, readlink, realpath } from 'node:fs/promises';
+import { lstat, readlink, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, parse, resolve, sep } from 'node:path';
 
@@ -107,4 +107,19 @@ export async function resolveWithinWorkspace(
   }
 
   return resolved;
+}
+
+/**
+ * What a search path names: a directory to walk, or one file in its directory.
+ * smart_search would read anything else as an empty directory, which looks like no match.
+ */
+export async function resolveSearchTarget(target: string, shownPath: string): Promise<{ rootDir: string; onlyFile?: string }> {
+  let found;
+  try {
+    found = await stat(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    throw new Error(`No such file or directory: ${shownPath}`);
+  }
+  return found.isDirectory() ? { rootDir: target } : { rootDir: dirname(target), onlyFile: target };
 }
