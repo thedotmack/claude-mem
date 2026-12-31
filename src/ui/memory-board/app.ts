@@ -895,13 +895,18 @@ document.addEventListener('keydown', (e) => {
 // Register handlers BEFORE connect() per MCP Apps spec
 app.ontoolinput = ({ arguments: args }) => {
   const input = args as { query?: unknown; project?: unknown; obsType?: unknown } | undefined;
+  const { query, project, obsType } = state;
   if (typeof input?.query === 'string') {
     state.query = input.query;
     state.queryInput = input.query;
   }
   if (typeof input?.project === 'string' && input.project.trim()) state.project = input.project.trim();
   if (typeof input?.obsType === 'string' && input.obsType.trim()) state.obsType = input.obsType.trim();
-  if (!state.data) {
+  if (state.query !== query || state.project !== project || state.obsType !== obsType) {
+    // The host sends these once the board is connected, when boot() has already asked for the unfiltered board.
+    // Ask again, so that reply cannot replace the results these filters describe.
+    void fetchDashboard();
+  } else if (!state.data) {
     state.loading = true;
     render();
   }
