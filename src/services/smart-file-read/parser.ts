@@ -443,6 +443,9 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (deinit_declaration "deinit" @name body: (_) @signature_body) @method @native_signature
 (source_file (property_declaration (value_binding_pattern) . name: (pattern bound_identifier: (simple_identifier) @name) . (type_annotation)? . value: (lambda_literal (statements)? @signature_body) .) @const_func @native_signature)
 (class_body (property_declaration (value_binding_pattern) . name: (pattern bound_identifier: (simple_identifier) @name) . (type_annotation)? . value: (lambda_literal (statements)? @signature_body) .) @const_func @native_signature)
+(source_file (property_declaration name: (pattern bound_identifier: (simple_identifier) @name) computed_value: (computed_property) @signature_body) @property @native_signature)
+(class_body (property_declaration name: (pattern bound_identifier: (simple_identifier) @name) computed_value: (computed_property) @signature_body) @property @native_signature)
+(enum_class_body (property_declaration name: (pattern bound_identifier: (simple_identifier) @name) computed_value: (computed_property) @signature_body) @property @native_signature)
 (function_declaration "func" @swift_function . name: _ @name body: (_) @signature_body) @func @native_signature
 (protocol_function_declaration "func" @swift_function . name: _ @name) @method @native_signature @method_requirement
 [(function_declaration (parameter) @swift_parameter) (protocol_function_declaration (parameter) @swift_parameter)] @swift_parameters
