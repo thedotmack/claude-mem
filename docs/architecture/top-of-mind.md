@@ -50,6 +50,8 @@ shared contract it copies) first and tell the other side.
 | `sources` | `observation:<43>`[] | Related observations, rendered in the corpus when held |
 | `key` | string or null | The stable key an import wrote a rule or tool under |
 | `import` | `{graph, version, hash}` or null | Set by the import |
+| `pinned` | boolean, optional | `true`: always keep it up. Written only by a write that sets it. A record without it changes nothing: the reader carries the last value forward, so a write from a version that doesn't know pins can't drop one |
+| `dates` | string[], optional | When it came up before it was marked: `2006-04-09`, `2006-04` or `2006`. Written and carried forward like `pinned`; a write that has it replaces the whole list |
 | `job` | string | Miss only: the job in a few words, ≤ 200 chars |
 | `content_session_id`, `prompt_number`, `source_project`, `platform_source` | | Miss only |
 | `layer3` | object | A layer 3 run record: `job`, `key`, `outcome` (`reobserved`, `learned`, `nothing_found`, `failed`, `turned_off_sources`; `turned_off_cap` is only read, from builds before the learned-node cap was removed), `miss_event_ids`, `tool_use_id` (the re-observation in the observer's queue), `learned_item_id`; a `reobserved` record also has `content_session_id`, `platform_source`, `source_event_ids` and `source_turns`. On a learned node's mark: `miss_event_ids`, `source_event_ids`, `source_turns` (local ids on the device that learned it), `tool_use_id` |
@@ -101,6 +103,16 @@ observer project alone.
   whatever its score. So is every rule and tool that is `on`: the score only
   orders them. A correction or age sinks an item; no count and no score
   takes one out. Only `status: off` does.
+- **Order** of the listing, of the corpus tail and of the steps under a node:
+  pinned first, then the highest score, then the newest use. Equal how nodes go
+  by key. The jobs a prompt asks for still go by how well they fit.
+- **A pin** (`pinned: true` on a mark or in a graph file) is the owner's
+  "always keep this up". It changes the order and never the score, and setting
+  one is not a repeat.
+- **Dates** each add what a repeat on that day adds to the score, so an import
+  starts in the order its past gives instead of all equal. A day counts from
+  its noon, a month or a year from its middle (the one still running, from the
+  middle of what has passed). A date still to come adds nothing.
 - Link: `top-of-mind:<node>` opens the node's current mark observation through
   `get_observations` (local worker and MCP; hosted in the follow-up) and records
   an `open`. `observation:<43>` ids open through the same route. A doc id is
@@ -110,7 +122,11 @@ observer project alone.
 - Import: `npx claude-mem top-of-mind import <path> [--off]` posts a graph file
   (`{graph, version, nodes, rules}`) to `POST /api/top-of-mind/import`. Running
   it twice writes nothing the second time; `--off` turns off what that graph
-  added. Nothing runs it by itself.
+  added. A node or a rule may carry `pinned` and `dates`. A file that leaves
+  `pinned` out keeps a pin set by hand; one that names it puts it back. The
+  dates are the file's: without any, the entry has none. Neither is part of the
+  import hash, so a graph imported before they existed is still unchanged.
+  Nothing runs it by itself.
 
 ## The corpus (consecutive, append-only)
 
@@ -127,7 +143,8 @@ observer project alone.
   An appended entry is the item's folded state (its latest write by date), so
   a late write with an older date adds nothing.
 - Scores travel in the tail, after the cached part: every `on` item id with its
-  score (rules and tools highest first, then every `on` how node), the working
+  score (rules and tools highest first, then every `on` how node; a pinned one
+  goes before the rest of its kind and its line ends in `pinned`), the working
   project, and the prompt (≤ 4,000 chars). An id that isn't listed was turned off.
 - Re-prime when dead entries pass 30% of the estimated tokens, the corpus passes
   25,000 estimated tokens while it holds dead entries, or the model, system
@@ -173,8 +190,8 @@ room for about 80 matches.
 - The one size bound is the host's: Claude Code drops a prompt hook's whole
   context past 10,000 characters, so the prompt hook sends `noteMaxChars`, the
   room its block has left, and the note fits it. Only then, lines go deepest
-  first, then the lowest-fit match's children, then the lowest-fit match; a
-  line is never cut, and every line left keeps the `Open:` link of the node a
+  first, the least used of a level before the rest, then the lowest-fit match's
+  children, then the lowest-fit match; a line is never cut, and every line left keeps the `Open:` link of the node a
   dropped child sits under. An agent's own `top_of_mind` call sends none and
   gets every line.
 
@@ -190,7 +207,7 @@ Top of mind for this prompt:
   - project blog: a markdown file in `docs/blog/`, with the newest post as the template. Open: top-of-mind:publish-a-blog-post/project-blog
 ```
 
-Children are listed by key. "ok thanks", answer `{"matches":[],"miss":""}`:
+Neither child has been used, so they are equal and go by key. "ok thanks", answer `{"matches":[],"miss":""}`:
 `''`, outcome `no_match`, no events.
 
 ## Layer 3: re-observe a real miss and write what it finds

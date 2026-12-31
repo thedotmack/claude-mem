@@ -71,7 +71,9 @@ const BATCH_LIMITS = {
   maxQuestionsPerRequest: 512,
   maxConcurrency: 8,
 } as const;
-const SYSTEM_ONE_LIMITS: DecisionProviderLimits = { ...BATCH_LIMITS, maxBodyBytes: MAX_DECISION_BODY_BYTES };
+const JEV_LIMITS: DecisionProviderLimits = { ...BATCH_LIMITS, maxBodyBytes: MAX_DECISION_BODY_BYTES };
+/** Drex was measured with every batch sent at once; queueing them can outlast the prompt hook's budget. */
+const DREX_LIMITS: DecisionProviderLimits = { ...JEV_LIMITS, maxConcurrency: Infinity };
 const GEMINI_LIMITS: DecisionProviderLimits = { ...BATCH_LIMITS, maxBodyBytes: 256 * 1024 };
 /** One request per item, so far fewer items are read. */
 const SINGLE_ITEM_LIMITS: DecisionProviderLimits = {
@@ -153,10 +155,10 @@ async function scoreInBatches(provider: DecisionProviderName, limits: DecisionPr
 
 /** Drex and Jev speak the same decisions shape through their request-judge clients. */
 class SystemOneDecisionProvider implements DecisionProvider {
-  readonly limits = SYSTEM_ONE_LIMITS;
   readonly model: string;
 
-  constructor(readonly name: 'drex' | 'jev', private readonly client: DecisionClient, private readonly timeoutMs?: number) {
+  constructor(readonly name: 'drex' | 'jev', readonly limits: DecisionProviderLimits,
+    private readonly client: DecisionClient, private readonly timeoutMs?: number) {
     this.model = client.model ?? '';
   }
 
@@ -173,13 +175,13 @@ class SystemOneDecisionProvider implements DecisionProvider {
 
 export class DrexDecisionProvider extends SystemOneDecisionProvider {
   constructor(client: DecisionClient, timeoutMs?: number) {
-    super('drex', client, timeoutMs);
+    super('drex', DREX_LIMITS, client, timeoutMs);
   }
 }
 
 export class JevDecisionProvider extends SystemOneDecisionProvider {
   constructor(client: DecisionClient, timeoutMs?: number) {
-    super('jev', client, timeoutMs);
+    super('jev', JEV_LIMITS, client, timeoutMs);
   }
 }
 
@@ -281,8 +283,6 @@ export class GeminiDecisionProvider implements DecisionProvider {
     model?: string;
     baseUrl?: string;
     mode?: 'decisions' | 'logprobs';
-    /** Asks the same model through generateContent when the Decisions API answers 400 or 404. */
-    allowLogprobsFallback?: boolean;
     timeoutMs?: number;
     fetchImpl?: typeof fetch;
   }) {
@@ -296,18 +296,11 @@ export class GeminiDecisionProvider implements DecisionProvider {
 
   async scoreBinary(sharedState: unknown, items: readonly DecisionBinaryItem[], options: ScoreOptions = {}): Promise<Record<string, number>> {
     if (this.mode === 'logprobs') return this.generate(sharedState, items, options);
-    try {
-      return await scoreInBatches(this.name, this.limits, sharedState, items, options.signal, async (questions, signal) => {
-        const reply = await this.post<{ answers?: Answers }>('v1beta/decisions',
-          { model: this.model, input: stateText(sharedState), questions }, signal, options);
-        return reply?.answers;
-      });
-    } catch (error) {
-      // A batch can hold thousands of items; the fallback asks once per item, so it only takes a small set.
-      if (!this.config.allowLogprobsFallback || !(error instanceof DecisionHttpError) || (error.status !== 400 && error.status !== 404)
-          || items.length > SINGLE_ITEM_LIMITS.maxObservationsToScore) throw error;
-      return this.generate(sharedState, items, options);
-    }
+    return scoreInBatches(this.name, this.limits, sharedState, items, options.signal, async (questions, signal) => {
+      const reply = await this.post<{ answers?: Answers }>('v1beta/decisions',
+        { model: this.model, input: stateText(sharedState), questions }, signal, options);
+      return reply?.answers;
+    });
   }
 
   private post<Reply>(path: string, body: unknown, signal: AbortSignal, options: ScoreOptions): Promise<Reply | null> {
@@ -393,12 +386,15 @@ export function decisionProviderFromSettings(settings: Partial<SettingsDefaults>
   let selector = text(options.selector ?? settings.CLAUDE_MEM_DECISION_PROVIDER).toLowerCase();
   if (selector === 'decision') selector = text(settings.CLAUDE_MEM_DECISION_PROVIDER);
   const name = normalizeDecisionProviderName(selector);
-  if (!name) return null;
+  if (!name) {
+    if (selector) logger.warn('HTTP', `Unknown decision provider "${selector}"; use one of ${DECISION_PROVIDERS.join(', ')} or local`);
+    return null;
+  }
 
-  const configuredProvider = normalizeDecisionProviderName(text(settings.CLAUDE_MEM_DECISION_PROVIDER));
-  // Never reuse shared CLAUDE_MEM_DECISION_* credentials/URLs/models when
-  // CLAUDE_MEM_DECISION_PROVIDER explicitly targets a different provider.
-  const sharedDecisionConfig = !configuredProvider || configuredProvider === name;
+  // CLAUDE_MEM_DECISION_* belongs to the provider CLAUDE_MEM_DECISION_PROVIDER names. When that is another one, or
+  // a name we don't know (a typo), its key, URL and model never reach this provider.
+  const configuredProvider = text(settings.CLAUDE_MEM_DECISION_PROVIDER);
+  const sharedDecisionConfig = !configuredProvider || normalizeDecisionProviderName(configuredProvider) === name;
   const decisionKey = sharedDecisionConfig ? text(settings.CLAUDE_MEM_DECISION_API_KEY) : '';
   const model = sharedDecisionConfig ? text(settings.CLAUDE_MEM_DECISION_MODEL) : '';
   const baseUrl = sharedDecisionConfig ? text(settings.CLAUDE_MEM_DECISION_BASE_URL) : '';
@@ -412,9 +408,9 @@ export function decisionProviderFromSettings(settings: Partial<SettingsDefaults>
     case 'drex': {
       const apiKey = text(settings.CLAUDE_MEM_DREX_API_KEY) || decisionKey;
       if (!apiKey) return missing('CLAUDE_MEM_DREX_API_KEY');
-      const drexBaseUrl = text(settings.CLAUDE_MEM_DREX_BASE_URL) || 'https://console.nace.ai/v1';
+      const drexBaseUrl = text(settings.CLAUDE_MEM_DREX_BASE_URL) || baseUrl || 'https://console.nace.ai/v1';
       endpoint(drexBaseUrl, apiKey);
-      const client = drexClientFromSettings({ ...settings, CLAUDE_MEM_DREX_API_KEY: apiKey, CLAUDE_MEM_DREX_BASE_URL: drexBaseUrl }, { fetchImpl });
+      const client = drexClientFromSettings({ ...settings, CLAUDE_MEM_DREX_API_KEY: apiKey, CLAUDE_MEM_DREX_BASE_URL: drexBaseUrl, CLAUDE_MEM_DREX_MODEL: model || text(settings.CLAUDE_MEM_DREX_MODEL) }, { fetchImpl });
       // `drex` named directly keeps the Drex client's own timeout, as before this interface.
       const direct = text(options.selector).toLowerCase() === 'drex';
       return client ? new DrexDecisionProvider(client, direct ? undefined : timeoutMs) : missing('CLAUDE_MEM_DREX_API_KEY');

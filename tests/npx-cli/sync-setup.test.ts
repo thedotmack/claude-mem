@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:te
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connectExistingInstallation, existingAccountApprovalUrl, importSummary, runSyncCommand } from '../../src/npx-cli/commands/sync-setup.js';
+import { connectExistingInstallation, existingAccountApprovalUrl, importSummary, runSyncCommand, syncConfigured } from '../../src/npx-cli/commands/sync-setup.js';
+import { CloudSyncRoutes } from '../../src/services/worker/http/routes/CloudSyncRoutes.js';
+import { clearPortCache } from '../../src/shared/worker-utils.js';
+import express from 'express';
+import type { Server } from 'node:http';
 import { waitForInstallerPairing } from '../../src/npx-cli/commands/install.js';
 
 it('opens existing device approval without a trial length, offer, or checkout', () => {
@@ -94,6 +98,21 @@ describe('sync connect', () => {
     expect(screen.mock.calls.flat().join(' ')).not.toContain(ready.setupToken);
     expect(screen.mock.calls.flat().join(' ')).not.toContain(owner);
     expect(screen.mock.calls.flat().join(' ')).toContain('return to your Cloud Sync page');
+  });
+
+  it('keeps records made before leaving a seat out of a different account, and only then', async () => {
+    const before = Date.now();
+    const switched = fixture({ CLAUDE_MEM_CLOUD_SYNC_USER_ID: '', CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: other });
+    await connectExistingInstallation(owner, switched);
+    const saved = JSON.parse(readFileSync(switched.settingsPath, 'utf8'));
+    expect(Number(saved.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH)).toBeGreaterThanOrEqual(before);
+    expect(saved.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID).toBe('');
+
+    const returned = fixture({ CLAUDE_MEM_CLOUD_SYNC_USER_ID: '', CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: owner });
+    await connectExistingInstallation(owner, returned);
+    const same = JSON.parse(readFileSync(returned.settingsPath, 'utf8'));
+    expect(same.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH).toBeUndefined();
+    expect(same.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID).toBe('');
   });
 
   it('checks an existing connection without another approval, write or restart', async () => {
@@ -228,5 +247,88 @@ describe('sync connect', () => {
     fetch.mockResolvedValueOnce(Response.json({ status: 'ready', user_id: owner, setup_token: ready.setupToken, hub_url: ready.hubUrl }));
     expect(await waitForInstallerPairing(pairing, 'sync_connect', 'test')).toMatchObject({ kind: 'ready', plan: 'none' });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('syncConfigured — canonical https://sync.cmem.ai verify path', () => {
+  const accountUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const otherUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  let server: Server;
+  let port: number;
+  let mockCloudSync: {
+    workspaceSyncAccount: () => string | null;
+    statusWithHubProbe: () => Promise<{ configured: boolean; hub?: { reachable: boolean } }>;
+  } | null = null;
+  const savedPort = process.env.CLAUDE_MEM_WORKER_PORT;
+  const savedHost = process.env.CLAUDE_MEM_WORKER_HOST;
+
+  beforeEach(async () => {
+    mockCloudSync = null;
+    const app = express();
+    app.use(express.json());
+    new CloudSyncRoutes({
+      getCloudSync: () => mockCloudSync,
+    } as never).setupRoutes(app);
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', () => resolve()));
+    port = (server.address() as { port: number }).port;
+    process.env.CLAUDE_MEM_WORKER_PORT = String(port);
+    process.env.CLAUDE_MEM_WORKER_HOST = '127.0.0.1';
+    clearPortCache();
+  });
+
+  afterEach(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    if (savedPort === undefined) delete process.env.CLAUDE_MEM_WORKER_PORT;
+    else process.env.CLAUDE_MEM_WORKER_PORT = savedPort;
+    if (savedHost === undefined) delete process.env.CLAUDE_MEM_WORKER_HOST;
+    else process.env.CLAUDE_MEM_WORKER_HOST = savedHost;
+    clearPortCache();
+  });
+
+  it('rejects non-UUID expectedAccount with HTTP 400 from CloudSyncRoutes', async () => {
+    await expect(syncConfigured('not-a-uuid')).rejects.toThrow('HTTP 400');
+  });
+
+  it('returns false when worker has no Cloud Sync configured yet', async () => {
+    mockCloudSync = null;
+    expect(await syncConfigured(accountUuid)).toBe(false);
+  });
+
+  it('returns true when configured account matches and SyncHub probe succeeds', async () => {
+    mockCloudSync = {
+      workspaceSyncAccount: () => accountUuid,
+      statusWithHubProbe: async () => ({ configured: true, hub: { reachable: true } }),
+    };
+    expect(await syncConfigured(accountUuid)).toBe(true);
+  });
+
+  it('throws when SyncHub probe reports unreachable', async () => {
+    mockCloudSync = {
+      workspaceSyncAccount: () => accountUuid,
+      statusWithHubProbe: async () => ({ configured: true, hub: { reachable: false } }),
+    };
+    await expect(syncConfigured(accountUuid)).rejects.toThrow('could not reach its authenticated SyncHub');
+  });
+
+  it('throws conflict error on HTTP 409 when worker syncs a different account', async () => {
+    mockCloudSync = {
+      workspaceSyncAccount: () => otherUuid,
+      statusWithHubProbe: async () => ({ configured: true, hub: { reachable: true } }),
+    };
+    await expect(syncConfigured(accountUuid)).rejects.toThrow('connected to a different account');
+  });
+
+  it('recommends updating worker when /api/sync/setup/verify returns 404 on an older worker', async () => {
+    const oldApp = express();
+    const oldServer = oldApp.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => oldServer.once('listening', () => resolve()));
+    try {
+      process.env.CLAUDE_MEM_WORKER_PORT = String((oldServer.address() as { port: number }).port);
+      clearPortCache();
+      await expect(syncConfigured(accountUuid)).rejects.toThrow('npx claude-mem@latest update');
+    } finally {
+      await new Promise<void>(resolve => oldServer.close(() => resolve()));
+    }
   });
 });

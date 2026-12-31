@@ -19,9 +19,19 @@ export interface EmbeddingModel {
   /** Hugging Face repository transformers.js loads. */
   repo: string;
   /** Weight precision for this use of the model. */
-  dtype: 'fp32' | 'q8';
+  dtype: 'fp32' | 'q8' | 'q4';
+  /** The worker's precision, where it is not WORKER_MODEL_DTYPE. */
+  workerDtype?: EmbeddingModel['dtype'];
+  /** Not offered to the server, whose Docker image only prefetches fp32 text models. */
+  workerOnly?: boolean;
+  /** A multimodal model loaded without its image and audio encoders. */
+  textOnlyMultimodal?: boolean;
+  /** Shorter widths the model was trained to be cut to (Matryoshka). Any other cut loses quality. */
+  matryoshkaDims?: readonly number[];
+  /** The width to cut vectors to; unset keeps `dims`. */
+  truncateDimensions?: number;
   /** mean: the average over real tokens; cls: the first token's vector. */
-  pooling: 'mean' | 'cls';
+  pooling: 'mean' | 'cls' | 'sentence_embedding';
   /** Vector length; sizes the server's vector(n) column. */
   dims: number;
   /**
@@ -78,12 +88,70 @@ export const EMBEDDING_MODELS = {
     queryPrefix: '',
     passagePrefix: '',
   },
+  'embeddinggemma-2': {
+    repo: 'onnx-community/embeddinggemma-2-ONNX',
+    dtype: 'q4',
+    workerDtype: 'q4',
+    workerOnly: true,
+    pooling: 'sentence_embedding',
+    dims: 768,
+    matryoshkaDims: [128, 256, 512],
+    maxTokens: 512,
+    queryPrefix: 'task: search result | query: ',
+    passagePrefix: 'title: none | text: ',
+    textOnlyMultimodal: true,
+  },
 } satisfies Record<string, EmbeddingModel>;
 
 export type EmbeddingModelName = keyof typeof EMBEDDING_MODELS;
 
 export const WORKER_DEFAULT_EMBEDDING_MODEL: EmbeddingModelName = 'granite-embedding-97m-multilingual-r2';
 export const WORKER_MODEL_DTYPE = 'q8';
+
+export function validateDimensions(dims: number, nativeDims: number): void {
+  if (!Number.isInteger(dims) || dims < 1 || dims > nativeDims) {
+    throw new Error(`Embedding dimensions must be an integer between 1 and ${nativeDims}`);
+  }
+}
+
+export function truncateAndNormalize(vector: Float32Array | number[], targetDims = vector.length): Float32Array {
+  validateDimensions(targetDims, vector.length);
+  const prefix = vector.slice(0, targetDims);
+  // Keep remote JSON values in double precision until after normalization.
+  let norm = 0;
+  if (Array.isArray(prefix)) {
+    norm = Math.hypot(...prefix);
+  } else {
+    for (let i = 0; i < prefix.length; i++) norm += prefix[i] * prefix[i];
+    norm = Math.sqrt(norm);
+  }
+  if (!Number.isFinite(norm) || norm === 0) {
+    throw new Error('Invalid embedding norm: expected a positive finite value');
+  }
+  if (Array.isArray(prefix)) return Float32Array.from(prefix, value => value / norm);
+  for (let i = 0; i < prefix.length; i++) prefix[i] /= norm;
+  return prefix;
+}
+
+export function resolveWorkerEmbeddingConfig(settings?: {
+  CLAUDE_MEM_WORKER_EMBEDDING_MODEL?: string;
+  CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS?: string;
+}): { model: EmbeddingModelName; truncateDims?: number } {
+  const name = settings?.CLAUDE_MEM_WORKER_EMBEDDING_MODEL?.trim() || WORKER_DEFAULT_EMBEDDING_MODEL;
+  if (!Object.hasOwn(EMBEDDING_MODELS, name)) {
+    throw new Error(`Unknown CLAUDE_MEM_WORKER_EMBEDDING_MODEL="${name}". Use one of ${Object.keys(EMBEDDING_MODELS).join(', ')}`);
+  }
+  const model = name as EmbeddingModelName;
+  const { dims: nativeDims, matryoshkaDims = [] }: EmbeddingModel = EMBEDDING_MODELS[model];
+  const raw = String(settings?.CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS ?? '').trim();
+  if (!raw) return { model };
+  const allowed = [...matryoshkaDims, nativeDims];
+  const dims = allowed.find(width => String(width) === raw);
+  if (dims === undefined) {
+    throw new Error(`CLAUDE_MEM_EMBEDDING_TRUNCATE_DIMS="${raw}" must be ${allowed.join(', ')} for ${model}`);
+  }
+  return { model, truncateDims: dims === nativeDims ? undefined : dims };
+}
 
 /**
  * On an x86 CPU without VNNI, ONNX Runtime's default 8-bit multiply overflows:
@@ -99,8 +167,9 @@ export const X64_QUANTIZED_SESSION_OPTIONS = { extra: { session: { x64quantpreci
  * The name the worker's local vectors are stored under. x86 has its own, so the
  * vectors an overflow spoiled are embedded again and then deleted.
  */
-export function localIndexName(model: EmbeddingModelName, arch: string = process.arch): string {
-  return arch === 'x64' ? `${model}:x64-precise` : model;
+export function localIndexName(model: EmbeddingModelName, arch: string = process.arch, truncateDims?: number): string {
+  const name = truncateDims && truncateDims < EMBEDDING_MODELS[model].dims ? `${model}@${truncateDims}` : model;
+  return arch === 'x64' ? `${name}:x64-precise` : name;
 }
 
 /**
@@ -145,6 +214,16 @@ export const WORKER_MODEL_FILES: Record<EmbeddingModelName, { revision: string; 
       'onnx/model_quantized.onnx': '704c1ebca5fbb7cd83ced41827658ac4c9990c64f7f2874d22b78044e5022e22',
     },
   },
+  'embeddinggemma-2': {
+    revision: 'daa72c51243991dfcaf9f9137d2c573d8f7790c0',
+    files: {
+      'config.json': '8d011bfe08b5e345bbe0b81e5c6fd02c381920b345b986047bc2a33ce7b90d1d',
+      'tokenizer.json': '4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4',
+      'tokenizer_config.json': '17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874',
+      'onnx/model_q4.onnx': 'f9eeba97acddf139b8ee2ddf04bc30dceafa88de93fadf74d7644e0d61a477a9',
+      'onnx/model_q4.onnx_data': 'c3975f2d1ab7a1878ae31a7d7a9b7804a827aff3800b60dfceafce21cac3df49',
+    },
+  },
 };
 
 export const DEFAULT_EMBEDDING_MODEL: EmbeddingModel = EMBEDDING_MODELS['all-MiniLM-L6-v2'];
@@ -152,10 +231,11 @@ export const DEFAULT_EMBEDDING_MODEL: EmbeddingModel = EMBEDDING_MODELS['all-Min
 /** The model a CLAUDE_MEM_EMBEDDING_MODEL value names; an unknown name is an error. */
 export function resolveEmbeddingModel(name: string): EmbeddingModel {
   const model = (EMBEDDING_MODELS as Record<string, EmbeddingModel>)[name.trim()];
-  if (!model) {
+  if (!model || model.workerOnly) {
+    const names = Object.entries<EmbeddingModel>(EMBEDDING_MODELS).filter(([, entry]) => !entry.workerOnly).map(([key]) => key);
     throw new Error(
       `CLAUDE_MEM_EMBEDDING_MODEL="${name}" is not a known embedding model; ` +
-      `use one of ${Object.keys(EMBEDDING_MODELS).join(', ')}`,
+      `use one of ${names.join(', ')}`,
     );
   }
   return model;

@@ -53,10 +53,11 @@ describe('top of mind MCP tools (contract names and inputs)', () => {
     expect(tool).toBeDefined();
     const properties = tool!.inputSchema.properties ?? {};
     expect(Object.keys(properties).sort()).toEqual([
-      'event', 'kind', 'links', 'narrative', 'node', 'observation', 'parent', 'skill', 'sources', 'status', 'text', 'title',
+      'event', 'kind', 'links', 'narrative', 'node', 'observation', 'parent', 'pinned', 'skill', 'sources', 'status', 'text', 'title',
     ]);
     expect([...(tool!.inputSchema.required ?? [])].sort()).toEqual(['kind']);
     expect(properties.kind.enum).toEqual(['rule', 'tool', 'how']);
+    expect(properties.pinned.type).toBe('boolean');
     expect(properties.status.enum).toEqual(['on', 'off']);
     expect(properties.event.enum).toEqual(['repeat', 'correction']);
     expect(tool!.annotations?.readOnlyHint).toBe(false);

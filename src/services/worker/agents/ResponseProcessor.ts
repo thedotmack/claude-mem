@@ -1,5 +1,6 @@
 
 import { enqueueTeamOutcomes } from '../../teambrain/automatic-filing.js';
+import { enqueueAccessRequests } from '../../teambrain/access-requests.js';
 import { logger } from '../../../utils/logger.js';
 import { hasStorableTitle } from '../../sqlite/observations/store.js';
 import { hasUnfinishedObservationBlock, parseAgentXml, type ParsedObservation, type ParsedSummary } from '../../../sdk/parser.js';
@@ -25,7 +26,9 @@ import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPushe
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
 import { updateFolderClaudeMdFiles } from '../../../utils/claude-md-utils.js';
+import { syncRootAgentsMd } from '../../memory/agents-md-sync.js';
 import { folderFilesOn } from '../../../shared/folder-context.js';
+import { ACCESS_REQUEST_TYPE } from '../../../shared/access-requests.js';
 import { getWorkerPort } from '../../../shared/worker-utils.js';
 import { recordObserverFailure, recordObserverSuccess } from '../../../shared/observer-health.js';
 import {
@@ -1562,6 +1565,10 @@ export async function processAgentResponse(
   if (!session.isTransientRecovery && !session.teamFilingBlocked && result.insertedObservationIds?.length) {
     enqueueTeamOutcomes(dbManager, context.project, session.platformSource, claimedMessages, insertedObservations);
   }
+  // A new access request from an observed chat goes to the agents of whoever was asked.
+  if (!session.isTransientRecovery && session.platformSource === 'imessage' && insertedObservations.some(note => note.type === ACCESS_REQUEST_TYPE)) {
+    enqueueAccessRequests(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), session.platformSource, claimedMessages, insertedObservations);
+  }
 
   if (result.summaryId) {
     if (!session.isTransientRecovery) {
@@ -1743,22 +1750,31 @@ async function syncAndBroadcastObservations(
   }
 
   // On for every folder, or for the folders chosen when joining a TeamBrain.
-  if (folderFilesOn(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), context.project)) {
-    const allFilePaths: string[] = [];
-    for (const obs of observations) {
-      allFilePaths.push(...(obs.files_modified || []));
-      allFilePaths.push(...(obs.files_read || []));
-    }
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+  const allFilePaths: string[] = [];
+  for (const obs of observations) {
+    allFilePaths.push(...(obs.files_modified || []));
+    allFilePaths.push(...(obs.files_read || []));
+  }
 
-    if (allFilePaths.length > 0) {
-      updateFolderClaudeMdFiles(
-        allFilePaths,
-        context.project,
-        projectRoot
-      ).catch(error => {
-        logger.warn('FOLDER_INDEX', 'CLAUDE.md update failed (non-critical)', { project: context.project }, error as Error);
-      });
-    }
+  if (folderFilesOn(settings, context.project) && allFilePaths.length > 0) {
+    updateFolderClaudeMdFiles(
+      allFilePaths,
+      context.project,
+      projectRoot
+    ).catch(error => {
+      logger.warn('FOLDER_INDEX', 'CLAUDE.md update failed (non-critical)', { project: context.project }, error as Error);
+    });
+  }
+
+  if (handledObservationIds.size > 0) {
+    void syncRootAgentsMd({
+      dbManager,
+      project: context.project,
+      projectRoot,
+      filePaths: allFilePaths,
+      settings,
+    });
   }
 }
 

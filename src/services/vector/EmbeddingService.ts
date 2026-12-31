@@ -134,6 +134,7 @@ export class EmbeddingService {
 
   constructor(private readonly options: {
     model: EmbeddingModelName;
+    truncateDims?: number;
     remote?: RemoteEmbedder;
     idleMs?: number;
     requestTimeoutMs?: number;
@@ -337,6 +338,7 @@ export class EmbeddingService {
         this.runtimeDir,
         join(resolveDataDir(), 'models'),
         String(threads),
+        ...(this.options.truncateDims === undefined ? [] : [String(this.options.truncateDims)]),
       ], {
         niceness: this.options.niceness ?? DEFAULT_EMBEDDING_PROCESS_NICE,
         env: spawnEnv,

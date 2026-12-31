@@ -111,11 +111,16 @@ replay to your real worker.
   contents are not read.
 - **What gets written down.** Chat sessions are observed in the bundled
   `group-chat` mode, whatever `CLAUDE_MEM_MODE` is set to for coding sessions.
-  Notes record decisions, commitments, requests, plans, ideas, updates and
-  shared links, each with who said it and the exact words for dates, prices
+  Notes record decisions, commitments, requests, access requests, plans, ideas,
+  updates and shared links, each with who said it and the exact words for dates, prices
   and promises. Greetings, reactions and small talk are skipped, and members'
   health, family and other private details are never recorded, only what they
   change for the work. Your coding sessions keep their own mode.
+- **Access requests reach the right agent.** With TeamBrain, "can you share the
+  repo with Jordan?" is also passed to the agents of the person who was asked.
+  Only who asked, who was asked, for whom, for what, the chat's name and the
+  time are sent, never the messages, and nobody is given access by it.
+  [How it picks the person](public/usage/teambrain.mdx#access-requests-from-a-group-chat)
 - **Direct chats are ignored.** Pass `--include-direct` to observe one-to-one
   chats too, or `--chat <guid>` (repeatable) to observe only certain chats.
   Both can also be set in `config.json` as `includeDirect` and `onlyChats`.

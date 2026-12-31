@@ -3,14 +3,12 @@
 import type { WorkViewRule } from './live/work-view-api-types.ts'
 
 /** Scope hierarchy, in page order (§14): everywhere, then per repo, then per situation. A repo is a tag on a rule, never a grouping of work. */
-export type RuleTier = 'everywhere' | 'project' | 'situation'
+export type RuleTier = WorkViewRule['scopeTier']
 export interface RuleScope { id: string; tier: RuleTier; name: string }
 
-export const RULE_TIERS: { tier: RuleTier; label: string }[] = [
-  { tier: 'everywhere', label: 'Everywhere' },
-  { tier: 'project', label: 'In a repo' },
-  { tier: 'situation', label: 'In a situation' },
-]
+/** Every tier's words, in page order. A tier the worker adds fails the typecheck here until it has its own. */
+const RULE_TIER_LABELS: Record<RuleTier, string> = { everywhere: 'Everywhere', project: 'In a repo', situation: 'In a situation' }
+export const RULE_TIERS = (Object.keys(RULE_TIER_LABELS) as RuleTier[]).map((tier) => ({ tier, label: RULE_TIER_LABELS[tier] }))
 
 /**
  * The order of scopes on My Rules and in MY-RULES.md: by tier (RULE_TIERS), then by name, as the worker writes the file
@@ -60,7 +58,7 @@ export interface OwnerRule {
   id: string
   scopeId: string
   /** Who set it (§14): written by the owner, learned then approved, or only learned so far. */
-  setBy: 'owner' | 'approved' | 'learned'
+  setBy: WorkViewRule['setBy']
   when: string
   then: string
   quotes: RuleQuote[]

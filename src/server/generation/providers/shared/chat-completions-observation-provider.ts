@@ -16,6 +16,7 @@ import {
   ServerClassifiedProviderError,
   SERVER_MAX_PAID_SENDS_PER_JOB,
   classifyHttpProviderError,
+  errorEnvelopeStatus,
 } from './error-classification.js';
 import { buildServerGenerationPrompt } from './prompt-builder.js';
 import type {
@@ -121,7 +122,7 @@ export async function postAndReadChatCompletion(
     const bodyText = `${data.error.code ?? ''} ${data.error.message ?? ''}`;
     onErrorText?.(response.status, bodyText);
     throw classifyHttpProviderError({
-      status: response.status,
+      status: errorEnvelopeStatus(response.status, data.error.code, bodyText),
       bodyText,
       headers: response.headers,
       cause: new Error(`${errorLabel} API error: ${data.error.code} - ${data.error.message}`),

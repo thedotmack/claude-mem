@@ -43,6 +43,11 @@ const hostileTexts: Record<string, string> = {
   'secret JSON fields with no value': repeatedTo('"api_key": "', MEBIBYTE),
   'URL schemes with user:password runs': repeatedTo('a://b:c', MEBIBYTE),
   'URL authority with repeated : and @': `a://${repeatedTo(':b@', MEBIBYTE - 4)}`,
+  'color codes and nothing else': repeatedTo('\x1b[0m', MEBIBYTE),
+  'a color code that never ends': `\x1b[${repeatedTo('0', MEBIBYTE - 2)}`,
+  'backslashes that never become an escaped color code': repeatedTo('\\', MEBIBYTE),
+  'secret assignments cut by color codes': repeatedTo('password=\x1b[0mx1', MEBIBYTE),
+  'colored keys with only codes between them': repeatedTo('\x1b[32mghp_0123456789abcdefghijABCDEFGHIJ0123\x1b[m', MEBIBYTE),
 };
 
 describe('secret detectors stay linear on 1 MiB hostile text', () => {

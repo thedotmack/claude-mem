@@ -1339,7 +1339,7 @@ export const myworkFr: Record<string, string> = {
   "Default": "Par défaut",
   "Comfortable": "Confortable",
   "Give Guardrails": "Définir des limites",
-  "Ask your agent to use team_guardrails to preview or change automatic filing on this computer. Direct folder sharing is separate.": "Demandez à votre agent d’utiliser team_guardrails pour prévisualiser ou modifier le classement automatique sur cet ordinateur. Le partage direct de dossiers est indépendant.",
+  "Use team_guardrails to choose sources for automatic filing and backfills across devices. Direct folder sharing is separate.": "Utilisez team_guardrails pour choisir les sources du classement automatique et des imports historiques sur tous vos appareils. Le partage direct des dossiers reste distinct.",
   "Allowed projects: {sources}": "Projets autorisés : {sources}",
   "Allowed repositories: {sources}": "Dépôts autorisés : {sources}",
   "Both filters must match.": "Les deux filtres doivent correspondre.",

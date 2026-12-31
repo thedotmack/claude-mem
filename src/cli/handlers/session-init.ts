@@ -47,6 +47,8 @@ interface SessionInitResponse {
   reason?: string;
   contextInjected?: boolean;
   teamAppAsks?: string[];
+  /** TeamBrain access requests waiting on this install's person, worded for the agent. */
+  accessRequests?: string;
 }
 
 interface SemanticContextResponse {
@@ -443,6 +445,8 @@ const sessionInit = {
         projectMode: readProjectModeId(cwd) ?? null,
         // Only where a hook's systemMessage reaches the person; elsewhere the question waits.
         ...(!requireRecordedPrompt && NOTIFYING_PLATFORMS.has(input.platform ?? '') ? { canNotify: true } : {}),
+        // Only a turn whose agent reads this hook's context is given an access request.
+        ...(!requireRecordedPrompt && input.platform !== 'windsurf' && !privateAntigravityTurn ? { canAddContext: true } : {}),
         // #6996: the account this session's observations will bill.
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       },
@@ -502,7 +506,8 @@ const sessionInit = {
       return { continue: true, suppressOutput: true };
     }
 
-    let additionalContext = '';
+    // Someone waiting on this person's answer comes first; what follows fits in the room it leaves.
+    let additionalContext = typeof initResult.accessRequests === 'string' ? initResult.accessRequests : '';
 
     if (semanticInject) {
       const limit = settings.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT || '5';
@@ -533,7 +538,7 @@ const sessionInit = {
         );
         if (!dependencies.isWorkerFallback(semanticResult) && semanticResult?.context) {
           logger.debug('HOOK', `Semantic injection: ${semanticResult.count} observations for prompt`, { sessionId: sessionDbId, count: semanticResult.count });
-          additionalContext = semanticResult.context;
+          additionalContext = [additionalContext, semanticResult.context].filter(Boolean).join('\n\n');
         }
       }
     }
