@@ -26,17 +26,21 @@ const WORKER_BASE_URL = `http://127.0.0.1:${workerPort}`;
 // Health check
 GET /api/health
 
-// Create/get session and queue observation
+// Save the user's prompt (creates the session)
+POST /api/sessions/init
+Body: { contentSessionId, prompt, cwd }
+
+// Queue observation
 POST /api/sessions/observations
-Body: { claudeSessionId, tool_name, tool_input, tool_response, cwd }
+Body: { contentSessionId, tool_name, tool_input, tool_response, cwd }
 
 // Queue summary
 POST /api/sessions/summarize
-Body: { claudeSessionId, last_user_message, last_assistant_message }
+Body: { contentSessionId, last_assistant_message, enqueuedAtEpochMs }
 
-// Complete session
-POST /api/sessions/complete
-Body: { claudeSessionId }
+// End session
+POST /api/sessions/session-end
+Body: { contentSessionId }
 
 // Search observations
 GET /api/search?query=authentication&type=observations&format=index&limit=20
@@ -149,7 +153,7 @@ Platform Hook/Extension
     - SSE stream for real-time updates
   </Accordion>
   <Accordion title="SessionRoutes" icon="timeline">
-    - Session lifecycle (init, observations, summarize, complete)
+    - Session lifecycle (init, observations, summarize, session-end)
     - Privacy checks and tag stripping
     - Auto-start SDK agent generators
   </Accordion>
@@ -175,7 +179,34 @@ Platform Hook/Extension
 
 ### Session Lifecycle (SessionRoutes)
 
-#### Create/Get Session + Queue Observation (New API)
+`contentSessionId` is your host's own session ID, a string. Every call can also carry `platformSource`, the name of your host. A session is looked up by both, so send the same value on each call; without it the session counts as Claude Code's.
+
+#### Save the User's Prompt
+
+<CodeGroup>
+```http POST /api/sessions/init
+POST /api/sessions/init
+Content-Type: application/json
+
+{
+  "contentSessionId": "abc123",
+  "prompt": "Fix the login",
+  "cwd": "/path/to/project"
+}
+```
+
+```json Response
+{ "sessionDbId": 1, "promptNumber": 1, "skipped": false, "contextInjected": false, "status": "initialized" }
+// or
+{ "sessionDbId": 1, "promptNumber": 1, "skipped": true, "reason": "private" }
+// or, when cwd is an excluded project
+{ "skipped": true, "reason": "project_excluded" }
+```
+</CodeGroup>
+
+Call it for every prompt. An observation without it still creates the session, but the prompt is not saved, and the privacy check below has no prompt to check.
+
+#### Queue Observation
 
 <CodeGroup>
 ```http POST /api/sessions/observations
@@ -183,7 +214,7 @@ POST /api/sessions/observations
 Content-Type: application/json
 
 {
-  "claudeSessionId": "abc123",      // Claude session identifier (string)
+  "contentSessionId": "abc123",
   "tool_name": "Bash",
   "tool_input": { "command": "ls" },
   "tool_response": { "stdout": "..." },
@@ -204,7 +235,7 @@ Content-Type: application/json
 **Auto-Start:** Ensures SDK agent generator is running to process the queue.
 </Info>
 
-#### Queue Summary (New API)
+#### Queue Summary
 
 <CodeGroup>
 ```http POST /api/sessions/summarize
@@ -212,9 +243,9 @@ POST /api/sessions/summarize
 Content-Type: application/json
 
 {
-  "claudeSessionId": "abc123",
-  "last_user_message": "User's message",
-  "last_assistant_message": "Assistant's response"
+  "contentSessionId": "abc123",
+  "last_assistant_message": "Assistant's response",
+  "enqueuedAtEpochMs": 1798700000000
 }
 ```
 
@@ -226,65 +257,39 @@ Content-Type: application/json
 { "status": "skipped", "reason": "unknown_session" }
 // or, when the session's checkout is an excluded project
 { "status": "skipped", "reason": "project_excluded" }
+// or, when enqueuedAtEpochMs is five minutes old or more
+{ "status": "skipped", "reason": "expired_live_capture" }
 ```
 </CodeGroup>
 
+`enqueuedAtEpochMs` is the time the turn ended, in milliseconds. Always send it: without it, the reply to an entirely private prompt is summarized and stored.
+
 The checkout checked against `CLAUDE_MEM_EXCLUDED_PROJECTS` is the optional `cwd`, or else the one the session was recorded in. A host that cannot check exclusions itself should send its checkout as `cwd`.
 
-#### Complete Session (New API)
+#### End Session
 
 <CodeGroup>
-```http POST /api/sessions/complete
-POST /api/sessions/complete
+```http POST /api/sessions/session-end
+POST /api/sessions/session-end
 Content-Type: application/json
 
 {
-  "claudeSessionId": "abc123"
+  "contentSessionId": "abc123"
 }
 ```
 
 ```json Response
-{ "success": true }
-// or
-{ "success": true, "message": "No active session found" }
+{ "status": "accepted" }
+// or, for a session the worker has no row for
+{ "status": "unknown_session" }
+// or, for a session that was deleted
+{ "status": "skipped" }
 ```
 </CodeGroup>
 
-<Warning>
-**Effect:** Stops SDK agent, marks session complete, broadcasts status change.
-</Warning>
-
-#### Legacy Endpoints (Still Supported)
-
-<Tabs>
-  <Tab title="Initialize Session">
-    ```http
-    POST /sessions/:sessionDbId/init
-    Body: { userPrompt, promptNumber }
-    ```
-  </Tab>
-  <Tab title="Queue Observations">
-    ```http
-    POST /sessions/:sessionDbId/observations
-    Body: { tool_name, tool_input, tool_response, prompt_number, cwd }
-    ```
-  </Tab>
-  <Tab title="Queue Summary">
-    ```http
-    POST /sessions/:sessionDbId/summarize
-    Body: { last_user_message, last_assistant_message }
-    ```
-  </Tab>
-  <Tab title="Complete Session">
-    ```http
-    POST /sessions/:sessionDbId/complete
-    ```
-  </Tab>
-</Tabs>
-
-<Note>
-New integrations should use `/api/sessions/*` endpoints with `claudeSessionId`.
-</Note>
+<Info>
+**Effect:** Marks the session completed. Work that is still queued finishes first, which can take a few minutes.
+</Info>
 
 ### Data Retrieval (DataRoutes)
 
@@ -760,10 +765,24 @@ interface TimelineItem {
 
 <Steps>
   <Step title="SessionStart Hook">
-    Not needed for new API - sessions are auto-created on first observation
+    No session call needed: `init` creates the session with the first prompt
   </Step>
   <Step title="UserPromptSubmit Hook">
-    No API call needed - user_prompt is captured by first observation in the prompt
+    ```typescript
+    async function onUserPromptSubmit(context: HookContext) {
+      const { session_id, prompt, cwd } = context;
+
+      await fetch(`${WORKER_BASE_URL}/api/sessions/init`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contentSessionId: session_id,
+          prompt,
+          cwd
+        })
+      });
+    }
+    ```
   </Step>
   <Step title="PostToolUse Hook">
     ```typescript
@@ -774,7 +793,7 @@ interface TimelineItem {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          claudeSessionId: session_id,
+          contentSessionId: session_id,
           tool_name,
           tool_input,
           tool_response: tool_result,
@@ -790,15 +809,15 @@ interface TimelineItem {
   <Step title="Summary Hook">
     ```typescript
     async function onSummary(context: HookContext) {
-      const { session_id, last_user_message, last_assistant_message } = context;
+      const { session_id, last_assistant_message } = context;
 
       await fetch(`${WORKER_BASE_URL}/api/sessions/summarize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          claudeSessionId: session_id,
-          last_user_message,
-          last_assistant_message
+          contentSessionId: session_id,
+          last_assistant_message,
+          enqueuedAtEpochMs: Date.now()
         })
       });
     }
@@ -809,11 +828,11 @@ interface TimelineItem {
     async function onSessionEnd(context: HookContext) {
       const { session_id } = context;
 
-      await fetch(`${WORKER_BASE_URL}/api/sessions/complete`, {
+      await fetch(`${WORKER_BASE_URL}/api/sessions/session-end`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          claudeSessionId: session_id
+          contentSessionId: session_id
         })
       });
     }
@@ -870,11 +889,6 @@ vscode.lm.registerTool('claude-mem-search', searchTool);
 
 ```typescript
 const participant = vscode.chat.createChatParticipant('claude-mem', async (request, context, stream, token) => {
-  const claudeSessionId = context.session.id;
-
-  // First message in conversation - no initialization needed
-  // Session is auto-created on first observation
-
   // Process user message
   stream.markdown(`Searching memory for: ${request.prompt}\n\n`);
 
@@ -1163,7 +1177,7 @@ describe('WorkerClient', () => {
   it('should queue observation', async () => {
     const client = new WorkerClient();
     const result = await client.queueObservation({
-      claudeSessionId: 'test-123',
+      contentSessionId: 'test-123',
       tool_name: 'Bash',
       tool_input: { command: 'ls' },
       tool_response: { stdout: 'file1.txt' },
@@ -1225,7 +1239,7 @@ describe('Worker Integration', () => {
     - [ ] Privacy tags are stripped
     - [ ] Private prompts are skipped
     - [ ] Queue summary creates summary
-    - [ ] Complete session stops processing
+    - [ ] Ending the session marks it completed
   </Accordion>
 
   <Accordion title="Phase 3: Search & Retrieval">
@@ -1278,8 +1292,27 @@ export class WorkerClient {
     }
   }
 
+  async initSession(data: {
+    contentSessionId: string;
+    prompt: string;
+    cwd?: string;
+  }): Promise<{ promptNumber?: number; skipped: boolean; reason?: string }> {
+    const response = await fetch(`${this.baseUrl}/api/sessions/init`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(5000)
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to save prompt: ${response.statusText}`);
+    }
+
+    return await response.json();
+  }
+
   async queueObservation(data: {
-    claudeSessionId: string;
+    contentSessionId: string;
     tool_name: string;
     tool_input: any;
     tool_response: any;
@@ -1300,14 +1333,13 @@ export class WorkerClient {
   }
 
   async queueSummarize(data: {
-    claudeSessionId: string;
-    last_user_message?: string;
+    contentSessionId: string;
     last_assistant_message?: string;
   }): Promise<{ status: string; reason?: string }> {
     const response = await fetch(`${this.baseUrl}/api/sessions/summarize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
+      body: JSON.stringify({ ...data, enqueuedAtEpochMs: Date.now() }),
       signal: AbortSignal.timeout(5000)
     });
 
@@ -1318,16 +1350,16 @@ export class WorkerClient {
     return await response.json();
   }
 
-  async completeSession(claudeSessionId: string): Promise<void> {
-    const response = await fetch(`${this.baseUrl}/api/sessions/complete`, {
+  async endSession(contentSessionId: string): Promise<void> {
+    const response = await fetch(`${this.baseUrl}/api/sessions/session-end`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ claudeSessionId }),
+      body: JSON.stringify({ contentSessionId }),
       signal: AbortSignal.timeout(5000)
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to complete session: ${response.statusText}`);
+      throw new Error(`Failed to end session: ${response.statusText}`);
     }
   }
 
@@ -1453,12 +1485,12 @@ export function registerSearchTool(context: vscode.ExtensionContext) {
 ## Critical Implementation Notes
 
 <Warning>
-### sessionDbId vs claudeSessionId
+### sessionDbId vs contentSessionId
 
-**IMPORTANT:** Use `claudeSessionId` (string) for new API endpoints, not `sessionDbId` (number).
+**IMPORTANT:** Send `contentSessionId` (string) to the `/api/sessions/*` endpoints, not `sessionDbId` (number).
 
-- `sessionDbId` - Numeric database ID (legacy endpoints only)
-- `claudeSessionId` - String identifier from Claude platform (new endpoints)
+- `sessionDbId` - Numeric database ID, in replies and events
+- `contentSessionId` - Your host's own session ID
 </Warning>
 
 <Warning>
