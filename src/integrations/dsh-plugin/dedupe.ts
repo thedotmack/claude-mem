@@ -58,11 +58,10 @@ export function dedupeObservations(items: readonly MemObservation[]): MemObserva
 }
 
 /**
- * Remove exact-duplicate lines from a worker-rendered result body, without
- * disturbing structure. Used for the `content` text path (the worker's
- * pre-rendered index table), where we lack the per-observation narrative and
- * can only collapse lines that render byte-for-byte identically (modulo the
- * leading `#id` token). Content that is not an index table is returned as-is.
+ * Collapse matching rows within each worker-rendered index table. The worker
+ * puts the day and file in headings above the table, so identical cells in
+ * different tables can refer to different observations. Without a narrative,
+ * compare the visible content cells and ignore the id and display time.
  */
 export function dedupeRenderedTable(content: string): string {
   const lines = content.split('\n')
@@ -74,9 +73,9 @@ export function dedupeRenderedTable(content: string): string {
     // the id cell always differs and the time cell is often a ditto marker ("″"),
     // so both are excluded from the key.
     const cells = splitTableRow(line)
-    // Header and separator rows have no `#id` cell. Every per-file table repeats
-    // them, so folding them would strip the header from every table after the first.
+    // Headings, headers and separators mark a new group.
     if (cells === null || !cells[0].startsWith('#')) {
+      seen.clear()
       out.push(line)
       continue
     }
