@@ -375,7 +375,8 @@ the Postgres the server runs on:
 Web-search syntax means the same on both: `"quoted phrase"` matches the words in
 that order, `-term` excludes memories containing it, and `or` matches either side.
 A query that uses any of them is filtered exactly as before; bm25 only orders the
-matches.
+matches. Quoted phrases and `-term` also filter what search by meaning finds;
+plain words and `or` do not.
 
 ## Upgrading the Postgres image (Docker Compose)
 

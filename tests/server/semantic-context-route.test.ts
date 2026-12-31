@@ -161,6 +161,13 @@ describe('POST /v1/context/semantic limits', () => {
     expect(result.context).toContain('raised the queue retry limit and redeployed.');
   });
 
+  it('reads quotes and dashes in a prompt as prose, not as search filters', async () => {
+    if (!(await canAnswer())) return;
+    await seed([{ content: 'The resolver on the build host needs the VPN.' }]);
+    const result = await semantic({ query: 'the build says "connection refused" when I run dig -x, why' });
+    expect(result.count).toBe(1);
+  });
+
   it('answers a short prompt with no context', async () => {
     expect(await semantic({ query: 'yes go on' })).toEqual({ status: 200, count: 0, context: '' });
   });
