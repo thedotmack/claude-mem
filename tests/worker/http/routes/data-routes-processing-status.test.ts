@@ -91,6 +91,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       getExpiredObserverInputCount: mock(() => expired),
       getEvictedParkedObserverInputCount: mock(() => evicted),
       getSkippedFullBufferObserverInputCount: mock(() => 0),
+      getTriageStats: () => ({ received: 10, ruleSkipped: 2, modelSkipped: 3, summarized: 5 }),
       getDiscardedObserverInputCount: mock(() => 0),
     };
     const routes = new DataRoutes(
@@ -110,6 +111,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       parkedSessions: parked,
       lastSuccessfulStoreAt: lastSuccessAt,
       abandonedStallSessions: abandoned,
+      triageStats: { received: 10, ruleSkipped: 2, modelSkipped: 3, summarized: 5 },
       expiredObserverInputs: expired,
       evictedParkedObserverInputs: evicted,
       skippedFullBufferObserverInputs: 0,
@@ -150,6 +152,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       getExpiredObserverInputCount: mock(() => 1),
       getEvictedParkedObserverInputCount: mock(() => 2),
       getSkippedFullBufferObserverInputCount: mock(() => 3),
+      getTriageStats: () => ({ received: 10, ruleSkipped: 2, modelSkipped: 3, summarized: 5 }),
       getDiscardedObserverInputCount: mock(() => 4),
     };
     const routes = new DataRoutes({} as any, {} as any, mockSessionManager as any, {} as any, {} as any, Date.now());

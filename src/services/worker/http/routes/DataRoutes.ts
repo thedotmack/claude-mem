@@ -1011,6 +1011,7 @@ export class DataRoutes extends BaseRouteHandler {
       parkedSessions,
       lastSuccessfulStoreAt,
       abandonedStallSessions,
+      triageStats: this.sessionManager.getTriageStats(),
       expiredObserverInputs,
       evictedParkedObserverInputs,
       skippedFullBufferObserverInputs,
