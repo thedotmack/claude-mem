@@ -1041,6 +1041,39 @@ describe('redactSensitive built-in patterns', () => {
     }
   });
 
+  it.each([
+    ['elevenlabs_key', 's' + 'k_' + 'e'.repeat(48)],
+    ['fireworks_key', 'f' + 'w_' + 'F'.repeat(24)],
+    ['tavily_key', 'tv' + 'ly-dev-' + 'T'.repeat(32)],
+    ['firecrawl_key', 'f' + 'c-' + 'c'.repeat(32)],
+    ['hubspot_token', 'pa' + 't-na1-' + 'a'.repeat(8) + '-' + 'b'.repeat(4) + '-' + 'c'.repeat(4) + '-' + 'd'.repeat(4) + '-' + 'e'.repeat(12)],
+    ['vercel_blob_token', 'vercel' + '_blob_rw_' + 's'.repeat(16) + '_' + 'B'.repeat(30)],
+    ['dropbox_token', 's' + 'l.u.' + 'd'.repeat(140)],
+    ['typeform_token', 'tf' + 'p_' + 't'.repeat(59)],
+    ['jfrog_token', 'AK' + 'Cp' + 'J'.repeat(69)],
+    ['mailchimp_key', 'a'.repeat(32) + '-u' + 's12'],
+  ])('redacts a %s wherever tools print it, and not a longer run', (name, key) => {
+    const marker = `<redacted type='${name}'/>`;
+    for (const wrap of [
+      (value: string) => `SERVICE_KEY=${value} tail`,
+      (value: string) => `client({ key: '${value}' })`,
+      (value: string) => `curl -H "Authorization: Bearer ${value}" https://api.example.com`,
+      (value: string) => JSON.stringify({ stdout: `${value}\n` }),
+    ]) {
+      expect(redactSensitive(wrap(key), cfg).redacted).toBe(wrap(marker));
+    }
+    expect(redactSensitive(`x${key}`, cfg).redacted).toBe(`x${key}`);
+  });
+
+  it('leaves names and placeholders that share a provider prefix alone', () => {
+    for (const text of [
+      'tvly-YOUR_API_KEY', 'fc-YOUR_API_KEY', 'fw_update', 'sk_test', 'pat-na1-short', 'vercel_blob_rw_token',
+      'sl.example', 'tfp_token', 'commit ' + 'a'.repeat(32), 'region a1-us12', 'sk_' + 'a'.repeat(47),
+    ]) {
+      expect(redactSensitive(text, cfg).redacted).toBe(text);
+    }
+  });
+
   it('redacts Mailgun private API keys, and leaves key names and look-alikes alone', () => {
     const key = 'ke' + 'y-' + '0f3a9c4e8b7d2a6f' + '1e5c9b3d7a1f4e8c';
     const marker = "<redacted type='mailgun_key'/>";
@@ -2282,6 +2315,16 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'heroku_key', input: 'HRKU-AA' + 'a'.repeat(58) },
     { name: 'prefect_key', input: 'pn' + 'u_' + 'a'.repeat(36) },
     { name: 'atlassian_token', input: 'ATATT3' + 'a'.repeat(186) },
+    { name: 'elevenlabs_key', input: 's' + 'k_' + 'e'.repeat(48) },
+    { name: 'fireworks_key', input: 'f' + 'w_' + 'F'.repeat(24) },
+    { name: 'tavily_key', input: 'tv' + 'ly-dev-' + 'T'.repeat(32) },
+    { name: 'firecrawl_key', input: 'f' + 'c-' + 'c'.repeat(32) },
+    { name: 'hubspot_token', input: 'pa' + 't-na1-' + 'a'.repeat(8) + '-' + 'b'.repeat(4) + '-' + 'c'.repeat(4) + '-' + 'd'.repeat(4) + '-' + 'e'.repeat(12) },
+    { name: 'vercel_blob_token', input: 'vercel' + '_blob_rw_' + 's'.repeat(16) + '_' + 'B'.repeat(30) },
+    { name: 'dropbox_token', input: 's' + 'l.u.' + 'd'.repeat(140) },
+    { name: 'typeform_token', input: 'tf' + 'p_' + 't'.repeat(59) },
+    { name: 'jfrog_token', input: 'AK' + 'Cp' + 'J'.repeat(69) },
+    { name: 'mailchimp_key', input: 'a'.repeat(32) + '-u' + 's12' },
     { name: 'slack_webhook', input: 'https://HOOKS.SLACK.COM/services/T12345678/B12345678/' + 'a'.repeat(24) },
     { name: 'discord_webhook', input: 'https://PTB.DISCORDAPP.COM/api/webhooks/123456789012345678/' + 'a'.repeat(64) },
     { name: 'claude_mem_key', input: 'cmem_' + 'a'.repeat(32) + ' cm_pro_' + 'b'.repeat(12) },
