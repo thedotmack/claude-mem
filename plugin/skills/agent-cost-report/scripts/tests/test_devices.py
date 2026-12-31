@@ -108,6 +108,26 @@ class Merge(unittest.TestCase):
         de = after["device_exports"][0]; self.assertEqual((de["device"], de["joined"], de["unmatched"], de["duplicates_skipped"], de["window_matches_report"]), ("mac", 1, 0, 0, True))
         self.assertEqual(after["unmatched_transcripts"]["count"], before["unmatched_transcripts"]["count"])
 
+    def device_dollars(self, report):
+        return {d["device"]: d["agent_estimated_usd"] for d in report["by_device"]}
+
+    def test_merged_device_shows_its_own_dollars(self):
+        before = self.device_dollars(self.build()); report = self.build([self.mac_export()]); after = self.device_dollars(report)
+        self.assertAlmostEqual(after["mac"], tr.fable_usd(inp=50000, out=1000)); self.assertGreater(after["mac"], 0)
+        self.assertEqual((after["local"], after["remote-1"]), (before["local"], 0.0))
+        self.assertAlmostEqual(sum(after.values()), report["spend"]["agent_estimated_usd"])
+
+    def test_session_used_on_two_devices_is_divided_between_them(self):
+        before = self.device_dollars(self.build()); report = self.build([self.mac_export(cs="cs1", mid="m1")]); after = self.device_dollars(report)
+        li = next(li for li in report["line_items"] if li["session_ids"] == ["m1"]); self.assertEqual(li["device"], ["local", "mac"])
+        self.assertAlmostEqual(after["mac"], tr.fable_usd(inp=50000, out=1000)); self.assertEqual(after["local"], before["local"])
+        self.assertAlmostEqual(sum(after.values()), report["spend"]["agent_estimated_usd"])
+
+    def test_unpriced_usage_adds_no_device_dollars(self):
+        ex = self.mac_export()
+        for r in ex["rows"]: r["model"] = "test/unknown"
+        self.assertEqual(self.device_dollars(self.build([ex]))["mac"], 0.0)
+
     def test_unknown_session_is_unmatched_and_duplicates_skipped(self):
         ex = self.mac_export(cs="nobody-knows", mid="m-none")
         after = self.build([ex, ex])
