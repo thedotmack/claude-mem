@@ -65,7 +65,9 @@ paste your values from cmem.ai → Connect. Credential sources, in order:
 
 Project naming is automatic and deliberately NOT a setting: root Claude app
 sessions land on `cmem_work_root`, sessions inside a project folder get
-`cmem_work_<folder>`. Optional `inject` toggles
+`cmem_work_<folder>`. A folder named in a non-Latin script gets a short hash of
+its name instead (`Клиент 2026` → `cmem_work_2026-<hash>`), since hook ingest
+accepts only ASCII project names. Optional `inject` toggles
 (`sessionStart`, `agents`, `maxChars`). Verify with
 `node scripts/cmem-hook.mjs status` (token stays masked).
 
