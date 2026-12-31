@@ -350,6 +350,7 @@ const sessionInit = {
     const sessionInitTimeoutMs = dependencies.getSessionInitRequestTimeoutMs();
     // Phase 1a (cmem-sdk rename): `runtime.runtime` is the canonical `'server'`
     // value. Legacy `'server-beta'` is normalized inside `selectRuntime()`.
+    let serverAdditionalContext = '';
     if (runtime.runtime === 'server') {
       try {
         await startServerSession(
@@ -365,7 +366,7 @@ const sessionInit = {
           ),
         );
         if (semanticInject) {
-          const additionalContext = await fetchServerSemanticContext(
+          serverAdditionalContext = await fetchServerSemanticContext(
             runtime,
             sessionId,
             semanticQuery,
@@ -374,15 +375,17 @@ const sessionInit = {
             projectContext.allProjects,
             remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
           );
-          if (additionalContext) {
+        }
+        if (settings.CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true') {
+          if (serverAdditionalContext) {
             return {
               continue: true,
               suppressOutput: true,
-              hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext },
+              hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: serverAdditionalContext },
             };
           }
+          return { continue: true, suppressOutput: true };
         }
-        return { continue: true, suppressOutput: true };
       } catch (error: unknown) {
         if (isServerClientError(error) && error.isFallbackEligible()) {
           dependencies.logServerFallback(error.kind, {
@@ -507,9 +510,12 @@ const sessionInit = {
     }
 
     // Someone waiting on this person's answer comes first; what follows fits in the room it leaves.
-    let additionalContext = typeof initResult.accessRequests === 'string' ? initResult.accessRequests : '';
+    let additionalContext = [
+      typeof initResult.accessRequests === 'string' ? initResult.accessRequests : '',
+      serverAdditionalContext,
+    ].filter(Boolean).join('\n\n');
 
-    if (semanticInject) {
+    if (semanticInject && !serverAdditionalContext) {
       const limit = settings.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT || '5';
       const semanticTimeoutMs = remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs);
       if (semanticTimeoutMs < SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) {
