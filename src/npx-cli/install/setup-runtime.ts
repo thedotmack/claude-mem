@@ -543,21 +543,13 @@ async function bunArchiveThroughNpm(name: string, runNpm: typeof runNpmStrict, r
   try {
     const page = await npm('runtime_checksum_download', ['view', `@oven/${name}@latest`, 'version', 'dist.integrity', '--json']);
     const { version, expected } = runtimeStage('runtime_checksum_invalid', () => {
-<<<<<<< HEAD
-      const published = JSON.parse(page) as { version: string; 'dist.integrity': string };
-=======
       // npm 12 answers with a list of one, older versions with the entry itself.
       const [published] = [JSON.parse(page)].flat() as Array<{ version: string; 'dist.integrity': string }>;
->>>>>>> fix/bun-through-npm
       // It goes into a command line next.
       if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/.test(published.version)) throw new Error(`No usable version is published for @oven/${name}`);
       return { version: published.version, expected: publishedSha512(name, published['dist.integrity']) };
     });
-<<<<<<< HEAD
-    await npm('runtime_asset_download', ['pack', `@oven/${name}@${version}`, '--ignore-scripts', '--json']);
-=======
     await npm('runtime_asset_download', ['pack', `@oven/${name}@${version}`, '--ignore-scripts', '--json', '--pack-destination=.', '--dry-run=false']);
->>>>>>> fix/bun-through-npm
     const bytes = runtimeStage('runtime_asset_download', () => {
       const archives = readdirSync(folder).filter(file => file.endsWith('.tgz'));
       if (archives.length !== 1) throw new Error(`npm left ${archives.length} archives for @oven/${name}`);
@@ -1061,15 +1053,10 @@ const BUN_INSTALL_MAX_BUFFER = 16 * 1024 * 1024;
  * A proxy already in the environment wins.
  */
 export function bunInstallEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-<<<<<<< HEAD
-  const { npm_config_proxy: proxy, npm_config_https_proxy: httpsProxy = proxy, npm_config_noproxy: noProxy } = env;
-  if (!httpsProxy || env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY) return env;
-=======
   const { npm_config_proxy: proxy, npm_config_noproxy: noProxy } = env;
   // npm uses `proxy` for https too when `https-proxy` is unset or empty.
   const httpsProxy = env.npm_config_https_proxy || proxy;
   if (!httpsProxy || ['https_proxy', 'http_proxy', 'all_proxy'].some(name => env[name] || env[name.toUpperCase()])) return env;
->>>>>>> fix/bun-through-npm
   return {
     ...env,
     HTTPS_PROXY: httpsProxy,
