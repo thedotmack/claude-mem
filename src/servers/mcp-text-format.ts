@@ -453,6 +453,15 @@ export function formatWorkerMcpResponse(purpose: McpTextPurpose, payload: unknow
 /** Fits a whole close refusal, and a write guard's reason, which the worker caps at 1,000 characters. */
 const MAX_NOT_SAVED_REASON_CHARS = 1_000;
 
+const VALIDATION_ISSUES_SHOWN = 5;
+
+/** `ids: Array must contain at most 100 element(s)`, from the worker's own argument checks. */
+function validationReasons(issues: unknown): string[] {
+  if (!Array.isArray(issues)) return [];
+  return issues.slice(0, VALIDATION_ISSUES_SHOWN).map(record).filter(issue => typeof issue.message === 'string')
+    .map(issue => [Array.isArray(issue.path) ? issue.path.join('.') : '', issue.message].filter(Boolean).join(': '));
+}
+
 /** Keep actionable HTTP advice, without copying error objects, filters or response metadata.
  *  The one exception is a plain-text `Not saved: ` refusal: one bounded line carries its reason. */
 export function workerFailureText(message: string): string {
@@ -465,7 +474,8 @@ export function workerFailureText(message: string): string {
     return `Worker request failed (HTTP ${match[1]}).\n${line(refusal, '', 'Not saved: '.length + MAX_NOT_SAVED_REASON_CHARS)}`;
   }
   const payload = record(parseStored(match[2]));
-  const details = [payload.error, payload.fix].filter((value): value is string => typeof value === 'string')
+  const reasons = payload.error === 'ValidationError' ? validationReasons(payload.issues) : [];
+  const details = [reasons.length ? 'Invalid arguments:' : payload.error, ...reasons, payload.fix].filter((value): value is string => typeof value === 'string')
     .map(value => line(value, '', 400)).filter(Boolean);
   return `Worker request failed (HTTP ${match[1]}).${details.length ? `\n${details.join('\n')}` : '\nCheck the arguments and retry.'}`;
 }
