@@ -69,6 +69,41 @@ const sessionPage = sessionHash({ platformSource: 'claude', contentSessionId: 's
 const FILE = 'C:\\work, old\\shop\\src\\auth.ts';
 const loaded = observation(1, { title: 'Fixed sign-in', concepts: '["login","a, b"]', files_read: JSON.stringify([FILE]), files_modified: JSON.stringify([FILE]) });
 
+for (const subject of ['login', 'src/auth.ts']) {
+  browserIt(`a filtered timeline link replaces the previous ${subject} filter`, async () => {
+    const searches: Record<string, string>[] = [];
+    await withApp('#/', url => {
+      if (url.pathname === '/api/observations') return { items: [loaded], hasMore: false };
+      if (url.pathname !== '/api/search') return undefined;
+      searches.push(Object.fromEntries(url.searchParams));
+      const title = url.searchParams.get('query') || 'Subject results';
+      const project = url.searchParams.get('project') || 'shop';
+      return { observations: [observation(90, { title, project })], sessions: [], prompts: [] };
+    }, async page => {
+      await until(page, `!!${row('Fixed sign-in')}`, 'the loaded record');
+      await page.evaluate(`${row('Fixed sign-in')}.querySelector('.mem-record-row').click()`);
+      const link = `[...document.querySelectorAll('.mem-subject-link')].find(link => link.textContent === ${JSON.stringify(subject)})`;
+      await until(page, `!!${link}`, 'the subject link');
+      await page.evaluate(`${link}.click()`);
+      await until(page, `!!${row('Subject results')}`, 'the subject results');
+
+      // Words alone refine the current results. A link with filters describes a new list.
+      await page.evaluate(`location.hash = '#/?find=signing'`);
+      await until(page, `!!${row('signing')}`, 'the narrower search');
+      expect(searches.at(-1)).toMatchObject(
+        subject === 'login' ? { concept: subject } : { filePath: FILE.replaceAll('\\', '/') },
+      );
+
+      await page.evaluate(`location.hash = '#/?find=articles&project=blog'`);
+      await until(page, `!!${row('articles')}`, 'the linked project');
+      expect(searches.at(-1)).toMatchObject({ query: 'articles', project: 'blog' });
+      expect(searches.at(-1)!.filePath).toBeUndefined();
+      expect(searches.at(-1)!.concept).toBeUndefined();
+      expect(await page.evaluate(`document.querySelector('.mem-subject') === null`)).toBe(true);
+    });
+  }, 60_000);
+}
+
 for (const from of ['timeline', 'session'] as const) {
   browserIt(`a file or concept in a record opened on the ${from} shows every memory about it`, async () => {
     const searches: Record<string, string>[] = [];
