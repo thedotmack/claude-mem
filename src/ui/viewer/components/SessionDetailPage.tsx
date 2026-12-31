@@ -15,6 +15,7 @@ import {
 import { sessionsHash } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 import { useFeedDeletes } from '../hooks/useFeedItemDelete';
+import { usePageTitle } from '../hooks/usePageTitle';
 
 interface SessionDetailPageProps {
   /** Page notices ("Refresh latest memories"), under the session's heading. */
@@ -98,6 +99,7 @@ export function SessionDetailPage({
   // Until the first rows arrive, a session the list did not load yet has nothing to name it by but its record.
   const naming = isLoading && items.length === 0 && !catalogEntry;
   const title = naming ? t('Loading this session…') : sessionNameText(name, t);
+  usePageTitle(title);
   const project = catalogEntry?.project ?? items[0]?.project ?? null;
   // The catalog counts every memory of the session; without it, the loaded rows are a floor while older pages remain.
   const memoryCount = catalogEntry?.item_count ?? items.length;
