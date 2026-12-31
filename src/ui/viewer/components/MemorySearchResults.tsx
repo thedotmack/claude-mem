@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { MEANING_SEARCH_COVERAGE_WORDS } from '../../meaning-search-state';
 import type { useFeedDeletes } from '../hooks/useFeedItemDelete';
@@ -28,7 +28,10 @@ export function MemorySearchResults({ page, query, onLoadMore, deletes, emptyAct
   emptyActions?: FeedEmptyHint['actions'];
 }) {
   const { t } = useI18n();
-  const [openKey, setOpenKey] = useState<string | null>(() => openRecordKey());
+  const linkedKey = openRecordKey();
+  const [openKey, setOpenKey] = useState(linkedKey);
+  // A prompt and an observation can share an id. Their links change the row to open without changing the search.
+  useEffect(() => { setOpenKey(linkedKey); }, [linkedKey]);
   const { rows, meaningSearch, phase, nextOffset } = page;
   const hasRows = rows.length > 0;
   const retry = phase === 'error';
