@@ -79,20 +79,30 @@ it.each(['search', 'timeline'] as const)('WorkerClient.%s keeps matching rows fr
     ? '| ID | Time | T | Title | Read |\n|----|------|---|-------|------|'
     : '| ID | Time | T | Title | Tokens |\n|----|------|---|-------|--------|'
   const ditto = method === 'search' ? '″' : '"'
-  const duplicate = `| #2 | ${ditto} | ◆ | Add retries | ~12 |`
-  const text = [
+  const first = [
     '### Aug 11, 2026', '', '**src/a.ts**', header,
     '| #1 | 9:00 AM | ◆ | Add retries | ~12 |',
-    duplicate,
+    `| #2 | ${ditto} | ◆ | Check backoff | ~8 |`,
+  ]
+  const otherFile = [
     '', '**src/b.ts**', header,
-    '| #3 | 9:00 AM | ◆ | Add retries | ~12 |',
-    '', '### Aug 12, 2026', '', '**src/b.ts**', header,
     '| #4 | 9:00 AM | ◆ | Add retries | ~12 |',
+  ]
+  const nextDay = [
+    '', '### Aug 12, 2026', '', '**src/b.ts**', header,
+    '| #6 | 9:00 AM | ◆ | Add retries | ~12 |',
+  ]
+  // A repeated row can be separated by other work in the same table.
+  // The next table must keep its own first copy and still fold later ones.
+  const text = [
+    ...first, `| #3 | ${ditto} | ◆ | Add retries | ~12 |`,
+    ...otherFile, `| #5 | ${ditto} | ◆ | Add retries | ~12 |`,
+    ...nextDay,
   ].join('\n')
   stubFetch({ content: [{ type: 'text', text }] })
   const client = new WorkerClient(limits)
   const result = await client[method]({ query: 'retries' })
-  expect(result.content).toBe(text.replace(duplicate + '\n', ''))
+  expect(result.content).toBe([...first, ...otherFile, ...nextDay].join('\n'))
 })
 
 describe('WorkerClient.getObservations', () => {
