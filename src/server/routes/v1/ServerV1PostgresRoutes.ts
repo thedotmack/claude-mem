@@ -1789,7 +1789,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
                max_attempts, created_at, completed_at, failed_at, last_error, payload
         FROM observation_generation_jobs
         ${where}
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT $${limitParamIndex} OFFSET $${offsetParamIndex}
       `,
       params,

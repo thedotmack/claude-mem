@@ -178,6 +178,31 @@ describe('Phase 12 — GET /v1/jobs + retry/cancel routes', () => {
     expect(body.total).toBe(0);
   });
 
+  it('GET /v1/jobs pages list every job of an event batch once', async () => {
+    // One batch is one transaction, so all of its jobs share a created_at.
+    const batch = await authedFetch(writeKey, '/v1/events/batch', {
+      method: 'POST',
+      body: JSON.stringify(Array.from({ length: 60 }, (_, index) => ({
+        projectId,
+        sourceType: 'api',
+        eventType: 'tool_use',
+        payload: { index },
+        occurredAtEpoch: Date.now(),
+      }))),
+    });
+    expect(batch.status).toBe(201);
+
+    const listed: string[] = [];
+    for (let offset = 0; offset < 61; offset += 20) {
+      const resp = await authedFetch(writeKey, `/v1/jobs?limit=20&offset=${offset}`);
+      const body = await resp.json() as { jobs: Array<{ id: string }>; total: number };
+      expect(body.total).toBe(61);
+      listed.push(...body.jobs.map(job => job.id));
+    }
+    expect(listed).toHaveLength(61);
+    expect(new Set(listed).size).toBe(61);
+  });
+
   it('POST /v1/jobs/:id/retry on a queued job is a no-op', async () => {
     const resp = await authedFetch(writeKey, `/v1/jobs/${jobId}/retry`, { method: 'POST' });
     expect(resp.status).toBe(200);
