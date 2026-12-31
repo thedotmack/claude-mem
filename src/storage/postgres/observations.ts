@@ -8,6 +8,7 @@ import {
   deterministicKey,
   newId,
   queryOne,
+  stripNul,
   toEpoch,
   toJsonObject
 } from './utils.js';
@@ -297,7 +298,7 @@ export class PostgresObservationRepository {
         input.kind ?? 'observation',
         redactJsonStrings(stripMemoryTagsFromJsonStrings(input.content)),
         input.generationKey ?? null,
-        JSON.stringify(redactJsonStrings(stripMemoryTagsFromJsonStrings(input.metadata ?? {}))),
+        JSON.stringify(redactJsonStrings(stripMemoryTagsFromJsonStrings(stripNul(input.metadata ?? {})))),
         input.embedding == null ? null : JSON.stringify(input.embedding),
         input.createdByJobId ?? null
       ]

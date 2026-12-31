@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { JsonObject, PostgresQueryable } from './utils.js';
-import { assertProjectOwnership, deterministicKey, newId, queryOne, toDate, toEpoch, toJsonObject } from './utils.js';
+import { assertProjectOwnership, deterministicKey, newId, queryOne, stripNul, toDate, toEpoch, toJsonObject } from './utils.js';
 import type { PostgresAgentEvent } from './agent-events.js';
 import { normalizePlatformSourceOrNull } from '../../shared/platform-source.js';
 import { stripMemoryTagsFromJsonStrings } from '../../utils/tag-stripping.js';
@@ -100,7 +100,7 @@ export class PostgresServerSessionsRepository {
         input.generationStatus ?? null,
         // Session metadata carries the opening prompt and follows the same
         // privacy and configured redaction policy as event payloads.
-        JSON.stringify(redactJsonStrings(stripMemoryTagsFromJsonStrings(input.metadata ?? {})))
+        JSON.stringify(redactJsonStrings(stripMemoryTagsFromJsonStrings(stripNul(input.metadata ?? {}))))
       ]
     );
     return mapServerSessionRow(row!);
