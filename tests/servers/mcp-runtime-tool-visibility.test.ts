@@ -32,6 +32,7 @@ const allTools = [
   { name: 'work_state_read', description: '', inputSchema: {} },
   { name: 'team_brief', description: '', inputSchema: {} },
   { name: 'team_search', description: '', inputSchema: {} },
+  { name: 'team_connections', description: '', inputSchema: {} },
   { name: 'team_requests', description: '', inputSchema: {} },
   { name: 'team_request_answer', description: '', inputSchema: {} },
   { name: 'team_guardrails', description: '', inputSchema: {} },
@@ -75,9 +76,7 @@ describe('MCP runtime-aware tool visibility', () => {
   it('worker runtime keeps worker-only tools', () => {
     const names = new Set(getAdvertisedMcpToolsForRuntime(allTools, 'worker').map(tool => tool.name));
 
-    for (const toolName of WORKER_ONLY_TOOL_NAMES) {
-      expect(names.has(toolName)).toBe(true);
-    }
+    expect([...names]).toEqual(expect.arrayContaining([...WORKER_ONLY_TOOL_NAMES]));
   });
 
   it('worker runtime still advertises core MCP worker tools', () => {
