@@ -104,6 +104,8 @@ export const claudeCodeAdapter: PlatformAdapter = {
       toolResponse: withPersistedOutputTail(firstDefined(r.tool_response, r.toolResponse, r.toolResult)) ?? failedToolResponse(r),
       toolUseId: firstFilledString(r.tool_use_id, r.toolUseId),
       transcriptPath: firstFilledString(r.transcript_path, r.transcriptPath),
+      // The session's current prompt, also on a subagent's events. The prompt's transcript row carries it as promptId.
+      turnId: pickStringField(r.prompt_id),
       agentTranscriptPath: pickStringField(r.agent_transcript_path),
       // Claude Code's Stop input carries the last assistant text so the
       // summarize handler can skip reading the transcript (#5445). An empty

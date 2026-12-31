@@ -25,6 +25,7 @@ import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { captureDeliverables } from '../deliverables-capture.js';
 import { gitHeadFields } from '../../utils/git-head.js';
 import { claudeTurnProject } from '../claude-turn-project.js';
+import { isPrivateTurn } from '../private-turn.js';
 import { isTranscriptArchiveEnabled, transcriptTurnSchema } from '../../shared/archived-turn.js';
 import { readTurnTranscript } from '../../shared/turn-transcript.js';
 import type { SpooledSummarizePayload } from '../../shared/hook-spool.js';
@@ -297,6 +298,9 @@ export const summarizeHandler: EventHandler = {
     // Phase 1a (cmem-sdk rename): `runtime.runtime` is the canonical `'server'`
     // value. Legacy `'server-beta'` is normalized inside `selectRuntime()`.
     if (runtime.runtime === 'server') {
+      if (isPrivateTurn(input)) {
+        return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+      }
       try {
         const serverResult = await summarizeViaServer(runtime, sessionId, lastAssistantMessage, platformSource);
         if (loadFromFileOnce().CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true') {
