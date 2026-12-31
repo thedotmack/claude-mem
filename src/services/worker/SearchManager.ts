@@ -494,7 +494,11 @@ export class SearchManager {
   async search(
     args: any,
     telemetryOut?: SearchTelemetryEnvelope,
-    { recencyWindow = false, viewer = false, vectorDeadlineMs }: { recencyWindow?: boolean; viewer?: boolean; vectorDeadlineMs?: number } = {}
+    { recencyWindow = false, viewer = false, vectorDeadlineMs, rerank }: {
+      recencyWindow?: boolean; viewer?: boolean; vectorDeadlineMs?: number;
+      /** Reorders the observations of a relevance-ordered first page. */
+      rerank?: (rows: ObservationSearchResult[]) => Promise<ObservationSearchResult[]>;
+    } = {}
   ): Promise<any> {
     if (args.deep !== undefined && ![true, false, 'true', 'false'].includes(args.deep)) {
       throw new AppError('deep must be true or false', 400, 'INVALID_SEARCH_REQUEST');
@@ -503,7 +507,7 @@ export class SearchManager {
       throw new AppError('includeScores must be true or false', 400, 'INVALID_SEARCH_REQUEST');
     }
     const state: ObservationSearchState = { status: 'not_requested' };
-    const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer, vectorDeadlineMs);
+    const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer, vectorDeadlineMs, undefined, rerank);
     if (args.deep !== true && args.deep !== 'true') return result;
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, hasToolError, format, branchHead: _branchHead, ...options } = normalized;
@@ -545,7 +549,8 @@ export class SearchManager {
     vectorDeadlineMs?: number,
     // A caller that already worked out the scope passes it here, because
     // normalizing a second time drops the head it came from.
-    resolvedBranchScope?: BranchScope | null
+    resolvedBranchScope?: BranchScope | null,
+    rerank?: (rows: ObservationSearchResult[]) => Promise<ObservationSearchResult[]>
   ): Promise<any> {
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, hasToolError, format, branchHead, ...options } = normalized;
@@ -775,6 +780,10 @@ export class SearchManager {
       if (searchPrompts) {
         prompts = pageWithExact(this.sessionSearch.searchUserPrompts(undefined, exactOptions), prompts);
       }
+    }
+
+    if (rerank && !exactId && !dateOrdered && !Number(options.offset ?? 0) && observations.length > 1) {
+      observations = await rerank(observations);
     }
 
     state.status = !searchObservations ? 'not_requested' : observations.length ? 'success_nonempty'
