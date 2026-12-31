@@ -106,6 +106,9 @@ agent_cost_i (per reply, micro-dollars) =
       input × price.input + output × price.output
     + cache_write_5m × price.cache_write + cache_write_1h × price.cache_write_1h
     + cache_read × price.cache_read                    # cache_write_1h = listed rate, else 2 × input
+                                                       # a reply whose prompt (input + cache) is over a listed threshold,
+                                                       # such as Haiku 5.5 over 100,000 tokens, uses that higher price list;
+                                                       # Codex rows can span several requests and use the base prices
 
 agent_estimated_usd        = Σ agent_cost_i over every reply in the window (matched or not)   # ESTIMATED, the headline
 extrapolated_unmeasured    = observer tokens of sessions with no transcript here × (measured $ per observer token)
