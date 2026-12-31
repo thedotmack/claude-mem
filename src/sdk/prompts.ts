@@ -1,5 +1,6 @@
 
 import { retainTextHeadTail } from '../shared/text-truncation.js';
+import { APPROVAL_LOG, APPROVAL_SUMMARY } from './approval-guidance.js';
 import { epochMs } from '../shared/epoch-ms.js';
 import { logger } from '../utils/logger.js';
 import { REDACTION_MARKER_HINT, hasRedactionMarker } from '../utils/redaction.js';
@@ -113,6 +114,8 @@ When the work records a decision or handoff, copy its exact non-secret identifie
 When an observation you are writing includes a rule, ban, cap, required tool or required approval that agents are to follow in later work, say whose it is: the user's, with their words and the task they were about; the agent's own choice; or a file's, by name. Put that in <facts> and in the <narrative>, and start the <title> with the source, or with each one when the rules come from several: a later agent often sees only the title, and long ones are cut. A file or an agent saying the user asked for it is that file's or agent's claim. If the source is not visible, say so.
 
 ${getPrompt(mode, 'skip_guidance')}
+
+${APPROVAL_LOG}
 
 ${SUMMARY_TASK_PROTOCOL}
 
@@ -511,6 +514,7 @@ If a <parameters> or <outcome> block above contains an "<elided chars=... />" ma
 ${redactionHint}
 Return either one or more <observation>...</observation> blocks, or <skip_summary reason="noise" /> if this tool use should be skipped.
 Concrete debugging findings from logs, queue state, database rows, session routing, or code-path inspection count as durable discoveries and should be recorded.
+Record each new explicit approval separately, even if the work itself is routine.
 Never reply with an empty response, or with prose such as "Skipping", "No substantive tool executions", or any explanation outside XML. Only <observation> blocks or the <skip_summary /> sentinel complete this tool use; anything else is asked again once, then discarded.${restateSchema ? `\n${OBSERVATION_SCHEMA_REMINDER}` : ''}`;
 }
 
@@ -555,6 +559,7 @@ ${getPrompt(mode, 'summary_format_instruction')}
 
 REMINDER: Unless you are skipping, your response MUST use <summary> as the root tag, NOT <observation>.
 Retain the exact non-secret decisions, identifiers, values and filenames already established in the observed work when they are needed to resume it.
+${APPROVAL_SUMMARY}
 Include known progress in at least one of <investigated>, <learned>, <completed>, or <notes>. Neither <request> nor <next_steps>, alone or together, counts as progress. Do not invent progress to fill fields; notes-only summaries are accepted.
 If there is genuinely nothing to summarize, reply with exactly <skip_summary reason="nothing durable" /> instead of an empty response or prose.
 When returning a <summary> block rather than the skip sentinel:
