@@ -73,6 +73,27 @@ describe('toRelativePath', () => {
     expect(toRelativePath(file, project, path.join(root, 'Users', 'test'))).toBe('src/components/Card.tsx');
   });
 
+  it.each([
+    ['C:\\Work\\App', 'c:/work/app/src/Card.tsx'],
+    ['\\\\Office\\Share\\App', '\\\\office\\share\\App\\src\\Card.tsx'],
+  ])('labels files from the Windows checkout %s on any host', (project, file) => {
+    expect(extractFirstFile(JSON.stringify([file]), project)).toBe('src/Card.tsx');
+    expect(toRelativePath(project, project)).toBe('.');
+  });
+
+  it('keeps paths outside a Windows checkout intact', () => {
+    const project = 'C:\\Work\\App';
+    for (const file of ['C:\\Work\\Application\\Card.tsx', 'D:\\Work\\App\\Card.tsx', 'src\\Card.tsx']) {
+      expect(toRelativePath(file, project, '')).toBe(file);
+    }
+    const other = '\\\\Office\\Other\\App\\Card.tsx';
+    expect(toRelativePath(other, '\\\\Office\\Share\\App', '')).toBe(other);
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves a backslash inside a POSIX file name', () => {
+    expect(toRelativePath(`${cwd}/src/one\\name.ts`, cwd, home)).toBe('src/one\\name.ts');
+  });
+
   it('labels files outside the project but under home as ~/...', () => {
     expect(toRelativePath('/Users/test/.ssh/config', cwd, home)).toBe('~/.ssh/config');
     expect(toRelativePath('/Users/test/.gemini/settings.json', cwd, home)).toBe('~/.gemini/settings.json');

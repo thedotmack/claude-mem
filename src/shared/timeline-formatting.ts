@@ -162,8 +162,10 @@ export function formatHeaderDateTime(now: Date = new Date()): string {
   );
 }
 
-function isInside(relative: string): boolean {
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/;
+
+function isInside(relative: string, paths: typeof path.posix): boolean {
+  return relative !== '..' && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative);
 }
 
 /**
@@ -174,20 +176,23 @@ function isInside(relative: string): boolean {
  * how deep the checkout is and does not say where the file is.
  */
 export function toRelativePath(filePath: string, cwd: string, homeDir: string = os.homedir()): string {
-  if (!path.isAbsolute(filePath)) {
+  // A POSIX worker can render a Windows checkout. Require both paths to be
+  // drive-qualified or UNC so a backslash in a POSIX file name stays literal.
+  const paths = WINDOWS_ABSOLUTE.test(cwd) && WINDOWS_ABSOLUTE.test(filePath) ? path.win32 : path;
+  if (!paths.isAbsolute(filePath)) {
     return filePath;
   }
-  const fromCwd = path.relative(cwd, filePath);
-  if (isInside(fromCwd)) {
+  const fromCwd = paths.relative(cwd, filePath);
+  if (isInside(fromCwd, paths)) {
     // Timeline labels are display text, not filesystem paths. Keep them stable
     // across Windows and POSIX, where path.relative uses different separators.
     // The project directory itself is an empty relative path; label it `.`.
-    return fromCwd.split(path.sep).join('/') || '.';
+    return fromCwd.split(paths.sep).join('/') || '.';
   }
   if (homeDir) {
-    const fromHome = path.relative(homeDir, filePath);
-    if (fromHome && isInside(fromHome)) {
-      return `~/${fromHome.split(path.sep).join('/')}`;
+    const fromHome = paths.relative(homeDir, filePath);
+    if (fromHome && isInside(fromHome, paths)) {
+      return `~/${fromHome.split(paths.sep).join('/')}`;
     }
   }
   return filePath;
