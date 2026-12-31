@@ -201,9 +201,9 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
     // A remote worker cannot enforce this client's local-only policy before
     // receiving a question or note. Check the destination before sending.
     const reobserve = endpoint === '/api/transcript/reobserve';
-    const guardrails = endpoint.startsWith('/api/teambrain/guardrails');
-    if (guardrails && (selectRuntime() !== 'worker' || !isLoopbackHostname(new URL(getWorkerBaseUrl()).hostname))) {
-      return mcpTextResult('TeamBrain guardrails require a local worker. No request was sent.', true);
+    const localTeamTool = endpoint.startsWith('/api/teambrain/guardrails') || endpoint === '/api/teambrain/connections';
+    if (localTeamTool && (selectRuntime() !== 'worker' || !isLoopbackHostname(new URL(getWorkerBaseUrl()).hostname))) {
+      return mcpTextResult('This TeamBrain tool requires a local worker. No request was sent.', true);
     }
     const archive = reobserve || endpoint === '/api/transcript/turn' || endpoint === '/api/transcript/meta';
     if (archive && !isLoopbackHostname(new URL(getWorkerBaseUrl()).hostname)) {
@@ -211,7 +211,7 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
     }
     response = await workerHttpRequest(endpoint, {
       method: 'POST',
-      ...((archive || guardrails) && { redirect: 'error' as const }),
+      ...((archive || localTeamTool) && { redirect: 'error' as const }),
       // An applied replay makes several observer requests and can take minutes. Preview keeps the normal deadline.
       ...(reobserve && opts.body.apply === true && { timeoutMs: 10 * 60_000 }),
       headers: { 'Content-Type': 'application/json', ...(opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}) },
@@ -1187,6 +1187,16 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
       },
       text: true,
     }),
+  },
+  {
+    name: 'team_connections',
+    description: 'Private status of my Cloud Sync and agent platforms with recent synced activity. Lists integrations on this device and last successful calls. Request include_accounts only when asked about accounts. Registration alone does not establish live access. Verify current identity with the provider’s read-only profile tool when available.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: { include_accounts: { type: 'boolean' } },
+    },
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    handler: async (args: any) => callWorker('/api/teambrain/connections', { body: args ?? {}, text: true }),
   },
   {
     name: 'team_requests',

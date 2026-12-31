@@ -3,7 +3,7 @@ export const MCP_TOOL_CALLS_SHOWN = 5;
 
 /** Lightweight classifiers shared by hooks, ingestion and raw tool storage. */
 const RETRIEVAL_TOOLS = new Set([
-  'team_guardrails', 'team_set_guardrails', 'team_requests', 'team_request_answer', 'dumb_search', 'claude_mem_search', 'claude_mem_timeline', 'claude_mem_get_observations', 'mem_search', 'search', 'timeline', 'get_observations', 'get_summaries',
+  'team_guardrails', 'team_set_guardrails', 'team_connections', 'team_requests', 'team_request_answer', 'dumb_search', 'claude_mem_search', 'claude_mem_timeline', 'claude_mem_get_observations', 'mem_search', 'search', 'timeline', 'get_observations', 'get_summaries',
   'get_tool_uses', 'get_transcript_segment', 'reobserve_transcript', 'save_meta_observation', 'session_start_context', 'observation_search', 'observation_context',
   'memory_search', 'memory_context', 'get_review_stack', 'import_review_cards',
 ]);
@@ -38,7 +38,7 @@ export function isRecursiveMemoryTool(toolName: string): boolean {
   // These return or store the owner's review data directly; neither their source images nor notes need another observation.
   if (toolName === 'team_guardrails' || toolName === 'team_set_guardrails') return true;
   // Another person's request from a chat stays with the note it came from.
-  if (toolName === 'team_requests' || toolName === 'team_request_answer') return true;
+  if (toolName === 'team_connections' || toolName === 'team_requests' || toolName === 'team_request_answer') return true;
   if (toolName === 'get_review_stack' || toolName === 'import_review_cards') return true;
   const tool = claudeMemToolName(toolName);
   return tool !== null && RETRIEVAL_TOOLS.has(tool);
