@@ -7,6 +7,7 @@ import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { viewerRecordIdText } from '../sqlite/search-query.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import { slowContextReadFields, type ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
+import { calculateObservationTokens } from '../context/TokenCalculator.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
 import type { ReplayEmbeddings } from '../vector/EmbeddingService.js';
 import { FormattingService, branchTag, singleLineTitle, tableCellText } from './FormattingService.js';
@@ -22,7 +23,7 @@ import { KEYWORD_FALLBACK_NOTICE, type MeaningSearchCoverage, type MeaningSearch
 import { epochMs } from '../../shared/epoch-ms.js';
 import { isCalendarDatePrefix } from '../../shared/date-bounds.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
-import { createTimelineDateFormatters, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens, parseJsonArray } from '../../shared/timeline-formatting.js';
+import { createTimelineDateFormatters, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, parseJsonArray } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
 import {
@@ -271,7 +272,7 @@ export class SearchManager {
 
           const time = formatTime(item.epoch);
           const title = tableCellText(obs.title || 'Untitled');
-          const tokens = estimateTokens(obs.narrative);
+          const tokens = calculateObservationTokens(obs);
 
           const showTime = time !== lastTime;
           const timeDisplay = showTime ? time : '"';
