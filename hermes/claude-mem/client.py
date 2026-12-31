@@ -559,9 +559,10 @@ class ClaudeMemClient:
 
     # -- writes -------------------------------------------------------------
 
-    def record_prompt(self, session_id: str, cwd: str, prompt: str) -> None:
+    def record_prompt(self, session_id: str, cwd: str, prompt: str, *, native_prompt_id: str = "") -> None:
         occurred_at = int(time.time() * 1000)
-        self._enqueue(lambda: self._record_prompt(self._session(session_id), cwd, prompt, occurred_at))
+        self._enqueue(lambda: self._record_prompt(
+            self._session(session_id), cwd, prompt, occurred_at, native_prompt_id))
 
     def record_tool(self, session_id: str, cwd: str, tool_name: str, tool_input: Any,
                     tool_response: Any, tool_use_id: str = "") -> None:
@@ -590,7 +591,8 @@ class ClaudeMemClient:
             return
         self._enqueue(lambda: self._save_note(self._session(session_id), cwd, text, title, metadata))
 
-    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> None:
+    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int,
+                       native_prompt_id: str) -> None:
         self._turn_recorded = False
         # Notes Hermes was handed come back inside the user message; they are
         # not part of what the user asked.
@@ -631,10 +633,15 @@ class ClaudeMemClient:
                     "prompt": prompt,
                     "platformSource": PLATFORM_SOURCE,
                     "telemetryPromptEpochMs": occurred_at,
+                    **({"nativePromptId": native_prompt_id} if native_prompt_id else {}),
                     "cwd": cwd,
                 }))
                 if reply.get("reason") == "project_excluded":
                     session.excluded = True
+                    return
+                # Tool writes use the worker's current prompt. A late retry
+                # of an earlier turn must not attach them to a newer one.
+                if reply.get("nativePromptCurrent") is False:
                     return
                 if reply.get("skipped") is True and reply.get("reason") != "duplicate":
                     return

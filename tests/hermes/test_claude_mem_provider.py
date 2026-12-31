@@ -139,6 +139,7 @@ class ProviderTest(unittest.TestCase):
         self.drain()
         self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/observations", "/api/sessions/summarize"])
         init, observation, summary = (r["body"] for r in self.fake.requests)
+        self.assertTrue(init.pop("nativePromptId").endswith(":1"))
         timestamp = init.pop("telemetryPromptEpochMs")
         self.assertIsInstance(timestamp, int)
         self.assertGreater(timestamp, 0)
@@ -152,6 +153,27 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(observation["cwd"], self.cwd)
         self.assertEqual(summary["last_assistant_message"], "All green")
         self.assertEqual(summary["contentSessionId"], "sess-1")
+
+    def test_turn_receipts_do_not_collide_after_rewind_or_provider_restart(self):
+        for number in (1, 1, 2):
+            self.provider.on_turn_start(number, "Continue")
+        self.provider.on_session_switch("sess-1", rewound=True)
+        self.provider.on_turn_start(1, "Different branch")
+        self.provider.initialize("sess-1", cwd=self.cwd)
+        self.provider.on_turn_start(1, "Resumed after compaction")
+        self.drain()
+        receipts = [req["body"]["nativePromptId"] for req in self.fake.requests]
+        self.assertEqual(receipts[0], receipts[1])
+        self.assertEqual(len(set(receipts)), 4)
+
+    def test_unnumbered_prompts_keep_the_legacy_worker_protocol(self):
+        self.provider.sync_turn("Legacy Hermes", "Reply")
+        for number in (0, -1, None, True, "1"):
+            self.provider.on_turn_start(number, "Continue")
+        self.drain()
+        self.assertEqual(len(self.fake.requests), 6)
+        for req in self.fake.requests:
+            self.assertNotIn("nativePromptId", req["body"])
 
     def test_a_private_last_turn_sends_no_summary_after_a_public_turn(self):
         self.provider.on_turn_start(1, "Fix the failing login test")
