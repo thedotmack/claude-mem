@@ -67,6 +67,18 @@ describe('prior-session context privacy', () => {
     });
   });
 
+  it('skips the notices Claude Code writes itself, such as a reached usage limit', () => {
+    const notice = JSON.stringify({ type: 'assistant', isApiErrorMessage: true, message: {
+      model: '<synthetic>', content: [{ type: 'text', text: "You've hit your limit · resets 3pm" }],
+    } });
+    fixture([line('The migration is done.'), notice], path => {
+      expect(extractPriorMessages(path).assistantMessage).toBe('The migration is done.');
+    });
+    fixture([notice], path => {
+      expect(extractPriorMessages(path).assistantMessage).toBe('');
+    });
+  });
+
   it('removes injected memory and persisted output while preserving ordinary prose', () => {
     fixture([line('Useful text <claude-mem-context>Old injected memory</claude-mem-context>'
       + '<persisted-output>Raw hidden tool output</persisted-output> <example>Keep this XML</example>')], path => {

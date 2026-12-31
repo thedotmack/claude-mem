@@ -359,6 +359,8 @@ export function cwdToDashed(cwd: string): string {
 
 function assistantTextFromEntry(entry: any): string | undefined {
   if (entry?.type !== 'assistant' || !Array.isArray(entry.message?.content)) return undefined;
+  // Claude Code writes its own notices (usage limit, API error) as replies from this model.
+  if (entry.message.model === '<synthetic>') return undefined;
   let text = '';
   for (const block of entry.message.content) {
     if (block?.type === 'text' && typeof block.text === 'string') text += block.text;
