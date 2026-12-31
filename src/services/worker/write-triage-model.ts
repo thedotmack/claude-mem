@@ -7,6 +7,7 @@ import {
   DecisionAnswerError, DecisionHttpError, decisionProviderFromSettings, decisionTimeoutMs,
   normalizeDecisionProviderName, type DecisionProvider,
 } from '../decision/DecisionProvider.js';
+import { MAX_DECISION_BODY_BYTES } from '../work-view/request-judge.mjs';
 import type { ActiveSession, PendingMessage } from '../worker-types.js';
 import { prepareObservationFields } from './field-optimizer.js';
 
@@ -19,6 +20,17 @@ type TriageResult =
   | { decision: 'skip' | 'summarize'; score: number };
 
 type Scorer = Pick<DecisionProvider, 'scoreBinary'> & { name?: string; model?: string };
+/** Leaves room beside the event for the question, the model name and JSON overhead. */
+const MAX_TRIAGE_EVENT_BYTES = MAX_DECISION_BODY_BYTES - 8 * 1024;
+/** At most about 36 KB of UTF-8, so a cut output still fits a request with room for the tool input. */
+const TRIAGE_OUTPUT_MAX_CHARS = 12_000;
+/** A dead scorer costs an event up to the 5 s request timeout. One probe a minute keeps that under a tenth of the time. */
+const FIRST_BACKOFF_MS = 60_000;
+/** A scorer that comes back is used again within five minutes. */
+const MAX_BACKOFF_MS = 300_000;
+/** Bounds memory when settings change often; one install normally has one target. */
+const MAX_BACKOFF_TARGETS = 32;
+
 type Backoff = { until: number; delay: number; probing: boolean };
 const backoffs = new Map<string, Backoff>();
 
@@ -100,7 +112,7 @@ export async function shouldSummarizeObservation(
   try {
     fields = prepareObservationFields({
       toolName, toolInput: message.tool_input, toolOutput: message.tool_response,
-    }, 12_000, settings.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false');
+    }, TRIAGE_OUTPUT_MAX_CHARS, settings.CLAUDE_MEM_SANITIZE_PAYLOADS !== 'false');
   } catch {
     if (backoff) backoff.probing = false;
     return failOpen;
@@ -116,7 +128,14 @@ export async function shouldSummarizeObservation(
       if (!String(settings.CLAUDE_MEM_DECISION_PROVIDER ?? '').trim()) return keep;
       throw new Error('Incomplete decision provider configuration');
     }
-    const { triage: score } = await scorer.scoreBinary({ toolName, ...fields }, [{
+    const event = { toolName, ...fields };
+    // Too large to send is about this event, not the scorer: keep it, and keep scoring the others.
+    const eventBytes = Buffer.byteLength(JSON.stringify(event), 'utf8');
+    if (eventBytes > MAX_TRIAGE_EVENT_BYTES) {
+      logger.debug('SDK', `Write triage kept an event too large to score (${eventBytes} bytes, limit ${MAX_TRIAGE_EVENT_BYTES})`);
+      return failOpen;
+    }
+    const { triage: score } = await scorer.scoreBinary(event, [{
       id: 'triage',
       instructions: 'Does this tool event add durable information worth saving in long-term engineering memory? '
         + 'Keep architectural decisions, root causes, fixes, constraints, gotchas and meaningful discoveries. '
@@ -143,8 +162,8 @@ export async function shouldSummarizeObservation(
     }
     // Concurrent requests started before the outage share its single initial warning.
     if (backoffs.get(target) === backoff) {
-      const delay = backoff ? Math.min(backoff.delay * 2, 300_000) : 60_000;
-      if (!backoff && backoffs.size >= 32) backoffs.delete(backoffs.keys().next().value!);
+      const delay = backoff ? Math.min(backoff.delay * 2, MAX_BACKOFF_MS) : FIRST_BACKOFF_MS;
+      if (!backoff && backoffs.size >= MAX_BACKOFF_TARGETS) backoffs.delete(backoffs.keys().next().value!);
       backoffs.set(target, { delay, until: Date.now() + delay, probing: false });
       const msg = `Write triage scorer failed (${failureCause(error, settings)}). `
         + `Continuing observation without scoring for ${delay / 1000} seconds.`;

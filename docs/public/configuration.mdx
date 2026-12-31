@@ -436,7 +436,7 @@ Set these in `settings.json` or the worker environment. The worker keeps the raw
 | `CLAUDE_MEM_WRITE_TRIAGE_MODEL` | `false` | Asks the [Decision Model for Memory Search](#decision-model-for-memory-search) whether each eligible event is worth remembering before the observer starts a batch. Events added to that batch are not scored separately. The provider receives the tool input and output, sanitized by default, and bills you for them. |
 | `CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD` | `0.4` | Minimum score from `0` to `1` to keep an event when `CLAUDE_MEM_WRITE_TRIAGE_MODEL` is `true`. |
 
-Neither check skips errors, write tools or recognized shell commands that make changes, such as `git commit` and `sed -i`. The model also keeps media events without scoring them. If the scorer is unavailable, the worker logs one warning and continues observing without scoring, waiting one minute before probing again on a new event (doubling up to five minutes) until a probe succeeds.
+Neither check skips errors, write tools or recognized shell commands that make changes, such as `git commit` and `sed -i`. The model also keeps media events, and events over about 56 KB, without scoring them. If the scorer is unavailable, the worker logs one warning and continues observing without scoring, waiting one minute before probing again on a new event (doubling up to five minutes) until a probe succeeds.
 
 ### My Work Refresh Models
 
