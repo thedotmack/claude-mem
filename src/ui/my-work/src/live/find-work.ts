@@ -29,7 +29,14 @@ export interface FindResults {
  * finds "Keep the remote pro viewer in sync". Words are split on white space; none typed matches nothing.
  */
 export function matchesWords(words: string, ...texts: (string | null | undefined)[]): boolean {
-  const wanted = foldCase(words).split(/\s+/).filter(Boolean)
+  return containsWords(queryWords(words), texts)
+}
+
+function queryWords(words: string): string[] {
+  return foldCase(words).split(/\s+/).filter(Boolean)
+}
+
+function containsWords(wanted: string[], texts: (string | null | undefined)[]): boolean {
   if (wanted.length === 0) return false
   const haystack = foldCase(texts.filter(Boolean).join('\n'))
   return wanted.every((word) => haystack.includes(word))
@@ -40,10 +47,13 @@ export function matchesWords(words: string, ...texts: (string | null | undefined
  * holds the typed words. Nothing is cut: each group says how many it found, and the page pages long ones.
  */
 export function findWork(words: string, model: Pick<WorkModel, 'focusAreas' | 'requests' | 'rules'>): FindResults {
+  const wanted = queryWords(words)
+  if (wanted.length === 0) return { areas: [], requests: [], rules: [] }
+
   const overview = focusOverview(model.focusAreas, model.requests)
   return {
-    areas: [...overview.areas, ...overview.suggested].filter(({ area }) => matchesWords(words, area.name, area.goal)),
-    requests: model.requests.filter((request) => matchesWords(words, request.title ?? request.resolvesTo?.title, request.summary)),
-    rules: rulesInTab(model.rules, OPENING_RULES_TAB).filter((rule) => matchesWords(words, rule.when, rule.then)),
+    areas: [...overview.areas, ...overview.suggested].filter(({ area }) => containsWords(wanted, [area.name, area.goal])),
+    requests: model.requests.filter((request) => containsWords(wanted, [request.title ?? request.resolvesTo?.title, request.summary])),
+    rules: rulesInTab(model.rules, OPENING_RULES_TAB).filter((rule) => containsWords(wanted, [rule.when, rule.then])),
   }
 }
