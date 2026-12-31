@@ -12,6 +12,7 @@ import {
   describeAntigravityHooks,
   healStaleAntigravityHooksConfig,
   mergeHooksIntoConfig,
+  readInstalledAntigravityPluginVersion,
   removeClaudeMemHooks,
   toSpaceFreePath,
 } from '../src/services/integrations/AntigravityCliHooksInstaller.js';
@@ -601,5 +602,35 @@ describe('Antigravity active hooks and strict envelopes', () => {
         expect(run.stdout.trim()).toBe(output);
       }
     } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  it('recognizes both legacy (no logo) and current (with logo) managed Antigravity plugin manifests', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-manifest-'));
+    const manifestPath = join(dir, 'plugin.json');
+    try {
+      writeFileSync(manifestPath, JSON.stringify({
+        name: 'claude-mem',
+        description: 'Project memory, search and session capture for Antigravity.',
+        version: '17.18.0',
+      }));
+      expect(readInstalledAntigravityPluginVersion(manifestPath)).toBe('17.18.0');
+
+      writeFileSync(manifestPath, JSON.stringify({
+        name: 'claude-mem',
+        description: 'Project memory, search and session capture for Antigravity.',
+        logo: 'assets/logo.svg',
+        version: '18.4.0',
+      }));
+      expect(readInstalledAntigravityPluginVersion(manifestPath)).toBe('18.4.0');
+
+      writeFileSync(manifestPath, JSON.stringify({
+        name: 'claude-mem',
+        description: 'Custom user plugin.',
+        version: '1.0.0',
+      }));
+      expect(readInstalledAntigravityPluginVersion(manifestPath)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

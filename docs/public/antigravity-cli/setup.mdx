@@ -25,7 +25,7 @@ npx claude-mem install --ide antigravity
 Automatic detection checks for `agy` on `PATH` or any of `~/.gemini/antigravity`,
 `~/.gemini/antigravity-cli`, and `~/.gemini/antigravity-ide`.
 
-The plugin includes `plugin.json`, `hooks.json`, `mcp_config.json`, an always-on
+The plugin includes `plugin.json`, `assets/logo.svg`, `hooks.json`, `mcp_config.json`, an always-on
 `rules/AGENTS.md`, and `skills/mem-search/SKILL.md`. Hooks use the lightweight
 `hook-service.cjs` when available. Older bundles use `worker-service.cjs`.
 
@@ -119,6 +119,24 @@ your project and use `/mem-search` to recall prior decisions. The skill
 searches the index, checks the timeline, and fetches selected observations.
 Use `save_memory` for durable project decisions and verified fixes. Keep
 secrets and private material out of saved notes.
+
+## Memory Board Panel (MCP App)
+
+When the `claude-mem` MCP server runs under Antigravity in local worker mode
+(`CLAUDE_MEM_PLATFORM_SOURCE=antigravity-cli`), it exposes a built-in MCP App
+memory board (`open_memory_board`) registered as both a left-sidebar (`global`)
+entry and a side-pane (`aux_pane`) entry.
+
+From the board you can:
+
+- Inspect worker status, memory counts, and database size
+- Browse and filter observations, session summaries, and recent sessions by project or keyword
+- Manually save new long-term memories or delete existing observations via the worker HTTP API
+- Trigger local SQLite snapshot backups when `CLAUDE_MEM_BACKUP_ENABLED` is enabled
+- Open the full web viewer in your browser
+
+To hide the sidebar/panel entry while keeping hooks and MCP search tools active,
+set `CLAUDE_MEM_ANTIGRAVITY_PANEL_DISABLED=true` in the MCP server environment.
 
 ## What gets captured
 

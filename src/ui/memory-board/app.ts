@@ -1,0 +1,618 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps';
+import { detectLocale, getStrings, type BoardLocale } from './i18n.js';
+import type {
+  MemoryBoardAddResult,
+  MemoryBoardBackupResult,
+  MemoryBoardDashboardData,
+  MemoryBoardDeleteResult,
+} from './types.js';
+
+const app = new App({ name: 'Claude-Mem Memory Board', version: '1.0.0' }, {});
+
+type ActiveTab = 'observations' | 'summaries' | 'sessions';
+
+interface BoardState {
+  locale: BoardLocale;
+  manualLocale: boolean;
+  tab: ActiveTab;
+  query: string;
+  project: string;
+  loading: boolean;
+  busyAction: boolean;
+  error: string;
+  toast: string;
+  confirmDeleteId: number | null;
+  modalOpen: boolean;
+  data: MemoryBoardDashboardData | null;
+}
+
+const state: BoardState = {
+  locale: detectLocale(),
+  manualLocale: false,
+  tab: 'observations',
+  query: '',
+  project: 'all',
+  loading: true,
+  busyAction: false,
+  error: '',
+  toast: '',
+  confirmDeleteId: null,
+  modalOpen: false,
+  data: null,
+};
+
+let fetchSeq = 0;
+let toastTimer: number | null = null;
+
+function strings() {
+  return getStrings(state.locale);
+}
+
+function showToast(msg: string) {
+  state.toast = msg;
+  render();
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    state.toast = '';
+    render();
+  }, 3500);
+}
+
+function escapeHtml(value: string | number | null | undefined): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatTime(isoOrEpoch: string | number): string {
+  if (!isoOrEpoch) return '';
+  const date = typeof isoOrEpoch === 'number' ? new Date(isoOrEpoch) : new Date(isoOrEpoch);
+  if (Number.isNaN(date.getTime())) return String(isoOrEpoch);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+const TYPE_CLASS: Record<string, string> = {
+  decision: 'tag-purple',
+  bugfix: 'tag-red',
+  feature: 'tag-green',
+  discovery: 'tag-blue',
+  preference: 'tag-amber',
+  refactor: 'tag-teal',
+  change: 'tag-gray',
+  manual: 'tag-amber',
+  commitment: 'tag-purple',
+};
+
+function typeBadge(rawType: string): string {
+  const key = (rawType || '').toLowerCase();
+  const cls = TYPE_CLASS[key] || 'tag-gray';
+  const label = strings().typeLabels[key] || rawType || strings().typeLabels.manual;
+  return `<span class="tag ${cls}">${escapeHtml(label)}</span>`;
+}
+
+function isDashboardData(value: unknown): value is MemoryBoardDashboardData {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<MemoryBoardDashboardData>;
+  return Boolean(candidate.stats && candidate.worker && Array.isArray(candidate.observations));
+}
+
+async function fetchDashboard(silent = false): Promise<void> {
+  const seq = ++fetchSeq;
+  if (!silent) {
+    state.loading = true;
+    state.error = '';
+    render();
+  }
+  try {
+    const res = await app.callServerTool({
+      name: 'app_fetch_dashboard',
+      arguments: {
+        query: state.query,
+        project: state.project,
+        limit: 60,
+      },
+    });
+    if (seq !== fetchSeq) return;
+    const sc = (res as { structuredContent?: unknown })?.structuredContent;
+    if (isDashboardData(sc)) {
+      state.data = sc;
+      state.error = '';
+    } else {
+      state.error = strings().noDataError;
+    }
+  } catch (err: unknown) {
+    if (seq !== fetchSeq) return;
+    state.error = strings().loadFailed(err instanceof Error ? err.message : String(err));
+  } finally {
+    if (seq === fetchSeq) {
+      state.loading = false;
+      render();
+    }
+  }
+}
+
+async function handleDelete(id: number): Promise<void> {
+  if (state.confirmDeleteId !== id) {
+    state.confirmDeleteId = id;
+    render();
+    return;
+  }
+  if (state.busyAction) return;
+  state.busyAction = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'app_delete_memory',
+      arguments: { id },
+    });
+    const sc = (res as { structuredContent?: MemoryBoardDeleteResult })?.structuredContent;
+    if (sc?.ok) {
+      state.confirmDeleteId = null;
+      showToast(strings().deletedToast(id));
+      await fetchDashboard(true);
+    } else {
+      showToast(strings().deleteFailed(sc?.error || 'unknown error'));
+    }
+  } catch (err: unknown) {
+    showToast(strings().deleteFailed(err instanceof Error ? err.message : String(err)));
+  } finally {
+    state.busyAction = false;
+    render();
+  }
+}
+
+async function handleAddMemory(
+  title: string,
+  type: string,
+  project: string,
+  content: string,
+): Promise<void> {
+  if (!title.trim() || !content.trim()) {
+    showToast(strings().fillRequiredToast);
+    return;
+  }
+  if (state.busyAction) return;
+  state.busyAction = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'app_add_memory',
+      arguments: {
+        title: title.trim(),
+        type: type || 'preference',
+        project: project.trim() || 'global',
+        narrative: content.trim(),
+      },
+    });
+    const sc = (res as { structuredContent?: MemoryBoardAddResult })?.structuredContent;
+    if (sc?.ok) {
+      state.modalOpen = false;
+      showToast(strings().addedToast);
+      await fetchDashboard(true);
+    } else if (sc?.skipped) {
+      showToast(strings().addSkippedToast);
+    } else {
+      showToast(strings().addFailed(sc?.error || 'unknown error'));
+    }
+  } catch (err: unknown) {
+    showToast(strings().addFailed(err instanceof Error ? err.message : String(err)));
+  } finally {
+    state.busyAction = false;
+    render();
+  }
+}
+
+async function handleBackup(): Promise<void> {
+  if (state.busyAction) return;
+  state.busyAction = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'app_trigger_backup',
+      arguments: {},
+    });
+    const sc = (res as { structuredContent?: MemoryBoardBackupResult })?.structuredContent;
+    if (sc?.ok) {
+      const detail = sc.snapshot?.bytes
+        ? formatBytes(sc.snapshot.bytes)
+        : (sc.snapshot?.name || '');
+      showToast(strings().backupDoneToast(detail));
+      await fetchDashboard(true);
+    } else if (sc?.configured === false) {
+      showToast(strings().backupDisabledToast);
+    } else {
+      showToast(strings().backupFailed(sc?.error || 'unknown error'));
+    }
+  } catch (err: unknown) {
+    showToast(strings().backupFailed(err instanceof Error ? err.message : String(err)));
+  } finally {
+    state.busyAction = false;
+    render();
+  }
+}
+
+async function handleOpenWebViewer(): Promise<void> {
+  const url = state.data?.worker?.viewerUrl || '';
+  if (!isSafeHttpUrl(url)) return;
+  try {
+    await app.openLink({ url });
+  } catch {
+    showToast(strings().openLinkFallback(url));
+  }
+}
+
+function renderContent(): string {
+  const t = strings();
+  const d = state.data;
+  if (state.loading && !d) {
+    return `<div class="empty-box"><div class="spinner"></div><p>${escapeHtml(t.loading)}</p></div>`;
+  }
+  if (state.error && !d) {
+    return `<div class="empty-box"><p class="err-text">${escapeHtml(state.error)}</p><button class="btn btn-primary" data-action="refresh">${escapeHtml(t.retry)}</button></div>`;
+  }
+  if (!d) return '';
+
+  if (state.tab === 'observations') {
+    if (!d.observations.length) {
+      return `
+        <div class="empty-box">
+          <h3>${escapeHtml(state.query ? t.emptyObsSearchTitle : t.emptyObsTitle)}</h3>
+          <p>${escapeHtml(state.query ? t.emptyObsSearchDesc : t.emptyObsDesc)}</p>
+        </div>`;
+    }
+    return `<div class="card-list">${d.observations
+      .map((obs) => {
+        const isConfirm = state.confirmDeleteId === obs.id;
+        const factsHtml =
+          obs.facts.length > 0
+            ? `<ul class="facts">${obs.facts.map((f) => `<li>${escapeHtml(f)}</li>`).join('')}</ul>`
+            : '';
+        return `
+          <article class="mem-card">
+            <div class="mem-head">
+              <div class="mem-meta">
+                ${typeBadge(obs.type)}
+                <span class="pill-proj">${escapeHtml(obs.project || 'global')}</span>
+                <span class="mem-time">${escapeHtml(formatTime(obs.createdAt || obs.createdAtEpoch))}</span>
+              </div>
+              <button class="btn-del ${isConfirm ? 'confirming' : ''}" data-action="delete" data-id="${obs.id}" ${state.busyAction ? 'disabled' : ''}>
+                ${escapeHtml(isConfirm ? t.btnConfirmDelete : t.btnDelete)}
+              </button>
+            </div>
+            <h4 class="mem-title">${escapeHtml(obs.title || t.untitled)}</h4>
+            ${obs.subtitle ? `<p class="mem-sub">${escapeHtml(obs.subtitle)}</p>` : ''}
+            ${obs.narrative ? `<p class="mem-body">${escapeHtml(obs.narrative)}</p>` : ''}
+            ${factsHtml}
+          </article>`;
+      })
+      .join('')}</div>`;
+  }
+
+  if (state.tab === 'summaries') {
+    if (!d.summaries.length) {
+      return `
+        <div class="empty-box">
+          <h3>${escapeHtml(t.emptySummariesTitle)}</h3>
+          <p>${escapeHtml(t.emptySummariesDesc)}</p>
+        </div>`;
+    }
+    return `<div class="card-list">${d.summaries
+      .map(
+        (s) => `
+      <article class="mem-card">
+        <div class="mem-head">
+          <div class="mem-meta">
+            <span class="tag tag-blue">${escapeHtml(t.summaryBadge)}</span>
+            <span class="pill-proj">${escapeHtml(s.project || 'global')}</span>
+            <span class="mem-time">${escapeHtml(formatTime(s.createdAt || s.createdAtEpoch))}</span>
+          </div>
+        </div>
+        ${s.request ? `<div class="sum-row"><strong>${escapeHtml(t.sumRequest)}</strong>${escapeHtml(s.request)}</div>` : ''}
+        ${s.investigated ? `<div class="sum-row"><strong>${escapeHtml(t.sumInvestigated)}</strong>${escapeHtml(s.investigated)}</div>` : ''}
+        ${s.learned ? `<div class="sum-row"><strong>${escapeHtml(t.sumLearned)}</strong>${escapeHtml(s.learned)}</div>` : ''}
+        ${s.completed ? `<div class="sum-row"><strong>${escapeHtml(t.sumCompleted)}</strong>${escapeHtml(s.completed)}</div>` : ''}
+        ${s.nextSteps ? `<div class="sum-row"><strong>${escapeHtml(t.sumNextSteps)}</strong>${escapeHtml(s.nextSteps)}</div>` : ''}
+        ${s.notes ? `<div class="sum-row"><strong>${escapeHtml(t.sumNotes)}</strong>${escapeHtml(s.notes)}</div>` : ''}
+      </article>`,
+      )
+      .join('')}</div>`;
+  }
+
+  if (!d.sessions.length) {
+    return `<div class="empty-box"><h3>${escapeHtml(t.emptySessionsTitle)}</h3></div>`;
+  }
+  return `<div class="card-list">${d.sessions
+    .map(
+      (s) => `
+    <article class="mem-card">
+      <div class="mem-head">
+        <div class="mem-meta">
+          <span class="pill-proj">${escapeHtml(s.project || 'global')}</span>
+          ${s.platformSource ? `<span class="tag tag-gray">${escapeHtml(s.platformSource)}</span>` : ''}
+          <span class="mem-time">${escapeHtml(formatTime(s.startedAtEpoch))}</span>
+        </div>
+        <span class="mem-time">${escapeHtml(t.sessionItems(s.itemCount))}</span>
+      </div>
+      ${s.title ? `<h4 class="mem-title">${escapeHtml(s.title)}</h4>` : ''}
+      <p class="mem-body">${escapeHtml(s.firstPrompt || t.noPrompt)}</p>
+    </article>`,
+    )
+    .join('')}</div>`;
+}
+
+function render(): void {
+  const root = document.getElementById('app');
+  if (!root) return;
+  const t = strings();
+  const d = state.data;
+  const online = Boolean(d?.worker?.online);
+  const projects = d?.projects || [];
+  const hasViewer = Boolean(d?.worker?.viewerUrl && isSafeHttpUrl(d.worker.viewerUrl));
+  const defaultProject = state.project !== 'all' ? state.project : 'global';
+
+  document.documentElement.lang = state.locale === 'zh' ? 'zh-CN' : 'en';
+
+  root.innerHTML = `
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-title">
+            <span class="dot ${online ? 'dot-ok' : 'dot-off'}"></span>
+            <h1>${escapeHtml(t.title)}</h1>
+            <span class="badge">${escapeHtml(online ? t.statusOnline(d?.worker?.provider || '', d?.worker?.version || '') : t.statusOffline)}</span>
+          </div>
+          ${d ? `<div class="brand-sub">${escapeHtml(t.subtitle(formatBytes(d.stats.dbSizeBytes), d.worker.port))}</div>` : ''}
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" data-action="open-modal">${escapeHtml(t.btnAddMemory)}</button>
+          <button class="btn" data-action="backup" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnBackup)}</button>
+          ${hasViewer ? `<button class="btn" data-action="open-web">${escapeHtml(t.btnWebViewer)}</button>` : ''}
+          <button class="btn" data-action="refresh">${escapeHtml(t.btnRefresh)}</button>
+          <button class="btn btn-lang" data-action="toggle-locale">${state.locale === 'zh' ? 'EN' : '中文'}</button>
+        </div>
+      </header>
+
+      <section class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">${escapeHtml(t.statObservations)}</div>
+          <div class="stat-val">${d ? d.stats.observations : '—'}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">${escapeHtml(t.statSummaries)}</div>
+          <div class="stat-val">${d ? d.stats.summaries : '—'}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">${escapeHtml(t.statSessions)}</div>
+          <div class="stat-val">${d ? d.stats.sessions : '—'}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">${escapeHtml(t.statBackup)}</div>
+          <div class="stat-val ${d?.stats.backupConfigured ? 'stat-ok' : 'stat-muted'}">${d ? escapeHtml(d.stats.backupConfigured ? t.backupEnabled : t.backupDisabled) : '—'}</div>
+        </div>
+      </section>
+
+      <section class="toolbar">
+        <div class="tabs">
+          <button class="tab ${state.tab === 'observations' ? 'active' : ''}" data-tab="observations">${escapeHtml(t.tabObservations)}</button>
+          <button class="tab ${state.tab === 'summaries' ? 'active' : ''}" data-tab="summaries">${escapeHtml(t.tabSummaries)}</button>
+          <button class="tab ${state.tab === 'sessions' ? 'active' : ''}" data-tab="sessions">${escapeHtml(t.tabSessions)}</button>
+        </div>
+        <div class="filters">
+          <select id="proj-select" class="input select">
+            <option value="all" ${state.project === 'all' ? 'selected' : ''}>${escapeHtml(t.allProjects)}</option>
+            ${projects
+              .map(
+                (p) =>
+                  `<option value="${escapeHtml(p)}" ${state.project === p ? 'selected' : ''}>${escapeHtml(p)}</option>`,
+              )
+              .join('')}
+          </select>
+          <input id="search-input" class="input search" type="search" placeholder="${escapeHtml(t.searchPlaceholder)}" value="${escapeHtml(state.query)}" />
+        </div>
+      </section>
+
+      <main class="content">
+        ${renderContent()}
+      </main>
+    </div>
+
+    ${
+      state.modalOpen
+        ? `
+      <div class="modal-backdrop" data-action="close-modal">
+        <div class="modal" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <h3>${escapeHtml(t.modalTitle)}</h3>
+            <button type="button" class="btn-icon" data-action="close-modal" aria-label="${escapeHtml(t.btnCancel)}">✕</button>
+          </div>
+          <form id="add-form" class="modal-form">
+            <label>${escapeHtml(t.fieldTitle)}
+              <input id="f-title" class="input" required placeholder="${escapeHtml(t.fieldTitlePlaceholder)}" />
+            </label>
+            <div class="form-row">
+              <label>${escapeHtml(t.fieldType)}
+                <select id="f-type" class="input">
+                  <option value="preference">${escapeHtml(t.typeLabels.preference)} (preference)</option>
+                  <option value="decision">${escapeHtml(t.typeLabels.decision)} (decision)</option>
+                  <option value="discovery">${escapeHtml(t.typeLabels.discovery)} (discovery)</option>
+                  <option value="bugfix">${escapeHtml(t.typeLabels.bugfix)} (bugfix)</option>
+                  <option value="manual">${escapeHtml(t.typeLabels.manual)} (manual)</option>
+                </select>
+              </label>
+              <label>${escapeHtml(t.fieldProject)}
+                <input id="f-project" class="input" value="${escapeHtml(defaultProject)}" placeholder="global" />
+              </label>
+            </div>
+            <label>${escapeHtml(t.fieldContent)}
+              <textarea id="f-content" class="input textarea" rows="4" required placeholder="${escapeHtml(t.fieldContentPlaceholder)}"></textarea>
+            </label>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="close-modal">${escapeHtml(t.btnCancel)}</button>
+              <button type="submit" class="btn btn-primary" ${state.busyAction ? 'disabled' : ''}>${escapeHtml(t.btnSave)}</button>
+            </div>
+          </form>
+        </div>
+      </div>`
+        : ''
+    }
+
+    ${state.toast ? `<div class="toast">${escapeHtml(state.toast)}</div>` : ''}
+  `;
+
+  bindEvents();
+}
+
+function bindEvents(): void {
+  document.querySelectorAll('[data-tab]').forEach((el) => {
+    el.addEventListener('click', () => {
+      state.tab = (el as HTMLElement).dataset.tab as ActiveTab;
+      state.confirmDeleteId = null;
+      render();
+    });
+  });
+
+  document.querySelectorAll('[data-action]').forEach((el) => {
+    el.addEventListener('click', (ev) => {
+      const action = (el as HTMLElement).dataset.action;
+      if (action === 'refresh') {
+        void fetchDashboard();
+      } else if (action === 'backup') {
+        void handleBackup();
+      } else if (action === 'open-web') {
+        void handleOpenWebViewer();
+      } else if (action === 'toggle-locale') {
+        state.manualLocale = true;
+        state.locale = state.locale === 'zh' ? 'en' : 'zh';
+        render();
+      } else if (action === 'open-modal') {
+        state.modalOpen = true;
+        render();
+      } else if (action === 'close-modal') {
+        if (ev.target === el || (el as HTMLElement).tagName === 'BUTTON') {
+          state.modalOpen = false;
+          render();
+        }
+      } else if (action === 'delete') {
+        const id = Number((el as HTMLElement).dataset.id);
+        if (id > 0) void handleDelete(id);
+      }
+    });
+  });
+
+  const modal = document.querySelector('.modal');
+  modal?.addEventListener('click', (e) => e.stopPropagation());
+
+  const projSel = document.getElementById('proj-select') as HTMLSelectElement | null;
+  projSel?.addEventListener('change', () => {
+    state.project = projSel.value;
+    state.confirmDeleteId = null;
+    void fetchDashboard();
+  });
+
+  const searchInput = document.getElementById('search-input') as HTMLInputElement | null;
+  searchInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      state.query = searchInput.value.trim();
+      state.confirmDeleteId = null;
+      void fetchDashboard();
+    }
+  });
+  searchInput?.addEventListener('search', () => {
+    if (searchInput.value === '' && state.query !== '') {
+      state.query = '';
+      state.confirmDeleteId = null;
+      void fetchDashboard();
+    }
+  });
+
+  const form = document.getElementById('add-form') as HTMLFormElement | null;
+  form?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const title = (document.getElementById('f-title') as HTMLInputElement)?.value || '';
+    const type = (document.getElementById('f-type') as HTMLSelectElement)?.value || 'preference';
+    const project = (document.getElementById('f-project') as HTMLInputElement)?.value || 'global';
+    const content = (document.getElementById('f-content') as HTMLTextAreaElement)?.value || '';
+    void handleAddMemory(title, type, project, content);
+  });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.modalOpen) {
+    state.modalOpen = false;
+    render();
+  }
+});
+
+// Register handlers BEFORE connect() per MCP Apps spec
+app.ontoolinput = ({ arguments: args }) => {
+  const input = args as { query?: unknown; project?: unknown } | undefined;
+  if (typeof input?.query === 'string') state.query = input.query;
+  if (typeof input?.project === 'string' && input.project.trim()) state.project = input.project.trim();
+  if (!state.data) {
+    state.loading = true;
+    render();
+  }
+};
+
+app.ontoolresult = (result) => {
+  const sc = (result as { structuredContent?: unknown })?.structuredContent;
+  if (isDashboardData(sc)) {
+    state.data = sc;
+    state.loading = false;
+    state.error = '';
+    render();
+  }
+};
+
+app.onhostcontextchanged = (ctx) => {
+  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  if (!state.manualLocale && ctx?.locale) {
+    const nextLocale = detectLocale(ctx.locale);
+    if (nextLocale !== state.locale) {
+      state.locale = nextLocale;
+      render();
+    }
+  }
+};
+
+async function boot(): Promise<void> {
+  render();
+  await app.connect();
+  const ctx = app.getHostContext();
+  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  if (!state.manualLocale && ctx?.locale) {
+    state.locale = detectLocale(ctx.locale);
+    render();
+  }
+  if (!state.data) {
+    await fetchDashboard();
+  }
+}
+
+void boot();
