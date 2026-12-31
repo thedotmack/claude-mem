@@ -23,6 +23,7 @@ import { useSettings } from './hooks/useSettings';
 import { useSettingsDraft } from './hooks/useSettingsDraft';
 import { PageRejectedError, usePagination } from './hooks/usePagination';
 import { useSessionCatalog } from './hooks/useSessionCatalog';
+import { usePageTitle } from './hooks/usePageTitle';
 import { useTheme } from './hooks/useTheme';
 import { useAppearance } from './hooks/useAppearance';
 import { useFeedDeletes } from './hooks/useFeedItemDelete';
@@ -69,6 +70,17 @@ function scopeForRoute(route: AppRoute, project: string): FeedScope | null {
 
 /** What the settings draft sees while the Wire page is open: a page that is not a settings page. */
 const WIRE_PAGE_AS_MEMORY_ROUTE: ViewRoute = { view: 'timeline', find: null };
+
+/** Each page's name in the browser's tab. A session is named by its own page. */
+const PAGE_TITLES: Record<Exclude<AppRoute['view'], 'session'>, (t: (english: string) => string) => string> = {
+  timeline: t => t('Memory'),
+  sessions: t => t('Sessions'),
+  settings: t => t('Memory settings'),
+  'context-preview': t => t('Saved context preview'),
+  'repo-index': t => t('Repository index'),
+  logs: t => t('Memory logs'),
+  wire: t => t('Wire'),
+};
 
 function navigate(hash: string): void {
   window.location.hash = hash;
@@ -124,6 +136,7 @@ export function App() {
   const disposedRef = useRef(false);
   const [connectionWaitExpired, setConnectionWaitExpired] = useState(false);
   const [route, setRoute] = useState<AppRoute>(() => parseAppRoute(window.location.hash));
+  usePageTitle(route.view === 'session' ? null : PAGE_TITLES[route.view](t));
   const searchQuery = timelineQuery.trim();
   // The Sessions list keeps the last timeline/session scope, so switching back
   // does not reload pages that are still correct.
