@@ -327,7 +327,19 @@ export class ServerV1Routes implements RouteHandler {
         res.status(400).json({ error: 'ValidationError', issues: result.error.issues });
         return;
       }
-      handler(req, res, result.data as T);
+      try {
+        handler(req, res, result.data as T);
+      } catch (error) {
+        const { code, message } = error as { code?: unknown; message?: string };
+        if (code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
+          res.status(404).json({ error: 'NotFound', message: 'Project not found' });
+        } else if (message?.includes('server_session_id must belong')) {
+          // Same answer as ServerV1PostgresRoutes.handleDbError.
+          res.status(403).json({ error: 'Forbidden', message });
+        } else {
+          throw error;
+        }
+      }
     };
   }
 

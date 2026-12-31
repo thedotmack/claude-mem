@@ -497,6 +497,28 @@ describe('server REST API v1 routes', () => {
     expect(body.projects.map((project: any) => project.id)).toEqual([projectA.id]);
   });
 
+  it.each([
+    ['/v1/sessions/start', { projectId: 'missing' }],
+    ['/v1/events', { projectId: 'missing', sourceType: 'api', eventType: 'note', occurredAtEpoch: 1 }],
+    ['/v1/events/batch', [{ projectId: 'missing', sourceType: 'api', eventType: 'note', occurredAtEpoch: 1 }]],
+    ['/v1/memories', { projectId: 'missing', kind: 'manual', type: 'note', title: 'Kept' }],
+    ['/v1/search', { projectId: 'missing', query: 'kept' }],
+    ['/v1/context', { projectId: 'missing' }],
+  ])('answers 404 at %s when the project does not exist', async (route, body) => {
+    const response = await post(route, body);
+    expect(response.status).toBe(404);
+    expect((await response.json()).error).toBe('NotFound');
+  });
+
+  it('answers 403 when the session of an event is not in its project', async () => {
+    const { project } = await (await post('/v1/projects', { name: 'Missing session' })).json();
+    const response = await post('/v1/events', {
+      projectId: project.id, serverSessionId: 'missing', sourceType: 'api', eventType: 'note', occurredAtEpoch: 1,
+    });
+    expect(response.status).toBe(403);
+    expect(db.query('SELECT COUNT(*) AS count FROM agent_events').get()).toEqual({ count: 0 });
+  });
+
   it('rejects mixed-project event batches without partial writes', async () => {
     const projectAResponse = await post('/v1/projects', { name: 'Project A' });
     const projectBResponse = await post('/v1/projects', { name: 'Project B' });
