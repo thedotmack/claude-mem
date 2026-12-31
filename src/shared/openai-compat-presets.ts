@@ -376,6 +376,16 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     reasoningOff: 'effort-none',
   },
   {
+    id: 'builditomi',
+    label: 'BuildItOmi (builditomi.com)',
+    baseUrl: 'https://api.builditomi.com/v1',
+    defaultModel: 'arka-1.3-max',
+    requiresApiKey: true,
+    hint: 'Key from arka.builditomi.com/keys; model ids arka-1.3-max or arka-1.2-max, listed by GET api.builditomi.com/v1/models with the key.',
+    // `reasoning_effort: "none"` turns thinking off on both models.
+    reasoningOff: 'effort-none',
+  },
+  {
     id: 'cheaper-inference',
     label: 'Cheaper Inference',
     baseUrl: 'https://api.cheaperinference.com/v1',
