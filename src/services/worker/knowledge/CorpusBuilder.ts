@@ -36,7 +36,11 @@ export class CorpusBuilder {
     if (filter.types && filter.types.length > 0) searchArgs.obs_type = filter.types.join(',');
     if (filter.concepts && filter.concepts.length > 0) searchArgs.concepts = filter.concepts;
     if (filter.files && filter.files.length > 0) searchArgs.files = filter.files;
-    if (filter.query) searchArgs.query = filter.query;
+    if (filter.query) {
+      searchArgs.query = filter.query;
+      // In date order the limit keeps the newest of a wide pool, whatever the query asks for.
+      searchArgs.orderBy = 'relevance';
+    }
     if (filter.date_start) searchArgs.dateStart = filter.date_start;
     if (filter.date_end) searchArgs.dateEnd = filter.date_end;
     // The stored filter is the whole definition of a corpus; the 90-day window interactive
@@ -78,7 +82,8 @@ export class CorpusBuilder {
       updated_at: now,
       filter,
       stats,
-      ...(searchResult.keywordFallback && { keywordFallback: true }),
+      // In relevance order, 'sqlite' after a search by meaning says that only keywords matched.
+      ...((searchResult.keywordFallback || (searchResult.usedVector && searchResult.strategy === 'sqlite')) && { keywordFallback: true }),
       system_prompt: '',
       session_id: null,
       observations,
