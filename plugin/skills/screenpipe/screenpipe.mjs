@@ -182,8 +182,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const result = await run(process.argv.slice(2));
     if (typeof result === 'string') console.log(result);
     // Screen text is wrapped in <private> so claude-mem's automatic capture
-    // strips it; only a note the user asks to save is stored.
-    else if (process.argv[2] === 'search') console.log(`<private>\n${JSON.stringify(result, null, 2)}\n</private>`);
+    // strips it; only a note the user asks to save is stored. "<" is escaped, which
+    // JSON reads back as the same text, so a </private> on screen cannot end the wrapper.
+    else if (process.argv[2] === 'search') console.log(`<private>\n${JSON.stringify(result, null, 2).replace(/</g, '\\u003c')}\n</private>`);
     else console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(`Screenpipe integration: ${error.message}`);
