@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolvePythonCommand } from '../../src/services/work-view/python.js';
@@ -564,6 +564,44 @@ describe('export_owner_prompts.py', () => {
       });
       expect(result.stderr.toString()).toBe('');
       expect(readFileSync(join(out, 'owner-prompts.md'), 'utf8')).toContain('codex home prompt');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('exports the same prompts after a Codex session is archived', () => {
+    const home = scratchDir('export-owner-archived');
+    try {
+      const live = join(home, '.codex', 'sessions', '2026', '10', '01');
+      const archive = join(home, '.codex', 'archived_sessions');
+      mkdirSync(live, { recursive: true });
+      mkdirSync(archive, { recursive: true });
+      const agentText = 'Implement the repository change with complete verification, then explain the exact outcome and the remaining limitations. '.repeat(3).trim();
+      const message = (secondsAgo: number, role: 'user' | 'assistant', text: string) => ({
+        type: 'response_item', timestamp: new Date(Date.now() - secondsAgo * 1000).toISOString(),
+        payload: { type: 'message', role, id: `${role}-${secondsAgo}`, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+      });
+      const session = (id: string, records: object[]) => writeFileSync(join(live, `rollout-${id}.jsonl`),
+        [{ type: 'session_meta', payload: { id, source: 'cli', cwd: '/repo' } }, ...records].map(record => JSON.stringify(record)).join('\n') + '\n');
+      session('planning', [message(120, 'user', 'plan the release'), message(60, 'assistant', agentText)]);
+      session('working', [message(30, 'user', agentText)]);
+
+      const exported = () => {
+        const out = join(home, 'out');
+        const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], { env: { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: '' } });
+        expect(result.stderr.toString()).toBe('');
+        return ['owner-prompts.md', 'excluded-agent-written-prompts.md'].map(file => readFileSync(join(out, file), 'utf8'));
+      };
+      const before = exported();
+      expect(before[0]).toContain('plan the release');
+      expect(before[0]).not.toContain(agentText);
+      expect(before[1]).toContain(agentText);
+
+      const [from, to] = [join(live, 'rollout-planning.jsonl'), join(archive, 'rollout-planning.jsonl')];
+      renameSync(from, to);
+      expect(exported()).toEqual(before);
+      copyFileSync(to, from); // in both folders: read once
+      expect(exported()).toEqual(before);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
