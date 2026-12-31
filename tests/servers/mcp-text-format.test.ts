@@ -265,6 +265,18 @@ describe('purpose-specific model responses', () => {
     expect(text).not.toContain('\ufffd');
     expect(text).toContain('Response shortened');
   });
+  it('names the argument the worker refused, and why', () => {
+    const issues = [
+      { path: ['ids'], message: 'Array must contain at most 100 element(s)', code: 'too_big' },
+      { path: ['orderBy'], message: 'Invalid enum value', code: 'invalid_enum_value', secret: 'PRIVATE_METADATA' },
+    ];
+    expect(workerFailureText(`Worker API error (400): ${JSON.stringify({ error: 'ValidationError', issues })}`)).toBe(
+      'Worker request failed (HTTP 400).\nInvalid arguments:\nids: Array must contain at most 100 element(s)\norderBy: Invalid enum value');
+    const many = workerFailureText(`Worker API error (400): ${JSON.stringify({ error: 'ValidationError', issues: Array(80).fill({ path: ['x'], message: 'm'.repeat(900) }) })}`);
+    expect(many.split('\n')).toHaveLength(7);
+    expect(many.length).toBeLessThan(2_200);
+    expect(workerFailureText('Worker API error (400): {"error":"ValidationError"}')).toContain('ValidationError');
+  });
   it('relays one bounded line of a plain-text refusal and never an arbitrary body', () => {
     const relayed = workerFailureText(`Worker API error (409): Not saved: Read its current state and retry. ${'x'.repeat(3_000)}`);
     const detail = relayed.split('\n')[1];
