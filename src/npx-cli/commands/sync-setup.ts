@@ -13,7 +13,7 @@ import { clearPortCache, compareVersionsDescending, ensureWorkerRunning, getWork
 import { localWorkspaceRoot } from '../../utils/project-name.js';
 import { restartWorkerToPickUpCloudSync } from '../install/worker-sync-restart.js';
 import { marketplaceDirectory, readPluginVersion } from '../utils/paths.js';
-import { buildSyncConnectionSettings, installSyncCaptureHost, log, noteDeviceCode, openBrowser, runInstallCommand, startInstallerOAuthPairing, waitForInstallerPairing } from './install.js';
+import { buildSyncConnectionSettings, installSyncCaptureHost, keepPreviousAccountRecordsLocal, log, noteDeviceCode, openBrowser, runInstallCommand, startInstallerOAuthPairing, waitForInstallerPairing } from './install.js';
 
 export const CAPTURE_HOSTS = ['claude-code', 'codex-cli', 'gemini-cli', 'cursor', 'opencode', 'antigravity-cli'];
 
@@ -89,7 +89,9 @@ async function approveExistingAccount(expected: string | undefined, configured: 
     if (attested.status === 'refused') throw new Error('Could not save the confirmed personal Cloud Sync plan.');
     return ready.userId;
   }
-  const written = updateSettingsDocument(USER_SETTINGS_PATH, approvedSettings(ready, savedId));
+  const written = updateSettingsDocument(USER_SETTINGS_PATH, approvedSettings(ready, savedId), {}, target => {
+    keepPreviousAccountRecordsLocal(target, ready.userId);
+  });
   if (written.status === 'refused') throw new Error('Device approval succeeded, but the sync connection could not be saved.');
   if (!await restartWorkerToPickUpCloudSync({ log, managedExternally: managed }) || !await syncConfigured()) {
     throw new Error('The local worker has not confirmed this connection. Restart it and rerun sync setup.');
@@ -193,6 +195,7 @@ export async function connectExistingInstallation(expected: string, deps = conne
     const written = updateSettingsDocument(deps.settingsPath, {}, {}, target => {
       assertCompatible(target, true);
       Object.assign(target, approvedSettings(ready, target.CLAUDE_MEM_CLOUD_SYNC_USER_ID));
+      keepPreviousAccountRecordsLocal(target, ready.userId);
     });
     if (written.status === 'refused') throw new Error('Could not save the approved Cloud Sync connection.');
     return current;

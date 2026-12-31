@@ -599,6 +599,27 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(unexpected).toEqual([]);
   });
 
+  it('keeps records from a seat someone left out of the different account they sign in to next', async () => {
+    writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: 'earlier-user' }, null, 2));
+    syncReply = { status: 200, body: { configured: true, hub: { reachable: true } } };
+    const before = Date.now();
+    const install = runInstallCommand({});
+    await waitForStage('waiting-for-choice');
+    pollAnswers.push({ status: 200, body: {
+      status: 'ready', plan: 'teambrain_seat', user_id: 'seat-user', teambrain_url: workerBase,
+      setup_token: 'fixture-only', hub_url: 'https://cmem.ai/api/sync',
+    } });
+    await browserPost('/api/setup/choice', {
+      branch: 'go', memoryBilling: 'existing', openCheckout: true, cloudSyncOffer: 'cloud_sync_monthly',
+    });
+    await waitForCheckout('paid');
+    await browserPost('/api/setup/complete', {});
+    await install;
+    expect(readSettings().CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('seat-user');
+    expect(readSettings().CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID).toBe('');
+    expect(Number(readSettings().CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH)).toBeGreaterThanOrEqual(before);
+  });
+
   it('enables team sharing during ordinary browser setup only when confirmed', async () => {
     syncReply = { status: 200, body: { configured: true, hub: { reachable: true } } };
     confirmAnswer = true;

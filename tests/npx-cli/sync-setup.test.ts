@@ -100,6 +100,21 @@ describe('sync connect', () => {
     expect(screen.mock.calls.flat().join(' ')).toContain('return to your Cloud Sync page');
   });
 
+  it('keeps records made before leaving a seat out of a different account, and only then', async () => {
+    const before = Date.now();
+    const switched = fixture({ CLAUDE_MEM_CLOUD_SYNC_USER_ID: '', CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: other });
+    await connectExistingInstallation(owner, switched);
+    const saved = JSON.parse(readFileSync(switched.settingsPath, 'utf8'));
+    expect(Number(saved.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH)).toBeGreaterThanOrEqual(before);
+    expect(saved.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID).toBe('');
+
+    const returned = fixture({ CLAUDE_MEM_CLOUD_SYNC_USER_ID: '', CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID: owner });
+    await connectExistingInstallation(owner, returned);
+    const same = JSON.parse(readFileSync(returned.settingsPath, 'utf8'));
+    expect(same.CLAUDE_MEM_CLOUD_SYNC_UPLOAD_AFTER_EPOCH).toBeUndefined();
+    expect(same.CLAUDE_MEM_CLOUD_SYNC_PREVIOUS_USER_ID).toBe('');
+  });
+
   it('checks an existing connection without another approval, write or restart', async () => {
     const deps = fixture({ CLAUDE_MEM_CLOUD_SYNC_USER_ID: owner, CLAUDE_MEM_CLOUD_SYNC_TOKEN: ready.setupToken });
     const original = readFileSync(deps.settingsPath, 'utf8');
