@@ -1062,10 +1062,16 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     }
 
     const params = event.params ?? {};
-    const toolInput = toolName === "read" && typeof params.path === "string"
-      && !(typeof params.file_path === "string" && params.file_path.length > 0)
-      ? { ...params, file_path: params.path }
-      : params;
+    let toolInput = params;
+    if (toolName === "read" && typeof params.path === "string"
+      && !(typeof params.file_path === "string" && params.file_path.length > 0)) {
+      toolInput = { ...params, file_path: params.path };
+    } else if (toolName === "apply_patch" && typeof params.input === "string") {
+      // The worker reads the changed files from `patch`. Renamed rather than
+      // copied, so the observer is not sent the patch twice.
+      const { input, ...rest } = params;
+      toolInput = { ...rest, patch: input };
+    }
     workerPostFireAndForget(workerPort, "/api/sessions/observations", {
       contentSessionId,
       tool_name: CAPTURE_TOOL_NAMES.get(toolName) ?? toolName,

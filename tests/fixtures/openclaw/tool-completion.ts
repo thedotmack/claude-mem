@@ -22,7 +22,8 @@ try {
  const operation = kind === 'canonical-read' ? 'read' : kind.split('-')[0];
  writeFileSync(filePath,operation === 'read' ? 'old\n' : 'new\n');
  const tool = operation;
- const params = operation === 'edit' ? {path:filePath,oldText:'old',newText:'new'}
+ const params: any = operation === 'apply_patch' ? {input:`*** Begin Patch\n*** Update File: ${filePath}\n@@\n-old\n+new\n*** End Patch`}
+   : operation === 'edit' ? {path:filePath,oldText:'old',newText:'new'}
    : operation === 'write' ? {path:filePath,content:'new\n'} : {path:filePath,offset:1,limit:3};
  if(kind === 'canonical-read') {params.path=join(cwd,'src/ignored.ts');(params as any).file_path=filePath;}
  const originalParams = JSON.stringify(params);
@@ -65,8 +66,8 @@ try {
   const ingestedInTime=await Promise.race([ingested.then(()=>true),new Promise<boolean>(resolve=>{ingestTimer=setTimeout(()=>resolve(false),5000);})]);
   clearTimeout(ingestTimer); // an uncleared 5 s timer would hold this child open after it passes
   assert.ok(ingestedInTime && captured,'completion hook must reach actual worker ingestion');
-  assert.equal(captured.tool_name,operation[0].toUpperCase()+operation.slice(1));
-  for(const [key,value] of Object.entries(params)) assert.deepEqual(captured.tool_input[key],value);
+  assert.equal(captured.tool_name,operation === 'apply_patch' ? operation : operation[0].toUpperCase()+operation.slice(1));
+  if(operation !== 'apply_patch') for(const [key,value] of Object.entries(params)) assert.deepEqual(captured.tool_input[key],value);
   if(operation === 'read') assert.equal(captured.tool_input.file_path,filePath);
   const toolUses=store.queryToolUses({contentSessionId:captured.contentSessionId});
  assert.equal(toolUses.length,1,'the completed native tool call must reach the durable raw-tool index');
@@ -81,10 +82,11 @@ try {
  const broadcasts:any[]=[];await new GeminiProvider(db,manager).startSession(session,{sseBroadcaster:{broadcast(event:any){broadcasts.push(event)}} as any,broadcastProcessingStatus(){if(manager.getTotalQueueDepth()===0)session.abortController.abort()}});
  const rows:any[]=store.db.query('SELECT id,project,files_read,files_modified FROM observations').all();
  const readExpected=!failed && operation==='read'?[filePath]:[];
- const writeExpected=!failed && ['write','edit'].includes(operation)?[filePath]:[];
+ const writeExpected=!failed && ['write','edit','apply_patch'].includes(operation)?[filePath]:[];
  const lookup=new SessionSearch(store.db).findByFile(relative).observations;
  console.log(JSON.stringify({kind,tool,capturedInput:captured.tool_input,rows,lookupIds:lookup.map(row=>row.id),readExpected,writeExpected}));
  assert.equal(rows.length,1);assert.deepEqual(JSON.parse(rows[0].files_read),readExpected);assert.deepEqual(JSON.parse(rows[0].files_modified),writeExpected);
+ if(operation === 'apply_patch') assert.deepEqual(captured.tool_input,{patch:params.input},'the patch is sent once');
  assert.deepEqual(lookup.map(row=>row.id),failed?[]:[rows[0].id]);
  assert.equal(store.queryToolUses({contentSessionId:captured.contentSessionId})[0].observation_id,rows[0].id,
   'the generated observation must link back to its native tool call');
