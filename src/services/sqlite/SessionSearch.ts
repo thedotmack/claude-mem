@@ -34,7 +34,7 @@ import {
   LATEST_SCHEMA_VERSION,
   SchemaNewerThanBinaryError,
 } from './connection.js';
-import { projectScopeSql, scopedProjects, smallProjectRowIds } from './project-read-keys.js';
+import { projectRowScopeSql, scopedProjects, smallProjectRowIds } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
 import { hydratePageById, pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
@@ -510,12 +510,14 @@ export class SessionSearch {
     }
 
     // An explicit project is a criterion. The viewer's default exclusion only narrows a search.
-    const scope = searchProjectScopeSql(tableAlias, {
-      ...filters,
-      viewerSearch: filters.viewerSearch && (!requireCriterion || conditions.length > 0),
-      // Outside the viewer only observations need it: top of mind writes no summaries or prompts.
-      defaultExclusion: (!requireCriterion || conditions.length > 0) && (filters.viewerSearch === true || (tableAlias === 'o' && excludeTopOfMind)),
-    }, { includeMerged: true });
+    const projects = scopedProjects(filters);
+    const scope = projects.length > 0
+      ? projectRowScopeSql(this.db, tableAlias === 's' ? 'session_summaries' : 'observations', tableAlias, projects)
+      : searchProjectScopeSql(tableAlias, {
+        viewerSearch: filters.viewerSearch && (!requireCriterion || conditions.length > 0),
+        // Outside the viewer only observations need it: top of mind writes no summaries or prompts.
+        defaultExclusion: (!requireCriterion || conditions.length > 0) && (filters.viewerSearch === true || (tableAlias === 'o' && excludeTopOfMind)),
+      }, { includeMerged: true });
     if (scope) {
       conditions.push(scope.sql);
       params.push(...scope.params);
@@ -863,7 +865,7 @@ export class SessionSearch {
     if (!where) return undefined;
     const table = kind === 'summary' ? 'session_summaries' : 'observations';
     const projects = scopedProjects(scoped);
-    const onlyProject = projects.length > 0 && where === projectScopeSql(alias, projects, { includeMerged: true }).sql;
+    const onlyProject = projects.length > 0 && where === projectRowScopeSql(this.db, table, alias, projects).sql;
     if (!onlyProject) return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
 
     // The project and merged-project indexes hold the row id, so a project's ids come from them alone.
