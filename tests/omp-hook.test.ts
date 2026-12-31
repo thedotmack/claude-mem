@@ -550,6 +550,72 @@ describe('OMP Claude Mem hook', () => {
     });
   }
 
+  // What the worker answers to an init, by the prompt it was sent.
+  const privateInit = (requests: CapturedRequest[]): Reply => (
+    String(requests.at(-1)?.body.prompt).startsWith('<private>') ? { body: { skipped: true, reason: 'private' } } : {}
+  );
+  const sentReplies = (requests: CapturedRequest[]): unknown[] => requests
+    .map(request => ({ ...request.body, ...(request.body.payload as object | undefined) }) as Record<string, unknown>)
+    .filter(body => 'last_assistant_message' in body)
+    .map(body => body.last_assistant_message);
+
+  for (const mode of ['worker', 'server'] as const) {
+    for (const ending of ['session_shutdown', 'session_switch', 'session_compact'] as const) {
+      it(`sends the last public reply, not a private one, on ${ending} before the next reply (${mode} mode)`, async () => {
+        if (mode === 'server') {
+          writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+            CLAUDE_MEM_RUNTIME: 'server',
+            CLAUDE_MEM_SERVER_URL: 'https://mem.example.com',
+            CLAUDE_MEM_SERVER_API_KEY: 'cmem_secret_key',
+            CLAUDE_MEM_SERVER_PROJECT_ID: 'proj-123',
+          }));
+        }
+        const requests: CapturedRequest[] = [];
+        installFetchCapture(requests, path => (
+          path === '/v1/sessions/start' ? { status: 201, body: { session: { id: 'srv-1' } } } : privateInit(requests)
+        ));
+        const handlers = registerHook();
+        const cwd = { cwd: '/tmp/omp-cut-short' };
+
+        await handlers.session_start?.();
+        await handlers.before_agent_start?.({ prompt: 'public ask' }, cwd);
+        await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'public reply' }] });
+        await handlers.before_agent_start?.({ prompt: '<private>secret ask</private>' }, cwd);
+        await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'private reply' }] });
+        await handlers.before_agent_start?.({ prompt: 'next ask' }, cwd);
+        await handlers[ending]?.();
+        await drainMicrotasks();
+
+        expect(sentReplies(requests)).toEqual(['public reply']);
+      });
+    }
+  }
+
+  // Compaction can rotate the session id before the turn has its reply.
+  for (const [label, prompt, replies, tools] of [
+    ['withholds the rest of a private turn', '<private>secret ask</private>', [''], 0],
+    ['keeps the reply of a public turn', 'public ask', ['', 'late reply'], 1],
+  ] as const) {
+    it(`${label} that was compacted halfway`, async () => {
+      const requests: CapturedRequest[] = [];
+      installFetchCapture(requests, () => privateInit(requests));
+      const handlers = registerHook();
+      const cwd = { cwd: '/tmp/omp-compacted-halfway' };
+
+      await handlers.session_start?.();
+      await handlers.before_agent_start?.({ prompt }, cwd);
+      await handlers.session_compact?.();
+      await handlers.tool_result?.({ toolName: 'read', content: 'late tool' }, cwd);
+      await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'late reply' }] });
+      await handlers.before_agent_start?.({ prompt: 'next ask' }, cwd);
+      await handlers.session_shutdown?.();
+      await drainMicrotasks();
+
+      expect(sentReplies(requests)).toEqual([...replies]);
+      expect(requests.filter(request => request.path === '/api/sessions/observations')).toHaveLength(tools);
+    });
+  }
+
   it('sends no summary for a session whose only prompt was wholly private', async () => {
     const requests: CapturedRequest[] = [];
     installFetchCapture(requests, path => (path === '/api/sessions/init' ? { body: { skipped: true, reason: 'private' } } : {}));
