@@ -445,6 +445,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_PI_TOOL_HINT_ENABLED: string;
   CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: string;
   CLAUDE_MEM_FOLDER_USE_LOCAL_MD: string;  
+  CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: string;
   CLAUDE_MEM_TRANSCRIPTS_ENABLED: string;  
   CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: string;  
   CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: string;
@@ -864,6 +865,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_PI_TOOL_HINT_ENABLED: 'false',  // opt-in: inject a bounded allowlisted one-shot <claude-mem-tool-hint> block into Pi's next turn after a rejected tool validation error
     CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
     CLAUDE_MEM_FOLDER_USE_LOCAL_MD: 'false',  // When true, writes to CLAUDE.local.md instead of CLAUDE.md
+    CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: 'false',  // Opt-in: keep project root AGENTS.md updated from saved memories; off unless 'true'
     CLAUDE_MEM_TRANSCRIPTS_ENABLED: 'true',
     CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join(homedir(), '.claude-mem', 'transcript-watch.json'),
     CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: 'false',

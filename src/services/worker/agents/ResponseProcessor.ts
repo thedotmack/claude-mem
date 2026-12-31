@@ -26,6 +26,7 @@ import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPushe
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
 import { updateFolderClaudeMdFiles } from '../../../utils/claude-md-utils.js';
+import { syncRootAgentsMd } from '../../memory/agents-md-sync.js';
 import { folderFilesOn } from '../../../shared/folder-context.js';
 import { ACCESS_REQUEST_TYPE } from '../../../shared/access-requests.js';
 import { getWorkerPort } from '../../../shared/worker-utils.js';
@@ -1745,22 +1746,31 @@ async function syncAndBroadcastObservations(
   }
 
   // On for every folder, or for the folders chosen when joining a TeamBrain.
-  if (folderFilesOn(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), context.project)) {
-    const allFilePaths: string[] = [];
-    for (const obs of observations) {
-      allFilePaths.push(...(obs.files_modified || []));
-      allFilePaths.push(...(obs.files_read || []));
-    }
+  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+  const allFilePaths: string[] = [];
+  for (const obs of observations) {
+    allFilePaths.push(...(obs.files_modified || []));
+    allFilePaths.push(...(obs.files_read || []));
+  }
 
-    if (allFilePaths.length > 0) {
-      updateFolderClaudeMdFiles(
-        allFilePaths,
-        context.project,
-        projectRoot
-      ).catch(error => {
-        logger.warn('FOLDER_INDEX', 'CLAUDE.md update failed (non-critical)', { project: context.project }, error as Error);
-      });
-    }
+  if (folderFilesOn(settings, context.project) && allFilePaths.length > 0) {
+    updateFolderClaudeMdFiles(
+      allFilePaths,
+      context.project,
+      projectRoot
+    ).catch(error => {
+      logger.warn('FOLDER_INDEX', 'CLAUDE.md update failed (non-critical)', { project: context.project }, error as Error);
+    });
+  }
+
+  if (handledObservationIds.size > 0) {
+    syncRootAgentsMd({
+      dbManager,
+      project: context.project,
+      projectRoot,
+      filePaths: allFilePaths,
+      settings,
+    });
   }
 }
 
