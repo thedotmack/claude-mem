@@ -247,7 +247,7 @@ const BAR_FACTS = `(() => {
   } finally { opened?.page.close(); await opened?.chrome.close(); opened?.server.stop(true); }
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('the update dialog takes focus when it opens and leaves it alone while a check runs', async () => {
+(chromeExecutablePath ? it : it.skip)('the update dialog keeps focus inside across checks and returns it to More on close', async () => {
   let opened: Awaited<ReturnType<typeof openMemory>> | undefined;
   try {
     opened = await openMemory(MEMORY_PLACE.address, 1440, 900, 'claude-mem-viewer-update-dialog-');
@@ -259,12 +259,25 @@ const BAR_FACTS = `(() => {
     const checked = `new Promise(resolve => { const look = () => document.querySelector('.update-dialog [role="alert"]') ? resolve(true) : setTimeout(look, 30); look(); })`;
     await page.evaluate(checked);
     expect(await page.evaluate(`document.activeElement.className`)).toBe('update-dialog-close');
-    await page.evaluate(`document.querySelector('.update-dialog-links a').focus()`);
+    await key(page, 'Tab', 'Tab', 9, 8); // Shift+Tab wraps to the last button.
+    expect(await page.evaluate(`document.activeElement === document.querySelector('.update-dialog-actions button:last-child')`)).toBe(true);
+    await key(page, 'Tab', 'Tab', 9);
+    expect(await page.evaluate(`document.activeElement.className`)).toBe('update-dialog-close');
+    await key(page, 'Tab', 'Tab', 9);
+    expect(await page.evaluate(`document.activeElement.textContent`)).toBe('Release notes');
     await page.evaluate(`document.querySelector('.update-dialog-actions button').click()`);
     await page.settle();
     await page.evaluate(checked);
     expect(await page.evaluate(`document.activeElement.textContent`)).toBe('Release notes');
+    // Activating Check again disables the focused button while the request runs.
+    await key(page, 'Tab', 'Tab', 9);
+    await key(page, 'Tab', 'Tab', 9);
+    expect(await page.evaluate(`document.activeElement.textContent`)).toBe('Check again');
+    await enter(page);
+    await page.evaluate(checked);
+    expect(await page.evaluate(`document.querySelector('.update-dialog').contains(document.activeElement)`)).toBe(true);
     await key(page, 'Escape', 'Escape', 27);
     expect(await page.evaluate(`document.querySelector('.update-dialog')`)).toBeNull();
+    expect(await page.evaluate(`document.activeElement === document.querySelector('.mem-bar .header-more')`)).toBe(true);
   } finally { opened?.page.close(); await opened?.chrome.close(); opened?.server.stop(true); }
 }, 60_000);
