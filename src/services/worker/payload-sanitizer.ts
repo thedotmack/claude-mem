@@ -1,3 +1,4 @@
+import { OBS_PROMPT_FIELD_MAX_CHARS } from '../../sdk/prompts.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 const LOCKFILES = new Set([
@@ -10,7 +11,7 @@ function isLockfile(path: string): boolean {
 }
 
 function omitDiff(path: string): boolean {
-  return isLockfile(path) || /(?:\.min\.(?:js|css)|\.map|(?:^|[\\/])(?:dist|build)[\\/].*\.js)$/.test(path);
+  return isLockfile(path) || /(?:\.min\.(?:js|css)|\.map)$/.test(path);
 }
 
 function diffPath(header: string): string {
@@ -159,7 +160,7 @@ export function sanitizeObservationFields(
 ): { toolInput: unknown; toolOutput: unknown } {
   let { toolInput, toolOutput } = fields;
   if (options.enabled === false) return { toolInput, toolOutput };
-  const limit = options.truncate === false ? undefined : Math.min(12_000, options.maxOutputChars ?? 12_000);
+  const limit = options.truncate === false ? undefined : (options.maxOutputChars ?? OBS_PROMPT_FIELD_MAX_CHARS);
   const output = decode(toolOutput);
   let view = output;
   if (fields.toolName === 'Read' || fields.toolName === 'Edit') {

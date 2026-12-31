@@ -97,7 +97,7 @@ describe('Codex observation batching', () => {
 
   it.each([
     { sanitize: 'false', cap: 54000 },
-    { sanitize: 'true', cap: 42000 },
+    { sanitize: 'true', cap: 54000 },
   ])('confirms only what fits in a live backlog with sanitization $sanitize', async ({ sanitize, cap }) => {
     const h = harness(8, cap, 4, sanitize);
     const sends: string[] = [];
@@ -111,12 +111,24 @@ describe('Codex observation batching', () => {
     await h.process(h.first());
     expect(sends).toHaveLength(1);
     expect(sends[0]!.length).toBeLessThanOrEqual(cap);
-    expect(sends[0]!.match(/chars from middle/g) ?? []).toHaveLength(sanitize === 'true' ? 3 : 0);
-    expect(sends[0]).toContain('end-of-output');
+    expect(sends[0]!.match(/<elided chars="\d+"/g)).toHaveLength(3);
+    expect(sends[0]).not.toContain('chars from middle');
+    expect(sends[0]!.match(/end-of-output/g)).toHaveLength(3);
     expect(sends[0]).toContain('"toolUseId":"three"');
     expect(sends[0]).not.toContain('"toolUseId":"four"');
     expect(h.buffer.getPendingCount(1)).toBe(1);
     expect(h.first().toolUseId).toBe('four');
+  });
+
+  it('keeps 13,000 characters of queued output while collapsing repeated frames', () => {
+    const h = harness(8, 54000, 0, 'true');
+    const output = 'x'.repeat(13_000);
+    h.enqueue();
+    h.enqueue({ tool_response: output });
+    h.enqueue({ tool_response: '    at app (app.ts:12:4)\n'.repeat(5) });
+    const prompt = h.render(h.first());
+    expect(prompt).toContain(output);
+    expect(prompt).toContain('[... repeated 4 more times]');
   });
 
   it('keeps a queued image in its own turn under load', () => {

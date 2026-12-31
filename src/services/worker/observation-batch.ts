@@ -4,7 +4,7 @@ import { prepareObservationFields } from './field-optimizer.js';
 export function queuedObservationFields(message: PendingMessageWithId, maxChars: number, enabled: boolean) {
   const fields = prepareObservationFields({
     toolName: message.tool_name, toolInput: message.tool_input, toolOutput: message.tool_response,
-  }, maxChars, enabled);
+  }, maxChars, enabled, false);
   return { tool_input: JSON.stringify(fields.toolInput), tool_output: JSON.stringify(fields.toolOutput) };
 }
 

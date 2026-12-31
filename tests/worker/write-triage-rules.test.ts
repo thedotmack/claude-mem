@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import {
   evaluateWriteTriageRule as evaluate,
   hasToolErrorOrFailure,
+  isProtectedMutatingEvent,
+  isProtectedMutatingShellCommand,
   isProtectedMutatingTool,
 } from '../../src/shared/write-triage-rules.js';
 
@@ -146,5 +148,101 @@ describe('consecutive read fingerprint', () => {
     ]) {
       expect(evaluate({ ...git, toolResponse }).action).toBe('keep');
     }
+  });
+});
+
+describe('mutating shell events', () => {
+  it.each([
+    'Bash', 'shell', 'sh', 'zsh', 'exec_command', 'run_command', 'run_shell_command',
+    'Terminal', 'mcp__host__exec_command', 'host.run_command', 'mcp__server.Bash',
+  ])('recognizes %s across ingestion formats', toolName => {
+    const command = 'git add .';
+    for (const input of [command, { command }, { cmd: command }, { CommandLine: command }, { script: command }]) {
+      for (const toolInput of [input, JSON.stringify(input), JSON.stringify(JSON.stringify(input))]) {
+        expect(isProtectedMutatingShellCommand(toolName, toolInput)).toBe(true);
+        expect(isProtectedMutatingEvent(toolName, toolInput)).toBe(true);
+        expect(evaluate({ ...git, toolName, toolInput }, evaluate(read).readFingerprint))
+          .toEqual({ action: 'keep', readFingerprint: null });
+      }
+    }
+  });
+
+  it('skips only clean Git checks in a namespaced shell script', () => {
+    const event = { ...git, toolName: 'mcp__host__shell', toolInput: { script: 'git diff' } };
+    expect(evaluate(event).reason).toBe('clean_git');
+    expect(evaluate({ ...event, toolInput: { script: 'git diff > result' } }).action).toBe('keep');
+  });
+
+  it('does not infer shell operations from unrelated tools or missing commands', () => {
+    for (const toolName of ['Read', 'Grep', 'nonshell', 'bash_history', 'mcp__bash__read']) {
+      expect(isProtectedMutatingEvent(toolName, { command: 'git commit' })).toBe(false);
+    }
+    for (const input of [null, undefined, {}, [], { command: 1 }, { description: 'rm file' }]) {
+      expect(isProtectedMutatingShellCommand('Bash', input)).toBe(false);
+    }
+    expect(isProtectedMutatingEvent('Write', null)).toBe(true);
+  });
+
+  it.each([
+    'git status && git add .', 'git diff||touch a', 'pwd;mkdir dir', 'echo abc|tee -a log',
+    'sh -c "git add ."', 'bash -lc "git status && rm f"', '2>/dev/null git add file',
+    'ls && (git add .)', 'git status && GIT_DIR="repo" git add .', 'GIT_DIR="a repo" git add .',
+    'python -m pip install pkg', 'python3 -m pip uninstall pkg', 'find . -delete',
+    'ls\ngit push', 'git commit -m "x" && git status', 'echo hi>file', 'cat f >> log',
+    'echo hi >|file', 'echo hi &> log', 'echo ok 2>/dev/null > result', 'ls 2>&1 | tee out',
+    'git -C "a repo" -c color.ui=false --no-pager add .', 'git stash', 'git stash pop',
+    'git tag v1', 'git tag -d old', 'git branch feature', 'git branch -D old', 'git branch -m new',
+    'git branch -c copy', 'git config --global user.name test',
+    'git branch -v feature', 'git branch --set-upstream-to=origin/main', 'git branch --unset-upstream',
+    'git worktree add ../other', 'git worktree remove ../old', 'git remote add origin repo', 'git remote set-url origin repo',
+    ...'commit merge rebase cherry-pick reset checkout switch restore revert push pull fetch rm mv apply am init clone clean submodule'.split(' ').map(op => 'git ' + op),
+    ...'rm mv cp mkdir rmdir touch chmod chown ln install truncate dd patch apply_patch'.split(' ').map(op => op + ' file'),
+    'sed -i.bak s/a/b/ f', 'sed --in-place f', 'sed -ni p f', 'sed -Ei s/a/b/ f', 'perl -pi -e s/a/b/ f',
+    'awk -i inplace script file', 'gawk -i inplace script file',
+    'npm i', 'pnpm add pkg', 'yarn remove pkg', 'bun rm pkg', 'pip uninstall pkg', 'pip3 install pkg',
+    'uv pip install pkg', 'cargo update', 'go install pkg', 'brew upgrade', 'apt update', 'apt-get install pkg',
+    'gem publish', 'composer init', 'npm ci', 'npm link', 'npm unlink', 'bun migrate', 'uv sync',
+    ...'build run rm stop start compose push pull'.split(' ').map(op => 'docker ' + op),
+    'gh pr create', 'gh issue edit', 'gh pr merge', 'gh issue close', 'gh issue reopen', 'gh issue comment',
+    'gh release delete', 'gh repo create', 'gh pr ready',
+    ...'INSERT update DELETE ALTER CREATE DROP'.split(' ').map(op => 'sqlite3 db "' + op + ' ...;"'),
+    'prisma migrate dev', 'npx drizzle-kit push',
+    'for f in *.ts; do sed -i s/a/b/ "$f"; done',
+    'if git diff --quiet; then git commit -m x; fi',
+    '{ rm a; }', '! rm a',
+    'grep -rl x | xargs sed -i s/a/b/',
+    'grep -rl0 x | xargs -0 -P 4 rm',
+    'find . -name "*.tmp" -exec rm {} +',
+    'time rm f', 'nohup rm f', 'timeout 5 rm f',
+    'sudo -u root rm f', 'env -i FOO=1 rm f',
+    'Remove-Item tmp.txt', 'Set-Content out.txt "hi"', 'Out-File log.txt',
+    'tar -xf archive.tar', 'unzip bundle.zip', 'rsync -a src/ dst/',
+    'curl -o out.txt https://example.com', 'curl -X POST https://example.com', 'wget https://example.com/a',
+    'yarn', 'composer require pkg/a', 'go get example.com/pkg', 'go mod tidy', 'poetry add pkg',
+    'git update-ref HEAD abc', 'git gc', 'git notes add -m hi',
+    'gh pr checkout 123', 'gh pr review 123 --approve', 'gh api -X POST repos/a/b',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it('protects argv array commands (e.g. Codex shell tool)', () => {
+    expect(isProtectedMutatingShellCommand('shell', { command: ['bash', '-lc', 'git add .'] })).toBe(true);
+    expect(isProtectedMutatingShellCommand('shell', { command: ['rm', '-f', 'tmp.txt'] })).toBe(true);
+    expect(isProtectedMutatingShellCommand('shell', { command: ['git', 'status'] })).toBe(false);
+  });
+
+  it.each([
+    'git status', 'git diff', 'git log', 'git -C repo status', 'git stash list', 'git stash show -p',
+    'git tag 2>/dev/null', 'git branch 2>&1', 'git branch --contains HEAD', 'bash -lc "git status"',
+    'git branch -v', 'git branch -l feature', 'git worktree list', 'git remote -v', 'git remote show origin',
+    'python -m pip list', 'find . -name "*.ts"', 'GIT_DIR="a repo" git status',
+    'git tag', 'git tag -l', 'git tag --list v*', 'git branch', 'git branch -a', 'git branch --show-current',
+    'git config --get user.name', 'git config --global --list', 'git config -l',
+    'ls', 'cat file', 'rg git', 'grep add', 'find .', 'head file', 'tail file', 'wc file', 'pwd',
+    'echo ok 2>/dev/null', 'ls 2>&1', 'ls >/dev/null 2>&1', 'git status && git diff | head',
+    'echo "git commit; rm f > out"', 'sed -n 1p file', 'awk -i lib script', 'npm test', 'docker ps',
+    'gh pr list', 'sqlite3 db "SELECT * FROM items;"',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingEvent('Bash', command)).toBe(false);
   });
 });

@@ -425,6 +425,19 @@ Set these in `settings.json` or the worker environment; the settings API refuses
 
 `openai-logprobs`, and Gemini models other than its decision models, take one request per item, so they read at most 20 sessions and 30 observations per prompt.
 
+### Payload Sanitization and Write-Time Triage
+
+Set these in `settings.json` or the worker environment. The worker keeps the raw tool evidence in `tool_uses`, even when it skips an event. See `triageStats` on `/api/processing-status` for the counts.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_SANITIZE_PAYLOADS` | `true` | Omits large lockfile bodies and diffs for lockfiles, `.min.js`, `.min.css` and `.map` files from the observer's view. Collapses four or more identical lines in a row. Field condensation (#3800) and the 16,000-character limit per field in a batch still apply. |
+| `CLAUDE_MEM_WRITE_TRIAGE_RULES` | `false` | Skips routine navigation before queuing an event, including `Glob`, `LS`, clean `git status` and `git diff` results, and consecutive identical `Read` calls. |
+| `CLAUDE_MEM_WRITE_TRIAGE_MODEL` | `false` | Asks the [Decision Model for Memory Search](#decision-model-for-memory-search) whether each eligible event is worth remembering before the observer starts a batch. Events added to that batch are not scored separately. The provider receives the tool input and output, sanitized by default, and bills you for them. |
+| `CLAUDE_MEM_WRITE_TRIAGE_THRESHOLD` | `0.4` | Minimum score from `0` to `1` to keep an event when `CLAUDE_MEM_WRITE_TRIAGE_MODEL` is `true`. |
+
+Neither check skips errors, write tools or recognized shell commands that make changes, such as `git commit` and `sed -i`. The model also keeps media events without scoring them. If the scorer is unavailable, the worker logs one warning and continues observing without scoring, waiting one minute before probing again on a new event (doubling up to five minutes) until a probe succeeds.
+
 ### My Work Refresh Models
 
 The My Work refresh (goals, grouping, review, naming, focus and story steps) runs on one agent: Claude Code, Codex, Gemini, or the API provider you selected (see `CLAUDE_MEM_WORK_VIEW_AGENT` below for which one). You can choose it in **Settings → Advanced → My Work refresh agent**; select Codex to use your Codex login for refreshes without requiring Claude Code. This setting is separate from the AI provider that generates memory observations. The naming step gives each request card a short title, about 5 to 7 words, that says what the task is, written from the request's review, in place of the first sentence of its ask. By default the light steps (grouping, naming, focus) use a small model and the others a stronger one: `haiku`/`sonnet` on Claude Code, `flash-lite`/`flash` on Gemini, and Codex's CLI default for the careful steps. On Claude Code the refresh runs on your Claude subscription, so set a model here to cap it, for example `haiku`. Each setting puts every step of that agent on one model and is read at the start of every refresh.

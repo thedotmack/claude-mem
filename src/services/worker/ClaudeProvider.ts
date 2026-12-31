@@ -1851,7 +1851,7 @@ export class ClaudeProvider {
             )
           : prepareObservationFields({
               toolName: message.tool_name, toolInput: message.tool_input, toolOutput: message.tool_response,
-            }, fieldMaxChars, sanitize);
+            }, fieldMaxChars, sanitize, false);
 
         // Field compression is itself a provider request. If capture was
         // disabled while it was in flight, do not follow it with the paid
