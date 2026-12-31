@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite';
+import { DEFAULT_PLATFORM_SOURCE } from '../../../shared/platform-source.js';
 
 // Prefer these types as candidates and only let new observations of these types replace older ones.
 export const SUPERSEDE_TYPES = ['decision', 'bugfix', 'feature', 'refactor', 'change'] as const;
@@ -15,4 +16,10 @@ export function hasSupersededByColumn(db: Database): boolean {
     return true;
   }
   return false;
+}
+
+/** The tool whose session recorded a row. Older sessions without one count as the default. */
+export function rowPlatformSourceSql(alias: string): string {
+  return `COALESCE(NULLIF((SELECT src.platform_source FROM sdk_sessions src
+    WHERE src.memory_session_id = ${alias}.memory_session_id), ''), '${DEFAULT_PLATFORM_SOURCE}')`;
 }

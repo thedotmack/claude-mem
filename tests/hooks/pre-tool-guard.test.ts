@@ -1,18 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import express from 'express';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { parse } from 'node:querystring';
 import { getEventHandler } from '../../src/cli/handlers/index.js';
 import { PRE_TOOL_GUARD_MATCHER } from '../../src/shared/pre-tool-guard-hook-selection.js';
 import { shouldDenyFullFileRead } from '../../src/cli/handlers/file-context.js';
 import * as fileContextDedupe from '../../src/cli/handlers/file-context-dedupe.js';
 import { isEditGuardTool } from '../../src/cli/handlers/pre-tool-guard.js';
 import type { NormalizedHookInput } from '../../src/cli/types.js';
+import * as memorySearch from '../../src/cli/handlers/memory-search.js';
 import * as branches from '../../src/services/git/branch-visibility.js';
+import type { PaginationHelper } from '../../src/services/worker/PaginationHelper.js';
+import { DataRoutes } from '../../src/services/worker/http/routes/DataRoutes.js';
 import * as settings from '../../src/shared/hook-settings.js';
 import { resolveDbPath } from '../../src/shared/paths.js';
 import type { SettingsDefaults } from '../../src/shared/SettingsDefaultsManager.js';
+import * as workerUtils from '../../src/shared/worker-utils.js';
+import { createLoopbackRequestMock } from '../worker/http/routes/loopback-request-mock.js';
 
 const skip = { continue: true, suppressOutput: true };
 let cwd: string;
@@ -21,6 +28,29 @@ let config: Partial<SettingsDefaults>;
 let previousDir: string | undefined;
 let restoreSettings: () => void;
 let restoreBranches: () => void;
+const spyOnWorker = () => spyOn(workerUtils, 'workerHttpRequest');
+let worker: ReturnType<typeof spyOnWorker>;
+
+/** The worker's real by-file route, answering from the test database. */
+function serveWorker(): void {
+  const manager = { getSessionStore: () => ({ db }) } as unknown as ConstructorParameters<typeof PaginationHelper>[0];
+  const router = express.Router();
+  new DataRoutes({} as PaginationHelper, manager, {} as any, {} as any, {} as any, Date.now())
+    .setupRoutes(router as express.Application);
+  worker = spyOnWorker().mockImplementation(url => {
+    const req = createLoopbackRequestMock({ method: 'GET' });
+    req.url = url;
+    req.query = parse(url.split('?')[1] ?? '');
+    return new Promise((resolve, reject) => {
+      const res = {
+        statusCode: 200,
+        status(code: number) { this.statusCode = code; return this; },
+        json(body: unknown) { resolve(Response.json(body, { status: this.statusCode })); },
+      };
+      router(req, res as unknown as express.Response, error => reject(error ?? new Error(`No route for ${url}`)));
+    });
+  });
+}
 
 function input(overrides: Partial<NormalizedHookInput> = {}): NormalizedHookInput {
   return { sessionId: 'one', cwd, platform: 'claude-code', toolName: 'Edit', toolInput: { file_path: 'a.ts' }, ...overrides };
@@ -46,6 +76,7 @@ describe('PreToolUse edit guard', () => {
       repoRoot: cwd, branch: 'main', headSha: 'current', hiddenCommitShas: ['hidden'],
     });
     restoreBranches = () => branch.mockRestore();
+    serveWorker();
     db = new Database(resolveDbPath());
     db.exec(`
       CREATE TABLE observations(id INTEGER PRIMARY KEY, project TEXT, merged_into_project TEXT, memory_session_id TEXT,
@@ -59,6 +90,7 @@ describe('PreToolUse edit guard', () => {
   afterEach(() => {
     restoreSettings();
     restoreBranches();
+    worker.mockRestore();
     db.close();
     if (previousDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
     else process.env.CLAUDE_MEM_DATA_DIR = previousDir;
@@ -162,9 +194,16 @@ describe('PreToolUse edit guard', () => {
     db.run('UPDATE observations SET merged_into_project = ? WHERE id = 3', [basename(cwd)]);
     db.run("UPDATE observations SET memory_session_id = 'foreign' WHERE id = 4");
     db.run("UPDATE observations SET commit_sha = 'hidden' WHERE id = 5");
-    expect((await run()).hookSpecificOutput?.additionalContext?.match(/#\d+/g)).toEqual(['#3', '#1']);
-    config.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES = 'true';
-    expect((await run()).hookSpecificOutput?.additionalContext?.match(/#\d+/g)).toEqual(['#4', '#3', '#1']);
+    const head = spyOn(memorySearch, 'preToolBranchQuery')
+      .mockReturnValue(`&headRepo=${encodeURIComponent(cwd)}&headBranch=main&headSha=${'a'.repeat(40)}`);
+    try {
+      expect((await run()).hookSpecificOutput?.additionalContext?.match(/#\d+/g)).toEqual(['#3', '#1']);
+      config.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES = 'true';
+      expect((await run()).hookSpecificOutput?.additionalContext?.match(/#\d+/g)).toEqual(['#4', '#3', '#1']);
+      expect(branches.resolveBranchScope).toHaveBeenCalled();
+    } finally {
+      head.mockRestore();
+    }
   });
 
   it('skips remote, excluded, internal, review, server and expired calls without claiming', async () => {
@@ -182,16 +221,32 @@ describe('PreToolUse edit guard', () => {
     expect((await run()).hookSpecificOutput).toBeDefined();
   });
 
-  it('keeps working without migrating an old database and never creates an absent one', async () => {
+  it('keeps working without migrating an old database', async () => {
     db.run('ALTER TABLE observations DROP COLUMN superseded_by');
     add(1);
-    const result = await run();
-    expect(result.hookSpecificOutput?.additionalContext).toContain('#1');
+    expect((await run()).hookSpecificOutput?.additionalContext).toContain('#1');
     const cols = db.query('PRAGMA table_info(observations)').all() as Array<{ name: string }>;
     expect(cols.some(c => c.name === 'superseded_by')).toBe(false);
-    process.env.CLAUDE_MEM_DATA_DIR = join(cwd, 'absent');
+  });
+
+  it('leaves the branch check to the worker, inside the guard budget', async () => {
+    add(1);
+    const rows = db.query('SELECT * FROM observations').all();
+    worker.mockImplementation(async () => Response.json({ observations: rows, count: 1 }));
+    expect((await run()).hookSpecificOutput?.additionalContext).toContain('#1');
+    expect(branches.resolveBranchScope).not.toHaveBeenCalled();
+    const [url, options] = worker.mock.calls[0]!;
+    expect(url).toStartWith('/api/observations/by-file?guard=true&');
+    expect(options?.timeoutMs).toBeGreaterThan(0);
+    expect(options?.timeoutMs).toBeLessThanOrEqual(300);
+  });
+
+  it('lets the edit through when the worker is down, slow or answers with an error', async () => {
+    add(1);
+    worker.mockImplementation(async () => { throw new Error('connect ECONNREFUSED'); });
     expect(await run()).toEqual(skip);
-    expect(existsSync(resolveDbPath())).toBe(false);
+    worker.mockImplementation(async () => new Response('busy', { status: 503 }));
+    expect(await run()).toEqual(skip);
   });
 
   it('still returns a warning after dedupe claim commits even if the deadline passes right after', async () => {

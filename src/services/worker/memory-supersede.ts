@@ -60,7 +60,7 @@ function warnSupersessionFailure(error: unknown): void {
 
 /** One live, best-effort pass after confirmation. Never scan saved rows for work to resume. */
 export async function supersedeMemories(
-  store: Pick<SessionStore, 'findSupersedeCandidates' | 'markObservationSuperseded'>,
+  store: Pick<SessionStore, 'findSupersedeCandidates' | 'markObservationSuperseded' | 'watchReconfirmations'>,
   batch: FreshBatch,
   settings?: Partial<SettingsDefaults>,
   provider?: Pick<DecisionProvider, 'scoreBinary'> | null,
@@ -93,6 +93,7 @@ export async function supersedeMemories(
         reject(timeout);
       }, timeoutMs);
     });
+    const reconfirmed = store.watchReconfirmations();
     try {
       for (const [index, observation] of batch.observations.entries()) {
         const id = batch.observationIds[index];
@@ -121,12 +122,13 @@ export async function supersedeMemories(
         if (Date.now() >= deadlineAt) throw timeout;
         for (const row of candidates) {
           const score = scores[row.id];
-          if (Number.isFinite(score) && score >= threshold && score <= 1) {
+          if (Number.isFinite(score) && score >= threshold && score <= 1 && !reconfirmed.has(row.id)) {
             if (store.markObservationSuperseded(row.id, id)) changed = true;
           }
         }
       }
     } finally {
+      reconfirmed.stop();
       clearTimeout(timer!);
       if (changed) {
         emitContextInvalidation({ projects: [batch.project] }, 'supersedeMemories', 'removal', { kinds: ['observation'] });

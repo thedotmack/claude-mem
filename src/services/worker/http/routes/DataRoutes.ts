@@ -423,9 +423,12 @@ export class DataRoutes extends BaseRouteHandler {
     const limit = Number.isFinite(parsedLimit) && parsedLimit! > 0 ? parsedLimit : undefined;
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
 
+    // The edit guard asks only for decisions, security records and gotchas.
+    const activeGuardOnly = req.query.guard === 'true';
+
     const db = this.dbManager.getSessionStore().db;
     const lookup = (branchScope: BranchScope | null) =>
-      getObservationsByFilePath(db, candidatePaths, { projects, limit, platformSource, branchScope });
+      getObservationsByFilePath(db, candidatePaths, { projects, limit, platformSource, branchScope, activeGuardOnly });
     let observations = lookup(null);
     // As in search, another browser page must never choose a directory for git.
     const head = isForeignBrowserRead(req) ? null : parseBranchHead(req.query.headRepo, req.query.headBranch, req.query.headSha);

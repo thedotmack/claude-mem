@@ -79,7 +79,6 @@ export function getObservationsByFilePath(
   const join = options?.activeGuardOnly ? 'CROSS JOIN' : 'JOIN';
   const supersededFilter = hasSupersededByColumn(db) ? 'AND o.superseded_by IS NULL' : '';
   const guardClause = options?.activeGuardOnly ? `
-    ${supersededFilter}
     AND (o.type IN ('decision', 'security_alert', 'security_note')
       OR EXISTS (SELECT 1 FROM json_each(${CONCEPT_ARRAY_JSON_SQL})
                  WHERE type = 'text' AND value IN ('gotcha', 'trade-off')))` : '';
@@ -93,6 +92,7 @@ export function getObservationsByFilePath(
       ${join} observations o ON o.id = f.observation_id
       LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
       WHERE f.path IN (${pathPlaceholders})
+      ${supersededFilter}
       ${guardClause}
       ${projectClause}
       ${platformClause}

@@ -24,7 +24,7 @@ import {
 } from '../../types/database.js';
 import type { ObservationSearchResult, SessionSummarySearchResult } from './types.js';
 import { computeObservationContentHash, computeLegacyObservationContentHash, computeObservationDetailsHash, hasStorableTitle, type ObservationDetails } from './observations/store.js';
-import { SUPERSEDE_TYPES } from './observations/supersede.js';
+import { rowPlatformSourceSql, SUPERSEDE_TYPES } from './observations/supersede.js';
 import { parseFileList, parseIndexedFilePaths, replaceObservationFileIndex } from './observations/files.js';
 import { seedReinforcement, reinforceObservation } from '../reinforcement/persist.js';
 import {
@@ -3887,11 +3887,27 @@ export class SessionStore {
     return stmt.all(...params) as SessionObservationRow[];
   }
 
+  /** Rows confirmed again while a supersession score is pending; each open watch collects their ids. */
+  private readonly reconfirmationWatches = new Set<Set<number>>();
+
+  /**
+   * A score describes the rows as they were read. Watch from before that read
+   * until the last write, so a late score cannot hide a memory recorded again
+   * in between. Always stop the watch.
+   */
+  watchReconfirmations(): { has(id: number): boolean; stop(): void } {
+    const ids = new Set<number>();
+    this.reconfirmationWatches.add(ids);
+    return { has: id => ids.has(id), stop: () => { this.reconfirmationWatches.delete(ids); } };
+  }
+
   markObservationSuperseded(olderId: number, newerId: number): boolean {
     if (!(olderId < newerId)) return false;
     // During scoring, deletion can remove the replacement, a later pass can
     // supersede it, and deduplication can widen either row to all branches.
     // Recheck scope, liveness, and main/subagent boundary in the same write.
+    // Automatic context reads one tool's rows by default, so a Codex row that
+    // retired a Claude row would leave Claude with neither.
     return this.db.query(`
       UPDATE observations SET superseded_by = ?
       WHERE id = ? AND superseded_by IS NULL
@@ -3903,6 +3919,7 @@ export class SessionStore {
             AND newer.project COLLATE NOCASE = observations.project
             AND newer.branch IS observations.branch
             AND (${mainAgentRowSql('newer')} = ${mainAgentRowSql('observations')})
+            AND ${rowPlatformSourceSql('newer')} = ${rowPlatformSourceSql('observations')}
         )
     `).run(newerId, olderId, newerId).changes === 1;
   }
@@ -3928,13 +3945,14 @@ export class SessionStore {
         AND substr(o.memory_session_id, 1, 7) <> 'manual-'
         AND o.type NOT IN ('security_alert', 'security_note')
         AND ${agentBoundary}
+        AND ${rowPlatformSourceSql('o')} = (SELECT ${rowPlatformSourceSql('fresh')} FROM observations fresh WHERE fresh.id = ?)
         AND o.superseded_by IS NULL AND o.id <> ? AND o.id < ? AND ${epoch} <= ?
       ORDER BY o.id IN (
         SELECT observation_id FROM observation_files WHERE path IN (SELECT value FROM json_each(?))
       ) DESC, (o.title COLLATE NOCASE IS ?) DESC,
         o.type IN (${SUPERSEDE_TYPES.map(() => '?').join(', ')}) DESC, ${epoch} DESC, o.id DESC
       LIMIT ?
-    `).all(input.project, input.branch || null, input.excludeId, input.maxId, input.maxCreatedAtEpoch,
+    `).all(input.project, input.branch || null, input.excludeId, input.excludeId, input.maxId, input.maxCreatedAtEpoch,
       JSON.stringify(input.filesModified ?? []), input.title ?? '', ...SUPERSEDE_TYPES, input.limit) as ObservationRecord[];
   }
 
@@ -3962,6 +3980,7 @@ export class SessionStore {
   }
 
   private clearSupersededIfSet(id: number): boolean {
+    for (const ids of this.reconfirmationWatches) ids.add(id);
     return this.cachedStatement(
       'UPDATE observations SET superseded_by = NULL WHERE id = ? AND superseded_by IS NOT NULL'
     ).run(id).changes === 1;
@@ -3972,7 +3991,7 @@ export class SessionStore {
       const row = this.db.query('SELECT project, superseded_by FROM observations WHERE id = ?')
         .get(id) as Pick<ObservationRecord, 'project' | 'superseded_by'> | null;
       if (!row) return { found: false, restored: false, project: null };
-      const restored = row.superseded_by != null && this.clearSupersededIfSet(id);
+      const restored = this.clearSupersededIfSet(id);
       return { found: true, restored, project: row.project };
     }).immediate();
   }

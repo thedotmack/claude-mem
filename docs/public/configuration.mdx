@@ -440,11 +440,11 @@ Neither check skips errors, write tools or recognized shell commands that make c
 
 ### Memory Supersession
 
-Off by default. The worker compares each new high-signal observation (`decision`, `bugfix`, `feature`, `refactor` or `change`) with older active observations on the same project and branch. The [decision model](#decision-model-for-memory-search) provider receives the compared observations (with `<private>` tags stripped); remote providers bill you for those calls, while local servers do not. Hand-saved memories, security alerts and security notes are never superseded.
+Off by default. The worker compares each new high-signal observation (`decision`, `bugfix`, `feature`, `refactor` or `change`) with older active observations from the same tool, project and branch. The [decision model](#decision-model-for-memory-search) provider receives the compared observations (with `<private>` tags stripped); remote providers bill you for those calls, while local servers do not. Hand-saved memories, security alerts and security notes are never superseded.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `CLAUDE_MEM_MEMORY_SUPERSEDE` | `false` | `true` compares new observations and marks replaced ones so they stay out of automatic context (explicit search still returns them). Setting this back to `false` stops marking new rows; rows already marked stay hidden until restored. |
+| `CLAUDE_MEM_MEMORY_SUPERSEDE` | `false` | `true` compares new observations and marks replaced ones so they stay out of automatic context: session start, prompt context and the file history shown before a Read. Explicit search and folder `CLAUDE.md` files still list them. Setting this back to `false` stops marking new rows; rows already marked stay hidden until restored. |
 | `CLAUDE_MEM_MEMORY_SUPERSEDE_THRESHOLD` | `0.75` | Minimum score from `0` to `1` for the new observation to replace an older one. |
 | `CLAUDE_MEM_MEMORY_SUPERSEDE_MAX_CANDIDATES` | `5` | Maximum number of older observations to compare with each new one, capped at 20. |
 
@@ -457,7 +457,7 @@ The shipped `hooks.json` registers no PreToolUse hook for `Edit`, `Write` or `Mu
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `CLAUDE_MEM_PRE_TOOL_GUARD` | `false` | `true` looks up active decisions, security alerts and security notes (`decision`, `security_alert`, `security_note`) and observations tagged `gotcha` or `trade-off` for the target files before an edit. |
-| `CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS` | `300` | Time in milliseconds for a read-only lookup in local SQLite, bounded to 50–1,000. The guard never denies an edit, even if the lookup times out. |
+| `CLAUDE_MEM_PRE_TOOL_GUARD_TIMEOUT_MS` | `300` | Time in milliseconds to wait for the worker's answer, bounded to 50–1,000, on top of starting the hook process. The guard never denies an edit: if the worker is stopped or too slow, the edit goes ahead without a reminder. |
 
 ### My Work Refresh Models
 
@@ -981,7 +981,7 @@ These switches are read from the hook's environment only, not from `~/.claude-me
 |----------|------------------------|
 | `CLAUDE_MEM_DISABLE_TOOL_HOOKS` | PreToolUse (`file-context`), PostToolUse (`observation`) and the opt-in Bash result preview return a no-op right away. SessionStart, UserPromptSubmit and Stop keep working. |
 | `CLAUDE_MEM_DISABLE_OBSERVATION` | Only PostToolUse `observation` returns a no-op (tool calls are no longer captured). The opt-in Bash result preview records nothing and keeps working. |
-| `CLAUDE_MEM_DISABLE_FILE_CONTEXT` | Only PreToolUse `file-context` returns a no-op: no file history is injected before `Read`, and the [File Read Gate](/file-read-gate) never blocks a Read. |
+| `CLAUDE_MEM_DISABLE_FILE_CONTEXT` | PreToolUse `file-context` and the opt-in [edit guard](#pre-tool-edit-memory-guard) return a no-op: no file history is injected before `Read`, and the [File Read Gate](/file-read-gate) never blocks a Read. |
 
 Claude Code still launches each hook. The `claude-mem` hook launcher checks these switches before resolving the plugin or starting Bun, so a disabled tool hook does not load the worker bundle. The Codex shell hooks check them before starting Node; the Codex Windows launcher still starts Node, then checks the switch before resolving scripts or starting Bun. These switches do not change the feature settings in `settings.json`.
 

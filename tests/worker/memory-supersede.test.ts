@@ -18,7 +18,10 @@ const batch = {
 
 describe('post-confirmation memory supersession', () => {
   const lookup = mock(() => []);
-  const store = { findSupersedeCandidates: lookup, markObservationSuperseded: mock(() => true) };
+  const store = {
+    findSupersedeCandidates: lookup, markObservationSuperseded: mock(() => true),
+    watchReconfirmations: () => ({ has: () => false, stop: () => {} }),
+  };
   const provider = { scoreBinary: mock(async () => ({})) };
 
   beforeEach(() => {
@@ -97,6 +100,17 @@ describe('memory supersession with SQLite', () => {
     expect(store.getObservationById(weak)?.superseded_by).toBeNull();
     expect(store.getObservationById(otherBranch)?.superseded_by).toBeNull();
     expect(changes).toEqual([expect.objectContaining({ scope: { projects: [batch.project] }, kind: 'removal' })]);
+  });
+
+  it('keeps a decision that was recorded again while its score was pending', async () => {
+    const scoreBinary = mock(async () => {
+      const again = store.storeObservations('memory', batch.project, [{ ...observation, title: 'Cache uses Memcached' }], null);
+      expect(again.observationIds).toEqual([old]);
+      return { [old]: 1, [weak]: 1 };
+    });
+    await supersedeMemories(store, fresh, enabled, { scoreBinary });
+    expect(store.getObservationById(old)?.superseded_by).toBeNull();
+    expect(store.getObservationById(weak)?.superseded_by).toBe(fresh.observationIds[0]);
   });
 
   it('never scores or supersedes manual memories and security observations', async () => {

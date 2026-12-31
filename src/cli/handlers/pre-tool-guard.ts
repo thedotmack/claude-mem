@@ -1,24 +1,21 @@
-import { Database } from 'bun:sqlite';
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { observationsForInjection } from '../../services/context/ManualMemory.js';
-import { resolveBranchScope } from '../../services/git/branch-visibility.js';
 import { selectRuntime } from '../../services/hooks/runtime-selector.js';
-import { getObservationsByFilePath } from '../../services/sqlite/observations/get.js';
 import { epochMs } from '../../shared/epoch-ms.js';
+import { projectsQueryValues } from '../../shared/project-list.js';
+import { normalizePlatformSource } from '../../shared/platform-source.js';
+import { workerHttpRequest } from '../../shared/worker-utils.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { isPreToolGuardEnabled, PRE_TOOL_GUARD_MATCHER } from '../../shared/pre-tool-guard-hook-selection.js';
-import { resolveDbPath } from '../../shared/paths.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import type { ObservationRecord } from '../../types/database.js';
 import { logger } from '../../utils/logger.js';
 import { getProjectContextWithRoot } from '../../utils/project-name.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
-import { withinHookDeadline } from '../hook-deadline.js';
 import type { EventHandler, NormalizedHookInput } from '../types.js';
 import { claimFileContextInjection } from './file-context-dedupe.js';
+import { preToolBranchQuery } from './memory-search.js';
 import { fileHistoryQueryPaths, isReplInnerToolCall, MAX_FILE_CONTEXT_PATHS } from './file-context-input.js';
-import { preToolBranchHead } from './memory-search.js';
 
 const EDIT_GUARD_TOOLS = new RegExp(PRE_TOOL_GUARD_MATCHER);
 const SKIP = { continue: true, suppressOutput: true };
@@ -70,43 +67,40 @@ export const preToolGuardHandler: EventHandler = {
       const budget = Number.isFinite(configured) ? Math.min(1000, Math.max(50, configured)) : 300;
       const deadline = Math.min(started + budget, input.hookDeadlineAt ?? Infinity);
       const targets = editPaths(input);
-      const dbPath = resolveDbPath();
-      if (!targets.size || Date.now() >= deadline || !existsSync(dbPath)) return SKIP;
+      if (!targets.size || Date.now() >= deadline) return SKIP;
 
       const { context, repoRoot } = getProjectContextWithRoot(input.cwd, undefined, deadline);
-      if (!context.allProjects.length || Date.now() >= deadline) return SKIP;
-      const branchScope = await withinHookDeadline(deadline, () =>
-        resolveBranchScope(input.cwd, { head: preToolBranchHead(input.cwd) }));
-      if (branchScope === undefined || Date.now() >= deadline) return SKIP;
-      const db = new Database(dbPath, { readonly: true });
+      if (!context.allProjects.length) return SKIP;
+      const allSources = settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === 'true';
+      const branchQuery = preToolBranchQuery(input.cwd);
       const blocks: string[] = [];
-      try {
-        if (Date.now() >= deadline) return SKIP;
-        db.run(`PRAGMA busy_timeout = ${Math.min(100, budget)}`);
-        db.run('PRAGMA query_only = ON');
-        for (const absolute of targets) {
-          if (Date.now() >= deadline) break;
-          const relative = path.relative(input.cwd, absolute).split(path.sep).join('/');
-          const paths = fileHistoryQueryPaths(absolute, relative);
-          if (repoRoot) {
-            const fromRoot = path.relative(repoRoot, absolute).split(path.sep).join('/');
-            if (fromRoot && fromRoot !== '..' && !fromRoot.startsWith('../') && !path.isAbsolute(fromRoot)) paths.push(fromRoot);
-          }
-          const rows = observationsForInjection(getObservationsByFilePath(db, paths, {
-            projects: context.allProjects,
-            platformSource: settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === 'true' ? undefined : input.platform,
-            branchScope, activeGuardOnly: true, limit: 5,
-          }));
-          if (!rows.length || Date.now() >= deadline) continue;
-          if (!claimFileContextInjection(input.sessionId, 'guard:' + absolute, epochMs(rows[0].created_at_epoch), deadline)) continue;
-          blocks.push([
-            `## Active Memory Guard for ${relative.replace(/[\r\n]/g, ' ')}`,
-            ...rows.map(guardLine),
-            'Check these constraints before editing. Retrieve the listed observations by ID if needed.',
-          ].join('\n'));
+      for (const absolute of targets) {
+        const relative = path.relative(input.cwd, absolute).split(path.sep).join('/');
+        const paths = fileHistoryQueryPaths(absolute, relative);
+        if (repoRoot) {
+          const fromRoot = path.relative(repoRoot, absolute).split(path.sep).join('/');
+          if (fromRoot && fromRoot !== '..' && !fromRoot.startsWith('../') && !path.isAbsolute(fromRoot)) paths.push(fromRoot);
         }
-      } finally {
-        db.close();
+        const query = new URLSearchParams({ guard: 'true', limit: '5' });
+        for (const candidate of paths) query.append('path', candidate);
+        for (const project of projectsQueryValues(context.allProjects)) query.append('projects', project);
+        if (input.platform && !allSources) query.set('platformSource', normalizePlatformSource(input.platform));
+        const timeoutMs = deadline - Date.now();
+        if (timeoutMs <= 0) break;
+        // The worker keeps the branch check's result and cleans up after it. This
+        // process exits at the deadline and could do neither. Never start a worker
+        // from here: an edit does not wait for one.
+        const response = await workerHttpRequest(`/api/observations/by-file?${query}${branchQuery}`, { timeoutMs });
+        if (!response.ok) throw new Error(`Worker answered ${response.status}`);
+        const { observations } = await response.json() as { observations: ObservationRecord[] };
+        const rows = observationsForInjection(observations);
+        if (!rows.length || Date.now() >= deadline) continue;
+        if (!claimFileContextInjection(input.sessionId, 'guard:' + absolute, epochMs(rows[0].created_at_epoch), deadline)) continue;
+        blocks.push([
+          `## Active Memory Guard for ${relative.replace(/[\r\n]/g, ' ')}`,
+          ...rows.map(guardLine),
+          'Check these constraints before editing. Retrieve the listed observations by ID if needed.',
+        ].join('\n'));
       }
       return blocks.length ? {
         hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: blocks.join('\n\n') },

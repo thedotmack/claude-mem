@@ -4,6 +4,7 @@ import { queryObservationsNewest } from '../../src/services/context/ObservationC
 import type { ContextConfig } from '../../src/services/context/types.js';
 import { LATEST_SCHEMA_VERSION, readSchemaWriterStamp } from '../../src/services/sqlite/connection.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
+import { getObservationsByFilePath } from '../../src/services/sqlite/observations/get.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../src/services/worker/FormattingService.js';
@@ -167,6 +168,38 @@ describe('device-local observation replacements', () => {
       project: 'project', excludeId: mainLatest, maxId: mainLatest, maxCreatedAtEpoch: Date.now() + 1000, isSubagent: false, limit: 10,
     }))).not.toContain(sub2);
     expect(store.markObservationSuperseded(sub2, mainLatest)).toBe(false);
+  });
+
+  it('never lets one tool retire a memory of another, in selection or the final write', () => {
+    const { store, add } = fixture();
+    const claude = add('Claude decision');
+    const sid = store.createSDKSession('codex-content', 'project', 'prompt', undefined, 'codex');
+    store.ensureMemorySessionIdRegistered(sid, 'codex-memory');
+    const addCodex = (title: string) => store.storeObservation('codex-memory', 'project', {
+      type: 'decision', title, subtitle: null, narrative: null, facts: [], concepts: [], files_read: [], files_modified: [],
+    }).id;
+    const codexOld = addCodex('Codex decision');
+    const codexNew = addCodex('Newer Codex decision');
+    expect(ids(store.findSupersedeCandidates({
+      project: 'project', excludeId: codexNew, maxId: codexNew, maxCreatedAtEpoch: Date.now() + 1000, limit: 10,
+    }))).toEqual([codexOld]);
+    expect(store.markObservationSuperseded(claude, codexNew)).toBe(false);
+    expect(store.markObservationSuperseded(codexOld, codexNew)).toBe(true);
+    // A session saved before sources were recorded counts as Claude's.
+    store.db.run("UPDATE sdk_sessions SET platform_source = '' WHERE memory_session_id = 'memory'");
+    expect(store.markObservationSuperseded(claude, add('Newer Claude decision'))).toBe(true);
+  });
+
+  it('leaves replaced memories out of the history shown before a Read', () => {
+    const { store } = fixture();
+    const save = (title: string) => store.storeObservation('memory', 'project', {
+      type: 'decision', title, subtitle: null, narrative: null, facts: [], concepts: [], files_read: ['src/a.ts'], files_modified: [],
+    }).id;
+    const old = save('Old rule');
+    const current = save('Current rule');
+    expect(ids(getObservationsByFilePath(store.db, 'src/a.ts')).sort()).toEqual([old, current]);
+    expect(store.markObservationSuperseded(old, current)).toBe(true);
+    expect(ids(getObservationsByFilePath(store.db, 'src/a.ts'))).toEqual([current]);
   });
 
   it('protects manual memories and security observations during selection and the final write', () => {
