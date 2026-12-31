@@ -106,7 +106,8 @@ function extractAttachmentLabels(content: string): string[] | undefined {
   return labels.length > 0 ? labels : undefined;
 }
 
-export const SKIP_SUMMARY_TAG = /<skip_summary(?:\s+reason\s*=\s*(?:"([^"]*)"|'([^']*)'))?\s*\/>/i;
+/** Self-closing or written as a pair; a pair may hold plain text but no other tag. */
+export const SKIP_SUMMARY_TAG = /<skip_summary(?:\s+reason\s*=\s*(?:"([^"]*)"|'([^']*)'))?\s*(?:\/>|>[^<]*<\/skip_summary\s*>)/i;
 
 /**
  * Hide markup inside CDATA sections and comments without changing offsets into
@@ -218,7 +219,8 @@ export function parseAgentXml(
   const firstRoot = ROOT_OPEN_TAG.exec(markup);
   const skipMatch = SKIP_SUMMARY_TAG.exec(markup);
   if (skipMatch && (!firstRoot || skipMatch.index < firstRoot.index)) {
-    const originalSkip = SKIP_SUMMARY_TAG.exec(raw.slice(skipMatch.index, skipMatch.index + skipMatch[0].length))!;
+    // A literal inside a pair hides its brackets only in the masked view.
+    const originalSkip = SKIP_SUMMARY_TAG.exec(raw.slice(skipMatch.index, skipMatch.index + skipMatch[0].length)) ?? skipMatch;
     const reason = originalSkip[1] ?? originalSkip[2];
     return {
       valid: true,
