@@ -257,6 +257,14 @@ describe('mutating shell events', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 
+  it.each([
+    ['npx --yes prisma migrate dev', true], ['npx -p prisma prisma migrate deploy', true], ['bunx --bun drizzle-kit push', true],
+    ['docker exec web npm install left-pad', true], ['docker exec -it -e CI=1 web sh -c "rm -rf dist"', true],
+    ['npx --yes cowsay hi', false], ['npx -y prisma validate', false], ['docker exec -it web ls /app', false], ['docker exec', false],
+  ])('looks past the options of npx and docker exec: %s', (command, expected) => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(expected);
+  });
+
   it('protects argv array commands (e.g. Codex shell tool)', () => {
     expect(isProtectedMutatingShellCommand('execute_pwsh', { command: 'Remove-Item old.txt' })).toBe(true);
     expect(isProtectedMutatingShellCommand('shell', { command: ['bash', '-lc', 'git add .'] })).toBe(true);
