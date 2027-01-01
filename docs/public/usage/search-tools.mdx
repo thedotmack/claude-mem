@@ -289,7 +289,7 @@ query='"Cart Totals.ts" rounding'  # quote a file name that contains spaces
 query="security NOT deprecated"  # all three words, "not" included: there are no operators
 ```
 
-Your own prompts are matched as one piece of text instead: the whole query must appear in the prompt as written, so `query="database migration"` misses a prompt that says "migration of the database". Keep prompt searches short.
+Your own prompts follow the same rule: every word must appear, in any order, so `query="database migration"` also finds a prompt that says "migration of the database". Words always match inside longer words in a prompt, so `query="migrat"` finds "migration" there too.
 
 The [hosted server runtime](/hosted-server) searches observations with PostgreSQL full-text search, which has its own rules: words match by their English stem, `OR` combines alternatives, quotes require a phrase, a leading `-` excludes a word, and there is no matching inside longer words.
 
