@@ -158,6 +158,23 @@ export function displayTime(value: string): string {
   })
 }
 
+/** A month's label as the model writes it (live/to-work-model.ts periodLabel): its first day, its last, and a year that is not the run's. */
+const PERIOD_LABEL = new RegExp(`^(From |(\\d+) days to )?(${MONTHS.join('|')}) (\\d{1,2})(?:, (\\d{4}))?(?: – (${MONTHS.join('|')}) (\\d{1,2})(?:, (\\d{4}))?)?$`)
+
+/** A month's label in the reader's words: "Sep 18 – Oct 18" reads "18 sept. – 18 oct." in French. English stays as written. */
+export function periodWords(label: string): string {
+  const locale = getLocale()
+  const parts = PERIOD_LABEL.exec(label)
+  if (locale === 'en' || !parts) return displayTime(label)
+  const [, lead, days, startMonth, startDay, startYear, endMonth, endDay, endYear] = parts
+  const words = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', ...(startYear || endYear ? { year: 'numeric' } : {}) })
+  const dayOf = (month: string, day: string, year: string | undefined) => new Date(Number(year ?? WORDS_YEAR), MONTHS.indexOf(month), Number(day))
+  const start = dayOf(startMonth, startDay, startYear ?? endYear)
+  if (endMonth) return words.formatRange(start, dayOf(endMonth, endDay, endYear))
+  const date = words.format(start)
+  return !lead ? date : days ? interpolate(t('{days} days to {date}'), { days, date }) : interpolate(t('From {date}'), { date })
+}
+
 /**
  * A recorded time for a sentence, in the reader's words: from its ISO instant when the model carries one (`form`: the
  * clock with the day on another day, clockTime; or the clock today and the day before, clockTimeOrDay), else from the

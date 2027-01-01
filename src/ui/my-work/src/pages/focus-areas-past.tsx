@@ -12,7 +12,7 @@ import type { Translate } from '@/components/bits'
 import { ErrorDetails } from '@/components/error-details'
 import { Quotes } from '@/components/focus-header'
 import { QuietLink, SortSelect } from '@/components/page-controls'
-import { clockDay } from '@/lib/display-time'
+import { clockDay, periodWords } from '@/lib/display-time'
 import { interpolate, t, useI18n } from '@/lib/i18n'
 import { placeLinkPress, useFocusHref, usePageHref } from '@/lib/place-link'
 import { READING_MEASURE } from '@/lib/reading-measure'
@@ -61,7 +61,7 @@ function CurrentMonthRow({ period, topArea }: { period: CurrentPeriod; topArea: 
   const href = usePageHref('focus')
   return (
     <a href={href} data-slot="month-row" data-current-month="" onClick={placeLinkPress(() => useStore.getState().goToPage('focus'))} className={ROW_CLASS_NAME}>
-      <RowParts mark={<CalendarDaysIcon />} markClassName="bg-place-active text-place-active-foreground" title={period.label}
+      <RowParts mark={<CalendarDaysIcon />} markClassName="bg-place-active text-place-active-foreground" title={periodWords(period.label)}
         meta={topArea ? <>{t('Current period')}<span aria-hidden="true" className="px-1.5">·</span>{topArea.name}</> : t('Current period')}
         end={<><PromptCount count={period.promptCount} /><ChevronRightIcon aria-hidden="true" className="size-4.5" /></>} />
     </a>
@@ -119,7 +119,7 @@ function PastMonthRow({ period }: { period: PastPeriod }) {
     <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger asChild>
         <Button variant="bare" data-slot="month-row" className={cn('group/month', ROW_CLASS_NAME)}>
-          <RowParts mark={<CalendarDaysIcon />} title={period.label} meta={<span data-slot="month-top-ask">{top?.title ?? t('No asks saved this month')}</span>}
+          <RowParts mark={<CalendarDaysIcon />} title={periodWords(period.label)} meta={<span data-slot="month-top-ask">{top?.title ?? t('No asks saved this month')}</span>}
             end={<><PromptCount count={period.promptCount} /><ChevronRightIcon aria-hidden="true" className="size-4.5 motion-safe:transition-transform group-data-[state=open]/month:rotate-90" /></>} />
         </Button>
       </CollapsibleTrigger>

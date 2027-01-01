@@ -1181,6 +1181,8 @@ export const myworkJa: Record<string, string> = {
   '{count} unstarted asks': '未着手の依頼{count}件',
   'Monthly history': '月別の履歴',
   'Current period': '現在の期間',
+  'From {date}': '{date}から',
+  '{days} days to {date}': '{date}までの{days}日間',
   'The saved release history and the work still open.': '保存済みのリリース履歴と、未完了の作業です。',
   'From the saved recap': '保存済みのまとめから',
   'Latest entries': '最新の項目',

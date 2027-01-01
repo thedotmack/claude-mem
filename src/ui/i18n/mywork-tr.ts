@@ -1193,6 +1193,8 @@ export const myworkTr: Record<string, string> = {
   "{count} unstarted asks": "{count} başlanmamış istek",
   "Monthly history": "Aylık geçmiş",
   "Current period": "Güncel dönem",
+  'From {date}': '{date} tarihinden itibaren',
+  '{days} days to {date}': '{date} tarihine kadar {days} gün',
   "The saved release history and the work still open.": "Kaydedilen sürüm geçmişi ve hâlâ açık olan işler.",
   "From the saved recap": "Kaydedilen özetten",
   "Latest entries": "Son kayıtlar",

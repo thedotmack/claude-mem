@@ -1135,6 +1135,11 @@ it.skipIf(!chromeExecutablePath)('Past focus: the months newest first, then busi
     const monthRow = (label: string) => `[...document.querySelectorAll("[data-slot=month-row]")].find((row) => row.querySelector("[data-slot=row-title]").textContent === ${JSON.stringify(label)})`;
     // Newest first: the current run, then the saved months as the worker sends them. Only the months saved show.
     expect(await page!.evaluate(titles)).toEqual([SAMPLE_CURRENT_PERIOD.label, ...SAMPLE_PAST_PERIODS.map((period) => period.label)]);
+    // In French the months' days are French too, not the mapper's English ones.
+    await page!.evaluate('window.setLocale("fr")');
+    await waitFor(`${titles}[0] === "18 sept. – 18 oct."`, 'the months in French');
+    await page!.evaluate('window.setLocale("en")');
+    await waitFor(`${titles}[0] === ${JSON.stringify(SAMPLE_CURRENT_PERIOD.label)}`, 'the months in English again');
     const [newestSaved] = SAMPLE_PAST_PERIODS;
     const opened = newestSaved.label;
     await page!.evaluate(`${monthRow(opened)}.click()`);

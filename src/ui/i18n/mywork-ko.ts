@@ -1192,6 +1192,8 @@ export const myworkKo: Record<string, string> = {
   "{count} unstarted asks": "시작하지 않은 요청 {count}개",
   "Monthly history": "월별 기록",
   "Current period": "현재 기간",
+  'From {date}': '{date}부터',
+  '{days} days to {date}': '{date}까지 {days}일',
   "The saved release history and the work still open.": "저장된 릴리스 기록과 아직 열려 있는 작업입니다.",
   "From the saved recap": "저장된 요약에서",
   "Latest entries": "최근 항목",

@@ -1212,6 +1212,8 @@ export const myworkRu: Record<string, string> = {
   "{count} unstarted asks": "Не начатых просьб: {count}",
   "Monthly history": "История по месяцам",
   "Current period": "Текущий период",
+  'From {date}': 'С {date}',
+  '{days} days to {date}': 'Дней: {days}, по {date}',
   "The saved release history and the work still open.": "Сохранённая история выпусков и работа, которая ещё открыта.",
   "From the saved recap": "Из сохранённой сводки",
   "Latest entries": "Последние записи",
