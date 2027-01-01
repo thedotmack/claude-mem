@@ -134,6 +134,7 @@ const SAMPLES: Record<string, Sample[]> = {
   typeform_token: [{ text: 'tf' + 'p_' + rep('t', 59) }],
   jfrog_token: [{ text: 'AK' + 'Cp' + rep('J', 69) }],
   mailchimp_key: [{ text: rep('a', 32) + '-u' + 's12' }],
+  chat_webhook: [{ text: 'https://hooks.zapier.com/hooks/catch/1234567/abc12de/', secret: 'abc12de' }, { text: 'https://open.feishu.cn/open-apis/bot/v2/hook/' + rep('f', 36), secret: rep('f', 36) }],
   slack_webhook: [{ text: 'https://hooks.slack.com/services/T0000000/B0000000/' + rep('K', 24), secret: rep('K', 24) }],
   discord_webhook: [{ text: 'https://discord.com/api/webhooks/12345678901234567/' + rep('C', 60), secret: rep('C', 60) }],
   claude_mem_key: [{ text: 'cmem_' + rep('M', 32) }, { text: 'cm_pro_' + rep('m', 16) }],

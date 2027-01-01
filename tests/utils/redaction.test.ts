@@ -2381,6 +2381,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'jfrog_token', input: 'AK' + 'Cp' + 'J'.repeat(69) },
     { name: 'mailchimp_key', input: 'a'.repeat(32) + '-u' + 's12' },
     { name: 'slack_webhook', input: 'https://HOOKS.SLACK.COM/services/T12345678/B12345678/' + 'a'.repeat(24) },
+    { name: 'chat_webhook', input: 'https://hooks.zapier.com/hooks/catch/1234567/abc12de/' },
     { name: 'discord_webhook', input: 'https://PTB.DISCORDAPP.COM/api/webhooks/123456789012345678/' + 'a'.repeat(64) },
     { name: 'claude_mem_key', input: 'cmem_' + 'a'.repeat(32) + ' cm_pro_' + 'b'.repeat(12) },
     { name: 'generic_password', input: 'DB_PASSWORD=supersecret99 MYSQL_PWD=othersecret99', generic: true },
