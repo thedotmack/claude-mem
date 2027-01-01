@@ -250,15 +250,15 @@ export function buildGbrainObservationWrite(
   if (subtitle && subtitle !== title) lines.push(subtitle, '');
   const narrative = record.observation.narrative?.trim();
   if (narrative) lines.push(narrative, '');
-  const facts = record.observation.facts.map(fact => oneLine(fact)).filter(Boolean);
+  const facts = record.observation.facts.map(fact => oneLine(fact, Infinity)).filter(Boolean);
   if (facts.length > 0) {
     lines.push('## Facts', '');
     for (const fact of facts) lines.push(`- ${fact}`);
     lines.push('');
   }
-  const filesRead = record.observation.files_read.map(file => oneLine(file, 200)).filter(Boolean);
+  const filesRead = record.observation.files_read.map(file => oneLine(file, Infinity)).filter(Boolean);
   if (filesRead.length > 0) lines.push(`Files read: ${filesRead.join(', ')}`, '');
-  const filesModified = record.observation.files_modified.map(file => oneLine(file, 200)).filter(Boolean);
+  const filesModified = record.observation.files_modified.map(file => oneLine(file, Infinity)).filter(Boolean);
   if (filesModified.length > 0) lines.push(`Files modified: ${filesModified.join(', ')}`, '');
   const concepts = record.observation.concepts.map(concept => oneLine(concept, 80)).filter(Boolean);
   if (concepts.length > 0) lines.push(`Concepts: ${concepts.join(', ')}`, '');

@@ -142,6 +142,17 @@ describe('gbrain page mapping', () => {
     expect(page.reason).toBe('claude-mem observation 42');
   });
 
+  it('writes long facts and file paths whole', () => {
+    const fact = `The cutover order is ${'drain the queue, then '.repeat(25)}flip DNS last.`;
+    const file = `services/${'deeply/nested/'.repeat(20)}handler.ts`;
+    const write = buildGbrainObservationWrite(record({
+      observation: { ...observation, facts: [fact], files_read: [file], files_modified: [file] },
+    }), 'source-a', 'claude-mem');
+    expect(write.markdown).toContain(`- ${fact}\n`);
+    expect(write.markdown).toContain(`Files read: ${file}\n`);
+    expect(write.markdown).toContain(`Files modified: ${file}\n`);
+  });
+
   it('keeps the same slug and request id across repeats', () => {
     const first = buildGbrainObservationWrite(record(), 'source-a', 'claude-mem');
     const second = buildGbrainObservationWrite(record(), 'source-a', 'claude-mem');
