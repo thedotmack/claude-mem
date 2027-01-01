@@ -207,6 +207,7 @@ export const viewerPtBr: Record<string, string> = {
   'Project': 'Projeto',
   'Projects': 'Projetos',
   '{count} of {total} projects match': '{count} de {total} projetos correspondem à busca',
+  '{count} project': '{count} projeto',
   '{count} projects': '{count} projetos',
   'Earlier times': 'Ocorrências anteriores',
   '{count} times in a row': '{count} vezes seguidas',

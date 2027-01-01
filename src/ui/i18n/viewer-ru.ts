@@ -208,6 +208,7 @@ export const viewerRu: Record<string, string> = {
   'Project': 'Проект',
   'Projects': 'Проекты',
   '{count} of {total} projects match': 'Совпало проектов: {count} из {total}',
+  '{count} project': 'Проектов: {count}',
   '{count} projects': 'Проектов: {count}',
   'Earlier times': 'Предыдущие разы',
   '{count} times in a row': 'Повторов подряд: {count}',

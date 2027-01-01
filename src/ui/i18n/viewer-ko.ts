@@ -207,6 +207,7 @@ export const viewerKo: Record<string, string> = {
   'Project': '프로젝트',
   'Projects': '프로젝트 목록',
   '{count} of {total} projects match': '프로젝트 {total}개 중 {count}개 일치',
+  '{count} project': '프로젝트 {count}개',
   '{count} projects': '프로젝트 {count}개',
   'Earlier times': '이전 입력',
   '{count} times in a row': '{count}번 연속',
