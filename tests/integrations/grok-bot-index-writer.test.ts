@@ -209,6 +209,26 @@ describe('formatIndexFactLines', () => {
     expect(lines[1]).toContain('Grew the inject allowlist');
   });
 
+  it('says which day an older observation is from, in local days', () => {
+    const zone = process.env.TZ;
+    try {
+      process.env.TZ = 'America/Los_Angeles';
+      // 6:30 PM on September 16 in Los Angeles; already September 17 in UTC.
+      const lines = formatIndexFactLines(
+        [
+          obs(3, 'Written this evening', Date.parse('2026-09-17T01:10:00Z')),
+          obs(2, 'Written in August', Date.parse('2026-08-20T21:03:00Z')),
+        ],
+        { primaryProject: 'p', now: new Date('2026-09-17T01:30:00Z') },
+      );
+      expect(lines.map(line => HOST_MEMORY_FACT_LINE.exec(line)![1])).toEqual(['2026-09-16', '2026-09-16', '2026-09-16']);
+      expect(lines[1]).toContain('3 «6:10p ');
+      expect(lines[2]).toContain('2 «2026-08-20 2:03p ');
+    } finally {
+      if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+    }
+  });
+
   it('pins an optional standing line above the header as a host fact', () => {
     const rows = [obs(17401, 'Grew the inject allowlist', Date.parse('2026-09-16T14:03:00Z'))];
     const standing = 'Before ending a turn,   run the\n self-save skill.';
