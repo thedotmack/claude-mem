@@ -47,6 +47,13 @@ describe('server Claude provider reads the worker observer settings', () => {
     expect(thinkingOf(await instantiateServerGenerationProvider('claude'))).toEqual({ type: 'enabled', budgetTokens: 2048 });
   });
 
+  it('uses CLAUDE_MEM_ANTHROPIC_API_KEY when ANTHROPIC_API_KEY is empty, as Docker Compose sets it', async () => {
+    process.env.ANTHROPIC_API_KEY = '';
+    process.env.CLAUDE_MEM_ANTHROPIC_API_KEY = 'sk-fake-2';
+    const provider = await instantiateServerGenerationProvider('claude');
+    expect((provider as unknown as { apiKey: string } | null)?.apiKey).toBe('sk-fake-2');
+  });
+
   it('reads the gateway from CLAUDE_MEM_ANTHROPIC_BASE_URL, never from an inherited ANTHROPIC_BASE_URL', async () => {
     const urlOf = (p: unknown) => (p as { messagesUrl: string }).messagesUrl;
     process.env.ANTHROPIC_BASE_URL = 'https://claude-code-gateway.example.com';
