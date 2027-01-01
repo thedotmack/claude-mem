@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { logger } from '../../utils/logger.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 
 // Enrich the local review screen only. Never write paths or conversation IDs
 // into synced rules, the Markdown prompt, or model input. Use already bounded
@@ -22,19 +23,20 @@ export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir,
   const sessions = new Map(records.sessions.map(session => [session.id, session]));
   const excluded = new Map();
   if (excludedPromptIds?.size) for (const prompt of unfilteredPrompts) {
-    const key = minute(prompt.created_at_epoch);
+    const key = minute(epochMs(prompt.created_at_epoch));
     if (!wanted.has(key) || !excludedPromptIds.has(prompt.id)) continue;
     if (!excluded.has(key)) excluded.set(key, []);
     excluded.get(key).push({ session: sessions.get(prompt.session_db_id), words: normalize(prompt.prompt_text ?? '') });
   }
   const byMinute = new Map();
   for (const prompt of records.prompts) {
-    const key = minute(prompt.created_at_epoch);
+    const epoch = epochMs(prompt.created_at_epoch);
+    const key = minute(epoch);
     if (!wanted.has(key) || excludedPromptIds?.has(prompt.id) || !prompt.prompt_text) continue;
     const session = sessions.get(prompt.session_db_id);
     if (!session?.content_session_id) continue;
     if (!byMinute.has(key)) byMinute.set(key, []);
-    byMinute.get(key).push({ prompt, session, words: normalize(prompt.prompt_text) });
+    byMinute.get(key).push({ prompt, session, words: normalize(prompt.prompt_text), epoch });
   }
   for (const rule of rules) for (const quote of rule.quotes) {
     const epoch = Date.parse(quote.at ?? '');
@@ -45,7 +47,7 @@ export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir,
       inScope(session.project || session.storedProject) && prompt.includes(words));
     // Rows written to My Rules retain minutes, original reviews can have ms.
     // Do not guess a folder from a project name, nearby timestamp or model text.
-    const exact = candidates.filter(item => item.prompt.created_at_epoch === epoch);
+    const exact = candidates.filter(item => item.epoch === epoch);
     const matches = epoch % 60_000 === 0 ? candidates : exact;
     if (matches.length > 1) continue;
     if (ledgerDir && Number.isFinite(epoch)) {
