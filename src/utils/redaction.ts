@@ -228,7 +228,7 @@ const PREFILTER_RESEND = /re_[1-9A-HJ-NP-Za-km-z]{8}_/;
 const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   cookie_header: (t) => PREFILTER_COOKIE.test(t),
   curl_cookie: (t) => PREFILTER_CURL_COOKIE.test(t),
-  url_credentials: (t) => t.includes('://') && t.includes('@'),
+  url_credentials: (t) => t.includes('/') && t.includes('@'),
   aws_access_key: (t) => t.includes('AKIA') || t.includes('ASIA'),
   aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
   aws_bedrock_key: (t) => t.includes('ABSK') || t.includes('bedrock-api-key-'),
@@ -373,9 +373,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // password, as URL parsers read it: the last `@` before the host's end starts
   // the host. A `<` start keeps an earlier marker and a `$`/`{`
   // start keeps a `${DB_PASS}` placeholder from being taken for a secret.
+  // PHP writes JSON with its slashes escaped (`postgres:\/\/app:…`).
   // First in the list, so the whole password goes before a vendor pattern can
   // split it with its marker and leave the rest of it behind.
-  { name: 'url_credentials', regex: /(?<=\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@'"<>]*:)(?![${<])(?:[^\s\/@'"<>]+(?:@[^\s\/@?#\\'"<>]*)*|(?:@[^\s\/@?#\\'"<>]*)+)(?=@)/gi },
+  { name: 'url_credentials', regex: /(?<=\b[a-z][a-z0-9+.-]*:(?:\\{0,3}\/){2}[^\s:\/@'"<>]*:)(?![${<])(?:[^\s\/@'"<>]+(?:@[^\s\/@?#\\'"<>]*)*|(?:@[^\s\/@?#\\'"<>]*)+)(?=@)/gi },
   // `AKIA` is a long-term access key ID; `ASIA` is the temporary one that STS,
   // SSO and instance roles hand out (`aws sts assume-role`, `aws configure
   // export-credentials`), printed next to its secret and session token.
@@ -1645,13 +1646,18 @@ function privateKeySpans(text: string, found: SecretSpan[]): void {
   }
 }
 
+/** The "://" of a URL, also as PHP's JSON writes it (":\/\/"). */
+const URL_SEPARATOR = /:(?:\\{0,3}\/){2}/g;
+
 /** PASSWORD: scheme://[user]:password@, found from each "://" (a scheme is a letter, then letters, digits, + . -). */
 function urlPasswordSpans(text: string, found: SecretSpan[]): void {
   let searchFrom = 0;
   for (;;) {
-    const separator = text.indexOf('://', searchFrom);
-    if (separator < 0) return;
-    const authorityStart = separator + 3;
+    URL_SEPARATOR.lastIndex = searchFrom;
+    const separatorMatch = URL_SEPARATOR.exec(text);
+    if (!separatorMatch) return;
+    const separator = separatorMatch.index;
+    const authorityStart = separator + separatorMatch[0].length;
     searchFrom = authorityStart;
     // The scheme run before "://" needs a letter somewhere in it; stop at the first one.
     let schemeStart = separator;

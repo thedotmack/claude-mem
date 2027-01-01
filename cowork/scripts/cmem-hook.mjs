@@ -443,7 +443,7 @@ const COOKIE_RE = /\b((?:set-)?cookie|(?:proxy-)?authorization)(["']?\s*[:=]\s*[
 // Userinfo = everything up to the LAST '@' in the URI token, so passwords
 // containing literal '/', ':' or '@' are still fully covered. Only fires when
 // a password colon is present — bare user@ (ssh://git@github.com) is signal.
-const URI_RE = /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s"'`]+)/g;
+const URI_RE = /\b([A-Za-z][A-Za-z0-9+.-]*:(?:\\{0,3}\/){2})([^\s"'`]+)/g;
 
 function redactUriCredentials(text) {
   return text.replace(URI_RE, (m, scheme, rest) => {
