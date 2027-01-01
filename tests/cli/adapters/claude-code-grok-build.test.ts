@@ -102,6 +102,23 @@ describe('claudeCodeAdapter.normalizeInput — Grok Build camelCase', () => {
     }
   });
 
+  // The serialized BashOutput of Grok Build's tool runtime: `output` is a Vec<u8>.
+  it('reads a command output as text, not as byte values', () => {
+    const text = '3 tests passed é\n';
+    const bytes = [...Buffer.from(text)];
+    const toolResult = {
+      type: 'Bash', output: bytes, output_for_prompt: text, exit_code: 0, command: 'npm test', truncated: false,
+      signal: null, timed_out: false, current_dir: '/repo', output_file: '/tmp/out', total_bytes: bytes.length,
+    };
+    const response = (value: unknown) =>
+      claudeCodeAdapter.normalizeInput({ ...base, toolName: 'run_terminal_command', toolResult: value }).toolResponse;
+    const { output_for_prompt, ...rest } = toolResult;
+    expect(response(toolResult)).toEqual({ ...rest, output: text });
+    const cut = JSON.stringify(toolResult).split(',"output_for_prompt"')[0].replace(/0\]$/, '') + ' [truncated]';
+    expect(response(cut)).toEqual({ type: 'Bash', output: text.trimEnd(), truncated: true });
+    expect(response('plain text [truncated]')).toBe('plain text [truncated]');
+  });
+
   it('ignores stopHookActive so a blocked stop cannot drop later summaries', () => {
     expect(claudeCodeAdapter.normalizeInput({ ...base, stopHookActive: true }).stopHookActive).toBeUndefined();
     expect(claudeCodeAdapter.normalizeInput({ ...base, stopHookActive: false }).stopHookActive).toBeUndefined();
