@@ -70,7 +70,7 @@ function record(value: unknown): value is Record<string, unknown> {
 const GIT_WRITES = new Set([
   'add', 'commit', 'merge', 'rebase', 'cherry-pick', 'reset', 'checkout', 'switch', 'restore',
   'revert', 'push', 'pull', 'fetch', 'rm', 'mv', 'apply', 'am', 'init', 'clone', 'clean', 'submodule',
-  'update-ref', 'gc', 'notes',
+  'update-ref', 'gc', 'notes', 'filter-branch', 'mergetool',
 ]);
 const FILE_WRITES = new Set([
   'rm', 'mv', 'cp', 'mkdir', 'rmdir', 'touch', 'chmod', 'chown', 'ln', 'install', 'truncate',
@@ -114,6 +114,11 @@ function mutatingGit(args: string[]): boolean {
       if (rest.some(arg => /^-[aArvl]*[aArl]|^--(list|all|remotes|contains|no-contains|merged|no-merged|points-at|sort|format)(=|$)/.test(arg))) return false;
       return rest.some(arg => !arg.startsWith('-'));
     case 'config': return !rest.some(arg => /^(--get|--list|-l)$/.test(arg));
+    case 'format-patch': return !rest.some(arg => arg === '--stdout');
+    case 'bundle': return rest[0] === 'create';
+    case 'bisect': return rest[0] !== 'log' && rest[0] !== 'view' && rest[0] !== 'visualize' && rest[0] !== 'help';
+    case 'replace': return !rest.some(arg => arg === '-l' || arg === '--list');
+    case 'reflog': return rest[0] === 'delete' || rest[0] === 'expire';
     default: return GIT_WRITES.has(op);
   }
 }

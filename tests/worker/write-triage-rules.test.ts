@@ -31,6 +31,36 @@ describe('write triage protection', () => {
     }
   });
 
+  it('sees writes made by the remaining mutating git subcommands', () => {
+    for (const command of [
+      'git format-patch HEAD~3',
+      'git format-patch -3 --cover-letter',
+      'git bundle create acme.bundle main',
+      'git bisect start',
+      'git bisect bad HEAD~1',
+      'git bisect good v1.2.3',
+      'git bisect run npm test',
+      'git replace abc123 def456',
+      'git reflog delete HEAD@{1}',
+      'git reflog expire --all',
+      'git filter-branch -- --all',
+      'git mergetool',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+    }
+    for (const command of [
+      'git format-patch --stdout HEAD~1',
+      'git bundle verify acme.bundle',
+      'git bundle list-heads acme.bundle',
+      'git bisect log',
+      'git bisect view',
+      'git replace -l',
+      'git reflog',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+    }
+  });
+
   it('detects failures before dropping discovery, clean git or repeated reads', () => {
     for (const failure of [
       { is_error: true }, { isError: true }, { is_interrupt: true }, { isInterrupt: true },
