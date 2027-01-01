@@ -113,6 +113,31 @@ describe('local transcript archive', () => {
     expect(searchArchivedEvents(store.db, { projects, query: '"canary" OR (', dateStart: at, dateEnd: at })).toHaveLength(1);
   });
 
+  it('matches the text once, before it looks at events and sessions', () => {
+    write();
+    const searches: string[] = [];
+    const db = new Proxy(store.db, {
+      get(target, key) {
+        if (key === 'prepare') {
+          return (sql: string) => {
+            if (sql.includes('transcript_event_fts MATCH')) searches.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const excludeTurn = { ...turn, promptNumber: 2 };
+    expect(searchArchivedEvents(db, { projects, query, excludeTurn })).toHaveLength(1);
+    expect(searches).toHaveLength(1);
+
+    const plan = store.db.prepare('EXPLAIN QUERY PLAN ' + searches[0])
+      .all('"canary"', 'demo', turn.sessionDbId, 2, 5) as { detail: string }[];
+    expect(plan[0].detail).toContain('transcript_event_fts');
+    expect(plan[1].detail).toContain('SEARCH e USING INTEGER PRIMARY KEY');
+  });
+
   const find = (word: string) => searchArchivedEvents(store.db, { projects, query: word });
   // How every earlier release indexed an event.
   const writeWithOldIndex = (text: string) => {
