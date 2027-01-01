@@ -386,14 +386,19 @@ const handleObservationAdd = wrapHandler('observation_add', async (args: Observa
     throw new Error('observation_add: "content" is required');
   }
   const projectId = args.projectId && args.projectId.trim().length > 0 ? args.projectId : ctx.projectId;
+  // An unlabelled note belongs to this process's host, as save_memory files it. A given conversation id must match any host.
+  const platformSource = args.platformSource !== undefined || args.contentSessionId
+    ? args.platformSource
+    : normalizePlatformSource(withDefaultPlatformSource(args.metadata, process.env.CLAUDE_MEM_PLATFORM_SOURCE)?.platformSource as string | undefined);
   const request: ServerAddObservationRequest = {
     projectId,
     content: args.content,
     ...(args.serverSessionId !== undefined ? { serverSessionId: args.serverSessionId } : {}),
     ...(args.contentSessionId !== undefined ? { contentSessionId: args.contentSessionId } : {}),
-    ...(args.platformSource !== undefined ? { platformSource: args.platformSource } : {}),
+    ...(platformSource !== undefined ? { platformSource } : {}),
     ...(args.kind !== undefined ? { kind: args.kind } : {}),
-    ...(args.metadata !== undefined ? { metadata: args.metadata } : {}),
+    // Session start and prompt context read by folder and by host, which a session's own rows take from the session.
+    metadata: { project: currentCheckout().primary, ...args.metadata },
   };
   const response = await ctx.client.addObservation(request);
   return formatMcpPayload('observation-add', response);

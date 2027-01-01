@@ -93,6 +93,16 @@ describe('fetchServerContextRows mode filters (#5972)', () => {
     expect(rows!.summaries.map(s => s.id)).toEqual(['sum']);
   });
 
+  it('keeps a note someone saved, which has no mode type or concepts, under a short title', async () => {
+    const note = 'Deploys go out from the release branch only, after the staging check has passed.';
+    const rows = await fetchServerContextRows(serverRuntime([
+      row('note', { kind: 'manual', content: note, metadata: { project: 'demo' } }),
+    ]), request(config()));
+    expect(rows!.observations.map(({ id, title, narrative }) => ({ id, title, narrative }))).toEqual([
+      { id: 'note', title: 'Deploys go out from the release branch only, after the stagi...', narrative: note },
+    ]);
+  });
+
   it('treats an empty filter set as no constraint', async () => {
     const rows = await fetchServerContextRows(serverRuntime([
       row('any-type', { kind: 'feature', metadata: { title: 'any-type', concepts: [], project: 'demo' } }),

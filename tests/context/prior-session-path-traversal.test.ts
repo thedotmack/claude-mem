@@ -40,10 +40,11 @@ const fixture = String.raw`
   const configOptions = { showLastMessage: true };
   const valid = getPriorSessionMessages([{ content_session_id: 'valid-session' }], configOptions, 'current', '/proj');
   const validMemory = getPriorSessionMessages([{ content_session_id: null, memory_session_id: 'valid-memory' }], configOptions, 'current', '/proj');
+  const belowNote = getPriorSessionMessages([{ memory_session_id: '' }, { content_session_id: 'valid-session' }], configOptions, 'current', '/proj');
   const slashTraversal = getPriorSessionMessages([{ content_session_id: '../../outside/sentinel' }], configOptions, 'current', '/proj');
   const backslashTraversal = getPriorSessionMessages([{ content_session_id: '..\\..\\outside\\sentinel' }], configOptions, 'current', '/proj');
   const memoryTraversal = getPriorSessionMessages([{ content_session_id: null, memory_session_id: '../../outside/sentinel' }], configOptions, 'current', '/proj');
-  console.log(JSON.stringify({ valid, validMemory, slashTraversal, backslashTraversal, memoryTraversal }));
+  console.log(JSON.stringify({ valid, validMemory, belowNote, slashTraversal, backslashTraversal, memoryTraversal }));
 `;
 
 describe('getPriorSessionMessages — session id is a single path segment', () => {
@@ -60,6 +61,8 @@ describe('getPriorSessionMessages — session id is a single path segment', () =
       const result = JSON.parse(line);
       expect(result.valid).toEqual({ assistantMessage: 'VALID-REPLY' });
       expect(result.validMemory).toEqual({ assistantMessage: 'VALID-MEMORY-REPLY' });
+      // A note saved on a server has no session: the newest session's reply is still the one shown.
+      expect(result.belowNote).toEqual({ assistantMessage: 'VALID-REPLY' });
       expect(result.slashTraversal).toEqual({ assistantMessage: '' });
       expect(result.backslashTraversal).toEqual({ assistantMessage: '' });
       expect(result.memoryTraversal).toEqual({ assistantMessage: '' });

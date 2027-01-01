@@ -17,6 +17,7 @@
 
 import { logger } from '../../utils/logger.js';
 import { SERVER_CONTEXT_MAX_LIMIT } from '../../shared/server-context-limits.js';
+import { manualMemoryTitle } from '../../shared/text-truncation.js';
 import type { ServerRuntimeContext } from '../hooks/runtime-selector.js';
 import { SUMMARY_LOOKAHEAD, type ContextConfig, type Observation, type SessionSummary } from './types.js';
 
@@ -122,6 +123,8 @@ export async function fetchServerContextRows(
 // concept filter is configured and is excluded -- the same rows the
 // route's SQL rejects, which require at least one matching concept.
 function matchesModeFilters(row: ServerRow, config: ContextConfig): boolean {
+  // A note someone saved has no mode type or concepts; the route keeps it too.
+  if (row.kind === 'manual') return true;
   if (config.observationTypes.size > 0) {
     const type = asText(pick(row, 'kind', 'type')) ?? 'discovery';
     if (!config.observationTypes.has(type)) return false;
@@ -207,7 +210,7 @@ export function toLocalObservationShape(
     content_session_id: asText(pick(row, 'contentSessionId', 'content_session_id')) ?? undefined,
     platform_source: asText(pick(row, 'platformSource', 'platform_source')) ?? platformSource ?? '',
     type: asText(pick(row, 'kind', 'type')) ?? 'discovery',
-    title: asText(pick(row, 'title')) ?? firstLine,
+    title: asText(pick(row, 'title')) ?? manualMemoryTitle(firstLine),
     subtitle: asText(pick(row, 'subtitle')),
     narrative: asText(pick(row, 'narrative')) ?? (content || null),
     facts: asJsonText(pick(row, 'facts')),

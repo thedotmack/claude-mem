@@ -11,6 +11,7 @@ import type { DeepSearchResult } from '../../src/services/sqlite/tool-use-search
 import { expectSafeMcpToolNames } from './mcp-tool-name-assertions.js';
 import { WORK_STATE_WRITE_ARGS_ERROR } from '../../src/shared/work-state-batch.js';
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../../src/shared/work-state-fields.js';
+import { getProjectContext } from '../../src/utils/project-name.js';
 import { treeSitterCliUnavailableMessage } from '../../src/services/smart-file-read/tree-sitter-bin-path.js';
 
 const mcpServerPath = fileURLToPath(new URL('../../src/servers/mcp-server.ts', import.meta.url));
@@ -63,6 +64,7 @@ async function withServer(
   for (const route of ['/v1/search', '/v1/timeline', '/v1/observations/batch']) {
     app.post(route, (_req, res) => res.json({ observations: [] }));
   }
+  app.post('/v1/memories', (req, res) => res.json({ memory: { id: 'note-1', projectId: req.body.projectId } }));
   app.post('/api/work-state/entries', (req, res) => {
     if (req.body?.fields?.task === 'drop') { res.destroy(); return; }
     if (req.body?.fields?.task === 'plain-refusal') {
@@ -448,6 +450,21 @@ describe('Review Stack tools', () => {
       expect(JSON.stringify(opened.content)).toContain(deckUrl);
       expect(requests.find(call => call.path === '/api/work-view/review-stack')?.query.summary).toBe('1');
     });
+  }, 30_000);
+});
+
+describe('observation_add', () => {
+  it('labels a saved note with its folder and host, which session start reads by', async () => {
+    await withServer('server', async (client, requests, cwd) => {
+      const project = getProjectContext(cwd).primary;
+      await client.callTool({ name: 'observation_add', arguments: { content: 'A note' } });
+      await client.callTool({ name: 'observation_add', arguments: { content: 'A note', metadata: { title: 'T', project: 'other' } } });
+      expect(requests.filter(request => request.path === '/v1/memories')
+        .map(({ body }) => ({ platformSource: body.platformSource, metadata: body.metadata }))).toEqual([
+        { platformSource: 'cursor', metadata: { project } },
+        { platformSource: 'cursor', metadata: { title: 'T', project: 'other' } },
+      ]);
+    }, false, { CLAUDE_MEM_SERVER_PROJECT_ID: 'project-1', CLAUDE_MEM_PLATFORM_SOURCE: 'cursor' });
   }, 30_000);
 });
 
