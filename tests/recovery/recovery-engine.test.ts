@@ -101,6 +101,24 @@ describe('runWorkStateRecovery', () => {
     }
   });
 
+  test('a_recovered_entry_is_redacted_like_a_live_write_and_is_not_recovered_twice', async () => {
+    const dir = createTempDir();
+    const hostDb = join(dir, 'opencode.db');
+    const token = ['ghp', 'FAKEfakeFAKEfakeFAKEfakeFAKEfake0000'].join('_');
+    seedDirectWorkStateCalls(hostDb, [{ input: { list: 'sprint', fields: { task: `Rotate ${token}`, status: 'todo' } } }]);
+    const store = new SessionStore(join(dir, 'claude-mem.db'));
+    const run = (apply: boolean) => runWorkStateRecovery({ source: 'opencode', dbPath: hostDb, apply, store, projectOverride: 'demo-proj' });
+    try {
+      expect(JSON.stringify(await run(false))).not.toContain(token);
+      expect((await run(true)).totals.applied).toBe(1);
+      expect(getWorkStateEntries(store.db, ['demo-proj'], 'sprint').map(entry => entry.fields.task))
+        .toEqual(["Rotate <redacted type='github_pat'/>"]);
+      expect((await run(true)).skipsByReason).toEqual({ already_recovered: 1 });
+    } finally {
+      store.close();
+    }
+  });
+
   test('apply_restores_five_tasks_and_second_apply_is_idempotent', async () => {
     const dir = createTempDir();
     const hostDb = join(dir, 'opencode.db');
