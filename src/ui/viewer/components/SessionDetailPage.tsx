@@ -25,6 +25,8 @@ interface SessionDetailPageProps {
   catalogEntry?: SessionCatalogEntry | null;
   /** This session's rows, newest first (App owns loading and deletes). */
   items: FeedItem[];
+  /** See Feed. */
+  settledCount?: number;
   isLoading: boolean;
   hasMore: boolean;
   loadError?: string | null;
@@ -77,7 +79,7 @@ function timeSpan(
  * this session" and the session's rows, which do not repeat the project.
  */
 export function SessionDetailPage({
-  notices, session, catalogEntry = null, items, isLoading, hasMore, loadError, canRetry,
+  notices, session, catalogEntry = null, items, settledCount, isLoading, hasMore, loadError, canRetry,
   offsetCapReachedAt, supportsSearch, onLoadMore, onDeleted, deletes: pageDeletes, onBack,
 }: SessionDetailPageProps) {
   const { t, locale } = useI18n();
@@ -185,6 +187,7 @@ export function SessionDetailPage({
     <Feed
       header={header}
       items={items}
+      settledCount={settledCount}
       matches={matches}
       query={query}
       showProject={false}

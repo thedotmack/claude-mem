@@ -24,6 +24,8 @@ export interface FeedEmptyHint {
 interface FeedProps {
   /** Every loaded row, newest first; build with buildFeedItems. */
   items: FeedItem[];
+  /** The rows a next page cannot land above (settledRowCount); the rest wait for it. A narrowed list shows every loaded match. */
+  settledCount?: number;
   /**
    * The page's kinds and search, when any is on. Applied after prompt repeats are folded over every loaded row,
    * so "<n> times in a row" stays true under a search (foldPromptRepeats).
@@ -109,7 +111,7 @@ const PositionBar = forwardRef<PositionBarHandle, { rows: FeedItem[]; before: nu
  * position bar and the day rail; older pages load at the end, which says why it stopped.
  */
 export function Feed({
-  items, matches, query = '', header, onLoadMore, onDeleted, deletes: pageDeletes, isLoading, hasMore, loadError, canRetry = true,
+  items, settledCount, matches, query = '', header, onLoadMore, onDeleted, deletes: pageDeletes, isLoading, hasMore, loadError, canRetry = true,
   offsetCapReachedAt = null, emptyHint, autoLoad = true, showProject = true, showLoadedCount = true, searchResults, supportsSearch,
 }: FeedProps) {
   const { t, locale } = useI18n();
@@ -122,7 +124,8 @@ export function Feed({
   const [openKey, setOpenKey] = useState<string | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
   const showingSearch = !!searchResults;
-  const { rows, repeats } = useMemo(() => foldPromptRepeats(items, matches), [items, matches]);
+  const listed = useMemo(() => matches ? items : items.slice(0, settledCount), [items, settledCount, matches]);
+  const { rows, repeats } = useMemo(() => foldPromptRepeats(listed, matches), [listed, matches]);
   const before = useMemo(() => memoriesBefore(rows, repeats), [rows, repeats]);
   // The memories the rows show, a folded repeat counting each time: the pinned bar's and the end line's count.
   const shownMemories = useMemo(() => memoryCount(rows, repeats), [rows, repeats]);
@@ -132,7 +135,7 @@ export function Feed({
       ? [{ index, label: formatShortDate(row.created_at_epoch, locale) }] : []), [rows, locale]);
   const dayStarts = useMemo(() => new Set(dayMarks.map(mark => mark.index)), [dayMarks]);
   const shownRows = rows.length;
-  const loadedCount = items.length;
+  const loadedCount = listed.length;
   const ending = feedEnding({ rowCount: shownRows, loadedCount, isLoading, hasMore, loadError, autoLoad, filtered: !!matches });
   // "151 memories loaded" on the first day heading; "+" while older pages remain.
   const loadedLegend = interpolate(t(loadedCount === 1 && !hasMore ? '{count} memory loaded' : '{count} memories loaded'), {

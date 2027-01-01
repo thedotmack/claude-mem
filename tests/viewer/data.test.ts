@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { mergeAndDeduplicateByProject, buildFeedItems } from '../../src/ui/viewer/utils/data';
+import { mergeAndDeduplicateByProject, buildFeedItems, settledRowCount } from '../../src/ui/viewer/utils/data';
 import { Observation, Summary, UserPrompt } from '../../src/ui/viewer/types';
 
 const makeObservation = (overrides: Partial<Observation> = {}): Observation =>
@@ -8,6 +8,23 @@ const makeSummary = (overrides: Partial<Summary> = {}): Summary =>
   ({ id: 1, created_at_epoch: 1000, ...overrides }) as Summary;
 const makePrompt = (overrides: Partial<UserPrompt> = {}): UserPrompt =>
   ({ id: 1, created_at_epoch: 1000, ...overrides }) as UserPrompt;
+
+describe('settledRowCount', () => {
+  const at = 1_760_000_000_000;
+
+  it('stops where a kind with more to load ends, also inside one instant', () => {
+    const items = buildFeedItems(
+      // The stream added 7 on its own; the loaded page ends at 8.
+      [makeObservation({ id: 7, created_at_epoch: at }), makeObservation({ id: 9, created_at_epoch: at }), makeObservation({ id: 8, created_at_epoch: at })],
+      [makeSummary({ id: 5, created_at_epoch: at })],
+      [makePrompt({ id: 3, created_at_epoch: at + 1 })]
+    );
+    expect(items.map(item => item.id)).toEqual([3, 9, 8, 7, 5]);
+    expect(settledRowCount(items, [{ kind: 'observation', loadedTo: { at, id: 8 } }])).toBe(3);
+    expect(settledRowCount(items, [{ kind: 'prompt', loadedTo: { at: at + 1, id: 3 } }])).toBe(1);
+    expect(settledRowCount(items, [])).toBe(5);
+  });
+});
 
 describe('buildFeedItems', () => {
   it('tags each item with its itemType', () => {

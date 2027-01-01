@@ -7,7 +7,8 @@ import { feedBoundaryOf, feedCursorSide, type FeedBoundary } from '../utils/feed
 
 // offsetCapReachedAt: the server's deepest allowed offset, set when it stopped
 // this list there (src/shared/listing-offset-cap.ts) rather than running out of rows.
-interface PaginationState { isLoading: boolean; hasMore: boolean; offsetCapReachedAt: number | null }
+// loadedTo: where the loaded pages end; null until the first one.
+interface PaginationState { isLoading: boolean; hasMore: boolean; offsetCapReachedAt: number | null; loadedTo: FeedBoundary | null }
 type DataType = 'observations' | 'summaries' | 'prompts';
 type DataItem = Observation | Summary | UserPrompt;
 export const PAGINATION_REQUEST_TIMEOUT_MS = 10_000;
@@ -28,7 +29,7 @@ export function offsetCapOf(page: { offsetCapReached?: unknown; maxOffset?: unkn
 }
 
 function usePaginationFor<TItem extends DataItem>(endpoint: string, dataType: DataType, currentFilter: string, currentSession: SessionRef | null) {
-  const [state, setState] = useState<PaginationState>({ isLoading: false, hasMore: true, offsetCapReachedAt: null });
+  const [state, setState] = useState<PaginationState>({ isLoading: false, hasMore: true, offsetCapReachedAt: null, loadedTo: null });
   const selectionKey = `${currentFilter}|${currentSession ? sessionKey(currentSession) : ''}`;
   const offsetRef = useRef(0);
   const boundaryRef = useRef<FeedBoundary | null>(null);
@@ -68,7 +69,7 @@ function usePaginationFor<TItem extends DataItem>(endpoint: string, dataType: Da
       requestRef.current?.controller.abort();
       offsetRef.current = 0; boundaryRef.current = null;
       lastLoadedVersionRef.current = selectionVersion;
-      setCurrentState({ isLoading: false, hasMore: true, offsetCapReachedAt: null });
+      setCurrentState({ isLoading: false, hasMore: true, offsetCapReachedAt: null, loadedTo: null });
     }
     if (!refresh && (stateRef.current.isLoading || !stateRef.current.hasMore)) return [];
     if (refresh) requestRef.current?.controller.abort();
@@ -80,6 +81,8 @@ function usePaginationFor<TItem extends DataItem>(endpoint: string, dataType: Da
     let timedOut = false;
     const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, PAGINATION_REQUEST_TIMEOUT_MS);
     const previousBoundary = refresh && !latest ? boundaryRef.current : null;
+    // A list that was read to its end keeps the older rows it meets, or one memory synced in would reopen it.
+    const finished = previousBoundary !== null && !stateRef.current.hasMore;
     const target = latest ? UI.PAGINATION_PAGE_SIZE : Math.max(UI.PAGINATION_PAGE_SIZE, offsetRef.current);
     const rows: TItem[] = [];
     const seen = new Set<number>();
@@ -88,6 +91,7 @@ function usePaginationFor<TItem extends DataItem>(endpoint: string, dataType: Da
     let offset = refresh ? 0 : offsetRef.current;
     let hasMore = stateRef.current.hasMore;
     let offsetCapReachedAt = stateRef.current.offsetCapReachedAt;
+    let reachedPrevious = false;
     try {
       for (;;) {
         if (++pageCount > maxPages) throw new Error('Memory changed too much while refreshing. Retry to refresh this view.');
@@ -116,14 +120,16 @@ function usePaginationFor<TItem extends DataItem>(endpoint: string, dataType: Da
         for (const row of data.items) {
           const side = refresh && previousBoundary ? feedCursorSide(row, previousBoundary) : 'newer';
           if (side === 'older') {
-            reachedBoundary = true; break;
+            reachedBoundary = true;
+            if (!finished) break;
           }
           if (!seen.has(row.id)) { rows.push(row); seen.add(row.id); }
           retained++;
-          if (side === 'cursor') {
+          if (side === 'cursor' && !finished) {
             reachedBoundary = true; break;
           }
         }
+        reachedPrevious = reachedBoundary && !finished;
         offset += data.items.length;
         hasMore = retained < data.items.length || data.hasMore === true;
         offsetCapReachedAt = offsetCapOf(data);
@@ -133,8 +139,9 @@ function usePaginationFor<TItem extends DataItem>(endpoint: string, dataType: Da
       // Only retained prefix rows advance a refreshed cursor; discarded page
       // suffixes must remain available when the user asks for older history.
       offsetRef.current = refresh ? rows.length : offsetRef.current + rows.length;
-      boundaryRef.current = feedBoundaryOf(rows.at(-1)) ?? (refresh ? null : boundaryRef.current);
-      setCurrentState({ isLoading: false, hasMore, offsetCapReachedAt });
+      // A refresh that met an older row has read down to the same place, even when the row that marked it is deleted.
+      boundaryRef.current = (reachedPrevious ? previousBoundary : feedBoundaryOf(rows.at(-1))) ?? (refresh ? null : boundaryRef.current);
+      setCurrentState({ isLoading: false, hasMore, offsetCapReachedAt, loadedTo: boundaryRef.current });
       return rows;
     } catch (error) {
       if (stale() || (controller.signal.aborted && !timedOut)) return [];
