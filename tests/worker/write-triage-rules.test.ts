@@ -296,3 +296,24 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('schema migration writes', () => {
+  it.each([
+    'alembic upgrade head', 'alembic downgrade -1', 'alembic stamp head', 'alembic revision -m "add users"',
+    'flyway migrate', 'flyway clean', 'flyway repair', 'flyway baseline',
+    'knex migrate:latest', 'knex migrate:rollback', 'knex seed:run',
+    'typeorm migration:run', 'typeorm migration:revert', 'typeorm schema:drop',
+    'npx sequelize-cli db:migrate', 'npx sequelize-cli db:migrate:undo:all', 'npx sequelize-cli db:seed:all',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'alembic current', 'alembic history', 'alembic heads',
+    'flyway info', 'flyway validate', 'flyway status',
+    'knex migrate:list', 'typeorm migration:show',
+    'npx sequelize-cli db:migrate:status',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
