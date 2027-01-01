@@ -205,6 +205,13 @@ describe('purpose-specific model responses', () => {
     expect(list).not.toHaveProperty('structuredContent');
     expect(formatMcpPayload('corpus-query', { answer: 'Selected answer', session_id: 'PRIVATE_SESSION' }).content[0].text).toBe('Corpus answer:\n\nSelected answer');
   });
+  it('names every corpus when there are more than it describes', () => {
+    const corpora = Array.from({ length: 23 }, (_, i) => ({ name: `topic-${i + 1}`, description: `About ${i + 1}`, stats: {} }));
+    const list = (rows: unknown[]) => formatMcpPayload('corpus-list', rows).content[0].text;
+    expect(list(corpora)).toContain('About 20');
+    expect(list(corpora)).toEndWith('\n\nAlso available: topic-21, topic-22, topic-23');
+    expect(list(corpora.slice(0, 20))).not.toContain('Also available');
+  });
   it('tells the MCP caller when a corpus build used keyword matching', () => {
     const corpus = { name: 'auth', stats: { observation_count: 3, token_estimate: 50 } };
     const keyword = formatMcpPayload('corpus-build', { ...corpus, keywordFallback: true });

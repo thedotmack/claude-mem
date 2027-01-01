@@ -386,7 +386,10 @@ export function formatMcpPayload(purpose: McpTextPurpose, payload: unknown): Mcp
     case 'corpus-list': {
       const corpora = rows(payload, 'corpora');
       text = corpora.length ? `Knowledge corpora (${Math.min(corpora.length, 20)} of ${corpora.length}):\n\n`
-        + corpora.slice(0, 20).map(corpusSummary).join('\n\n') : 'No knowledge corpora found.';
+        + corpora.slice(0, 20).map(corpusSummary).join('\n\n')
+        // The tool takes no paging argument, so a corpus that is not named here cannot be found.
+        + (corpora.length > 20 ? `\n\nAlso available: ${corpora.slice(20).map(corpus => line(record(corpus).name, '?')).join(', ')}` : '')
+        : 'No knowledge corpora found.';
       break;
     }
     case 'corpus-build': {
