@@ -17,7 +17,7 @@ Every other project keeps the global mode (`CLAUDE_MEM_MODE` in `~/.claude-mem/s
 
 ## Workflow
 
-1. **List the modes.** GET `http://localhost:<port>/api/modes` on the local worker. The port is `CLAUDE_MEM_WORKER_PORT` in `~/.claude-mem/settings.json`, `37777` by default. The answer is `{ "active": "<global mode>", "modes": [{ "id", "name", "description", "source" }] }`.
+1. **List the modes.** GET `http://localhost:<port>/api/modes` on the local worker. The port is `port` in `~/.claude-mem/worker.pid`, which the running worker writes; each user has their own default, so do not guess it. The answer is `{ "active": "<global mode>", "modes": [{ "id", "name", "description", "source" }] }`.
 2. **If the user named no mode**, show the list in plain words and ask which one.
 3. **Check the mode exists** in that list. If it does not, say so and offer `/mode-creator` with "this project only" to make one.
 4. **Find the project root**: the folder holding `.git`, or an existing `.claude-mem.json`. Never write the file in the home folder; there it would be ignored.

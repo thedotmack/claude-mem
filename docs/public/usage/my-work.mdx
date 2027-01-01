@@ -3,7 +3,8 @@ title: "My Work: the local live viewer"
 description: "Follow recorded work, review completed results, and pick up the next human handoff on your own computer."
 ---
 
-Open the worker URL printed by claude-mem, usually `http://localhost:37777`.
+Open the worker URL printed by claude-mem. Each user has their own port,
+`37700 + (uid % 100)` by default, and `npx claude-mem status` prints it.
 **My Work** is the default local viewer. It brings recorded human requests,
 progress, next steps, and finished results into one readable place.
 
