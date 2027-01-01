@@ -243,7 +243,16 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
-    case 'kubectl':
+    case 'kubectl': {
+      // The command after `--` runs inside the container.
+      if (args[0] === 'exec' || args[0] === 'debug') {
+        const separator = args.indexOf('--');
+        const inner = separator >= 0 ? args.slice(separator + 1) : [];
+        return inner.length > 0 && (depth >= 2 || mutatingSegment(inner, depth + 1));
+      }
+      return !args.some(arg => /^--dry-run(?:=(?!none)|$)/.test(arg))
+        && DEPLOY_WRITES.kubectl.test(args.slice(skipFlaggedWrapper(args, 0, DEPLOY_VALUE_FLAGS)).join(' '));
+    }
     case 'helm':
     case 'terraform':
     case 'tofu':
