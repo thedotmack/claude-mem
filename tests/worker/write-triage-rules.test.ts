@@ -296,3 +296,26 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('Linux package manager writes', () => {
+  it.each([
+    'dnf install curl', 'dnf remove curl', 'dnf reinstall curl', 'dnf downgrade curl',
+    'yum erase curl', 'yum update', 'zypper in curl', 'zypper rm curl', 'zypper dup',
+    'apk add curl', 'apk del curl', 'apk fix',
+    'pacman -S curl', 'pacman -Syu', 'pacman -R curl', 'pacman -Rs curl', 'pacman -D --asdeps curl',
+    'emerge curl', 'emerge --depclean', 'emerge --unmerge curl',
+    'apt-get purge pkg', 'apt autoremove', 'apt-get dist-upgrade', 'apt-get clean',
+    'cargo clean', 'cargo fix', 'npm cache clean', 'yarn patch left-pad',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'dnf list installed', 'dnf info curl', 'dnf check-update', 'yum list updates',
+    'zypper search curl', 'zypper info curl', 'apk search curl', 'apk info curl',
+    'pacman -Q', 'pacman -Qi curl', 'pacman -Ss firefox', 'pacman -Sl', 'pacman -Sw curl',
+    'emerge --info', 'emerge --search curl', 'apt list --installed', 'apt-get check',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});

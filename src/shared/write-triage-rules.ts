@@ -90,10 +90,15 @@ const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubec
 
 const PACKAGE_MANAGERS = new Set([
   'npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
+  'dnf', 'yum', 'zypper', 'apk',
 ]);
 const PACKAGE_WRITES = new Set([
   'install', 'i', 'add', 'remove', 'rm', 'uninstall', 'update', 'upgrade', 'publish', 'init', 'ci',
   'link', 'unlink', 'migrate', 'sync', 'require', 'get', 'lock',
+  // apt: purge/autoremove/dist-upgrade/clean, dnf: erase/reinstall/downgrade,
+  // zypper: in/rm/dup, apk: del/fix, cargo: fix and the caches that clean wipes.
+  'purge', 'autoremove', 'dist-upgrade', 'clean', 'erase', 'reinstall', 'downgrade',
+  'in', 'dup', 'del', 'fix', 'patch',
 ]);
 
 function mutatingGit(args: string[]): boolean {
@@ -241,6 +246,19 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'pacman':
+      // -Q queries and -Ss/-Si/-Sl/-Sg/-Sw sync searches, infos and a
+      // download-only fetch are reads; other -S/-R/-U/-D flag runs change
+      // installed packages or the local database.
+      if (args.some(arg => /^-[a-zA-Z]*Q/.test(arg))) return false;
+      return args.some(arg => /^-[a-zA-Z]*[SRUD]/.test(arg) && !/^-[a-zA-Z]*S[siwgql]+$/.test(arg))
+        || args.some(arg => /^(?:--sync|--remove|--upgrade|--database)$/.test(arg));
+    case 'emerge':
+      // emerge installs any package named on the command line; these flags
+      // remove or prune instead, and the info/search/pretend set only reads.
+      if (args.some(arg => /^(?:--search|--info|-p|--pretend|-h|--help|--version)$/.test(arg))) return false;
+      return args.some(arg => !arg.startsWith('-'))
+        || args.some(arg => /^(?:--depclean|--unmerge|--deselect|--prune|--merge|--build)$/.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
