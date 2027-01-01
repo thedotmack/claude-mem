@@ -296,3 +296,25 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('service management writes', () => {
+  it.each([
+    'systemctl restart nginx', 'systemctl enable docker.service', 'systemctl daemon-reload',
+    'systemctl disable --now cron', 'systemctl stop caddy', 'systemctl mask debug-shell.service',
+    'systemctl reboot', 'sudo systemctl reboot', 'systemctl set-default multi-user.target',
+    'service nginx restart', 'service mysql stop', 'service postgresql reload',
+    'launchctl load ~/Library/LaunchAgents/app.plist', 'launchctl bootout gui/501/com.acme.app',
+    'launchctl kickstart -k gui/501/com.acme.app', 'launchctl enable gui/501/com.acme.app',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'systemctl status nginx', 'systemctl list-units --type=service', 'systemctl cat sshd.service',
+    'systemctl is-active nginx', 'systemctl show nginx', 'systemctl --version',
+    'systemctl list-timers', 'service --status-all', 'launchctl print gui/501/com.acme.app',
+    'launchctl getenv PATH', 'systemctl list-unit-files',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
