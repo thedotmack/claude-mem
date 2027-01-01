@@ -296,3 +296,29 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('database shell writes', () => {
+  it.each([
+    `mongosh mongodb://host --eval 'db.dropDatabase()'`,
+    `mongosh appdb --eval "db.users.deleteMany({})"`,
+    `mongosh --eval "db.users.insertOne({a: 1})"`,
+    `mongosh --eval "db.orders.updateMany({}, {$set: {x: 1}})"`,
+    `mongo --eval "db.users.renameCollection('users2')"`,
+    'redis-cli SET key value', 'redis-cli FLUSHALL', 'redis-cli FLUSHDB',
+    'redis-cli -h host DEL mykey', 'redis-cli CONFIG SET maxmemory 1gb',
+    'redis-cli SHUTDOWN NOSAVE', 'redis-cli EXPIRE key 60',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    `mongosh 'mongodb://host/appdb' --quiet`,
+    `mongosh --eval "db.users.find().limit(1)"`,
+    `mongosh --eval "db.users.countDocuments({})"`,
+    'redis-cli GET key', 'redis-cli KEYS "*"', 'redis-cli --scan --pattern "x:*"',
+    'redis-cli CONFIG GET maxmemory', 'redis-cli PING', 'redis-cli TTL key',
+    'redis-cli --version',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});

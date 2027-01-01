@@ -241,6 +241,18 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'mongosh':
+    case 'mongo':
+      // An --eval string that only finds or counts is a read; these
+      // collection and index calls change data or schema.
+      return args.some(arg => /\b(?:dropDatabase|drop|deleteOne|deleteMany|updateOne|updateMany|replaceOne|insertOne|insertMany|bulkWrite|renameCollection|createCollection|createIndex|dropIndex|dropIndexes)\b/.test(arg));
+    case 'redis-cli': {
+      // CONFIG GET is a read; CONFIG SET/REWRITE and these commands change
+      // data, expiry or the server itself.
+      return args.some((arg, j) => /^config$/i.test(arg)
+        ? !/^get$/i.test(args[j + 1] ?? '')
+        : /^(?:set|setex|setnx|getset|getdel|mset|msetnx|append|setrange|incr|incrby|incrbyfloat|decr|decrby|del|unlink|flushall|flushdb|rename|renamenx|expire|pexpire|expireat|pexpireat|persist|move|hset|hsetnx|hmset|hdel|hincrby|lpush|rpush|lpushx|rpushx|lpop|rpop|lmove|lset|ltrim|linsert|sadd|srem|spop|smove|zadd|zincrby|zrem|zremrangebyscore|zpopmin|zpopmax|xadd|xdel|xtrim|copy|restore|migrate|swapdb|shutdown|acl)$/i.test(arg));
+    }
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
