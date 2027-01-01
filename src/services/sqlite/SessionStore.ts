@@ -1764,7 +1764,7 @@ export class SessionStore {
         c.memory_session_id,
         MIN(c.project),
         MIN(c.created_at),
-        MIN(c.created_at_epoch),
+        MIN(${asMs('c.created_at_epoch')}),
         'completed'
       FROM ${childTable} c
       WHERE c.memory_session_id IS NOT NULL
