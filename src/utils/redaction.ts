@@ -276,6 +276,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   docker_config_auth: (t) => t.includes('auth'),
   brevo_key: (t) => t.includes('sib-'),
   age_secret_key: (t) => t.includes('AGE-SECRET-KEY-1'),
+  wireguard_key: (t) => /(?:private|preshared)key/i.test(t),
   digitalocean_token: (t) => t.includes('_v1_'),
   shopify_token: (t) => t.includes('shp') && t.includes('_'),
   circleci_token: (t) => t.includes('CCIPAT_'),
@@ -565,6 +566,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Gitleaks `age-secret-key`), which `age-keygen`, `cat keys.txt` and
   // SOPS_AGE_KEY lines print. Public `age1…` recipients are kept.
   { name: 'age_secret_key', regex: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![\w-])/g },
+  // The keys in a WireGuard config (`PrivateKey = …`, `PresharedKey = …`, 32 bytes in
+  // base64, the format in Nosey Parker), which `cat /etc/wireguard/wg0.conf` and
+  // `wg showconf` print. Public keys look the same and stay, so the name decides.
+  { name: 'wireguard_key', regex: new RegExp(`${keyedLookbehind(String.raw`\b(?:PrivateKey|PresharedKey)`)}[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])`, 'gi') },
   // SendGrid API keys (`SG.` + 22 + `.` + 43 base64url chars), DigitalOcean
   // personal access, OAuth and refresh tokens (`dop_v1_`/`doo_v1_`/`dor_v1_` +
   // 64 hex) and Shopify Admin API, app and shared-secret tokens (`shpat_`,
