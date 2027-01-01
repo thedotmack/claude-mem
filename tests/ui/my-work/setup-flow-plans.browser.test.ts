@@ -304,3 +304,40 @@ for (const branch of ['home', 'go']) {
     }, worker);
   }, 30_000);
 }
+
+(chromeExecutablePath ? it : it.skip)('workspace search keeps the newest results and status when older requests finish last', async () => {
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), {
+    history: null, alreadyPro: false, choice: { branch: 'home', memoryBilling: 'existing' }, installer: { stage: 'home-ready' },
+  }, { agents: [] });
+  await withSetupPage('', { width: 1280, height: 900, phone: false }, async page => {
+    await page.atStep('finish-setup');
+    await page.press('input[name="finish-tools"][value="claude-code"]');
+    await page.browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await page.press('.setup-actions .primary', 'Finish setup');
+    await page.atStep('workspace');
+    // Hold only searches. Resolve the newest one first, then an older result and an older error.
+    await page.browser.evaluate(`(() => {
+      const fetch = window.fetch;
+      window.searches = {};
+      window.fetch = (url, init) => String(url).startsWith('/api/search?')
+        ? new Promise(resolve => { window.searches[new URL(url, location.href).searchParams.get('query')] = resolve; })
+        : fetch(url, init);
+    })()`);
+    for (const query of ['old', 'failed', 'latest']) {
+      await page.browser.evaluate(`(() => {
+        const input = document.querySelector('#workspace-query');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '${query}');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await page.press('.workspace-search button', 'Search');
+    }
+    await page.browser.evaluate(`window.searches.latest(Response.json({ observations: [{ id: 3, title: 'Latest' }] }))`);
+    await page.until(`document.querySelector('.workspace-card h2')?.textContent === 'Latest'`, 'newest search');
+    await page.browser.evaluate(`window.searches.old(Response.json({ observations: [{ id: 1, title: 'Old' }] }))`);
+    await page.browser.settle();
+    await page.browser.evaluate(`window.searches.failed(Response.json({ error: 'Earlier failure' }, { status: 500 }))`);
+    await page.browser.settle();
+    expect(await page.browser.evaluate(`['.workspace-card h2', '.workspace-status'].map(s => document.querySelector(s)?.textContent)`))
+      .toEqual(['Latest', '1 memory found across your projects.']);
+  }, worker);
+}, 60_000);
