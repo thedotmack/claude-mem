@@ -1333,10 +1333,17 @@ The worker service is managed by Bun and will automatically restart if it encoun
 
 ### Logging Verbosity
 
-Enable debug logging:
+To enable debug logging, set the log level in `~/.claude-mem/settings.json`:
+
+```json
+{
+  "CLAUDE_MEM_LOG_LEVEL": "DEBUG"
+}
+```
+
+Then restart the worker and read its log:
 
 ```bash
-export DEBUG=claude-mem:*
 npm run worker:restart
 npm run worker:logs
 ```
