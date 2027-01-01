@@ -11,7 +11,7 @@ const CODE_EXTENSIONS = new Set([
   ".py", ".pyw", ".pyi",
   ".go",
   ".rs",
-  ".rb", ".rake", ".gemspec", ".podspec",
+  ".rb", ".rake", ".gemspec", ".podspec", ".ru", ".builder", ".jbuilder", ".rabl",
   ".java",
   ".cs",
   ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh", ".hxx",
