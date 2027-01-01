@@ -643,6 +643,21 @@ QUERIES.typescript = QUERIES.jsts + `
 ${functionInitializerBindings('(type_assertion)')}
 `;
 
+// Comments between parameters, by query key. A signature is shown on one line, where
+// a line comment would hide the parameters after it.
+for (const [queryKey, parameterList] of Object.entries({
+  jsts: "formal_parameters", typescript: "formal_parameters", js: "formal_parameters",
+  python: "parameters", go: "parameter_list", rust: "parameters", java: "formal_parameters",
+  c: "parameter_list", cpp: "parameter_list", php: "formal_parameters", scala: "parameters",
+  kotlin: "function_value_parameters", ruby: "method_parameters", lua: "parameters",
+  zig: "parameters", swift: "function_declaration",
+})) {
+  const comment = ["rust", "java", "kotlin"].includes(queryKey) ? "line_comment" : "comment";
+  QUERIES[queryKey] += `(${parameterList} (${comment}) @parameter_comment)\n`;
+}
+QUERIES.kotlin += "(primary_constructor (line_comment) @parameter_comment)\n";
+QUERIES.swift += "(init_declaration (comment) @parameter_comment)\n";
+
 function getQueryKey(language: string): string {
   switch (language) {
     case "javascript":
@@ -1293,7 +1308,20 @@ function indexContainers(containers: SymbolContainer[]): (range: RawCapture, exc
   };
 }
 
+/** The source with each line comment between parameters blanked, so columns stay valid. */
+function withoutParameterComments(matches: RawMatch[], lines: string[]): string[] {
+  const blanked = [...lines];
+  for (const { captures } of matches) for (const capture of captures) {
+    if (capture.tag !== "parameter_comment") continue;
+    const row = Buffer.from(blanked[capture.startRow] ?? "");
+    if (!/^(?:\/\/|#|--(?!\[=*\[))/.test(row.subarray(capture.startCol).toString())) continue;
+    blanked[capture.startRow] = row.subarray(0, capture.startCol).toString();
+  }
+  return blanked;
+}
+
 function buildSymbols(matches: RawMatch[], lines: string[], language: string): { symbols: CodeSymbol[]; imports: string[]; ranges: Map<CodeSymbol, RawCapture>; docRows: DocRows } {
+  lines = withoutParameterComments(matches, lines);
   const docRows = indexDocRows(matches, lines, language);
   const symbols: CodeSymbol[] = [];
   const captureKey = (capture: RawCapture) => `${capture.startRow}:${capture.startCol}:${capture.endRow}:${capture.endCol}`;
