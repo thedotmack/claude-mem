@@ -5190,6 +5190,8 @@ export class SessionStore {
       agent_type?: string | null;
       agent_id?: string | null;
       metadata?: string | null;
+      branch?: string | null;
+      commit_sha?: string | null;
     },
     promptNumber?: number,
     discoveryTokens: number = 0,

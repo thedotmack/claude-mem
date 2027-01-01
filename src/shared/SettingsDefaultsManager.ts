@@ -718,6 +718,9 @@ export interface SettingsDefaults {
   CLAUDE_MEM_WIRE_GATEWAY_SHARED_HOST: string;
   CLAUDE_MEM_WIRE_GATEWAY_SHARED_PORT: string;
   CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS: string;
+  CLAUDE_MEM_PINPOINT_BRIDGE_ENABLED: string;
+  CLAUDE_MEM_PINPOINT_BRIDGE_SKIP_OBSERVER: string;
+  CLAUDE_MEM_PINPOINT_BRIDGE_MAX_CHARS: string;
 }
 
 export class SettingsDefaultsManager {
@@ -1171,6 +1174,9 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_WIRE_GATEWAY_SHARED_HOST: '0.0.0.0',        // shared mode: the team listener's address (every interface by default; a client key is always required there, loopback peers included)
     CLAUDE_MEM_WIRE_GATEWAY_SHARED_PORT: '',               // shared mode: the team listener's port, required when SHARED=true (the port a TLS proxy forwards to; never the loopback listener's)
     CLAUDE_MEM_WIRE_GATEWAY_ALLOW_IPS: '',                 // shared mode: IPs/CIDR ranges (comma or space separated) other computers may connect from, judged on the socket address only; '' = every address; a malformed entry lets nothing in (read at gateway start)
+    CLAUDE_MEM_PINPOINT_BRIDGE_ENABLED: 'false',            // Opt-in Pinpoint runtime trace bridge (off by default).
+    CLAUDE_MEM_PINPOINT_BRIDGE_SKIP_OBSERVER: 'false',      // Opt-in: skip passive Stop summarization when the Pinpoint bridge inserts a new trace observation.
+    CLAUDE_MEM_PINPOINT_BRIDGE_MAX_CHARS: '1500',           // Hard character cap for scrubbed Pinpoint bridge summaries.
   };
 
   static getAllDefaults(): SettingsDefaults {
