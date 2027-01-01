@@ -13,6 +13,7 @@ import { processAgentResponse } from '../../src/services/worker/agents/ResponseP
 import type { OpenAIChatMessage } from '../../src/services/worker/OpenAICompatibleProvider.js';
 import { openObserverGeneration } from '../../src/services/worker/session/recycle-conversation.js';
 import { logger } from '../../src/utils/logger.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import type { ModeConfig } from '../../src/services/domain/types.js';
 import type { ActiveSession, ConversationMessage } from '../../src/services/worker-types.js';
 
@@ -373,6 +374,12 @@ describe('Gemini parity', () => {
 });
 
 describe('the drop log names a truncated reply', () => {
+  // processAgentResponse reads the active mode. Load it here, so the test does
+  // not depend on an earlier test file having done so.
+  beforeEach(() => {
+    ModeManager.getInstance().loadMode('code');
+  });
+
   function makeSession(): ActiveSession {
     return {
       sessionDbId: 3868,
