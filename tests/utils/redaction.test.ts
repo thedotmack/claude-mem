@@ -2298,7 +2298,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'azure_connection_key', input: 'ACCOUNTKEY=' + 'a'.repeat(86) + '==;SharedAccessKey=' + 'b'.repeat(43) + '=' },
     { name: 'azure_sas_signature', input: 'https://acme.blob.core.windows.net/c/f?sp=r&sig=' + 'a'.repeat(43) + '%3D' },
     { name: 'readme_key', input: 'rd' + 'me_' + 'a'.repeat(70) },
-    { name: 'azure_client_secret', input: 'abC8' + 'Q~' + 'a'.repeat(34) },
+    { name: 'deepl_key', input: 'df4385c2-33de-e423-4134-ca1f7b3ea8b7' + ':fx' },    { name: 'azure_client_secret', input: 'abC8' + 'Q~' + 'a'.repeat(34) },
     { name: 'github_pat', input:'ghp_' + 'a'.repeat(36) + ' github_pat_' + 'b'.repeat(82) },
     { name: 'openai_key', input: 'sk-' + 'a'.repeat(24) },
     { name: 'resend_key', input: 'r' + 'e_' + 'a'.repeat(8) + '_' + 'b'.repeat(24) },

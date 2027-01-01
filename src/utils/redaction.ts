@@ -417,6 +417,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
   // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
   // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
+  // DeepL API free keys end in `:fx` (`df4385c2-33de-e423-4134-ca1f7b3ea8b7:fx`).
+  // Pro keys carry no distinguishing suffix and stay with the generic key-name
+  // rules; the `:fx` tail makes the free shape distinctive enough to redact
+  // wherever it prints, including a bare `DeepL-Auth-Key` header.
+  { name: 'deepl_key', regex: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:fx(?![\w-])/g },
   { name: 'readme_key', regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
   // Microsoft Entra ID (Azure AD) client secrets: three characters, a digit, `Q~`
   // and 31-34 more, the format in Gitleaks, which AZURE_CLIENT_SECRET lines and
