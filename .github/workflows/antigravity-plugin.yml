@@ -1,0 +1,106 @@
+name: Antigravity Plugin Validate
+
+on:
+  pull_request:
+    paths:
+      - 'packages/antigravity-plugin/**'
+      - 'packages/antigravity-sdk-python/**'
+      - 'benchmarks/antigravity/**'
+      - 'src/cli/adapters/antigravity-cli.ts'
+      - 'src/cli/adapters/memory-mcp-tool-name.ts'
+      - 'src/servers/mcp-server.ts'
+      - 'src/services/integrations/AntigravityCliHooksInstaller.ts'
+      - 'src/ui/antigravity-mcp-app/**'
+      - 'tests/**antigravity*'
+      - '.github/workflows/antigravity-plugin.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/antigravity-plugin/**'
+      - 'packages/antigravity-sdk-python/**'
+      - 'benchmarks/antigravity/**'
+      - 'src/cli/adapters/antigravity-cli.ts'
+      - 'src/servers/mcp-server.ts'
+      - 'src/services/integrations/AntigravityCliHooksInstaller.ts'
+      - 'src/ui/antigravity-mcp-app/**'
+      - '.github/workflows/antigravity-plugin.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate · portability · tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run Antigravity adapter, packaging, installer, sidecar, MCP App UI, and benchmark tests
+        shell: bash
+        run: |
+          bun test \
+            tests/antigravity-cli-compat.test.ts \
+            tests/cli/antigravity-turns.test.ts \
+            tests/cli/adapters/antigravity-mcp-calls.test.ts \
+            tests/integrations/antigravity-stale-hook-heal.test.ts \
+            tests/integrations/antigravity-config-atomic-writes.test.ts \
+            tests/integrations/antigravity-plugin-packaging.test.ts \
+            tests/integrations/antigravity-sidecar.test.ts \
+            tests/integration/installer-bom-configs.test.ts \
+            tests/servers/mcp-app-antigravity.test.ts \
+            tests/benchmarks/antigravity-benchmark.test.ts
+
+      - name: Run Antigravity Python SDK and OTel tests (when uv is available)
+        shell: bash
+        run: |
+          if command -v uv >/dev/null 2>&1; then
+            PYTHONPATH=packages/antigravity-sdk-python/src uv run --no-project --with google-antigravity --with opentelemetry-api --with opentelemetry-sdk --with pytest --with pytest-asyncio \
+              pytest packages/antigravity-sdk-python/tests -v
+            PYTHONPATH=packages/antigravity-sdk-python/src uv run --no-project --with google-antigravity --with pytest --with pytest-asyncio \
+              pytest packages/antigravity-sdk-python/tests/test_hooks.py -v
+          else
+            echo "::notice::uv is not preinstalled on this runner; skipping packages/antigravity-sdk-python/tests/"
+          fi
+
+      - name: Check zero hardcoded paths in packaged plugin manifests
+        shell: bash
+        run: |
+          if grep -rnE '(/Users/|C:\\\\|\.bun|\.aic-node)' \
+            packages/antigravity-plugin/plugin.json \
+            packages/antigravity-plugin/hooks.json \
+            packages/antigravity-plugin/mcp_config.json \
+            packages/antigravity-plugin/sidecars/worker/sidecar.json; then
+            echo "ERROR: Hardcoded runtime/user path found in Antigravity plugin manifest!"
+            exit 1
+          fi
+
+      - name: Validate plugin with agy CLI (strict)
+        shell: bash
+        run: |
+          if command -v agy >/dev/null 2>&1; then
+            agy plugin validate --strict --json packages/antigravity-plugin
+          else
+            echo "::notice::agy CLI is not preinstalled on this runner; structural contract checks were verified by tests/integrations/antigravity-plugin-packaging.test.ts"
+          fi

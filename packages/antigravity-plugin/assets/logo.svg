@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="CMEM Persistent Agent Memory">
+  <defs>
+    <linearGradient id="cmem-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="cmem-accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#cmem-bg)"/>
+  <circle cx="42" cy="44" r="10" fill="url(#cmem-accent)"/>
+  <circle cx="86" cy="44" r="10" fill="url(#cmem-accent)"/>
+  <circle cx="64" cy="84" r="12" fill="url(#cmem-accent)"/>
+  <path d="M51 48 L60 74 M77 48 L68 74 M52 44 L76 44" stroke="#94a3b8" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="64" cy="84" r="5" fill="#0f172a"/>
+</svg>

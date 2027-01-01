@@ -89,7 +89,8 @@
         "group": "Antigravity CLI Integration",
         "icon": "terminal",
         "pages": [
-          "antigravity-cli/setup"
+          "antigravity-cli/setup",
+          "antigravity-cli/sdk"
         ]
       },
       {

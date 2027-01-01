@@ -1,0 +1,120 @@
+---
+title: "Antigravity Python SDK"
+description: "Add persistent CMEM memory hooks and optional OpenTelemetry enrichment to google-antigravity Python agents"
+---
+
+# Antigravity Python SDK (`claude-mem-antigravity`)
+
+Custom agents built with the `google-antigravity` Python SDK do **not** automatically load `~/.gemini/config/plugins/` or `~/.gemini/config/mcp_config.json`. The `claude-mem-antigravity` package provides typed `google.antigravity.hooks` implementations, an `McpStdioServer` builder, fail-open local/Cloud Sync transport, and optional OpenTelemetry span enrichment.
+
+## Installation
+
+Install the core package (zero runtime OpenTelemetry dependency):
+
+<Tabs>
+  <Tab title="pip">
+    ```bash
+    pip install claude-mem-antigravity
+    ```
+  </Tab>
+  <Tab title="uv">
+    ```bash
+    uv add claude-mem-antigravity
+    ```
+  </Tab>
+  <Tab title="With OpenTelemetry">
+    ```bash
+    pip install "claude-mem-antigravity[otel]"
+    ```
+  </Tab>
+</Tabs>
+
+## Quickstart
+
+Pass `cmem.hooks()` and `build_cmem_mcp_server()` to `LocalAgentConfig`:
+
+```python
+from google.antigravity import Agent, LocalAgentConfig
+from claude_mem_antigravity import (
+    ClaudeMemConfig,
+    ClaudeMemHooks,
+    build_cmem_mcp_server,
+)
+
+config_cmem = ClaudeMemConfig.from_env(cwd="/path/to/workspace")
+cmem = ClaudeMemHooks(config_cmem)
+
+agent = Agent(
+    config=LocalAgentConfig(
+        model="gemini-3.1-pro",
+        hooks=cmem.hooks(),
+        mcp_servers=[build_cmem_mcp_server(config_cmem)],
+    )
+)
+```
+
+<Note>
+`build_cmem_mcp_server()` locates `mcp-server.cjs` from an installed CMEM Antigravity plugin (or falls back to `claude-mem` / `npx`) and returns a `types.McpStdioServer` configured with your worker and Cloud Sync environment variables.
+</Note>
+
+### Accessing Recalled Memory
+
+`CMEMSessionStartHook` and `CMEMOnCompactionHook` store recalled memory in `HookContext` (`cmem_startup_context`, `cmem_compaction_context`) and optionally invoke an `on_context_ready` callback:
+
+```python
+def on_memory_loaded(context_text: str, ctx) -> None:
+    # Attach to custom system instructions or logging
+    print(f"Recalled {ctx.get_state('cmem_recalled_count')} memory items")
+
+cmem = ClaudeMemHooks(on_context_ready=on_memory_loaded)
+```
+
+## Lifecycle Hook Mapping
+
+| SDK Hook Class | `google.antigravity.hooks` Base | CMEM Behavior |
+| :--- | :--- | :--- |
+| `CMEMSessionStartHook` | `OnSessionStartHook` | Drains offline spool, calls `POST /api/sessions/init`, fetches startup context (`GET /api/context/inject`). |
+| `CMEMPreTurnHook` | `PreTurnHook` | Extracts user prompt from `types.Content`, redacts secrets, records prompt, always returns `HookResult(allow=True)`. |
+| `CMEMPostToolCallHook` | `PostToolCallHook` | Captures `types.ToolResult`, filters UI-noise and recursive memory reads, strips `<private>` tags, redacts secrets, caps at 8KB. |
+| `CMEMOnToolErrorHook` | `OnToolErrorHook` | Records failed tool observation (`is_error=True`) and returns `None` to preserve Antigravity's default error handling. |
+| `CMEMPostTurnHook` | `PostTurnHook` | Captures assistant reply as `AntigravityProvider` observation. |
+| `CMEMOnCompactionHook` | `OnCompactionHook` | Refreshes compact memory timeline into context after compaction (`types.Step`). |
+| `CMEMOnSessionEndHook` | `OnSessionEndHook` | Awaits pending tasks and calls `POST /api/sessions/summarize`. |
+
+## OpenTelemetry Span Enrichment (`[otel]`)
+
+`google.antigravity.utils.otel` ends `session_span`, `turn_span`, and `active_tool_span` inside `OTelSessionEndHook`, `OTelPostTurnHook`, `OTelPostToolCallHook`, and `OTelOnToolErrorHook` (after which `span.is_recording()` becomes `False`).
+
+`get_cmem_otel_hooks()` wraps the SDK OTel hooks so `cmem.*` attributes are attached **before** `span.end()` is called:
+
+```python
+from google.antigravity import Agent, LocalAgentConfig
+from claude_mem_antigravity import ClaudeMemHooks, get_cmem_otel_hooks
+
+cmem = ClaudeMemHooks()
+
+agent = Agent(
+    config=LocalAgentConfig(
+        model="gemini-3.1-pro",
+        hooks=cmem.hooks() + get_cmem_otel_hooks(agent_name="MyAgent", cmem_hooks=cmem),
+        mcp_servers=[cmem.build_mcp_server()],
+    )
+)
+```
+
+Exported attributes on recording spans:
+
+| Attribute | Description |
+| :--- | :--- |
+| `cmem.session_id` | Active CMEM content session ID |
+| `cmem.project` | Resolved workspace project name |
+| `cmem.recalled_count` | Count of recalled memory entries loaded into context |
+| `cmem.captured_observations` | Number of observations captured during the session |
+| `cmem.platform_source` | Attribution tag (default `antigravity-sdk`) |
+| `cmem.last_tool_error` | Redacted error summary if a tool call failed |
+
+## Privacy, Redaction & Hybrid Transport
+
+- **Local-First + Cloud Sync Fallback:** Connects to the shared local worker (`http://127.0.0.1:37701`, reading `~/.claude-mem/local-api-token` automatically). When `CMEM_API_KEY` (or `CLAUDE_MEM_API_KEY`) is configured, failed local requests fall back to CMEM Cloud (`/v1/sessions/start`, `/v1/events`, `/v1/context`). Set `CMEM_CLOUD_ONLY=true` to bypass local worker calls entirely.
+- **Offline Disk Spool:** If neither local worker nor Cloud Sync is reachable, payloads are written atomically to `~/.claude-mem/antigravity-sdk-spool/` and drained on the next session start.
+- **Default Redaction:** `<private>...</private>` blocks are stripped and common secrets (API keys, JWTs, PEM keys, Bearer tokens, URL credentials) are redacted before transport or spooling (`CLAUDE_MEM_REDACT_ENABLED=true` by default). Tool inputs and responses are capped at 8KB head/tail.
