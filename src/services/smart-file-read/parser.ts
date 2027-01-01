@@ -580,12 +580,12 @@ ${C_NESTED_TYPEDEFS_QUERY}
 `,
 
   toml: `
-(table (bare_key) @name) @cls
-(table (dotted_key) @name) @cls
-(table (quoted_key) @name) @cls
-(table_array_element (bare_key) @name) @cls
-(table_array_element (dotted_key) @name) @cls
-(table_array_element (quoted_key) @name) @cls
+(table (bare_key) @name "]" @sig_end) @cls
+(table (dotted_key) @name "]" @sig_end) @cls
+(table (quoted_key) @name "]" @sig_end) @cls
+(table_array_element (bare_key) @name "]]" @sig_end) @cls
+(table_array_element (dotted_key) @name "]]" @sig_end) @cls
+(table_array_element (quoted_key) @name "]]" @sig_end) @cls
 `,
 
   yaml: `
@@ -954,7 +954,7 @@ const KIND_MAP: Record<string, CodeSymbol["kind"]> = {
 const CONTAINER_KINDS = new Set(["class", "struct", "impl", "trait", "interface", "namespace"]);
 
 // Languages whose query marks the end of a signature with @sig_end captures.
-const SIGNATURE_END_LANGUAGES = new Set(["python", "ruby", "lua"]);
+const SIGNATURE_END_LANGUAGES = new Set(["python", "ruby", "lua", "toml"]);
 
 // Kinds that own nested symbols only in some languages: a PHP enum holds its
 // methods, and a Haskell function holds its `where`/`let` helpers.
