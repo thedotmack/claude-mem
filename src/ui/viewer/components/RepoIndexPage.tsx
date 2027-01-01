@@ -95,10 +95,10 @@ export function resolveStateRefresh(
   prevRoot: string,
   checkouts: readonly Pick<RepoIndexCheckout, 'root'>[],
   reloadCandidates: boolean,
+  chosenRoot = prevRoot,
 ): { nextRoot: string; rootChanged: boolean; shouldReloadSameRootCandidates: boolean } {
-  const nextRoot = prevRoot && checkouts.some(c => c.root === prevRoot)
-    ? prevRoot
-    : checkouts[0]?.root ?? '';
+  const nextRoot = [chosenRoot, prevRoot].find(root => root && checkouts.some(c => c.root === root))
+    ?? checkouts[0]?.root ?? '';
   const rootChanged = nextRoot !== prevRoot;
   return {
     nextRoot,
@@ -177,7 +177,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
 
   const activeRootRef = useRef('');
 
-  const loadState = useCallback(async (reloadCandidates = false) => {
+  const loadState = useCallback(async (reloadCandidates = false, chosenRoot?: string) => {
     if (!isLocal) return;
     setIsLoading(true);
     setLoadError(null);
@@ -189,6 +189,7 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
         activeRootRef.current,
         data.checkouts,
         reloadCandidates,
+        chosenRoot,
       );
       if (rootChanged) {
         previewRequestIdRef.current += 1;
@@ -301,8 +302,8 @@ export function RepoIndexPage({ draft }: RepoIndexPageProps) {
       } else {
         setManageMessage({ ok: true, text: t('Repository enabled.') });
         setManualRepoPath('');
-        if (data.root) setSelectedRoot(data.root);
-        await Promise.all([loadState(true), loadRecentRepos()]);
+        // The new checkout is not in the list yet: the read that brings it also selects it.
+        await Promise.all([loadState(true, data.root), loadRecentRepos()]);
       }
     } catch {
       setManageMessage({ ok: false, text: t('Could not load repository index state.') });
