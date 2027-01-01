@@ -386,6 +386,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     reasoningOff: 'effort-none',
   },
   {
+    id: 'infron',
+    label: 'Infron (infron.ai)',
+    baseUrl: 'https://llm.onerouter.pro/v1',
+    defaultModel: 'openai/gpt-4o-mini',
+    requiresApiKey: true,
+    hint: 'Use an Infron API key and keep the vendor prefix in the model ID. Observer inputs go to Infron and the selected upstream provider.',
+  },
+  {
     id: 'cheaper-inference',
     label: 'Cheaper Inference',
     baseUrl: 'https://api.cheaperinference.com/v1',

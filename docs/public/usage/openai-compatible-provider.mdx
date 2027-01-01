@@ -149,6 +149,7 @@ endpoint or model you pinned yourself.
 | `voight` | `https://gateway.voight.xyz/v1` | yes |
 | `haryai` | `https://api.haryai.com/v1` | yes |
 | `builditomi` | `https://api.builditomi.com/v1` | yes |
+| `infron` | `https://llm.onerouter.pro/v1` | yes |
 | `cheaper-inference` | `https://api.cheaperinference.com/v1` | yes |
 | `gmicloud` | `https://api.gmi-serving.com/v1` | yes |
 | `wafer` | `https://pass.wafer.ai/v1` | yes |
@@ -1263,6 +1264,30 @@ counts, time, model name and account are kept for billing.
 
 The preset sends `reasoning_effort: "none"`, which both models accept. The Arka
 docs say replies start sooner this way, but follow instructions less closely.
+
+## Infron
+
+The `infron` preset sends observer requests to
+`https://llm.onerouter.pro/v1/chat/completions` and defaults to
+`openai/gpt-4o-mini`. Observer inputs can include code and tool output.
+Infron routes them to an upstream provider. Check the
+[logging and retention settings](https://infron.ai/docs/support/privacy-logging)
+before using this preset with private work.
+
+Create an [Infron API key](https://infron.ai/docs/dashboard/create-and-rotate-api-keys)
+and add these fields to `~/.claude-mem/settings.json`:
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "infron",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Infron key>"
+}
+```
+
+To override the default, set `CLAUDE_MEM_OPENAI_COMPAT_MODEL` to a
+[chat model ID](https://infron.ai/docs/frameworks-and-integrations/openai-sdk)
+available to your key. Keep the vendor prefix, including the slash.
 
 ## Cheaper Inference
 
