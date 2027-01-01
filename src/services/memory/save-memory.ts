@@ -159,7 +159,7 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
     const alternative = typeof alternativeValue === 'string' ? alternativeValue : undefined;
     const existing = (replayLookup.get(project, platform, sourceFingerprint)
       ?? (alternative ? replayLookup.get(project, platform, alternative) : null)) as { id: number; title: string } | null;
-    if (existing) return { success: true, id: existing.id, title: existing.title, project, duplicate: true, inserted: false, message: `Memory already saved as observation #${existing.id}` };
+    if (existing) return { success: true, id: existing.id, title: existing.title, project, duplicate: true, message: `Memory already saved as observation #${existing.id}` };
   }
   if (refuseOversize) {
     throw new Error('Memory text exceeds the 1M-character redaction limit; shorten the text or disable redaction');
