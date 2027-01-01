@@ -4,6 +4,8 @@ import { retainTextHeadTail } from '../../shared/text-truncation.js';
 const LOCKFILES = new Set([
   'package-lock.json', 'bun.lock', 'bun.lockb', 'pnpm-lock.yaml', 'yarn.lock',
   'Cargo.lock', 'poetry.lock', 'uv.lock', 'Gemfile.lock', 'composer.lock', 'go.sum',
+  'npm-shrinkwrap.json', 'deno.lock', 'Pipfile.lock', 'pdm.lock', 'pubspec.lock', 'mix.lock',
+  'Podfile.lock', 'Package.resolved', 'packages.lock.json', 'flake.lock', '.terraform.lock.hcl',
 ]);
 
 function isLockfile(path: string): boolean {
