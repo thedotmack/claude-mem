@@ -223,6 +223,11 @@ class Logger {
 
   private getLevel(): LogLevel {
     if (this.level === null) {
+      // As for every setting, an environment variable overrides settings.json.
+      if (process.env.CLAUDE_MEM_LOG_LEVEL !== undefined) {
+        this.level = parseLogLevel(process.env.CLAUDE_MEM_LOG_LEVEL);
+        return this.level;
+      }
       try {
         const settingsPath = paths.settings();
         if (existsSync(settingsPath)) {
