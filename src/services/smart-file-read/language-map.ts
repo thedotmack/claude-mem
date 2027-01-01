@@ -61,6 +61,11 @@ export const LANG_MAP: Record<string, string> = {
   ".md": "markdown",
   ".markdown": "markdown",
   ".mdx": "markdown",
+  ".mkd": "markdown",
+  ".mkdn": "markdown",
+  ".mdown": "markdown",
+  ".mdwn": "markdown",
+  ".livemd": "markdown",
 };
 
 export function detectLanguage(filePath: string): string {
