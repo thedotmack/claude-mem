@@ -551,9 +551,9 @@ function stripPrivacyRegions(text) {
 
 function clean(v, cap) {
   if (v == null) return v;
-  const s = stripPrivacyRegions(typeof v === 'string' ? v : JSON.stringify(v));
-  const t = truncate(s, cap);
-  return redactSecrets(typeof t === 'string' ? t : JSON.stringify(t));
+  // Redact before cutting: a token that the cut shortens no longer looks like
+  // one, and its first part would be sent.
+  return truncate(redactSecrets(stripPrivacyRegions(typeof v === 'string' ? v : JSON.stringify(v))), cap);
 }
 
 // whether any request this run got an HTTP answer; false = network or proxy
