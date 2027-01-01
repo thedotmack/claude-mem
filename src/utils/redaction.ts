@@ -1582,6 +1582,8 @@ function patternSecretSpans(text: string, detector: PatternSecretDetector, found
 /** A PEM private key's first and last lines (magpie's PRIVATE_KEY rule, split so its lazy body cannot rescan). */
 const PRIVATE_KEY_BEGIN_LINE = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g;
 const CUT_PRIVATE_KEY = BUILTIN_REDACTION_PATTERNS.find(({ name }) => name === 'private_key_pem')!.regex;
+/** What may be a line of key material: as short as the shortest line CUT_PRIVATE_KEY takes. */
+const KEY_MATERIAL = /[A-Za-z0-9+/]{16,}/;
 const PRIVATE_KEY_END_LINE = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g;
 
 /**
@@ -1589,8 +1591,11 @@ const PRIVATE_KEY_END_LINE = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?----
  * least one character between (the RE2 rule's `[\s\S]+?`) and no intervening
  * BEGIN line. When a BEGIN has no matching END before the next BEGIN (or end
  * of text), only cut-key base64 lines belonging to that BEGIN are scrubbed so
- * intervening prose or code before a later key stays intact. Both BEGIN and
- * END cursors only advance forward, keeping the scan linear on hostile input.
+ * intervening prose or code before a later key stays intact. Key lines the
+ * cut-key pattern does not know (indented, numbered) may be left over there:
+ * then everything through the next END goes, since a leaked key is worse than
+ * lost prose. Both BEGIN and END cursors only advance forward, keeping the scan
+ * linear on hostile input.
  */
 function privateKeySpans(text: string, found: SecretSpan[]): void {
   if (!text.includes('PRIVATE KEY')) return;
@@ -1624,8 +1629,15 @@ function privateKeySpans(text: string, found: SecretSpan[]): void {
 
     const sliceEnd = nextBegin ? nextBegin.index : text.length;
     const slice = text.slice(begin.index, sliceEnd);
-    for (const cut of slice.matchAll(CUT_PRIVATE_KEY)) {
-      if (cut[0].includes('-----END ')) continue; // nothing between the lines
+    const cuts = [...slice.matchAll(CUT_PRIVATE_KEY)].filter(cut => !cut[0].includes('-----END ')); // nothing between the lines
+    if (cachedEnd && KEY_MATERIAL.test(slice.replace(CUT_PRIVATE_KEY, ''))) {
+      const spanEnd = cachedEnd.index + cachedEnd[0].length;
+      found.push({ start: begin.index, end: spanEnd, kind: 'PRIVATE_KEY' });
+      PRIVATE_KEY_BEGIN_LINE.lastIndex = spanEnd;
+      begin = PRIVATE_KEY_BEGIN_LINE.exec(text);
+      continue;
+    }
+    for (const cut of cuts) {
       const start = begin.index + cut.index;
       found.push({ start, end: start + cut[0].length, kind: 'PRIVATE_KEY' });
     }
