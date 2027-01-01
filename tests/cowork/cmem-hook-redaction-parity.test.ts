@@ -123,6 +123,7 @@ const SAMPLES: Record<string, Sample[]> = {
   doppler_token: [{ text: 'dp.pt.' + rep('D', 43) }, { text: 'dp.st.dev.' + rep('E', 43) }],
   heroku_key: [{ text: 'HRKU-AA' + rep('h', 58) }],
   prefect_key: [{ text: 'pn' + 'u_' + rep('n', 36) }],
+  bitbucket_token: [{ text: 'AT' + 'CTT3' + rep('t', 180) + '=1234ABCD' }, { text: 'AT' + 'BB' + rep('p', 32) }],
   atlassian_token: [{ text: 'ATATT3' + rep('A', 186) }],
   elevenlabs_key: [{ text: 's' + 'k_' + rep('e', 48) }],
   fireworks_key: [{ text: 'f' + 'w_' + rep('F', 24) }],
