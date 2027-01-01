@@ -39,6 +39,14 @@ describe('Cursor Project Registry', () => {
       expect(registry).toEqual({});
     });
 
+    it.each(['[]', 'null', '"my-project"', '42'])(
+      'returns empty object when registry is valid JSON but not an object: %s',
+      (raw) => {
+        writeFileSync(registryFile, raw);
+        expect(readCursorRegistry(registryFile)).toEqual({});
+      }
+    );
+
     it('returns parsed registry when file exists', () => {
       const expected = {
         'my-project': {
@@ -77,6 +85,17 @@ describe('Cursor Project Registry', () => {
       expect(Object.keys(registry)).toHaveLength(2);
       expect(registry['project-a'].workspacePath).toBe('/path/a');
       expect(registry['project-b'].workspacePath).toBe('/path/b');
+    });
+
+    it('actually registers when the registry file holds an array', () => {
+      // An array parses, swallows the assigned project on write-back, and
+      // the registration silently never lands.
+      writeFileSync(registryFile, '[]');
+
+      registerCursorProject(registryFile, 'test-project', '/workspace/test');
+
+      const registry = readCursorRegistry(registryFile);
+      expect(registry['test-project']?.workspacePath).toBe('/workspace/test');
     });
 
     it('overwrites existing project with same name', () => {
