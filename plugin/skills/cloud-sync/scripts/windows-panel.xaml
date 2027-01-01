@@ -1,0 +1,192 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CMEM Cloud Sync"
+        ShowActivated="False"
+        ShowInTaskbar="False"
+        WindowStyle="None"
+        Topmost="True"
+        ResizeMode="NoResize"
+        AllowsTransparency="True"
+        Background="Transparent"
+        SizeToContent="Height"
+        FontFamily="Segoe UI"
+        Foreground="#f0eee9"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+  <Window.Resources>
+    <Style x:Key="SecondaryButtonStyle" TargetType="Button">
+      <Setter Property="Background" Value="#363634"/>
+      <Setter Property="Foreground" Value="#eceae4"/>
+      <Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="Padding" Value="14,8"/>
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Opacity" Value="0.88"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="PrimaryButtonStyle" TargetType="Button">
+      <Setter Property="Background" Value="#f0eee9"/>
+      <Setter Property="Foreground" Value="#181817"/>
+      <Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="15,8"/>
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Opacity" Value="0.9"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Resources>
+
+  <Grid Name="Root" Background="Transparent">
+    <Border Name="Card"
+            Margin="0,26,0,0"
+            Background="#1c1c1b"
+            BorderBrush="#383836"
+            BorderThickness="1"
+            CornerRadius="16"
+            Padding="20,16">
+      <Grid Name="CardGrid">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Image Name="Mark"
+               Grid.Column="0"
+               Grid.Row="0"
+               Width="22"
+               Height="22"
+               VerticalAlignment="Top"
+               Margin="0,1,12,0"
+               Stretch="Uniform"
+               RenderOptions.BitmapScalingMode="HighQuality"/>
+
+        <StackPanel Name="TextCol" Grid.Column="1" Grid.Row="0">
+          <TextBlock Name="Headline"
+                     Foreground="#f0eee9"
+                     FontSize="15"
+                     FontWeight="Medium"
+                     LineHeight="20"
+                     TextWrapping="Wrap"/>
+
+          <StackPanel Name="BulletsPanel" Margin="0,7,0,0">
+            <Grid Margin="0,0,0,4.5">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="&#x2022;" Foreground="#7c7a74" FontSize="12" Margin="0,1,0,0"/>
+              <TextBlock Name="Bullet1" Grid.Column="1" FontSize="13" LineHeight="18.7" TextWrapping="Wrap">
+                <Run Name="Bullet1Bold" Foreground="#f0eee9" FontWeight="Medium"/><Run Name="Bullet1Rest" Foreground="#c8c5bd"/>
+              </TextBlock>
+            </Grid>
+            <Grid Margin="0,0,0,4.5">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="&#x2022;" Foreground="#7c7a74" FontSize="12" Margin="0,1,0,0"/>
+              <TextBlock Name="Bullet2" Grid.Column="1" FontSize="13" LineHeight="18.7" TextWrapping="Wrap">
+                <Run Name="Bullet2Bold" Foreground="#f0eee9" FontWeight="Medium"/><Run Name="Bullet2Rest" Foreground="#c8c5bd"/>
+              </TextBlock>
+            </Grid>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="&#x2022;" Foreground="#7c7a74" FontSize="12" Margin="0,1,0,0"/>
+              <TextBlock Name="Bullet3" Grid.Column="1" FontSize="13" LineHeight="18.7" TextWrapping="Wrap">
+                <Run Name="Bullet3Bold" Foreground="#f0eee9" FontWeight="Medium"/><Run Name="Bullet3Rest" Foreground="#c8c5bd"/>
+              </TextBlock>
+            </Grid>
+          </StackPanel>
+
+          <TextBlock Name="Footer"
+                     Margin="0,8,0,0"
+                     Foreground="#82807a"
+                     FontSize="12"
+                     LineHeight="16.8"
+                     TextWrapping="Wrap">
+            <Run Name="FooterPrefix" Foreground="#82807a"/><Hyperlink Name="BillingLink" Foreground="#a8a59e" TextDecorations="Underline" ToolTip="Open Billing"><Run Name="BillingLinkText" Text="Billing"/></Hyperlink><Run Name="FooterSuffix" Foreground="#82807a"/>
+          </TextBlock>
+        </StackPanel>
+
+        <WrapPanel Name="ButtonsPanel"
+                   Grid.Column="2"
+                   Grid.Row="0"
+                   Orientation="Horizontal"
+                   VerticalAlignment="Center"
+                   Margin="16,0,0,0">
+          <Button Name="DismissBtn"
+                  Style="{StaticResource SecondaryButtonStyle}"
+                  Content="Not now"
+                  Margin="0,0,8,0"
+                  ToolTip="Not now (Esc)"
+                  AutomationProperties.Name="Not now"/>
+          <Button Name="CtaBtn"
+                  Style="{StaticResource PrimaryButtonStyle}"
+                  Content="Keep syncing"
+                  ToolTip="Keep syncing"
+                  AutomationProperties.Name="Keep syncing"/>
+        </WrapPanel>
+      </Grid>
+    </Border>
+
+    <Viewbox Name="MascotBox"
+             Width="42"
+             Height="31"
+             Stretch="Fill"
+             HorizontalAlignment="Right"
+             VerticalAlignment="Top"
+             Margin="0,0,24,0"
+             IsHitTestVisible="False">
+      <Canvas Name="Mascot" Width="23" Height="17">
+        <Rectangle Canvas.Left="7" Canvas.Top="1" Width="9" Height="4" Fill="#f0eee9"/>
+        <Rectangle Canvas.Left="9" Canvas.Top="0" Width="5" Height="1" Fill="#f0eee9"/>
+        <Rectangle Canvas.Left="6" Canvas.Top="2" Width="11" Height="3" Fill="#f0eee9"/>
+        <Rectangle Canvas.Left="8" Canvas.Top="3" Width="3" Height="1" Fill="#d97757"/>
+        <Rectangle Canvas.Left="6" Canvas.Top="7" Width="10" Height="7" Fill="#d97757"/>
+        <Rectangle Canvas.Left="4" Canvas.Top="9" Width="2" Height="3" Fill="#d97757"/>
+        <Rectangle Canvas.Left="16" Canvas.Top="9" Width="2" Height="2" Fill="#d97757"/>
+        <Rectangle Canvas.Left="8" Canvas.Top="9" Width="1" Height="2" Fill="#1c1c1b"/>
+        <Rectangle Canvas.Left="13" Canvas.Top="9" Width="1" Height="2" Fill="#1c1c1b"/>
+        <Rectangle Canvas.Left="7" Canvas.Top="14" Width="2" Height="3" Fill="#c26344"/>
+        <Rectangle Canvas.Left="10" Canvas.Top="14" Width="2" Height="3" Fill="#c26344"/>
+        <Rectangle Canvas.Left="13" Canvas.Top="14" Width="2" Height="3" Fill="#c26344"/>
+      </Canvas>
+    </Viewbox>
+  </Grid>
+</Window>
