@@ -315,6 +315,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)(?:(?:xox[abceprs]|xapp)-[A-Za-z0-9-]{10,}(?!\w)|xoxd-[A-Za-z0-9%+\/=_-]{10,})/g,              // Slack tokens, incl. refresh (xoxe-), app-level (xapp-) and browser session (xoxc-, xoxd-)
   /(?<=\\[nrt]|\b)(?:sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|slk_[a-f0-9]{64})(?!\w)/g, // Sourcegraph access tokens and Cody keys
   /(?<=\\[nrt]|\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g,              // Telegram bot tokens, bare or in api.telegram.org/bot<token>/ URLs
+  /(?:(?<=\\[nrt])|(?<![\w.-]))[MNO](?=[A-Za-z_.-]{0,71}\d)[A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,38}(?![\w.-])/g, // Discord bot tokens
   /(?<=\\[nrt]|\b)(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b/g, // AWS access key ids
   /(?<=(?:aws_secret_access_key|SecretAccessKey)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])/gi, // AWS secret access keys
   /(?<=\\[nrt]|\b)(?:ABSK[A-Za-z0-9+\/]{109,269}={0,2}|bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29t[A-Za-z0-9+\/=_-]*)(?![\w+\/=-])/g, // Amazon Bedrock API keys

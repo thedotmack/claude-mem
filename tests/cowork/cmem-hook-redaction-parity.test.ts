@@ -55,6 +55,7 @@ const SAMPLES: Record<string, Sample[]> = {
   slack_token: [{ text: 'xoxb-' + rep('1', 12) + '-' + rep('s', 12) }, { text: 'xoxe-1-' + rep('E', 20) }, { text: 'xapp-1-' + rep('P', 20) }, { text: 'xoxc-' + rep('2', 12) + '-' + rep('c', 64) }, { text: 'xoxd-' + rep('d', 40) + '%2B' + rep('D', 40) + '%3D' }],
   sourcegraph_token: [{ text: 'sg' + 'p_' + rep('a', 16) + '_' + rep('b', 40) }, { text: 'sg' + 'p_local_' + rep('c', 40) }, { text: 'sg' + 'p_' + rep('d', 40) }, { text: 'sl' + 'k_' + rep('e', 64) }],
   telegram_bot_token: [{ text: '123456789:A' + rep('u', 34) }, { text: 'https://api.telegram.org/bot987654321:A' + rep('U', 34) + '/getMe', secret: rep('U', 34) }],
+  discord_bot_token: [{ text: 'M4' + rep('T', 22) + '.' + rep('G', 6) + '.' + rep('b', 27) }, { text: 'M4' + rep('T', 24) + '.' + rep('G', 6) + '.' + rep('b', 38) }],
   jwt: [{ text: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.' + rep('j', 20) }],
   langsmith_key: [{ text: 'ls' + 'v2_pt_' + rep('a', 32) + '_' + rep('b', 10) }, { text: 'ls' + 'v2_sk_' + rep('c', 32) + '_' + rep('d', 10) }],
   private_key_pem: [
