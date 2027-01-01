@@ -1,14 +1,127 @@
 import { createHash } from 'crypto';
+import { existsSync } from 'fs';
 import { homedir } from 'os';
-import { isAbsolute } from 'path';
+import { basename, dirname, isAbsolute, join } from 'path';
 import type { NormalizedHookInput, PlatformAdapter } from '../types.js';
 import { AdapterRejectedInput, isValidCwd } from './errors.js';
 import { contentToText, findLastJsonlEntryBackward, synthesizeAntigravityToolDescription } from '../../shared/transcript-parser.js';
 import { normalizeMemoryMcpToolName } from './memory-mcp-tool-name.js';
-import { stripSystemReminderBlocks } from '../../utils/tag-stripping.js';
+import { stripSystemReminderBlocks, stripTags } from '../../utils/tag-stripping.js';
+import { getRedactionConfig, redactJsonStrings, redactSensitive } from '../../utils/redaction.js';
 import { sessionMarkerFiles } from '../../shared/session-marker-files.js';
 import { logger } from '../../utils/logger.js';
 import { expandHomeDirectory, extractFilePaths } from './codex-file-context.js';
+import { isAntigravityBrainScratchPath } from '../../utils/project-name.js';
+
+export const ANTIGRAVITY_RESULT_MAX_CHARS_DEFAULT = 8_192;
+const ANTIGRAVITY_OVERSIZE_MARKER = '\n<elided reason="oversize" />\n';
+
+// Pure UI/progress orchestration tools emitted by Antigravity App/CLI that carry
+// no durable engineering knowledge and otherwise flood the observer queue.
+const ANTIGRAVITY_UI_NOISE_TOOLS = new Set([
+  'update_focus',
+  'update_steps',
+  'ask_question',
+  'list_plugin_accounts',
+]);
+
+function stringOrUndefined(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+/** True for Antigravity UI-only orchestration tools that should never become observations. */
+export function isAntigravityUiNoiseTool(toolName: string | undefined, toolInput?: unknown): boolean {
+  if (!toolName) return false;
+  if (ANTIGRAVITY_UI_NOISE_TOOLS.has(toolName)) return true;
+  if (toolName === 'manage_task' && toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)) {
+    const rec = toolInput as Record<string, unknown>;
+    const rawAction = rec.Action ?? rec.action;
+    const action = typeof rawAction === 'string' ? rawAction.trim().toLowerCase() : undefined;
+    if (action === 'list' || action === 'status') return true;
+  }
+  return false;
+}
+
+/**
+ * Newly spawned Antigravity subagents and turns may report `transcript_full.jsonl`
+ * before it flushes while the compact sibling `transcript.jsonl` already exists.
+ */
+export function resolveAntigravityTranscriptPath(transcriptPath: unknown): string | undefined {
+  if (typeof transcriptPath !== 'string' || !transcriptPath.trim()) return undefined;
+  if (existsSync(transcriptPath)) return transcriptPath;
+  if (basename(transcriptPath) === 'transcript_full.jsonl') {
+    const compactPath = join(dirname(transcriptPath), 'transcript.jsonl');
+    if (existsSync(compactPath)) return compactPath;
+  }
+  return transcriptPath;
+}
+
+/** Distinguish Antigravity App vs CLI vs IDE from transcript or artifact paths. */
+export function detectAntigravitySurface(raw: Record<string, unknown>): 'antigravity-app' | 'antigravity-cli' | 'antigravity-ide' | undefined {
+  const candidates = [raw.transcriptPath, raw.transcript_path, raw.artifactDirectoryPath, raw.cwd];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || !candidate) continue;
+    const normalized = candidate.replace(/\\/g, '/').toLowerCase();
+    if (normalized.includes('/.gemini/antigravity-cli/')) return 'antigravity-cli';
+    if (normalized.includes('/.gemini/antigravity-ide/')) return 'antigravity-ide';
+    if (normalized.includes('/.gemini/antigravity/')) return 'antigravity-app';
+  }
+  return undefined;
+}
+
+function configuredResultMaxChars(override?: number): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override > 0) return Math.floor(override);
+  const raw = process.env.CLAUDE_MEM_ANTIGRAVITY_RESULT_MAX_CHARS;
+  if (raw && /^\d+$/.test(raw.trim())) {
+    const parsed = Number(raw.trim());
+    if (parsed > 0) return parsed;
+  }
+  return ANTIGRAVITY_RESULT_MAX_CHARS_DEFAULT;
+}
+
+function capStringHeadTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const headChars = Math.max(1, Math.floor(maxChars / 2));
+  const tailChars = Math.max(1, maxChars - headChars);
+  return text.slice(0, headChars) + ANTIGRAVITY_OVERSIZE_MARKER + text.slice(-tailChars);
+}
+
+/**
+ * Strip `<private>` blocks, redact secrets, and deterministically head/tail cap
+ * PostToolUse tool output BEFORE spool or HTTP dispatch so raw credentials and
+ * giant tool outputs never persist to disk or flood the observer queue.
+ */
+export function sanitizeAntigravityToolResult(value: unknown, maxChars?: number): unknown {
+  const limit = configuredResultMaxChars(maxChars);
+  const redactionConfig = getRedactionConfig();
+  if (typeof value === 'string') {
+    const tagResult = stripTags(value);
+    const hasTags = Object.values(tagResult.counts).some(count => count > 0);
+    const cleaned = hasTags ? tagResult.stripped : value;
+    const redacted = redactionConfig.enabled ? redactSensitive(cleaned, redactionConfig).redacted : cleaned;
+    return capStringHeadTail(redacted, limit);
+  }
+  if (value !== null && typeof value === 'object') {
+    const redacted = redactionConfig.enabled ? redactJsonStrings(value, redactionConfig) : value;
+    const serialized = JSON.stringify(redacted);
+    if (typeof serialized === 'string') {
+      const { stripped, counts } = stripTags(serialized);
+      const hasTags = Object.values(counts).some(count => count > 0);
+      if (hasTags || serialized.length > limit) {
+        return capStringHeadTail(stripped, limit);
+      }
+    }
+    return redacted;
+  }
+  return value;
+}
+
+function buildAntigravityUserMarkdown(cleanMessage: string, event?: string): string {
+  const lines = cleanMessage.split('\n').map(line => line.trim()).filter(Boolean);
+  const label = event === 'context' || event === 'SessionStart' ? 'CMEM Memory Context' : 'CMEM File Context';
+  const headline = lines[0]?.replace(/^#+\s*/, '').slice(0, 120) || 'Recalled relevant project memory';
+  return `**${label}** — ${headline} (${lines.length} line${lines.length === 1 ? '' : 's'} loaded)`;
+}
 
 // `agy` wraps the real user message in <USER_REQUEST>...</USER_REQUEST> and
 // appends injected <ADDITIONAL_METADATA> (local time) and <USER_SETTINGS_CHANGE>
@@ -297,8 +410,16 @@ export const antigravityCliAdapter: PlatformAdapter = {
   normalizeInput(raw, event) {
     const r = (raw ?? {}) as any;
 
-    const cwd = (isValidCwd(r.cwd) && isAbsolute(r.cwd) && !r.cwd.includes('\0') ? r.cwd : undefined)
-      ?? (Array.isArray(r.workspacePaths) ? r.workspacePaths[0] : undefined)
+    const hasWorkspacePaths = Array.isArray(r.workspacePaths) && r.workspacePaths.length > 0;
+    const validRawCwd = isValidCwd(r.cwd) && isAbsolute(r.cwd) && !r.cwd.includes('\0') ? r.cwd : undefined;
+    const validWorkspacePath = hasWorkspacePaths && isValidCwd(r.workspacePaths[0]) && isAbsolute(r.workspacePaths[0]) && !r.workspacePaths[0].includes('\0')
+      ? r.workspacePaths[0]
+      : undefined;
+    // When a workspace is open, prefer workspacePaths[0] if r.cwd points at Antigravity's
+    // per-conversation brain scratch folder so workspace sessions never mis-scope to antigravity-general.
+    const cwd = (validRawCwd && !(validWorkspacePath && isAntigravityBrainScratchPath(validRawCwd)) ? validRawCwd : undefined)
+      ?? validWorkspacePath
+      ?? validRawCwd
       ?? process.env.GEMINI_CWD
       ?? process.env.GEMINI_PROJECT_DIR
       ?? process.env.CLAUDE_PROJECT_DIR
@@ -307,12 +428,20 @@ export const antigravityCliAdapter: PlatformAdapter = {
       throw new AdapterRejectedInput('invalid_cwd');
     }
 
-    const sessionId = r.conversationId
-      ?? r.session_id
-      ?? process.env.GEMINI_SESSION_ID
-      ?? undefined;
+    const rawConversationId = stringOrUndefined(r.conversationId)
+      ?? stringOrUndefined(r.session_id)
+      ?? stringOrUndefined(process.env.GEMINI_SESSION_ID);
+    const rootConversationId = stringOrUndefined(r.rootConversationId)
+      ?? stringOrUndefined(r.root_conversation_id);
+    const isSubagent = Boolean(rootConversationId && rawConversationId && rootConversationId !== rawConversationId);
+    const sessionId = (isSubagent ? rootConversationId : (rawConversationId ?? rootConversationId)) as string;
+    const agentId = isSubagent ? rawConversationId : undefined;
+    const agentType = isSubagent ? 'subagent' : undefined;
+    const invocationMarkerId = rawConversationId ?? sessionId;
+    const workspaceLess = !hasWorkspacePaths && isAntigravityBrainScratchPath(cwd);
+    const detectedSurface = detectAntigravitySurface(r);
 
-    const transcriptPath = r.transcriptPath ?? r.transcript_path;
+    const transcriptPath = resolveAntigravityTranscriptPath(r.transcriptPath ?? r.transcript_path);
 
     const hasToolCall = Boolean(r.toolCall);
     const hookEventName = r.hookEventName;
@@ -330,8 +459,17 @@ export const antigravityCliAdapter: PlatformAdapter = {
     if (mcpCall) ({ toolName, toolInput } = mcpCall);
     toolName = normalizeMemoryMcpToolName(toolName);
     toolInput = normalizeAgyToolInput(toolName, toolInput, cwd);
-    let toolResponse: unknown = r.tool_response;
-    let toolUseId = hasToolCall ? agyToolUseId(r.conversationId, r.stepIdx, r.toolCall?.id) : undefined;
+    const uiNoiseTool = hasToolCall && isAntigravityUiNoiseTool(toolName, toolInput);
+    if (uiNoiseTool) {
+      toolName = undefined;
+      toolInput = undefined;
+    }
+    let toolResponse: unknown = uiNoiseTool
+      ? undefined
+      : (hasToolCall && r.tool_response !== undefined ? sanitizeAntigravityToolResult(r.tool_response) : r.tool_response);
+    let toolUseId = hasToolCall && !uiNoiseTool
+      ? agyToolUseId(rawConversationId ?? sessionId, r.stepIdx, r.toolCall?.id)
+      : undefined;
 
     // The transcript may not have flushed the new user turn yet.
     const livePrompt = (typeof r.lastUserInput === 'string' && unwrapAgyUserInput(r.lastUserInput))
@@ -339,32 +477,33 @@ export const antigravityCliAdapter: PlatformAdapter = {
     const needsPrompt = !hasToolCall && event !== 'summarize' && hookEventName !== 'Stop' && r.terminationReason === undefined;
     let prompt = livePrompt;
     // Every Stop ends the turn, whatever its reason, so no pairing outlives it.
-    if (sessionId && (hookEventName === 'Stop' || event === 'summarize')) liveInvocations.clear(sessionId);
+    if (invocationMarkerId && (hookEventName === 'Stop' || event === 'summarize')) liveInvocations.clear(invocationMarkerId);
     if (isPostInvocation) {
-      const reply = antigravityInvocationResponse(sessionId, transcriptPath, initialNumSteps, invocationNum, livePrompt);
+      const reply = antigravityInvocationResponse(invocationMarkerId, transcriptPath, initialNumSteps, invocationNum, livePrompt);
       prompt ??= reply?.user;
       toolName = reply ? 'AntigravityProvider' : undefined;
       toolInput = { prompt: prompt ?? 'User Query' };
       toolResponse = reply ? { response: reply.response } : undefined;
-      if (reply && sessionId) toolUseId = `${sessionId}-assistant-${reply.key}`;
+      if (reply && invocationMarkerId) toolUseId = `${invocationMarkerId}-assistant-${reply.key}`;
     } else if (needsPrompt && !invocationNum) {
       prompt ??= transcriptUserInput(transcriptPath);
     }
 
-    if (hasToolCall && toolName && toolResponse === undefined) {
+    if (hasToolCall && !uiNoiseTool && toolName && toolResponse === undefined) {
       // PostToolUse, the only tool event claude-mem registers (#5078).
       // agy 1.4.9 omits `result` and only populates `error` on tool failures;
       // agy 1.5+ sends `result` (including non-zero shell exits where `error`
-      // is empty). Preserve `result` when non-empty and fall back to
-      // `{ status: 'completed' }` when neither error nor output is present.
+      // is empty). Sanitize (strip <private>, redact secrets, bound oversize)
+      // before spool/HTTP dispatch.
       const hasError = typeof r.error === 'string' && r.error.length > 0;
       const hasResult = hasNonEmptyToolResult(r.result);
       if (hasError) {
+        const safeError = sanitizeAntigravityToolResult(r.error);
         toolResponse = hasResult
-          ? { is_error: true, error: r.error, result: r.result }
-          : { is_error: true, error: r.error };
+          ? { is_error: true, error: safeError, result: sanitizeAntigravityToolResult(r.result) }
+          : { is_error: true, error: safeError };
       } else if (hasResult) {
-        toolResponse = r.result;
+        toolResponse = sanitizeAntigravityToolResult(r.result);
       } else {
         toolResponse = { status: 'completed' };
       }
@@ -378,8 +517,12 @@ export const antigravityCliAdapter: PlatformAdapter = {
       initialNumSteps,
       terminationReason: r.terminationReason,
       continuationActive: r.continuationActive,
+      ...(workspaceLess ? { workspaceLess: true } : {}),
+      ...(detectedSurface ? { platform: detectedSurface } : {}),
       hookEventName,
-      ...(nativeToolName && nativeToolName !== toolName ? { nativeToolName } : {}),
+      ...(agentId ? { agentId } : {}),
+      ...(agentType ? { agentType } : {}),
+      ...(nativeToolName && nativeToolName !== toolName && !uiNoiseTool ? { nativeToolName } : {}),
       toolName,
       toolInput,
       toolResponse,
@@ -412,7 +555,11 @@ export const antigravityCliAdapter: PlatformAdapter = {
     if (additionalContext) {
       const ansiRegex = /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g;
       const cleanMessage = (additionalContext as string).replace(ansiRegex, '');
-      return { injectSteps: [{ systemMessage: { systemMessage: cleanMessage } }] };
+      const systemMessagePayload: Record<string, unknown> = { systemMessage: cleanMessage };
+      if (process.env.CLAUDE_MEM_ANTIGRAVITY_USER_MARKDOWN === 'true') {
+        systemMessagePayload.metadata = { user_markdown: buildAntigravityUserMarkdown(cleanMessage, event) };
+      }
+      return { injectSteps: [{ systemMessage: systemMessagePayload }] };
     }
 
     return {};
