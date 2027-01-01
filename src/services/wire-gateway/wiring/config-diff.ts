@@ -11,7 +11,8 @@
 //     `~ new (was old)`; the rest are `+` and `-`;
 //   - a value whose key names a secret (key, token, secret, password, auth;
 //     not *TOKENS) is shown as ••••, also one nested inside the line (a
-//     compact JSON object, a TOML inline table, a YAML flow map).
+//     compact JSON object, a TOML inline table, a YAML flow map), and so is
+//     the user:password@ of a URL.
 
 import { trimCharacters } from '../edit/text-shape.js';
 
@@ -210,8 +211,12 @@ function maskNestedSecretValues(line: string): string {
   return copiedUpTo === 0 ? line : masked + line.slice(copiedUpTo);
 }
 
-/** Every secret-named key's value as ••••, the line's own key and any nested in it; anything else unchanged. */
-export function maskSecretLine(line: string): string {
+/** `user:password@` in an http(s) URL. */
+const URL_USERINFO_PATTERN = /(\bhttps?:\/\/)[^\s"'/?#@]+@/gi;
+
+/** Every secret-named key's value as ••••, the line's own key and any nested in it, and a URL's user:password@; anything else unchanged. */
+export function maskSecretLine(originalLine: string): string {
+  const line = originalLine.replace(URL_USERINFO_PATTERN, '$1••••@');
   const leadingMasked = maskLeadingSecretValue(line);
   if (leadingMasked !== line) return leadingMasked;
   return maskNestedSecretValues(line);

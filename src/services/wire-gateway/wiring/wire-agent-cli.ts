@@ -16,6 +16,7 @@ import {
   uninstallWireGatewayOsService,
 } from '../os-service.js';
 import { requestJsonDirectly } from '../direct-http.js';
+import { withUrlSecretsMasked } from '../drift/agent-status.js';
 import { probeIdentityDirectly } from '../drift/reachability.js';
 import { readWireGatewayRoutesFile, type WireGatewayCaptureSource } from '../routes.js';
 import { currentAgentEnvironment } from '../agents/agent-paths.js';
@@ -124,7 +125,7 @@ export function printConnectResult(descriptor: AgentDescriptor, result: ConnectR
   writeLine(`Connected ${descriptor.name}`);
   for (const route of plan.routes) {
     writeLine(`  ${route.filePath}: ${route.keyPath} → ${route.agentBaseUrl}`);
-    writeLine(`    route ${route.routeId} relays to ${route.upstreamBaseUrl}${route.upstreamSource === 'default' ? ` (${descriptor.name}'s built-in endpoint)` : ''}`);
+    writeLine(`    route ${route.routeId} relays to ${withUrlSecretsMasked(route.upstreamBaseUrl)}${route.upstreamSource === 'default' ? ` (${descriptor.name}'s built-in endpoint)` : ''}`);
   }
   for (const identitySwitch of plan.identitySwitches) {
     writeLine(`  ${identitySwitch.filePath}: ${identitySwitch.keyPath} = ${formatValue(identitySwitch.value)} (identity headers)`);
