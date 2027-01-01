@@ -186,7 +186,8 @@ export type GitRunner = (args: string[], cwd: string) => GitResult;
 
 const runGit: GitRunner = (args, cwd) => {
   try {
-    const stdout = execFileSync('git', args, { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: GIT_TIMEOUT_MS });
+    // LC_ALL=C: git translates its errors, and NOT_A_REPOSITORY reads the English one.
+    const stdout = execFileSync('git', args, { cwd, env: { ...process.env, LC_ALL: 'C' }, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: GIT_TIMEOUT_MS });
     return { status: 0, stdout, stderr: '' };
   } catch (error: unknown) {
     const failure = error && typeof error === 'object' ? error as { status?: unknown; stderr?: unknown } : {};
