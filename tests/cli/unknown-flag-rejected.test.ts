@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 // A typo such as `--dryrun` must be a usage error, not the real action:
-// these commands change stored memory when `--dry-run` is absent.
+// these commands change stored memory or CLAUDE.md files when `--dry-run` is absent.
 const workerService = join(import.meta.dir, '..', '..', 'src', 'services', 'worker-service.ts');
 
 function freePort(): number {
@@ -18,6 +18,9 @@ const cases: Array<{ args: string[]; unknown: string; usage: string }> = [
   { args: ['project', 'merge', 'alpha', 'beta', '--dryrun'], unknown: '--dryrun', usage: 'Usage: project merge' },
   { args: ['project', 'merge', 'alpha', 'beta', '--dry-run=true'], unknown: '--dry-run=true', usage: 'Usage: project merge' },
   { args: ['cleanup', '--dryrun'], unknown: '--dryrun', usage: 'Usage: cleanup' },
+  { args: ['memory', 'ingest', '--cwd', '/nowhere', '--dryrun'], unknown: '--dryrun', usage: 'Usage: memory ingest' },
+  { args: ['generate', '--dryrun'], unknown: '--dryrun', usage: 'Usage: generate' },
+  { args: ['clean', '--dryrun'], unknown: '--dryrun', usage: 'Usage: clean' },
   { args: ['adopt', '--dryrun'], unknown: '--dryrun', usage: 'Usage: adopt' },
   { args: ['adopt', '--dry-run', '--branch=feat', '--brnach', 'feat'], unknown: '--brnach', usage: 'Usage: adopt' },
 ];

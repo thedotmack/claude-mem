@@ -2826,6 +2826,7 @@ export async function main() {
       // Auto-memory ingest (sibling to transcript). Dry-run runs client-side;
       // the real store reaches the worker over HTTP from inside runMemoryCommand.
       const subcommand = process.argv[3];
+      rejectUnknownCliFlags(commandArgs, 'Usage: memory ingest [--source <dir> | --all] [--dry-run] [--require-cwd]', ['--dry-run', '--all', '--require-cwd'], ['--source', '--cwd']);
       const memoryResult = await runMemoryCommand(subcommand, process.argv.slice(4));
       process.exit(memoryResult);
       break;
@@ -2923,6 +2924,7 @@ export async function main() {
     }
 
     case 'generate': {
+      rejectUnknownCliFlags(commandArgs, 'Usage: generate [--dry-run]', ['--dry-run']);
       const dryRun = process.argv.includes('--dry-run');
       const { generateClaudeMd } = await import('../cli/claude-md-commands.js');
       const result = await generateClaudeMd(dryRun);
@@ -2931,6 +2933,7 @@ export async function main() {
     }
 
     case 'clean': {
+      rejectUnknownCliFlags(commandArgs, 'Usage: clean [--dry-run]', ['--dry-run']);
       const dryRun = process.argv.includes('--dry-run');
       const { cleanClaudeMd } = await import('../cli/claude-md-commands.js');
       const result = await cleanClaudeMd(dryRun);
