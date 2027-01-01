@@ -120,6 +120,21 @@ function skipFlaggedWrapper(words: string[], start: number, valueFlags: RegExp, 
   return i;
 }
 
+function mutatingGh(args: string[]): boolean {
+  if (args[0] === 'api') {
+    return args.some((arg, j) => {
+      if (/^(?:-[fF]|--(?:field|raw-field|input)(?:=|$))/.test(arg)) return true;
+      const method = /^(?:-X|--method)$/.test(arg) ? args[j + 1] : /^(?:-X=?|--method=)(.+)$/.exec(arg)?.[1];
+      return !!method && !/^GET$/i.test(method);
+    });
+  }
+  // `-R owner/repo` can sit before or between the two command words.
+  const words = args.filter((arg, j) => !/^(?:-R.*|--repo(?:=.*)?)$/.test(arg) && !/^(?:-R|--repo)$/.test(args[j - 1] ?? ''));
+  if (/^(?:run|workflow)$/.test(words[0])) return /^(?:run|rerun|cancel|delete|enable|disable)$/.test(words[1]);
+  return /^(?:pr|issue|release|repo|label|gist|secret|variable)$/.test(words[0])
+    && /^(?:create|edit|merge|close|reopen|comment|delete|ready|checkout|review|upload|set|clone|fork|sync|rename)$/.test(words[1]);
+}
+
 function mutatingFind(args: string[], depth: number): boolean {
   if (args.includes('-delete')) return true;
   for (let i = 0; i < args.length; i++) {
@@ -187,13 +202,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
-    case 'gh':
-      if (args[0] === 'api') {
-        return args.some((arg, j) => /^(-[fF]|--(?:field|raw-field|input)(?:=|$))/.test(arg)
-          || (/^(-X|--method)$/.test(arg) && !!args[j + 1] && !/^GET$/i.test(args[j + 1])));
-      }
-      return /^(pr|issue|release|repo)$/.test(args[0])
-        && /^(create|edit|merge|close|reopen|comment|delete|ready|checkout|review)$/.test(args[1]);
+    case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
