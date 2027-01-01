@@ -119,6 +119,32 @@ describe('runWorkStateRecoverCli', () => {
     expect(applyOut).toContain('Applied 1');
   });
 
+  test('since_and_until_include_the_whole_local_day_they_name', async () => {
+    const dir = createTempDir();
+    const hostDb = join(dir, 'opencode.db');
+    const settingsPath = join(dir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_RUNTIME: 'worker', CLAUDE_MEM_WORKER_URL: '' }));
+    createHostDb(hostDb); // the call ran at 2023-11-14T22:13:22Z, which is November 15 in Tokyo
+    const previousTZ = process.env.TZ;
+    process.env.TZ = 'Asia/Tokyo';
+    try {
+      const recover = async (...range: string[]) => {
+        let out = '';
+        const code = await runWorkStateRecoverCli(['--from', 'opencode', '--db', hostDb, '--project', 'cli-proj', '--json', ...range],
+          { stdout: s => { out += s; }, stderr: s => { out += s; }, dbPath: join(dir, 'claude-mem.db'), settingsPath });
+        return code === 0 ? JSON.parse(out).totals.planned : out;
+      };
+      expect(await recover('--since', '2023-11-15', '--until', '2023-11-15')).toBe(1);
+      expect(await recover('--until', '2023-11-14')).toBe(0);
+      expect(await recover('--since', '2024')).toBe(0);
+      expect(await recover('--since', '1700000002000', '--until', '2023-11-14T22:13:22Z')).toBe(1);
+      expect(await recover('--until', 'yesterday')).toContain('--until must be');
+    } finally {
+      if (previousTZ === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTZ;
+    }
+  });
+
   test('prints_skip_reasons_with_their_labels_in_text_output', async () => {
     const dir = createTempDir();
     const hostDb = join(dir, 'opencode.db');

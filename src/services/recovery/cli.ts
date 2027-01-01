@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { resolveDateBound } from '../../shared/date-bounds.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { loadDocument } from '../../shared/settings-document.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
@@ -26,13 +27,14 @@ function formatHelp(): string {
   ].join('\n');
 }
 
-function parseTimestampMs(raw: string | undefined, flagName: string): number | undefined {
+/** A day, month or year covers all of it, in this computer's time zone; anything else is an exact instant. */
+function parseTimestampMs(raw: string | undefined, boundary: 'start' | 'end'): number | undefined {
   if (raw === undefined) return undefined;
-  const numeric = Number(raw);
-  if (Number.isFinite(numeric) && numeric >= 0) return numeric;
-  const parsed = Date.parse(raw);
-  if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-  throw new Error(`${flagName} must be an epoch millisecond integer or ISO-8601 date.`);
+  try {
+    return resolveDateBound(raw, boundary, 'local');
+  } catch {
+    throw new Error(`${boundary === 'start' ? '--since' : '--until'} must be an epoch millisecond integer or ISO-8601 date.`);
+  }
 }
 
 function parseStatuses(raw: string | undefined): RecoveryToolStatus[] | undefined {
@@ -92,8 +94,8 @@ export async function runWorkStateRecoverCli(args: string[], io: RecoveryCliIo =
       throw new Error('--limit must be a positive integer.');
     }
 
-    const sinceEpochMs = parseTimestampMs(values.since, '--since');
-    const untilEpochMs = parseTimestampMs(values.until, '--until');
+    const sinceEpochMs = parseTimestampMs(values.since, 'start');
+    const untilEpochMs = parseTimestampMs(values.until, 'end');
     const statuses = parseStatuses(values.status);
 
     const settingsPath = io.settingsPath ?? USER_SETTINGS_PATH;
