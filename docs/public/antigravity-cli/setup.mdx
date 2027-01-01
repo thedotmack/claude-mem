@@ -85,9 +85,11 @@ Claude-mem needs an AI provider to extract observations from your sessions. Choo
     EOF
     ```
 
-    Set your API key via environment variable:
+    Then put your API key on its own line in `~/.claude-mem/.env`. Claude-Mem never uses the key in your shell:
+
     ```bash
-    export ANTHROPIC_API_KEY="your-key"
+    # ~/.claude-mem/.env
+    ANTHROPIC_API_KEY=your-key
     ```
   </Tab>
   <Tab title="OpenRouter">
