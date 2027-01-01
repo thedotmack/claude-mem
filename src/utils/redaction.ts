@@ -417,6 +417,11 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // ReadMe API keys (`rdme_` + 70 lowercase letters or digits, the shape in
   // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
   // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
+  // Legacy Firebase Realtime Database secrets: `AAAA` + 7 token characters,
+  // `:`, then ~140 token characters. They grant full read/write on the whole
+  // database and never expire, and old codebases still print them in
+  // connection strings and client configs.
+  { name: 'firebase_legacy_secret', regex: /\bAAAA[A-Za-z0-9_-]{7}:[A-Za-z0-9_-]{100,}(?![\w-])/g },
   { name: 'readme_key', regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
   // Microsoft Entra ID (Azure AD) client secrets: three characters, a digit, `Q~`
   // and 31-34 more, the format in Gitleaks, which AZURE_CLIENT_SECRET lines and
