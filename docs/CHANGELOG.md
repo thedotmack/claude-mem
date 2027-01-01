@@ -42,6 +42,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - In the viewer, copy a link to one memory, save a session as Markdown, open a record's session from the timeline and move between rows with the arrow keys. (#8646, #8647, #8648, #8649, #8650, #8651, #8652, #8653, #8654, #8655)
 - Antigravity shows your memories in a panel inside the app. (#8612, #8631)
 
+### More installs finish behind a company network
+
+- **When GitHub can't be reached, the installer gets Bun through your own npm settings.** That covers a private mirror, a proxy and a registry sign-in. Before, it ignored them and stopped. (#8671)
+
+### More keys and passwords are hidden before anything is saved
+
+- **Claude-Mem now recognizes the keys, tokens and webhook addresses of dozens more services**, along with private keys, registry logins and the output of commands that print a stored secret. (#8686, #8687, #8688, #8689, #8690, #8717, #8780, #8781, #8782, #8783, #8784, #8785, #8786, #8787, #8788, #8789, #8790, #8791, #8792, #8793)
+- Wire Gateway hides them too, even when a private key was cut short. (#8801, #8802, #8805)
+- The reply to a private prompt no longer opens your next session, and a private turn stays private after a long chat is compacted. (#8665, #8709, #8710, #8716, #8750, #8804)
+- Projects you excluded stay out in OpenClaw, Hermes and OMP as well. Hermes and OMP also send nothing to a hosted server while capture is off. (#8706, #8746, #8753)
+- `npx claude-mem telemetry` says when telemetry is still on, and how to turn it off. (#8715)
+
+### Search finds more of what you meant
+
+- Quoted phrases and `-word` exclusions also apply to search by meaning. (#8708)
+- Capital letters, Chinese, Japanese and Korean punctuation, and IDs copied from Claude-Mem's own output all work. (#8697, #8699, #8701, #8719, #8721, #8726)
+- When something can't be found, your agent hears which memory or which argument it was. (#8698, #8700, #8702)
+- Very long memories no longer push everything else out of a prompt's context. (#8720)
+
+### Code reading covers more languages
+
+- `smart_outline`, `smart_search` and `smart_unfold` read more of Kotlin, Swift, C++, Go, Ruby, Haskell, PHP, Rust, SCSS and TOML, and `smart_search` takes a single file or a pattern. (#8691, #8692, #8693, #8694, #8695, #8696, #8703, #8704, #8730, #8731, #8732, #8733, #8734, #8771, #8773, #8774, #8777, #8778, #8794, #8795, #8796, #8797)
+
+### Viewer and memory board
+
+- Check for updates and send feedback from the viewer. (#8747, #8763)
+- The board inside Antigravity comes in eight languages, and keeps your search, cursor and unsaved draft while it refreshes. (#8679, #8728, #8729, #8758, #8806)
+
+### Fixes in the connected apps
+
+- OpenCode, Hermes, OpenClaw, OMP, Kimi and Qwen Code keep repeated prompts apart, tie results to the right prompt and record which files an edit changed. (#8683, #8712, #8735, #8736, #8748, #8749, #8751, #8766, #8768, #8769, #8770, #8772)
+- The observer skips more kinds of lockfiles, and notices more commands that change something, such as `curl`, `kubectl`, `terraform` and `gh`. (#8775, #8798, #8799, #8800)
+- BuildItOmi is a ready-made choice for the OpenAI-compatible provider. (#8767)
+
 ### New options, all off until you turn them on
 
 - Skip routine steps before the observer runs, retire memories that a newer one replaces, get a reminder before editing a file, keep `AGENTS.md` updated, keep a local copy when you use a server, or use a smaller search index. [Configuration](https://docs.claude-mem.ai/configuration) (#8600, #8601, #8606, #8607, #8608, #8609)
