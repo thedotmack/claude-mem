@@ -78,11 +78,14 @@ describe('guardStep', () => {
 })
 
 describe('choiceLocked', () => {
-  it('locks the choice once the installer applied it, and not while it waits or after it failed', () => {
+  it('locks the choice once local setup applied or checkout is paid, and stays open while awaiting unpaid checkout or failed', () => {
     assert.equal(choiceLocked(null), false)
     assert.equal(choiceLocked('waiting-for-choice'), false)
     assert.equal(choiceLocked('failed'), false)
-    for (const stage of ['home-ready', 'go-kept-existing-pro', 'go-awaiting-checkout'] as const) assert.equal(choiceLocked(stage), true)
+    assert.equal(choiceLocked('go-awaiting-checkout'), false)
+    assert.equal(choiceLocked('go-awaiting-checkout', false), false)
+    assert.equal(choiceLocked('go-awaiting-checkout', true), true)
+    for (const stage of ['home-ready', 'go-kept-existing-pro'] as const) assert.equal(choiceLocked(stage), true)
   })
 })
 

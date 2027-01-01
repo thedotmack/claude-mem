@@ -8,6 +8,7 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,6 +18,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { IS_WINDOWS, writeJsonFileAtomic } from '../src/npx-cli/utils/paths.js';
 import { renameWithWindowsRetry } from '../src/shared/atomic-json.js';
+import { INITIAL_SETUP_STATE, readSetupState, writeSetupState } from '../src/shared/setup-state.js';
 
 /**
  * Tests for writeJsonFileAtomic's crash-safe semantics.
@@ -272,5 +274,26 @@ describe('renameWithWindowsRetry', () => {
       throw lockError('EPERM');
     }, false)).toThrow('EPERM');
     expect(calls).toBe(1);
+  });
+
+  it('writeSetupState retries transient Windows EBUSY/EPERM locks via renameWithWindowsRetry without leaving temp files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'claude-mem-setup-state-retry-'));
+    try {
+      const stateFile = join(dir, 'setup-state.json');
+      let calls = 0;
+      writeSetupState(INITIAL_SETUP_STATE, stateFile, {
+        onWindows: true,
+        rename: (from, to) => {
+          calls++;
+          if (calls < 3) throw lockError(calls === 1 ? 'EBUSY' : 'EPERM');
+          renameSync(from, to);
+        },
+      });
+      expect(calls).toBe(3);
+      expect(readSetupState(stateFile)).toEqual(INITIAL_SETUP_STATE);
+      expect(readdirSync(dir)).toEqual(['setup-state.json']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

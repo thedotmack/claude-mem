@@ -64,7 +64,7 @@ import type { SetupScan, SetupScanState } from '../../../prompt-import/setup-sca
 import { readHistoryCounts, type HistoryImport } from '../../../setup/history-import.js';
 import { createSetupTelemetry } from '../../../setup/telemetry.js';
 import { createSetupInstallerResumer } from '../../../setup/resume-installer.js';
-import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
+import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, isValidCheckoutUrl, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
 import { hasTeamBrainSeat } from '../../../../shared/teambrain.js';
 import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
 import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
@@ -372,6 +372,7 @@ const setupInstallSelectionBody = z.object({
   installClaudeCode: z.boolean(),
   disableAutoMemory: z.boolean(),
   telemetryEnabled: z.boolean(),
+  telemetryAccountLink: z.boolean().optional(),
   email: z.union([z.literal(''), z.email().max(254)]).optional(),
   note: z.string().max(SETUP_INSTALL_NOTE_MAX_CHARACTERS).optional(),
   emailProvided: z.boolean().optional(),
@@ -412,7 +413,9 @@ function redactSetupInstall(install: SetupStateFile['install']): SetupStateFile[
 function redactSetupCheckout(checkout: SetupCheckout | null): SetupCheckoutServed | null {
   if (!checkout) return null;
   const { deviceCode, ...served } = checkout;
-  return deviceCode && checkout.state === 'waiting' ? { ...served, deviceCodeWaiting: true } : served;
+  return deviceCode && (checkout.state === 'waiting' || checkout.state === 'requested')
+    ? { ...served, deviceCodeWaiting: true }
+    : served;
 }
 
 // Cloud Sync can use the existing provider. An explicit offer never changes a local or legacy hosted choice.
@@ -440,10 +443,16 @@ const setupInstallerBody = z.object({
     // The installer sends Date#toISOString(); nothing else is a time this field takes.
     expiresAt: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value).nullable(),
   }).strict().optional(),
+  /** The validated live pairing URL on the configured cmem origin, sent with `waiting` so CheckoutScreen can link/copy it directly. */
+  checkoutUrl: z.string().max(2048).refine(isValidCheckoutUrl, {
+    message: 'A checkout URL must be an https URL on the configured cmem origin.',
+  }).optional(),
   /** Why a failed checkout failed, for setup telemetry. */
   checkoutFailure: z.enum(SETUP_CHECKOUT_FAILURES).optional(),
 }).strict().refine(body => !body.deviceCode || body.checkout === 'waiting', {
   message: 'A device code is reported only while checkout waits.',
+}).refine(body => !body.checkoutUrl || body.checkout === 'waiting', {
+  message: 'A checkout URL is reported only while checkout waits.',
 }).refine(body => !body.checkoutFailure || body.checkout === 'failed', {
   message: 'A checkout failure is reported only with a failed checkout.',
 });
@@ -1066,7 +1075,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     app.get('/api/setup/checkout/device-code', workViewLoopbackOnly, requireSetupPageReadOrigin, this.wrapHandler((_req, res) => {
       const checkout = readSetupState(this.setupStatePath).checkout;
       res.setHeader('Cache-Control', 'no-store');
-      if (checkout?.state !== 'waiting' || !checkout.deviceCode) { res.status(404).json({ error: 'No device code is waiting.' }); return; }
+      if ((checkout?.state !== 'waiting' && checkout?.state !== 'requested') || !checkout.deviceCode) { res.status(404).json({ error: 'No device code is waiting.' }); return; }
       res.json(checkout.deviceCode);
     }));
     app.post('/api/setup/import', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupImportBody), this.wrapHandler(this.startHistoryImport));
@@ -1183,7 +1192,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
       || install.catalog.skills.some(skill => skill.required && !selection.skills.includes(skill.id))) {
       res.status(400).json({ error: 'Choose agents and skills offered by this installer, including required skills.' }); return;
     }
-    if (install.catalog.telemetryLocked && selection.telemetryEnabled !== install.catalog.defaults.telemetryEnabled) {
+    if (install.catalog.telemetryLocked
+      && (selection.telemetryEnabled !== install.catalog.defaults.telemetryEnabled
+        || (selection.telemetryAccountLink !== undefined
+          && selection.telemetryAccountLink !== (install.catalog.defaults.telemetryAccountLink ?? false)))) {
       res.status(400).json({ error: 'Usage sharing is controlled by your existing preference.' }); return;
     }
     if (install.catalog.skillsLocked && (selection.skills.length !== install.catalog.defaults.skills.length
@@ -1222,48 +1234,71 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.saveSetupState({ ...state, install: { ...state.install, selection, status, error: error ?? null } }, res);
   };
 
-  /** The choice can change until the installer acts on it; after that the installer holds the result. */
+  /** The choice can change until checkout is paid or local/existing-Pro installation has applied it. */
   private saveSetupChoice = (req: Request, res: Response): void => {
     const { branch, memoryBilling, cloudSyncOffer, shareWorkView, openCheckout } = req.body as z.infer<typeof setupChoiceBody>;
     const offer = setupCloudSyncOffer({ branch, memoryBilling, cloudSyncOffer });
     const state = readSetupState(this.setupStatePath);
     if (state.status === 'complete') { res.status(409).json({ error: 'Setup is already complete.', state: this.setupStateView(state) }); return; }
     if (state.install && state.install.status !== 'ready') { res.status(409).json({ error: 'Finish installing your agents before choosing memory storage.' }); return; }
-    const applied = state.installer && state.installer.stage !== 'waiting-for-choice' && state.installer.stage !== 'failed';
-    // The first checkout request belongs to the plan saved in this same write. A repeat
-    // or a second browser tab cannot replace that plan while the terminal sets up pairing.
     const sameChoice = state.choice?.branch === branch && state.choice.memoryBilling === memoryBilling
       && setupCloudSyncOffer(state.choice) === offer && state.choice.shareWorkView === shareWorkView;
-    const locked = applied || (!!state.checkout && state.installer?.stage !== 'failed');
+    const locked = state.checkout?.state === 'paid'
+      || state.installer?.stage === 'home-ready'
+      || state.installer?.stage === 'go-kept-existing-pro';
     if (locked && !sameChoice) {
       res.status(409).json({ error: 'The installer already applied the earlier choice.', state: this.setupStateView(state) });
       return;
     }
-    const now = new Date().toISOString();
+    const rawNow = new Date().toISOString();
+    const now = state.choice?.chosenAt === rawNow ? new Date(Date.parse(rawNow) + 1).toISOString() : rawNow;
     // Older installers can have an applied choice with no checkout request yet.
     let checkout = sameChoice ? state.checkout : null;
     if (openCheckout && !checkout && !this.setupStateView(state).alreadyPro) {
       checkout = { state: 'requested', requests: 1, error: null, updatedAt: now };
     }
-    if (locked && checkout === state.checkout) { res.setHeader('Cache-Control', 'no-store'); res.json(this.setupStateView(state)); return; }
-    const choice = locked ? state.choice : {
+    const retryingFailed = state.installer?.stage === 'failed';
+    if (sameChoice && !retryingFailed && checkout === state.checkout) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(this.setupStateView(state));
+      return;
+    }
+    const choice = (locked || (sameChoice && !retryingFailed)) && state.choice ? state.choice : {
       branch, memoryBilling, chosenAt: now,
       ...(shareWorkView ? { shareWorkView } : {}),
       ...(offer ? { cloudSyncOffer: offer } : {}),
     };
-    this.saveSetupState({ ...state, choice, checkout }, res);
+    // Switching away from an unpaid go-awaiting-checkout resets the installer stage so the installer applies the new plan cleanly.
+    const installer = !sameChoice && state.installer?.stage === 'go-awaiting-checkout'
+      ? { stage: 'waiting-for-choice' as const, error: null, updatedAt: now }
+      : state.installer;
+    this.saveSetupState({ ...state, choice, checkout, installer }, res);
   };
 
   private saveInstallerStage = (req: Request, res: Response): void => {
-    const { stage, error, checkout, deviceCode, checkoutFailure } = req.body as z.infer<typeof setupInstallerBody>;
+    const { stage, error, checkout, deviceCode, checkoutUrl, checkoutFailure } = req.body as z.infer<typeof setupInstallerBody>;
     const state = readSetupState(this.setupStatePath);
     const now = new Date().toISOString();
+    // Ignore a late non-paid Cloud Sync checkout report if the user already switched to local ("home") setup.
+    if (stage === 'go-awaiting-checkout' && checkout && checkout !== 'paid' && state.choice?.branch === 'home') {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(this.setupStateView(state));
+      return;
+    }
     // A new installer run starts a fresh hand-off: a choice or checkout left by an earlier, interrupted run is not applied.
     const fresh = stage === 'waiting-for-choice';
     const choice = fresh ? null : state.choice;
     const checkoutState = fresh ? null : checkout
-      // Each report replaces the code: only a waiting checkout carries one (the body check), so paid and failed clear it.
-      ? { state: checkout, requests: state.checkout?.requests ?? 0, error: checkout === 'failed' ? error ?? null : null, updatedAt: now, ...(deviceCode ? { deviceCode } : {}), ...(checkoutFailure ? { failure: checkoutFailure } : {}) }
+      // Each report replaces the code & url: only a waiting checkout carries them (the body check), so paid and failed clear them.
+      ? {
+          state: checkout,
+          requests: state.checkout?.requests ?? 0,
+          error: checkout === 'failed' ? error ?? null : null,
+          updatedAt: now,
+          ...(deviceCode ? { deviceCode } : {}),
+          ...(checkoutUrl ? { url: checkoutUrl } : {}),
+          ...(checkoutFailure ? { failure: checkoutFailure } : {}),
+        }
       : state.checkout;
     this.saveSetupState({ ...state, choice, checkout: checkoutState, installer: { stage, error: checkout ? state.installer?.error ?? null : error ?? null, updatedAt: now } }, res);
   };
@@ -1285,7 +1320,23 @@ export class WorkViewRoutes extends BaseRouteHandler {
       return;
     }
     const requests = (state.checkout?.requests ?? 0) + 1;
-    this.saveSetupState({ ...state, checkout: { state: 'requested', requests, error: null, updatedAt: new Date().toISOString() } }, res);
+    // Keep a live (unexpired) device code and pairing URL intact during Reopen so the code never vanishes while the installer responds.
+    const existingCode = state.checkout?.deviceCode;
+    const codeStillLive = !!existingCode
+      && (!existingCode.expiresAt || Number.isNaN(Date.parse(existingCode.expiresAt)) || Date.now() < Date.parse(existingCode.expiresAt));
+    const preservedCode = codeStillLive ? existingCode : undefined;
+    const preservedUrl = codeStillLive && state.checkout?.url ? state.checkout.url : undefined;
+    this.saveSetupState({
+      ...state,
+      checkout: {
+        state: 'requested',
+        requests,
+        error: null,
+        updatedAt: new Date().toISOString(),
+        ...(preservedCode ? { deviceCode: preservedCode } : {}),
+        ...(preservedUrl ? { url: preservedUrl } : {}),
+      },
+    }, res);
   };
 
   private completeSetup = (req: Request, res: Response): void => {

@@ -1,12 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import * as prompts from '@clack/prompts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  captureInstallCompleted, setInstallerSignupContext, startInstallerOAuthPairing,
+  captureInstallCompleted, promptTelemetryOptIn, setInstallerSignupContext, startInstallerOAuthPairing,
 } from '../../src/npx-cli/commands/install.js';
 import { captureCliEvent } from '../../src/services/telemetry/cli-telemetry.js';
 import {
-  claimCloudSyncAlias, loadTelemetryConfig, recordTelemetryDecision, saveTelemetryConfig,
+  ACCOUNT_LINK_VERSION, claimCloudSyncAlias, consentedInstallId, loadTelemetryConfig, recordTelemetryDecision, saveTelemetryConfig,
 } from '../../src/services/telemetry/consent.js';
 
 const keys = ['CLAUDE_MEM_DATA_DIR', 'CLAUDE_MEM_TELEMETRY', 'CLAUDE_MEM_TELEMETRY_DEBUG', 'DO_NOT_TRACK'];
@@ -126,5 +127,44 @@ describe('installer account-link consent on the wire', () => {
     await startInstallerOAuthPairing();
     await captureInstallCompleted({});
     for (const { body } of requests) expect(body.properties ?? body).not.toHaveProperty('install_id');
+  });
+
+  it('emits install_id for deferred browser setups (npx-installer-deferred) when accountLink is opted in', async () => {
+    recordTelemetryDecision(true, { accountLink: true });
+    const id = loadTelemetryConfig()!.installId;
+    await startInstallerOAuthPairing({ source: 'npx-installer-deferred', setupFlowId });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body).toMatchObject({ source: 'npx-installer-deferred', install_id: id, setup_flow_id: setupFlowId });
+  });
+
+  it('persists explicit accountLink opt-in or decline from the interactive CLI telemetry prompt', async () => {
+    const answers = [true, true];
+    const confirmSpy = spyOn(prompts, 'confirm').mockImplementation((async () => answers.shift()) as typeof prompts.confirm);
+    const msgSpy = spyOn(prompts.log, 'message').mockImplementation(() => {});
+    const okSpy = spyOn(prompts.log, 'success').mockImplementation(() => {});
+    const prevCi = process.env.CI;
+    delete process.env.CI;
+    try {
+      await promptTelemetryOptIn(true);
+      const optedIn = loadTelemetryConfig();
+      expect(optedIn?.enabled).toBe(true);
+      expect(optedIn?.accountLink?.version).toBe(ACCOUNT_LINK_VERSION);
+      expect(consentedInstallId(process.env, optedIn)).toBe(optedIn?.installId);
+
+      // Fresh data dir: opt into telemetry, decline account linking.
+      rmSync(join(dataDir, 'telemetry.json'), { force: true });
+      answers.push(true, false);
+      await promptTelemetryOptIn(true);
+      const declined = loadTelemetryConfig();
+      expect(declined?.enabled).toBe(true);
+      expect(declined?.accountLink).toBeUndefined();
+      expect(declined?.linkDeclinedAt).toBeTruthy();
+      expect(consentedInstallId(process.env, declined)).toBeUndefined();
+    } finally {
+      confirmSpy.mockRestore();
+      msgSpy.mockRestore();
+      okSpy.mockRestore();
+      if (prevCi !== undefined) process.env.CI = prevCi;
+    }
   });
 });

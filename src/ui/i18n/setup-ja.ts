@@ -1,4 +1,11 @@
 export const setupJa: Record<string, string> = {
+  "Card required. $0 today, then $12/month after 30 days. Cancel anytime.": "クレジットカードが必要です。本日は $0、30 日後に月額 $12。いつでもキャンセルできます。",
+  "Use this device code on the device approval screen after signing in — not the sign-in code from your email.": "サインイン後のデバイス承認画面でこのデバイスコードを入力してください（メールに届いたサインインコードではありません）。",
+  "cmem.ai asks for this device code on the device approval screen after checkout — not the sign-in code from your email.": "cmem.ai は支払い後のデバイス承認画面でこのデバイスコードを求めます（メールに届いたサインインコードではありません）。",
+  "Copy setup link": "設定リンクをコピー",
+  "No new tab? Use Open Cloud Sync setup or copy the setup link.": "新しいタブが開きませんか？「Cloud Sync の設定を開く」を使うか、設定リンクをコピーしてください。",
+  "Link this install ID to my cmem.ai Cloud Sync account": "このインストール ID を自分の cmem.ai Cloud Sync アカウントに関連付ける",
+  "Optional. Helps us connect setup and Cloud Sync reliability metrics. No prompts, code, or memory content are shared.": "任意です。セットアップと Cloud Sync の信頼性指標を結び付けるのに役立ちます。プロンプト、コード、記憶の内容は共有されません。",
   "Keep this page open while you start your trial.": "無料体験を開始する間は、このページを開いたままにしてください。",
   "This starts the trial only. Reopen the installer to connect this computer.": "無料体験のみ開始します。このコンピュータを接続するには、インストーラを開き直してください。",
   "No new tab? Select Reopen Cloud Sync setup to continue with this computer.": "新しいタブが開きませんか？「Cloud Sync の設定を開き直す」を選び、このコンピュータで続けてください。",

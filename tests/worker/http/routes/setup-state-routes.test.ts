@@ -202,15 +202,29 @@ describe('setup state endpoints', () => {
     }
     expect((await waiting({ deviceCode: { ...deviceCode, expiresAt: 'in 30 minutes' } })).status).toBe(400);
     expect((await waiting({ deviceCode: { ...deviceCode, checkoutUrl: 'https://cmem.ai/api/pro/trial/claim' } })).status).toBe(400);
+    // checkoutUrl must be https:// on the configured cmem origin and only reported while waiting.
+    const validCheckoutUrl = 'https://cmem.ai/api/pro/trial/claim?pairing=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&product=cloud_sync&offer=cloud_sync_monthly';
+    for (const badUrl of [
+      'http://cmem.ai/api/pro/trial/claim',
+      'https://evil.example/api/pro/trial/claim',
+      'https://cmem.ai.evil/api/pro/trial/claim',
+      'https://user:pass@cmem.ai/api/pro/trial/claim',
+      'https://cmem.ai/api/pro/trial/claim#frag',
+      'javascript:alert(1)',
+    ]) {
+      expect((await waiting({ checkoutUrl: badUrl })).status).toBe(400);
+    }
+    expect((await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'paid', checkoutUrl: validCheckoutUrl })).status).toBe(400);
     // A code belongs to a waiting checkout only.
     expect((await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'paid', deviceCode })).status).toBe(400);
     expect((await post('/api/setup/installer', { stage: 'go-awaiting-checkout', deviceCode })).status).toBe(400);
     expect((await read()).status).toBe(404);
 
-    expect((await waiting({ deviceCode })).status).toBe(200);
+    expect((await waiting({ deviceCode, checkoutUrl: validCheckoutUrl })).status).toBe(200);
     expect(onDisk().deviceCode).toEqual(deviceCode);
+    expect(onDisk().url).toBe(validCheckoutUrl);
     const served = await state();
-    expect(served.checkout).toMatchObject({ state: 'waiting', deviceCodeWaiting: true });
+    expect(served.checkout).toMatchObject({ state: 'waiting', deviceCodeWaiting: true, url: validCheckoutUrl });
     // The served state and every event frame say only that a code waits: any localhost page can read those.
     for (const body of [JSON.stringify(served), ...frames]) expect(body).not.toContain(deviceCode.userCode);
     expect(await (await read()).json()).toEqual(deviceCode);
@@ -223,27 +237,44 @@ describe('setup state endpoints', () => {
     // A waiting report without a code (a new run, before it knows its pairing) shows none.
     expect((await waiting()).status).toBe(200);
     expect((await state()).checkout.deviceCodeWaiting).toBeUndefined();
+    expect((await state()).checkout.url).toBeUndefined();
     expect((await read()).status).toBe(404);
-    await waiting({ deviceCode: { userCode: 'CCCC-DDDD', expiresAt: null } });
-    expect(await (await read()).json()).toEqual({ userCode: 'CCCC-DDDD', expiresAt: null });
+    const liveCode = { userCode: 'CCCC-DDDD', expiresAt: new Date(Date.now() + 600_000).toISOString() };
+    await waiting({ deviceCode: liveCode, checkoutUrl: validCheckoutUrl });
+    expect(await (await read()).json()).toEqual(liveCode);
 
-    // The page's next ask (requested), failed and paid each end the code.
+    // Reopen (POST /api/setup/checkout) preserves a live (unexpired) deviceCode and url so the code never vanishes!
+    const reopened = await post('/api/setup/checkout', {});
+    expect(reopened.status).toBe(200);
+    expect(await reopened.json()).toMatchObject({ checkout: { state: 'requested', deviceCodeWaiting: true, url: validCheckoutUrl } });
+    expect(onDisk().deviceCode).toEqual(liveCode);
+    expect(onDisk().url).toBe(validCheckoutUrl);
+    expect(await (await read()).json()).toEqual(liveCode);
+
+    // Reopen after expiry clears the dead deviceCode and url so a fresh pairing can replace it.
+    await waiting({ deviceCode: { userCode: 'EEEE-FFFF', expiresAt: new Date(Date.now() - 1_000).toISOString() }, checkoutUrl: validCheckoutUrl });
     expect((await post('/api/setup/checkout', {})).status).toBe(200);
+    expect(onDisk().deviceCode).toBeUndefined();
+    expect(onDisk().url).toBeUndefined();
     expect((await read()).status).toBe(404);
-    await waiting({ deviceCode });
+
+    // Failed and paid each clear the code and url.
+    await waiting({ deviceCode, checkoutUrl: validCheckoutUrl });
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'failed', error: 'Checkout did not finish.' });
     expect(onDisk().deviceCode).toBeUndefined();
+    expect(onDisk().url).toBeUndefined();
     expect((await read()).status).toBe(404);
     // The closed reason goes only with a failed checkout, and the next report drops it.
     expect((await waiting({ checkoutFailure: 'timed_out' })).status).toBe(400);
     expect((await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'failed', checkoutFailure: 'cmem.ai is down' })).status).toBe(400);
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'failed', checkoutFailure: 'timed_out' });
     expect((await state()).checkout.failure).toBe('timed_out');
-    await waiting({ deviceCode });
+    await waiting({ deviceCode, checkoutUrl: validCheckoutUrl });
     expect((await state()).checkout.failure).toBeUndefined();
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'paid' });
     expect(onDisk()).toMatchObject({ state: 'paid' });
     expect(onDisk().deviceCode).toBeUndefined();
+    expect(onDisk().url).toBeUndefined();
     expect((await state()).checkout.deviceCodeWaiting).toBeUndefined();
     expect((await read()).status).toBe(404);
   });
@@ -309,6 +340,7 @@ describe('setup state endpoints', () => {
     await start();
     await post('/api/setup/install/installer', { status: 'waiting', catalog: { ...catalog, telemetryLocked: true, emailEnabled: false } });
     expect((await post('/api/setup/install', { ...catalog.defaults, telemetryEnabled: true })).status).toBe(400);
+    expect((await post('/api/setup/install', { ...catalog.defaults, telemetryAccountLink: true })).status).toBe(400);
     expect((await post('/api/setup/install', { ...catalog.defaults, email: 'test@example.com' })).status).toBe(400);
     expect((await post('/api/setup/install', catalog.defaults)).status).toBe(200);
   });
@@ -537,7 +569,7 @@ describe('setup state endpoints', () => {
     expect((await state()).choice).toBeNull();
   });
 
-  it('defaults own-provider Cloud Sync to monthly, persists annual, and locks the chosen offer', async () => {
+  it('defaults own-provider Cloud Sync to monthly, allows switching plans while unpaid, and locks once paid', async () => {
     await start();
     writeFileSync(sessionPath, JSON.stringify({ pid: process.pid }));
     await post('/api/setup/installer', { stage: 'waiting-for-choice' });
@@ -548,16 +580,22 @@ describe('setup state endpoints', () => {
     expect(JSON.parse(readFileSync(statePath, 'utf8')).choice).toMatchObject(annual);
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout' });
     expect((await post('/api/setup/choice', annual)).status).toBe(200);
-    expect((await post('/api/setup/choice', { ...annual, cloudSyncOffer: 'cloud_sync_monthly' })).status).toBe(409);
-    expect((await post('/api/setup/choice', { branch: 'go', memoryBilling: 'existing' })).status).toBe(409);
-    expect((await post('/api/setup/choice', { branch: 'go', memoryBilling: 'hosted' })).status).toBe(409);
+    // While unpaid, switching back to monthly or local succeeds and resets installer stage cleanly.
+    expect((await post('/api/setup/choice', { ...annual, cloudSyncOffer: 'cloud_sync_monthly' })).status).toBe(200);
+    expect((await state()).installer.stage).toBe('waiting-for-choice');
+    expect((await post('/api/setup/choice', annual)).status).toBe(200);
+    await post('/api/setup/installer', { stage: 'go-awaiting-checkout' });
     expect((await post('/api/setup/checkout', {})).status).toBe(200);
     expect((await post('/api/setup/complete', {})).status).toBe(409);
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'paid' });
+    // Once paid, the plan is locked and different choices are refused with 409.
+    expect((await post('/api/setup/choice', { ...annual, cloudSyncOffer: 'cloud_sync_monthly' })).status).toBe(409);
+    expect((await post('/api/setup/choice', { branch: 'go', memoryBilling: 'existing' })).status).toBe(409);
+    expect((await post('/api/setup/choice', { branch: 'go', memoryBilling: 'hosted' })).status).toBe(409);
     expect((await post('/api/setup/complete', {})).status).toBe(200);
   });
 
-  it('retains explicit Work View sharing on a new standalone choice and locks it with the selected plan', async () => {
+  it('retains explicit Work View sharing on a new standalone choice and locks it once paid', async () => {
     await start();
     expect((await post('/api/setup/choice', { branch: 'home', memoryBilling: 'existing', shareWorkView: true })).status).toBe(400);
     expect((await post('/api/setup/choice', { branch: 'go', memoryBilling: 'hosted', shareWorkView: true })).status).toBe(400);
@@ -565,24 +603,35 @@ describe('setup state endpoints', () => {
     const selected = await post('/api/setup/choice', { ...plan, shareWorkView: true });
     expect(selected.status).toBe(200);
     expect((await selected.json()).choice.shareWorkView).toBe(true);
+    // While unpaid, switching plans is allowed; once paid, changing shareWorkView or plan is refused with 409.
+    await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'paid' });
     expect((await post('/api/setup/choice', plan)).status).toBe(409);
   });
 
-  it('saves a direct checkout once, before the terminal is ready, and keeps its selected interval', async () => {
+  it('saves a direct checkout once, allows switching plans cleanly before payment, and locks once paid', async () => {
     await start();
     const annual = { branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_annual', openCheckout: true };
     await post('/api/setup/installer', { stage: 'waiting-for-choice' });
     const first = await (await post('/api/setup/choice', annual)).json();
     expect(first.checkout).toMatchObject({ state: 'requested', requests: 1 });
     expect(first.choice.cloudSyncOffer).toBe('cloud_sync_annual');
+    // Re-submitting the exact same plan does not create a duplicate checkout request.
     expect((await (await post('/api/setup/choice', annual)).json()).checkout).toEqual(first.checkout);
-    expect((await post('/api/setup/choice', { ...annual, cloudSyncOffer: 'cloud_sync_monthly' })).status).toBe(409);
-    expect((await post('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' })).status).toBe(409);
+    // Switching to monthly or local while unpaid succeeds without 409 and clears/replaces pending checkout.
+    const switchedMonthly = await post('/api/setup/choice', { ...annual, cloudSyncOffer: 'cloud_sync_monthly' });
+    expect(switchedMonthly.status).toBe(200);
+    expect((await switchedMonthly.json()).checkout).toMatchObject({ state: 'requested', requests: 1 });
+    const switchedHome = await post('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+    expect(switchedHome.status).toBe(200);
+    expect((await switchedHome.json()).checkout).toBeNull();
+    // Switch back to annual, pay, and verify locked.
+    const backAnnual = await (await post('/api/setup/choice', annual)).json();
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout' });
-    expect((await state()).checkout).toEqual(first.checkout);
+    expect((await state()).checkout).toEqual(backAnnual.checkout);
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'paid' });
     expect((await (await post('/api/setup/choice', annual)).json()).checkout.state).toBe('paid');
     expect((await state()).checkout.requests).toBe(1);
+    expect((await post('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' })).status).toBe(409);
   });
 
   it('saves the Cloud choice without the scan\'s usage or prompts', async () => {
@@ -601,12 +650,13 @@ describe('setup state endpoints', () => {
     expect(readFileSync(statePath, 'utf8')).not.toContain('12345');
   });
 
-  it('keeps a saved hosted choice as the legacy bundle, without silently adding a Cloud offer', async () => {
+  it('keeps a saved hosted choice as the legacy bundle, without silently adding a Cloud offer, and locks once paid', async () => {
     await start();
     await post('/api/setup/choice', { branch: 'go', memoryBilling: 'hosted' });
     expect((await state()).choice.cloudSyncOffer).toBeUndefined();
     await post('/api/setup/installer', { stage: 'go-awaiting-checkout' });
     expect((await post('/api/setup/choice', { branch: 'go', memoryBilling: 'hosted' })).status).toBe(200);
+    await post('/api/setup/installer', { stage: 'go-awaiting-checkout', checkout: 'paid' });
     expect((await post('/api/setup/choice', { branch: 'go', memoryBilling: 'existing' })).status).toBe(409);
   });
 

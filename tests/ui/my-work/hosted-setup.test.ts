@@ -91,7 +91,9 @@ describe('browser installation', () => {
     expect(html).toContain('Skills and preferences');
     expect(html).toContain('Claude model');
     expect(html).toContain('Set up my agents');
+    expect(html).toContain('Link this install ID to my cmem.ai Cloud Sync account');
     expect(html).toMatch(/<input[^>]*checked=""[^>]*value="cursor"/);
+    expect(html).not.toMatch(/<input[^>]*checked=""[^>]*name="telemetry-account-link"/);
     expect(html).not.toContain('Install Claude Code too');
   });
 
@@ -357,7 +359,7 @@ describe('hosted setup scan control', () => {
     expect(render()).toContain('6 agents are set up');
     expect(render(empty, 'ok', { ...ready, installedAgentCount: 1 })).toContain('1 agent is set up');
     expect(render()).toContain('Try Cloud Sync free for 30 days');
-    expect(render()).toContain('Your first 30 days are free, then $12/month. Cancel anytime.');
+    expect(render()).toContain('Card required. $0 today, then $12/month after 30 days. Cancel anytime.');
     expect(render()).not.toContain('No card needed');
     const cardFree = render(empty, 'ok', { ...ready, noCardWording: true } as typeof ready);
     expect(cardFree).toContain('No card needed for your first 30 days.');
@@ -1045,5 +1047,45 @@ describe('setup page device code', () => {
       globalThis.setTimeout = realSetTimeout;
       stop();
     }
+  });
+
+  it('keeps the visible device code and live pairing url intact across a Reopen (waiting -> requested -> waiting)', async () => {
+    const app = fixture();
+    const reads = codeNetwork();
+    const liveUrl = 'https://cmem.ai/api/pro/trial/claim?pairing=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&product=cloud_sync&offer=cloud_sync_monthly';
+    const seenCodes: Array<string | null | undefined> = [];
+    let latest: any;
+    const stop = app.localSetupSource.subscribe((data: any) => {
+      latest = data;
+      if (data.checkout) seenCodes.push(data.checkout.userCode);
+    });
+    Stream.latest.send('setup-state', {
+      status: 'pending', alreadyPro: false,
+      checkout: { state: 'waiting', error: null, deviceCodeWaiting: true, url: liveUrl },
+    });
+    await until(() => reads.length === 1);
+    reads[0].resolve(Response.json({ userCode: 'K7QM-4XPT', expiresAt: null }));
+    await until(() => latest.checkout?.userCode === 'K7QM-4XPT');
+    expect(latest.checkout.url).toBe(liveUrl);
+    seenCodes.length = 0;
+
+    // Reopen transitions state to 'requested' with deviceCodeWaiting: true and the same url: userCode must never drop!
+    Stream.latest.send('setup-state', {
+      status: 'pending', alreadyPro: false,
+      checkout: { state: 'requested', error: null, deviceCodeWaiting: true, url: liveUrl },
+    });
+    expect(latest.checkout).toMatchObject({ state: 'requested', userCode: 'K7QM-4XPT', url: liveUrl });
+    await until(() => reads.length === 2);
+    reads[1].resolve(Response.json({ userCode: 'K7QM-4XPT', expiresAt: null }));
+    await settle();
+    Stream.latest.send('setup-state', {
+      status: 'pending', alreadyPro: false,
+      checkout: { state: 'waiting', error: null, deviceCodeWaiting: true, url: liveUrl },
+    });
+    await until(() => reads.length === 3);
+    reads[2].resolve(Response.json({ userCode: 'K7QM-4XPT', expiresAt: null }));
+    await settle();
+    expect(seenCodes.every(code => code === 'K7QM-4XPT')).toBe(true);
+    stop();
   });
 });

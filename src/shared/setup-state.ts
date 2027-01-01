@@ -1,8 +1,9 @@
 // The install funnel's state, shared by the worker (which the setup page talks to) and the installer (which waits
 // on it). One file per machine: the funnel shows until `status` is `complete`, for new installs and upgrades alike.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { isCmemGatewayUrl } from './cmem-gateway.js';
+import { renameWithWindowsRetry } from './atomic-json.js';
+import { cmemProOrigin, isCmemGatewayUrl } from './cmem-gateway.js';
 import { resolveDataDir } from './paths.js';
 import { randomUUID } from 'node:crypto';
 import type { SetupInstallState } from './setup-install.js';
@@ -30,8 +31,10 @@ export interface SetupInstallerReport { stage: SetupInstallerStage; error: strin
 export interface SetupDeviceCode { userCode: string; expiresAt: string | null }
 export interface SetupCheckout {
   state: SetupCheckoutState; requests: number; error: string | null; updatedAt: string;
-  /** Only while `waiting`, from the installer that holds the pairing. Never in GET /api/setup/state (SetupCheckoutServed). */
+  /** Only while `waiting` (or preserved during a live `requested` reopen), from the installer that holds the pairing. Never in GET /api/setup/state (SetupCheckoutServed). */
   deviceCode?: SetupDeviceCode;
+  /** Validated live pairing checkout URL on the configured cmem origin while `waiting` (or preserved during a live `requested` reopen). */
+  url?: string;
   /** Only while `failed`: the closed reason setup telemetry counts. `error` is what the person reads. */
   failure?: SetupCheckoutFailure;
 }
@@ -149,17 +152,45 @@ export function readSetupState(path: string = setupStatePath()): SetupStateFile 
   };
 }
 
-/** Writes through a temp file beside it, so a reader never sees half a file. */
-export function writeSetupState(state: SetupStateFile, path: string = setupStatePath()): void {
-  writeJsonAtomically(path, state);
+/**
+ * Validates that a pairing checkout URL is an https:// URL on the configured
+ * cmem origin, with no credentials or hash fragment.
+ */
+export function isValidCheckoutUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  try {
+    const expected = new URL(cmemProOrigin());
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.origin !== expected.origin) return false;
+    if (parsed.username || parsed.password || parsed.hash) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-function writeJsonAtomically(path: string, value: unknown): void {
+/** Writes through a temp file beside it, so a reader never sees half a file. */
+export function writeSetupState(
+  state: SetupStateFile,
+  path: string = setupStatePath(),
+  renameOpts?: { rename?: (from: string, to: string) => void; onWindows?: boolean },
+): void {
+  writeJsonAtomically(path, state, renameOpts);
+}
+
+function writeJsonAtomically(
+  path: string,
+  value: unknown,
+  renameOpts?: { rename?: (from: string, to: string) => void; onWindows?: boolean },
+): void {
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-    renameSync(temp, path);
+    renameWithWindowsRetry(temp, path, renameOpts?.rename, renameOpts?.onWindows);
   } catch (error) {
     // A failed write or rename (Windows EPERM/EBUSY while the target is held)
     // would otherwise leave this randomly named temp behind on every attempt.

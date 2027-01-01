@@ -74,15 +74,20 @@ export function nextAfterChoice(state: PlanState): 'checkout' | 'finish-setup' {
 /** The installer's report on the choice. */
 export type InstallerStage = SetupInstallerStage
 
-/** The installer has applied the choice: the worker refuses a different one for the rest of this installer run. */
-export function choiceLocked(stage: InstallerStage | null | undefined, checkoutRequested = false): boolean {
-  return checkoutRequested || (!!stage && stage !== 'waiting-for-choice' && stage !== 'failed')
+/** The choice is locked once checkout is paid or local/existing-Pro installation has applied it. */
+export function choiceLocked(stage: InstallerStage | null | undefined, checkoutPaid = false): boolean {
+  return checkoutPaid || stage === 'home-ready' || stage === 'go-kept-existing-pro'
+}
+
+/** Whether a saved choice is already in progress or applied so a page reload resumes it without restarting the scan. */
+export function choiceResumable(stage: InstallerStage | null | undefined, hasCheckout = false): boolean {
+  return hasCheckout || (!!stage && stage !== 'waiting-for-choice' && stage !== 'failed')
 }
 
 /** Restore the worker's committed storage choice without replacing a choice being edited in this visit. */
 export function hydrateSetupChoice(state: SetupFlowState, saved: (Pick<SetupFlowState, 'branch' | 'memoryBilling'> & { cloudSyncOffer?: SetupCloudSyncOffer }) | null,
-  locallyEdited: boolean, stage: InstallerStage | null | undefined): SetupFlowState {
-  if (!saved || (locallyEdited && !choiceLocked(stage))
+  locallyEdited: boolean, stage: InstallerStage | null | undefined, checkoutPaid = false): SetupFlowState {
+  if (!saved || (locallyEdited && !choiceLocked(stage, checkoutPaid))
     || (state.branch === saved.branch && state.memoryBilling === saved.memoryBilling && state.cloudSyncOffer === (saved.cloudSyncOffer ?? DEFAULT_CLOUD_SYNC_OFFER))) return state
   return { ...state, branch: saved.branch, memoryBilling: saved.memoryBilling, cloudSyncOffer: saved.cloudSyncOffer ?? DEFAULT_CLOUD_SYNC_OFFER }
 }
