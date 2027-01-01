@@ -1425,6 +1425,24 @@ const PATTERN_SECRET_DETECTORS: PatternSecretDetector[] = [
   { kind: 'TOKEN', pattern: /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, markers: ['eyJ'], boundCharacters: TOKEN_CHARACTERS },
 ];
 
+/**
+ * Keys of other services (Notion, Linear, Docker, Vault, …) in the hook's own
+ * formats, so one list of them serves both. Left out is what the rules here find
+ * in their own way, and cookies.
+ */
+const PATTERNS_WITH_OWN_RULE = new Set([
+  'private_key_pem', 'jwt', 'url_credentials', 'cookie_header', 'curl_cookie', 'aws_access_key', 'openai_key', 'anthropic_key',
+  'github_pat', 'google_api_key', 'huggingface_token', 'groq_key', 'xai_key', 'npm_token', 'pypi_token', 'sendgrid_key', 'claude_mem_key',
+]);
+const SERVICE_TOKEN_PATTERNS = BUILTIN_COMPILED_PATTERNS.filter(({ name }) => !PATTERNS_WITH_OWN_RULE.has(name));
+
+function serviceTokenSpans(text: string, found: SecretSpan[]): void {
+  for (const { regex, prefilter } of SERVICE_TOKEN_PATTERNS) {
+    if (prefilter && !prefilter(text)) continue;
+    for (const match of text.matchAll(regex)) found.push({ start: match.index, end: match.index + match[0].length, kind: 'API_KEY' });
+  }
+}
+
 /** What a field holding a secret has in its name: DB_PASSWORD, apiKey, x-api-key, client_secret (magpie `secretNames`). */
 const SECRET_NAME_WORDS = String.raw`password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential`;
 const SECRET_NAME_WORD_PATTERN = new RegExp(SECRET_NAME_WORDS, 'gi');
@@ -1576,6 +1594,7 @@ function detectedSecretSpans(text: string): SecretSpan[] {
   if (text.length < 3) return found;
   privateKeySpans(text, found);
   for (const detector of PATTERN_SECRET_DETECTORS) patternSecretSpans(text, detector, found);
+  serviceTokenSpans(text, found);
   urlPasswordSpans(text, found);
   secretAssignmentSpans(text, found);
   bareKeyFieldSpans(text, found);
