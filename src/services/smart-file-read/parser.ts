@@ -989,11 +989,12 @@ function outlinePrefix(text: string, length: number): string {
   return text.slice(0, length).replace(/[\uD800-\uDBFF]$/, "");
 }
 
-function extractSignatureFromLines(lines: string[], startRow: number, endRow: number, startCol: number): string {
+function extractSignatureFromLines(lines: string[], startRow: number, endRow: number, startCol: number, language: string): string {
   const firstLine = Buffer.from(lines[startRow] || "").subarray(startCol).toString();
   let sig = firstLine;
 
-  if (!sig.trimEnd().endsWith("{") && !sig.trimEnd().endsWith(":")) {
+  // A Pascal `{` opens a comment or an interface's GUID, never a body.
+  if (language !== "pascal" && !sig.trimEnd().endsWith("{") && !sig.trimEnd().endsWith(":")) {
     const chunk = [firstLine, ...lines.slice(startRow + 1, Math.min(startRow + 10, endRow + 1))].join("\n");
     const braceIdx = chunk.indexOf("{");
     if (braceIdx !== -1 && braceIdx < 500) {
@@ -1714,7 +1715,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         // `map[string]struct{}`, `func(args map[string]interface{}) error`.
         signature = exportPrefix + captureText(lines, kindCapture);
       } else {
-        signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow, kindCapture.startCol);
+        signature = exportPrefix + extractSignatureFromLines(lines, startRow, endRow, kindCapture.startCol, language);
       }
     }
     // `@media print` has no name but its condition, read whole: long ones can differ
