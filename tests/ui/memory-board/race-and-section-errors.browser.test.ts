@@ -135,3 +135,34 @@ failOnCiWithoutChrome('CI requires Chromium for the memory board.');
     } finally { page.close(); }
   } finally { await chrome.close(); }
 }, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('a search or project with no summaries or sessions says nothing matched, not that none exist', async () => {
+  const board = compileBrowserFixture(`
+    import { App } from '@modelcontextprotocol/ext-apps/app-with-deps';
+    App.prototype.connect = async function () { window.board = this; };
+    App.prototype.getHostContext = () => undefined;
+    App.prototype.callServerTool = async () => ({ structuredContent: {
+      worker: { online: true, port: 1 }, stats: { summaries: 40, sessions: 50 }, errors: {}, projects: ['api'],
+      observations: [], summaries: [], sessions: [], pagination: {},
+    } });
+    require('./src/ui/memory-board/app');
+    window.emptyWords = async filters => {
+      await new Promise(resolve => setTimeout(resolve));
+      window.board.ontoolinput({ arguments: filters });
+      await new Promise(resolve => setTimeout(resolve));
+      return ['summaries', 'sessions'].map(tab => {
+        document.querySelector('[data-tab=' + tab + ']').click();
+        return document.querySelector('.empty-box h3').textContent;
+      });
+    };
+  `);
+  const chrome = launchChrome('about:blank', { remoteDebugging: true });
+  try {
+    const page = await connectToPage(chrome, 'about:blank');
+    try {
+      await page.evaluate(`document.body.innerHTML = '<div id="app"></div>'; ${board}`);
+      expect(await page.evaluate(`window.emptyWords({ obsType: 'bugfix' })`)).toEqual(['No session summaries yet', 'No recorded sessions yet']);
+      expect(await page.evaluate(`window.emptyWords({ query: 'zebra' })`)).toEqual(['No matching memories found', 'No matching memories found']);
+    } finally { page.close(); }
+  } finally { await chrome.close(); }
+}, 30_000);
