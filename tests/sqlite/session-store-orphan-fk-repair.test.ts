@@ -33,6 +33,7 @@ const EPOCH = 1751328000000;
 interface OrphanSeedOptions {
   orphanObservation?: boolean;
   orphanSummary?: boolean;
+  legacySeconds?: boolean;
 }
 
 /**
@@ -113,7 +114,7 @@ function seedLegacyV4DbWithOrphans(dbPath: string, opts: OrphanSeedOptions = {})
     db.prepare(`
       INSERT INTO observations (memory_session_id, project, text, type, created_at, created_at_epoch)
       VALUES ('mem-orphan-obs', 'proj-orphan', 'orphan observation text', 'discovery', ?, ?)
-    `).run(ISO, EPOCH + 1);
+    `).run(ISO, opts.legacySeconds ? Math.floor((EPOCH + 1) / 1000) : EPOCH + 1);
   }
   if (opts.orphanSummary) {
     db.prepare(`
@@ -170,6 +171,17 @@ describe('SessionStore migration chain over a legacy DB with orphaned FK childre
     expect(count(store.db, `SELECT COUNT(*) AS n FROM observations WHERE memory_session_id = 'mem-healthy'`)).toBe(1);
     expect(count(store.db, 'SELECT COUNT(*) AS n FROM schema_versions WHERE version = 9')).toBe(1);
 
+    store.db.close();
+  });
+
+  it('normalizes a legacy-second orphan timestamp when creating its stub session', () => {
+    const dbPath = makeTempDbPath();
+    seedLegacyV4DbWithOrphans(dbPath, { orphanObservation: true, legacySeconds: true });
+    const store = new SessionStore(dbPath);
+    const stub = store.db.prepare(
+      `SELECT started_at_epoch FROM sdk_sessions WHERE memory_session_id = 'mem-orphan-obs'`
+    ).get() as { started_at_epoch: number };
+    expect(stub.started_at_epoch).toBe(EPOCH);
     store.db.close();
   });
 
