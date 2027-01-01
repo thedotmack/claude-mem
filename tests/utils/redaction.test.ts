@@ -2340,6 +2340,8 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'circleci_token', input: 'CCI' + 'PAT_' + 'a'.repeat(22) + '_' + 'b'.repeat(40) },
     { name: 'pypi_token', input: 'pypi-AgE' + 'a'.repeat(55) },
     { name: 'rubygems_key', input: 'rubygems_' + 'a'.repeat(48) },
+    { name: 'crates_io_token', input: 'ci' + 'o1' + 'a'.repeat(31) },
+    { name: 'nuget_key', input: 'oy' + '2' + 'a'.repeat(43) },
     { name: 'frameio_token', input: 'fio' + '-u-' + 'a'.repeat(64) },
     { name: 'databricks_token', input: 'dapi' + 'a'.repeat(32) },
     { name: 'clojars_token', input: 'CLOJ' + 'ARS_' + 'a'.repeat(60) },

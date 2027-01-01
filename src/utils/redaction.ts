@@ -279,6 +279,8 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   circleci_token: (t) => t.includes('CCIPAT_'),
   pypi_token: (t) => t.includes('pypi-AgE'),
   rubygems_key: (t) => t.includes('rubygems_'),
+  crates_io_token: (t) => t.includes('cio'),
+  nuget_key: (t) => t.includes('oy2'),
   frameio_token: (t) => t.includes('fio-u-'),
   databricks_token: (t) => t.includes('dapi'),
   clojars_token: (t) => t.includes('CLOJARS_'),
@@ -565,6 +567,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // RubyGems API keys (`rubygems_` + 48 hex, as rubygems.org generates them),
   // which GEM_HOST_API_KEY lines and `~/.gem/credentials` dumps print.
   { name: 'rubygems_key',    regex: /\brubygems_[a-f0-9]{48}(?!\w)/g },
+  // crates.io API tokens (`cio` + 32, from the crates.io source), which `cargo login`
+  // and `~/.cargo/credentials.toml` hold. The digit keeps out long words.
+  { name: 'crates_io_token', regex: /\bcio(?=[A-Za-z]{0,31}\d)[A-Za-z0-9]{32}(?!\w)/g },
+  // NuGet API keys (`oy2` + 43, the format in Nosey Parker), which `dotnet nuget
+  // push --api-key …` prints.
+  { name: 'nuget_key', regex: /\boy2[a-z0-9]{43}(?!\w)/g },
   // Frame.io developer tokens (`fio-u-` + 64 characters, the shape in Gitleaks
   // `frameio-api-token` and TruffleHog's `frameio` detector), which
   // FRAMEIO_TOKEN lines and `Authorization: Bearer` headers print.

@@ -93,6 +93,8 @@ const SAMPLES: Record<string, Sample[]> = {
   shopify_token: [{ text: 'shpat_' + rep('f', 32) }],
   circleci_token: [{ text: 'CCI' + 'PAT_' + rep('c', 22) + '_' + rep('a', 40) }],
   pypi_token: [{ text: 'pypi-AgE' + rep('p', 50) }],
+  crates_io_token: [{ text: 'ci' + 'o1' + rep('c', 31) }],
+  nuget_key: [{ text: 'oy' + '2' + rep('n', 43) }],
   rubygems_key: [{ text: 'rubygems_' + rep('c', 48) }],
   frameio_token: [{ text: 'fio' + '-u-' + rep('f', 64) }],
   databricks_token: [{ text: 'dapi' + rep('b', 32) }],
