@@ -103,7 +103,7 @@ describe('OpenRouter output-token limit', () => {
     const result = await makeProvider().runQuery(HISTORY);
 
     // The finish reason travels with the empty result, so the drop is named as a truncation.
-    expect(result).toEqual({ content: '', finishReason: 'length' });
+    expect(result).toMatchObject({ content: '', finishReason: 'length', inputTokens: 900, outputTokens: 4096 });
     expect(errorSpy).toHaveBeenCalledWith('SDK', 'Empty response from OpenRouter');
     expect(warnSpy).toHaveBeenCalledWith('SDK', TRUNCATION_WARNING, expect.objectContaining({ maxTokens: 4096 }));
   });

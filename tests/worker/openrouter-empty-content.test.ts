@@ -55,6 +55,43 @@ describe('OpenRouterProvider empty content', () => {
     }
   });
 
+  it('keeps the usage and model of a reply whose content is null', async () => {
+    global.fetch = mock(() => Promise.resolve(new Response(JSON.stringify({
+      model: 'served-model',
+      choices: [{
+        message: { role: 'assistant', content: null, reasoning_content: 'nothing to record' },
+        finish_reason: 'stop',
+      }],
+      usage: { prompt_tokens: 900, completion_tokens: 30, total_tokens: 930, cost: 0.002 },
+    }), { status: 200 })));
+    const errorSpy = spyOn(logger, 'error').mockImplementation(() => {});
+
+    try {
+      const provider = new OpenRouterProvider({} as any, {} as any);
+      const result = await (provider as any).query(
+        [{ role: 'user', content: 'remember this' }],
+        {
+          apiKey: 'test-key',
+          model: 'reasoning-model',
+          fallbackModels: [],
+          apiUrl: 'https://openrouter.ai/api/v1/chat/completions',
+        },
+      );
+
+      expect(result).toEqual({
+        content: '',
+        tokensUsed: 930,
+        inputTokens: 900,
+        outputTokens: 30,
+        costUsd: 0.002,
+        servedModel: 'served-model',
+        finishReason: 'stop',
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('preserves bookkeeping for an empty initialization response', () => {
     const provider = new OpenRouterProvider({} as any, {} as any);
     const session = {

@@ -1506,10 +1506,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     }
     if (!message || (typeof message.content !== 'string' && !content)) {
       logger.error('SDK', 'Empty response from OpenRouter');
-      return { content: '', ...(finishReason ? { finishReason } : {}) };
-    }
-
-    if (content.length === 0) {
+    } else if (content.length === 0) {
       logger.debug('SDK', 'OpenRouter returned an empty message', {
         finishReason,
         hasReasoningContent: Boolean(message.reasoning_content),
