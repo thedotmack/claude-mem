@@ -211,6 +211,42 @@ function genAiMessagesOf(value: unknown, defaultRole: 'user' | 'assistant'): unk
   return null;
 }
 
+type ContentBlock = Record<string, unknown>;
+
+/** Content given as typed blocks, as a list or as the JSON text of one (OpenAI's and Anthropic's own shapes); null for plain content. */
+function contentBlocksOf(content: unknown): ContentBlock[] | null {
+  let value = content;
+  if (typeof content === 'string') {
+    if (!content.trimStart().startsWith('[')) return null;
+    const parsed = parseJsonText(content);
+    if (!parsed.ok) return null;
+    value = parsed.value;
+  }
+  if (!Array.isArray(value) || value.length === 0) return null;
+  return value.every(block => typeof (block as ContentBlock | null)?.type === 'string') ? value as ContentBlock[] : null;
+}
+
+function blockTextOf(blocks: ContentBlock[]): string {
+  return blocks.map(block => textOf(block.text)).filter(text => text !== '').join('\n');
+}
+
+function foreignPartsOfBlock(block: ContentBlock): ForeignPart[] {
+  switch (block.type) {
+    case 'image':
+    case 'image_url':
+    case 'input_image':
+      return [{ kind: 'image' }];
+    case 'tool_use':
+      return [{ kind: 'tool_call', name: textOf(block.name), argsJson: textOf(block.input) || '{}', ...(typeof block.id === 'string' ? { callId: block.id } : {}) }];
+    case 'tool_result': {
+      const blocks = contentBlocksOf(block.content);
+      return [{ kind: 'tool_result', text: blocks ? blockTextOf(blocks) : textOf(block.content), ...(typeof block.tool_use_id === 'string' ? { callId: block.tool_use_id } : {}) }];
+    }
+    default:
+      return textOf(block.text) === '' ? [] : [{ kind: 'text', text: textOf(block.text) }];
+  }
+}
+
 function genAiPartsOf(message: Record<string, unknown>): ForeignPart[] {
   const parts: ForeignPart[] = [];
   if (Array.isArray(message.parts)) {
@@ -241,7 +277,9 @@ function genAiPartsOf(message: Record<string, unknown>): ForeignPart[] {
   } else if (message.content !== undefined) {
     // Older shapes: {role, content} (OpenAI-like), with tool_calls beside.
     const role = message.role;
-    if (role === 'tool') parts.push({ kind: 'tool_result', text: textOf(message.content), ...(typeof message.tool_call_id === 'string' ? { callId: message.tool_call_id } : {}) });
+    const blocks = contentBlocksOf(message.content);
+    if (role === 'tool') parts.push({ kind: 'tool_result', text: blocks ? blockTextOf(blocks) : textOf(message.content), ...(typeof message.tool_call_id === 'string' ? { callId: message.tool_call_id } : {}) });
+    else if (blocks) parts.push(...blocks.flatMap(foreignPartsOfBlock));
     else if (textOf(message.content) !== '') parts.push({ kind: 'text', text: textOf(message.content) });
   }
   if (Array.isArray(message.tool_calls)) {
