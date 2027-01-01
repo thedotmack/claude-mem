@@ -325,6 +325,12 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   doppler_token: (t) => t.includes('dp.'),
   heroku_key: (t) => t.includes('HRKU-AA'),
   prefect_key: (t) => t.includes('pnu_'),
+  launchdarkly_key: (t) => t.includes('sdk-') || t.includes('api-'),
+  meta_token: (t) => t.includes('EAAC') || t.includes('EAAM'),
+  plaid_token: (t) => t.includes('access-'),
+  octopus_key: (t) => t.includes('API-'),
+  segment_token: (t) => t.includes('sgp_'),
+  kong_token: (t) => t.includes('pat_'),
   atlassian_token: (t) => t.includes('ATATT3'),
   bitbucket_token: (t) => t.includes('ATCTT3') || t.includes('ATBB'),
   elevenlabs_key: (t) => t.includes('sk_'),
@@ -759,6 +765,22 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // PREFECT_API_KEY lines, `prefect cloud login -k` commands, profiles.toml
   // dumps and `Authorization: Bearer` headers print.
   { name: 'prefect_key',     regex: /\bpnu_[A-Za-z0-9]{36}(?!\w)/g },
+  // LaunchDarkly server-side SDK keys (`sdk-` + a UUID) and API access tokens
+  // (`api-` + a UUID), which LAUNCHDARKLY_SDK_KEY lines print. Mobile keys and
+  // client-side IDs are public and stay readable.
+  { name: 'launchdarkly_key', regex: /\b(?<![\w-]-)(?:sdk|api)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}(?![\w-])/g },
+  // Meta Graph API tokens of a page, user or system user (`EAAC` or `EAAM` + 100 or
+  // more, Gitleaks' format), which Facebook, Instagram and WhatsApp apps use.
+  { name: 'meta_token', regex: /(?<![+\/])\bEAA[CM][A-Za-z0-9]{100,}(?![\w+\/=-])/g },
+  // Plaid access tokens (`access-<environment>-` + a UUID), one per linked bank login.
+  { name: 'plaid_token', regex: /\baccess-(?:sandbox|development|production)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\w-])/g },
+  // Octopus Deploy API keys (`API-` + 26-34 capitals and digits), which OCTOPUS_API_KEY
+  // lines and `octopus … --api-key` commands print.
+  { name: 'octopus_key', regex: /\bAPI-(?=[A-Z]{0,33}\d)[A-Z0-9]{26,34}(?![\w-])/g },
+  // Segment Public API tokens (`sgp_` + 64). Sourcegraph's `sgp_` tokens are shorter.
+  { name: 'segment_token', regex: /\bsgp_[A-Za-z0-9]{64}(?!\w)/g },
+  // Kong Konnect personal (`kpat_`) and system account (`spat_`) access tokens.
+  { name: 'kong_token', regex: /\b[ks]pat_[A-Za-z0-9]{49}(?!\w)/g },
   { name: 'atlassian_token', regex: /\bATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g },
   // Bitbucket repository, project and workspace access tokens (`ATCTT3…`) and app
   // passwords (`ATBB` + 32), in the formats TruffleHog and Nosey Parker use.

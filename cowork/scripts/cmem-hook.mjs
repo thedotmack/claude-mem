@@ -407,6 +407,12 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)dp\.(?:(?:pt|ct|sa|said|scim|audit)\.|st\.(?:[a-z0-9_-]{2,35}\.)?)[A-Za-z0-9]{40,44}(?!\w)/g, // Doppler tokens
   /(?<=\\[nrt]|\b)HRKU-AA[0-9A-Za-z_-]{58}(?![\w-])/g,                          // Heroku API keys
   /(?<=\\[nrt]|\b)pnu_[A-Za-z0-9]{36}(?!\w)/g,                                  // Prefect Cloud API keys
+  /(?<=\\[nrt]|\b)(?<![\w-]-)(?:sdk|api)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}(?![\w-])/g, // LaunchDarkly SDK keys and API tokens
+  /(?<![+\/])(?<=\\[nrt]|\b)EAA[CM][A-Za-z0-9]{100,}(?![\w+\/=-])/g, // Meta Graph API tokens
+  /(?<=\\[nrt]|\b)access-(?:sandbox|development|production)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\w-])/g, // Plaid access tokens
+  /(?<=\\[nrt]|\b)API-(?=[A-Z]{0,33}\d)[A-Z0-9]{26,34}(?![\w-])/g, // Octopus Deploy API keys
+  /(?<=\\[nrt]|\b)sgp_[A-Za-z0-9]{64}(?!\w)/g, // Segment Public API tokens
+  /(?<=\\[nrt]|\b)[ks]pat_[A-Za-z0-9]{49}(?!\w)/g, // Kong Konnect access tokens
   /(?<=\\[nrt]|\b)ATATT3[A-Za-z0-9_=-]{186}(?![\w=-])/g,                        // Atlassian API tokens
   /(?<=\\[nrt]|\b)(?:ATCTT3[A-Za-z0-9_=-]{100,}|ATBB[A-Za-z0-9]{32})(?![\w=-])/g, // Bitbucket access tokens and app passwords
   /(?<=\\[nrt]|\b)sk_[a-f0-9]{48}(?!\w)/g, // ElevenLabs API keys

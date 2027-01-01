@@ -137,6 +137,12 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `doppler_token` | `dp.pt.…`, `dp.st.…`, `dp.ct.…`, `dp.sa.…`, `dp.said.…`, `dp.scim.…` and `dp.audit.…` Doppler personal, service, CLI, service account, SCIM and audit tokens (40-44 trailing alphanumerics) |
 | `heroku_key` | `HRKU-AA…` Heroku API keys (58 trailing chars) |
 | `prefect_key` | `pnu_…` Prefect Cloud API keys (36 trailing alphanumerics) |
+| `launchdarkly_key` | `sdk-…` LaunchDarkly server-side SDK keys and `api-…` access tokens (UUID). Public `mob-…` keys are kept |
+| `meta_token` | `EAAC…` and `EAAM…` Meta (Facebook, Instagram, WhatsApp) access tokens (≥100 trailing chars) |
+| `plaid_token` | `access-sandbox-…`, `access-development-…` and `access-production-…` Plaid access tokens (UUID) |
+| `octopus_key` | `API-…` Octopus Deploy API keys (26-34 trailing capitals and digits) |
+| `segment_token` | `sgp_…` Segment Public API tokens (64 trailing chars) |
+| `kong_token` | `kpat_…` and `spat_…` Kong Konnect access tokens (49 trailing chars) |
 | `atlassian_token` | `ATATT3…` Atlassian API tokens for Jira, Confluence and Bitbucket (186 trailing chars). A token sent base64-encoded in an `Authorization: Basic` header hides the prefix, so only the generic `basic_auth` pattern (`CLAUDE_MEM_REDACT_GENERIC_ENABLED`) catches it |
 | `bitbucket_token` | `ATCTT3…` Bitbucket repository, project and workspace access tokens and `ATBB…` app passwords |
 | `elevenlabs_key` | `sk_…` ElevenLabs API keys (48 hex chars) |
