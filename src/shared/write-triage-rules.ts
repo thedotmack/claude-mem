@@ -238,7 +238,15 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'curl': return mutatingCurl(args);
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
-    case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
+    case 'docker': {
+      const [verb, sub] = args;
+      if (verb === 'volume') return /^(?:rm|prune|create)$/.test(sub ?? '');
+      if (verb === 'network') return /^(?:rm|prune|create|connect|disconnect)$/.test(sub ?? '');
+      if (verb === 'image') return /^(?:rm|prune|push|load|import|tag)$/.test(sub ?? '');
+      if (verb === 'container') return /^(?:rm|prune|rename|kill|pause|unpause|update)$/.test(sub ?? '');
+      if (verb === 'system') return sub === 'prune';
+      return /^(build|run|rm|stop|start|compose|push|pull|kill|pause|unpause|rename|commit|cp|load|import|tag)$/.test(verb ?? '');
+    }
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';

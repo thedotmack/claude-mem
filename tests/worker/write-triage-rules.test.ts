@@ -31,6 +31,41 @@ describe('write triage protection', () => {
     }
   });
 
+  it('sees writes made with nested and top-level docker verbs', () => {
+    for (const command of [
+      'docker volume rm acme-data',
+      'docker volume prune -f',
+      'docker network rm acme-net',
+      'docker network connect web backend',
+      'docker image rm acme/web:1',
+      'docker image prune -f',
+      'docker image load -i img.tar',
+      'docker container kill web',
+      'docker container prune -f',
+      'docker system prune -af',
+      'docker kill web',
+      'docker rename a b',
+      'docker commit web acme/img',
+      'docker cp web:/a f',
+      'docker load -i img.tar',
+      'docker tag acme/img acme/img:2',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+    }
+    for (const command of [
+      'docker volume ls',
+      'docker network inspect bridge',
+      'docker image ls',
+      'docker image inspect acme/web',
+      'docker container ls -a',
+      'docker system df',
+      'docker ps',
+      'docker logs web',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+    }
+  });
+
   it('detects failures before dropping discovery, clean git or repeated reads', () => {
     for (const failure of [
       { is_error: true }, { isError: true }, { is_interrupt: true }, { isInterrupt: true },
