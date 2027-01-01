@@ -102,6 +102,23 @@ describe('low-value tool events', () => {
   });
 });
 
+describe('deployment commands', () => {
+  it.each([
+    'kubectl apply -f app.yaml', 'kubectl -n web delete pod a', 'kubectl --context prod rollout restart deploy/web', 'kubectl scale deploy/web --replicas=3',
+    'helm upgrade --install web ./chart', 'helm --kube-context prod rollback web 2', 'terraform apply -auto-approve', 'terraform -chdir=infra destroy',
+    'tofu apply', 'terraform state rm aws_s3_bucket.a', 'docker-compose up -d', 'docker-compose -f prod.yml down',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'kubectl get pods -n set', 'kubectl rollout status deploy/web', 'kubectl apply -f app.yaml --dry-run=client', 'kubectl logs run',
+    'helm list', 'helm template web ./chart', 'terraform plan', 'terraform state list', 'docker-compose ps', 'docker-compose logs build',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
+
 describe('consecutive read fingerprint', () => {
   it.each(['Read', 'read_file', 'view_file'])('keeps the first %s and skips identical successors', toolName => {
     const event = { ...read, toolName };

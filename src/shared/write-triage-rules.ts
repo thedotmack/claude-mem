@@ -78,6 +78,16 @@ const FILE_WRITES = new Set([
   'remove-item', 'set-content', 'add-content', 'clear-content', 'move-item', 'copy-item',
   'new-item', 'rename-item', 'out-file',
 ]);
+// Commands that change a cluster, a cloud account or running containers.
+const DEPLOY_WRITES: Record<string, RegExp> = {
+  kubectl: /^(?:apply|create|delete|edit|patch|replace|scale|autoscale|set|expose|run|label|annotate|drain|cordon|uncordon|taint|cp|rollout (?:restart|undo|pause|resume))\b/,
+  helm: /^(?:install|upgrade|uninstall|rollback)\b/,
+  terraform: /^(?:apply|destroy|import|init|taint|untaint|state (?:mv|rm|push))\b/,
+  'docker-compose': /^(?:up|down|build|create|run|rm|start|stop|restart|pull|push)\b/,
+};
+DEPLOY_WRITES.tofu = DEPLOY_WRITES.terraform;
+const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file))$/;
+
 const PACKAGE_MANAGERS = new Set([
   'npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
 ]);
@@ -197,6 +207,13 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
+    case 'kubectl':
+    case 'helm':
+    case 'terraform':
+    case 'tofu':
+    case 'docker-compose':
+      return !args.some(arg => /^--dry-run(?:=(?!none)|$)/.test(arg))
+        && DEPLOY_WRITES[exe].test(args.slice(skipFlaggedWrapper(args, 0, DEPLOY_VALUE_FLAGS)).join(' '));
     default: return false;
   }
 }
