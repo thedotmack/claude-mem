@@ -324,6 +324,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   jfrog_token: (t) => t.includes('AKCp') || t.includes('cmVmdGtu'),
   mailchimp_key: (t) => t.includes('-us'),
   slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
+  chat_webhook: (t) => /hooks\.zapier\.com|feishu\.cn|larksuite\.com|chat\.googleapis\.com|oapi\.dingtalk\.com|qyapi\.weixin\.qq\.com/i.test(t),
   discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
   claude_mem_key: (t) => t.includes('cmem_') || t.includes('cm_pro_'),
   generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t),
@@ -748,6 +749,9 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // non-URL character), so `example.com/hooks.slack.com/…` keeps its path, and
   // it matches in any letter case, as DNS does; the path stays case-sensitive.
   { name: 'slack_webhook',   regex: new RegExp(String.raw`(?<=${webhookHost(String.raw`hooks\.slack\.com`)}\/(?:services|workflows|triggers)\/T[A-Z0-9]+\/[A-Z0-9]+\/(?:[0-9]+\/)?)[A-Za-z0-9]{20,}(?!\w)`, 'g') },
+  // Other webhook URLs where whoever holds the URL can post: Zapier, Feishu and
+  // Lark bots, Google Chat, DingTalk and WeCom. Only the secret part goes.
+  { name: 'chat_webhook', regex: new RegExp(String.raw`(?<=${webhookHost(String.raw`hooks\.zapier\.com`)}\/hooks\/catch\/[0-9]+\/|${webhookHost(String.raw`open\.(?:feishu\.cn|larksuite\.com)`)}\/open-apis\/bot\/(?:v2\/)?hook\/|${webhookHost(String.raw`chat\.googleapis\.com`)}\/v1\/spaces\/[\w-]+\/messages\?(?:key=[^&\\]{1,80}(?:&|\\{1,3}u0026))?token=|${webhookHost(String.raw`oapi\.dingtalk\.com`)}\/robot\/send\?access_token=|${webhookHost(String.raw`qyapi\.weixin\.qq\.com`)}\/cgi-bin\/webhook\/send\?key=)[A-Za-z0-9_-]{5,}(?:%3[Dd])*`, 'g') },
   { name: 'discord_webhook', regex: new RegExp(String.raw`(?<=${webhookHost(String.raw`(?:(?:ptb|canary)\.)?discord(?:app)?\.com`)}\/api\/(?:v\d+\/)?webhooks\/[0-9]{17,20}\/)[A-Za-z0-9_-]{60,}(?![\w-])`, 'g') },
   // claude-mem's own credentials: server API keys (`cmem_` + 43 base64url
   // chars, server-bootstrap.ts createRawApiKey) and cmem.ai Pro memory keys.
