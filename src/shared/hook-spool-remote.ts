@@ -44,6 +44,7 @@ const entrySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('file_edit'), payload: observationPayload, enqueuedAtEpochMs: timestamp }),
   z.object({ kind: z.literal('summarize'), payload: commonPayload.extend({
     lastAssistantMessage: z.string(),
+    fromSessionEnd: z.boolean().optional(),
     observedModel: z.string().max(1024).optional(),
     observedBilling: z.string().max(1024).optional(),
   }), enqueuedAtEpochMs: timestamp }),

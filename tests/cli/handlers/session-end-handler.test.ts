@@ -1,5 +1,9 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import * as realRuntimeSelector from '../../../src/services/hooks/runtime-selector.js';
 import * as realWorkerUtils from '../../../src/shared/worker-utils.js';
 
@@ -34,6 +38,7 @@ mock.module('../../../src/services/hooks/runtime-selector.js', () => ({
     : { runtime: 'worker' },
 }));
 
+import * as liveObserver from '../../../src/cli/live-observer-event.js';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
 import { logger } from '../../../src/utils/logger.js';
 import { OBSERVER_SESSIONS_DIR } from '../../../src/shared/paths.js';
@@ -140,5 +145,86 @@ describe('sessionEndHandler', () => {
     expect(observerResult.suppressOutput).toBe(true);
     expect(await spooledEntries('session_end')).toHaveLength(0);
     expect(nudgeLog).toHaveLength(0);
+  });
+
+  describe('the last turn of `claude -p`', () => {
+    // Claude Code cancels the background Stop hook when `claude -p` exits.
+    const saved = { entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT, disabled: process.env.CLAUDE_MEM_DISABLE_SUMMARY };
+    const restore = (name: string, value: string | undefined) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
+    let folder: string;
+
+    beforeEach(() => {
+      folder = mkdtempSync(join(tmpdir(), 'claude-mem-headless-end-'));
+      process.env.CLAUDE_CODE_ENTRYPOINT = 'sdk-cli';
+      delete process.env.CLAUDE_MEM_DISABLE_SUMMARY;
+    });
+    afterEach(() => {
+      restore('CLAUDE_CODE_ENTRYPOINT', saved.entrypoint);
+      restore('CLAUDE_MEM_DISABLE_SUMMARY', saved.disabled);
+      rmSync(folder, { recursive: true, force: true });
+    });
+
+    const reply = { type: 'assistant', timestamp: new Date().toISOString(),
+      message: { role: 'assistant', model: 'claude-sonnet-5-6', content: [{ type: 'text', text: 'Fixed the login.' }] } };
+    const endAfter = async ({ last = reply as Record<string, unknown>, prompt = 'Fix the login' } = {}) => {
+      const { sessionEndHandler } = await import('../../../src/cli/handlers/session-end.js');
+      const transcriptPath = join(folder, 'session.jsonl');
+      const asked = { type: 'user', promptId: 'prompt-1', message: { role: 'user', content: prompt } };
+      writeFileSync(transcriptPath, [asked, last].map(line => JSON.stringify(line)).join('\n'));
+      const input = claudeCodeAdapter.normalizeInput({
+        session_id: 'headless', cwd: folder, reason: 'other', prompt_id: 'prompt-2', transcript_path: transcriptPath,
+      });
+      input.platform = 'claude-code';
+      await sessionEndHandler.execute(input);
+      const entries = await spooledEntries();
+      return { kinds: entries.map(entry => entry.kind).sort(), summary: entries.find(entry => entry.kind === 'summarize')?.payload };
+    };
+
+    it('is summarized, and the session still ends', async () => {
+      const { kinds, summary } = await endAfter();
+      expect(kinds).toEqual(['session_end', 'summarize']);
+      expect(summary).toMatchObject({ contentSessionId: 'headless', lastAssistantMessage: 'Fixed the login.', fromSessionEnd: true });
+    });
+
+    it('waits for the request: writing the output can end the process once Claude Code is gone', async () => {
+      let delivered = () => {};
+      const settle = spyOn(liveObserver, 'settleLiveObserverEvents').mockImplementation(() => new Promise(resolve => { delivered = resolve; }));
+      try {
+        let ended = false;
+        const end = endAfter().then(() => { ended = true; });
+        await Bun.sleep(50);
+        expect(ended).toBe(false);
+        delivered();
+        await end;
+      } finally {
+        settle.mockRestore();
+      }
+    });
+
+    for (const [what, last] of [
+      ['a reply that Stop had time to report', { ...reply, timestamp: new Date(Date.now() - 20_000).toISOString() }],
+      ['an API error', { ...reply, isApiErrorMessage: true }],
+      ['a tool call with words beside it', { ...reply, message: { ...reply.message, content: [...reply.message.content, { type: 'tool_use', id: 't', name: 'Read', input: {} }] } }],
+      ['a row without content', { ...reply, message: { ...reply.message, content: [] } }],
+      ['a tool call at --max-turns', { ...reply, message: { ...reply.message, content: [{ type: 'tool_use', id: 't', name: 'Read', input: {} }] } }],
+    ] as const) {
+      it(`is not summarized again after ${what}`, async () => {
+        expect((await endAfter({ last })).kinds).toEqual(['session_end']);
+      });
+    }
+
+    it('sends nothing when the newest prompt was entirely private, also if the hook names another one', async () => {
+      expect((await endAfter({ prompt: '<private>Fix the login</private>' })).kinds).toEqual(['session_end']);
+    });
+
+    it('is left to the Stop hook in a terminal session', async () => {
+      process.env.CLAUDE_CODE_ENTRYPOINT = 'cli';
+      expect((await endAfter()).kinds).toEqual(['session_end']);
+    });
+
+    it('honors CLAUDE_MEM_DISABLE_SUMMARY', async () => {
+      process.env.CLAUDE_MEM_DISABLE_SUMMARY = '1';
+      expect((await endAfter()).kinds).toEqual(['session_end']);
+    });
   });
 });

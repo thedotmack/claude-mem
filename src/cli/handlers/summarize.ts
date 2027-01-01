@@ -330,6 +330,7 @@ export const summarizeHandler: EventHandler = {
       lastAssistantMessage,
       observedModel,
       observedBilling,
+      ...(input.hookEventName === 'SessionEnd' ? { fromSessionEnd: true } : {}),
       ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       ...claudeTurnProject(input),
       // Branch-scoped memory: the summary belongs to the checkout the session ended on.
