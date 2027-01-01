@@ -84,9 +84,14 @@ const DEPLOY_WRITES: Record<string, RegExp> = {
   helm: /^(?:install|upgrade|uninstall|rollback)\b/,
   terraform: /^(?:apply|destroy|import|init|taint|untaint|state (?:mv|rm|push))\b/,
   'docker-compose': /^(?:up|down|build|create|run|rm|start|stop|restart|pull|push)\b/,
+  flyctl: /^(?:deploy|launch|machines (?:run|create|destroy|update|restart|start|stop)|scale (?:count|vm|memory|disk)|volumes (?:create|extend|snapshot|delete)|apps (?:create|destroy|restart|suspend|resume)|postgres (?:create|delete|restart)|secrets (?:set|unset))\b/,
+  wrangler: /^(?:deploy|publish|login|generate|types|versions upload|kv (?:key (?:put|delete|bulk)|namespace (?:create|delete))|r2 (?:bucket (?:create|delete)|object (?:put|delete))|d1 (?:create|delete|execute)|secret (?:put|bulk|delete))\b/,
+  supabase: /^(?:db (?:push|reset)|functions deploy|secrets (?:set|unset))\b/,
+  netlify: /^(?:deploy|sites (?:create|delete)|env (?:set|unset))\b/,
 };
 DEPLOY_WRITES.tofu = DEPLOY_WRITES.terraform;
-const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file))$/;
+DEPLOY_WRITES.fly = DEPLOY_WRITES.flyctl;
+const DEPLOY_VALUE_FLAGS = /^(?:-[nfpac]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file|app|config|region|image|org|env|dockerfile|strategy|path))$/;
 
 const PACKAGE_MANAGERS = new Set([
   'npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
@@ -248,6 +253,11 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'terraform':
     case 'tofu':
     case 'docker-compose':
+    case 'flyctl':
+    case 'fly':
+    case 'wrangler':
+    case 'supabase':
+    case 'netlify':
       return !args.some(arg => /^--dry-run(?:=(?!none)|$)/.test(arg))
         && DEPLOY_WRITES[exe].test(args.slice(skipFlaggedWrapper(args, 0, DEPLOY_VALUE_FLAGS)).join(' '));
     default: return false;
