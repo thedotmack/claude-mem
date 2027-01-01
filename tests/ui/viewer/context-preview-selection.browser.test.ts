@@ -105,3 +105,54 @@ for (const { oldStatus, emptySource } of [
     }
   }, 45000);
 }
+
+// The project list itself can be slow or refused (the worker is restarting). Neither means that there is no project.
+(chromeExecutablePath ? it : it.skip)('says the preview loads, then failed, when the project list is slow and then refused', async () => {
+  const bundle = compileBrowserFixture(`
+    import React from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { useContextPreview } from './src/ui/viewer/hooks/useContextPreview';
+    let current;
+    function Probe() { current = useContextPreview({}); return null; }
+    createRoot(document.getElementById('root')).render(<Probe />);
+    const shown = () => ({ isLoading: current.isLoading, error: current.error });
+    (async () => {
+      await fetch('/ready');
+      // Past the hook's 300 ms pause, with the list still on its way.
+      await new Promise(resolve => setTimeout(resolve, 600));
+      const whileWaiting = shown();
+      await fetch('/release');
+      await new Promise(resolve => setTimeout(resolve, 600));
+      await fetch('/result', { method: 'POST', body: JSON.stringify({ whileWaiting, afterRefusal: shown() }) });
+    })();
+  `);
+  let markReady!: () => void;
+  const ready = new Promise<void>(resolve => { markReady = resolve; });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let report!: (value: unknown) => void;
+  const result = new Promise<unknown>(resolve => { report = resolve; });
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/') return htmlResponse(FIXTURE_PAGE_HTML);
+    if (url.pathname === '/fixture.js') return scriptResponse(bundle);
+    if (url.pathname === '/api/projects') { await held; return Response.json({ error: 'Service initializing' }, { status: 503 }); }
+    if (url.pathname === '/ready') { markReady(); return new Response('ready'); }
+    if (url.pathname === '/release') { release(); return new Response('released'); }
+    if (url.pathname === '/result') { report(await request.json()); return new Response('received'); }
+    return new Response('Not found', { status: 404 });
+  } });
+  let chrome: OwnedChrome | undefined;
+  try {
+    chrome = launchChrome(server.url.href, { profilePrefix: 'claude-mem-preview-browser-', extraFlags: UNTHROTTLED_TIMER_FLAGS });
+    await withTimeout(ready, 30000, 'Owned browser page did not become ready');
+    expect(await withTimeout(result, 9000, 'Browser timed out')).toEqual({
+      whileWaiting: { isLoading: true, error: null },
+      afterRefusal: { isLoading: false, error: 'Failed to load preview' },
+    });
+  } finally {
+    release();
+    await chrome?.close();
+    server.stop(true);
+  }
+}, 45000);
