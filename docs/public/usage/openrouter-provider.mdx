@@ -267,14 +267,14 @@ You can switch between providers at any time:
 
 ## Error Behavior
 
-If OpenRouter errors, claude-mem logs the failure and re-throws so the message stays pending for later retry. There is no Claude SDK fallback — earlier docs claimed automatic Claude fallback, but the wiring was never actually engaged in production (#2087). To switch providers, change `CLAUDE_MEM_PROVIDER` in settings.
+What happens to waiting activity depends on why OpenRouter refused the request:
 
-**Throwing conditions:**
-- Rate limiting (HTTP 429)
-- Server errors (HTTP 500, 502, 503)
-- Network issues (connection refused, timeout)
-- 4xx errors other than 429
-- Missing API key
+- **Rate limiting** (HTTP 429), **server errors** (HTTP 5xx) and **network faults**: after its own retries, the observer pauses and keeps the waiting observations in the worker's memory for up to 5 minutes, then resumes.
+- **Spent credits or a daily cap** (HTTP 402, or a 429 that names the day's limit): OpenRouter is held for 30 minutes and the waiting observations are discarded.
+- **Refused key** (HTTP 401 or 403): capture pauses and the waiting observations are discarded.
+- **Other refused requests** (HTTP 400 or 404): that session's waiting observations are dropped. A request too long for the model's window retires the conversation instead and keeps them.
+
+Discarded observations are never replayed: saving starts again with new activity. While OpenRouter is held for quota, rate limiting or an outage, new activity goes to your Anthropic plan by default if Claude can run on this machine; see [Quota Fallback](/usage/quota-fallback) to choose another provider or turn it off.
 
 ## Multi-Turn Conversation Support
 
@@ -311,7 +311,7 @@ Either:
 ### Rate Limiting
 
 Free models may have rate limits during peak usage. If you hit rate limits:
-- The agent throws and leaves the message pending — it will be retried later
+- Waiting observations are kept and the observer resumes on its own, unless the limit is a daily cap (see [Error Behavior](#error-behavior))
 - Consider switching to a different free model
 - Add credits for premium model access
 
@@ -336,7 +336,7 @@ per-request size down:
 If you see connection errors:
 - Check your internet connection
 - Verify OpenRouter service status at [status.openrouter.ai](https://status.openrouter.ai)
-- The agent throws and leaves the message pending for later retry
+- Waiting observations are kept in the worker's memory for up to 5 minutes and retried when the connection is back
 
 ## API Details
 
