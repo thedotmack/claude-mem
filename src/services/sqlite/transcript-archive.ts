@@ -306,9 +306,11 @@ export function searchArchivedEvents(db: Database, options: Search): ArchiveHit[
     args.push(options.excludeTurn.sessionDbId, options.excludeTurn.promptNumber);
   }
   return db.transaction(() => {
+    // CROSS JOIN keeps the text match first. With excludeTurn, SQLite otherwise starts from
+    // the project's sessions and repeats the match for each of their archived events.
     const rows = db.prepare(`SELECT ${COLUMNS} FROM transcript_event_fts
-      JOIN transcript_events e ON e.id=transcript_event_fts.rowid
-      JOIN sdk_sessions s ON s.id=e.session_db_id
+      CROSS JOIN transcript_events e ON e.id=transcript_event_fts.rowid
+      CROSS JOIN sdk_sessions s ON s.id=e.session_db_id
       WHERE transcript_event_fts MATCH ? AND ${where.sql} ORDER BY rank LIMIT ?`)
       .all(match, ...args, limit) as Row[];
     const hits = new Map<number, ArchiveHit>();
