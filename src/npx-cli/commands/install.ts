@@ -2685,7 +2685,7 @@ async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAu
 
 export function noteDeviceCode(
   pairing: InstallerOAuthPairing,
-  instruction: string = 'Enter this code in the browser to approve this device.',
+  instruction: string = 'Use this code only for device approval. For email sign-in, use the code in your inbox.',
 ): void {
   const message = [
     styleText(['bold', 'cyan'], pairing.userCode),
@@ -2693,7 +2693,7 @@ export function noteDeviceCode(
     instruction,
   ].join('\n');
   if (isInteractive) p.note(message, 'Your device code');
-  else log.info(`Device code: ${pairing.userCode}`);
+  else log.info(`Device code: ${pairing.userCode}\n${instruction}`);
 }
 
 /**

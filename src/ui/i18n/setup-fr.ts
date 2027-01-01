@@ -418,7 +418,8 @@ export const setupFr: Record<string, string> = {
   // Checkout's device code, shown while the checkout waits
   'Your device code': 'Votre code d’appareil',
   'Copy code': 'Copier le code',
-  'Paste this code in the cmem.ai tab, then approve this device.': 'Collez ce code dans l’onglet cmem.ai, puis approuvez cet appareil.',
+  'Sign in on cmem.ai first. If asked for an email code, use the one in your inbox.': 'Connectez-vous d’abord sur cmem.ai. Si un code par e-mail est demandé, utilisez celui de votre boîte de réception.',
+  'Use this code only when cmem.ai asks you to approve this device.': 'Utilisez ce code uniquement lorsque cmem.ai vous demande d’approuver cet appareil.',
   'cmem.ai asks for this code after checkout.': 'cmem.ai vous demande ce code après le paiement.',
   'Code copied.': 'Code copié.',
   'Select and copy the code above.': 'Sélectionnez et copiez le code ci-dessus.',
