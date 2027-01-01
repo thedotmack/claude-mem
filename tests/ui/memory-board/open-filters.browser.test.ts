@@ -44,3 +44,31 @@ failOnCiWithoutChrome('CI requires Chromium for the memory board.');
     } finally { page.close(); }
   } finally { await chrome.close(); }
 }, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('a board opened on a project or type its lists lack names that filter', async () => {
+  const board = compileBrowserFixture(`
+    import { App } from '@modelcontextprotocol/ext-apps/app-with-deps';
+    App.prototype.connect = async function () { window.board = this; };
+    App.prototype.getHostContext = () => undefined;
+    App.prototype.callServerTool = async () => ({ structuredContent: {
+      worker: { online: true, port: 1 }, stats: {}, errors: {}, projects: ['api'], summaries: [], sessions: [],
+      pagination: {}, observations: [],
+    } });
+    require('./src/ui/memory-board/app');
+    window.open = async filters => {
+      await new Promise(resolve => setTimeout(resolve));
+      window.board.ontoolinput({ arguments: filters });
+      await new Promise(resolve => setTimeout(resolve));
+      return ['proj-select', 'type-select'].map(id => document.getElementById(id).selectedOptions[0].textContent);
+    };
+  `);
+  const chrome = launchChrome('about:blank', { remoteDebugging: true });
+  try {
+    const page = await connectToPage(chrome, 'about:blank');
+    try {
+      await page.evaluate(`document.body.innerHTML = '<div id="app"></div>'; ${board}`);
+      expect(await page.evaluate(`window.open({ project: 'API', obsType: 'incident' })`)).toEqual(['API', 'incident']);
+      expect(await page.evaluate(`window.open({ project: 'api', obsType: 'bugfix' })`)).toEqual(['api', 'Bugfix']);
+    } finally { page.close(); }
+  } finally { await chrome.close(); }
+}, 30_000);
