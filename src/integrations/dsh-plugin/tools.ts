@@ -227,8 +227,8 @@ function applyTimelineTool(ctx: Context, worker: WorkerClient, timeoutMs: number
         cwd: exec.agent?.session.header.cwd,
         ...args.anchor !== undefined ? { anchor: args.anchor } : {},
         ...args.query !== undefined ? { query: args.query } : {},
-        ...args.depthBefore !== undefined ? { depthBefore: args.depthBefore } : {},
-        ...args.depthAfter !== undefined ? { depthAfter: args.depthAfter } : {},
+        depthBefore: args.depthBefore ?? 3,
+        depthAfter: args.depthAfter ?? 3,
         ...args.project !== undefined ? { project: args.project } : {},
         ...args.platformSource !== undefined ? { platformSource: args.platformSource } : {},
       }

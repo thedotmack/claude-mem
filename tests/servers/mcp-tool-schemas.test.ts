@@ -264,6 +264,15 @@ describe('worker recall project scope', () => {
     });
   }, 30_000);
 
+  it('timeline asks for the three items each side that its schema promises', async () => {
+    await withServer('worker', async (client, requests) => {
+      await client.callTool({ name: 'timeline', arguments: { anchor: 7 } });
+      await client.callTool({ name: 'timeline', arguments: { anchor: 7, depth_before: 0, depth_after: 8 } });
+      expect(requests.filter(request => request.path === '/api/timeline').map(({ query }) => [query.depth_before, query.depth_after]))
+        .toEqual([['3', '3'], ['0', '8']]);
+    });
+  }, 30_000);
+
   it('get_observations sends the declared project to the worker', async () => {
     await withServer('worker', async (client, requests) => {
       const result = await client.callTool({ name: 'get_observations', arguments: { ids: [1], project: 'memory-practice' } });
