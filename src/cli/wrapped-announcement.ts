@@ -21,9 +21,11 @@ export async function appendWrappedAnnouncement(
   if (!compact && (event !== 'context' || !['startup', 'compact'].includes(input.sessionSource ?? ''))) return;
   try {
     if (result.decision === 'block' || !shouldTrackProject(input.cwd)) return;
-    // Reserve 512 bytes for the longest UTF-8 invitation, JSON escaping and
-    // separators. A detached panel needs no space in the hook response.
-    const allowText = Buffer.byteLength(JSON.stringify(result)) <= CONTEXT_OUTPUT_LIMIT - 512;
+    // Claude caps each JSON string independently. Its model context can be
+    // full while systemMessage still has room for a human-facing fallback.
+    // Keep Codex's serialized byte budget and the margin for escaping and separators.
+    const used = codex ? Buffer.byteLength(JSON.stringify(result)) : (result.systemMessage?.length ?? 0);
+    const allowText = used <= CONTEXT_OUTPUT_LIMIT - 512;
     // The hook-service and worker bundles live in plugin/scripts. Resolve
     // only their sibling skill, never an input path or the user's workspace.
     const { offer, supportsTextBudget } = require(join(scripts, 'announcement.cjs'));

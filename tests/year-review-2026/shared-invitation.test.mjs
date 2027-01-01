@@ -58,7 +58,7 @@ const waitUntil = async predicate => {
   expect(predicate()).toBeTruthy();
 };
 
-test('a full Claude response still hands one lease to a detached helper and only Codex offers the retry', async () => {
+test('a full Claude user message still hands one lease to a detached helper and Codex can offer the retry', async () => {
   const { root, scripts, app, events, queued } = profile();
   // Exercise the actual detached handoff, profile scan and native spawn
   // error without opening a real window or relying on host script policy.
@@ -78,9 +78,9 @@ test('a full Claude response still hands one lease to a detached helper and only
   `);
   expect(app.layoutFor(root, () => 1)).toBe('single');
   const request = { sessionId: 'test', platform: 'claude-code', sessionSource: 'startup', cwd: root };
-  const large = { systemMessage: 'Original', hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '界'.repeat(3200) } };
+  const large = { systemMessage: 'x'.repeat(CONTEXT_OUTPUT_LIMIT - 511), hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'Original' } };
   const before = JSON.stringify(claudeCodeAdapter.formatOutput(large));
-  expect(Buffer.byteLength(before)).toBeGreaterThan(CONTEXT_OUTPUT_LIMIT - 512);
+  expect(large.systemMessage.length).toBeGreaterThan(CONTEXT_OUTPUT_LIMIT - 512);
   expect(Buffer.byteLength(before)).toBeLessThan(CONTEXT_OUTPUT_LIMIT);
   await appendWrappedAnnouncement(request, 'context', large, scripts);
   expect(JSON.stringify(claudeCodeAdapter.formatOutput(large))).toBe(before);
@@ -108,6 +108,51 @@ test('a full Claude response still hands one lease to a detached helper and only
   expect(app.layoutFor(root, () => 0)).toBe('single');
   expect(await app.offer(root, true, false)).toBe('');
 }, 8000);
+
+test('Claude can offer a Windows fallback beside full model context without changing either history or dismissal', async () => {
+  for (const sessionSource of ['startup', 'compact']) {
+    const { root, scripts, app, events, queued } = profile();
+    const input = { sessionId: 'test', cwd: root, platform: 'claude-code', sessionSource };
+    expect(await app.deliver(root, false, fail(failure.wpfStart), read)).toBe('helper_failed');
+    const context = { hookEventName: 'SessionStart', additionalContext: '界'.repeat(CONTEXT_OUTPUT_LIMIT) };
+    const original = '🚀'.repeat((CONTEXT_OUTPUT_LIMIT - 512) / 2);
+    const result = { systemMessage: original, hookSpecificOutput: { ...context } };
+    await appendWrappedAnnouncement(input, 'context', result, scripts);
+    const output = claudeCodeAdapter.formatOutput(result);
+    expect(output.hookSpecificOutput).toEqual(context);
+    expect(output.systemMessage.startsWith(original + '\n\n')).toBe(true);
+    expect(output.systemMessage).toContain('/2026');
+    expect(output.systemMessage).toContain('hide permanently');
+    expect(output.systemMessage.length).toBeLessThanOrEqual(CONTEXT_OUTPUT_LIMIT);
+    expect(queued()).toEqual([]);
+    expect(events()).toEqual([{ kind: 'welcome', at: now }]);
+    const repeated = { hookSpecificOutput: { ...context } };
+    await appendWrappedAnnouncement(input, 'context', repeated, scripts);
+    expect(repeated.systemMessage).toBeUndefined();
+    app.stop(root);
+    setSystemTime(now + 3 * day);
+    await appendWrappedAnnouncement(input, 'context', repeated, scripts);
+    expect(repeated).toEqual({ hookSpecificOutput: context });
+  }
+}, 8000);
+
+test('a full Claude message defers the fallback until the next hook has room', async () => {
+  const { root, scripts, app, events, queued } = profile();
+  expect(await app.deliver(root, false, fail(failure.wpfStart), read)).toBe('helper_failed');
+  const input = { sessionId: 'test', cwd: root, platform: 'claude-code', sessionSource: 'startup' };
+  const before = 'x'.repeat(CONTEXT_OUTPUT_LIMIT - 511);
+  const full = { systemMessage: before };
+  await appendWrappedAnnouncement(input, 'context', full, scripts);
+  expect(full).toEqual({ systemMessage: before });
+  expect(queued()).toEqual([{ token: 'welcome', stamp: now }]);
+  expect(events()).toEqual([]);
+  const compact = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'x'.repeat(CONTEXT_OUTPUT_LIMIT) } };
+  await appendWrappedAnnouncement({ ...input, sessionSource: 'compact' }, 'context', compact, scripts);
+  expect(compact.systemMessage).toContain('/2026');
+  expect(compact.hookSpecificOutput.additionalContext).toBe('x'.repeat(CONTEXT_OUTPUT_LIMIT));
+  expect(events()).toEqual([{ kind: 'welcome', at: now }]);
+  expect(queued()).toEqual([]);
+});
 
 test('an unavailable runner leaves a bounded request without assuming history exists', async () => {
   const { root, app, queued, events } = profile();
