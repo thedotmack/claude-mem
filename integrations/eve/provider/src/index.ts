@@ -378,6 +378,11 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b)gsk_[A-Za-z0-9]{52}(?!\w)/g,                                  // Groq keys
   /(?<=\\[nrt]|\b)xai-[A-Za-z0-9_]{80}(?!\w)/g,                                 // xAI keys
   /(?<=\\[nrt]|\b)pplx-[A-Za-z0-9]{48}(?!\w)/g,                                 // Perplexity keys
+  /(?<=\\[nrt]|\b)tgp_v1_[A-Za-z0-9_-]{43}(?![\w-])/g, // Together AI keys
+  /(?<=\\[nrt]|\b)jina_[A-Za-z0-9]{60}(?!\w)/g, // Jina AI keys
+  /(?<=\\[nrt]|\b)key_[0-9a-f]{64}(?!\w)/g, // Cursor API keys
+  /(?<=\\[nrt]|\b)pa-(?=[A-Za-z_-]{0,42}\d)(?=[a-z0-9_-]{0,42}[A-Z])[A-Za-z0-9_-]{43}(?![\w-])/g, // Voyage AI keys
+  /(?<=\\[nrt]|\b)wandb_v1_[A-Za-z0-9_]{40,200}(?!\w)/g, // Weights & Biases API keys
   /(?<=\\[nrt]|\b)ya29\.(?:c\.)?[A-Za-z0-9_-]{20,}(?!\w)/g,                     // Google OAuth access tokens
   /(?<=\\[nrt]|\b)GOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g, // Google OAuth client secrets
   /(?<=\\[nrt]|\b)duffel_(?:test|live)_[A-Za-z0-9_=-]{43}(?![\w=-])/g, // Duffel API tokens

@@ -342,6 +342,11 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)gsk_[A-Za-z0-9]{52}(?!\w)/g,                                  // Groq keys
   /(?<=\\[nrt]|\b)xai-[A-Za-z0-9_]{80}(?!\w)/g,                                 // xAI keys
   /(?<=\\[nrt]|\b)pplx-[A-Za-z0-9]{48}(?!\w)/g,                                 // Perplexity keys
+  /(?<=\\[nrt]|\b)tgp_v1_[A-Za-z0-9_-]{43}(?![\w-])/g, // Together AI keys
+  /(?<=\\[nrt]|\b)jina_[A-Za-z0-9]{60}(?!\w)/g, // Jina AI keys
+  /(?<=\\[nrt]|\b)key_[0-9a-f]{64}(?!\w)/g, // Cursor API keys
+  /(?<=\\[nrt]|\b)pa-(?=[A-Za-z_-]{0,42}\d)(?=[a-z0-9_-]{0,42}[A-Z])[A-Za-z0-9_-]{43}(?![\w-])/g, // Voyage AI keys
+  /(?<=\\[nrt]|\b)wandb_v1_[A-Za-z0-9_]{40,200}(?!\w)/g, // Weights & Biases API keys
   // The rest of the worker's set, which the shim still sent verbatim: each is a
   // prefix none of the patterns above claims, and none is named api_key=/token:,
   // so KEYVALUE_RE could not catch a bare key either. Fixed-length bodies keep
