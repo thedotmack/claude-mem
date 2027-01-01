@@ -1027,7 +1027,7 @@ Keep this file owner-controlled, for example with mode `0600` on Unix. It is sep
 
 The executable path must be absolute. Arguments follow it in the array. The worker does not start a shell. The command runs with the configuration directory as its working directory and receives one JSON object on stdin:
 
-- `project` and `projects`: the primary checkout key and its read aliases.
+- `project` and `projects`: the primary checkout key and its read aliases. When the write closes a task of a project merged into the checkout, or updates it by `close_task_id`, `project` is that project, and `projects` includes it.
 - `list`: the list being written.
 - `fields`: the requested patch.
 - `current` and `proposed`: the task's folded fields before and after that patch, or the list's own fields for a write without a task.

@@ -12,6 +12,7 @@
 import type { WorkStateEntry, WorkStateFields } from '../../sqlite/work-state.js';
 import type { ProjectContext } from '../../../utils/project-name.js';
 import { closeByIdFields, isClosedWorkStateStatus } from '../../work-view/work-state-status.mjs';
+import { foldWorkStateList } from '../../context/sections/WorkStateRenderer.js';
 import { foldSqliteProjectKey } from '../../sqlite/project-read-keys.js';
 
 /** The field that targets an open task by its stable id instead of re-emitting its exact string. */
@@ -49,12 +50,12 @@ export type WorkStateCloseResult =
 
 /**
  * Resolve one write's fields against the list's entries. `scopeProject` is the
- * checkout key the write lands under; an adopted sibling project's same-name
- * tasks stay out of reach. The returned fields are what the guard reviews and
+ * checkout key the write lands under; other projects' tasks in `entries` stay
+ * out of reach. The returned fields are what the guard reviews and
  * what lands in the database — the directive itself is never stored.
  */
 export function resolveWorkStateClose(entries: WorkStateEntry[], scopeProject: string, listName: string, fields: WorkStateFields): WorkStateCloseResult {
-  const scopedEntries = entries.filter(entry => (entry.scope_project ?? entry.project) === scopeProject);
+  const scopedEntries = entries.filter(entry => foldSqliteProjectKey(entry.scope_project ?? entry.project) === foldSqliteProjectKey(scopeProject));
   // First-seen order and first id, as the fold keys them; latest status with a status key, as the write guard reads it.
   const nameOrder: string[] = [];
   const firstIdByName = new Map<string, number>();
@@ -132,11 +133,53 @@ export function resolveWorkStateClose(entries: WorkStateEntry[], scopeProject: s
 }
 
 /**
- * The project keys a write is saved under. A linked worktree reads its parent
- * checkout's list with its own, but the parent reads only its own rows, so a
- * close goes to each of the two that holds the item. Other updates, and new
- * items, stay on the checkout's own key; so does everything a configured
- * environment merely inherits.
+ * `resolveWorkStateClose` on whichever list the close targets: the checkout's
+ * own, or that of a project merged into it (`ownReadKeys`), which a read shows
+ * beside it. What the checkout only reads through its parent or an inherited
+ * environment stays out of reach.
+ */
+export function resolveWorkStateCloseAcrossLists(
+  entries: WorkStateEntry[], ownReadKeys: string[], ownProject: string, listName: string, fields: WorkStateFields,
+): (Extract<WorkStateCloseResult, { kind: 'ok' }> & { project: string }) | Extract<WorkStateCloseResult, { kind: 'refusal' }> {
+  const own = foldSqliteProjectKey(ownProject);
+  const projectOf = (entry: WorkStateEntry) => foldSqliteProjectKey(entry.scope_project ?? entry.project);
+  const reachable = new Set([own, ...ownReadKeys.map(foldSqliteProjectKey)]);
+  const closeId = fields[WORK_STATE_CLOSE_TASK_ID_FIELD];
+  let target = own;
+  if (closeId !== undefined) {
+    const named = entries.find(entry => entry.id === closeId);
+    if (named && reachable.has(projectOf(named))) target = projectOf(named);
+  } else {
+    const taskName = String(fields.task);
+    const sameName = entries.filter(entry => String(entry.fields.task) === taskName);
+    const known = [...new Set([own, ...sameName.map(projectOf)])].flatMap(key => {
+      const task = foldWorkStateList(sameName.filter(entry => projectOf(entry) === key)).tasks.get(taskName);
+      return task ? [{ project: key, id: task.id, open: !isClosedWorkStateStatus(task.fields.status) }] : [];
+    });
+    const holding = known.filter(task => task.open && reachable.has(task.project));
+    // Same-name tasks of two projects are separate items, and a repeated request must not go on to the next one.
+    if (holding.length > 0 && holding[0].project !== own && known.length > 1) {
+      const ids = holding.map(task => task.id).join(', ');
+      return {
+        kind: 'refusal',
+        status: 409,
+        reason: `${quotedTaskName(taskName)} is open in "${listName}" of a merged project (${holding.length === 1 ? 'id' : 'ids'} ${ids}). Pass the one you mean as ${WORK_STATE_CLOSE_TASK_ID_FIELD}.`,
+      };
+    }
+    target = holding[0]?.project ?? own;
+  }
+  // Saved under the spelling the item has.
+  const project = target === own ? ownProject : entries.find(entry => projectOf(entry) === target)!.project;
+  const result = resolveWorkStateClose(entries, project, listName, fields);
+  return result.kind === 'ok' ? { ...result, project } : result;
+}
+
+/**
+ * The project keys a write to the checkout's own list is saved under. A linked
+ * worktree reads its parent checkout's list with its own, but the parent reads
+ * only its own rows, so a close goes to each of the two that holds the item.
+ * Other updates, and new items, stay on the checkout's own key; so does
+ * everything a configured environment merely inherits.
  */
 export function workStateWriteKeys(entries: WorkStateEntry[], checkout: Pick<ProjectContext, 'primary' | 'parent' | 'isWorktree'>, fields: WorkStateFields): string[] {
   const { primary, parent, isWorktree } = checkout;
