@@ -17,6 +17,7 @@ import { cutBranchScopeToStamped, resolveBranchScope, stampedCommitShas } from '
 import { tableCellText } from '../worker/FormattingService.js';
 import { projectReadKeys } from '../sqlite/project-read-keys.js';
 import { logger } from '../../utils/logger.js';
+import { asMs } from '../telemetry/common.js';
 
 type TimelineRow = Pick<Observation, 'id' | 'title' | 'subtitle' | 'narrative' | 'facts' | 'type' | 'created_at_epoch'>;
 
@@ -76,7 +77,7 @@ function latestProjectCwd(dbManager: DatabaseManager, project: string): string |
     SELECT cwd FROM sdk_sessions
     WHERE project COLLATE NOCASE IN (${keys.map(() => '?').join(', ')})
       AND cwd IS NOT NULL AND TRIM(cwd) != ''
-    ORDER BY started_at_epoch DESC, id DESC
+    ORDER BY ${asMs('started_at_epoch')} DESC, id DESC
     LIMIT 1
   `).get(...keys) as { cwd: string } | null;
   return row?.cwd.trim();

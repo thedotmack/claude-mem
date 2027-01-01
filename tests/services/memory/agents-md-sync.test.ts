@@ -66,6 +66,43 @@ describe('Root AGENTS.md sync from saved memories', () => {
     }
   });
 
+  it('writes AGENTS.md to the checkout of the newest session even when its start is stored in seconds', async () => {
+    const root = makeTempDir('agents-md-legacy-epoch-');
+    const settingsPath = join(root, 'settings.json');
+    const offPath = join(root, 'off.json');
+    const olderDir = gitProject(makeTempDir('agents-md-older-'), 'legacy-order-project');
+    const newerDir = gitProject(makeTempDir('agents-md-newer-'), 'legacy-order-project');
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_AUTO_AGENTS_MD_ENABLED: 'true',
+      CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
+    }), 'utf-8');
+    writeFileSync(offPath, JSON.stringify({}), 'utf-8');
+
+    const dbManager = new DatabaseManager(join(root, 'test.sqlite'));
+    try {
+      dbManager.initialize();
+      const store = dbManager.getSessionStore();
+      const olderId = store.createSDKSession('sess-older', 'legacy-order-project', 'older session');
+      store.setSessionCwd(olderId, olderDir);
+      store.db.prepare('UPDATE sdk_sessions SET started_at_epoch = ? WHERE id = ?').run(Date.UTC(2026, 0, 1), olderId);
+      const newerId = store.createSDKSession('sess-newer', 'legacy-order-project', 'newer session');
+      store.setSessionCwd(newerId, newerDir);
+      const newerMs = Date.now() + 60_000;
+      store.db.prepare('UPDATE sdk_sessions SET started_at_epoch = ? WHERE id = ?').run(Math.floor(newerMs / 1000), newerId);
+
+      const saved = saveMemory(dbManager, 'legacy-order-project', {
+        title: 'Legacy start order',
+        text: 'The newest session decides where the root AGENTS.md lives.',
+      }, { settingsPath: offPath });
+      expect(saved.success).toBe(true);
+      await syncRootAgentsMd({ dbManager, project: 'legacy-order-project', settingsPath });
+      expect(existsSync(join(newerDir, 'AGENTS.md'))).toBe(true);
+      expect(existsSync(join(olderDir, 'AGENTS.md'))).toBe(false);
+    } finally {
+      dbManager.close();
+    }
+  });
+
   it('updates root AGENTS.md inside tagged section when enabled via saveMemory and syncRootAgentsMd', async () => {
     const root = makeTempDir('agents-md-on-');
     const settingsPath = join(root, 'settings.json');
