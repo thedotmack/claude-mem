@@ -31,6 +31,29 @@ describe('write triage protection', () => {
     }
   });
 
+  it('sees writes made with az storage', () => {
+    for (const command of [
+      'az storage blob upload -f dist.tar.gz -c builds -n site.tar.gz --account-name acme',
+      'az storage blob delete -c builds -n site.tar.gz --account-name acme',
+      'az storage blob upload-batch -d builds -s dist',
+      'az storage container create --name builds',
+      'az --subscription prod storage blob delete -c builds -n site.tar.gz',
+      'az storage file upload -s shares -f data.json --account-name acme',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+    }
+    for (const command of [
+      'az storage blob list -c builds --account-name acme',
+      'az storage blob show -c builds -n site.tar.gz --account-name acme',
+      'az storage blob download -c builds -n site.tar.gz -f out.tar.gz',
+      'az storage account show --name acme',
+      'az group list',
+      'az account list',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+    }
+  });
+
   it('detects failures before dropping discovery, clean git or repeated reads', () => {
     for (const failure of [
       { is_error: true }, { isError: true }, { is_interrupt: true }, { isInterrupt: true },

@@ -159,6 +159,19 @@ function skipFlaggedWrapper(words: string[], start: number, valueFlags: RegExp, 
   return i;
 }
 
+// Azure CLI global options that take a value sit between `az` and the service
+// (`az --subscription sub storage blob delete …`). Within `az storage`, the
+// service (`blob`, `container`, `file`, `share`, `fs`, …) precedes the verb;
+// the write verbs create, upload, move or delete objects. The read verbs are
+// `list`, `show`, `download`, `generate-sas` and `exists`.
+const AZ_GLOBAL_VALUE_FLAGS = /^--(?:subscription|query|output|filter|resource-group)$/;
+
+function mutatingAz(args: string[]): boolean {
+  const rest = args.slice(skipFlaggedWrapper(args, 0, AZ_GLOBAL_VALUE_FLAGS));
+  if (rest[0] === 'storage') return /^(?:upload|delete|create|rm|move|copy|overwrite|restore|set)/.test(rest[2] ?? '');
+  return false;
+}
+
 function mutatingGh(args: string[]): boolean {
   if (args[0] === 'api') {
     return args.some((arg, j) => {
@@ -239,6 +252,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
+    case 'az': return mutatingAz(args);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
