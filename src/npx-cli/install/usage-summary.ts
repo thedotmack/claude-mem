@@ -59,7 +59,9 @@ function toCount(value: unknown): number | null {
 }
 
 function isRealDate(d: string): boolean {
-  return DATE_RE.test(d) && utcDate(Date.parse(`${d}T00:00:00Z`)) === d;
+  if (!DATE_RE.test(d)) return false;
+  const epoch = Date.parse(`${d}T00:00:00Z`);
+  return Number.isFinite(epoch) && utcDate(epoch) === d;
 }
 
 /**
