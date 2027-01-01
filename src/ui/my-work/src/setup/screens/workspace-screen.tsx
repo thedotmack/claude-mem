@@ -4,12 +4,10 @@ import { interpolate, useI18n } from '@/lib/i18n'
 import { uiMessage, renderUiMessage, type UiMessage } from '../../../../ui-message'
 import { toSetupFailure, type MemoryResult, type SetupFailure, type SetupSource } from '../setup-data'
 import type { MemoryBranch } from '../setup-flow'
-import { keptNoteText } from '../setup-search'
+import { formatDay, keptNoteText, memoryPreview } from '../setup-search'
 import { capText, prefersReducedMotion } from '../format'
 import { HandoffNote, type useHandoffDraft } from './handoff-note'
 import { CutNotice, SetupActions, SetupButton, SetupError, type SetupBack } from './shared'
-
-const formatDay = (day: string, locale: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })
 
 /**
  * The longest search the box sends. The words ride in the URL of GET /api/search, and the worker's HTTP server refuses
@@ -50,7 +48,7 @@ function ResultCard({ record, note, onDiscard, onKeep, onEdit, onSave }: { recor
         </>
       ) : (
         <>
-          <p className="body">{record.body}</p>
+          <p className="body">{memoryPreview(record)}</p>
           <div className="footer">
             <p className="source">{source}</p>
             <div className="card-actions">

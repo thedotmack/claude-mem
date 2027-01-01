@@ -17,8 +17,9 @@ function agentName(platform: string | null | undefined): string {
   return Object.hasOwn(AGENT_NAMES, platform) ? AGENT_NAMES[platform] : platform
 }
 const day = (at: string | null | undefined) => (at && /^\d{4}-\d{2}-\d{2}/.test(at) ? at.slice(0, 10) : new Date().toISOString().slice(0, 10))
+export const formatDay = (day: string, locale: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString(locale, { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })
 const shortSession = (id: string | null | undefined) => (id ? id.slice(0, 8) : 'session')
-const clip = (text: string, length: number) => (text.length > length ? `${text.slice(0, length - 1).trimEnd()}…` : text)
+const clip = (text: string, length: number) => (text.length > length ? `${text.slice(0, pairSafe(text, length - 1)).trimEnd()}…` : text)
 
 export const SEARCH_LIMIT = 10
 
@@ -36,16 +37,22 @@ export function toMemoryResults(result: WorkerSearchResult): MemoryResult[] {
   }))
   const prompts = (result.prompts ?? []).filter((row) => row.prompt_text?.trim()).map((row): MemoryResult => ({
     id: `prompt-${row.id}`, title: clip(row.prompt_text!.trim().split('\n')[0], 120),
-    body: clip(row.prompt_text!.trim(), 600), project: row.project || 'claude-mem', agent: agentName(row.platform_source),
+    body: row.prompt_text!.trim(), project: row.project || 'claude-mem', agent: agentName(row.platform_source),
     session: shortSession(row.content_session_id), date: day(row.created_at),
   }))
   return [...observations, ...sessions, ...prompts]
 }
 
+/** Only the search card clips the prompt. Keep as note starts from the full body. */
+export const memoryPreview = (record: MemoryResult) => record.id.startsWith('prompt-') ? clip(record.body, 600) : record.body
+
 export const searchUrl = (query: string) => `/api/search?${new URLSearchParams({ query, format: 'json', limit: String(SEARCH_LIMIT) })}`
 
 /** The memory a kept note becomes. The source memory is never changed. */
-export const noteFor = (record: MemoryResult, text: string) => ({ title: `Note: ${record.title}`.slice(0, 200), text, project: record.project })
+export function noteFor(record: MemoryResult, text: string) {
+  const title = `Note: ${record.title}`
+  return { title: title.slice(0, pairSafe(title, 200)), text, project: record.project }
+}
 
 export function keptNoteTextMaxBytes(record: MemoryResult): number {
   return noteTextMaxBytes(noteFor(record, ''))

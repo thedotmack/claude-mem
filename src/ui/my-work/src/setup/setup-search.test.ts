@@ -1,7 +1,7 @@
 // Run with `npm test`. "What's next?" results from the worker's search (install-funnel plan Phase 10).
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { jsonTextBytes, keptNoteText, keptNoteTextMaxBytes, noteFor, searchUrl, toMemoryResults, type MemoryResult } from './setup-search.ts'
+import { formatDay, memoryPreview, jsonTextBytes, keptNoteText, keptNoteTextMaxBytes, noteFor, searchUrl, toMemoryResults, type MemoryResult } from './setup-search.ts'
 import { CONTENT_BODY_MAX_BYTES } from '../../../../shared/cloud-sync-limits.ts'
 
 describe('What\'s next? search', () => {
@@ -17,6 +17,25 @@ describe('What\'s next? search', () => {
       ['prompt-9', 'make the scan screen show each agent', 'Codex', '11111111', '2026-10-22'],
     ])
     assert.equal(results[2].body, 'make the scan screen show each agent\nand the counts')
+  })
+  it('keeps the full prompt when its preview is shortened and cuts between characters', () => {
+    const text = 'a'.repeat(118) + '😀' + 'b'.repeat(478) + '😀END'
+    const [record] = toMemoryResults({ prompts: [{ id: 1, prompt_text: text }] })
+    assert.equal(record.title, 'a'.repeat(118) + '…')
+    assert.equal(memoryPreview(record), text.slice(0, 598) + '…')
+    assert.deepEqual(keptNoteText(record, record.body), { text, cut: false })
+    const title = 'a'.repeat(193) + '😀END'
+    assert.equal(noteFor({ ...record, title }, '').title, 'Note: ' + 'a'.repeat(193))
+  })
+  it('keeps the recorded day during New Zealand summer time', () => {
+    const previous = process.env.TZ
+    try {
+      process.env.TZ = 'Pacific/Auckland'
+      assert.equal(formatDay('2026-12-26', 'en-US'), 'Dec 26, 2026')
+    } finally {
+      if (previous === undefined) delete process.env.TZ
+      else process.env.TZ = previous
+    }
   })
   it('attributes imported prompts to their stored platform, including integrations outside the display table', () => {
     const platforms = ['cursor', 'hermes', 'local-agent', 'constructor', null]
