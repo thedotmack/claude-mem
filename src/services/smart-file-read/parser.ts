@@ -1321,6 +1321,25 @@ function withoutParameterComments(matches: RawMatch[], lines: string[]): string[
   return blanked;
 }
 
+/**
+ * A Scala 3 body without braces runs to the start of the next declaration. Leave out the
+ * blank lines and the comment of that declaration: it is not indented below this one.
+ */
+function trimScalaBody(range: RawCapture, lines: string[]): RawCapture {
+  if (lines[range.endRow]?.slice(0, range.endCol).trim()) return range;
+  const indent = (row: number): number => lines[row].search(/\S/);
+  let endRow = range.endRow - 1;
+  while (endRow > range.startRow) {
+    const trimmed = lines[endRow].trim();
+    let commentStart = endRow;
+    if (trimmed.endsWith("*/")) while (commentStart > range.startRow && !lines[commentStart].trim().startsWith("/*")) commentStart--;
+    const isComment = trimmed.startsWith("//") || (trimmed.endsWith("*/") && commentStart > range.startRow);
+    if (trimmed && !(isComment && indent(commentStart) <= indent(range.startRow))) break;
+    endRow = commentStart - 1;
+  }
+  return endRow < range.startRow ? range : { ...range, endRow, endCol: Buffer.byteLength(lines[endRow].trimEnd()) };
+}
+
 function buildSymbols(matches: RawMatch[], lines: string[], language: string): { symbols: CodeSymbol[]; imports: string[]; ranges: Map<CodeSymbol, RawCapture>; docRows: DocRows } {
   lines = withoutParameterComments(matches, lines);
   const docRows = indexDocRows(matches, lines, language);
@@ -1563,6 +1582,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         ? findFunctionName(kindCapture)
         : undefined);
     if (!kindCapture) continue;
+    if (language === "scala") kindCapture = trimScalaBody(kindCapture, lines);
     let initializer = match.captures.find(c => c.tag === "initializer_value");
     let initializerBody: RawCapture | undefined;
     if (initializer) {
