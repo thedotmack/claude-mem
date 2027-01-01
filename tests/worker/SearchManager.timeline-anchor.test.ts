@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
@@ -6,6 +6,7 @@ import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { FormattingService } from '../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../src/services/worker/TimelineService.js';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
 
 const PROJECT = 'timeline-anchor-test';
 const MEMORY_SESSION_ID = 'mem-session-timeline-anchor';
@@ -93,6 +94,61 @@ describe('SearchManager.timeline() anchor dispatch', () => {
 
   afterEach(() => {
     db.close();
+  });
+
+  it.each(['saved in the project', 'merged into it in two steps'])('anchors a query on the exact match that search ranks first, not on the nearest meaning: %s', async (origin) => {
+    const save = (project: string, title: string) => store.storeObservation(MEMORY_SESSION_ID, project, {
+      type: 'change', title, subtitle: null, facts: [], narrative: '',
+      concepts: [], files_read: [], files_modified: [],
+    }, 51, 0, seeded[25].epoch).id;
+    const merged = origin !== 'saved in the project';
+    const id = save(merged ? 'worktree' : PROJECT, 'Loaded table t7_13');
+    if (merged) {
+      const merge = db.prepare('UPDATE observations SET merged_into_project = ? WHERE id = ?');
+      merge.run('repository', id);
+      merge.run(PROJECT, save('repository', 'Created the repository'));
+    }
+    const byMeaning = rankedHits('observation', [...seeded.map(row => row.id), id]);
+    const withMeaning = new SearchManager(
+      search, store, fixedVectorSearch(byMeaning), new FormattingService(), new TimelineService(), 0
+    );
+    const args = { query: 't7_13', project: PROJECT };
+
+    const found = await withMeaning.search({ ...args, type: 'observations', format: 'json' });
+    expect(found.observations[0].id).toBe(id);
+    expect((await withMeaning.timeline(args)).content[0].text).toContain(`**Anchor:** Observation #${id} `);
+    const listed = await withMeaning.getTimelineByQuery({ ...args, mode: 'interactive' });
+    expect(listed.content[0].text).toContain(`1. **[change] Loaded table t7_13**\n   - ID: ${id}\n`);
+  });
+
+  it('keeps the nearest meaning as the anchor when hybrid fusion is off', async () => {
+    const { id } = store.storeObservation(MEMORY_SESSION_ID, PROJECT, {
+      type: 'change', title: 'Loaded table t7_13', subtitle: null, facts: [], narrative: '',
+      concepts: [], files_read: [], files_modified: [],
+    }, 51, 0, seeded[25].epoch);
+    const nearest = seeded[10].id;
+    const withoutFusion = new SearchManager(
+      search, store, fixedVectorSearch(rankedHits('observation', [nearest, id])), new FormattingService(), new TimelineService(),
+      0, null, null, Infinity, false
+    );
+
+    const response = await withoutFusion.timeline({ query: 't7_13', project: PROJECT });
+    expect(response.content[0].text).toContain(`**Anchor:** Observation #${nearest} `);
+  });
+
+  it('keeps the nearest meaning as the anchor when the keyword read fails', async () => {
+    const nearest = seeded[10].id;
+    const withMeaning = new SearchManager(
+      search, store, fixedVectorSearch(rankedHits('observation', [nearest])), new FormattingService(), new TimelineService(), 0
+    );
+    const keywordRead = spyOn(search, 'searchObservationsWithMatch').mockImplementation(() => { throw new Error('keyword read failed'); });
+    try {
+      const response = await withMeaning.timeline({ query: 'anything', project: PROJECT });
+      expect(keywordRead).toHaveBeenCalled();
+      expect(response.content[0].text).toContain(`**Anchor:** Observation #${nearest} `);
+    } finally {
+      keywordRead.mockRestore();
+    }
   });
 
   it.each([
