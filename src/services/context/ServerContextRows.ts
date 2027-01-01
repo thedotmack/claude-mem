@@ -229,6 +229,8 @@ export function toLocalSummaryShape(
   platformSource: string | undefined,
 ): SessionSummary {
   const epoch = createdAtEpoch(row);
+  const hasFields = ['request', 'investigated', 'learned', 'completed', 'next_steps', 'nextSteps', 'notes']
+    .some(field => asText(pick(row, field))?.trim());
   return {
     id: asText(row.id) ?? '',
     memory_session_id: asText(pick(row, 'serverSessionId', 'memory_session_id')) ?? '',
@@ -238,7 +240,8 @@ export function toLocalSummaryShape(
     learned: asText(pick(row, 'learned')),
     completed: asText(pick(row, 'completed')),
     next_steps: asText(pick(row, 'next_steps', 'nextSteps')),
-    notes: asText(pick(row, 'notes')),
+    // A summary saved without fields (a reply in <observation> blocks) has its text in content only, as toViewerSummary reads it.
+    notes: hasFields ? asText(pick(row, 'notes')) : asText(row.content),
     created_at: new Date(epoch).toISOString(),
     created_at_epoch: epoch,
     project: asText(pick(row, 'project')) ?? project,
