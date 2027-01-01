@@ -298,6 +298,28 @@ export class SetupScan {
 
   /** The person's answer to "upload your last 30 days of prompts to cmem.ai?". Declining keeps everything local. */
   async confirmUpload(allow: boolean, agents?: PromptAgentId[], improveProduct?: boolean): Promise<SetupScanState> {
+    // Idempotent against double-clicks or stale SSE replays: once uploading or
+    // already finished, return the current state instead of throwing a 409
+    // (fixes spurious upload_consent_failed errors).
+    if (this.current.phase === 'uploading' || this.current.phase === 'done') {
+      return this.state();
+    }
+    // If an earlier upload failed and the user explicitly chooses to continue
+    // locally without uploading, finish cleanly instead of trapping them on 409.
+    if (!allow && this.current.phase === 'failed') {
+      logger.info('IMPORT', 'Setup prompt upload declined after earlier failure; continuing locally');
+      this.pendingUpload = null;
+      this.current = { ...this.current, uploadedAgents: [] };
+      try {
+        await this.extract?.([], this.current.improveProduct);
+      } catch (error) {
+        logger.warn('IMPORT', 'Local-only extraction receipt failed after decline; finishing locally anyway', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      this.finish({ error: null }, this.current.startedAt ? Date.parse(this.current.startedAt) || this.now() : this.now());
+      return this.state();
+    }
     const pending = this.pendingUpload;
     if (this.current.phase !== 'awaiting-consent' || !pending) throw new Error('The setup scan is not waiting for an upload choice.');
     this.pendingUpload = null;
@@ -311,11 +333,13 @@ export class SetupScan {
       try {
         // An empty hand-off records a finished, local-only extraction without contacting Cloud, so the reveal screen stops waiting.
         await this.extract!([], this.current.improveProduct);
-        this.finish(pending.summary, pending.startedAt);
       } catch (error) {
-        const finishedAt = this.now();
-        this.update({ phase: 'failed', done: true, error: error instanceof Error ? error.message : String(error), finishedAt: new Date(finishedAt).toISOString(), durationMs: finishedAt - pending.startedAt }, true);
+        // Declining upload must never block setup: log and finish locally anyway.
+        logger.warn('IMPORT', 'Local-only extraction receipt failed; continuing locally anyway', {
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
+      this.finish(pending.summary, pending.startedAt);
       return this.state();
     }
     try {
