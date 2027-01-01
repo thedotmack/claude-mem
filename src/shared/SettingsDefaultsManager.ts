@@ -1567,7 +1567,8 @@ export class SettingsDefaultsManager {
 
       const result: SettingsDefaults = { ...defaults };
       for (const key of Object.keys(defaults) as Array<keyof SettingsDefaults>) {
-        if (flatSettings[key] !== undefined) {
+        // A hand-written null clears the setting: the readers expect a string.
+        if (flatSettings[key] != null) {
           result[key] = listSettingAsText(key, coercePersistedSettingValue(flatSettings[key])) as string;
         }
       }

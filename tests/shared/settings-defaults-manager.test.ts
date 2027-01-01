@@ -428,6 +428,16 @@ describe('SettingsDefaultsManager', () => {
         });
       });
 
+      it('reads a null as the default, so clearing a setting by hand does not break its readers', () => {
+        writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_WORKER_URL: null, CLAUDE_MEM_MODEL: null, CLAUDE_MEM_LOG_LEVEL: 'DEBUG' }));
+
+        const result = SettingsDefaultsManager.loadFromFile(settingsPath, false);
+
+        expect(result.CLAUDE_MEM_WORKER_URL).toBe('');
+        expect(result.CLAUDE_MEM_MODEL).toBe(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_MODEL);
+        expect(result.CLAUDE_MEM_LOG_LEVEL).toBe('DEBUG');
+      });
+
       // The readers of these settings split text, so a list has to reach them as text.
       describe('list settings saved as a JSON list', () => {
         const load = (saved: Record<string, unknown>) => {
