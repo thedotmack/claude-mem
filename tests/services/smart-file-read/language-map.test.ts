@@ -20,6 +20,13 @@ describe('language-map', () => {
     expect(detectLanguage('/repo/include/widget.hxx')).toBe('cpp');
   });
 
+  it('maps the other names Ruby, C++, Scala and Markdown files go by', () => {
+    for (const file of ['lib/tasks/db.rake', 'widget.gemspec', 'Widget.podspec']) expect(detectLanguage(file)).toBe('ruby');
+    for (const file of ['vector.inl', 'vector.ipp', 'vector.tpp', 'Blink.ino']) expect(detectLanguage(file)).toBe('cpp');
+    expect(detectLanguage('build.sbt')).toBe('scala');
+    expect(detectLanguage('CHANGELOG.markdown')).toBe('markdown');
+  });
+
   it('answers unknown for an extension it has no grammar for', () => {
     expect(detectLanguage('/repo/package.json')).toBe('unknown');
     expect(detectLanguage('/repo/Makefile')).toBe('unknown');

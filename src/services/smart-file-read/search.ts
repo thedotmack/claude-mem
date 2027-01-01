@@ -11,16 +11,17 @@ const CODE_EXTENSIONS = new Set([
   ".py", ".pyw", ".pyi",
   ".go",
   ".rs",
-  ".rb",
+  ".rb", ".rake", ".gemspec", ".podspec",
   ".java",
   ".cs",
   ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".hh", ".hxx",
+  ".inl", ".ipp", ".tpp", ".ino",
   ".swift",
   ".kt", ".kts",
   ".php",
   ".vue", ".svelte",
   ".lua",
-  ".scala", ".sc",
+  ".scala", ".sc", ".sbt",
   ".sh", ".bash", ".zsh",
   ".hs",
   ".zig",
@@ -29,7 +30,7 @@ const CODE_EXTENSIONS = new Set([
   ".yml", ".yaml",
   ".sql",
   ".pas", ".dpr", ".dpk", ".lpr", ".pp",
-  ".md", ".mdx",
+  ".md", ".markdown", ".mdx",
 ]);
 
 const IGNORE_DIRS = new Set([
