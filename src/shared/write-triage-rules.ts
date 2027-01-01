@@ -241,6 +241,13 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'systemctl':
+    case 'service':
+    case 'launchctl': {
+      // `status`, `show`, `cat`, `list-*`, `print` and `getenv` are reads;
+      // these verbs change services or the manager itself.
+      return args.some(arg => /^(?:start|stop|restart|try-restart|reload|reload-or-restart|force-reload|enable|disable|mask|unmask|kill|link|revert|isolate|freeze|thaw|set-default|set-property|reset-failed|daemon-reload|daemon-reexec|reboot|poweroff|halt|suspend|hibernate|emergency|rescue|load|unload|bootstrap|bootout|kickstart|remove|set-environment|unset-environment)$/.test(arg));
+    }
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
