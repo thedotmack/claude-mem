@@ -84,9 +84,12 @@ const DEPLOY_WRITES: Record<string, RegExp> = {
   helm: /^(?:install|upgrade|uninstall|rollback)\b/,
   terraform: /^(?:apply|destroy|import|init|taint|untaint|state (?:mv|rm|push))\b/,
   'docker-compose': /^(?:up|down|build|create|run|rm|start|stop|restart|pull|push)\b/,
+  vagrant: /^(?:up|destroy|halt|suspend|resume|reload|provision|snapshot (?:save|restore|delete)|box (?:add|remove|update|prune)|plugin (?:install|uninstall|update))\b/,
+  kind: /^(?:create|delete|load)\b/,
+  minikube: /^(?:start|stop|delete|pause|unpause|addons (?:enable|disable))\b/,
 };
 DEPLOY_WRITES.tofu = DEPLOY_WRITES.terraform;
-const DEPLOY_VALUE_FLAGS = /^(?:-[nfp]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file))$/;
+const DEPLOY_VALUE_FLAGS = /^(?:-[nfpacd]|--(?:namespace|context|cluster|user|kubeconfig|kube-context|file|project-name|profile|env-file|app|config|region|image|org|env|dockerfile|strategy|path|name|driver))$/;
 
 const PACKAGE_MANAGERS = new Set([
   'npm', 'pnpm', 'yarn', 'bun', 'pip', 'pip3', 'uv', 'cargo', 'go', 'brew', 'apt', 'apt-get', 'gem', 'composer', 'poetry',
@@ -248,6 +251,9 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'terraform':
     case 'tofu':
     case 'docker-compose':
+    case 'vagrant':
+    case 'kind':
+    case 'minikube':
       return !args.some(arg => /^--dry-run(?:=(?!none)|$)/.test(arg))
         && DEPLOY_WRITES[exe].test(args.slice(skipFlaggedWrapper(args, 0, DEPLOY_VALUE_FLAGS)).join(' '));
     default: return false;

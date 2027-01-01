@@ -296,3 +296,23 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('local cluster writes', () => {
+  it.each([
+    'vagrant up', 'vagrant destroy default', 'vagrant halt', 'vagrant reload',
+    'vagrant snapshot save base', 'vagrant box add generic --provider virtualbox',
+    'vagrant plugin install vagrant-vbguest',
+    'kind create cluster --name dev', 'kind delete cluster', 'kind load docker-image app:v1',
+    'minikube start --driver docker', 'minikube delete', 'minikube pause',
+    'minikube addons enable metrics-server',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'vagrant status', 'vagrant snapshot list', 'vagrant box list', 'vagrant plugin list', 'vagrant version',
+    'kind version', 'kind get clusters', 'minikube status', 'minikube profile list', 'minikube dashboard',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
