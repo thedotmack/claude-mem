@@ -785,10 +785,9 @@ rm -rf plugin/scripts/*.js plugin/scripts/*.cjs
 
 ### Tests Fail
 
-1. Check database:
+1. Run the failing file on its own. Tests use a temporary data directory, so your own database is not the cause; don't delete it:
    ```bash
-   rm ~/.claude-mem/claude-mem.db
-   npm test
+   bun test tests/path/to/file.test.ts
    ```
 
 2. Check worker status:
