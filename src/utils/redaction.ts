@@ -245,6 +245,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   slack_token: (t) => t.includes('xox') || t.includes('xapp-'),
   sourcegraph_token: (t) => t.includes('sgp_') || t.includes('slk_'),
   telegram_bot_token: (t) => t.includes(':A'),
+  asana_token: (t) => t.includes('1/'),
   jwt: (t) =>t.includes('eyJ'),
   langsmith_key: (t) => t.includes('lsv2_'),
   private_key_pem: (t) => t.includes('PRIVATE KEY'),
@@ -450,6 +451,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
   // URLs print; the `bot` in the URL is kept.
   { name: 'telegram_bot_token', regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
+  // Asana personal access tokens (`1/` + a run of digits, what
+  // ASANA_PERSONAL_ACCESS_TOKEN lines and `Authorization: Bearer` headers
+  // print). A word after the slash and shorter runs stay.
+  { name: 'asana_token',     regex: /(?<![\w.-])1\/[0-9]{20,}(?![0-9])/g },
   { name: 'jwt',            regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
   // LangSmith personal access tokens (`lsv2_pt_`) and service keys (`lsv2_sk_`),
   // 32 hex + `_` + 10 hex (the format TruffleHog's langsmith detector matches),
