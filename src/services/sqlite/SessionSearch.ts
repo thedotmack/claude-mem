@@ -36,6 +36,7 @@ import {
 } from './connection.js';
 import { projectRowScopeSql, scopedProjects, smallProjectRowIds } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
+import { TOP_OF_MIND_PROJECT } from '../work-view/top-of-mind-lists.mjs';
 import { hydratePageById, pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { withObservationAttribution } from './observations/get.js';
@@ -707,12 +708,28 @@ export class SessionSearch {
     }
     try {
       const contentTable = SessionSearch.ANY_TERM_CONTENT_TABLES[ftsTable];
-      const total = (this.db.prepare(`SELECT count(*) AS n FROM ${contentTable}`).get() as { n: number }).n;
+      const stored = (this.db.prepare(`SELECT count(*) AS n FROM ${contentTable}`).get() as { n: number }).n;
+      // Top of mind keeps its records among the observations, one for each memory search that found nothing.
+      // A search of the notes leaves them out, so they must not make a word common either: the more searches
+      // failed, the less of what is saved would be found.
+      const hidden = ftsTable === 'observations_fts'
+        ? (this.db.prepare('SELECT count(*) AS n FROM observations WHERE project = ?').get(TOP_OF_MIND_PROJECT) as { n: number }).n
+        : 0;
+      // `+rowid` filters the matches; a plain rowid would look every hidden row up in the index on its own.
+      const hiddenRows = hidden === 0 ? null : this.db.prepare(`
+        SELECT count(*) AS n FROM observations_fts
+        WHERE observations_fts MATCH ? AND +rowid IN (SELECT id FROM observations WHERE project = ?)`);
+      const total = stored - hidden;
+      const common = SessionSearch.commonRowLimit(total, SessionSearch.ANY_TERM_COMMON_SHARE);
       const cache = new Map<string, number>();
       const rows = (term: string): number => {
         let doc = cache.get(term);
         if (doc === undefined) {
           doc = (lookup.get(term) as { doc: number } | null)?.doc ?? 0;
+          // A word that is common without any of the hidden rows needs no exact count.
+          if (hiddenRows && doc > 0 && doc - hidden < common) {
+            doc -= (hiddenRows.get(`"${term.replace(/"/g, '""')}"`, TOP_OF_MIND_PROJECT) as { n: number }).n;
+          }
           cache.set(term, doc);
         }
         return doc;
