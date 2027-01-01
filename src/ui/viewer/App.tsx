@@ -30,7 +30,7 @@ import { useAppearance } from './hooks/useAppearance';
 import { useFeedDeletes } from './hooks/useFeedItemDelete';
 import { useMemorySearch, useMemorySearchCapability } from './hooks/useMemorySearch';
 import { Observation, Summary, UserPrompt, FeedItemType, type FeedItem } from './types';
-import { buildFeedItems, mergeAndDeduplicateByProject } from './utils/data';
+import { buildFeedItems, mergeAndDeduplicateByProject, settledRowCount } from './utils/data';
 import { categoryOf, countByCategory, type Category } from './utils/category';
 import { matchesSearch } from './utils/feed-display';
 import { formatCount } from './utils/formatters';
@@ -642,6 +642,15 @@ export function App() {
     || (initialReadStartedRef.current && loadedVisitRef.current !== feedVersion)
     || pagination.observations.isLoading || pagination.summaries.isLoading || pagination.prompts.isLoading;
   const hasMore = pagination.observations.hasMore || pagination.summaries.hasMore || pagination.prompts.hasMore;
+  // A list that has loaded nothing yet, or failed to, holds no other list's rows back.
+  const observationsEnd = pagination.observations.hasMore ? pagination.observations.loadedTo : null;
+  const summariesEnd = pagination.summaries.hasMore ? pagination.summaries.loadedTo : null;
+  const promptsEnd = pagination.prompts.hasMore ? pagination.prompts.loadedTo : null;
+  const settledCount = useMemo(() => settledRowCount(feedItems, [
+    ...(observationsEnd ? [{ kind: 'observation' as const, loadedTo: observationsEnd }] : []),
+    ...(summariesEnd ? [{ kind: 'summary' as const, loadedTo: summariesEnd }] : []),
+    ...(promptsEnd ? [{ kind: 'prompt' as const, loadedTo: promptsEnd }] : []),
+  ]), [feedItems, observationsEnd, summariesEnd, promptsEnd]);
   const feedOffsetCapReachedAt = hasMore ? null : pagination.observations.offsetCapReachedAt
     ?? pagination.summaries.offsetCapReachedAt ?? pagination.prompts.offsetCapReachedAt;
   // Retry still helps when a sibling list has more, even if one list was refused.
@@ -774,6 +783,7 @@ export function App() {
         session={route.session}
         catalogEntry={catalogEntry}
         items={feedItems}
+        settledCount={settledCount}
         isLoading={isLoading}
         hasMore={hasMore}
         loadError={feedLoadError ? t(feedLoadError) : null}
@@ -829,6 +839,7 @@ export function App() {
         searchResults={memorySearch.page && <MemorySearchResults key={memorySearch.page.url} page={memorySearch.page} query={searchQuery}
           onLoadMore={memorySearch.loadMore} deletes={feedDeletes} emptyActions={searchEmptyActions} />}
         items={feedItems}
+        settledCount={settledCount}
         matches={timelineMatches}
         onLoadMore={handleLoadMore}
         onDeleted={removeDeletedItem}
