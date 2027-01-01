@@ -1105,6 +1105,7 @@ function findCommentAbove(lines: string[], startRow: number, language: string, d
     if (language === "rust" && trimmed.startsWith("#[")) {
       continue;
     }
+    if (language === "cpp" && CPP_ANNOTATION_LINE.test(trimmed)) continue;
     if (trimmed.startsWith("/**") || isBlockCommentEnd(trimmed) ||
         trimmed.startsWith("//") || trimmed.startsWith("///") || trimmed.startsWith("//!") ||
         isHashComment(trimmed, i, language) || isDashComment(trimmed, language) || isOneLineBlockComment(trimmed) ||
@@ -2241,6 +2242,17 @@ function blankExportMacros(content: string): string {
   });
 }
 
+// Qt and Unreal macros that stand on a line of their own, without a semicolon. The C++
+// grammar takes one for a method, or for the type of the member below: a constructor
+// after `Q_OBJECT` and `public:` is lost.
+const CPP_MARKER_MACRO = /^[ \t]*(?:Q_[A-Z_]+|GENERATED_(?:[A-Z]+_)?BODY|UPROPERTY|UFUNCTION|UCLASS|USTRUCT|UENUM|UINTERFACE)\b[ \t]*(?:\((?:[^();{}]|\([^();{}]{0,200}\)){0,1000}\))?[ \t]*\r?$/gm;
+// The Unreal ones describe the declaration below them, as an attribute does.
+const CPP_ANNOTATION_LINE = /^(?:UPROPERTY|UFUNCTION|UCLASS|USTRUCT|UENUM|UINTERFACE)\s*\(.*\)$/;
+
+function blankText(text: string): string {
+  return text.replace(/\S/gu, character => " ".repeat(Buffer.byteLength(character)));
+}
+
 // `class Cache(store: Store) : Store by store {` ends in what the Kotlin grammar
 // reads as a call with a lambda, `store { … }`. Spaces in place of `by store` leave
 // a superclass and a class body. A property (`val x by lazy {`) stays as it is.
@@ -2267,7 +2279,7 @@ function blankKotlinDelegate(content: string): string {
 function sourceForGrammar(content: string, language: string): string {
   if (language === "kotlin") return blankKotlinDelegate(content).replace(/\bfun(?=\s+interface\s)/g, "@F_");
   if (language === "c" || language === "cpp") {
-    return blankExportMacros(content);
+    return blankExportMacros(language === "cpp" ? content.replace(CPP_MARKER_MACRO, blankText) : content);
   }
   return content;
 }
@@ -2840,6 +2852,7 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
             trimmed.startsWith("///") || trimmed.startsWith("//") ||
             isHashComment(trimmed, i, file.language) || isDashComment(trimmed, file.language) ||
             isOneLineBlockComment(trimmed) ||
+            (file.language === "cpp" && CPP_ANNOTATION_LINE.test(trimmed)) ||
             ((DECORATOR_LANGUAGES.has(file.language) || file.language === "kotlin") && trimmed.startsWith("@"))) {
           start = i;
           if (trimmed.endsWith("*/") && !trimmed.startsWith("/*") &&
