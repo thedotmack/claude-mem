@@ -103,6 +103,17 @@ describe('installMCode / uninstallMCode', () => {
     expect(checkMCodeStatus(dataDir)).toBe(1);
   });
 
+  test('uninstall removes the hooks when mcp.json is broken, and reports the failure', () => {
+    quiet();
+    const dataDir = scratchDataDir();
+    write(path.join(dataDir, 'hooks.json'), { enabled: true, hooks: { PostToolUse: [USER_HOOK] } });
+    expect(installMCode(dataDir)).toBe(0);
+    writeFileSync(path.join(dataDir, 'mcp.json'), '{');
+    expect(uninstallMCode(dataDir)).toBe(1);
+    expect(read(path.join(dataDir, 'hooks.json')).hooks).toEqual({ PostToolUse: [USER_HOOK] });
+    expect(readFileSync(path.join(dataDir, 'mcp.json'), 'utf-8')).toBe('{');
+  });
+
   test('refuses a hooks.json that is not a JSON object and leaves it unchanged', () => {
     const error = quiet();
     const dataDir = scratchDataDir();

@@ -169,16 +169,19 @@ function removeKimiMcpServer(): void {
 }
 
 export function uninstallKimiHooks(): number {
+  // A broken mcp.json must not leave the hooks capturing after the user asked
+  // to remove them, so carry on and report the failure in the exit code.
+  let exitCode = 0;
   try {
     removeKimiMcpServer();
   } catch (error) {
     console.error(`Failed to remove the Kimi MCP server: ${(error as Error).message}`);
-    return 1;
+    exitCode = 1;
   }
   const configPath = kimiConfigPath();
   if (!existsSync(configPath)) {
     console.log('  No Kimi config.toml found; nothing to uninstall');
-    return 0;
+    return exitCode;
   }
   try {
     const current = readFileSync(configPath, 'utf-8');
@@ -189,7 +192,7 @@ export function uninstallKimiHooks(): number {
     } else {
       console.log('  No claude-mem hook block found in config.toml');
     }
-    return 0;
+    return exitCode;
   } catch (error) {
     console.error(`Failed to uninstall Kimi hooks: ${(error as Error).message}`);
     return 1;
