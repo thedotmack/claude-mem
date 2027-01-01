@@ -87,6 +87,18 @@ describe('Codex marketplace staleness detection', () => {
     expect(readRegisteredMarketplace(quoted, 'claude-mem-local')?.source).toBe('/somewhere');
   });
 
+  it('reads the single-quoted source Codex writes for a Windows path', () => {
+    const windows = [
+      '[marketplaces.claude-mem-local]',
+      'source_type = "local"',
+      "source = 'C:\\Users\\me\\old checkout' # moved",
+      '',
+    ].join('\n');
+    const entry = readRegisteredMarketplace(windows, 'claude-mem-local');
+    expect(entry).toEqual({ source: 'C:\\Users\\me\\old checkout', sourceType: 'local' });
+    expect(isStaleLocalMarketplace(entry, () => false)).toBe(true);
+  });
+
   it('recognizes headers and values with trailing comments', () => {
     const commented = [
       '[marketplaces.claude-mem-local] # added by claude-mem',
