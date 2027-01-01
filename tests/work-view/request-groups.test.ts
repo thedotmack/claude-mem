@@ -70,6 +70,16 @@ describe('overall requests and progress reviews', () => {
   expect(candidate.asks[1].at).toBe(new Date(at).toISOString());
 });
 
+  it('folds owner-goals patches in instant order when a synced row keeps legacy seconds', () => {
+  const database = fixtureDatabase();
+  const insert = database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)');
+  insert.run('repo/tree', 'owner-goals', JSON.stringify({ task: 'ship', goal_kind: 'ask', title: 'Draft title', status: 'open' }), NOW);
+  // The newer patch came from a device that stored its write clock in seconds.
+  insert.run('repo/tree', 'owner-goals', JSON.stringify({ task: 'ship', title: 'Final title' }), Math.floor((NOW + 1000) / 1000));
+  const goal = readGoals(database).goals.find((item: { taskKey: string }) => item.taskKey === 'ship');
+  expect(goal?.title).toBe('Final title');
+});
+
   it('group decisions need evidence and keep a stable anchor id', () => {
   expect(() => applyGroupDecisions(null, { groups: [{ title: 'Cards', conversations: [key('a'), key('b')] }] })).toThrow(/without a recorded link/);
   expect(() => applyGroupDecisions(null, { groups: [{ title: 'Cards', conversations: [key('a'), key('b')], links: [{ kind: 'agent-judgment', evidence: '' }] }] })).toThrow(/without evidence/);
