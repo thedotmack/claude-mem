@@ -159,6 +159,18 @@ function skipFlaggedWrapper(words: string[], start: number, valueFlags: RegExp, 
   return i;
 }
 
+// Google Cloud CLI global options that take a value sit between `gcloud` and
+// the service (`gcloud --project acme storage cp a gs://b`); the rest of the
+// global flags are booleans. `gcloud storage` copies, moves and deletes
+// objects in the bucket; its reads are `ls`, `cat`, `du` and `list`.
+const GCLOUD_GLOBAL_VALUE_FLAGS = /^--(?:project|account|configuration|format|flatten|filter|impersonate-service-account|region|access-token-file)$/;
+
+function mutatingGcloud(args: string[]): boolean {
+  const rest = args.slice(skipFlaggedWrapper(args, 0, GCLOUD_GLOBAL_VALUE_FLAGS));
+  if (rest[0] === 'storage') return /^(?:cp|mv|rm|rsync|rewrite)$/.test(rest[1] ?? '');
+  return false;
+}
+
 function mutatingGh(args: string[]): boolean {
   if (args[0] === 'api') {
     return args.some((arg, j) => {
@@ -239,6 +251,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
+    case 'gcloud': return mutatingGcloud(args);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
