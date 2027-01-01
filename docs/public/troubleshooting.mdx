@@ -755,20 +755,20 @@ Reported and diagnosed by [@Youriptv26](https://github.com/Youriptv26) in [issue
    sqlite3 ~/.claude-mem/claude-mem.db "VACUUM;"
    ```
 
-3. Delete old sessions:
+3. Delete old memories. This cannot be undone, so take a snapshot with `npx claude-mem backup run` first. Timestamps are stored in milliseconds; this removes observations and summaries older than 30 days:
    ```bash
    sqlite3 ~/.claude-mem/claude-mem.db "
-     DELETE FROM observations WHERE created_at_epoch < $(date -v-30d +%s);
-     DELETE FROM session_summaries WHERE created_at_epoch < $(date -v-30d +%s);
-     DELETE FROM sdk_sessions WHERE created_at_epoch < $(date -v-30d +%s);
+     DELETE FROM observations WHERE created_at_epoch < CAST(strftime('%s', 'now', '-30 days') AS INTEGER) * 1000;
+     DELETE FROM session_summaries WHERE created_at_epoch < CAST(strftime('%s', 'now', '-30 days') AS INTEGER) * 1000;
    "
    ```
 
-4. Rebuild FTS5 after deletion:
+4. Rebuild FTS5 after deletion, then vacuum again to give the space back:
    ```bash
    sqlite3 ~/.claude-mem/claude-mem.db "
      INSERT INTO observations_fts(observations_fts) VALUES('rebuild');
      INSERT INTO session_summaries_fts(session_summaries_fts) VALUES('rebuild');
+     VACUUM;
    "
    ```
 
@@ -881,10 +881,12 @@ Reported and diagnosed by [@Youriptv26](https://github.com/Youriptv26) in [issue
 
 **Solutions**:
 
-1. Reduce context sessions:
-   ```typescript
-   // In src/hooks/context.ts
-   const CONTEXT_SESSIONS = 5;  // Reduce from 10
+1. Load fewer observations and sessions, in `~/.claude-mem/settings.json`:
+   ```json
+   {
+     "CLAUDE_MEM_CONTEXT_OBSERVATIONS": "20",
+     "CLAUDE_MEM_CONTEXT_SESSION_COUNT": "5"
+   }
    ```
 
 2. Optimize database:
@@ -892,13 +894,6 @@ Reported and diagnosed by [@Youriptv26](https://github.com/Youriptv26) in [issue
    sqlite3 ~/.claude-mem/claude-mem.db "
      ANALYZE;
      VACUUM;
-   "
-   ```
-
-3. Add indexes (if missing):
-   ```bash
-   sqlite3 ~/.claude-mem/claude-mem.db "
-     CREATE INDEX IF NOT EXISTS idx_sessions_project_created ON sdk_sessions(project, created_at_epoch DESC);
    "
    ```
 
