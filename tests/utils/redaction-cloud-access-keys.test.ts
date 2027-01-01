@@ -17,5 +17,8 @@ test('redacts Alibaba Cloud and Tencent Cloud access key IDs', () => {
     'LTAI5tA1b2C3d4', // 11 trailing characters: below the AccessKey floor
     'AKID' + 'a'.repeat(12), // below the SecretId floor
     'VLTAIN', 'AKIDX',
+    'iVBOR/LTAI' + 'a'.repeat(20), // a run inside base64 text
+    'iVBOR/AKID' + 'a'.repeat(29),
+    'LTAI' + 'a'.repeat(20) + '+Zm9v', // base64 continues after it
   ]) expect(redact(text)).toBe(text);
 });

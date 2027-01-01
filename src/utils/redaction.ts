@@ -394,12 +394,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // characters, a floor not a cap), the prefix Alibaba's own leak detection and Gitleaks match.
   // Like AWS key IDs it is printed beside its secret in env exports and SDK
   // configs, and alone it identifies the account to replay a signature with.
-  { name: 'alibaba_access_key', regex: /\bLTAI[A-Za-z0-9]{12,}(?![\w-])/g },
+  { name: 'alibaba_access_key', regex: /(?<![+/])\bLTAI[A-Za-z0-9]{12,}(?![\w+-])/g },
   // Tencent Cloud SecretIds: `AKID` + 13-40 alphanumerics, a floor and a
   // soft cap (e.g.
   // AKIDz8krbsJ5yKBZQpn74WFkmLPx5EFGH), printed beside the SecretKey in
   // environment exports, SDK configs and Terraform provider blocks.
-  { name: 'tencent_secret_id', regex: /\bAKID[A-Za-z0-9]{13,}(?![\w-])/g },
+  { name: 'tencent_secret_id', regex: /(?<![+/])\bAKID[A-Za-z0-9]{13,}(?![\w+-])/g },
   // PostHog personal API keys (`phx_` + 43-48 characters, the format TruffleHog's
   // posthog detector matches), which POSTHOG_PERSONAL_API_KEY / POSTHOG_CLI_API_KEY
   // lines, `personalApiKey` SDK options and `Authorization: Bearer` headers print.
