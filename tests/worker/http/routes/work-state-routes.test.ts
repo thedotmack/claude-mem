@@ -1,5 +1,6 @@
 // POST /api/work-state/entries appends one entry under the checkout's primary
-// project key (a worktree's close of its parent's item: under the parent) and answers
+// project key (a worktree's close of its parent's item: under the parent; a close of a
+// merged project's item: under that project) and answers
 // with what is still open in the list; GET /api/work-state reads every key the
 // checkout reads. These are what the work_state_write and work_state_read MCP
 // tools call with the session's cwd.
@@ -93,12 +94,12 @@ function read(query: Record<string, string>): Promise<Response> {
   return fetch(`http://127.0.0.1:${port}/api/work-state?${new URLSearchParams(query)}`);
 }
 
-function guard(script: string): void {
+function guard(script: string, guarded = project): void {
   const path = join(checkout, 'check.cjs');
   writeFileSync(path, script);
   writeFileSync(join(checkout, 'write-guard.json'), JSON.stringify({
     version: 1,
-    scopes: [{ project, list: 'guarded' }],
+    scopes: [{ project: guarded, list: 'guarded' }],
     command: [process.execPath, path],
   }));
 }
@@ -370,15 +371,18 @@ describe('closing an item from a linked worktree', () => {
     projects: getProjectContext(cwd).allProjects.join(','), cwd,
   })}`)).text();
   /** What the adoption sweep leaves behind once the worktree is gone: every memory row stamped with the parent. */
-  const adopt = () => {
-    const session = store.createSDKSession('adopted-host', linkedProject, 'prompt');
-    store.updateMemorySessionId(session, 'adopted-observer');
-    store.storeObservation('adopted-observer', linkedProject, {
+  const adopt = (source = linkedProject, target = project) => {
+    const session = store.createSDKSession(`${source}-host`, source, 'prompt');
+    store.updateMemorySessionId(session, `${source}-observer`);
+    store.storeObservation(`${source}-observer`, source, {
       type: 'discovery', title: 'Adopted finding', subtitle: null, narrative: null,
       facts: [], concepts: [], files_read: [], files_modified: [],
     });
-    store.db.prepare('UPDATE observations SET merged_into_project = ? WHERE project = ?').run(project, linkedProject);
+    store.db.prepare('UPDATE observations SET merged_into_project = ? WHERE project = ?').run(target, source);
   };
+  const open = (key: string, task = 'ship') =>
+    store.appendWorkStateEntry({ project: key, listName: 'release', fields: { task, status: 'todo' } });
+  const rows = () => store.getWorkStateEntries([project], 'release').map(entry => [entry.project, entry.fields.status]);
 
   for (const [how, close] of [['id', { close_task_id: 1 }], ['exact name', { task: 'ship', status: 'done' }]] as const) {
     it(`closes a parent's task for the parent when a worktree closes it by ${how}`, async () => {
@@ -415,6 +419,199 @@ describe('closing an item from a linked worktree', () => {
 
     expect((await release(linked, { task: 'ship', status: 'done' })).status).toBe(500);
     expect(stored()).toEqual([[project, 'todo'], [linkedProject, 'doing']]);
+  });
+
+  for (const [how, close, status] of [
+    ['id', { close_task_id: 1 }, 'done'],
+    ['exact name', { task: 'ship', status: 'dropped' }, 'dropped'],
+  ] as const) {
+    it(`closes an adopted worktree's task from the checkout by ${how}`, async () => {
+      await release(linked, { task: 'ship', status: 'todo' });
+      adopt();
+      const response = await release(checkout, close);
+
+      expect(await response.text()).toBe(`Saved to "release" in ${linkedProject}. Nothing in it is open now.`);
+      expect(await sessionStart(checkout)).not.toContain('] ship');
+      expect(rows()).toEqual([[linkedProject, 'todo'], [linkedProject, status]]);
+    });
+  }
+
+  it('closes the checkout\'s own task by name, and the adopted one of the same name only by id', async () => {
+    open(project);
+    open(linkedProject);
+    adopt();
+
+    await release(checkout, { task: 'ship', status: 'done' });
+    expect(rows().at(-1)).toEqual([project, 'done']);
+    // The same request sent again must not go on to the other item.
+    const repeated = await release(checkout, { task: 'ship', status: 'done' });
+    expect(repeated.status).toBe(409);
+    expect(await repeated.text()).toContain('"ship" is open in "release" of a merged project (id 2)');
+    await release(checkout, { close_task_id: 2 });
+    expect(rows().slice(2)).toEqual([[project, 'done'], [linkedProject, 'done']]);
+    expect(await sessionStart(checkout)).not.toContain('] ship');
+  });
+
+  it('asks for the id when two adopted projects hold the task open', async () => {
+    open(linkedProject);
+    open(`${project}/other`);
+    adopt();
+    adopt(`${project}/other`);
+
+    const refused = await release(checkout, { task: 'ship', status: 'done' });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain('"ship" is open in "release" of a merged project (ids 1, 2)');
+    expect(rows()).toHaveLength(2);
+    await release(checkout, { close_task_id: 2 });
+    expect(rows().at(-1)).toEqual([`${project}/other`, 'done']);
+    expect(await sessionStart(checkout)).toContain('] ship');
+  });
+
+  it('does not let a repeated close go on to another merged project\'s task of the same name', async () => {
+    open(linkedProject);
+    adopt();
+    expect((await release(checkout, { task: 'ship', status: 'done' })).status).toBe(200);
+    open(`${project}/other`);
+    adopt(`${project}/other`);
+
+    expect((await release(checkout, { task: 'ship', status: 'done' })).status).toBe(409);
+    expect(rows().at(-1)).toEqual([`${project}/other`, 'todo']);
+  });
+
+  it('records finished work in the checkout when a merged project only has a closed task of that name', async () => {
+    open(linkedProject);
+    store.appendWorkStateEntry({ project: linkedProject, listName: 'release', fields: { task: 'ship', status: 'done' } });
+    adopt();
+
+    await release(checkout, { task: 'ship', status: 'dropped' });
+    expect(rows().at(-1)).toEqual([project, 'dropped']);
+  });
+
+  it('leaves a project merged into the parent to the parent\'s own checkout', async () => {
+    open(`${project}/other`);
+    adopt(`${project}/other`);
+
+    expect((await release(linked, { close_task_id: 1 })).status).toBe(409);
+    await release(linked, { task: 'ship', status: 'done' });
+    expect(rows().filter(([key]) => key === `${project}/other`)).toEqual([[`${project}/other`, 'todo']]);
+  });
+
+  it('closes an adopted task synced under another spelling of its project', async () => {
+    open(linkedProject.toUpperCase());
+    adopt();
+
+    expect((await release(checkout, { close_task_id: 1 })).status).toBe(200);
+    expect(rows().at(-1)).toEqual([linkedProject.toUpperCase(), 'done']);
+  });
+
+  it('gives the write guard the whole history of an adopted task, whatever the spelling of its project', async () => {
+    guard('const { current } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); console.log(JSON.stringify(current.owner === "bob" ? { allowed: false, reason: "Ask bob." } : { allowed: true }));', linkedProject);
+    store.appendWorkStateEntry({ project: linkedProject, listName: 'guarded', fields: { task: 'ship', status: 'todo' } });
+    store.appendWorkStateEntry({ project: linkedProject.toUpperCase(), listName: 'guarded', fields: { task: 'ship', owner: 'bob' } });
+    adopt();
+
+    for (const fields of [{ close_task_id: 1 }, { task: 'ship', status: 'done' }]) {
+      const refused = await write({ cwd: checkout, list: 'guarded', fields });
+      expect(await refused.text()).toContain('Ask bob.');
+    }
+  });
+
+  it('reaches an adopted task after the checkout is renamed to its git remote, but none an environment only inherits', async () => {
+    open(linkedProject);
+    open(`${project}/other`);
+    adopt();
+    adopt(`${project}/other`, 'shared');
+    const saved = { source: process.env.CLAUDE_MEM_PROJECT_NAME_SOURCE, environments: process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS };
+    try {
+      process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = JSON.stringify([{ name: 'business', patterns: [`${checkout}/**`], inherit: ['shared'] }]);
+      expect(await (await read({ cwd: checkout })).text()).toContain('[todo] ship (id=2)');
+      expect((await release(checkout, { close_task_id: 2 })).status).toBe(409);
+
+      delete process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS;
+      process.env.CLAUDE_MEM_PROJECT_NAME_SOURCE = 'git-remote';
+      execFileSync('git', ['-C', checkout, 'remote', 'add', 'origin', 'https://github.com/team/shop.git'], { stdio: 'pipe' });
+      expect(getProjectContext(checkout).primary).toBe('team/shop');
+      expect((await release(checkout, { close_task_id: 1 })).status).toBe(200);
+      expect(rows().at(-1)).toEqual([linkedProject, 'done']);
+    } finally {
+      for (const [name, value] of [['CLAUDE_MEM_PROJECT_NAME_SOURCE', saved.source], ['CLAUDE_MEM_PROJECT_ENVIRONMENTS', saved.environments]] as const) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
+  });
+
+  it('leaves a project merged into the parent out of a submodule\'s reach', async () => {
+    execFileSync('git', ['-C', checkout, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', checkout, 'pkg'], { stdio: 'pipe' });
+    const pkg = join(checkout, 'pkg');
+    expect(getProjectContext(pkg)).toMatchObject({ primary: `${project}/pkg`, isSubmodule: true });
+    open(linkedProject);
+    adopt();
+
+    expect(await (await read({ cwd: pkg })).text()).toContain('[todo] ship (id=1)');
+    expect((await release(pkg, { close_task_id: 1 })).status).toBe(409);
+  });
+
+  it('asks for the id when a name is also open in a project only the parent or an environment brings in', async () => {
+    open(`${linkedProject}/nested`);
+    adopt(`${linkedProject}/nested`, linkedProject);
+    open(`${project}/other`);
+    adopt(`${project}/other`);
+
+    const refused = await release(linked, { task: 'ship', status: 'done' });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain('(id 1)');
+    await release(linked, { close_task_id: 1 });
+    expect(store.getWorkStateEntries([linkedProject], 'release').at(-1)).toMatchObject({ project: `${linkedProject}/nested`, fields: { status: 'done' } });
+  });
+
+  it('closes a task of a project merged through another one', async () => {
+    const inner = `${project}/inner`;
+    open(inner);
+    adopt(inner, linkedProject);
+    adopt();
+
+    expect((await release(checkout, { task: 'ship', status: 'done' })).status).toBe(200);
+    expect(rows().at(-1)).toEqual([inner, 'done']);
+  });
+
+  it('gives the write guard the adopted task\'s current state', async () => {
+    const seen = join(checkout, 'seen.json');
+    guard(`
+      const fs = require('node:fs');
+      fs.writeFileSync(${JSON.stringify(seen)}, fs.readFileSync(0, 'utf8'));
+      console.log(JSON.stringify({ allowed: true }));
+    `);
+    store.appendWorkStateEntry({ project: linkedProject, listName: 'guarded', fields: { task: 'ship', status: 'doing' } });
+    adopt();
+
+    expect((await write({ cwd: checkout, list: 'guarded', fields: { close_task_id: 1 } })).status).toBe(200);
+    expect(JSON.parse(readFileSync(seen, 'utf8'))).toMatchObject({
+      project: linkedProject, current: { task: 'ship', status: 'doing' }, closing: true,
+    });
+  });
+
+  it('runs a write guard set on the merged project only', async () => {
+    guard('console.log(JSON.stringify({ allowed: false, reason: "Missing required proof." }));', linkedProject);
+    store.appendWorkStateEntry({ project: linkedProject, listName: 'guarded', fields: { task: 'ship', status: 'doing' } });
+    adopt();
+
+    const refused = await write({ cwd: checkout, list: 'guarded', fields: { close_task_id: 1 } });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain('Missing required proof.');
+    expect(store.getWorkStateEntries([linkedProject], 'guarded')).toHaveLength(1);
+  });
+
+  it('keeps two live worktrees from closing each other\'s task of the same name', async () => {
+    const sibling = join(checkout, 'sibling');
+    execFileSync('git', ['-C', checkout, 'worktree', 'add', '-q', sibling], { stdio: 'pipe' });
+    const siblingProject = getProjectContext(sibling).primary;
+    await release(linked, { task: 'ship', status: 'todo' });
+    await release(sibling, { task: 'ship', status: 'todo' });
+
+    expect((await release(linked, { close_task_id: 2 })).status).toBe(409);
+    await release(linked, { task: 'ship', status: 'done' });
+    expect(await sessionStart(sibling)).toContain('[todo] ship');
+    expect(store.getWorkStateEntries([siblingProject], 'release').map(entry => entry.fields.status)).toEqual(['todo']);
   });
 
   it('keeps updates and new items from a worktree under the worktree key', async () => {

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import { z } from 'zod';
+import { foldSqliteProjectKey } from '../../sqlite/project-read-keys.js';
 import type { WorkStateEntry, WorkStateFields } from '../../sqlite/work-state.js';
 import { isClosedWorkStateStatus } from '../../work-view/work-state-status.mjs';
 import { foldWorkStateList } from '../../context/sections/WorkStateRenderer.js';
@@ -44,7 +45,7 @@ export function buildWorkStateGuardContext(
   scope: Pick<WorkStateWriteContext, 'project' | 'projects' | 'list'>,
   fields: WorkStateFields,
 ): WorkStateWriteContext {
-  const scopedEntries = entries.filter(entry => (entry.scope_project ?? entry.project) === scope.project);
+  const scopedEntries = entries.filter(entry => foldSqliteProjectKey(entry.scope_project ?? entry.project) === foldSqliteProjectKey(scope.project));
   const task = fields.task == null ? '' : String(fields.task);
   const folded = foldWorkStateList(scopedEntries);
   const current: WorkStateFields = task ? folded.tasks.get(task)?.fields ?? {} : folded.state;

@@ -25,7 +25,7 @@ import {
 import { isSharedWorkList } from '../../../work-view/shared-records.mjs';
 import { isClosedWorkStateStatus } from '../../../work-view/work-state-status.mjs';
 import { buildWorkStateGuardContext, checkWorkStateWrite } from '../work-state-write-guard.js';
-import { resolveWorkStateClose, workStateWriteKeys, WORK_STATE_CLOSE_TASK_ID_FIELD } from '../work-state-close.js';
+import { resolveWorkStateCloseAcrossLists, workStateWriteKeys, WORK_STATE_CLOSE_TASK_ID_FIELD } from '../work-state-close.js';
 import {
   foldWorkStateList,
   fitWorkStateLines,
@@ -56,9 +56,10 @@ const workStateWriteSchema = z.object({
  * Surface for `work_state_entries`, the agent's canonical to-do lists and
  * working state, called by the work_state_write / work_state_read MCP tools with
  * the session's cwd. A write lands under the checkout's primary project key,
- * except that a worktree's close of its parent's item lands under the parent; a
- * read covers every key the checkout reads (worktree parent included), the same
- * scope SessionStart shows. Both answer in plain text for the agent.
+ * except that a worktree's close of its parent's item lands under the parent, and
+ * a write that closes a merged project's item, or names it by id, under that
+ * project; a read covers every key the checkout reads (worktree parent included),
+ * the same scope SessionStart shows. Both answer in plain text for the agent.
  */
 export class WorkStateRoutes extends BaseRouteHandler {
   constructor(
@@ -114,7 +115,6 @@ export class WorkStateRoutes extends BaseRouteHandler {
 
     const checkout = getProjectContext(cwd);
     const store = this.dbManager.getSessionStore();
-    const scope = { project: checkout.primary, projects: checkout.allProjects, list };
 
     // Resolve a close directive (close_task_id) by item id, or refuse a close of a task name
     // the list has never had (naming the open items), before anything validates or stores the
@@ -126,16 +126,20 @@ export class WorkStateRoutes extends BaseRouteHandler {
     const mayTargetAnItem = fields[WORK_STATE_CLOSE_TASK_ID_FIELD] !== undefined
       || (fields.task !== undefined && fields.task !== null && fields.task !== '' && isClosedWorkStateStatus(fields.status));
     let effectiveFields = fields;
+    let targetProject = checkout.primary;
     let writeKeys = [checkout.primary];
     if (mayTargetAnItem) {
       const entries = store.getWorkStateEntries(checkout.allProjects, list);
-      const resolution = resolveWorkStateClose(entries, checkout.primary, list, fields);
+      // A worktree and a submodule also read their parent, and an environment what it inherits; any other checkout reads only names of its own.
+      const ownKeys = checkout.isWorktree || checkout.isSubmodule || checkout.keySource === 'environment' ? [checkout.primary] : checkout.allProjects;
+      const resolution = resolveWorkStateCloseAcrossLists(entries, store.getProjectReadKeys(ownKeys), checkout.primary, list, fields);
       if (resolution.kind === 'refusal') {
         res.status(resolution.status).send(`Not saved: ${resolution.reason}`);
         return;
       }
       effectiveFields = resolution.fields;
-      writeKeys = workStateWriteKeys(entries, checkout, effectiveFields);
+      targetProject = resolution.project;
+      writeKeys = targetProject === checkout.primary ? workStateWriteKeys(entries, checkout, effectiveFields) : [targetProject];
       // Resolution swaps the directive for the target item's full task string and may add a
       // closing status, so the effective map can outgrow the size the incoming map passed;
       // hold resolved writes to the same saved-fields bound the schema enforces.
@@ -152,6 +156,8 @@ export class WorkStateRoutes extends BaseRouteHandler {
       if (refusal) { res.status(400).send(`Not saved: ${refusal}`); return; }
     }
 
+    // A guard set on the merged project covers this write too.
+    const scope = { project: targetProject, projects: [...new Set([...checkout.allProjects, targetProject])], list };
     let snapshot: ReturnType<typeof buildWorkStateGuardContext> | undefined;
     const check = await checkWorkStateWrite(this.writeGuardPath, scope, () => {
       snapshot = buildWorkStateGuardContext(store.getWorkStateEntries(checkout.allProjects, list), scope, effectiveFields);
