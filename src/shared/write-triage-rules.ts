@@ -75,6 +75,8 @@ const GIT_WRITES = new Set([
 const FILE_WRITES = new Set([
   'rm', 'mv', 'cp', 'mkdir', 'rmdir', 'touch', 'chmod', 'chown', 'ln', 'install', 'truncate',
   'dd', 'patch', 'apply_patch', 'tee', 'unzip', 'rsync',
+  // A transfer copies files to (or from) a host, changing one of the sides.
+  'scp', 'sftp', 'pscp',
   'remove-item', 'set-content', 'add-content', 'clear-content', 'move-item', 'copy-item',
   'new-item', 'rename-item', 'out-file',
 ]);

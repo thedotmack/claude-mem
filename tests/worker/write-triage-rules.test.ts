@@ -296,3 +296,19 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('file transfer writes', () => {
+  it.each([
+    'scp app.tar.gz deploy@host:/srv/app/', 'scp deploy@host:/etc/app.conf ./', 'scp -i key.pem -P 2222 a b host:dst/',
+    'sftp deploy@host <<< "put build.zip"', 'pscp -batch build.zip deploy@host:/srv/',
+    'sudo scp config.yml host:/etc/app/',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'echo scp', 'grep scp Makefile', 'man scp', 'ssh deploy@host',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
