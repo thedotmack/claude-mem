@@ -240,6 +240,21 @@ describe('processGeneratedResponse', () => {
   expect(sources[0]!.generationJobId).toBe(jobId);
   });
 
+  it('dates an observation by its event when the job ran days later', async () => {
+    const workedAt = Date.parse('2026-11-20T15:00:00.000Z');
+    await client.query('UPDATE observation_generation_jobs SET created_at = $2 WHERE id = $1', [jobId, new Date(workedAt)]);
+
+    const outcome = await processGeneratedResponse({
+      pool,
+      job: await claim(),
+      rawText: '<observation><type>discovery</type><title>Late answer</title><narrative>Found before the outage.</narrative></observation>',
+      providerLabel: 'fake',
+      modelId: 'fake-1',
+    });
+
+    expect(outcome.kind === 'completed' && outcome.observations.map(row => row.createdAtEpoch)).toEqual([workedAt]);
+  });
+
   it('persists freeform prose from a closed observation block', async () => {
     const xml = `
       <observation>

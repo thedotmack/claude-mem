@@ -386,6 +386,8 @@ async function persistGeneratedObservations(
           model: input.modelId ?? null,
         },
         createdByJobId: fresh.id,
+        // The job is created with its event, so a job that waited out an outage keeps the day of the work.
+        createdAtEpoch: fresh.createdAtEpoch,
       });
       persisted.push(observation);
 
