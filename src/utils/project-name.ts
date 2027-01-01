@@ -482,12 +482,27 @@ function remoteProjectKeys(url: string): RemoteProjectKeys | null {
   const primary = slugFromPath(pathPart);
   if (!primary) return null;
 
+  // Older versions stored the key percent-encoded. Keep that key for reads only.
+  const decoded = decodeSlug(primary);
+  if (decoded !== primary) return { primary: decoded, legacy: primary };
+
   // Older versions split scp remotes at the first colon inside the IPv6 host.
   // Keep that key for reads only, using the same path rules as the primary.
   const host = scpFormMatch?.[1];
   if (!host?.includes(':')) return { primary };
   const legacy = slugFromPath(host.slice(host.indexOf(':') + 1) + ':' + pathPart);
   return { primary, legacy };
+}
+
+// Azure DevOps remotes percent-encode spaces and accents in project and repository names.
+function decodeSlug(slug: string): string {
+  // An encoded slash or control character is not a name: leave the slug as it is.
+  if (/%(?:2f|5c|[01][0-9a-f]|7f)/i.test(slug)) return slug;
+  try {
+    return decodeURIComponent(slug);
+  } catch {
+    return slug;
+  }
 }
 
 function slugFromPath(pathPart: string): string | null {
