@@ -17,6 +17,7 @@ import { reduceWorkState } from './work-state-reduce.mjs';
 import { navWordIn } from './nav-words.mjs';
 import { doneAtAfterChange } from './focus-done-date.mjs';
 import { SUB_FOCUS_MIN_REQUESTS } from './sub-focus-rules.mjs';
+import { epochMs } from '../../shared/epoch-ms.js';
 
 export const MY_FOCUS_LIST = 'my-focus';
 /** The permanent bucket for requests that fit no area. Never an area id. */
@@ -410,7 +411,9 @@ export function buildFocusAreas(state, { localDeviceId = null } = {}) {
  */
 export function readFocus(database, { localDeviceId } = {}) {
   if (typeof localDeviceId !== 'string') throw new TypeError('readFocus needs the worker\'s sync device id ("" when cloud sync never started).');
-  const rows = database.prepare('SELECT * FROM work_state_entries WHERE list_name = ?').all(MY_FOCUS_LIST);
+  const rows = database.prepare('SELECT * FROM work_state_entries WHERE list_name = ?').all(MY_FOCUS_LIST)
+    // Synced rows can keep the writer's legacy epoch seconds; replay them at the same instant as ms rows.
+    .map(row => ({ ...row, created_at_epoch: epochMs(row.created_at_epoch) }));
   return buildFocusAreas(reduceWorkState(rows, { localDeviceId }), { localDeviceId });
 }
 
