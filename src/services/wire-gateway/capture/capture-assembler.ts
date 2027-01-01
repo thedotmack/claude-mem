@@ -487,6 +487,8 @@ export class WireCaptureAssembler {
         toolInput: toolInputOf(argsText),
         toolResponse: resultText,
         toolUseId,
+        // The worker reads a failure from this marker, as the host hooks send it: a refused edit changed no file.
+        ...(part.isError ? { toolResponse: { is_error: true, error: resultText } } : {}),
         ...(identity.kind === 'subagent' && identity.subagent ? { agentId: identity.subagent, agentType: 'subagent' } : {}),
         ...this.placeOf(identity),
       });
