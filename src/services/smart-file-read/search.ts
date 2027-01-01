@@ -30,7 +30,7 @@ const CODE_EXTENSIONS = new Set([
   ".yml", ".yaml",
   ".sql",
   ".pas", ".dpr", ".dpk", ".lpr", ".pp",
-  ".md", ".markdown", ".mdx",
+  ".md", ".markdown", ".mdx", ".mkd", ".mkdn", ".mdown", ".mdwn", ".livemd",
 ]);
 
 const IGNORE_DIRS = new Set([
