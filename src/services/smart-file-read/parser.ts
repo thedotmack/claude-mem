@@ -1425,7 +1425,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         // line capped at the 200-char signature budget: a Go `import ( … )`
         // group or an SCSS `@include { … }` is one capture that can span many
         // rows. Keep both ends, because an import's module source comes last.
-        const importText = captureText(lines, cap);
+        let importText = captureText(lines, cap);
+        // Kotlin's grammar puts a comment that follows `import a.*` in the import.
+        if (language === "kotlin") importText = importText.replace(/\s*\/[/*].*/s, "");
         imports.push(importText.length > 200
           ? `${outlinePrefix(importText, 140)} … ${importText.slice(-55).replace(/^[\uDC00-\uDFFF]/, "")}`
           : importText);
