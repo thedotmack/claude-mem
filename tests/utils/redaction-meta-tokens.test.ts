@@ -16,5 +16,7 @@ test('redacts bare Meta Graph API access tokens', () => {
     'EAAb', // far below the floor
     'EAA' + 'a'.repeat(20), // below the floor
     'MEAA' + 'a'.repeat(60), // the prefix must start the token
+    'iVBOR/' + 'EAA' + 'a'.repeat(48), // a run inside base64 text
+    'EAA' + 'a'.repeat(48) + '+Zm9v', // base64 continues after it
   ]) expect(redact(text)).toBe(text);
 });
