@@ -70,6 +70,19 @@ describe('overall requests and progress reviews', () => {
   expect(candidate.asks[1].at).toBe(new Date(at).toISOString());
 });
 
+  it('finds sessions whose only recent activity is stored in legacy epoch seconds', () => {
+  const database = fixtureDatabase();
+  const at = NOW - 2 * 3600 * 1000;
+  // Conversation d started long ago but has a recent prompt stored in seconds.
+  database.prepare('INSERT INTO sdk_sessions VALUES (?, ?, ?, ?, ?, ?, ?)').run(4, 'claude', 'd', 'm4', 'repo/tree', 'Old session, new work', NOW - 40 * DAY);
+  database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)').run(4, 1, 'Old session, new work', Math.floor(at / 1000));
+  // Conversation e started recently according to a legacy seconds timestamp.
+  database.prepare('INSERT INTO sdk_sessions VALUES (?, ?, ?, ?, ?, ?, ?)').run(5, 'claude', 'e', 'm5', 'repo/other', 'Legacy start', Math.floor(at / 1000));
+  const candidates = readCandidates(database, { sinceEpoch: NOW - 12 * 3600 * 1000 });
+  expect(candidates.map((candidate: { conversationKey: string }) => candidate.conversationKey)).toEqual([key('d'), key('e')]);
+  expect(candidates[1].startedAtEpoch).toBe(at);
+});
+
   it('group decisions need evidence and keep a stable anchor id', () => {
   expect(() => applyGroupDecisions(null, { groups: [{ title: 'Cards', conversations: [key('a'), key('b')] }] })).toThrow(/without a recorded link/);
   expect(() => applyGroupDecisions(null, { groups: [{ title: 'Cards', conversations: [key('a'), key('b')], links: [{ kind: 'agent-judgment', evidence: '' }] }] })).toThrow(/without evidence/);
