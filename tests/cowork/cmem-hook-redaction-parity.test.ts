@@ -96,6 +96,7 @@ const SAMPLES: Record<string, Sample[]> = {
   frameio_token: [{ text: 'fio' + '-u-' + rep('f', 64) }],
   databricks_token: [{ text: 'dapi' + rep('b', 32) }],
   clojars_token: [{ text: 'CLOJ' + 'ARS_' + rep('c', 60) }],
+  private_key_base64: [{ text: 'LS0tLS1CRUdJTi' + 'BSU0EgUFJJVkFURSBL' + rep('k', 80) }],
   vault_token: [{ text: 'hvs.' + rep('V', 90) }],
   terraform_cloud_token: [{ text: rep('t', 14) + '.atl' + 'asv1.' + rep('F', 67) }],
   nvidia_nim_key: [{ text: 'nvapi-' + rep('v', 32) }],
