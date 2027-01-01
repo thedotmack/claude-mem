@@ -390,6 +390,7 @@ const SECRET_PATTERNS: RegExp[] = [
   /(?<=\\[nrt]|\b|-p)pscale_(?:tkn|oauth|pw)_[A-Za-z0-9_.=-]{32,}(?!\w)/g,         // PlanetScale tokens and database passwords
   /(?<=\\[nrt]|\b)CFPAT-[A-Za-z0-9_-]{43}(?![\w-])/g,                           // Contentful personal access tokens
   /(?<=\\[nrt]|\b)dckr_[po]at_[A-Za-z0-9_-]{27,}(?!\w)/g,                       // Docker Hub personal and organization access tokens
+  /(?<=(?:^|\\[nr]|\/:)_(?:password|auth)\s{0,8}=\s{0,8}(?:\\{0,3}["\'])?)(?=[A-Za-z0-9+\/]*[0-9=]|[A-Za-z+\/]{24})[A-Za-z0-9+\/]{8,}={0,2}(?=\s*(?:\\|["\']|$))/gm, // registry passwords in .npmrc (_password=, _auth=)
   /(?<=\\[nrt]|\b)(?:ops_eyJ[A-Za-z0-9+/]{250,}={0,3}(?![\w+/=])|A3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}(?![\w-]))/g, // 1Password service account tokens and secret keys
   /(?<=\\[nrt]|\b)lin_api_[A-Za-z0-9]{40}(?!\w)/g,                              // Linear API keys
   /(?<=\\[nrt]|\b)(?:ntn_[A-Za-z0-9]{46}|secret_[A-Za-z0-9]{43})(?!\w)/g,       // Notion integration tokens

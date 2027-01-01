@@ -2326,6 +2326,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'npm_token', input: 'npm_' + 'a'.repeat(36) },
     { name: 'npmrc_auth_token', input: '//registry.npmjs.org/:_auth' + 'Token=' + 'fake-registry-token-' + 'a'.repeat(16) },
     { name: 'docker_pat', input: 'dckr_pat_' + 'a'.repeat(27) },
+    { name: 'npmrc_password', input: '//npm.acme.example/:_pass' + 'word=' + 'aHVudGVyMmh1bnRlcjI=' },
     { name: 'onepassword_token', input: 'op' + 's_eyJ' + 'a'.repeat(250) + ' A' + '3-ABC123-DEFGHJKLMNP-QRSTV-WXYZ2-34567' },
     { name: 'linear_key', input: 'lin_api_' + 'a'.repeat(40) },
     { name: 'notion_token', input: 'ntn_' + 'a'.repeat(46) + ' secret_' + 'b'.repeat(43) },
