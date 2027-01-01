@@ -108,6 +108,35 @@ function mutatingGit(args: string[]): boolean {
   }
 }
 
+// curl's short options that take a value: the rest of the word, or the next one.
+const CURL_VALUE_FLAGS = 'AbcCdDeEFhHKmoPQrtTuUwxXyYz';
+
+function mutatingCurl(args: string[]): boolean {
+  const sends = (method = '') => method !== '' && !/^(?:GET|HEAD|OPTIONS)$/i.test(method);
+  for (let i = 0; i < args.length; i++) {
+    const long = /^--([\w-]+)(?:=(.*))?$/s.exec(args[i]);
+    if (long) {
+      if (/^(?:output|remote-name|remote-name-all|data|data-raw|data-binary|data-urlencode|json|form|form-string|upload-file)$/.test(long[1])) return true;
+      if (long[1] === 'request' && sends(long[2] ?? args[i + 1])) return true;
+      continue;
+    }
+    if (!/^-\w/.test(args[i])) continue;
+    // Options can be joined, with a value at the end: `-sXPOST`, `-sSLo file`, `-d@body`.
+    for (let j = 1; j < args[i].length; j++) {
+      const flag = args[i][j];
+      if (/[OdFT]/.test(flag)) return true;
+      if (!CURL_VALUE_FLAGS.includes(flag)) continue;
+      const attached = args[i].slice(j + 1);
+      if (flag === 'X' && sends(attached || args[i + 1])) return true;
+      // `-so /dev/null -w '%{http_code}'` only asks for the status.
+      if (flag === 'o' && (attached || args[i + 1]) !== '/dev/null') return true;
+      if (!attached) i++;
+      break;
+    }
+  }
+  return false;
+}
+
 function skipFlaggedWrapper(words: string[], start: number, valueFlags: RegExp, allowAssign = false): number {
   let i = start;
   while (i < words.length) {
@@ -181,9 +210,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
       /^--(?:extract|get|create|append|update|delete)$/.test(arg)
       || (j === 0 && /^[a-zA-Z]*[xcru][a-zA-Z]*$/.test(arg) && !arg.startsWith('-'))
       || /^-[a-zA-Z]*[xcru]/.test(arg));
-    case 'curl': return args.some((arg, j) =>
-      /^(-[oOdFT]|--(?:output|remote-name|data|data-raw|data-binary|form|upload-file)(?:=|$))/.test(arg)
-      || (/^(-X|--request)$/.test(arg) && !!args[j + 1] && !/^(?:GET|HEAD|OPTIONS)$/i.test(args[j + 1])));
+    case 'curl': return mutatingCurl(args);
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
