@@ -637,7 +637,8 @@ export async function runUninstallCommand(): Promise<void> {
     },
   ]);
 
-  const ideCleanups: Array<{ label: string; fn: () => Promise<number> | number }> = [
+  // `oneMeansAbsent`: this uninstaller answers 1 when there was nothing of ours to remove, and throws when it fails.
+  const ideCleanups: Array<{ label: string; oneMeansAbsent?: true; fn: () => Promise<number> | number }> = [
     { label: 'T3 Code provider plugins', fn: async () => {
       const { uninstallT3Code } = await import('../../services/integrations/T3CodeInstaller.js');
       return uninstallT3Code();
@@ -655,39 +656,39 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallWindsurfHooks } = await import('../../services/integrations/WindsurfHooksInstaller.js');
       return uninstallWindsurfHooks();
     }},
-    { label: 'Grok Build rules files', fn: async () => {
+    { label: 'Grok Build rules files', oneMeansAbsent: true, fn: async () => {
       const { uninstallAllGrokBuildContexts } = await import('../../services/integrations/GrokBuildRules.js');
       return uninstallAllGrokBuildContexts();
     }},
-    { label: 'Goose MCP extension', fn: async () => {
+    { label: 'Goose MCP extension', oneMeansAbsent: true, fn: async () => {
       const { uninstallGooseMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallGooseMcpIntegration();
     }},
-    { label: 'Copilot CLI MCP server', fn: async () => {
+    { label: 'Copilot CLI MCP server', oneMeansAbsent: true, fn: async () => {
       const { uninstallCopilotCliMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallCopilotCliMcpIntegration();
     }},
-    { label: 'JetBrains Air MCP server', fn: async () => {
+    { label: 'JetBrains Air MCP server', oneMeansAbsent: true, fn: async () => {
       const { uninstallJetBrainsAirMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallJetBrainsAirMcpIntegration(airServerPath);
     }},
-    { label: 'Junie MCP server', fn: async () => {
+    { label: 'Junie MCP server', oneMeansAbsent: true, fn: async () => {
       const { uninstallJunieMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallJunieMcpIntegration();
     }},
-    { label: 'Warp MCP server', fn: async () => {
+    { label: 'Warp MCP server', oneMeansAbsent: true, fn: async () => {
       const { uninstallWarpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallWarpMcpIntegration();
     }},
-    { label: 'Roo Code MCP server', fn: async () => {
+    { label: 'Roo Code MCP server', oneMeansAbsent: true, fn: async () => {
       const { uninstallRooCodeMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallRooCodeMcpIntegration();
     }},
-    { label: 'Zed MCP server', fn: async () => {
+    { label: 'Zed MCP server', oneMeansAbsent: true, fn: async () => {
       const { uninstallZedMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallZedMcpIntegration();
     }},
-    { label: 'Amp MCP server', fn: async () => {
+    { label: 'Amp MCP server', oneMeansAbsent: true, fn: async () => {
       const { uninstallAmpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallAmpMcpIntegration();
     }},
@@ -707,7 +708,7 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallAntigravityCliHooks } = await import('../../services/integrations/AntigravityCliHooksInstaller.js');
       return uninstallAntigravityCliHooks();
     }},
-    { label: 'Gemini CLI hooks', fn: async () => {
+    { label: 'Gemini CLI hooks', oneMeansAbsent: true, fn: async () => {
       const { uninstallGeminiHooks } = await import('../../services/integrations/GeminiHooksInstaller.js');
       return uninstallGeminiHooks();
     }},
@@ -745,16 +746,22 @@ export async function runUninstallCommand(): Promise<void> {
     }},
   ];
 
-  for (const { label, fn } of ideCleanups) {
+  const notRemoved = deepSeekHarnessCleanupFailed ? ['DeepSeek Harness'] : [];
+  for (const { label, oneMeansAbsent, fn } of ideCleanups) {
     try {
       const result = await fn();
       if (result === 0) {
         p.log.info(`${label}: removed.`);
+        continue;
       }
+      if (result === 1 && oneMeansAbsent) continue;
+      p.log.error(`${label}: not fully removed. The lines above say why.`);
     } catch (error: unknown) {
-      console.warn(`[uninstall] ${label} cleanup failed:`, error instanceof Error ? error.message : String(error));
+      p.log.error(`${label}: not fully removed: ${error instanceof Error ? error.message : String(error)}`);
     }
+    notRemoved.push(label);
   }
+  if (notRemoved.length > 0) process.exitCode = 1;
 
   if (launcherRemovalOutcome.result?.pathCleanupHint) {
     p.log.info(launcherRemovalOutcome.result.pathCleanupHint);
@@ -775,7 +782,7 @@ export async function runUninstallCommand(): Promise<void> {
   // install ID still live in ~/.claude-mem, which uninstall preserves.
   await captureCliEvent('uninstall_completed', {}, { person: true });
 
-  p.outro(deepSeekHarnessCleanupFailed
-    ? styleText('yellow', 'claude-mem has been uninstalled, except for DeepSeek Harness.')
+  p.outro(notRemoved.length > 0
+    ? styleText('yellow', `claude-mem has been uninstalled, except for ${notRemoved.join(', ')}.`)
     : styleText('green', 'claude-mem has been uninstalled.'));
 }

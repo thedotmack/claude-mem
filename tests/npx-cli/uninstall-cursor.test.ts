@@ -140,6 +140,32 @@ describe('uninstall: Cursor hooks + MCP', () => {
     expect(readFileSync(path.join(userCursorDir, 'mcp.json'), 'utf-8')).toBe('{ not json');
   });
 
+  for (const [name, mcpJson, exitCode, outro] of [
+    ['names an integration it could not remove and exits 1', '{ not json', 1, 'claude-mem has been uninstalled, except for Cursor hooks + MCP.'],
+    ['exits 0 when every integration was removed', userMcpJson, 0, 'claude-mem has been uninstalled.'],
+  ] as const) {
+    it(`uninstall ${name}`, () => {
+      const installed = path.join(home, '.claude', 'plugins', 'marketplaces', 'thedotmack', 'plugin', 'scripts');
+      mkdirSync(installed, { recursive: true });
+      writeFileSync(path.join(installed, 'worker-service.cjs'), '');
+      writeFileSync(path.join(userCursorDir, 'mcp.json'), mcpJson);
+
+      const child = Bun.spawnSync([process.execPath, '-e',
+        `await (await import(${JSON.stringify(UNINSTALL_COMMAND)})).runUninstallCommand();`,
+      ], {
+        cwd: project,
+        env: {
+          PATH: path.join(tmp, 'bin'), HOME: home, USERPROFILE: home, SystemRoot: process.env.SystemRoot ?? '', DO_NOT_TRACK: '1',
+          APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+          CLAUDE_MEM_DATA_DIR: path.join(home, '.claude-mem'), CLAUDE_MEM_WORKER_PORT: '1',
+        },
+      });
+
+      expect(child.stdout.toString()).toContain(outro);
+      expect(child.exitCode).toBe(exitCode);
+    }, 30_000);
+  }
+
   for (const target of ['user', 'project'] as const) {
     describe(`hasCursorIntegration('${target}')`, () => {
       const cursorDir = () => (target === 'user' ? userCursorDir : path.join(project, '.cursor'));
