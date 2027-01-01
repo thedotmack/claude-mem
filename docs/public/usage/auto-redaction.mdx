@@ -45,6 +45,8 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `aws_access_key` | `AKIA…` and temporary `ASIA…` key IDs (16 trailing alphanumerics) |
 | `aws_secret_key` | 40-char base64 anchored to `AWS_SECRET_ACCESS_KEY=…` in any letter case, as in `~/.aws/credentials`, JSON `"SecretAccessKey": "…"` (`aws sts` output), or the argument after the key name (`aws configure set aws_secret_access_key …`, `setx`) |
 | `aws_bedrock_key` | `ABSK…` long-term and `bedrock-api-key-…` short-term Amazon Bedrock API keys (`AWS_BEARER_TOKEN_BEDROCK`) |
+| `alibaba_access_key` | `LTAI…` Alibaba Cloud AccessKey IDs (16-24 alphanumerics) |
+| `tencent_secret_id` | `AKID…` Tencent Cloud SecretIds (AKID + 13-40 alphanumerics) |
 | `posthog_key` | `phx_…` PostHog personal API keys (43-48 trailing chars). Public `phc_…` project keys are kept |
 | `aws_session_token` | 100+ char base64 anchored to `AWS_SESSION_TOKEN=…`, `aws_session_token = …`, JSON `"SessionToken": "…"` or the argument after the key name (temporary STS/SSO credentials) |
 | `azure_connection_key` | The key in an Azure connection string: `AccountKey=…` (Storage, Cosmos DB) and `SharedAccessKey=…` (Service Bus, Event Hubs, IoT Hub) |
