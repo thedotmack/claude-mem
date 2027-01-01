@@ -68,7 +68,7 @@ async function runFixture(options: Record<string, string> = {}): Promise<any> {
     const results = [];
     for (const source of [null, vectors]) {
       const handlers = handlersFor(source);
-      const filters: Record<string, string>[] = [{ type: 'bugfix' }, { concepts: 'target-concept' }, { files: 'src/target.ts' },
+      const filters: Record<string, string>[] = [{ type: 'bugfix' }, { obs_type: 'bugfix' }, { concepts: 'target-concept' }, { files: 'src/target.ts' },
         { date_from: '2020-01-01', date_to: '2020-12-31' }, { concepts: 'never-matching' }];
       for (const filter of filters) {
         const body = await search(handlers, { query: source ? 'semantic external request' : 'nativefilterneedle', project: 'obs-filters', limit: '1', ...filter });
@@ -92,7 +92,7 @@ function expectFilteredResults(results: any[]) {
     } else if (entry.filter.date_from) {
       expect(entry.text).toContain('WANTED_ARCHIVE');
       expect(entry.text).not.toContain('WANTED_CURRENT');
-    } else if (entry.filter.type) {
+    } else if (entry.filter.type || entry.filter.obs_type) {
       // Both bugfix rows qualify on both paths (typed search has no recency
       // window, #6758) and tie (equal FTS rank / equal vector distance).
       // Either is valid at limit=1.
@@ -132,7 +132,7 @@ describe('observation endpoint semantic row filters', () => {
       const result = await runFixture({ UNRELATED_COUNT: unrelated });
       expectFilteredResults(result.results);
       expect(result.vectorScopes.map((ids: ReadonlySet<number> | undefined) => ids?.size))
-        .toEqual([2, 1, 1, 1, 0]);
+        .toEqual([2, 2, 1, 1, 1, 0]);
     }
   });
 });

@@ -1209,7 +1209,10 @@ export class SearchManager {
 
   async searchObservations(args: any): Promise<any> {
     const normalized = this.normalizeParams(args);
-    const { query, branchHead, ...options } = normalized;
+    const { query, branchHead, type, obs_type, ...options } = normalized;
+    // Every row here is an observation, so `type` and `obs_type` name the same filter.
+    const obsTypes = [...this.obsTypeValues(obs_type), ...this.obsTypeValues(type)];
+    if (obsTypes.length > 0) options.type = obsTypes;
     const limit = options.limit || 20;
     const branchScope = await this.branchScopeFor(branchHead);
     let results: ObservationSearchResult[] = [];
