@@ -713,6 +713,92 @@ class CorpusTraceDecisionTests(unittest.TestCase):
                 indexer.scan(c, repo, fingerprints=True)
                 self.assertEqual(rebuild.call_count, 1)
 
+    def test_refresh_prunes_replaced_symbol_facts_but_keeps_shared_ones(self):
+        first = self.root / "work" / "first"
+        second = self.root / "work" / "second"
+        path = "src/calculate.py"
+        body = "def originalCalculation(): return 1\n"
+        init_git(first, {path: body})
+        init_git(second, {path: body})
+        with closing(indexer.db()) as c:
+            for repo in (first, second):
+                indexer.scan(c, repo, fingerprints=True)
+            old_digest = c.execute(
+                "select digest from files where root=? and path=?", (str(first), path)
+            ).fetchone()[0]
+            decision_id = lessons.record(
+                c, str(first), path, "decision",
+                {
+                    "approach": "Use integer arithmetic",
+                    "reason": "Avoid rounding drift",
+                    "evidence": "Reviewed unit tests",
+                },
+            )
+
+            def assert_only_live_facts():
+                self.assertEqual(
+                    {row[0] for row in c.execute("select digest from facts")},
+                    {row[0] for row in c.execute("select distinct digest from files")},
+                )
+                self.assertEqual(
+                    c.execute(
+                        "select count(*) from symterms where ident not in "
+                        "(select rowid from facts)"
+                    ).fetchone()[0],
+                    0,
+                )
+
+            # An index created by the old scanner can already contain
+            # obsolete facts. The next real replacement should collect them.
+            obsolete = indexer.parse("py", b"def obsoleteCalculation(): return 0")
+            with c:
+                c.execute("insert into facts values(?,?,?,?,?)", ("legacy", *obsolete))
+                postings.add_symbols(c, "legacy", obsolete[0])
+
+            for i in range(5):
+                (first / path).write_text(
+                    f"def calculationRevision{i}(): return {i}\n", encoding="utf-8"
+                )
+                indexer.scan(c, first, fingerprints=True)
+                self.assertIsNotNone(
+                    c.execute("select 1 from facts where digest=?", (old_digest,)).fetchone()
+                )
+                result = graph_trace.trace(c, str(second), "originalCalculation")
+                self.assertEqual(result["entry_points"][0]["path"], path)
+                assert_only_live_facts()
+
+            (second / path).write_text(
+                "def finalCalculation(): return 2\n", encoding="utf-8"
+            )
+            indexer.scan(c, second, fingerprints=True)
+            assert_only_live_facts()
+            self.assertIsNone(
+                c.execute("select 1 from facts where digest=?", (old_digest,)).fetchone()
+            )
+            self.assertEqual(
+                c.execute("select count(*) from facts").fetchone()[0], 2
+            )
+            decision = list(lessons.entries(c, str(first), path))[0]
+            self.assertEqual((decision["id"], decision["status"]), (decision_id, "changed"))
+            self.assertEqual(decision["approach"], "Use integer arithmetic")
+
+            # A timestamp-only touch does not invalidate shared facts or prune.
+            st = (first / path).stat()
+            os.utime(first / path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+            with patch.object(indexer, "prune_facts", wraps=indexer.prune_facts) as prune:
+                self.assertEqual(indexer.scan(c, first, fingerprints=True)[1], 0)
+                prune.assert_not_called()
+            assert_only_live_facts()
+
+            # The path remains, but files beyond the parser limit have no facts.
+            (first / path).write_text("#" * (512 * 1024 + 1), encoding="utf-8")
+            indexer.scan(c, first, fingerprints=True)
+            self.assertEqual(c.execute("select count(*) from facts").fetchone()[0], 1)
+            self.assertEqual(c.execute(
+                "select count(*) from symterms where ident not in (select rowid from facts)"
+            ).fetchone()[0], 0)
+            self.assertEqual(list(lessons.entries(c, str(first), path))[0]["id"], decision_id)
+
     def test_many_generated_importers_do_not_hide_real_callers(self):
         repo = self.root / "work" / "gen-flood"
         files = {

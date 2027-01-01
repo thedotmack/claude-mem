@@ -8,6 +8,7 @@ This optional POSIX feature maintains a local SQLite index of file paths, Tree-s
 - **Explicit opt-in.** Run `npx claude-mem repo-index setup` (or from a local build, `node dist/npx-cli/index.js repo-index setup`) to choose folders. Prompt-time recall and the `repo_index_trace` MCP tool stay **off** unless explicitly enabled.
 - **Consent and exclusions.** Respects `CLAUDE_MEM_EXCLUDED_PROJECTS` (both top-level and `env`-wrapped `settings.json`), `CLAUDE_MEM_REPO_RECALL_PAUSED`, and `CLAUDE_MEM_DISABLED`. Excluded, symlinked, and skipped directories are pruned before scanning and removed on refresh.
 - **No source bodies in SQLite or network calls.** The local SQLite database (`~/.claude-mem-lab/ri/map.sqlite`) stores file paths, stamps, declarations, import edges, and explicit user-recorded decisions only. `repo_index_trace` reads current snippets on demand from local disk and flags any files modified since the last index.
+- **Incremental refresh.** Replacing indexed source content drops old parse facts and symbol postings once no indexed file references them. Identical content shared by other checkouts stays indexed, and reviewed decisions remain available with their existing staleness status.
 
 ## Commands
 
