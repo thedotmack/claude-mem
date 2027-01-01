@@ -528,6 +528,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (class_declarations (signature name: [(variable) (prefix_id)] @name) @haskell_signature)
 (class_declarations (signature names: (binding_list [(variable) (prefix_id)] @name)) @haskell_signature)
 (class_declarations (function) @haskell_default)
+(declarations (signature name: [(variable) (prefix_id)] @haskell_typed_name) @haskell_type)
 (function name: [(variable) (prefix_id)] @name) @func
 (function (infix operator: (operator) @name)) @func
 (declarations (bind name: [(variable) (prefix_id)] @name) @func)
@@ -1871,6 +1872,22 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       } else {
         previousAtColumn.set(range.startCol, sym);
       }
+    }
+    // `area :: Shape -> Double` right above `area` holds its type, and its comment.
+    const functions = new Map(symbols.filter(sym => sym.kind === "function" && !duplicateAliases.has(sym))
+      .map(sym => [ranges.get(sym)!.startRow, sym]));
+    for (const { captures } of matches) {
+      const type = captures.find(c => c.tag === "haskell_type");
+      const typedName = captures.find(c => c.tag === "haskell_typed_name");
+      if (!type || !typedName || !startsLine(type)) continue;
+      let row = type.endRow + 1;
+      while (row < lines.length && !functions.has(row) && !withoutComments(lines[row])) row++;
+      const implementation = functions.get(row);
+      if (!implementation || ranges.get(implementation)!.startCol !== type.startCol
+        || bareHaskellOperators(implementation.name) !== bareHaskellOperators(captureText(lines, typedName))) continue;
+      implementation.signature = captureText(lines, type);
+      if (implementation.signature.length > 200) implementation.signature = outlinePrefix(implementation.signature, 197) + "...";
+      implementation.jsdoc = findCommentAbove(lines, type.startRow, language, docRows) ?? implementation.jsdoc;
     }
   }
 
