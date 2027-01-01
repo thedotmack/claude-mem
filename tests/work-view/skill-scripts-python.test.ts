@@ -523,6 +523,32 @@ describe('export_owner_prompts.py', () => {
     }
   });
 
+  it('leaves out messages Codex sends as the user', () => {
+    const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
+    try {
+      const sessionDir = join(home, '.codex', 'sessions', '2026', '10', '01');
+      mkdirSync(sessionDir, { recursive: true });
+      const timestamp = new Date().toISOString();
+      const turn = (id: string, ...texts: string[]) => JSON.stringify({ type: 'response_item', timestamp, payload: { type: 'message', role: 'user', id, content: texts.map(text => ({ type: 'input_text', text })) } });
+      writeFileSync(join(sessionDir, 'rollout-a.jsonl'), [
+        JSON.stringify({ type: 'session_meta', timestamp, payload: { id: 'a', source: 'vscode', cwd: '/repo' } }),
+        turn('1', '<recommended_plugins>\nplugin list\n</recommended_plugins>', '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nproject rules\n</INSTRUCTIONS>'),
+        turn('2', '<heartbeat>\n<instructions>\nscheduled check\n</instructions>\n</heartbeat>'),
+        turn('3', '<codex_internal_context source="goal">\ngoal reminder\n</codex_internal_context>'),
+        turn('4', '<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>'),
+        turn('5', '<codex_delegation>\n<input>delegated task</input>\n</codex_delegation>'),
+        turn('6', '<heartbeat>\npasted check\n</heartbeat>\nwhy did this run twice?'),
+      ].join('\n') + '\n');
+      const out = join(home, 'out');
+      const result = spawnPython([join(SKILLS, 'owner-goals', 'scripts', 'export_owner_prompts.py'), '--out', out, '--days', '1'], { env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: '', CLAUDE_CONFIG_DIR: '' } });
+      expect(result.stderr.toString()).toBe('');
+      expect(JSON.parse(result.stdout.toString().trim().split('\n').pop()!).owner_prompts).toBe(1);
+      expect(readFileSync(join(out, 'owner-prompts.md'), 'utf8')).toContain('why did this run twice?');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('leaves out the prompts a forked Codex thread copied from its parent', () => {
     const home = mkdtempSync(join(tmpdir(), 'export-owner-home-'));
     try {

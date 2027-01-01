@@ -21,6 +21,28 @@ async function read(messages: Array<{ text: string; id?: string; timestamp?: str
   } finally { rmSync(folder, { recursive: true, force: true }); }
 }
 
+describe('messages Codex sends as the user', () => {
+  it.each([
+    ['a scheduled automation', '<heartbeat>\n  <automation_id>daily-check</automation_id>\n  <instructions>\nContinue the work.\n</instructions>\n</heartbeat>'],
+    ['a goal that goes on', '<codex_internal_context source="goal">\nContinue working toward the active thread goal.\n</codex_internal_context>'],
+    ['a page opened in the app', '<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>'],
+    ['a task from another thread', '<codex_delegation>\n  <source_thread_id>t1</source_thread_id>\n  <input>Check the build.</input>\n</codex_delegation>'],
+    ['the plugin list', '<recommended_plugins>\nHere is a list of plugins that are available but not installed.\n</recommended_plugins>\n# AGENTS.md instructions for /app'],
+  ])('leaves out %s', async (_what, text) => {
+    expect(await read([{ text }])).toEqual([]);
+  });
+
+  it.each([
+    ['a question about a tag', 'why does <heartbeat> show up before my message?'],
+    ['words after a pasted block', '<heartbeat>\n  <automation_id>daily-check</automation_id>\n</heartbeat>\nwhy did this run twice?'],
+    ['a tag that only starts the same', '<heartbeat-monitor>add this component</heartbeat-monitor>'],
+    ['the answer to a question', '<send_user_message_question_reply>\n[{"question":"Which computer?","answer":"The desktop"}]\n</send_user_message_question_reply>'],
+    ['a request after the in-app browser state', '<in-app-browser-context source="ambient-ui-state">\n# In app browser:\n</in-app-browser-context>\n\n## My request:\nFix the header.'],
+  ])('keeps %s', async (_what, text) => {
+    expect((await read([{ text }])).map(prompt => prompt.text)).toEqual([text]);
+  });
+});
+
 describe('Codex prompt identity', () => {
   const prefix = 'a shared prompt prefix '.repeat(12);
 

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, posix, win32 } from 'node:path';
-import { codexForkThreadId, CODEX_IMPORTED_TURN_PREFIX, CODEX_INJECTED_PREFIXES } from '../prompt-import/readers.js';
+import { codexForkThreadId, CODEX_IMPORTED_TURN_PREFIX, isCodexInjected } from '../prompt-import/readers.js';
 import { isPrivatePrompt } from '../../shared/deliverables-transcript.js';
 import { localWorkspaceRoot } from '../../utils/project-name.js';
 import { stripEditorContext, stripMemoryTags, stripSystemReminderBlocks } from '../../utils/tag-stripping.js';
@@ -62,8 +62,6 @@ export function unseenReplyText(seen: Set<string>, text: string): string {
   seen.add(text);
   return prefix ? text.slice(prefix.length).trim() : text;
 }
-
-const isCodexInjected = (text: string) => CODEX_INJECTED_PREFIXES.some((prefix) => text.trimStart().startsWith(prefix));
 
 /** A turn whose prompt is entirely private is left out with its replies, as live capture leaves no record of it. */
 export function nativeChats(value: unknown, fallback: string, excluded: string, acceptCwd?: (cwd: string) => boolean) {

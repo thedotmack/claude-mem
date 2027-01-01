@@ -72,6 +72,20 @@ describe('a turn whose prompt is entirely private', () => {
       ))).toEqual(['Fix the login test.', 'Fixed.']);
     });
 
+  test.each([
+    '<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>',
+    '<heartbeat>\n  <instructions>\nContinue the work.\n</instructions>\n</heartbeat>',
+    '<codex_internal_context source="goal">\nContinue working toward the active thread goal.\n</codex_internal_context>',
+    '<codex_delegation>\n  <input>Check the build.</input>\n</codex_delegation>',
+    '<recommended_plugins>\nHere is a list of plugins.\n</recommended_plugins>',
+  ])('goes on after a message Codex sends, which is no prompt itself: %s', message => {
+    expect(imported(codex(
+      ['user', PRIVATE], ['user', message], ['assistant', 'Here is the layoff letter for Ann.'],
+      ['user', 'Fix the login test.'], ['user', message], ['assistant', 'Fixed.'],
+      ['user', '<heartbeat>twice</heartbeat>\nwhy did this run twice?'],
+    ))).toEqual(['Fix the login test.', 'Fixed.', '<heartbeat>twice</heartbeat>\nwhy did this run twice?']);
+  });
+
   test('ends at the next prompt, also at one with only an image or document', () => {
     for (const type of ['image', 'document'])
       expect(imported(claude(['user', PRIVATE], ['assistant', 'Done.'], ['user', [{ type }]], ['assistant', 'A login page.'])))

@@ -24,7 +24,9 @@ Usage: python3 export_owner_prompts.py --out <dir> [--days 31 | --start YYYY-MM-
 import hashlib
 import argparse, calendar, glob, json, os, re, subprocess, sys, time
 
-CODEX_INJECTED_PREFIXES = ("# AGENTS.md", "<environment_context", "<user_instructions", "<permissions", "<INSTRUCTIONS", "<turn_aborted")
+CODEX_INJECTED_PREFIXES = ("# AGENTS.md", "<environment_context", "<user_instructions", "<permissions", "<INSTRUCTIONS", "<turn_aborted", "<recommended_plugins", "<external_codex_apps_open_page")
+# Messages Codex sends as the user that hold no typed words (the same rule as src/shared/codex-rollout.ts).
+CODEX_AUTOMATED_MESSAGE = re.compile(r"<(heartbeat|codex_internal_context|codex_delegation)[\s>][\s\S]*</\1>")
 MINIMUM_CHECKABLE_LENGTH = 160
 FINGERPRINT_LENGTH = 120
 MAXIMUM_KEPT_PROMPT_CHARACTERS = 3000
@@ -179,7 +181,7 @@ def read_owner_typed_prompts(cutoff_seconds):
                     continue
                 text = strip_memory_tags(text_of(payload.get("content"), {"input_text"}).strip())
                 timestamp = record.get("timestamp", "")
-                if not text or text.startswith(CODEX_INJECTED_PREFIXES) or not timestamp or iso_to_epoch(timestamp) < cutoff_seconds:
+                if not text or text.startswith(CODEX_INJECTED_PREFIXES) or CODEX_AUTOMATED_MESSAGE.fullmatch(text) or not timestamp or iso_to_epoch(timestamp) < cutoff_seconds:
                     continue
                 native_prompt_id = payload.get("id")
                 dedupe_key = (meta.get("id") or session_path, native_prompt_id if isinstance(native_prompt_id, str) and native_prompt_id else None, timestamp, text)
