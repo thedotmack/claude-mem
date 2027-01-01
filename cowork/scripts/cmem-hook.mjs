@@ -370,6 +370,8 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)CCIPAT_[A-Za-z0-9]{22}_[a-fA-F0-9]{40}(?!\w)/g,               // CircleCI personal API tokens
   /(?<=\\[nrt]|\b)pypi-AgE[A-Za-z0-9_-]{50,}(?!\w)/g,                           // PyPI API tokens
   /(?<=\\[nrt]|\b)rubygems_[a-f0-9]{48}(?!\w)/g,                                // RubyGems API keys
+  /(?<=\\[nrt]|\b)cio(?=[A-Za-z]{0,31}\d)[A-Za-z0-9]{32}(?!\w)/g, // crates.io API tokens
+  /(?<=\\[nrt]|\b)oy2[a-z0-9]{43}(?!\w)/g, // NuGet API keys
   /(?<=\\[nrt]|\b)fio-u-[A-Za-z0-9_=-]{64}(?![\w=-])/g, // Frame.io API tokens
   /(?<=\\[nrt]|\b)dapi[a-f0-9]{32}(?:-\d)?(?!\w)/g,                             // Databricks personal access tokens
   /(?<=\\[nrt]|\b)CLOJARS_[A-Za-z0-9]{60}(?!\w)/g, // Clojars deploy tokens
