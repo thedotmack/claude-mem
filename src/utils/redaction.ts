@@ -231,6 +231,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   url_credentials: (t) => t.includes('://') && t.includes('@'),
   aws_access_key: (t) => t.includes('AKIA') || t.includes('ASIA'),
   aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+  aws_bedrock_key: (t) => t.includes('ABSK') || t.includes('bedrock-api-key-'),
   posthog_key: (t) => t.includes('phx_'),
   aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
   azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
@@ -367,6 +368,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // export-credentials` JSON, which prints it beside the ASIA key ID and the
   // session token. awsKeyLookbehind also takes JSON-style `"KEY": "val"`.
   { name: 'aws_secret_key',  regex: new RegExp(`${awsKeyLookbehind(String.raw`(?:aws_secret_access_key|\bSecretAccessKey)`)}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])`, 'gi') },
+  // Amazon Bedrock API keys: long-term ones (`ABSK` + base64) and short-term ones
+  // (`bedrock-api-key-` + a base64 presigned URL for bedrock.amazonaws.com), the
+  // formats in Gitleaks, which AWS_BEARER_TOKEN_BEDROCK lines print.
+  { name: 'aws_bedrock_key', regex: /\b(?:ABSK[A-Za-z0-9+\/]{109,269}={0,2}|bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29t[A-Za-z0-9+\/=_-]*)(?![\w+\/=-])/g },
   // PostHog personal API keys (`phx_` + 43-48 characters, the format TruffleHog's
   // posthog detector matches), which POSTHOG_PERSONAL_API_KEY / POSTHOG_CLI_API_KEY
   // lines, `personalApiKey` SDK options and `Authorization: Bearer` headers print.
