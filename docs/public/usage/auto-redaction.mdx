@@ -94,6 +94,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `databricks_token` | `dapi…` Databricks personal access tokens (32 hex chars, optional `-<digit>` suffix) |
 | `clojars_token` | `CLOJARS_…` Clojars deploy tokens (60 trailing alphanumerics) |
 | `vault_token` | `hvs.…` HashiCorp Vault service tokens (90-120 trailing chars) and `hvb.…` batch tokens (138-300 trailing chars) |
+| `private_key_base64` | A PEM private key encoded in base64, such as `client-key-data` in a kubeconfig or `tls.key` in a Kubernetes Secret. Certificates are kept |
 | `terraform_cloud_token` | `….atlasv1.…` HCP Terraform / Terraform Cloud API tokens (14 chars + `.atlasv1.` + 67 chars) |
 | `nvidia_nim_key` | `nvapi-…` NVIDIA NIM keys from build.nvidia.com (≥32 trailing chars) |
 | `runcrate_key` | `rc_live_…` Runcrate keys (≥24 trailing chars) |
