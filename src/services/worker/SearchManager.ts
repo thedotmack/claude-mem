@@ -170,8 +170,14 @@ export class SearchManager {
   ): Promise<ObservationSearchResult[]> {
     if (!this.vectorSearch) return [];
     try {
-      const { results } = await this.orchestrator.searchVector({
-        query, ...scope, searchType: 'observations', orderBy: 'relevance', limit,
+      const options = { query, ...scope, searchType: 'observations' as const, orderBy: 'relevance' as const, limit };
+      const semantic = await this.orchestrator.searchVector(options);
+      if (semantic.results.observations.length === 0) return [];
+      // Rank keyword matches too, as search does, so an exact name or ID can be the anchor.
+      const projects = projectReadKeysFor(this.sessionStore, scope.project, scope.projects);
+      const { results } = await this.orchestrator.fuseWithKeywordMatches({ ...options, projects }, semantic).catch(error => {
+        logger.warn('SEARCH', 'Keyword matches failed for timeline, using search by meaning alone', {}, error);
+        return semantic;
       });
       return results.observations.slice(0, limit);
     } catch (error) {
@@ -181,7 +187,7 @@ export class SearchManager {
     }
   }
 
-  /** The best matches to anchor a timeline on: by meaning, else by keyword. */
+  /** The best matches to anchor a timeline on: by meaning and keyword, else by keyword alone. */
   private async searchTimelineAnchors(
     query: string, scope: { project?: string; platformSource?: string; projects?: string[]; branchScope?: BranchScope | null; dateRange?: DateRange }, limit: number,
   ): Promise<{ results: ObservationSearchResult[]; keywordFallback: boolean }> {
