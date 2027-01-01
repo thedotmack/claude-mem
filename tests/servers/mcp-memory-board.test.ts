@@ -37,6 +37,7 @@ interface StubWorkerState {
   failHealth: boolean;
   failStats: boolean;
   failSearch: boolean;
+  failSearchType: '' | 'observations' | 'sessions';
   failObservations: boolean;
   failSave: boolean;
   failDelete: boolean;
@@ -66,6 +67,7 @@ async function withBoardServer(
     failHealth: false,
     failStats: false,
     failSearch: false,
+    failSearchType: '',
     failObservations: false,
     failSave: false,
     failDelete: false,
@@ -279,13 +281,37 @@ async function withBoardServer(
   });
   app.get('/api/search', (req, res) => {
     workerState.searchQueries.push(req.query as Record<string, unknown>);
-    if (workerState.failSearch) {
-      res.status(500).json({ error: 'search index unavailable' });
+    const reqType = typeof req.query.type === 'string' ? req.query.type : '';
+    if (workerState.failSearch || (workerState.failSearchType && reqType === workerState.failSearchType)) {
+      res.status(500).json({ error: `${reqType || 'search'} index unavailable` });
       return;
     }
     const reqLimit = Number(req.query.limit) || 20;
     const reqOffset = Number(req.query.offset) || 0;
     const obsType = typeof req.query.obs_type === 'string' ? req.query.obs_type : '';
+    if (reqType === 'sessions') {
+      res.json({
+        observations: [],
+        sessions: [
+          {
+            id: 501,
+            project: 'demo',
+            platform_source: 'antigravity-cli',
+            request: 'Auth token refresh',
+            investigated: 'Checked expiry window',
+            learned: 'Retry once on 401',
+            completed: 'Shipped refresh guard',
+            next_steps: '',
+            notes: '',
+            created_at: '2026-12-31T03:00:00Z',
+            created_at_epoch: 1798686000000,
+          },
+        ],
+        prompts: [],
+        totalResults: 1,
+      });
+      return;
+    }
     const rows = reqOffset > 0
       ? [
           {
@@ -724,6 +750,31 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
         expect(failedDash.structuredContent.errors.search).toContain('search index unavailable');
         workerState.failStats = false;
         workerState.failSearch = false;
+
+        // When obsType + query run separate requests, a failure in one section stays scoped to that section
+        workerState.failSearchType = 'observations';
+        const obsFailOnly = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { query: 'auth', obsType: 'bugfix' },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(obsFailOnly.isError).toBe(true);
+        expect(obsFailOnly.structuredContent.errors.observations).toContain('observations index unavailable');
+        expect(obsFailOnly.structuredContent.errors.summaries).toBeUndefined();
+        expect(obsFailOnly.structuredContent.errors.search).toBeUndefined();
+        expect(obsFailOnly.structuredContent.summaries).toHaveLength(1);
+        expect(obsFailOnly.structuredContent.summaries[0].id).toBe(501);
+
+        workerState.failSearchType = 'sessions';
+        const sumFailOnly = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { query: 'auth', obsType: 'bugfix' },
+        })) as { isError?: boolean; structuredContent: Record<string, any> };
+        expect(sumFailOnly.isError).toBe(true);
+        expect(sumFailOnly.structuredContent.errors.summaries).toContain('sessions index unavailable');
+        expect(sumFailOnly.structuredContent.errors.observations).toBeUndefined();
+        expect(sumFailOnly.structuredContent.errors.search).toBeUndefined();
+        expect(sumFailOnly.structuredContent.observations).toHaveLength(2);
+        workerState.failSearchType = '';
 
         // Add manual memory via /api/memory/save (success and failure isError)
         const addRes = (await client.callTool({

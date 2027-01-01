@@ -538,8 +538,7 @@ export async function fetchMemoryBoardDashboard(
       pagination.observationsHasMore = obsSlice.hasMore;
       pagination.observationsNextOffset = obsSlice.nextOffset;
     } else if (obsRes) {
-      if (query) errors.search = obsRes.error;
-      else errors.observations = obsRes.error;
+      errors.observations = obsRes.error;
     }
 
     if (sumRes?.ok) {
@@ -556,8 +555,7 @@ export async function fetchMemoryBoardDashboard(
         pagination.summariesHasMore = Boolean(sumRes.data.hasMore) && (nextCursor !== null || summaries.length < MAX_LISTING_OFFSET);
       }
     } else if (sumRes) {
-      if (query && !errors.search) errors.search = sumRes.error;
-      else if (!query) errors.summaries = sumRes.error;
+      errors.summaries = sumRes.error;
     }
   } else {
     const [obsRes, sumRes] = await Promise.all([

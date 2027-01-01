@@ -52,8 +52,8 @@ interface BoardState {
   project: string;
   obsType: string;
   loading: boolean;
-  loadingMore: boolean;
-  loadMoreError: string;
+  loadingMoreSection: ActiveTab | null;
+  loadMoreError: { section: ActiveTab; message: string } | null;
   checkingUpdate: boolean;
   updateResult: MemoryBoardUpdateCheckResult | null;
   busyAction: boolean;
@@ -93,8 +93,8 @@ const state: BoardState = {
   project: 'all',
   obsType: 'all',
   loading: true,
-  loadingMore: false,
-  loadMoreError: '',
+  loadingMoreSection: null,
+  loadMoreError: null,
   checkingUpdate: false,
   updateResult: null,
   busyAction: false,
@@ -112,6 +112,13 @@ let updateSeq = 0;
 let toastTimer: number | null = null;
 let composing = false;
 let renderAfterComposition = false;
+
+function currentFilterKey(): string {
+  return `${state.query}\0${state.project}\0${state.obsType}`;
+}
+
+let awaitingToolResult = true;
+let expectedToolResultFilterKey = currentFilterKey();
 
 function strings() {
   return getStrings(state.locale);
@@ -242,10 +249,13 @@ function applySearchAndFetch(): void {
   void fetchDashboard();
 }
 
-async function fetchDashboard(silent = false): Promise<void> {
+async function fetchDashboard(silent = false, source: 'user' | 'host' = 'user'): Promise<void> {
+  if (source === 'user') {
+    awaitingToolResult = false;
+  }
   const seq = ++fetchSeq;
-  state.loadingMore = false;
-  state.loadMoreError = '';
+  state.loadingMoreSection = null;
+  state.loadMoreError = null;
   if (!silent) {
     state.loading = true;
     state.error = '';
@@ -284,11 +294,11 @@ async function fetchDashboard(silent = false): Promise<void> {
 
 async function handleLoadMore(): Promise<void> {
   const d = state.data;
-  if (!d || state.loadingMore || state.loading) return;
+  const section = state.tab;
+  if (!d || state.loading || state.loadingMoreSection === section) return;
   const p = d.pagination;
   if (!p) return;
 
-  const section = state.tab;
   const hasMore =
     section === 'observations'
       ? p.observationsHasMore
@@ -297,9 +307,12 @@ async function handleLoadMore(): Promise<void> {
         : p.sessionsHasMore;
   if (!hasMore) return;
 
+  awaitingToolResult = false;
   const seq = fetchSeq;
-  state.loadingMore = true;
-  state.loadMoreError = '';
+  state.loadingMoreSection = section;
+  if (state.loadMoreError?.section === section) {
+    state.loadMoreError = null;
+  }
   render();
 
   const args: Record<string, unknown> = {
@@ -329,11 +342,11 @@ async function handleLoadMore(): Promise<void> {
     const sc = typedRes?.structuredContent;
     if (!isPageResult(sc)) {
       const msg = typedRes?.content?.map((c) => c.text).filter(Boolean).join(' ') || strings().noDataError;
-      state.loadMoreError = strings().loadMoreFailed(msg);
+      state.loadMoreError = { section, message: strings().loadMoreFailed(msg) };
       return;
     }
     if (sc.error) {
-      state.loadMoreError = strings().loadMoreFailed(sc.error);
+      state.loadMoreError = { section, message: strings().loadMoreFailed(sc.error) };
       return;
     }
     if (sc.section === 'observations') {
@@ -353,10 +366,15 @@ async function handleLoadMore(): Promise<void> {
     }
   } catch (err: unknown) {
     if (seq !== fetchSeq) return;
-    state.loadMoreError = strings().loadMoreFailed(err instanceof Error ? err.message : String(err));
+    state.loadMoreError = {
+      section,
+      message: strings().loadMoreFailed(err instanceof Error ? err.message : String(err)),
+    };
   } finally {
     if (seq === fetchSeq) {
-      state.loadingMore = false;
+      if (state.loadingMoreSection === section) {
+        state.loadingMoreSection = null;
+      }
       render();
     }
   }
@@ -578,11 +596,13 @@ function renderPaginationFooter(shown: number, total: number | null, hasMore: bo
   const t = strings();
   const showUnfilteredTotal = !state.query && state.project === 'all' && (state.tab !== 'observations' || state.obsType === 'all');
   const countText = t.showingCount(shown, showUnfilteredTotal ? total : null);
-  const errorHtml = state.loadMoreError
-    ? `<div class="load-more-error" role="alert">${escapeHtml(state.loadMoreError)}</div>`
+  const isLoadingSection = state.loadingMoreSection === state.tab;
+  const sectionError = state.loadMoreError?.section === state.tab ? state.loadMoreError.message : '';
+  const errorHtml = sectionError
+    ? `<div class="load-more-error" role="alert">${escapeHtml(sectionError)}</div>`
     : '';
   const buttonHtml = hasMore
-    ? `<button class="btn" data-action="load-more" ${state.loadingMore ? 'disabled' : ''}>${escapeHtml(state.loadingMore ? t.loadingMore : (state.loadMoreError ? t.retry : t.btnLoadMore))}</button>`
+    ? `<button class="btn" data-action="load-more" ${isLoadingSection ? 'disabled' : ''}>${escapeHtml(isLoadingSection ? t.loadingMore : (sectionError ? t.retry : t.btnLoadMore))}</button>`
     : '';
   return `
     <div class="load-more-bar">
@@ -609,7 +629,7 @@ function renderContent(): string {
   }
 
   if (state.tab === 'observations') {
-    const obsError = state.query ? errors.search : errors.observations;
+    const obsError = errors.observations || (state.query ? errors.search : undefined);
     if (obsError) {
       return renderErrorBox(state.query ? t.searchErrorTitle : t.observationsErrorTitle, obsError);
     }
@@ -672,7 +692,7 @@ function renderContent(): string {
   }
 
   if (state.tab === 'summaries') {
-    const sumError = state.query ? errors.search : errors.summaries;
+    const sumError = errors.summaries || (state.query ? errors.search : undefined);
     if (sumError) {
       return renderErrorBox(state.query ? t.searchErrorTitle : t.summariesErrorTitle, sumError);
     }
@@ -919,7 +939,6 @@ function bindEvents(): void {
       if (nextTab === state.tab) return;
       state.tab = nextTab;
       state.confirmDeleteId = null;
-      state.loadMoreError = '';
       render();
     });
   });
@@ -1083,10 +1102,12 @@ app.ontoolinput = ({ arguments: args }) => {
   }
   if (typeof input?.project === 'string' && input.project.trim()) state.project = input.project.trim();
   if (typeof input?.obsType === 'string' && input.obsType.trim()) state.obsType = input.obsType.trim();
+  awaitingToolResult = true;
+  expectedToolResultFilterKey = currentFilterKey();
   if (state.query !== query || state.project !== project || state.obsType !== obsType) {
     // The host sends these once the board is connected, when boot() has already asked for the unfiltered board.
     // Ask again, so that reply cannot replace the results these filters describe.
-    void fetchDashboard();
+    void fetchDashboard(false, 'host');
   } else if (!state.data) {
     state.loading = true;
     render();
@@ -1094,8 +1115,13 @@ app.ontoolinput = ({ arguments: args }) => {
 };
 
 app.ontoolresult = (result) => {
+  if (!awaitingToolResult || currentFilterKey() !== expectedToolResultFilterKey) return;
   const sc = (result as { structuredContent?: unknown })?.structuredContent;
   if (isDashboardData(sc)) {
+    awaitingToolResult = false;
+    ++fetchSeq;
+    state.loadingMoreSection = null;
+    state.loadMoreError = null;
     state.data = sc;
     state.loading = false;
     state.error = '';
@@ -1126,7 +1152,7 @@ async function boot(): Promise<void> {
     render();
   }
   if (!state.data) {
-    await fetchDashboard();
+    await fetchDashboard(false, 'host');
   }
 }
 
