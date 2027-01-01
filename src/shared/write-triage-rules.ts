@@ -174,6 +174,22 @@ function mutatingGh(args: string[]): boolean {
     && /^(?:create|edit|merge|close|reopen|comment|delete|ready|checkout|review|upload|set|clone|fork|sync|rename)$/.test(words[1]);
 }
 
+// GitLab's CLI mirrors gh: `-R owner/repo` can sit before or between the
+// two command words, and `api` writes when the method is not GET or a
+// field is sent.
+function mutatingGlab(args: string[]): boolean {
+  if (args[0] === 'api') {
+    return args.some((arg, j) => {
+      if (/^(?:-[fF]|--(?:field|raw-field|input)(?:=|$))/.test(arg)) return true;
+      const method = /^(?:-X|--method)$/.test(arg) ? args[j + 1] : /^(?:-X=?|--method=)(.+)$/.exec(arg)?.[1];
+      return !!method && !/^GET$/i.test(method);
+    });
+  }
+  const words = args.filter((arg, j) => !/^(?:-R.*|--repo(?:=.*)?)$/.test(arg) && !/^(?:-R|--repo)$/.test(args[j - 1] ?? ''));
+  return /^(?:mr|pr|issue|release|repo|label|variable)$/.test(words[0] ?? '')
+    && /^(?:create|merge|close|reopen|delete|update|edit|ready|approve|revoke|comment|upload|clone|fork|archive|subscribe|set)$/.test(words[1] ?? '');
+}
+
 function mutatingFind(args: string[], depth: number): boolean {
   if (args.includes('-delete')) return true;
   for (let i = 0; i < args.length; i++) {
@@ -227,6 +243,12 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'zsh':
       return /^-[a-zA-Z]*c$/.test(args[0]) && !!args[1] && (depth >= 2 || mutatingCommand(args[1], depth + 1));
     case 'git': return mutatingGit(args);
+    case 'glab': return mutatingGlab(args);
+    case 'hub':
+      // hub is git plus `pull-request`, `fork` and `ci-status`; everything
+      // else passes through to git, so its own verbs decide.
+      if (/^(?:pull-request|pr|fork)$/.test(args[0] ?? '')) return true;
+      return mutatingGit(args);
     case 'sed':
     case 'perl': return args.some(arg => /^(-[a-zA-Z]*i|--in-place(?:=|$))/.test(arg));
     case 'awk':
