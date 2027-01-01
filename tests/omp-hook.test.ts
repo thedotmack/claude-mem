@@ -452,6 +452,18 @@ describe('OMP Claude Mem hook', () => {
     expect(requests.find(request => request.path === '/api/sessions/observations')?.body.tool_response).toBe(kept);
   });
 
+  it('does not keep half of an emoji when a tool result is cut', async () => {
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    await handlers.tool_result?.({ toolName: 'read', content: `${'a'.repeat(999)}🚀 launched` }, { cwd: '/tmp/omp-emoji-cut' });
+    await drainMicrotasks();
+
+    expect(requests.find(request => request.path === '/api/sessions/observations')?.body.tool_response).toBe('a'.repeat(999));
+  });
+
   it('bounds every worker request with a timeout that counts as a breaker failure (R5-7)', async () => {
     // Every request's timeout has already elapsed: fetch rejects with the
     // signal's reason, as it does for a hung worker. A request with no signal
