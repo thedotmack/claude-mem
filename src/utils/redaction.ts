@@ -245,6 +245,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   slack_token: (t) => t.includes('xox') || t.includes('xapp-'),
   sourcegraph_token: (t) => t.includes('sgp_') || t.includes('slk_'),
   telegram_bot_token: (t) => t.includes(':A'),
+  ghost_admin_key: (t) => t.includes(':'),
   jwt: (t) =>t.includes('eyJ'),
   langsmith_key: (t) => t.includes('lsv2_'),
   private_key_pem: (t) => t.includes('PRIVATE KEY'),
@@ -450,6 +451,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
   // URLs print; the `bot` in the URL is kept.
   { name: 'telegram_bot_token', regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
+  // Ghost Admin API keys print as `<uuid>:<16 hex>` — the GHOST_ADMIN_API_KEY
+  // env, the staff settings dump and the admin client's key file. A bare
+  // uuid, a shorter or non-hex suffix stay.
+  { name: 'ghost_admin_key', regex: /(?<![\w-])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9a-f]{16}(?![0-9a-f])/g },
   { name: 'jwt',            regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
   // LangSmith personal access tokens (`lsv2_pt_`) and service keys (`lsv2_sk_`),
   // 32 hex + `_` + 10 hex (the format TruffleHog's langsmith detector matches),
