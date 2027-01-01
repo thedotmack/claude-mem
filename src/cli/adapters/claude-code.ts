@@ -37,6 +37,22 @@ const withGrokReadPath = (toolName: string | undefined, toolInput: unknown): unk
   return { ...record, file_path: target };
 };
 
+/** Grok Build's shell and edit tools (older versions say `_cmd`). Capture, redaction and My Work key on Claude Code's names. */
+const GROK_BUILD_TOOL_NAMES: Record<string, string> = {
+  run_terminal_command: 'Bash', run_terminal_cmd: 'Bash', search_replace: 'Edit',
+};
+const withClaudeToolName = (r: any): any => {
+  const nativeToolName = firstFilledString(r.tool_name, r.toolName);
+  if (!nativeToolName || !Object.hasOwn(GROK_BUILD_TOOL_NAMES, nativeToolName)) return r;
+  const response = r.tool_response ?? r.toolResult;
+  // An edit that matched nothing still arrives on PostToolUse, without `EditsApplied`. It changed no file.
+  const failedEdit = response?.type === 'SearchReplace' && !response.EditsApplied;
+  return {
+    ...r, nativeToolName, tool_name: GROK_BUILD_TOOL_NAMES[nativeToolName],
+    ...(failedEdit ? { tool_response: { ...response, is_error: true } } : {}),
+  };
+};
+
 /**
  * A failed tool call arrives on PostToolUseFailure, which carries `error` and
  * `is_interrupt` where PostToolUse carries `tool_response`. Recording them as
@@ -67,7 +83,7 @@ export const normalizeSubmittedPrompt = (raw: unknown): string | null | undefine
 
 export const claudeCodeAdapter: PlatformAdapter = {
   normalizeInput(raw) {
-    const r = (raw ?? {}) as any;
+    const r = withClaudeToolName(raw ?? {});
     const inputCwd = r.cwd ?? process.cwd();
     if (!isValidCwd(inputCwd)) {
       throw new AdapterRejectedInput('invalid_cwd');
@@ -100,6 +116,7 @@ export const claudeCodeAdapter: PlatformAdapter = {
       prompt: prompt && stripEditorContext(prompt),
       submittedPrompt: normalizeSubmittedPrompt(r),
       toolName,
+      nativeToolName: r.nativeToolName,
       toolInput: withGrokReadPath(toolName, firstDefined(r.tool_input, r.toolInput)),
       toolResponse: withPersistedOutputTail(firstDefined(r.tool_response, r.toolResponse, r.toolResult)) ?? failedToolResponse(r),
       toolUseId: firstFilledString(r.tool_use_id, r.toolUseId),

@@ -1,6 +1,8 @@
 import { hookHostPlatform } from '../../../src/cli/hook-command.js';
 import { describe, it, expect } from 'bun:test';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
+import { extractObservationFileEvidence } from '../../../src/services/worker/agents/ResponseProcessor.js';
+import { shellCommandOf } from '../../../src/shared/shell-command-skip.js';
 
 describe('claudeCodeAdapter.normalizeInput — Grok Build camelCase', () => {
   const base = { sessionId: 's1', cwd: '/tmp' };
@@ -91,6 +93,26 @@ describe('claudeCodeAdapter.normalizeInput — Grok Build camelCase', () => {
 
     const fromTarget = claudeCodeAdapter.normalizeInput({ ...base, toolName: 'read_file', toolInput: { target_file: 'a.ts' } });
     expect(fromTarget.toolInput).toEqual({ target_file: 'a.ts', file_path: 'a.ts' });
+  });
+
+  // Payload shapes from Grok Build's user guide (10-hooks.md) and its SearchReplaceOutput type.
+  it('captures the shell and edit tools under the names capture knows', () => {
+    for (const toolName of ['run_terminal_command', 'run_terminal_cmd']) {
+      const shell = claudeCodeAdapter.normalizeInput({ ...base, toolName, toolInput: { command: 'gh auth token' } });
+      expect(shell.nativeToolName).toBe(toolName);
+      expect(shellCommandOf(shell.toolName!, shell.toolInput)).toBe('gh auth token');
+    }
+    const modified = (toolResult: unknown) => {
+      const edit = claudeCodeAdapter.normalizeInput({
+        ...base, toolName: 'search_replace', toolResult,
+        toolInput: { file_path: '/repo/src/a.ts', old_string: 'a', new_string: 'b' },
+      });
+      return extractObservationFileEvidence([{
+        type: 'observation', tool_name: edit.toolName, tool_input: edit.toolInput, tool_response: edit.toolResponse,
+      }]).files_modified;
+    };
+    expect(modified({ type: 'SearchReplace', EditsApplied: { old_string: 'a', new_string: 'b' } })).toEqual(['/repo/src/a.ts']);
+    expect(modified({ type: 'SearchReplace', NoMatchesFound: { message: 'not found', file_path: '/repo/src/a.ts' } })).toEqual([]);
   });
 
   it('leaves Claude Code Grep and Glob input alone: their path is a directory, not a file read', () => {
