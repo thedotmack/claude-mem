@@ -449,6 +449,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Telegram bot tokens (`<bot id>:A` + 34 characters), which
   // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
   // URLs print; the `bot` in the URL is kept.
+  // Meta (Facebook, Instagram, WhatsApp) Graph API access tokens: opaque base62
+  // strings that start `EAA`, as in `Authorization: Bearer EAAJBsbCmS…` and
+  // `access_token=EAAG…` query strings. They are neither JWTs nor hex, so the
+  // generic shapes pass them, and a leaked token acts on the account until it
+  // expires. The 40-character floor keeps ordinary words from matching.
+  { name: 'meta_access_token', regex: /\bEAA[A-Za-z0-9_-]{40,}(?!\w)/g },
   { name: 'telegram_bot_token', regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
   { name: 'jwt',            regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
   // LangSmith personal access tokens (`lsv2_pt_`) and service keys (`lsv2_sk_`),
