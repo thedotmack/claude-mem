@@ -113,6 +113,18 @@ describe('purpose-specific model responses', () => {
     const details = formatMcpPayload('observations', [{ id: 'uuid', projectId: 'p', title: 'Server note', content: 'Body', platformSource: 'cowork' }]).content[0].text;
     expect(details).toContain('[via cowork]');
   });
+  it('names the type and the folder of a server record', () => {
+    // serializeObservation: the type is in kind, and the folder is in metadata under one shared projectId.
+    const row = {
+      id: 'mem-1', projectId: '3f2a9c10', kind: 'decision', content: 'Body', createdAtEpoch: Date.UTC(2026, 9, 20),
+      metadata: { title: 'Use one queue', project: 'billing-api' },
+    };
+    expect(formatMcpPayload('observations', [row]).content[0].text)
+      .toContain('#mem-1 — Use one queue (billing-api)\ndecision · 2026-10-20 00:00 UTC');
+    expect(formatMcpPayload('server-search', { observations: [row] }).content[0].text).toContain('#mem-1 — Use one queue (billing-api)');
+    expect(formatMcpPayload('server-search', { observations: [{ ...row, metadata: { title: 'Unlabelled' } }] }).content[0].text)
+      .toContain('#mem-1 — Unlabelled (3f2a9c10)');
+  });
   it('renders requested indexes beyond twenty and provides compact dated server context', () => {
     const rows = Array.from({ length: 35 }, (_, i) => ({ id: i + 1, title: `Memory ${i + 1}`, narrative: 'PRIVATE_INDEX_BODY' }));
     const index = formatMcpPayload('search', { observations: rows }).content[0].text;
