@@ -346,6 +346,35 @@ describe('OpenCode installer config registration', () => {
   });
 });
 
+describe('OpenCode installer config directory', () => {
+  const saved = { dir: process.env.OPENCODE_CONFIG_DIR, xdg: process.env.XDG_CONFIG_HOME };
+  let root: string;
+
+  beforeEach(() => {
+    root = join(tmpdir(), `opencode-xdg-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    delete process.env.OPENCODE_CONFIG_DIR;
+    process.env.XDG_CONFIG_HOME = join(root, 'xdg');
+  });
+
+  afterEach(() => {
+    if (saved.dir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = saved.dir;
+    if (saved.xdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = saved.xdg;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('uses XDG_CONFIG_HOME, where OpenCode itself looks', () => {
+    expect(getOpenCodeConfigPath()).toBe(join(root, 'xdg', 'opencode', 'opencode.json'));
+    expect(getInstalledPluginPath()).toBe(join(root, 'xdg', 'opencode', 'plugins', 'claude-mem.js'));
+  });
+
+  it('still prefers OPENCODE_CONFIG_DIR', () => {
+    process.env.OPENCODE_CONFIG_DIR = join(root, 'own');
+    expect(getOpenCodeConfigPath()).toBe(join(root, 'own', 'opencode.json'));
+  });
+});
+
 describe('OpenCode installer MCP definition warnings', () => {
   let tempDir: string;
   let previousConfigDir: string | undefined;
