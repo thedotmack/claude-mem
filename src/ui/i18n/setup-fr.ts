@@ -1,4 +1,11 @@
 export const setupFr: Record<string, string> = {
+  "Card required. $0 today, then $12/month after 30 days. Cancel anytime.": "Carte requise. 0 $ aujourd’hui, puis 12 $/mois après 30 jours. Annulez à tout moment.",
+  "Use this device code on the device approval screen after signing in — not the sign-in code from your email.": "Saisissez ce code d’appareil sur l’écran d’approbation de l’appareil après la connexion — pas le code de connexion reçu par e-mail.",
+  "cmem.ai asks for this device code on the device approval screen after checkout — not the sign-in code from your email.": "cmem.ai demande ce code d’appareil sur l’écran d’approbation de l’appareil après le paiement — pas le code de connexion reçu par e-mail.",
+  "Copy setup link": "Copier le lien de configuration",
+  "No new tab? Use Open Cloud Sync setup or copy the setup link.": "Pas de nouvel onglet ? Utilisez « Ouvrir la configuration de Cloud Sync » ou copiez le lien de configuration.",
+  "Link this install ID to my cmem.ai Cloud Sync account": "Associer cet identifiant d’installation à mon compte cmem.ai Cloud Sync",
+  "Optional. Helps us connect setup and Cloud Sync reliability metrics. No prompts, code, or memory content are shared.": "Facultatif. Nous aide à relier les indicateurs de fiabilité de la configuration et de Cloud Sync. Aucun prompt, code ni contenu de mémoire n’est partagé.",
   "Keep this page open while you start your trial.": "Gardez cette page ouverte pendant que vous démarrez votre essai.",
   "This starts the trial only. Reopen the installer to connect this computer.": "Cette action démarre uniquement l’essai. Rouvrez le programme d’installation pour connecter cet ordinateur.",
   "No new tab? Select Reopen Cloud Sync setup to continue with this computer.": "Pas de nouvel onglet ? Sélectionnez « Rouvrir la configuration de Cloud Sync » pour continuer sur cet ordinateur.",

@@ -262,4 +262,102 @@ describe('installer checkout loop', () => {
     expect((await setup).checkoutPaid).toBe(true);
     expect(seen).toHaveLength(1);
   });
+
+  it('reports checkout.url while waiting and lets the user switch from pending Cloud Sync to Free local setup cleanly', async () => {
+    await start();
+    const liveUrl = 'https://cmem.ai/api/pro/trial/claim?pairing=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&product=cloud_sync&offer=cloud_sync_monthly';
+    const appliedBranches: string[] = [];
+    let resets = 0;
+    let abortedByChoiceChange = false;
+    const setup = runBrowserSetup({
+      workerBaseUrl: origin, openBrowser: () => {}, log: { info: () => {}, warn: () => {} }, pollIntervalMs: 5,
+      applyChoice: async choice => {
+        appliedBranches.push(choice.branch);
+        return choice.branch === 'home' ? 'home-ready' : 'go-awaiting-checkout';
+      },
+      checkout: {
+        reset: () => { resets++; },
+        run: async (showCode, signal) => {
+          await showCode({ userCode: 'K7QM-4XPT', expiresAt: new Date(Date.now() + 600_000).toISOString() }, liveUrl);
+          return await new Promise<boolean>(resolve => {
+            signal?.addEventListener('abort', () => { abortedByChoiceChange = true; resolve(false); }, { once: true });
+          });
+        },
+        reopen: () => {},
+      },
+    });
+    await until(current => current.installer?.stage === 'waiting-for-choice');
+    const goRes = await fetch(`${origin}/api/setup/choice`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', openCheckout: true }),
+    });
+    expect(goRes.status).toBe(200);
+    const waiting = await until(current => current.checkout?.state === 'waiting' && current.checkout.deviceCodeWaiting === true);
+    expect(waiting.checkout.url).toBe(liveUrl);
+
+    // User clicks Back and switches to "This computer (Free)" while checkout is pending: no 409, old wait aborts cleanly.
+    const homeRes = await fetch(`${origin}/api/setup/choice`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ branch: 'home', memoryBilling: 'existing' }),
+    });
+    expect(homeRes.status).toBe(200);
+    const ready = await until(current => current.installer?.stage === 'home-ready');
+    expect(ready.checkout).toBeNull();
+    expect(abortedByChoiceChange).toBe(true);
+    expect(resets).toBe(1);
+    expect((await page('/api/setup/complete')).status).toBe(200);
+    const outcome = await setup;
+    expect(outcome).toMatchObject({ choice: { branch: 'home' }, stage: 'home-ready', checkoutPaid: false });
+    expect(appliedBranches).toEqual(['go', 'home']);
+  });
+
+  it('switches from pending Monthly Cloud Sync to Annual without creating a duplicate checkout', async () => {
+    await start();
+    const appliedOffers: Array<string | undefined> = [];
+    let runs = 0;
+    let resets = 0;
+    let finishAnnual!: (paid: boolean) => void;
+    const setup = runBrowserSetup({
+      workerBaseUrl: origin, openBrowser: () => {}, log: { info: () => {}, warn: () => {} }, pollIntervalMs: 5,
+      applyChoice: async choice => {
+        appliedOffers.push(choice.cloudSyncOffer);
+        return 'go-awaiting-checkout';
+      },
+      checkout: {
+        reset: () => { resets++; },
+        run: async (_showCode, signal) => {
+          const runIndex = ++runs;
+          if (runIndex === 1) {
+            return await new Promise<boolean>(resolve => {
+              signal?.addEventListener('abort', () => resolve(false), { once: true });
+            });
+          }
+          return await new Promise<boolean>(resolve => { finishAnnual = resolve; });
+        },
+        reopen: () => {},
+      },
+    });
+    await until(current => current.installer?.stage === 'waiting-for-choice');
+    await fetch(`${origin}/api/setup/choice`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', openCheckout: true }),
+    });
+    await until(() => runs === 1);
+
+    const switched = await fetch(`${origin}/api/setup/choice`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_annual', openCheckout: true }),
+    });
+    expect(switched.status).toBe(200);
+    await until(() => runs === 2);
+    expect(resets).toBe(1);
+    finishAnnual(true);
+    const paid = await until(current => current.checkout?.state === 'paid');
+    expect(paid.checkout.requests).toBe(1);
+    expect((await page('/api/setup/complete')).status).toBe(200);
+    const outcome = await setup;
+    expect(outcome).toMatchObject({ choice: { branch: 'go', cloudSyncOffer: 'cloud_sync_annual' }, checkoutPaid: true });
+    expect(appliedOffers).toEqual(['cloud_sync_monthly', 'cloud_sync_annual']);
+    expect(runs).toBe(2);
+  });
 });

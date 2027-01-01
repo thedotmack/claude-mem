@@ -91,7 +91,7 @@ export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER
             <input type="radio" name="cloud-sync-offer" value={value} checked={offer === value} onChange={() => setOffer(value)} />
             <span>{t(!noCardWording && value === 'cloud_sync_monthly' ? 'Monthly · 30 days free, then $12/month' : OFFER_LABELS[value])}</span>
           </label>)}
-          {noCardWording && offer === 'cloud_sync_monthly' && <p>{t('No card needed for your first trial.')}</p>}
+          {offer === 'cloud_sync_monthly' && <p>{t(noCardWording ? 'No card needed for your first trial.' : 'Card required. $0 today, then $12/month after 30 days. Cancel anytime.')}</p>}
         </fieldset>}
         <SetupActions back={saving ? null : back}>
           <SetupButton type="submit" busy={saving}>{selected === 'go' && !alreadyPro ? t(offer === 'cloud_sync_monthly' ? 'Try Cloud Sync free for 30 days' : 'Get annual Cloud Sync for $99') : t(selected === 'home' ? 'Use this computer' : 'Continue with my plan')} <ArrowRightIcon aria-hidden="true" /></SetupButton>

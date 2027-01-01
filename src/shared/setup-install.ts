@@ -11,6 +11,8 @@ export interface SetupInstallSelection {
   installClaudeCode: boolean;
   disableAutoMemory: boolean;
   telemetryEnabled: boolean;
+  /** Explicit opt-in (default false) allowing this random install ID to link to a verified cmem.ai Cloud Sync account. */
+  telemetryAccountLink?: boolean;
   email?: string;
   note?: string;
   /**

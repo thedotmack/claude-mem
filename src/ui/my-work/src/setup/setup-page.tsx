@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CmemMark } from '@/components/brand'
 import { LOCALES, LOCALE_NAMES, useI18n, type Locale } from '@/lib/i18n'
 import { EMPTY_SETUP_DATA, connectionFailureAbove, localSetupSource, setupToolsForInstall, toSetupFailure, uploadTooLarge, type SetupChoice, type SetupData, type SetupFailure, type SetupSource } from './setup-data'
-import { backWaitsFor, choiceLocked, guardStep, hydrateSetupChoice, initialFlowState, nextAfterChoice, previousStep, scanMovesOn, type RoutedSetupStep, type SetupFlowState, type SetupStep } from './setup-flow'
+import { backWaitsFor, choiceLocked, choiceResumable, guardStep, hydrateSetupChoice, initialFlowState, nextAfterChoice, previousStep, scanMovesOn, type RoutedSetupStep, type SetupFlowState, type SetupStep } from './setup-flow'
 import type { SampleFailure, SampleScanStop } from './setup-sample'
 import { CheckoutScreen, TRIAL_DEVICE_APPROVED } from './screens/checkout-screen'
 import { ChoiceScreen } from './screens/choice-screen'
@@ -180,9 +180,11 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   if (flow.scanComplete !== scanComplete || flow.alreadyPro !== alreadyPro) {
     setFlow((current) => ({ ...current, scanComplete, alreadyPro, branch: alreadyPro && !data.choice && !choiceEdited.current ? 'go' : current.branch }))
   }
-  const hydratedFlow = hydrateSetupChoice(flow, data.choice, choiceEdited.current, data.installer?.stage)
+  const checkoutPaid = data.checkout?.state === 'paid'
+  const hydratedFlow = hydrateSetupChoice(flow, data.choice, choiceEdited.current, data.installer?.stage, checkoutPaid)
   if (hydratedFlow !== flow) setFlow(hydratedFlow)
-  const choiceApplied = choiceLocked(data.installer?.stage, !!data.checkout)
+  const choiceApplied = choiceResumable(data.installer?.stage, !!data.checkout)
+  const choiceIsLocked = choiceLocked(data.installer?.stage, checkoutPaid)
   if (data.choice && !branchConfirmed && (!choiceEdited.current || choiceApplied)) setBranchConfirmed(true)
   const availableTools = useMemo(() => setupToolsForInstall(data.install), [data.install])
   const initialTools = (branch: SetupChoice['branch']) => availableTools
@@ -226,11 +228,14 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
 
   // Back on every screen but the first: the screen before this one on the person's path, through guardStep like any
   // request; dimmed with the reason while a scan or an import runs (plan Phase 8).
-  const backTarget = previousStep(step, flowNow, { hasInstallStep: !!data.install, choiceLocked: choiceApplied })
+  const backTarget = previousStep(step, flowNow, { hasInstallStep: !!data.install, choiceLocked: choiceIsLocked })
   const back: SetupBack | null = backTarget && {
     waitsFor: backWaitsFor(step, data.scan.phase),
     // Back to the installation or the scan is a look at a finished step: it stays up until the person's Continue.
-    onBack: () => update(backTarget === 'install' ? { installReview: true } : backTarget === 'scan' ? { scanReview: true } : {}, backTarget),
+    onBack: () => {
+      if (backTarget === 'choice') choiceEdited.current = true
+      update(backTarget === 'install' ? { installReview: true } : backTarget === 'scan' ? { scanReview: true } : {}, backTarget)
+    },
   }
 
   // The terminal waits on these hand-offs; a refusal stays on the screen it was sent from and says what failed and why.
@@ -292,6 +297,8 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       if (open) {
         setCheckoutAsked(true)
         telemetry.action('open_checkout', committed, offer)
+      } else {
+        setCheckoutAsked(false)
       }
       update({ branch, cloudSyncOffer, memoryBilling: 'existing', revealContinued: true, choiceContinued: true, checkoutReviewed: false, finishTools: initialTools(branch), setupComplete: false }, next)
     } finally {

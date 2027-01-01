@@ -3,7 +3,7 @@ import { SETUP_TOOLS, type SetupTool } from './agent-connections'
 // What the funnel screens show. Every screen reads it through props; nothing here is made up.
 // The live source fills it from the worker (prompt scan, extraction, setup state); `?source=sample` loads
 // setup-sample.ts instead, and only then.
-import { choiceLocked } from './setup-flow'
+import { choiceResumable } from './setup-flow'
 import { revealFromSnapshot, type SnapshotWithSetup, type WorkerExtraction } from './setup-reveal'
 import { noteFor, searchUrl, toMemoryResults, type MemoryResult, type WorkerSearchResult } from './setup-search'
 import { applySseFrame } from '../live/parse-sse-frame'
@@ -48,7 +48,7 @@ export interface SetupRecentPrompt { agent: string; at: string; text: string }
  * device code cmem.ai asks for while the checkout waits: a resumed installer runs hidden, so the page shows it.
  * `expiresAt` (ISO, or null without one) is when that code stops working; the page hides the code from then on.
  */
-export interface SetupCheckoutView { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; userCode?: string | null; expiresAt?: string | null }
+export interface SetupCheckoutView { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; userCode?: string | null; expiresAt?: string | null; url?: string | null }
 /** What the installer did with the choice. A failed handoff can be retried from the setup page. */
 export interface SetupInstallerView { stage: InstallerStage; error: string | null }
 export type SetupExtraction = Pick<WorkerExtraction, 'state' | 'step'>
@@ -220,7 +220,7 @@ interface WorkerSetupState {
   install?: SetupInstallState | null
   status: SetupStatus; alreadyPro: boolean
   /** `deviceCodeWaiting`: the code itself is read from the origin-guarded route (readDeviceCode). */
-  checkout?: { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; deviceCodeWaiting?: true } | null
+  checkout?: { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; deviceCodeWaiting?: true; url?: string | null } | null
   installer?: SetupInstallerView | null
   history?: SetupHistory | null; historyImport?: WorkerHistoryImport | null
 }
@@ -336,30 +336,31 @@ export const localSetupSource: SetupSource = {
     // page can read it), so the code comes from the guarded route; only the newest read counts.
     let deviceCodeRevision = 0
     const DEVICE_CODE_RETRY_MS = 2_000
+    const isPendingCheckout = (state: SetupCheckoutState | undefined): boolean => state === 'waiting' || state === 'requested'
     const readDeviceCode = async (revision = ++deviceCodeRevision) => {
       try {
         const { userCode, expiresAt } = await workerJson<{ userCode: string; expiresAt: string | null }>('/api/setup/checkout/device-code')
-        if (closed || revision !== deviceCodeRevision || data.checkout?.state !== 'waiting') return
-        publish({ checkout: { ...data.checkout, userCode, expiresAt } })
+        if (closed || revision !== deviceCodeRevision || !isPendingCheckout(data.checkout?.state)) return
+        publish({ checkout: { ...data.checkout!, userCode, expiresAt } })
       } catch (error) {
-        if (closed || revision !== deviceCodeRevision || data.checkout?.state !== 'waiting') return
+        if (closed || revision !== deviceCodeRevision || !isPendingCheckout(data.checkout?.state)) return
         // Only a 404 means no code waits any more, so the shown one goes. Any other failure keeps it.
         if (error instanceof SetupRequestError && error.kind === 'refused' && error.status === 404) {
-          publish({ checkout: { ...data.checkout, userCode: null, expiresAt: null } })
+          publish({ checkout: { ...data.checkout!, userCode: null, expiresAt: null } })
           return
         }
         // Frames only come on state changes, so a page still without a code asks again after each failed read. The
         // tries have no count cap: an answer (a code or a 404), a newer read or frame, the checkout no longer
         // waiting, or the page closing ends them (the checks above), and each try is one read of the local worker.
-        if (data.checkout.userCode) return
+        if (data.checkout?.userCode) return
         setTimeout(() => { void readDeviceCode(revision) }, DEVICE_CODE_RETRY_MS)
       }
     }
     const applyState = (state: WorkerSetupState) => {
       stateRevision++
-      const codeWaiting = state.checkout?.state === 'waiting' && state.checkout.deviceCodeWaiting === true
-      // Until the read answers, a waiting checkout keeps the code it showed, so the page does not flicker on each frame.
-      const shown = codeWaiting && data.checkout?.state === 'waiting' ? data.checkout : null
+      const codeWaiting = isPendingCheckout(state.checkout?.state) && state.checkout?.deviceCodeWaiting === true
+      // Until the read answers, a waiting or reopening checkout keeps the code it showed, so the page does not flicker on each frame.
+      const shown = codeWaiting && isPendingCheckout(data.checkout?.state) ? data.checkout : null
       const userCode = shown?.userCode ?? null
       const expiresAt = shown?.expiresAt ?? null
       if (codeWaiting) void readDeviceCode()
@@ -370,7 +371,14 @@ export const localSetupSource: SetupSource = {
       choice: state.choice ?? null,
       install: state.install ?? null,
       alreadyPro: state.alreadyPro,
-      checkout: state.checkout ? { state: state.checkout.state, error: state.checkout.error, ...(state.checkout.failure ? { failure: state.checkout.failure } : {}), userCode, expiresAt } : null,
+      checkout: state.checkout ? {
+        state: state.checkout.state,
+        error: state.checkout.error,
+        ...(state.checkout.failure ? { failure: state.checkout.failure } : {}),
+        userCode,
+        expiresAt,
+        url: state.checkout.url ?? null,
+      } : null,
       installer: state.installer ? { stage: state.installer.stage, error: state.installer.error } : null,
       // Nothing to bring along on a new install: the import offer stays hidden.
       history: state.history && state.history.observations > 0 ? state.history : null,
@@ -428,7 +436,7 @@ export const localSetupSource: SetupSource = {
     let startingScan = false
     const ensureScanStarted = async () => {
       if (!initialScanLoaded || startingScan || closed || data.scan.phase !== 'idle'
-        || (data.choice && choiceLocked(data.installer?.stage, !!data.checkout))
+        || (data.choice && choiceResumable(data.installer?.stage, !!data.checkout))
         || data.install === undefined || (data.install && data.install.status !== 'ready')) return
       startingScan = true
       try { await startScan() }

@@ -9,7 +9,7 @@ failOnCiWithoutChrome('CI requires Chrome for the setup flow plans, checkout, la
   await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
     await page.atStep('reveal');
     const copy = await page.browser.evaluate<string>(`document.querySelector('.reveal-trial').textContent`);
-    expect(copy).toContain('Your first 30 days are free, then $12/month. Cancel anytime.');
+    expect(copy).toContain('Card required. $0 today, then $12/month after 30 days. Cancel anytime.');
     await page.browser.evaluate(`(() => { const button = document.querySelector('.reveal-trial .primary'); button.click(); button.click(); })()`);
     await page.atStep('checkout');
     // The installer opens the trial through this computer's device link (openCheckout); the page opens no bare tab.
@@ -61,6 +61,36 @@ failOnCiWithoutChrome('CI requires Chrome for the setup flow plans, checkout, la
     worker.reportSetup({ checkout: { state: 'paid', error: null }, alreadyPro: true });
     await page.atStep('finish-setup');
     expect(await page.browser.evaluate(`document.body.innerText.includes('K7QM-4XPT')`)).toBe(false);
+  }, worker);
+}, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('shows direct Open Cloud Sync setup link + Copy setup link when checkout.url is present and allows Back to switch to Free local setup', async () => {
+  const liveUrl = 'https://cmem.ai/api/pro/trial/claim?pairing=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&product=cloud_sync&offer=cloud_sync_monthly';
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
+  await withSetupPage('', { width: 1280, height: 900, phone: false }, async page => {
+    await page.atStep('reveal');
+    await page.press('.reveal-trial .primary');
+    await page.atStep('checkout');
+    worker.reportSetup({ checkout: { state: 'waiting', error: null, deviceCodeWaiting: true, url: liveUrl } });
+    await page.until(`document.querySelector('.setup-actions a.primary')?.getAttribute('href') === ${JSON.stringify(liveUrl)}`, 'direct setup link');
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').textContent.trim()`)).toBe('Open Cloud Sync setup');
+    await page.browser.evaluate(`(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copiedLink = text; } } });
+      return true;
+    })()`);
+    await page.press('.setup-actions button', 'Copy setup link');
+    expect(await page.browser.evaluate('window.copiedLink')).toBe(liveUrl);
+    // Clicking Back from pending CheckoutScreen returns to ChoiceScreen so the user can switch to Free local setup.
+    await page.press('.setup-back');
+    await page.atStep('choice');
+    await page.press('input[name="memory-option"][value="home"]');
+    await page.press('.setup-actions .primary', 'Use this computer');
+    await page.atStep('finish-setup');
+    expect(worker.choices()).toEqual([
+      { branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', shareWorkView: true, openCheckout: true },
+      { branch: 'home', memoryBilling: 'existing' },
+    ]);
+    expect(worker.posts()).toEqual(['/api/setup/resume', '/api/setup/choice', '/api/setup/choice']);
   }, worker);
 }, 30_000);
 

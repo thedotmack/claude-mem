@@ -23,7 +23,7 @@ const compiled = buildSync({
       import { ToolMark } from './src/setup/screens/shared';
       import { SAMPLE_REQUESTS } from './src/data';
       import { SAMPLE_FOCUS_AREAS } from './src/data-goals';
-      export { initialFlowState, SETUP_STEPS, ROUTED_SETUP_STEPS, SETUP_PROGRESS_STEPS, SETUP_PROGRESS_STATES, PROGRESS_STEP_WORDS, PROGRESS_STEP_OF_SCREEN, SCAN_PHASE_RUNNING } from './src/setup/setup-flow';
+      export { initialFlowState, choiceLocked, previousStep, SETUP_STEPS, ROUTED_SETUP_STEPS, SETUP_PROGRESS_STEPS, SETUP_PROGRESS_STATES, PROGRESS_STEP_WORDS, PROGRESS_STEP_OF_SCREEN, SCAN_PHASE_RUNNING } from './src/setup/setup-flow';
       export { SAMPLE_REQUESTS, SAMPLE_FOCUS_AREAS };
       export { HISTORY_IMPORT_RUN_STATES } from '../../shared/setup-funnel';
       export const renderImport = (progress, stopping = false) => renderToStaticMarkup(<ImportScreen progress={progress} back={{ onBack: noop, waitsFor: 'import' }} stopping={stopping} onStop={noop} />);
@@ -209,9 +209,9 @@ describe('setup checkout', () => {
     expect(html).toContain('Due today for your first trial</dt><dd>$0');
     expect(html).toContain('$12 / month');
     expect(html).not.toContain('Secure checkout with Stripe');
-    expect(html).toContain('Your first 30 days are free, then $12/month. Cancel anytime.');
+    expect(html).toContain('Card required. $0 today, then $12/month after 30 days. Cancel anytime.');
     expect(html).toContain('After 30 days</dt>');
-    expect(html).not.toMatch(/\bcards?\b|if you continue|if you want|if you choose|later/i);
+    expect(html).not.toMatch(/if you continue|if you want|if you choose|later/i);
     expect(html).not.toContain('No card needed');
     const cardFree = app.renderCheckout(null, false, { noCardWording: true });
     expect(cardFree).toContain('If you continue after 30 days');
@@ -299,7 +299,7 @@ describe('setup checkout', () => {
     // The code itself follows its label.
     expect(waiting.indexOf('Your device code')).toBeGreaterThan(-1);
     expect(waiting.indexOf('K7QM-4XPT')).toBeGreaterThan(waiting.indexOf('Your device code'));
-    expect(waiting).toContain('Paste this code in the cmem.ai tab, then approve this device.');
+    expect(waiting).toContain('Use this device code on the device approval screen after signing in — not the sign-in code from your email.');
     // The copy button draws every state's words at once (StatefulButton); at rest it reads Copy code.
     const copy = waiting.match(/<button[^>]*data-save-state="[^"]*"[^>]*>/g) ?? [];
     expect(copy).toHaveLength(1);
@@ -310,11 +310,16 @@ describe('setup checkout', () => {
     // The annual plan has no trial: the line says when cmem.ai asks instead.
     const annual = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT' }, true, { cloudSyncOffer: 'cloud_sync_annual' });
     expect(annual).toContain('K7QM-4XPT');
-    expect(annual).toContain('cmem.ai asks for this code after checkout.');
+    expect(annual).toContain('cmem.ai asks for this device code on the device approval screen after checkout — not the sign-in code from your email.');
     expect(annual).not.toContain('free trial.');
-    // No code yet (an older installer, or a new pairing on its way), or no longer waiting: no code block at all.
+    // Reopening a live code (state === 'requested' with an unexpired userCode) keeps the code continuously visible.
+    const reopening = app.renderCheckout({ state: 'requested', error: null, userCode: 'K7QM-4XPT', expiresAt: new Date(Date.now() + 600_000).toISOString() }, true);
+    expect(reopening).toContain('Your device code');
+    expect(reopening).toContain('K7QM-4XPT');
+    expect(reopening).toContain('Opening Cloud Sync…');
+    // No code yet (an older installer, or a new pairing on its way), or no longer pending: no code block at all.
     for (const checkout of [{ state: 'waiting', error: null }, { state: 'waiting', error: null, userCode: null },
-      { state: 'requested', error: null, userCode: 'K7QM-4XPT' }, { state: 'paid', error: null, userCode: 'K7QM-4XPT' },
+      { state: 'requested', error: null, userCode: null }, { state: 'paid', error: null, userCode: 'K7QM-4XPT' },
       { state: 'failed', error: 'Checkout did not finish.', userCode: 'K7QM-4XPT' }]) {
       const html = app.renderCheckout(checkout, true);
       expect(html).not.toContain('Your device code');
@@ -351,6 +356,46 @@ describe('setup checkout', () => {
     expect(buttons(paid)).toContain('Back');
     expect(navyButtons(paid)).toHaveLength(1);
     expect(paid.match(/<button[^>]*class="[^"]*\bprimary\b[^"]*"[^>]*>([\s\S]*?)<\/button>/)?.[1].replace(/<[^>]+>/g, '').trim()).toBe('Continue');
+  });
+
+  it('renders a direct clickable Open Cloud Sync setup link and Copy setup link button when checkout.url is live', () => {
+    const liveUrl = 'https://cmem.ai/api/pro/trial/claim?pairing=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&product=cloud_sync&offer=cloud_sync_monthly';
+    const html = app.renderCheckout({
+      state: 'waiting', error: null, userCode: 'K7QM-4XPT',
+      expiresAt: new Date(Date.now() + 600_000).toISOString(), url: liveUrl,
+    }, true);
+    expect(html).toContain('href="https://cmem.ai/api/pro/trial/claim?pairing=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&amp;product=cloud_sync&amp;offer=cloud_sync_monthly"');
+    expect(html).toMatch(/<a class="primary" href="https:\/\/cmem\.ai\/api\/pro\/trial\/claim[^"]*" target="_blank" rel="noopener noreferrer">Open Cloud Sync setup/);
+    expect(buttons(html).some(text => text.startsWith('Copy setup link'))).toBe(true);
+    expect(html).toContain('Copied');
+    expect(html).not.toContain('flow=account_first');
+    expect(navyButtons(html)).toHaveLength(0); // primary CTA is the direct <a> link, keeping one navy control total.
+    expect(html.match(/class="[^"]*\bprimary\b[^"]*"/g)).toHaveLength(1);
+
+    // Non-HTTPS URLs are refused client-side too.
+    const unsafe = app.renderCheckout({ state: 'waiting', error: null, userCode: 'K7QM-4XPT', url: 'javascript:alert(1)' }, true);
+    expect(unsafe).not.toContain('javascript:');
+    expect(buttons(unsafe)).toContain('Reopen Cloud Sync setup');
+
+    // Once expired, hides the dead pairing link and falls back to Reopen Cloud Sync setup for a fresh code.
+    const expired = app.renderCheckout({
+      state: 'waiting', error: null, userCode: 'K7QM-4XPT',
+      expiresAt: new Date(Date.now() - 1_000).toISOString(), url: liveUrl,
+    }, true);
+    expect(expired).not.toContain(liveUrl);
+    expect(buttons(expired)).toContain('Reopen Cloud Sync setup');
+  });
+
+  it('keeps Back unlocked on CheckoutScreen while unpaid, and locks once paid or local setup applied', () => {
+    const flow = app.initialFlowState(false);
+    expect(app.choiceLocked('waiting-for-choice', false)).toBe(false);
+    expect(app.choiceLocked('go-awaiting-checkout', false)).toBe(false);
+    expect(app.choiceLocked('failed', false)).toBe(false);
+    expect(app.choiceLocked('go-awaiting-checkout', true)).toBe(true);
+    expect(app.choiceLocked('home-ready', false)).toBe(true);
+    expect(app.choiceLocked('go-kept-existing-pro', false)).toBe(true);
+    expect(app.previousStep('checkout', flow, { hasInstallStep: true, choiceLocked: false })).toBe('choice');
+    expect(app.previousStep('checkout', flow, { hasInstallStep: true, choiceLocked: true })).toBeNull();
   });
 });
 

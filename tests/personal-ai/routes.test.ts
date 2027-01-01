@@ -48,6 +48,12 @@ describe('the page', () => {
     for (const part of ["default-src 'none'", "script-src 'self'", "connect-src 'self'", 'frame-src https://www.youtube-nocookie.com;', "frame-ancestors 'none'"]) expect(policy).toContain(part);
     expect(page.headers.get('referrer-policy')).toBe('no-referrer');
   });
+
+  it('includes a subtle plain Cloud Sync link with no tracking tags in the local Personal AI UI', () => {
+    const appSource = readFileSync(join(import.meta.dir, '../../plugin/ui/personal-ai/app.mjs'), 'utf8');
+    expect(appSource).toContain('https://cmem.ai/cloud-sync');
+    expect(appSource).not.toMatch(/https:\/\/cmem\.ai\/cloud-sync\?[^'"`\s]*(?:from=|utm_)/);
+  });
 });
 
 describe('who is answered', () => {
