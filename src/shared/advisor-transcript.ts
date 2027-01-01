@@ -22,10 +22,11 @@ import { stripEditorContext, stripSystemReminderBlocks } from '../utils/tag-stri
  */
 
 /**
- * How much of the transcript's end one Stop-hook scan reads. The scan runs on
- * every Stop, so reading whole multi-megabyte transcripts would make the hook
- * slower as the session grows (plan-17: hooks stay thin). A turn's advisor
- * calls sit at the end of the file.
+ * How much of the transcript's end one Stop-hook scan reads first. The scan
+ * runs on every Stop, so reading whole multi-megabyte transcripts would make
+ * the hook slower as the session grows (plan-17: hooks stay thin). A turn's
+ * advisor calls sit at the end of the file, and only a turn that is longer than
+ * this is read further back.
  */
 export const ADVISOR_SCAN_TAIL_BYTES = 2 * 1024 * 1024;
 
@@ -76,7 +77,7 @@ export interface ExtractAdvisorCallsOptions {
    * storage-level dedup on toolUseId is the backstop for re-fired hooks.
    */
   currentTurnOnly?: boolean;
-  /** Read at most this many bytes from the end of the file. */
+  /** Read this many bytes from the end of the file first; with currentTurnOnly, more when the turn's prompt is not in them. */
   maxTailBytes?: number;
 }
 
@@ -129,11 +130,13 @@ export function extractAdvisorCalls(
   if (!transcriptPath || !existsSync(transcriptPath)) {
     return [];
   }
-  const { text, startOffset } = readTranscriptTail(transcriptPath, options.maxTailBytes ?? ADVISOR_SCAN_TAIL_BYTES);
-  if (!text.trim()) {
-    return [];
+  for (let maxTailBytes = options.maxTailBytes ?? ADVISOR_SCAN_TAIL_BYTES; ; maxTailBytes *= 2) {
+    const { text, startOffset } = readTranscriptTail(transcriptPath, maxTailBytes);
+    const { calls, promptSeen } = scanAdvisorCalls(text, options, startOffset);
+    // The turn's prompt decides whether its advice is private, and the turn's calls can start before the tail,
+    // so a read that began after the prompt is widened until the prompt is in it or the file is read whole.
+    if (promptSeen || startOffset === 0 || !options.currentTurnOnly) return calls;
   }
-  return extractAdvisorCallsFromJsonl(text, options, startOffset);
 }
 
 /**
@@ -146,6 +149,14 @@ export function extractAdvisorCallsFromJsonl(
   options: ExtractAdvisorCallsOptions = {},
   startOffset = 0
 ): TranscriptAdvisorCall[] {
+  return scanAdvisorCalls(content, options, startOffset).calls;
+}
+
+function scanAdvisorCalls(
+  content: string,
+  options: ExtractAdvisorCallsOptions,
+  startOffset: number
+): { calls: TranscriptAdvisorCall[]; promptSeen: boolean } {
   const lines = content.split('\n');
 
   let lastUserMessage: string | null = null;
@@ -173,8 +184,8 @@ export function extractAdvisorCallsFromJsonl(
     const msgContent = entry?.message?.content;
 
     if (entryType === 'user') {
-      // Automatic notices and scheduled prompts retain the originating user's turn.
-      if (entry.isMeta === true) continue;
+      // Automatic notices, scheduled prompts and a compaction's summary retain the originating user's turn.
+      if (entry.isMeta === true || entry.isCompactSummary === true) continue;
       const text = stripSystemReminderBlocks(textFromContent(msgContent))
         .replace(/\n{3,}/g, '\n\n')
         .trim();
@@ -234,10 +245,12 @@ export function extractAdvisorCallsFromJsonl(
     }
   }
 
-  // With only the file's tail read, the turn may have started before it; then
-  // no user line was seen (lastUserLine 0) and every call in the tail belongs
-  // to the current turn, which the filter below still keeps.
-  return completed
-    .filter(c => !options.currentTurnOnly || c.userTurnLine === lastUserLine)
-    .map(c => c.call);
+  // Without the turn's prompt in `content` no user line was seen (lastUserLine 0)
+  // and every call belongs to the current turn, which the filter below keeps.
+  return {
+    calls: completed
+      .filter(c => !options.currentTurnOnly || c.userTurnLine === lastUserLine)
+      .map(c => c.call),
+    promptSeen: lastUserLine > 0,
+  };
 }

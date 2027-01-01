@@ -70,6 +70,54 @@ describe('automatic transcript messages retain the originating user turn', () =>
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
+  describe('advisor calls of a long or compacted turn', () => {
+    const advice = (id: string, text: string) => [
+      assistant([{ type: 'server_tool_use', id, name: 'advisor', input: {} }]),
+      assistant([{ type: 'advisor_tool_result', tool_use_id: id, content: { type: 'advisor_result', text } }]),
+    ];
+    const currentCalls = (lines: string[], maxTailBytes?: number) => {
+      const directory = mkdtempSync(join(tmpdir(), 'cm-advisor-turn-'));
+      try {
+        const path = join(directory, 'session.jsonl');
+        writeFileSync(path, lines.join('\n') + '\n');
+        return extractAdvisorCalls(path, { currentTurnOnly: true, maxTailBytes }).map(call => [call.toolUseId, call.lastUserMessage]);
+      } finally { rmSync(directory, { recursive: true, force: true }); }
+    };
+
+    it('reads further back for the prompt, which decides whether the advice is private', () => {
+      const lines = [user('Write the public report.'), user(privatePrompt), ...advice('first', 'x'.repeat(4096)), ...advice('late', 'Short advice.')];
+      expect(currentCalls(lines, 1024)).toEqual([['first', privatePrompt], ['late', privatePrompt]]);
+    });
+
+    it('finds the calls of a turn whose last bytes hold none', () => {
+      const report = assistant([{ type: 'text', text: 'x'.repeat(4096) }]);
+      expect(currentCalls([user(privatePrompt), ...advice('early', 'Short advice.'), report], 1024)).toEqual([['early', privatePrompt]]);
+    });
+
+    it('reports offsets into the file after reading further back', () => {
+      const directory = mkdtempSync(join(tmpdir(), 'cm-advisor-offset-'));
+      try {
+        const path = join(directory, 'session.jsonl');
+        const before = [user('Écris le rapport public.'), user('Write the public report.')].join('\n') + '\n';
+        writeFileSync(path, before + [...advice('first', 'x'.repeat(4096)), ...advice('late', 'Short advice.')].join('\n') + '\n');
+        expect(extractAdvisorCalls(path, { currentTurnOnly: true, maxTailBytes: 1024 })[0].transcriptByteOffset).toBe(Buffer.byteLength(before));
+      } finally { rmSync(directory, { recursive: true, force: true }); }
+    });
+
+    for (const prompt of ['Write the public report.', privatePrompt]) {
+      it(`keeps the prompt and the earlier advice when Claude Code compacts the conversation: ${prompt}`, () => {
+        const afterCompaction = [
+          JSON.stringify({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } }),
+          ...advice('after', 'Advice after.'),
+        ];
+        const lines = [user(prompt), ...advice('before', 'Advice before.'), JSON.stringify({ type: 'system', subtype: 'compact_boundary' }), ...afterCompaction];
+        const expected = [['before', prompt], ['after', prompt]];
+        expect(currentCalls(lines)).toEqual(expected);
+        expect(currentCalls(lines, Buffer.byteLength(afterCompaction.join('\n') + '\n'))).toEqual(expected);
+      });
+    }
+  });
+
   it('preserves the existing private-advice suppression through production SQLite ingest', () => {
     const store = new SessionStore(':memory:');
     try {
