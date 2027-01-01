@@ -330,7 +330,7 @@ ${FUNCTION_INITIALIZERS_QUERY}
 (trait_item body: (declaration_list (const_item name: (identifier) @name) @const_def))
 (impl_item body: (declaration_list (const_item name: (identifier) @name) @const_def))
 (macro_definition name: (identifier) @name) @macro_def
-(enum_variant name: (identifier) @name) @variant
+(enum_variant name: (identifier) @name body: (field_declaration_list)? @signature_body) @variant @native_signature
 (mod_item name: (identifier) @name) @namespace_def
 (use_declaration) @imp
 (extern_crate_declaration) @imp
