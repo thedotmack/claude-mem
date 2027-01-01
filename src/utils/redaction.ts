@@ -311,6 +311,10 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   postman_key: (t) => t.includes('PMAK-'),
   sonar_token: (t) => t.includes('sqa_') || t.includes('sqp_') || t.includes('squ_') || t.includes('sqco_'),
   new_relic_key: (t) => t.includes('NRAK-'),
+  dynatrace_token: (t) => t.includes('dt0'),
+  harness_token: (t) => t.includes('pat.'),
+  easypost_key: (t) => t.includes('EZAK') || t.includes('EZTK'),
+  flutterwave_key: (t) => t.includes('FLWSECK'),
   figma_token: (t) => t.includes('figd_'),
   scalingo_token: (t) => t.includes('tk-us-'),
   airtable_token: (t) => t.includes('pat'),
@@ -703,6 +707,16 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // New Relic user API keys (`NRAK-` + 27 characters), which `newrelic profile
   // add --apiKey …` and `curl -H 'Api-Key: …'` commands print.
   { name: 'new_relic_key', regex: /\bNRAK-[A-Za-z0-9]{27}(?!\w)/g },
+  // Dynatrace API tokens (`dt0c01.` + 24 + `.` + 64, the format Dynatrace documents),
+  // which DT_API_TOKEN lines and `Authorization: Api-Token` headers print.
+  { name: 'dynatrace_token', regex: /\bdt0[a-z]\d{2}\.[A-Z0-9]{24}\.[A-Z0-9]{64}(?!\w)/g },
+  // Harness personal access tokens, which HARNESS_API_KEY lines and `x-api-key` headers print.
+  { name: 'harness_token', regex: /\bpat\.[A-Za-z0-9_-]{22}\.[0-9a-f]{24}\.[A-Za-z0-9]{20}(?!\w)/g },
+  // EasyPost production (`EZAK`) and test (`EZTK`) API keys, which EASYPOST_API_KEY lines print.
+  { name: 'easypost_key', regex: /\bEZ[AT]K[A-Za-z0-9]{54}(?!\w)/g },
+  // Flutterwave secret keys (`FLWSECK-…-X`, with `_TEST` in test mode), which
+  // FLW_SECRET_KEY lines print. Public `FLWPUBK` keys stay readable.
+  { name: 'flutterwave_key', regex: /\bFLWSECK(?:_TEST)?-[0-9a-z]{32}-X(?!\w)/g },
   // Figma personal access tokens (`figd_` + 40 or more chars), which
   // FIGMA_API_KEY lines, Figma MCP server configs and `X-Figma-Token`
   // headers print.
