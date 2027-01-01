@@ -121,13 +121,19 @@ ${environmentVariables}
 `;
 }
 
+/** A literal `%` in a unit file: systemd expands `%h` and the like in every path and command. */
+function escapeSystemdSpecifiers(value: string): string {
+  return value.replace(/%/g, '%%');
+}
+
 /** systemd quotes: wrap in double quotes, escape backslash and double quote. */
 function quoteSystemdArgument(value: string): string {
-  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  return `"${escapeSystemdSpecifiers(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
 export function buildSystemdUnit(command: WireGatewayServiceCommand): string {
   const dataDir = command.dataDir ?? DATA_DIR;
+  // WorkingDirectory= takes the rest of the line as the path: a quote would be part of it, and systemd then refuses the whole unit.
   return `[Unit]
 Description=claude-mem wire gateway
 
@@ -135,7 +141,7 @@ Description=claude-mem wire gateway
 Type=simple
 ExecStart=${serviceArguments(command).map(quoteSystemdArgument).join(' ')}
 ${serviceEnvironment(command).map(([name, value]) => `Environment=${quoteSystemdArgument(`${name}=${value}`)}`).join('\n')}
-WorkingDirectory=${quoteSystemdArgument(dataDir)}
+WorkingDirectory=${escapeSystemdSpecifiers(dataDir)}
 Restart=on-failure
 TimeoutStopSec=${serviceStopTimeoutSeconds(command.drainTimeoutMs)}
 
