@@ -2502,7 +2502,8 @@ export function docCommentSummary(comment: string): string | undefined {
   for (const line of comment.split("\n")) {
     let text = line.replace(/^[\s*/]+/, "").replace(/^--+\s*\|?\s*/, "").replace(/^['"`]{3}/, "").replace(/['"`]{3}$/, "").trim();
     if (blockComment) text = text.replace(/\s*\*+\/$/, "");
-    if (text) return text;
+    // A ruler (`#####`, `// =====`) above or around the text is not the text.
+    if (/[\p{L}\p{N}]/u.test(text)) return text;
   }
   return undefined;
 }
