@@ -30,10 +30,22 @@ export interface CursorMcpConfig {
   };
 }
 
+// Valid JSON is not necessarily a config object: an array parses fine, then
+// swallows every key assigned to it when the file is written back, so the
+// install reports success with nothing registered. A string or number in
+// place of the object fails later, inside the merge, with a bare TypeError.
+function isJsonRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function readCursorRegistry(registryFile: string): CursorProjectRegistry {
   try {
     if (!existsSync(registryFile)) return {};
-    return parseJsonWithBom<CursorProjectRegistry>(readFileSync(registryFile, 'utf-8'));
+    const parsed = parseJsonWithBom<unknown>(readFileSync(registryFile, 'utf-8'));
+    if (!isJsonRecord(parsed)) {
+      throw new Error('registry is not a JSON object');
+    }
+    return parsed as CursorProjectRegistry;
   } catch (error) {
     logger.error('CONFIG', 'Failed to read Cursor registry, using empty registry', {
       file: registryFile,
@@ -112,7 +124,14 @@ export function configureCursorMcp(mcpJsonPath: string, mcpServerScriptPath: str
   let config: CursorMcpConfig = { mcpServers: {} };
   if (existsSync(mcpJsonPath)) {
     try {
-      config = parseJsonWithBom<CursorMcpConfig>(readFileSync(mcpJsonPath, 'utf-8'));
+      const parsed = parseJsonWithBom<unknown>(readFileSync(mcpJsonPath, 'utf-8'));
+      if (!isJsonRecord(parsed)) {
+        throw new Error('mcp.json is not a JSON object');
+      }
+      if (parsed.mcpServers != null && !isJsonRecord(parsed.mcpServers)) {
+        throw new Error('"mcpServers" is not a JSON object');
+      }
+      config = parsed as unknown as CursorMcpConfig;
       if (!config.mcpServers) {
         config.mcpServers = {};
       }

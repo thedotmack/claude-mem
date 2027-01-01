@@ -62,6 +62,24 @@ describe('Cursor MCP Configuration', () => {
       expect(readFileSync(mcpJsonPath, 'utf-8')).toBe(userConfig);
     });
 
+    it.each([
+      '[]',
+      '{"mcpServers":[]}',
+      '{"mcpServers":"github"}',
+      '{"mcpServers":42}',
+      'null',
+    ])('refuses an mcp.json that is valid JSON but not a config object: %s', (userConfig) => {
+      mkdirSync(join(tempDir, '.cursor'), { recursive: true });
+      writeFileSync(mcpJsonPath, userConfig);
+
+      // An array would swallow the claude-mem entry on write-back and report
+      // success with nothing registered; a string or number mcpServers would
+      // fail inside the merge with a bare TypeError. Both must refuse the
+      // same way unparseable JSON does, leaving the file exactly as it was.
+      expect(() => configureCursorMcp(mcpJsonPath, mcpServerPath)).toThrow(/refusing to overwrite/);
+      expect(readFileSync(mcpJsonPath, 'utf-8')).toBe(userConfig);
+    });
+
     it('handles mcp.json with missing mcpServers key', () => {
       mkdirSync(join(tempDir, '.cursor'), { recursive: true });
       writeFileSync(mcpJsonPath, '{}');
