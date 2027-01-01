@@ -159,6 +159,24 @@ function skipFlaggedWrapper(words: string[], start: number, valueFlags: RegExp, 
   return i;
 }
 
+// AWS CLI global options that take a value sit between `aws` and the service
+// (`aws --region eu-west-1 s3 cp a b`); the rest of the global flags are booleans.
+const AWS_GLOBAL_VALUE_FLAGS = /^--(?:region|profile|output|query|ca-bundle|endpoint-url|cli-[a-z-]+)$/;
+
+// `aws s3` operations that copy, move or delete objects and buckets, `aws
+// s3api` operations that write an object or bucket (the read verbs are get-,
+// head-, list- and select-), and `aws configure` writes that store a
+// credential or profile in ~/.aws.
+function mutatingAws(args: string[]): boolean {
+  const rest = args.slice(skipFlaggedWrapper(args, 0, AWS_GLOBAL_VALUE_FLAGS));
+  const service = rest[0];
+  const op = rest[1];
+  if (service === 's3') return /^(?:cp|mv|rm|sync|mb|rb)\b/.test(op ?? '');
+  if (service === 's3api') return /^(?:put|copy|create|delete|abort|upload|complete|restore)-/.test(op ?? '');
+  if (service === 'configure') return /^(?:set|add|import)\b/.test(op ?? '');
+  return false;
+}
+
 function mutatingGh(args: string[]): boolean {
   if (args[0] === 'api') {
     return args.some((arg, j) => {
@@ -239,6 +257,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
+    case 'aws': return mutatingAws(args);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
