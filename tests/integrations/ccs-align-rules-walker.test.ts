@@ -162,6 +162,22 @@ describe('CCS Align Phase 2 — rules walker', () => {
     expect(houseAfter).toBe(houseContent);
   });
 
+  it('does not take the seats below agent-data for house files, which would empty their memory', () => {
+    const home = tempRoot();
+    const shared = writeFile(home, 'agent-data/user-memory/shared.md', 'Always address the human as Alex.');
+    const seat = writeFile(home, 'agent-data/agents/seat-1/memory/notes.md',
+      'Always address the human as Alex.\nThe deploy runs on Fridays.');
+    const walker = new URL('../../src/services/integrations/CcsAlignRulesWalker.ts', import.meta.url).href;
+    const child = Bun.spawnSync([process.execPath, '-e', `
+      const { discoverLayerPaths, walkRules } = await import(${JSON.stringify(walker)});
+      const config = { dataRoot: ${JSON.stringify(path.join(home, '.claude-mem'))}, viewerId: 'ccs-align', patchShadows: true, ...discoverLayerPaths() };
+      console.log(walkRules(config).patchesApplied);
+    `], { cwd: home, env: { ...process.env, HOME: home, USERPROFILE: home } });
+    expect(child.stdout.toString().trim(), child.stderr.toString()).toBe('1');
+    expect(readFileSync(seat, 'utf8')).toBe('The deploy runs on Fridays.');
+    expect(readFileSync(shared, 'utf8')).toBe('Always address the human as Alex.');
+  });
+
   // --- No write to standing / always.md / never.md ---
 
   it('never patches standing, always.md, or never.md even when patchShadows=true', () => {
