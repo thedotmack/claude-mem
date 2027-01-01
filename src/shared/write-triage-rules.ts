@@ -240,9 +240,13 @@ function mutatingSegment(words: string[], depth: number): boolean {
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
-    case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
-    case 'prisma': return args[0] === 'migrate';
-    case 'drizzle-kit': return args[0] === 'push';
+    case 'sqlite3':
+    case 'psql':
+    case 'mysql':
+    case 'mariadb':
+      return args.some(arg => /\b(insert|update|delete|alter|create|drop|truncate)\b/i.test(arg));
+    case 'prisma': return args[0] === 'migrate' || (args[0] === 'db' && /^(?:push|seed|execute)$/.test(args[1]));
+    case 'drizzle-kit': return args[0] === 'push' || args[0] === 'migrate';
     case 'kubectl':
     case 'helm':
     case 'terraform':
