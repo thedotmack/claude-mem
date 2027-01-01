@@ -480,6 +480,7 @@ ${C_NESTED_TYPEDEFS_QUERY}
 (enum_declaration name: (name) @name) @enm
 (anonymous_class body: (_) @signature_body) @anonymous_class @native_signature
 (method_declaration name: (name) @name body: (_)? @signature_body) @method @native_signature
+(property_declaration (property_element name: (variable_name) @name) (property_hook_list) @signature_body) @property @native_signature
 (namespace_use_declaration) @imp
 [(require_expression) (require_once_expression) (include_expression) (include_once_expression)] @imp
 `,
