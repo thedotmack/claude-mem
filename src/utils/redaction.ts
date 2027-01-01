@@ -299,6 +299,11 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   groq_key: (t) => t.includes('gsk_'),
   xai_key: (t) => t.includes('xai-'),
   perplexity_key: (t) => t.includes('pplx-'),
+  together_key: (t) => t.includes('tgp_v1_'),
+  jina_key: (t) => t.includes('jina_'),
+  cursor_key: (t) => t.includes('key_'),
+  voyage_key: (t) => t.includes('pa-'),
+  wandb_key: (t) => t.includes('wandb_v1_'),
   neon_api_key: (t) => t.includes('napi_'),
   supabase_token: (t) => t.includes('sbp_') || t.includes('sb_secret_'),
   sentry_token: (t) => t.includes('sntry'),
@@ -657,6 +662,18 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // openai_key, and Perplexity model ids share it (`pplx-embed-v1-4b`), so
   // the fixed 48-char alphanumeric body keeps the model ids out.
   { name: 'perplexity_key',  regex: /\bpplx-[A-Za-z0-9]{48}(?!\w)/g },
+  // Together AI API keys (`tgp_v1_` + 43), which TOGETHER_API_KEY lines print.
+  { name: 'together_key', regex: /\btgp_v1_[A-Za-z0-9_-]{43}(?![\w-])/g },
+  // Jina AI API keys (`jina_` + 60), which JINA_API_KEY lines and MCP configs print.
+  { name: 'jina_key', regex: /\bjina_[A-Za-z0-9]{60}(?!\w)/g },
+  // Cursor API keys (`key_` + 64 hex), which CURSOR_API_KEY lines print.
+  { name: 'cursor_key', regex: /\bkey_[0-9a-f]{64}(?!\w)/g },
+  // Voyage AI API keys (`pa-` + 43), which VOYAGE_API_KEY lines print. A digit and a
+  // capital keep out long kebab-case names.
+  { name: 'voyage_key', regex: /\bpa-(?=[A-Za-z_-]{0,42}\d)(?=[a-z0-9_-]{0,42}[A-Z])[A-Za-z0-9_-]{43}(?![\w-])/g },
+  // Weights & Biases API keys (`wandb_v1_` + 40 or more), which WANDB_API_KEY lines
+  // and `wandb login` commands print. The older bare 40-hex keys look like git SHAs.
+  { name: 'wandb_key', regex: /\bwandb_v1_[A-Za-z0-9_]{40,200}(?!\w)/g },
   // Neon API keys (`napi_` + 64 characters, the format
   // https://neon.com/docs/manage/api-keys documents), which NEON_API_KEY lines,
   // `neonctl … --api-key`, Neon MCP server configs and `Authorization: Bearer`
