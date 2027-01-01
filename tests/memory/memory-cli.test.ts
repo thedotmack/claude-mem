@@ -140,6 +140,21 @@ describe('memory ingest CLI', () => {
     }
   });
 
+  it("files notes under the caller's checkout when Claude Code has deleted its transcripts", () => {
+    const configDir = mkdtempSync(join(tmpdir(), 'claude-mem-pruned-'));
+    try {
+      const checkout = join(configDir, 'code', 'my-app');
+      const memoryDir = join(configDir, 'projects', cwdToDashed(checkout), 'memory');
+      mkdirSync(memoryDir, { recursive: true });
+      writeFileSync(join(memoryDir, 'decisions.md'), 'Tests run under bun.');
+      const preview = dryRun(configDir, ['--cwd', checkout]);
+      expect(preview).toContain('my-app: 1 files');
+      expect(preview).not.toContain('best-effort guess');
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
   it('only counts orphaned notes toward the preview when --require-cwd is off', () => {
     const configDir = mkdtempSync(join(tmpdir(), 'claude-mem-preview-'));
     try {

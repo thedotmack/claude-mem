@@ -328,6 +328,8 @@ export interface MemoryDirRef {
 export interface ScanOptions {
   /** Treat `source` as the projects root and sweep every `<encoded>/memory/`. */
   all?: boolean;
+  /** The checkout a single source belongs to, when the caller knows it. Used when no transcript is left to name it. */
+  cwd?: string;
   /** The directory every source must stay inside. Defaults to claudeProjectsDir(). */
   root?: string;
   /** CLAUDE_MEM_EXCLUDED_PROJECTS patterns. Defaults to the configured value. */
@@ -402,10 +404,10 @@ function fallbackProject(cwd: string | undefined, encodedName: string): string {
   return segs.length ? segs[segs.length - 1] : encodedName;
 }
 
-async function readMemoryDir(memoryDir: string, excludedProjects: unknown): Promise<MemoryDirRef> {
+async function readMemoryDir(memoryDir: string, excludedProjects: unknown, knownCwd?: string): Promise<MemoryDirRef> {
   const projectDir = dirname(memoryDir);
   const encodedName = basename(projectDir);
-  const cwd = await sniffCwd(projectDir);
+  const cwd = await sniffCwd(projectDir) ?? knownCwd;
   const project = fallbackProject(cwd, encodedName);
 
   // Claude Code deletes old transcripts but keeps memory/, so an excluded
@@ -537,7 +539,7 @@ export async function scanMemorySource(source: string, options: ScanOptions = {}
     throw new MemorySourceError(`memory ingest reads only Claude Code's projects directory; ${memoryDir} leads outside it`);
   }
   try {
-    return [await readMemoryDir(memoryDir, excludedProjects)];
+    return [await readMemoryDir(memoryDir, excludedProjects, options.cwd)];
   } catch (error: unknown) {
     throw new MemorySourceError(`memory ingest source cannot be read: ${errorMessage(error)}`);
   }
