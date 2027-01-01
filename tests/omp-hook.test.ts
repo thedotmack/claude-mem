@@ -116,6 +116,7 @@ function registerHook(): Record<string, HookHandler> {
 }
 
 const ENV_KEYS = [
+  'CLAUDE_MEM_WORKER_URL', 'CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST',
   'CLAUDE_MEM_DATA_DIR', 'CLAUDE_MEM_WORKER_PORT', 'CLAUDE_MEM_WORKER_HOST',
   'CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES', 'CLAUDE_MEM_RULES_INJECT_MODE',
   'CLAUDE_MEM_RUNTIME', 'CLAUDE_MEM_LOCAL_API_TOKEN',
@@ -176,6 +177,47 @@ describe('OMP Claude Mem hook', () => {
     await drainMicrotasks();
 
     expect(requests[0]?.url.host).toBe('127.0.0.2:45678');
+  });
+
+  // CLAUDE_MEM_WORKER_URL overrides host and port for every client (docs/public/configuration.mdx).
+  it.each([
+    ['https://worker.example.com/', 'worker.example.com', '', 'https://worker.example.com', null],
+    ['https://worker.example.com', 'worker.example.com', 'worker.example.com', 'https://worker.example.com', 'omp-secret'],
+    ['https://other.example.com', 'worker.example.com', 'worker.example.com', 'https://other.example.com', null],
+    ['http://127.0.0.1:45678', '127.0.0.1', '', 'http://127.0.0.1:45678', 'omp-secret'],
+    // An SSH forward to another machine's worker.
+    ['http://127.0.0.1:45999', '127.0.0.1', '', 'http://127.0.0.1:45999', null],
+  ])('sends everything to CLAUDE_MEM_WORKER_URL %s (host %s, token host %s)', async (workerUrl, host, tokenHost, origin, token) => {
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+      CLAUDE_MEM_WORKER_URL: workerUrl, CLAUDE_MEM_WORKER_PORT: '45678', CLAUDE_MEM_WORKER_HOST: host,
+      CLAUDE_MEM_LOCAL_API_TOKEN: 'omp-secret', CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: tokenHost,
+    }));
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'p' }, { cwd: '/tmp/omp-url' });
+    await drainMicrotasks();
+
+    expect(requests.map(request => request.path)).toContain('/api/sessions/init');
+    for (const request of requests) {
+      expect(request.url.origin).toBe(origin);
+      expect(request.headers.get('x-claude-mem-token')).toBe(token);
+    }
+  });
+
+  it('never falls back to host and port, or to plain http elsewhere, for an unusable CLAUDE_MEM_WORKER_URL', async () => {
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_URL: 'http://worker.example.com' }));
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'p' }, { cwd: '/tmp/omp-url' });
+    await drainMicrotasks();
+
+    for (const request of requests) expect(request.url.protocol).toBe('invalid:');
   });
 
   // Local API token mode (#5141): the worker refuses a request without the token.

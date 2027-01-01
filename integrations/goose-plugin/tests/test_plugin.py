@@ -508,6 +508,24 @@ class TestHookBridgeWorkerForwarding(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(RecordingHandler.requests, [])
 
+    def test_worker_url_saved_in_settings_is_used(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "settings.json").write_text(
+                json.dumps({"CLAUDE_MEM_WORKER_URL": self.worker_url, "CLAUDE_MEM_WORKER_PORT": "9"}),
+                encoding="utf-8",
+            )
+            self._run_hook(
+                "UserPromptSubmit",
+                {
+                    "event": "UserPromptSubmit",
+                    "session_id": "goose-session-url",
+                    "working_dir": "/work/repo-alpha",
+                    "message": "use the saved worker",
+                },
+                extra_env={"CLAUDE_MEM_DATA_DIR": tmp, "CLAUDE_MEM_WORKER_URL": ""},
+            )
+        self.assertEqual([item["path"] for item in RecordingHandler.requests], ["/api/sessions/init"])
+
     def test_local_api_token_is_sent_only_to_this_worker(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp)

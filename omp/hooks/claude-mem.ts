@@ -228,6 +228,22 @@ function defaultWorkerPort(): number {
   return 37700 + (createHash("sha256").update(folder, "utf8").digest().readUInt32BE(0) % 100);
 }
 
+const LOOPBACK_HOSTNAME_RE = /^(?:(?:[\w-]+\.)*localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
+
+/**
+ * CLAUDE_MEM_WORKER_URL, which overrides host and port, with the rules of normalizeWorkerBaseUrl
+ * (src/shared/worker-url.ts): https, or http on loopback. "" when unset. As there, an unusable
+ * value never falls back to host and port: the URL returned for it refuses every request.
+ */
+function explicitWorkerUrl(settings: Record<string, unknown>): string {
+  const value = setting(settings, "CLAUDE_MEM_WORKER_URL", "").trim();
+  if (!value) return "";
+  const url = URL.canParse(value) ? new URL(value) : null;
+  const usable = url !== null && !url.username && !url.password && !/[?#]/.test(url.href)
+    && (url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTNAME_RE.test(url.hostname)));
+  return usable ? url.toString().replace(/\/+$/, "") : "invalid:";
+}
+
 function resolveWorkerBase(settings: Record<string, unknown>): string {
   const defaultPort = String(defaultWorkerPort());
   const port = setting(settings, "CLAUDE_MEM_WORKER_PORT", defaultPort);
@@ -240,14 +256,24 @@ function resolveWorkerBase(settings: Record<string, unknown>): string {
 
 /**
  * The local API token, from settings.json alone as the worker reads it: the file in the data
- * directory, which the home settings may point elsewhere. Empty unless the worker is on
- * loopback, so no other machine is sent it.
+ * directory, which the home settings may point elsewhere. Empty unless the worker is this
+ * machine's own, or the https host the user named for it (localApiTokenHeadersFor in
+ * src/shared/local-api-token.ts), so no other machine is sent it.
  */
 function resolveWorkerToken(settings: Record<string, unknown>, baseUrl: string): string {
-  if (!/^http:\/\/((?:[\w-]+\.)*localhost|127(?:\.\d{1,3}){3}|\[::1\]):\d+$/i.test(baseUrl)) return "";
+  if (!URL.canParse(baseUrl)) return "";
+  const url = new URL(baseUrl);
+  const local = LOOPBACK_HOSTNAME_RE.test(url.hostname);
+  // Another loopback address may be an SSH forward to another machine's worker.
+  if (local ? baseUrl !== resolveWorkerBase(settings) : url.protocol !== "https:") return "";
   const redirected = process.env.CLAUDE_MEM_DATA_DIR ? undefined : settings.CLAUDE_MEM_DATA_DIR;
   const saved = typeof redirected === "string" && redirected
     ? readClaudeMemSettings(claudeMemDataDir(redirected)) : settings;
+  if (!local) {
+    const named = saved.CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST;
+    if (typeof named !== "string" || !named.trim() || named.trim() !== setting(settings, "CLAUDE_MEM_WORKER_HOST", "").trim()
+      || named.trim().toLowerCase() !== url.hostname) return "";
+  }
   const token = saved.CLAUDE_MEM_LOCAL_API_TOKEN;
   return typeof token === "string" ? token.trim() : "";
 }
@@ -274,7 +300,7 @@ function resolveRuntime(): RuntimeTarget {
       };
     }
   }
-  const baseUrl = resolveWorkerBase(settings);
+  const baseUrl = explicitWorkerUrl(settings) || resolveWorkerBase(settings);
   return { mode: "worker", baseUrl, token: resolveWorkerToken(settings, baseUrl) };
 }
 

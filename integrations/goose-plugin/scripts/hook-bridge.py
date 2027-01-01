@@ -182,7 +182,7 @@ def local_worker_origin() -> str:
 
 
 def worker_base_url() -> str:
-    explicit = os.environ.get("CLAUDE_MEM_WORKER_URL", "").strip()
+    explicit = os.environ.get("CLAUDE_MEM_WORKER_URL", "").strip() or settings_text(read_settings(), "CLAUDE_MEM_WORKER_URL")
     if explicit:
         return explicit.rstrip("/")
     return local_worker_origin()

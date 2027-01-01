@@ -283,18 +283,51 @@ def default_worker_port(data_directory: Optional[str] = None) -> str:
     return str(37700 + offset)
 
 
-def worker_token(settings: Dict[str, Any], host: str, environ: Optional[Dict[str, str]] = None) -> str:
+def is_loopback(host: str) -> bool:
+    name = host.strip("[]").lower()
+    return (name in ("localhost", "::1") or name.endswith(".localhost")
+            or re.fullmatch(r"127(?:\.\d{1,3}){3}", name) is not None)
+
+
+def explicit_worker_url(value: str) -> str:
+    """CLAUDE_MEM_WORKER_URL, which overrides host and port, with the rules of
+    src/shared/worker-url.ts: https, or http on loopback. As there, an unusable
+    value never falls back to host and port: the URL returned for it refuses
+    every request."""
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        url = urllib.parse.urlsplit(value)
+        usable = (bool(url.hostname) and "@" not in url.netloc and "?" not in value and "#" not in value
+                  and (url.scheme == "https" or (url.scheme == "http" and is_loopback(url.hostname or ""))))
+    except ValueError:
+        usable = False
+    return value.rstrip("/") if usable else "invalid:"
+
+
+def worker_token(settings: Dict[str, Any], worker_base: str, local_base: str,
+                 environ: Optional[Dict[str, str]] = None) -> str:
     """The local API token, from settings.json alone as the worker reads it: the
     file in the data directory, which the home settings may point elsewhere.
-    Empty unless the worker is on loopback, so no other machine is sent it."""
-    name = host.strip("[]").lower()
-    if not (name in ("localhost", "::1") or name.endswith(".localhost")
-            or re.fullmatch(r"127(?:\.\d{1,3}){3}", name)):
+    Empty unless the worker is this machine's own, or the https host the user
+    named for it (src/shared/local-api-token.ts), so no other machine is sent it."""
+    url = urllib.parse.urlsplit(worker_base)
+    host = url.hostname or ""
+    local = is_loopback(host)
+    # Another loopback address may be an SSH forward to another machine's worker.
+    if worker_base != local_base if local else url.scheme != "https":
         return ""
     env = os.environ if environ is None else environ
+    configured_host = setting(settings, "CLAUDE_MEM_WORKER_HOST", "", environ).strip()
     redirected = settings.get("CLAUDE_MEM_DATA_DIR")
     if not env.get("CLAUDE_MEM_DATA_DIR") and isinstance(redirected, str) and redirected:
         settings = load_settings({"CLAUDE_MEM_DATA_DIR": redirected})
+    if not local:
+        named = settings.get("CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST")
+        named = named.strip() if isinstance(named, str) else ""
+        if not named or named != configured_host or named.lower() != host:
+            return ""
     token = settings.get("CLAUDE_MEM_LOCAL_API_TOKEN")
     return token.strip() if isinstance(token, str) else ""
 
@@ -332,10 +365,11 @@ class Config:
         host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
         if ":" in host and not host.startswith("["):
             host = "[" + host + "]"
-        worker_base = "http://" + host + ":" + port
+        local_base = "http://" + host + ":" + port
+        worker_base = explicit_worker_url(setting(settings, "CLAUDE_MEM_WORKER_URL", "", environ)) or local_base
         excluded = setting(settings, "CLAUDE_MEM_EXCLUDED_PROJECTS", "", environ)
         runtime = setting(settings, "CLAUDE_MEM_RUNTIME", "worker", environ).lower()
-        token = worker_token(settings, host, environ)
+        token = worker_token(settings, worker_base, local_base, environ)
         if runtime not in ("server", "server-beta"):
             return cls(worker_base, excluded_projects=excluded, token=token)
 
