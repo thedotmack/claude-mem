@@ -99,6 +99,7 @@ const SAMPLES: Record<string, Sample[]> = {
   nuget_key: [{ text: 'oy' + '2' + rep('n', 43) }],
   rubygems_key: [{ text: 'rubygems_' + rep('c', 48) }],
   frameio_token: [{ text: 'fio' + '-u-' + rep('f', 64) }],
+  openshift_token: [{ text: 'sha' + '256~' + rep('o', 43) }],
   databricks_token: [{ text: 'dapi' + rep('b', 32) }],
   clojars_token: [{ text: 'CLOJ' + 'ARS_' + rep('c', 60) }],
   private_key_base64: [{ text: 'LS0tLS1CRUdJTi' + 'BSU0EgUFJJVkFURSBL' + rep('k', 80) }],

@@ -383,6 +383,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)oy2[a-z0-9]{43}(?!\w)/g, // NuGet API keys
   /(?<=\\[nrt]|\b)fio-u-[A-Za-z0-9_=-]{64}(?![\w=-])/g, // Frame.io API tokens
   /(?<=\\[nrt]|\b)dapi[a-f0-9]{32}(?:-\d)?(?!\w)/g,                             // Databricks personal access tokens
+  /(?<=\\[nrt]|\b)sha256~[A-Za-z0-9_-]{43}(?![\w-])/g, // OpenShift access tokens
   /(?<=\\[nrt]|\b)CLOJARS_[A-Za-z0-9]{60}(?!\w)/g, // Clojars deploy tokens
   /(?<=\\[nrt]|\b)(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g,        // HashiCorp Vault service/batch tokens
   /(?<=\\[nrt]|\b)LS0tLS1CRUdJTi(?:BQUklWQVRFIEtF|BSU0EgUFJJVkFURSBL|BFQyBQUklWQVRFIEtF|BPUEVOU1NIIFBSSVZBVEUgS0VZ|BFTkNSWVBURUQgUFJJVkFURSBL)[A-Za-z0-9+\/]{40,}={0,2}/g, // base64-encoded PEM private keys (kubeconfig, Kubernetes Secrets)
