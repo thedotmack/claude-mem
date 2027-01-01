@@ -225,6 +225,21 @@ describe('mutating shell events', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
   });
 
+  it.each([
+    'curl -XPOST https://example.com', 'curl -sXDELETE https://example.com/items/1', 'curl --request=PUT https://example.com',
+    `curl --json '{"a":1}' https://example.com`, 'curl -sSLo tool.tgz https://example.com/a', 'curl -fsSLO https://example.com/a',
+    'curl -d@body.json https://example.com', 'curl -H "Accept: */*" -sX PATCH https://example.com',
+  ])('protects %s, with its options joined', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'curl -sXGET https://example.com', 'curl -sSL https://example.com', 'curl -Hdo:Xo https://example.com', 'curl -u dO:x https://example.com',
+    'curl -so /dev/null -w "%{http_code}" https://example.com',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+
   it('protects argv array commands (e.g. Codex shell tool)', () => {
     expect(isProtectedMutatingShellCommand('execute_pwsh', { command: 'Remove-Item old.txt' })).toBe(true);
     expect(isProtectedMutatingShellCommand('shell', { command: ['bash', '-lc', 'git add .'] })).toBe(true);
