@@ -18,7 +18,7 @@ import { DATA_DIR } from '../../shared/paths.js';
 import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { commandInvocation, lookupWindowsCommand, type CommandInvocation } from '../../shared/spawn.js';
 import type { PhotonModule } from '../../integrations/imessage-observer/photon-source.js';
-import { emitter, workerStatus } from './imessage-output.js';
+import { emitter, readSavedJson, workerStatus } from './imessage-output.js';
 import { recordMessageWindow, recordMessages, recordMessagesChecked } from './imessage-telemetry.js';
 import { PHOTON_CLI, signInWithPhoton } from '../../integrations/imessage-observer/photon-signup.js';
 
@@ -79,7 +79,7 @@ export function envCredentials(env: NodeJS.ProcessEnv = process.env): {
 }
 
 export function readConfig(): ImessageConfig {
-  const saved = readJson<ImessageConfig>(configPath(), {});
+  const saved = readSavedJson<ImessageConfig>(configPath(), {});
   const env = envCredentials();
   if (env.project) return { ...saved, ...env.project, address: undefined, token: undefined };
   if (env.line) return { ...saved, ...env.line, projectId: undefined, projectSecret: undefined };
@@ -170,7 +170,7 @@ async function setup(args: string[]): Promise<number> {
     strict: true,
   });
   // Saved settings with the documented environment variables on top.
-  const saved = readJson<ImessageConfig>(configPath(), {});
+  const saved = readSavedJson<ImessageConfig>(configPath(), {});
   const current = readConfig();
   const next: ImessageConfig = { ...saved, lineNumbers: undefined };
   const env = envCredentials();
@@ -399,7 +399,7 @@ export async function runPhotonAppCommand(action: string | undefined, args: stri
     const { PhotonCloudLines } = await import('../../integrations/imessage-observer/photon-cloud.js');
     const lines = await new PhotonCloudLines(credentials).lines();
     if (!lines.length) throw new Error('Add a dedicated iMessage line to this Photon project first.');
-    const previous = readJson<ImessageConfig>(configPath(), {});
+    const previous = readSavedJson<ImessageConfig>(configPath(), {});
     writePrivate(configPath(), {
       ...previous, ...credentials, address: undefined, token: undefined, tls: undefined,
       lineNumbers: lines.map(line => line.phone),

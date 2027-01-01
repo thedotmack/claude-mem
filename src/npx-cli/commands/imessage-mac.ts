@@ -19,7 +19,7 @@ import { chmodSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { DATA_DIR } from '../../shared/paths.js';
 import { readJsonFileWithBom } from '../../shared/atomic-json.js';
-import { emitter, workerStatus } from './imessage-output.js';
+import { emitter, readSavedJson, workerStatus } from './imessage-output.js';
 import { recordMessageWindow, recordMessages, recordMessagesChecked, selectionProperties } from './imessage-telemetry.js';
 
 const USAGE = `Usage:
@@ -315,7 +315,7 @@ async function contacts(args: string[]): Promise<number> {
     return 1;
   }
   const next = new Map<string, string>(Object.entries(
-    values.replace ? {} : readJson<Record<string, string>>(contactsPath(), {}),
+    values.replace ? {} : readSavedJson<Record<string, string>>(contactsPath(), {}),
   ));
   for (const [address, name] of Object.entries(input as Record<string, unknown>)) {
     if (typeof name !== 'string' || !name.trim() || !address.trim() || address.length > 320) continue;

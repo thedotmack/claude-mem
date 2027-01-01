@@ -1,3 +1,15 @@
+import { readJsonFileWithBom } from '../../shared/atomic-json.js';
+
+/** A file the person edits by hand and we write back: only a missing one is empty. */
+export function readSavedJson<T>(path: string, fallback: T): T {
+  try {
+    return readJsonFileWithBom<T>(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return fallback;
+    throw new Error(`${path} could not be read (${error instanceof Error ? error.message : String(error)}). Nothing was changed. Fix the file, then try again.`);
+  }
+}
+
 /** Prints one JSON line (for the app) or a plain line (for a person). */
 export function emitter(json: boolean) {
   return {
