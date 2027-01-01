@@ -449,6 +449,16 @@ def text_of(value: Any) -> str:
         return str(value)
 
 
+def is_failed_result(value: Any) -> bool:
+    """Hermes tools report a failure as JSON text with a non-empty `error`."""
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return False
+    return isinstance(value, dict) and bool(value.get("error"))
+
+
 def server_query(prompt: str, max_terms: int = 12) -> str:
     """The hosted server ANDs every word of a query, so a whole prompt would
     match almost nothing: keep its distinct longer words, joined with "or".
@@ -577,7 +587,11 @@ class ClaudeMemClient:
             # The host may reuse its dictionaries as soon as this hook returns.
             # Strip before capping, and retain our own snapshot for the sender.
             tool_input = strip_tags(tool_input)
+            failed = is_failed_result(tool_response)
             tool_response = strip_tags(text_of(tool_response))[:MAX_TOOL_RESPONSE]
+            if failed:
+                # The mark the worker knows: a failed edit changed no file.
+                tool_response = {"is_error": True, "error": tool_response}
         except Exception:  # noqa: BLE001 - malformed capture must not break the host
             return
         self._enqueue(lambda: self._record_tool(
@@ -658,7 +672,7 @@ class ClaudeMemClient:
         self._turn_recorded = True
 
     def _record_tool(self, session: Session, cwd: str, tool_name: str, tool_input: Any,
-                     tool_response: str, tool_use_id: str) -> None:
+                     tool_response: Any, tool_use_id: str) -> None:
         # A tool call belongs to the prompt before it: when the worker did not
         # record that prompt, the call is dropped rather than filed without one.
         if session.excluded or self._excluded(cwd) or not self._turn_recorded:

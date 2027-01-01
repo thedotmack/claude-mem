@@ -208,6 +208,19 @@ class ProviderTest(unittest.TestCase):
         self.drain()
         self.assertEqual(len(self.fake.requests[1]["body"]["tool_response"]), 1000)
 
+    def test_a_failed_tool_call_is_marked(self):
+        self.provider.on_turn_start(1, "fix the typo")
+        patch = {"mode": "replace", "path": "a.py", "old_string": "x", "new_string": "y"}
+        failure = json.dumps({"success": False, "error": "Could not find old_string " + "x" * 2000})
+        self.provider.record_tool_call("patch", patch, failure, "sess-1")
+        self.provider.record_tool_call("patch", patch, json.dumps({"success": True, "diff": "-x\n+y"}), "sess-1")
+        self.provider.record_tool_call("terminal", {"command": "ls"}, json.dumps({"output": "a", "exit_code": 0, "error": None}), "sess-1")
+        self.drain()
+        responses = [request["body"]["tool_response"] for request in self.fake.requests[1:]]
+        self.assertEqual(responses[0], {"is_error": True, "error": failure[:1000]})
+        self.assertEqual(responses[1], '{"success": true, "diff": "-x\\n+y"}')
+        self.assertIsInstance(responses[2], str)
+
     def test_queued_tool_capture_snapshots_mutable_native_payloads(self):
         self.provider.on_turn_start(1, "inspect the file")
         self.drain()
