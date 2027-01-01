@@ -50,7 +50,9 @@ entry, update its Node path before reinstalling.
 
 ### Step 2. Configure an AI provider
 
-Claude-mem needs an AI provider to extract observations from your sessions. Choose one:
+Claude-mem needs an AI provider to extract observations from your sessions. Choose one.
+Step 1 already saved `~/.claude-mem/settings.json`, including any Cloud Sync connection,
+so add or change only the keys shown and keep the rest of the file.
 
 <Tabs>
   <Tab title="Gemini API">
@@ -59,14 +61,11 @@ Claude-mem needs an AI provider to extract observations from your sessions. Choo
     1. Create an API key in [Google AI Studio](https://aistudio.google.com/apikey)
     2. Add it to your settings:
 
-    ```bash
-    mkdir -p ~/.claude-mem
-    cat > ~/.claude-mem/settings.json << 'EOF'
+    ```json
     {
       "CLAUDE_MEM_PROVIDER": "gemini",
       "CLAUDE_MEM_GEMINI_API_KEY": "YOUR_API_KEY"
     }
-    EOF
     ```
 
     <Tip>
@@ -76,13 +75,10 @@ Claude-mem needs an AI provider to extract observations from your sessions. Choo
   <Tab title="Claude SDK">
     If you have a Claude API key:
 
-    ```bash
-    mkdir -p ~/.claude-mem
-    cat > ~/.claude-mem/settings.json << 'EOF'
+    ```json
     {
       "CLAUDE_MEM_PROVIDER": "claude"
     }
-    EOF
     ```
 
     Set your API key via environment variable:
@@ -93,15 +89,15 @@ Claude-mem needs an AI provider to extract observations from your sessions. Choo
   <Tab title="OpenRouter">
     For access to 100+ models:
 
-    ```bash
-    mkdir -p ~/.claude-mem
-    cat > ~/.claude-mem/settings.json << 'EOF'
+    ```json
     {
       "CLAUDE_MEM_PROVIDER": "openrouter",
       "CLAUDE_MEM_OPENROUTER_API_KEY": "YOUR_KEY"
     }
-    EOF
     ```
+
+    If you signed in to CMEM Pro during install, also set `CLAUDE_MEM_OPENROUTER_BASE_URL`
+    to `""` and delete `CLAUDE_MEM_OPENROUTER_MODEL`, so your key goes to OpenRouter.
   </Tab>
 </Tabs>
 
