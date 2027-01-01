@@ -26,6 +26,27 @@ test('a Ruby constant assigned a class with a block owns the methods in it', () 
   expect(unfoldSymbol(source, 'user.rb', 'User#message')).toContain('"user"');
 }, 120000);
 
+test('a constant assigned a class without a block is listed too', () => {
+  const source = [
+    'module Billing',
+    '  # The card was declined.',
+    '  CardDeclined = Class.new(StandardError)',
+    '  Price = Struct.new(:amount, :currency, keyword_init: true)',
+    '  Point = Data.define(:x, :y)',
+    '  CLIENT = Client.new(1)',
+    '  def self.charge; end',
+    'end',
+  ].join('\n');
+  const [billing] = parseFile(source, 'billing.rb').symbols;
+  expect(billing.children?.map(symbol => [symbol.kind, symbol.name, symbol.signature])).toEqual([
+    ['class', 'CardDeclined', 'CardDeclined = Class.new(StandardError)'],
+    ['class', 'Price', 'Price = Struct.new(:amount, :currency, keyword_init: true)'],
+    ['class', 'Point', 'Point = Data.define(:x, :y)'],
+    ['method', 'self.charge', 'def self.charge'],
+  ]);
+  expect(unfoldSymbol(source, 'billing.rb', 'CardDeclined')).toContain('The card was declined.');
+}, 120000);
+
 test('scoped constants and calls without arguments work the same way', () => {
   const source = 'class User\n  Missing = ::Class.new(StandardError) { def message; "missing"; end }\n  User::Helpers = Module.new do\n    def help; end\n  end\n  def message; "user"; end\nend\n';
   const [user] = parseFile(source, 'scoped.rb').symbols;
