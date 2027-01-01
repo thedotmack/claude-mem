@@ -80,6 +80,8 @@ export interface SpooledSummarizePayload {
   contentSessionId: string;
   platformSource: string;
   lastAssistantMessage: string;
+  /** See SummarizePayload.fromSessionEnd. */
+  fromSessionEnd?: boolean;
   observedModel?: string;
   observedBilling?: string;
   cwd?: string;

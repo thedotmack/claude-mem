@@ -32,6 +32,8 @@ export interface ActiveSession {
   abortController: AbortController;
   generatorPromise: Promise<void> | null;
   lastPromptNumber: number;
+  /** The reply the newest summary request was for; see SessionManager.isLastSummarized. */
+  lastSummarized?: { promptNumber: number; reply: string };
   startTime: number;
   cumulativeInputTokens: number;   
   cumulativeOutputTokens: number;  

@@ -1134,6 +1134,8 @@ export interface SummarizePayload {
   /** Already normalized (normalizePlatformSource). */
   platformSource: string;
   lastAssistantMessage?: string;
+  /** SessionEnd reports the last reply of `claude -p` in case the Stop hook was cut off; skipped when Stop did report it. */
+  fromSessionEnd?: boolean;
   agentId?: string;
   observedModel?: string;
   observedBilling?: string;
@@ -1231,6 +1233,9 @@ export async function ingestSummarize(
   const cleanedLastAssistantMessage = payload.lastAssistantMessage
     ? stripMemoryTags(String(payload.lastAssistantMessage))
     : payload.lastAssistantMessage;
+  if (payload.fromSessionEnd && sessionManager.isLastSummarized(sessionDbId, promptNumber, cleanedLastAssistantMessage)) {
+    return { status: 'skipped', reason: 'already_summarized' };
+  }
   // Layer 3: the reply is kept as evidence even when the summary below is
   // skipped for age. A transcript is stored words, not a model call.
   keepTurnTranscript(store.db, settings, {

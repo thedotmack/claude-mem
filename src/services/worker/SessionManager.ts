@@ -846,6 +846,12 @@ export class SessionManager {
     return messageId;
   }
 
+  /** Whether the session's newest summary request was for this turn's reply. The transcript and the Stop hook space a reply differently. */
+  isLastSummarized(sessionDbId: number, promptNumber: number, reply = ''): boolean {
+    const last = this.sessions.get(sessionDbId)?.lastSummarized;
+    return last?.promptNumber === promptNumber && last.reply.replace(/\s+/g, '') === reply.replace(/\s+/g, '');
+  }
+
   /** Synchronous on purpose — see queueObservation. */
   queueSummarize(
     sessionDbId: number,
@@ -889,6 +895,7 @@ export class SessionManager {
         sessionId: sessionDbId
       });
     } else {
+      session.lastSummarized = { promptNumber: promptNumber ?? session.lastPromptNumber, reply: lastAssistantMessage ?? '' };
       logger.info('QUEUE', `ENQUEUED | sessionDbId=${sessionDbId} | messageId=${messageId} | type=summarize | depth=${queueDepth}`, {
         sessionId: sessionDbId
       });

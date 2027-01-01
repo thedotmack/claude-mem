@@ -982,6 +982,7 @@ export class SessionRoutes extends BaseRouteHandler {
       contentSessionId,
       platformSource: this.getPlatformSourceFromRequest(req),
       lastAssistantMessage: last_assistant_message,
+      fromSessionEnd: req.body.fromSessionEnd === true,
       // The optional evidence cannot make an otherwise valid summary fail.
       transcriptTurn: req.body.transcriptTurn && req.socket && isTrustedMediaRead(req)
         ? transcriptTurnSchema.safeParse(req.body.transcriptTurn).data : undefined,
