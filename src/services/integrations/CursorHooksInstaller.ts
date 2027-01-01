@@ -50,7 +50,8 @@ export async function updateCursorContextForProject(projectName: string): Promis
   const registry = readCursorRegistry();
   const entry = registry[projectName];
 
-  if (!entry) return; 
+  // Writing the rule would bring a deleted or moved checkout's folder back.
+  if (!entry || !existsSync(entry.workspacePath)) return;
 
   try {
     const written = await publishContextRefresh(
