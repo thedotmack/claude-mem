@@ -64,6 +64,11 @@ function formatFields(fields: WorkStateFields, omittedKeys: string[], leading: s
   ].join(', ');
 }
 
+/** Keeps a value's later lines inside its own list item. */
+function indentLaterLines(line: string, indent: string): string {
+  return line.replace(/\r\n?|\n/g, `\n${indent}`);
+}
+
 function updatedAgo(epoch: number, nowEpoch: WorkStateClock): string {
   const duration = nowEpoch === 'placeholders' ? relativeTimePlaceholder(epoch) : describeDuration(nowEpoch - epoch);
   return `updated ${duration} ago`;
@@ -86,7 +91,7 @@ export function renderWorkStateList(
     .map(([taskName, task]) => {
       const status = task.fields.status === undefined || task.fields.status === null ? '' : `[${String(task.fields.status)}] `;
       const details = formatFields(task.fields, ['task', 'status'], showTaskIds ? [`id=${task.id}`] : []);
-      return `  - ${status}${taskName}${details ? ` (${details})` : ''}, ${updatedAgo(task.updatedAtEpoch, nowEpoch)}`;
+      return indentLaterLines(`  - ${status}${taskName}${details ? ` (${details})` : ''}, ${updatedAgo(task.updatedAtEpoch, nowEpoch)}`, '    ');
     });
 
   const stateFields = formatFields(folded.state, ['task']);
@@ -96,7 +101,7 @@ export function renderWorkStateList(
   // A shown state line always has a state entry behind it; the fallback only satisfies the type.
   const stateUpdatedAtEpoch = folded.stateUpdatedAtEpoch ?? (nowEpoch === 'placeholders' ? 0 : nowEpoch);
   const header = showState
-    ? `- ${listName}: ${stateFields}, ${updatedAgo(stateUpdatedAtEpoch, nowEpoch)}`
+    ? indentLaterLines(`- ${listName}: ${stateFields}, ${updatedAgo(stateUpdatedAtEpoch, nowEpoch)}`, '  ')
     : `- ${listName}`;
   return [header, ...taskLines];
 }
