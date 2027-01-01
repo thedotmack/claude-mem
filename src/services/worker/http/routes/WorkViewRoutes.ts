@@ -57,6 +57,7 @@ export { isReportedReadyForCheck } from '../../../work-view/review-readiness.js'
 import { configuredFocusJudge } from '../../../work-view/focus-judge.mjs';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
+import { asMs } from '../../../telemetry/common.js';
 import { ownMemorySynced } from '../../../sync/own-memory-synced.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { validateBody } from '../middleware/validateBody.js';
@@ -1457,7 +1458,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       }
       const database = existsSync(this.databasePath) ? new Database(this.databasePath, { readonly: true, create: false }) : null;
       try {
-        const lastPrompt = database?.prepare(`SELECT MAX(up.created_at_epoch) AS at FROM user_prompts up JOIN sdk_sessions s ON s.id = up.session_db_id
+        const lastPrompt = database?.prepare(`SELECT MAX(${asMs('up.created_at_epoch')}) AS at FROM user_prompts up JOIN sdk_sessions s ON s.id = up.session_db_id
           WHERE s.platform_source = ? AND s.content_session_id = ?`);
         work = groupIds.map((groupId) => {
           const group = ledger.groups.groups[groupId];
