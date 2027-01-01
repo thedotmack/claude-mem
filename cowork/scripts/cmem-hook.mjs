@@ -320,7 +320,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)phx_[A-Za-z0-9_]{43,48}(?!\w)/g,                                    // PostHog personal API keys
   /(?<=(?:aws_session_token|SessionToken)(?:\\{0,3}["'])?(?:\s{0,8}[=:,]\s{0,8}|(?:[ \t]|\\{1,3}t){1,8})(?:\\{0,3}["'])?)[A-Za-z0-9/+=]{100,}(?![A-Za-z0-9/+=_-]|[.][A-Za-z0-9])/gi, // AWS session tokens
   /(?<=(?:AccountKey|SharedAccessKey)(?:\\{0,3}["'])?\s{0,8}[=:]\s{0,8}(?:\\{0,3}["'])?)(?:[A-Za-z0-9+/]{86}==|[A-Za-z0-9+/]{43}=)(?![A-Za-z0-9+/=])/gi, // keys in Azure connection strings
-  /(?<=(?:[?&;]|\\{1,3}u0026|[ \"']|^)sig=)(?:[A-Za-z0-9+/]|%2[BbFf]){43}(?:=|%3[Dd])/g, // signatures in Azure SAS URLs
+  /(?<=(?:[?&;]|\\{1,3}u0026|[ \"']|^)sig=)(?:[A-Za-z0-9+/]|%2[BbFf]){43}(?:=|%3[Dd])|(?<=(?:[?&]|\\{1,3}u0026|&amp;)sv=1\.0(?:&|\\{1,3}u0026|&amp;)sig=)[A-Za-z0-9_-]{43}(?![\w-])/g, // signatures in Azure SAS URLs
   /(?<=\\[nrt]|\b)rdme_[a-z0-9]{70}(?!\w)/g, // ReadMe API keys
   /(?<=\\[nrt]|\b)(?:AIza[0-9A-Za-z_-]{35}\b|AQ\.Ab[0-9A-Za-z_-]{40,})/g,                                    // Google API keys
   /(?<=\\[nrt]|\b)pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63}(?!\w)/g,                // Pinecone API keys

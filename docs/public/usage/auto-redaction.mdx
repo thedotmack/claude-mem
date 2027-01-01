@@ -47,7 +47,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `posthog_key` | `phx_…` PostHog personal API keys (43-48 trailing chars). Public `phc_…` project keys are kept |
 | `aws_session_token` | 100+ char base64 anchored to `AWS_SESSION_TOKEN=…`, `aws_session_token = …`, JSON `"SessionToken": "…"` or the argument after the key name (temporary STS/SSO credentials) |
 | `azure_connection_key` | The key in an Azure connection string: `AccountKey=…` (Storage, Cosmos DB) and `SharedAccessKey=…` (Service Bus, Event Hubs, IoT Hub) |
-| `azure_sas_signature` | The `sig=…` signature of an Azure shared access signature (SAS) URL. The rest of the URL is kept |
+| `azure_sas_signature` | The `sig=…` signature of an Azure shared access signature (SAS) URL, and of a Logic Apps or Power Automate trigger URL (Teams workflow webhooks). The rest of the URL is kept |
 | `readme_key` | `rdme_…` ReadMe API keys (70 lowercase alphanumerics) |
 | `github_pat` | `ghp_…`, `gho_…`, `ghu_…`, `ghs_…` (short and JWT form), `ghr_…`, `github_pat_…` |
 | `openai_key` | `sk-…` (≥20 chars) |
