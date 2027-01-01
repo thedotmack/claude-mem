@@ -426,6 +426,28 @@ it('returns the same local day as the viewer for each pair of search date aliase
   }
 });
 
+it('starts a timeline at the same local day a date search uses', async () => {
+  const previousTZ = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    seed('calendar', [
+      ['discovery', 'Evening before', Date.parse('2026-12-18T06:00:00.000Z')],
+      ['discovery', 'Morning', Date.parse('2026-12-18T17:00:00.000Z')],
+    ]);
+    const after = async (anchor: string, headers?: Record<string, string>) => {
+      const response = await fetch(`${url.replace(/\/api\/search$/, '/api/timeline')}?project=calendar&depth_before=0&depth_after=1&anchor=${anchor}`, { headers });
+      return (await response.json()).content[0].text as string;
+    };
+    expect(await after('2026-12-18')).toContain('Morning');
+    expect(await after('2026-12-18')).not.toContain('Evening before');
+    expect(await after('2026-12-18', { 'X-Forwarded-For': '192.0.2.1' })).toContain('Evening before');
+    expect(await after('2026-02-30')).toBe('Invalid timestamp: 2026-02-30');
+  } finally {
+    if (previousTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTZ;
+  }
+});
+
 it('returns everything in a month or year given as the search date', async () => {
   const previousTZ = process.env.TZ;
   process.env.TZ = 'Asia/Bangkok';

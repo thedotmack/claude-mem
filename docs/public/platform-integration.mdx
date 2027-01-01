@@ -478,7 +478,7 @@ GET /api/timeline?anchor=123&depth_before=10&depth_after=10&project=my-project
 ```
 
 <ParamField query="anchor" type="string" required>
-  Anchor point (observation ID, "S123" for session, or ISO timestamp)
+  Anchor point (observation ID, "S123" for session, ISO timestamp, or `YYYY-MM-DD` for the start of a day, with the same local or UTC days as `dateStart`)
 </ParamField>
 
 <ParamField query="depth_before" type="number" default={10}>
