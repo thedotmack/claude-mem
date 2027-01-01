@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
+import { TOP_OF_MIND_PROJECT } from '../../../src/services/work-view/top-of-mind-lists.mjs';
 
 // buildFTSMatchQuery joins every query token with AND (#4130), which keeps keyword queries precise. A
 // natural-language question almost never has every one of its words in one row, so that form matches nothing.
@@ -113,6 +114,27 @@ describe('FTS5 any-term fallback for queries no row fully matches', () => {
       return kind === 'observations' ? search.searchObservations(query, options) : search.searchSessions(query, options);
     };
     expect([...page(0), ...page(1)].map(row => row.memory_session_id)).toEqual(['tie-second-mem', 'tie-first-mem']);
+  });
+
+  it('does not take a word for common because searches for it found nothing', () => {
+    const titles = () => search.searchObservations('login outage dashboards', { project: 'proj' }).map(r => r.title).sort();
+    expect(titles()).toEqual(['Login token lifetime', 'Payment retry limit raised']);
+    // Top of mind stores one such observation for each memory search that found nothing.
+    const sdkId = store.createSDKSession('misses', TOP_OF_MIND_PROJECT, 'prompt');
+    store.ensureMemorySessionIdRegistered(sdkId, 'misses-mem');
+    for (let i = 0; i < 4; i++) {
+      store.storeObservation('misses-mem', TOP_OF_MIND_PROJECT, {
+        type: 'top_of_mind',
+        title: 'Top of mind: miss outage',
+        subtitle: null,
+        facts: [],
+        narrative: `A prompt asked for a job no how-to node covers: outage ${i}`,
+        concepts: [],
+        files_read: [],
+        files_modified: [],
+      }, 1);
+    }
+    expect(titles()).toEqual(['Login token lifetime', 'Payment retry limit raised']);
   });
 
   it('respects the project filter when widening', () => {
