@@ -567,15 +567,15 @@ ${C_NESTED_TYPEDEFS_QUERY}
 `,
 
   scss: `
-(rule_set (selectors) @name) @func
+(rule_set (selectors) @name (block) @signature_body) @func @native_signature
 (media_statement (block) @signature_body) @cls @native_signature @css_group
 (supports_statement (block) @signature_body) @cls @native_signature @css_group
 (at_rule (block) @signature_body) @cls @native_signature @css_group
 (keyframes_statement (keyframes_name) @name) @cls
 (import_statement) @imp
 [(use_statement) (forward_statement)] @imp
-(mixin_statement name: (identifier) @name) @mixin_def
-(function_statement name: (identifier) @name) @func
+(mixin_statement name: (identifier) @name (block) @signature_body) @mixin_def @native_signature
+(function_statement name: (identifier) @name (block) @signature_body) @func @native_signature
 (include_statement) @imp
 `,
 
