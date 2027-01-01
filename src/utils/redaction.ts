@@ -491,7 +491,7 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // tokens, so a refresh token in stored I/O re-mints access tokens until
   // revoked. The 35-character floor keeps the short `1//refresh` placeholder
   // in code samples from matching.
-  { name: 'google_refresh_token', regex: /\b1\/\/[A-Za-z0-9_.-]{35,}(?![\w.-])/g },
+  { name: 'google_refresh_token', regex: /(?<![A-Za-z0-9+/])\b1\/\/[A-Za-z0-9_.-]{35,}(?![\w+-])/g },
   // Google OAuth client secrets (`GOCSPX-` + 28 base64url chars), which
   // `client_secret_*.json` files, `.env` lines and token requests print.
   { name: 'google_oauth_secret', regex: /\bGOCSPX-[A-Za-z0-9_-]{28}(?![\w-])/g },

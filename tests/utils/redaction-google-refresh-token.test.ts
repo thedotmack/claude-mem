@@ -13,5 +13,6 @@ test('redacts raw Google OAuth refresh tokens', () => {
     '1//refresh', // the short placeholder in code samples
     'v1//2026/01/02', // not a token shape
     '1//' + 'a'.repeat(30), // below the floor
+    'iVBOR/1//' + 'aB3cD4eF5gH6'.repeat(4), // a run inside base64 text
   ]) expect(redact(text)).toBe(text);
 });
