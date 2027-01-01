@@ -2769,6 +2769,8 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     // and the distinct identities returned by outlines and search.
     ?? findSymbol(file.symbols, true, undefined, true) ?? findSymbol(file.symbols, false, undefined, true)
     ?? file.symbols.find(sym => file.language === "go" && sym.kind === "method" && sym.name.slice(sym.name.lastIndexOf(".") + 1) === symbolName)
+    // Lua lists `Account:deposit`, which is also asked for as `deposit` or `Account.deposit`.
+    ?? (file.language === "lua" ? file.symbols.find(sym => `.${sym.name.replaceAll(":", ".")}`.endsWith(`.${symbolName.replaceAll(":", ".")}`)) : undefined)
     ?? (skipInterfaces ? (skipInterfaces = false, findSymbol(file.symbols, false)) : null)
     // Rust, PHP, C++ and Ruby write `Store::fetch` for what the outline lists as `Store.fetch`.
     ?? (scopePath ? findSymbol(file.symbols, true, undefined, false, scopePath) ?? findSymbol(file.symbols, true, undefined, true, scopePath) : null)
