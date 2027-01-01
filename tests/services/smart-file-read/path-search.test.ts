@@ -121,6 +121,21 @@ test('keeps symbol files folded and lists other path hits on one line each', asy
   expect(output.match(/📁/g)).toHaveLength(1);
 }, 120000);
 
+test('says how many matches max_results left out', async () => {
+  const files = {
+    'billing/a.js': 'export function salutation() { return 1; }\n',
+    'billing/b.js': 'export function render() { return 2; }\n',
+    'billing/z.js': 'export function billingReport() { return 3; }\nexport function billingTotal() { return 4; }\n',
+  };
+  const cut = await searchFiles(files, 'billing', { maxResults: 1 });
+  expect(cut.matchingSymbols).toHaveLength(1);
+  expect(cut.matchingFiles).toHaveLength(1);
+  expect(formatSearchResults(cut, 'billing')).toMatch(/1 of 2 symbol matches; 1 matched file .*; 1 of 2 files matched by path only/);
+  const whole = await searchFiles(files, 'billing', { maxResults: 2 });
+  expect(whole.matchingSymbols).toHaveLength(2);
+  expect(formatSearchResults(whole, 'billing')).toMatch(/   2 symbol matches; 1 matched file .*; 2 files matched by path only/);
+}, 120000);
+
 test('a search path can be one file, and one that does not exist is an error', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'smart-search-target-'));
   try {

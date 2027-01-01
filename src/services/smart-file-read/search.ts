@@ -49,6 +49,9 @@ export interface SearchResult {
   foldedFiles: FoldedFile[];
   matchingSymbols: SymbolMatch[];
   matchingFiles: FileMatch[];
+  /** Matches before maxResults cut the two lists above. */
+  totalSymbolMatches: number;
+  totalFileMatches: number;
   totalFilesScanned: number;
   totalSymbolsFound: number;
   tokenEstimate: number;
@@ -378,7 +381,7 @@ export async function searchCodebase(
   const portableQueryPath = normalize(queryName.replaceAll("\\", "/"));
   const pathParts = queryParts.flatMap(part => part.split("\\")).filter(Boolean);
   const nameParts = pathParts.map(foldCase);
-  const matchingFiles: FileMatch[] = pathParts.length === 0 ? [] : [...parsedFiles.values()]
+  const pathMatches = pathParts.length === 0 ? [] : [...parsedFiles.values()]
     .filter(file => !relevantFiles.has(file.filePath) && pathParts.every(part => pathIncludes(file.filePath, part)))
     .map(file => {
       const path = foldCase(file.filePath);
@@ -388,7 +391,8 @@ export async function searchCodebase(
       const storedStem = basename(file.filePath, extname(file.filePath)).toLowerCase();
       return { file, exact, nameScore: Math.max(matchScore(stem, nameParts), matchScore(storedStem, pathParts)) };
     })
-    .sort((a, b) => b.exact - a.exact || b.nameScore - a.nameScore)
+    .sort((a, b) => b.exact - a.exact || b.nameScore - a.nameScore);
+  const matchingFiles: FileMatch[] = pathMatches
     .slice(0, maxResults)
     .map(({ file }) => ({
       filePath: file.filePath,
@@ -401,6 +405,8 @@ export async function searchCodebase(
     foldedFiles: trimmedFiles,
     matchingSymbols: trimmedSymbols,
     matchingFiles,
+    totalSymbolMatches: matchingSymbols.length,
+    totalFileMatches: pathMatches.length,
     totalFilesScanned: parsedFiles.size,
     totalSymbolsFound,
     tokenEstimate,
@@ -436,10 +442,11 @@ function countSymbols(file: FoldedFile): number {
 export function formatSearchResults(result: SearchResult, query: string): string {
   const parts: string[] = [];
   const count = (n: number, noun: string, pluralSuffix = "s") => `${n} ${noun}${n === 1 ? "" : pluralSuffix}`;
+  const shownOf = (shown: number, total: number) => (shown < total ? `${shown} of ` : "");
 
   parts.push(`🔍 Smart Search: "${query}"`);
   parts.push(`   Scanned ${result.totalFilesScanned} files, found ${result.totalSymbolsFound} symbols`);
-  parts.push(`   ${count(result.matchingSymbols.length, "symbol match", "es")}; ${count(result.foldedFiles.length, "matched file")} (~${result.tokenEstimate} tokens for folded view); ${count(result.matchingFiles.length, "file")} matched by path only`);
+  parts.push(`   ${shownOf(result.matchingSymbols.length, result.totalSymbolMatches)}${count(result.totalSymbolMatches, "symbol match", "es")}; ${count(result.foldedFiles.length, "matched file")} (~${result.tokenEstimate} tokens for folded view); ${shownOf(result.matchingFiles.length, result.totalFileMatches)}${count(result.totalFileMatches, "file")} matched by path only`);
   parts.push("");
 
   if (result.matchingSymbols.length === 0 && result.matchingFiles.length === 0) {
