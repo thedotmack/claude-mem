@@ -236,6 +236,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   azure_connection_key: (t) => PREFILTER_AZURE_KEY.test(t),
   azure_sas_signature: (t) => t.includes('sig='),
   readme_key: (t) => t.includes('rdme_'),
+  azure_client_secret: (t) => t.includes('Q~'),
   github_pat: (t) => t.includes('_') && PREFILTER_GITHUB_PAT.test(t),
   openai_key: (t) => t.includes('sk-'),
   resend_key: (t) => PREFILTER_RESEND.test(t),
@@ -393,6 +394,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // Gitleaks `readme-api-token` and TruffleHog's `readme` detector), which
   // README_API_KEY lines, `rdme … --key` and `curl -u <key>:` commands print.
   { name: 'readme_key', regex: /\brdme_[a-z0-9]{70}(?!\w)/g },
+  // Microsoft Entra ID (Azure AD) client secrets: three characters, a digit, `Q~`
+  // and 31-34 more, the format in Gitleaks, which AZURE_CLIENT_SECRET lines and
+  // `az ad sp create-for-rbac` print.
+  { name: 'azure_client_secret', regex: /(?:(?<=\\[nrt])|(?<![\w~.-]))[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.-]{31,34}(?![\w~.-])/g },
   // GitHub tokens. A GitHub App refresh token (`ghr_`) has 76 characters after
   // its prefix in GitHub's documentation, the others 36, so the length is a
   // minimum: with exactly 36 the longer token was stored verbatim.
