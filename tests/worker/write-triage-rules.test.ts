@@ -296,3 +296,21 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('GitLab and hub CLI writes', () => {
+  it.each([
+    'glab mr create', 'glab mr merge 12', 'glab issue close 4', 'glab issue create -t bug',
+    'glab repo create acme/web', 'glab release create v1', 'glab label create bug',
+    'glab pr merge 12', 'glab api -X POST projects', 'glab api --method=DELETE projects/1',
+    'hub pull-request -m "msg"', 'hub fork', 'hub push origin main', 'hub clone acme/web',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'glab mr list', 'glab mr view 12', 'glab issue list', 'glab ci status', 'glab api projects',
+    'glab api -X GET projects', 'glab repo view', 'hub ci-status', 'hub browse', 'hub status',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
