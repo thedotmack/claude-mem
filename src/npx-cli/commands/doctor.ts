@@ -44,6 +44,7 @@ import {
 } from '../../services/auto-update/auto-update-state.js';
 import { productionAutoUpdateSwitchReaders } from '../../services/auto-update/auto-update-switch-readers.js';
 import { clampRetryAt } from '../../services/auto-update/auto-update-retry.js';
+import { resolveRuntimeContext } from '../../services/hooks/runtime-selector.js';
 import { InvalidWorkerUrlError } from '../../shared/worker-url.js';
 import { InvalidWorkerPortError } from '../../shared/install-port.js';
 import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/dependency-health.js';
@@ -1673,6 +1674,9 @@ export async function runDoctorCommand(): Promise<void> {
   let searchChecks: CheckResult[] = [];
   let dependencyChecks: CheckResult[] = [];
   let claudeLastAnswered = false;
+  // In server runtime the hooks send everything to the server and `start` starts
+  // nothing, so a stopped worker is only a problem when the local mirror feeds it.
+  let workerNotUsed = false;
   try {
     const workerUrl = getWorkerBaseUrl({ readOnly: true });
     workerDetail = `no response at ${workerUrl} — start with \`npx claude-mem start\``;
@@ -1687,6 +1691,11 @@ export async function runDoctorCommand(): Promise<void> {
     dependencyChecks = doctorChecks.dependencies;
   } catch (error: unknown) {
     if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) workerDetail = error.message;
+    else if (doctorSettings.CLAUDE_MEM_LOCAL_MIRROR_ENABLED !== 'true' && resolveRuntimeContext(doctorSettings).runtime === 'server') {
+      workerNotUsed = true;
+      workerStatus = 'ok';
+      workerDetail = 'not running, and not needed: with CLAUDE_MEM_RUNTIME=server the hooks use the server';
+    }
     // otherwise leave as fail
   }
   checks.push({
@@ -1721,10 +1730,10 @@ export async function runDoctorCommand(): Promise<void> {
 
   // A worker that Claude last answered is signed in, whatever this terminal can see.
   const observerRunsOnClaude = (doctorSettings.CLAUDE_MEM_PROVIDER?.trim() || 'claude').toLowerCase() === 'claude';
-  const claudeObserverGap = observerRunsOnClaude && detectedClaudeCode && !claudeLastAnswered
+  const claudeObserverGap = !workerNotUsed && observerRunsOnClaude && detectedClaudeCode && !claudeLastAnswered
     ? await findClaudeObserverGap()
     : null;
-  checks.push(observerProviderCheck({
+  if (!workerNotUsed) checks.push(observerProviderCheck({
     provider: doctorSettings.CLAUDE_MEM_PROVIDER,
     claudeDetected: Boolean(detectedClaudeCode),
     claudeSignedOut: claudeObserverGap?.kind === 'signed-out' ? claudeObserverGap : undefined,

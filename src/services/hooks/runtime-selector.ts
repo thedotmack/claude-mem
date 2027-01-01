@@ -18,6 +18,7 @@
 // `CLAUDE_MEM_SERVER_BETA_*` keys when unset.
 
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
+import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../utils/logger.js';
 import { ServerClient, type ServerClientConfig } from './server-client.js';
 
@@ -36,8 +37,7 @@ export interface WorkerRuntimeContext {
 
 export type RuntimeContext = ServerRuntimeContext | WorkerRuntimeContext;
 
-export function selectRuntime(): SelectedRuntime {
-  const settings = loadFromFileOnce();
+export function selectRuntime(settings: SettingsDefaults = loadFromFileOnce()): SelectedRuntime {
   const raw = (settings.CLAUDE_MEM_RUNTIME ?? 'worker').trim().toLowerCase();
   // Accept both the canonical `'server'` (Phase 1a) and the legacy
   // `'server-beta'` literal for back-compat with installed settings.json.
@@ -45,8 +45,7 @@ export function selectRuntime(): SelectedRuntime {
   return 'worker';
 }
 
-export function buildServerContext(): ServerRuntimeContext | null {
-  const settings = loadFromFileOnce();
+export function buildServerContext(settings: SettingsDefaults = loadFromFileOnce()): ServerRuntimeContext | null {
   // Phase 1a: read new keys first, fall back to legacy `*_BETA_*` keys so
   // existing settings.json files keep resolving the server runtime.
   // Treat empty string the same as missing — `settings.json` populated from
@@ -97,11 +96,11 @@ export function buildServerContext(): ServerRuntimeContext | null {
   };
 }
 
-export function resolveRuntimeContext(): RuntimeContext {
-  if (selectRuntime() !== 'server') {
+export function resolveRuntimeContext(settings: SettingsDefaults = loadFromFileOnce()): RuntimeContext {
+  if (selectRuntime(settings) !== 'server') {
     return { runtime: 'worker' };
   }
-  const ctx = buildServerContext();
+  const ctx = buildServerContext(settings);
   if (!ctx) {
     return { runtime: 'worker' };
   }
