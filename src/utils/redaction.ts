@@ -1550,12 +1550,14 @@ function patternSecretSpans(text: string, detector: PatternSecretDetector, found
 
 /** A PEM private key's first and last lines (magpie's PRIVATE_KEY rule, split so its lazy body cannot rescan). */
 const PRIVATE_KEY_BEGIN_LINE = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g;
+const CUT_PRIVATE_KEY = BUILTIN_REDACTION_PATTERNS.find(({ name }) => name === 'private_key_pem')!.regex;
 const PRIVATE_KEY_END_LINE = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g;
 
 /**
  * PRIVATE_KEY: a BEGIN line through the first END line after it, with at
  * least one character between (the RE2 rule's `[\s\S]+?`). A BEGIN with no
- * END after it means no later BEGIN has one either, so the search stops.
+ * END after it means no later BEGIN has one either, so what is left can only be
+ * keys cut short (`head -5 key.pem`), whose lines the hook's own pattern knows.
  */
 function privateKeySpans(text: string, found: SecretSpan[]): void {
   if (!text.includes('PRIVATE KEY')) return;
@@ -1566,7 +1568,14 @@ function privateKeySpans(text: string, found: SecretSpan[]): void {
     if (!begin) return;
     PRIVATE_KEY_END_LINE.lastIndex = begin.index + begin[0].length + 1;
     const end = PRIVATE_KEY_END_LINE.exec(text);
-    if (!end) return;
+    if (!end) {
+      for (const cut of text.slice(begin.index).matchAll(CUT_PRIVATE_KEY)) {
+        if (cut[0].includes('-----END ')) continue; // nothing between the lines
+        const start = begin.index + cut.index;
+        found.push({ start, end: start + cut[0].length, kind: 'PRIVATE_KEY' });
+      }
+      return;
+    }
     const spanEnd = end.index + end[0].length;
     found.push({ start: begin.index, end: spanEnd, kind: 'PRIVATE_KEY' });
     searchFrom = spanEnd;
