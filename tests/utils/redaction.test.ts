@@ -2373,6 +2373,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'heroku_key', input: 'HRKU-AA' + 'a'.repeat(58) },
     { name: 'prefect_key', input: 'pn' + 'u_' + 'a'.repeat(36) },
     { name: 'atlassian_token', input: 'ATATT3' + 'a'.repeat(186) },
+    { name: 'bitbucket_token', input: 'AT' + 'CTT3' + 'a'.repeat(180) + '=1234ABCD AT' + 'BB' + 'b'.repeat(32) },
     { name: 'elevenlabs_key', input: 's' + 'k_' + 'e'.repeat(48) },
     { name: 'fireworks_key', input: 'f' + 'w_' + 'F'.repeat(24) },
     { name: 'tavily_key', input: 'tv' + 'ly-dev-' + 'T'.repeat(32) },
