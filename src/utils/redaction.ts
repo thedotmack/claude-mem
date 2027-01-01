@@ -245,6 +245,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   slack_token: (t) => t.includes('xox') || t.includes('xapp-'),
   sourcegraph_token: (t) => t.includes('sgp_') || t.includes('slk_'),
   telegram_bot_token: (t) => t.includes(':A'),
+  matrix_token: (t) => t.includes('syt_') || t.includes('syr_'),
   jwt: (t) =>t.includes('eyJ'),
   langsmith_key: (t) => t.includes('lsv2_'),
   private_key_pem: (t) => t.includes('PRIVATE KEY'),
@@ -450,6 +451,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // CLAUDE_MEM_TELEGRAM_BOT_TOKEN lines and `api.telegram.org/bot<token>/…`
   // URLs print; the `bot` in the URL is kept.
   { name: 'telegram_bot_token', regex: /(?<=\b|\bbot)[0-9]{6,16}:A[A-Za-z0-9_-]{34}(?![\w-])/g },
+  // Matrix access tokens (`syt_…`, the whoami bearer) and registration
+  // shared secrets (`syr_…`), which MATRIX_ACCESS_TOKEN lines and
+  // `Authorization: Bearer` headers to a homeserver print.
+  { name: 'matrix_token',    regex: /\bsy[rt]_[A-Za-z0-9_-]{10,}(?![\w-])/g },
   { name: 'jwt',            regex: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?!\w)/g },
   // LangSmith personal access tokens (`lsv2_pt_`) and service keys (`lsv2_sk_`),
   // 32 hex + `_` + 10 hex (the format TruffleHog's langsmith detector matches),
