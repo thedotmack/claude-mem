@@ -737,6 +737,13 @@ describe('Antigravity MCP App memory board end-to-end stdio integration', () => 
         });
         expect(byPrompt.structuredContent).toMatchObject({ sessions: [{ contentSessionId: 'sess-3' }] });
 
+        // Each word may be in another field and order: 'Docs cleanup for Café' opened with 'Update README'.
+        const byWords = (await client.callTool({
+          name: 'app_fetch_dashboard',
+          arguments: { query: 'readme docs' },
+        })) as { structuredContent: Record<string, any> };
+        expect(byWords.structuredContent.sessions.map((session: any) => session.contentSessionId)).toEqual(['sess-2']);
+
         // Failed search & failed stats surface real errors + isError: true instead of fake 0 / empty
         workerState.failStats = true;
         workerState.failSearch = true;
