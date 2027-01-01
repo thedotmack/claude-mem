@@ -31,6 +31,26 @@ describe('write triage protection', () => {
     }
   });
 
+  it('sees writes sent with httpie', () => {
+    for (const command of [
+      'http POST api.example.com/users name=alice',
+      'https DELETE api.example.com/users/1',
+      'http -a user:pass POST api.example.com/x',
+      'http PATCH api.example.com/users/1 name=bob',
+      'http -v PUT api.example.com/users/1 name=bob',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+    }
+    for (const command of [
+      'http GET api.example.com/users',
+      'http :8080/health',
+      'http api.example.com/users',
+      'http -a user:pass api.example.com/me',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+    }
+  });
+
   it('detects failures before dropping discovery, clean git or repeated reads', () => {
     for (const failure of [
       { is_error: true }, { isError: true }, { is_interrupt: true }, { isInterrupt: true },
