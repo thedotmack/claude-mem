@@ -88,6 +88,11 @@ def prune_postings(c):
     """Preserve shared names and symbols while another checkout uses them."""
     c.execute("delete from names where path not in (select path from files)")
     c.execute("delete from pathterms where ident not in (select rowid from names)")
+    prune_facts(c)
+
+
+def prune_facts(c):
+    """Drop obsolete parse facts and symbol postings, keeping shared blobs."""
     c.execute(
         "delete from facts where digest not in (select digest from files where digest is not null)"
     )
@@ -309,6 +314,7 @@ def scan(c, root, *, fingerprints=False, on_change=None):
     paths = set()
     count = 0
     changed = False
+    replaced_fact = False
     names = (
         git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         .decode(errors="replace")
@@ -361,10 +367,23 @@ def scan(c, root, *, fingerprints=False, on_change=None):
                     digest = "content:" + hashlib.sha256(p.read_bytes()).hexdigest()
                 # A timestamp-only change should update the stamp without
                 # rebuilding edges or the profile. Unknown digests stay conservative.
-                if not changed:
-                    changed = digest is None or c.execute(
+                previous = (
+                    c.execute(
                         "select digest from files where root=? and path=?", (key, path)
-                    ).fetchone() != (digest,)
+                    ).fetchone()
+                    if path in old
+                    else None
+                )
+                changed = changed or digest is None or previous != (digest,)
+                if (
+                    not replaced_fact
+                    and previous
+                    and previous[0] is not None
+                    and previous[0] != digest
+                ):
+                    replaced_fact = c.execute(
+                        "select 1 from facts where digest=?", (previous[0],)
+                    ).fetchone() is not None
                 paths.add(path)
                 add_path(c, path)
                 c.execute(
@@ -378,6 +397,10 @@ def scan(c, root, *, fingerprints=False, on_change=None):
             c.execute("delete from files where root=? and path=?", (key, path))
         if removed:
             prune_postings(c)
+        elif replaced_fact:
+            # Replacing a file's digest can orphan its old facts without
+            # removing a path. Prune after every file reference is updated.
+            prune_facts(c)
         if rescope:
             c.execute("insert or replace into scan_scope values(?,?)", (key, policy))
         refresh = (
