@@ -10,7 +10,8 @@
 // rewritten; that matches Gemini's pre-existing behavior and is accepted here.
 // Antigravity namespaces plugin servers as <plugin>_<server>.
 const MEMORY_MCP_SERVERS = [
-  'claude-mem_claude-mem', 'claude-mem-ro', 'claude-mem', 'claude_mem', 'mcp-search', 'mcp_search', 'cmem',
+  'claude-mem_claude-mem', 'claude-mem_cmem', 'cmem_claude-mem', 'cmem_cmem',
+  'claude-mem-ro', 'claude-mem', 'claude_mem', 'mcp-search', 'mcp_search', 'cmem',
 ].sort((a, b) => b.length - a.length);
 
 export function normalizeMemoryMcpToolName(nativeName: string | undefined): string | undefined {
