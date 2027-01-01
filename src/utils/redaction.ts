@@ -428,11 +428,12 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `Client(api_key=…)` calls and `x-api-key` headers print.
   { name: 'langsmith_key',   regex: /\blsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}(?!\w)/g },
   // A PGP secret key is armored as `PRIVATE KEY BLOCK`, and an encrypted
-  // PKCS#8 key as `ENCRYPTED PRIVATE KEY`. Output cut before the END line (`head
+  // PKCS#8 key as `ENCRYPTED PRIVATE KEY`, a cosign key as `ENCRYPTED SIGSTORE
+  // PRIVATE KEY` (`COSIGN` before v2). Output cut before the END line (`head
   // -5 key.pem`, a tool's own limit) still holds key material, so without an END
   // line the header lines and the full base64 lines after BEGIN go, plus a last line
   // cut short at the end of the text. Each part is a whole line, so later text stays.
-  { name: 'private_key_pem', regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z-]+: [^\r\n\\]*)*(?:(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{60,}={0,2}(?=[\s"'\\]|$))+(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$)))?|(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$))))/g },
+  { name: 'private_key_pem', regex: /-----BEGIN (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED (?:SIGSTORE |COSIGN )?)?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED (?:SIGSTORE |COSIGN )?)?PRIVATE KEY(?: BLOCK)?-----|(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z-]+: [^\r\n\\]*)*(?:(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{60,}={0,2}(?=[\s"'\\]|$))+(?:(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$)))?|(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n)+[A-Za-z0-9+\/]{16,}={0,2}(?=(?:(?:\\{1,3}r)?\\{1,3}n|\r?\n){0,4}(?:\\{0,3}["']|$))))/g },
   // API keys (`sk_`/`pk_`/`rk_`) and webhook signing secrets (`whsec_`, what
   // `stripe listen` prints and STRIPE_WEBHOOK_SECRET holds), which forge events.
   { name: 'stripe_key',      regex: /\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{24,}|whsec_[A-Za-z0-9]{32,})\b/g },
@@ -1029,7 +1030,7 @@ function collectOversizeSpans(input: string, patterns: readonly CompiledRedactio
  */
 function findPemSpans(input: string, priority: number): MatchSpan[] {
   const spans: MatchSpan[] = [];
-  const label = '(?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----';
+  const label = '(?:RSA |DSA |EC |OPENSSH |PGP |ENCRYPTED (?:SIGSTORE |COSIGN )?)?PRIVATE KEY(?: BLOCK)?-----';
   const header = new RegExp(`-----BEGIN ${label}`, 'g');
   const footer = new RegExp(`-----END ${label}`, 'g');
   for (let begin = header.exec(input); begin; begin = header.exec(input)) {
