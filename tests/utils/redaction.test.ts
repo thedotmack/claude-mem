@@ -2340,6 +2340,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'rubygems_key', input: 'rubygems_' + 'a'.repeat(48) },
     { name: 'frameio_token', input: 'fio' + '-u-' + 'a'.repeat(64) },
     { name: 'databricks_token', input: 'dapi' + 'a'.repeat(32) },
+    { name: 'openshift_token', input: 'sha' + '256~' + 'a'.repeat(43) },
     { name: 'clojars_token', input: 'CLOJ' + 'ARS_' + 'a'.repeat(60) },
     { name: 'vault_token', input: 'hvs.' + 'a'.repeat(95) + ' hvb.' + 'b'.repeat(145) },
     { name: 'terraform_cloud_token', input: 'a'.repeat(14) + '.atl' + 'asv1.' + 'b'.repeat(67) },

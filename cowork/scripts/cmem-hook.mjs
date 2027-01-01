@@ -372,6 +372,7 @@ const SECRET_PATTERNS = [
   /(?<=\\[nrt]|\b)rubygems_[a-f0-9]{48}(?!\w)/g,                                // RubyGems API keys
   /(?<=\\[nrt]|\b)fio-u-[A-Za-z0-9_=-]{64}(?![\w=-])/g, // Frame.io API tokens
   /(?<=\\[nrt]|\b)dapi[a-f0-9]{32}(?:-\d)?(?!\w)/g,                             // Databricks personal access tokens
+  /(?<=\\[nrt]|\b)sha256~[A-Za-z0-9_-]{43}(?![\w-])/g, // OpenShift access tokens
   /(?<=\\[nrt]|\b)CLOJARS_[A-Za-z0-9]{60}(?!\w)/g, // Clojars deploy tokens
   /(?<=\\[nrt]|\b)(?:hvs\.[\w-]{90,120}|hvb\.[\w-]{138,300})(?![\w-])/g,        // HashiCorp Vault service/batch tokens
   /(?<=\\[nrt]|\b)napi_[A-Za-z0-9]{64}(?!\w)/g,                              // Neon API keys

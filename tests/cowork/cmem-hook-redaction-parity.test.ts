@@ -93,6 +93,7 @@ const SAMPLES: Record<string, Sample[]> = {
   pypi_token: [{ text: 'pypi-AgE' + rep('p', 50) }],
   rubygems_key: [{ text: 'rubygems_' + rep('c', 48) }],
   frameio_token: [{ text: 'fio' + '-u-' + rep('f', 64) }],
+  openshift_token: [{ text: 'sha' + '256~' + rep('o', 43) }],
   databricks_token: [{ text: 'dapi' + rep('b', 32) }],
   clojars_token: [{ text: 'CLOJ' + 'ARS_' + rep('c', 60) }],
   vault_token: [{ text: 'hvs.' + rep('V', 90) }],
