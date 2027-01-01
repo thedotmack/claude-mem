@@ -2292,6 +2292,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'url_credentials', input: 'POSTGRES://user:secretpass@db.example.com/app' },
     { name: 'aws_access_key', input: 'AKIA1234567890ABCDEF and ASIA1234567890ABCDEF' },
     { name: 'aws_secret_key', input: 'AWS_SECRET_ACCESS_KEY=' + 'A'.repeat(40) + ' SecretAccessKey="' + 'B'.repeat(40) + '"' },
+    { name: 'aws_bedrock_key', input: 'AB' + 'SK' + 'B'.repeat(120) },
     { name: 'posthog_key', input: 'ph' + 'x_' + 'a'.repeat(47) },
     { name: 'aws_session_token', input: 'SESSIONTOKEN=' + 'A'.repeat(100) },
     { name: 'azure_connection_key', input: 'ACCOUNTKEY=' + 'a'.repeat(86) + '==;SharedAccessKey=' + 'b'.repeat(43) + '=' },

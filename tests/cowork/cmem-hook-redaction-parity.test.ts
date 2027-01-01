@@ -31,6 +31,7 @@ const SAMPLES: Record<string, Sample[]> = {
   curl_cookie: [{ text: "curl -b 'sid=Bb1Cc2Dd3Ee4Ff5Gg6Hh7' https://example.com", secret: 'Bb1Cc2Dd3Ee4Ff5Gg6Hh7' }],
   url_credentials: [{ text: 'postgres://app:hunter2parity@db.internal/prod', secret: 'hunter2parity' }],
   aws_access_key: [{ text: 'AKIA' + rep('Q', 16) }],
+  aws_bedrock_key: [{ text: 'AB' + 'SK' + rep('B', 120) + '=' }, { text: 'bedrock-api' + '-key-YmVkcm9jay5hbWF6b25hd3MuY29t' + rep('b', 200) }],
   aws_secret_key: [
     { text: 'AWS_SECRET_ACCESS_KEY=' + rep('w', 40), secret: rep('w', 40) },
     { text: 'aws configure set aws_secret_access_key ' + rep('v', 40), secret: rep('v', 40) },
