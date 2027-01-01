@@ -63,11 +63,20 @@ node - <<'EOF'
 const fs = require('fs'), os = require('os'), path = require('path');
 const intervalHours = 'PASTE_INTERVAL_HOURS_HERE'; // e.g. '24'
 const retainCount = 'PASTE_RETAIN_COUNT_HERE';     // e.g. '7'
-const dir = path.join(os.homedir(), '.claude-mem');
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+// claude-mem's keys: `env` only when it has CLAUDE_MEM_* keys, the root otherwise.
+const claudeMemKeys = doc => doc.env && typeof doc.env === 'object' && !Array.isArray(doc.env)
+  && Object.keys(doc.env).some(key => key.startsWith('CLAUDE_MEM_')) ? doc.env : doc;
+// The data directory: the environment, then the redirect in ~/.claude-mem/settings.json.
+const home = os.homedir(), defaultDir = path.join(home, '.claude-mem');
+const homeSettings = path.join(defaultDir, 'settings.json');
+const dir = (process.env.CLAUDE_MEM_DATA_DIR
+  || (fs.existsSync(homeSettings) && claudeMemKeys(readJson(homeSettings)).CLAUDE_MEM_DATA_DIR)
+  || defaultDir).replace(/^~(?=$|[\\/])/, home);
 const file = path.join(dir, 'settings.json');
 fs.mkdirSync(dir, { recursive: true });
-const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-const target = settings.env && typeof settings.env === 'object' ? settings.env : settings;
+const settings = fs.existsSync(file) ? readJson(file) : {};
+const target = claudeMemKeys(settings);
 target.CLAUDE_MEM_BACKUP_ENABLED = 'true';
 target.CLAUDE_MEM_BACKUP_INTERVAL_HOURS = intervalHours;
 target.CLAUDE_MEM_BACKUP_RETAIN_COUNT = retainCount;
