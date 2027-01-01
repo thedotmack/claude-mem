@@ -2315,7 +2315,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'google_api_key', input:'AIza' + 'a'.repeat(35) },
     { name: 'pinecone_key', input: 'pc' + 'sk_' + 'a'.repeat(5) + '_' + 'b'.repeat(63) },
     { name: 'google_oauth_token', input: 'ya29.' + 'a'.repeat(24) },
-    { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },
+    { name: 'google_oauth_secret', input: 'GOCSPX-' + 'a'.repeat(28) },    { name: 'google_refresh_token', input: '1//' + 'aB3'.repeat(20) },
     { name: 'duffel_token', input: 'duf' + 'fel_live_' + 'a'.repeat(43) },
     { name: 'mapbox_token', input: 'sk' + '.eyJ' + 'a'.repeat(40) + '.' + 'b'.repeat(22) },
     { name: 'mailgun_key', input: 'ke' + 'y-' + 'a'.repeat(32) },
