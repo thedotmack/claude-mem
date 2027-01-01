@@ -44,7 +44,7 @@ import { readWorkStateRows, reduceWorkState } from './work-state-reduce.mjs';
 import { filePatterns } from './rule-files.mjs';
 import { buildRules, MY_RULES_LIST, RULE_SCOPE_TIERS, ruleMergePair, ruleIdForPreference } from './my-rules.mjs';
 import { PROGRESS_STATES } from './progress-states.mjs';
-import { asMs } from '../telemetry/common.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { resolveDataDir } from '../../shared/data-dir.js';
 
@@ -164,13 +164,17 @@ export function shownGroupIds(ledger, database) {
 // Grouping needs the recent window; ordinary candidate listings keep the opening one.
 // excludedPromptIds: hook-recorded prompts the setup scan found an agent wrote (agent-written-prompts.json).
 export function readCandidates(database, { sinceEpoch = 0, conversationKeys = null, fullAsks = false, recentAsks = false, excludedPromptIds = null }) {
+  // Legacy rows keep epoch seconds; probe that range beside milliseconds so neither loses its index seek.
+  const secondsSince = Math.ceil(sinceEpoch / 1000);
+  const withinWindow = column => `(${column} >= ? OR (${column} >= ? AND ${column} < ${MILLIS_EPOCH_FLOOR}))`;
   const stored = conversationKeys
     ? sessionsOf(database, conversationKeys)
     // Any recent activity counts: a new start, prompt, observation or recorded tool use (a commit, a push, a work-state write).
-    : database.prepare(`${SESSION_COLUMNS} WHERE started_at_epoch >= ?
-        OR id IN (SELECT DISTINCT session_db_id FROM user_prompts WHERE created_at_epoch >= ?)
-        OR id IN (SELECT DISTINCT session_db_id FROM tool_uses WHERE created_at_epoch >= ?)
-        OR memory_session_id IN (SELECT DISTINCT memory_session_id FROM observations WHERE created_at_epoch >= ?)`).all(sinceEpoch, sinceEpoch, sinceEpoch, sinceEpoch);
+    : database.prepare(`${SESSION_COLUMNS} WHERE ${withinWindow('started_at_epoch')}
+        OR id IN (SELECT DISTINCT session_db_id FROM user_prompts WHERE ${withinWindow('created_at_epoch')})
+        OR id IN (SELECT DISTINCT session_db_id FROM tool_uses WHERE ${withinWindow('created_at_epoch')})
+        OR memory_session_id IN (SELECT DISTINCT memory_session_id FROM observations WHERE ${withinWindow('created_at_epoch')})`)
+      .all(sinceEpoch, secondsSince, sinceEpoch, secondsSince, sinceEpoch, secondsSince, sinceEpoch, secondsSince);
   if (!stored.length) return [];
   // A session started from an agent scratch folder takes the repo its tool calls touched.
   const sessions = withDerivedProjects(database, stored);
