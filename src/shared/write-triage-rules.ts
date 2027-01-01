@@ -159,6 +159,16 @@ function skipFlaggedWrapper(words: string[], start: number, valueFlags: RegExp, 
   return i;
 }
 
+// httpie (the `http` and `https` commands) takes the method as its first
+// argument after the value flags; without one it sends GET. Its mutating
+// verbs are the same set curl classifies through `--request`.
+const HTTP_METHOD_FLAGS = /^--(?:auth|output|print|proxy|timeout|style|cert|cert-key|verify|session|session-auth|auth-type|download-to|prettify|format-options)$|^-[aop]$/;
+
+function mutatingHttpie(args: string[]): boolean {
+  const rest = args.slice(skipFlaggedWrapper(args, 0, HTTP_METHOD_FLAGS));
+  return /^(?:POST|PUT|DELETE|PATCH|PROPPATCH|MKCOL|MOVE|COPY)$/i.test(rest[0] ?? '');
+}
+
 function mutatingGh(args: string[]): boolean {
   if (args[0] === 'api') {
     return args.some((arg, j) => {
@@ -239,6 +249,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
+    case 'http': case 'https': return mutatingHttpie(args);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';
