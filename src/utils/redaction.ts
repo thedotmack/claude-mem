@@ -37,7 +37,11 @@ export interface RedactionResult {
 // stops at whitespace/quotes/angle brackets, so `<redacted …/>` markers can
 // never re-match and a value never swallows surrounding shell/JSON syntax.
 const GENERIC_VALUE_CLASS = String.raw`[A-Za-z0-9_.\-+/=~@#$%^*!?]`;
-const GENERIC_VALUE = `(?=${GENERIC_VALUE_CLASS}{8})${GENERIC_VALUE_CLASS}*[A-Za-z]${GENERIC_VALUE_CLASS}*`;
+// An unquoted value that is code naming where the secret comes from, which holds
+// no secret itself: an environment variable (`process.env.DB_PASSWORD`), a member
+// with a secret's name (`config.db.password`) or a method call (`getpass.getpass()`).
+const CODE_REFERENCE = String.raw`(?<!["'])(?:(?:process|import\.meta|Deno|Bun|os)\.(?:env|environ)\b|[a-z_]+(?:\.[a-z_]+)*\.[a-z_]*(?:password|passwd|secret|token|key)(?![A-Za-z0-9_.\-+/=~@#$%^*!?])|[a-z_]+(?:\.[a-z_]+)+\()`;
+const GENERIC_VALUE = `(?!${CODE_REFERENCE})(?=${GENERIC_VALUE_CLASS}{8})${GENERIC_VALUE_CLASS}*[A-Za-z]${GENERIC_VALUE_CLASS}*`;
 
 // An optional quote, possibly JSON-escaped: the worker scans
 // `JSON.stringify(toolInput)`, where `DB_PASSWORD="x"` arrives as
