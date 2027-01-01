@@ -103,6 +103,21 @@ describe('manual memories retain their supplied platform', () => {
     expect((await request('/api/projects')).sources).toEqual(['codex']);
   });
 
+  it('names the platform in the timeline and selected reads, as search does', async () => {
+    const session = await storage.sessions.create({ projectId, teamId, platformSource: 'codex', contentSessionId: 'codex-chat' });
+    const { memory } = await save({ serverSessionId: session.id });
+    const reads = {
+      search: await request('/v1/search', { query: 'Quasar' }),
+      timeline: await request('/v1/timeline', { anchorId: memory.id }),
+      selected: await request('/v1/observations/batch', { ids: [memory.id] }),
+      recent: { observations: await storage.observations.listByProject({ projectId, teamId }) },
+    };
+    for (const [read, { observations }] of Object.entries(reads)) {
+      expect({ read, rows: observations.map((row: Record<string, unknown>) => [row.id, row.platformSource, row.contentSessionId]) })
+        .toEqual({ read, rows: [[memory.id, 'codex', 'codex-chat']] });
+    }
+  });
+
   it('does not relabel a generation-key replay from another platform', async () => {
     const { memory } = await save({ generationKey: 'saved-note', platformSource: 'cursor' });
     const retry = await save({ generationKey: 'saved-note', platformSource: 'codex' });

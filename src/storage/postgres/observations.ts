@@ -140,6 +140,14 @@ const SEARCH_SCOPE_SQL = `
   )
 `;
 
+// The session columns search() selects, for a read of an `observations` row without its join.
+const SESSION_COLUMNS_SQL = `
+  (SELECT COALESCE(NULLIF(s.content_session_id, ''), s.external_session_id) FROM server_sessions s
+    WHERE s.id = observations.server_session_id) AS content_session_id,
+  (SELECT s.platform_source FROM server_sessions s
+    WHERE s.id = observations.server_session_id) AS platform_source
+`;
+
 // The bind positions differ between the plain and hybrid reads. They are
 // application-owned SQL fragments; all selected mode IDs remain bound values.
 function observationModeFilterSql(types: string, concepts: string): string {
@@ -352,7 +360,7 @@ export class PostgresObservationRepository {
     const ids = [...new Set(input.ids)];
     if (ids.length === 0) return [];
     const result = await this.client.query<ObservationRow>(
-      `SELECT * FROM observations
+      `SELECT observations.*, ${SESSION_COLUMNS_SQL} FROM observations
        WHERE id = ANY($1::text[]) AND project_id = $2 AND team_id = $3
        ORDER BY array_position($1::text[], id)`,
       [ids, input.projectId, input.teamId],
@@ -387,9 +395,9 @@ export class PostgresObservationRepository {
            AND (o.created_at, o.id) > (a.created_at, a.id)
          ORDER BY o.created_at, o.id LIMIT $5
        )
-       SELECT * FROM (
+       SELECT observations.*, ${SESSION_COLUMNS_SQL} FROM (
          SELECT * FROM preceding UNION ALL SELECT * FROM anchor UNION ALL SELECT * FROM following
-       ) context ORDER BY created_at, id`,
+       ) observations ORDER BY created_at, id`,
       [input.anchorId, input.projectId, input.teamId, depthBefore, depthAfter],
     );
     return result.rows.map(mapObservationRow);
@@ -403,7 +411,7 @@ export class PostgresObservationRepository {
   }): Promise<PostgresObservation[]> {
     const result = await this.client.query<ObservationRow>(
       `
-        SELECT * FROM observations
+        SELECT observations.*, ${SESSION_COLUMNS_SQL} FROM observations
         WHERE project_id = $1
           AND team_id = $2
           AND ($3::text IS NULL OR server_session_id = $3)
