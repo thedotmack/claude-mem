@@ -296,3 +296,26 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('platform deploys', () => {
+  it.each([
+    'flyctl deploy', 'fly -a myapp deploy', 'flyctl launch', 'flyctl machines run', 'flyctl scale count 2',
+    'flyctl secrets set KEY=value', 'flyctl apps suspend web',
+    'wrangler deploy', 'wrangler publish', 'wrangler kv key put config value',
+    'wrangler d1 create appdb', 'wrangler secret put API_KEY',
+    'supabase db push', 'supabase db reset', 'supabase functions deploy hello',
+    'supabase secrets set MY_KEY',
+    'netlify deploy', 'netlify sites create my-site', 'netlify env set API_KEY value',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'flyctl status', 'flyctl logs -a myapp', 'flyctl apps list',
+    'wrangler tail', 'wrangler whoami', 'wrangler dev',
+    'supabase projects list', 'supabase db diff',
+    'netlify status', 'netlify env list',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
