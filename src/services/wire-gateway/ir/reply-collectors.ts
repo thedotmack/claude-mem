@@ -356,6 +356,7 @@ function openAiChatDecoder(): WireReplyDecoder {
         }
         accumulator.appendThinking(thinking);
         accumulator.appendText(content);
+        accumulator.appendText(asString(delta.refusal));
         asArray(delta.tool_calls).forEach((rawCall, position) => {
           const call = asRecord(rawCall);
           const callIndex = typeof call.index === 'number' ? call.index : position;
@@ -384,6 +385,7 @@ function openAiChatDecoder(): WireReplyDecoder {
       const message = asRecord(choice.message);
       accumulator.appendThinking(asString(message.reasoning_content) || asString(message.reasoning));
       accumulator.appendText(chatContentText(message.content));
+      accumulator.appendText(asString(message.refusal));
       asArray(message.tool_calls).forEach((rawCall, position) => {
         const call = asRecord(rawCall);
         const fn = asRecord(call.function);
