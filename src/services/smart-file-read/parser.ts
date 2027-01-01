@@ -2193,11 +2193,31 @@ function blankExportMacros(content: string): string {
   });
 }
 
+// `class Cache(store: Store) : Store by store {` ends in what the Kotlin grammar
+// reads as a call with a lambda, `store { … }`. Spaces in place of `by store` leave
+// a superclass and a class body. A property (`val x by lazy {`) stays as it is.
+function blankKotlinDelegate(content: string): string {
+  // One pass over the text between `;`, `{` and `}`, as for the export macros.
+  return content.replace(/([^;{}]*)([;{}]|$)/g, (chunk: string, text: string, end: string) => {
+    if (end !== "{" || !/\sby\s/.test(text)) return chunk;
+    // Arguments can hold `val`, `=` and `:`; only the header around them counts.
+    let header = text;
+    for (let depth = 0; depth < 8 && header.includes("("); depth++) header = header.replace(/\([^()]*\)/g, list => " ".repeat(list.length));
+    const delegate = /\sby\s+[\w.]+\s*$/.exec(header);
+    const declaration = [...header.matchAll(/\b(?:class|object)\s+\w/g)].at(-1);
+    if (!delegate || !declaration) return chunk;
+    const supertypes = header.slice(declaration.index, delegate.index);
+    if (!supertypes.includes(":") || /[=()]|\b(?:val|var|fun)\b/.test(supertypes)) return chunk;
+    return text.slice(0, delegate.index)
+      + text.slice(delegate.index).replace(/\S/gu, character => " ".repeat(Buffer.byteLength(character))) + end;
+  });
+}
+
 // The Kotlin grammar predates `fun interface` and reads its body as a lambda. An
 // annotation of the same width parses in its place and leaves every position as it
 // was; names and signatures are read from the original text.
 function sourceForGrammar(content: string, language: string): string {
-  if (language === "kotlin") return content.replace(/\bfun(?=\s+interface\s)/g, "@F_");
+  if (language === "kotlin") return blankKotlinDelegate(content).replace(/\bfun(?=\s+interface\s)/g, "@F_");
   if (language === "c" || language === "cpp") {
     return blankExportMacros(content);
   }
