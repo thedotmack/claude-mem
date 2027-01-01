@@ -48,7 +48,7 @@ This is your discovery tool. It finds relevant files AND shows their structure. 
 
 - `query` (string, required) -- What to search for (function name, concept, class name)
 - `path` (string) -- Directory, or a single file, to search (defaults to cwd)
-- `max_results` (number) -- Max matching symbols, default 20, max 50
+- `max_results` (number) -- Max matching symbols, default 20. When more match, the summary line says so: `20 of 132 symbol matches`
 - `file_pattern` (string, optional) -- Filter to specific files/paths: part of a path, or a glob such as `*.test.ts`. It is matched against paths below `path`, relative to the searched directory, so with `path="./src"` use `file_pattern="services"`, not the reported `src/services`.
 
 ### Step 2: Outline -- Get File Structure
