@@ -61,6 +61,17 @@ describe('Antigravity installer paths', () => {
   }
   const read = (dir: string, name: string) => JSON.parse(readFileSync(join(dir, name), 'utf8'));
 
+  it('uninstalls when Gemini CLI keeps its hook switches in the shared settings', () => {
+    const { home, global, run } = fixture();
+    const switches = { enabled: true, disabled: ['audit'], notifications: false };
+    const own = { matcher: '*', hooks: [{ name: 'claude-mem', type: 'command', command: '"/opt/bun" "/opt/plugin/scripts/worker-service.cjs" hook antigravity-cli observation' }] };
+    writeFileSync(join(home, '.gemini', 'settings.json'), JSON.stringify({ hooks: { ...switches, AfterTool: [own] } }));
+    writeFileSync(join(global, 'mcp_config.json'), JSON.stringify({ mcpServers: { other: { command: 'keep' } } }));
+    run();
+    run('uninstall');
+    expect(read(join(home, '.gemini'), 'settings.json')).toEqual({ hooks: switches });
+  });
+
   it('installs the native plugin once, migrating legacy hooks and owned MCP servers', () => {
     const { global, native, scripts, run } = fixture();
     writeFileSync(join(scripts, 'hook-service.cjs'), '');

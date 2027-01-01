@@ -14,6 +14,8 @@ const EVENTS: Record<string, string> = {
   SessionStart: 'context', BeforeAgent: 'session-init', AfterTool: 'observation',
   AfterAgent: 'summarize', SessionEnd: 'session-end',
 };
+/** Switches Gemini CLI releases before `hooksConfig` kept beside the events in `hooks`. The CLI still skips them there. */
+const HOOK_SWITCHES = new Set(['enabled', 'disabled', 'notifications']);
 /** GEMINI_CLI_HOME names the parent of `.gemini`, the same rule the Gemini transcript importer follows. */
 export function geminiSettingsPath(environment: NodeJS.ProcessEnv = process.env): string {
   const configuredHome = environment.GEMINI_CLI_HOME?.trim();
@@ -62,6 +64,10 @@ function isClaudeMemHook(command: Command): boolean {
 export function removeGeminiHooks(hooks: Hooks): Hooks {
   const next: Hooks = {};
   for (const [event, rules] of Object.entries(hooks)) {
+    if (HOOK_SWITCHES.has(event)) {
+      next[event] = rules;
+      continue;
+    }
     if (!Array.isArray(rules)) throw new Error(`hooks.${event} must be an array`);
     const kept = rules.map(rule => {
       if (!Array.isArray(rule?.hooks)) throw new Error(`hooks.${event} contains an invalid rule`);

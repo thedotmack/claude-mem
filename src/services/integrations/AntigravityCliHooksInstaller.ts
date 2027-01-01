@@ -886,6 +886,8 @@ function removeAntigravityHooksFromSettings(): void {
   let removedCount = 0;
 
   for (const [eventName, groups] of Object.entries(settings.hooks)) {
+    // Gemini CLI kept its `enabled`, `disabled` and `notifications` switches here too.
+    if (eventName === 'disabled' || !Array.isArray(groups)) continue;
     const filteredGroups = groups
       .map(group => {
         // Gemini CLI shares this file and uses the same handler name.
