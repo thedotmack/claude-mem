@@ -223,7 +223,7 @@ describe('/api/context/semantic format', () => {
     title: 'Semantic injection renders narratives',
     subtitle: 'Index format is opt-in',
     narrative: 'NARRATIVE_BODY',
-    created_at: '2026-10-04T00:00:00.000Z',
+    created_at: '2026-10-04T12:00:00.000Z',
   };
 
   async function render(body: Record<string, unknown>, obs: typeof observation = observation): Promise<string> {
@@ -246,6 +246,18 @@ describe('/api/context/semantic format', () => {
     expect(context).toContain('- #4118 Semantic injection renders narratives — Index format is opt-in (2026-10-04)');
     expect(context).toContain('get_observations');
     expect(context).not.toContain('NARRATIVE_BODY');
+  });
+
+  it('dates a memory by the local day, as the timeline does', async () => {
+    const zone = process.env.TZ;
+    try {
+      process.env.TZ = 'America/Los_Angeles';
+      const evening = { ...observation, created_at: '2026-10-05T03:30:00.000Z' };
+      expect(await render({}, evening)).toContain('(2026-10-04)');
+      expect(await render({ format: 'index' }, evening)).toContain('(2026-10-04)');
+    } finally {
+      if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+    }
   });
 
   it('strips echoed field labels from stored titles and subtitles for format=index', async () => {

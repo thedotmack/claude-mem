@@ -29,7 +29,7 @@ import { logger } from '../../../../utils/logger.js';
 import { AGENT_SEARCH_HEADER, readAgentSearchHeader } from '../../../../shared/agent-search-caller.js';
 import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import { HOOK_TIMEOUTS } from '../../../../shared/hook-constants.js';
-import { createTimelineDateFormatters } from '../../../../shared/timeline-formatting.js';
+import { createTimelineDateFormatters, formatLocalIsoDay } from '../../../../shared/timeline-formatting.js';
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
   SEMANTIC_CONTEXT_MAX_QUERY_CHARS,
@@ -1497,7 +1497,7 @@ export class SearchRoutes extends BaseRouteHandler {
       // the model calls get_observations, which is why narrative is the default.
       const lines: string[] = ['## Relevant Past Work (semantic match)\n'];
       for (const obs of matches) {
-        const date = obs.created_at?.slice(0, 10) || '';
+        const date = formatLocalIsoDay(obs.created_at);
         const indexTitle = unwrapLeadingFieldLabel(obs.title, 'title', true);
         const indexSubtitle = obs.subtitle ? unwrapLeadingFieldLabel(obs.subtitle, 'subtitle', true) : '';
         lines.push(`- #${obs.id} ${indexTitle || 'Observation'}${indexSubtitle ? ` — ${indexSubtitle}` : ''} (${date})`);
@@ -1510,7 +1510,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const context = renderSemanticContext(matches.map(obs => ({
       title: obs.title,
       narrative: obs.narrative,
-      date: obs.created_at?.slice(0, 10) || '',
+      date: formatLocalIsoDay(obs.created_at),
     })));
 
     res.json({ context, count, ...(scoreHits !== undefined ? { hits: scoreHits } : {}) });

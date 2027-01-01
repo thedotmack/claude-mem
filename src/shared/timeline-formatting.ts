@@ -132,6 +132,13 @@ export function formatDate(dateInput: string | number): string {
   );
 }
 
+/** The local calendar day of a stored UTC time, as `2026-10-04`. */
+export function formatLocalIsoDay(dateInput: string | number | null | undefined): string {
+  const date = new Date(dateInput ?? NaN);
+  if (Number.isNaN(date.getTime())) return '';
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+}
+
 /**
  * The system locale's date and time, exactly as a bare toLocaleString() prints
  * it, for records that can be from any year (search results, session context).
