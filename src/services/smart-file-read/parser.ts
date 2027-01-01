@@ -2033,15 +2033,19 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       }
       return signature.toLowerCase();
     };
+    // `TBox`, `TBox<T>` and `TBox<K, V>` are three types, and the outline names all of them `TBox`.
+    const typeParameterCount = (header: string): number => /^\s*\w+\s*<([^>]*)>/.exec(header)?.[1].split(/[,;]/).length ?? 0;
     for (const sym of symbols) {
       if (nested.has(sym) || (sym.kind !== "function" && sym.kind !== "method")) continue;
       const dot = sym.name.lastIndexOf(".");
       if (dot <= 0) continue;
       const ownerName = sym.name.slice(0, dot);
       const leafName = sym.name.slice(dot + 1);
+      const ownerBase = ownerName.replace(/\s*<.*$/, "").toLowerCase();
       // Advanced records (`record_definition`, kind "struct") carry methods too.
       const owner = containers.find(container =>
-        (container.sym.kind === "class" || container.sym.kind === "struct") && container.sym.name.toLowerCase() === ownerName.toLowerCase());
+        (container.sym.kind === "class" || container.sym.kind === "struct") && container.sym.name.toLowerCase() === ownerBase
+        && typeParameterCount(container.sym.signature) === typeParameterCount(ownerName));
       if (!owner?.sym.children) continue;
       const signature = sym.signature.replace(
         new RegExp(`^((?:class\\s+)?(?:procedure|function|constructor|destructor|operator)\\s+)${ownerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`, "i"),
