@@ -287,7 +287,7 @@ VALUES (?, ?, ?, ...)
 **What it does:**
 1. Receives tool name, input, output from stdin
 2. Finds active session for current project
-3. Enqueues observation in observation_queue table
+3. Hands the event to the worker, which buffers it in memory
 4. Returns immediately (processing happens in worker)
 
 **Configuration:**
@@ -316,7 +316,7 @@ VALUES (?, ?, ?, ...)
 
 **Database operations:**
 ```sql
-INSERT INTO observation_queue (session_id, tool_name, tool_input, tool_output, ...)
+INSERT INTO tool_uses (content_session_id, tool_name, tool_input, tool_response, ...)
 VALUES (?, ?, ?, ?, ...)
 ```
 
@@ -734,7 +734,7 @@ claude --debug
     **Symptoms:** PostToolUse hook runs but observations missing
 
     **Debugging:**
-    1. Check database: `sqlite3 ~/.claude-mem/claude-mem.db "SELECT * FROM observation_queue"`
+    1. Check database: `sqlite3 ~/.claude-mem/claude-mem.db "SELECT tool_name, observation_id, created_at FROM tool_uses ORDER BY created_at_epoch DESC LIMIT 20"`
     2. Verify session exists: `SELECT * FROM sdk_sessions`
     3. Check worker status: `npm run worker:status`
     4. View worker logs: `npm run worker:logs`
@@ -807,9 +807,9 @@ WHERE project = ?
 ORDER BY created_at_epoch DESC
 LIMIT 10
 
--- Fast: Uses index on claude_session_id
+-- Fast: Uses index on content_session_id
 SELECT * FROM sdk_sessions
-WHERE claude_session_id = ?
+WHERE content_session_id = ?
 LIMIT 1
 
 -- Fast: FTS5 full-text search

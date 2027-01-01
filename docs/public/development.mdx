@@ -507,7 +507,7 @@ node -e 'console.log(JSON.stringify({session_id: "test-123", cwd: process.cwd(),
 ```bash
 # Check recent observations
 sqlite3 ~/.claude-mem/claude-mem.db "
-  SELECT id, tool_name, created_at
+  SELECT id, type, title, created_at
   FROM observations
   ORDER BY created_at_epoch DESC
   LIMIT 10;
@@ -637,14 +637,14 @@ SELECT * FROM observations LIMIT 10;
 
 ### Trace Observations
 
-Use correlation IDs to trace observations through the pipeline:
+List a session's tool calls and the observation each one led to:
 
 ```bash
 sqlite3 ~/.claude-mem/claude-mem.db
-SELECT correlation_id, tool_name, created_at
-FROM observations
-WHERE session_id = 'YOUR_SESSION_ID'
-ORDER BY created_at;
+SELECT tool_name, observation_id, created_at
+FROM tool_uses
+WHERE content_session_id = 'YOUR_SESSION_ID'
+ORDER BY created_at_epoch;
 ```
 
 ### Debug Hooks

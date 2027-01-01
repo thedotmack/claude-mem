@@ -1008,16 +1008,16 @@ npm run worker:restart
 npm run worker:logs
 ```
 
-### Check Correlation IDs
+### Trace Tool Calls
 
-Trace observations through the pipeline:
+List a session's tool calls and the observation each one led to. `observation_id` is empty when none was linked:
 
 ```bash
 sqlite3 ~/.claude-mem/claude-mem.db "
-  SELECT correlation_id, tool_name, created_at
-  FROM observations
-  WHERE session_id = 'YOUR_SESSION_ID'
-  ORDER BY created_at;
+  SELECT tool_name, observation_id, created_at
+  FROM tool_uses
+  WHERE content_session_id = 'YOUR_SESSION_ID'
+  ORDER BY created_at_epoch;
 "
 ```
 
@@ -1055,7 +1055,7 @@ UNION ALL
 SELECT 'prompts', COUNT(*) FROM user_prompts;
 
 # View recent activity
-SELECT created_at, tool_name FROM observations ORDER BY created_at DESC LIMIT 10;
+SELECT created_at, type, title FROM observations ORDER BY created_at_epoch DESC LIMIT 10;
 ```
 
 ## Common Error Messages

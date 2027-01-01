@@ -125,21 +125,23 @@ Query the database directly:
 sqlite3 ~/.claude-mem/claude-mem.db
 
 # View recent sessions
-SELECT session_id, project, created_at, status
+SELECT content_session_id, project, started_at, status
 FROM sdk_sessions
-ORDER BY created_at DESC
+ORDER BY started_at_epoch DESC
 LIMIT 10;
 
 # View session summaries
-SELECT session_id, request, completed, learned
+SELECT project, request, completed, learned
 FROM session_summaries
-ORDER BY created_at DESC
+ORDER BY created_at_epoch DESC
 LIMIT 5;
 
 # View observations for a session
-SELECT tool_name, created_at
-FROM observations
-WHERE session_id = 'YOUR_SESSION_ID';
+SELECT o.type, o.title, o.created_at
+FROM observations o
+JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
+WHERE s.content_session_id = 'YOUR_SESSION_ID'
+ORDER BY o.created_at_epoch;
 ```
 
 ## Understanding Progressive Disclosure
