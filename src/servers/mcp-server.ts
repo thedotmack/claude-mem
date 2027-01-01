@@ -257,7 +257,7 @@ async function requestWorker(endpoint: string, opts: WorkerCallOptions): Promise
     }
     const qs = searchParams.toString();
     const requestPath = qs ? `${endpoint}?${qs}` : endpoint;
-    const reqInit: RequestInit = {
+    const reqInit: { method?: string; headers?: Record<string, string> } = {
       ...(method === 'DELETE' ? { method: 'DELETE' } : {}),
       ...(opts.headers ? { headers: opts.headers } : {}),
     };
@@ -2313,8 +2313,10 @@ function createMcpServer(getCwd?: CwdResolver): Server {
       antigravityPanelDisabled(),
     );
 
-  const baseGetCapabilities = server.getCapabilities.bind(server);
-  server.getCapabilities = () => {
+  type ServerWithCapabilities = { getCapabilities: () => Record<string, unknown> };
+  const serverInternal = server as unknown as ServerWithCapabilities;
+  const baseGetCapabilities = serverInternal.getCapabilities.bind(server);
+  serverInternal.getCapabilities = () => {
     const caps = baseGetCapabilities();
     if (memoryBoardConfiguredAtInit || clientSupportsAntigravityUi(server.getClientCapabilities())) {
       return caps;
@@ -2401,7 +2403,7 @@ function createMcpServer(getCwd?: CwdResolver): Server {
         }),
         ...[...panelTools, ...uiTools].map(tool => ({
           name: tool.name,
-          ...(tool.title ? { title: tool.title } : {}),
+          ...('title' in tool && tool.title ? { title: tool.title } : {}),
           description: tool.description,
           inputSchema: tool.inputSchema,
           annotations: tool.annotations,
