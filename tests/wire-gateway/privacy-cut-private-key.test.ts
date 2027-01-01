@@ -16,3 +16,17 @@ it('scrubs a private key that was cut before its END line', () => {
 it('keeps text that only names the BEGIN line', () => {
   expect(findSecretSpans(`The file starts with ${begin} and then the key.`)).toEqual([]);
 });
+
+it('does not swallow intervening prose or code when a cut key or bare BEGIN precedes a complete key', () => {
+  const ecBegin = '-----BEGIN EC PRIVATE ' + 'KEY-----';
+  const ecEnd = '-----END EC PRIVATE ' + 'KEY-----';
+  const completeKey = `${ecBegin}\n${line}\n${ecEnd}`;
+
+  const cutThenComplete = `${begin}\n${line}\n\nkeep this conversation text\nconst answer = 42;\n\n${completeKey}`;
+  expect(scrubSecretsToKindMarkers(cutThenComplete))
+    .toBe('[REDACTED:PRIVATE_KEY]\n\nkeep this conversation text\nconst answer = 42;\n\n[REDACTED:PRIVATE_KEY]');
+
+  const proseThenComplete = `The file starts with ${begin} and then:\n${completeKey}`;
+  expect(scrubSecretsToKindMarkers(proseThenComplete))
+    .toBe(`The file starts with ${begin} and then:\n[REDACTED:PRIVATE_KEY]`);
+});

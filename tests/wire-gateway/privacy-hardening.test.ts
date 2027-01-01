@@ -37,6 +37,7 @@ function elapsedMs(work: () => void): number {
 
 const hostileTexts: Record<string, string> = {
   'PEM BEGIN lines with no END': repeatedTo('-----BEGIN PRIVATE KEY-----\n', MEBIBYTE),
+  'PEM BEGIN lines with one trailing END': `${repeatedTo('-----BEGIN PRIVATE KEY-----\n', MEBIBYTE - 40)}-----END PRIVATE KEY-----`,
   'PEM BEGIN lines with only certificate ENDs': repeatedTo('-----BEGIN RSA PRIVATE KEY-----\n-----END CERTIFICATE-----\n', MEBIBYTE),
   'secret assignments chained into one value run': repeatedTo('password=x', MEBIBYTE),
   'one long run of secret words': repeatedTo('token', MEBIBYTE),

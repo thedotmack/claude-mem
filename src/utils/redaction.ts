@@ -1497,14 +1497,14 @@ const PATTERN_SECRET_DETECTORS: PatternSecretDetector[] = [
   { kind: 'API_KEY', pattern: /sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g, markers: ['sk-'], boundCharacters: TOKEN_CHARACTERS },
   // a gateway's or a relay's own: oc_sk_…, or_sk_…
   { kind: 'API_KEY', pattern: /[a-z]{2,4}_sk_[A-Za-z0-9_-]{20,}/g, markers: ['_sk_'], boundCharacters: TOKEN_CHARACTERS, isValue: isSecretLookingValue },
-  { kind: 'API_KEY', pattern: /(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})/g, markers: ['gh', 'github_pat_', 'glpat-'], boundCharacters: TOKEN_CHARACTERS },
-  { kind: 'API_KEY', pattern: /AIza[0-9A-Za-z_-]{35}/g, markers: ['AIza'], boundCharacters: TOKEN_CHARACTERS },
+  { kind: 'API_KEY', pattern: /(?:ghs_[A-Za-z0-9._-]{35,}[A-Za-z0-9_-]|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})/g, markers: ['gh', 'github_pat_', 'glpat-'], boundCharacters: TOKEN_CHARACTERS },
+  { kind: 'API_KEY', pattern: /(?:AIza[0-9A-Za-z_-]{35}|AQ\.Ab[0-9A-Za-z_-]{40,})/g, markers: ['AIza', 'AQ.Ab'], boundCharacters: TOKEN_CHARACTERS },
   { kind: 'API_KEY', pattern: /xox[abposr]-[0-9A-Za-z-]{10,}/g, markers: ['xox'], boundCharacters: TOKEN_CHARACTERS },
   { kind: 'API_KEY', pattern: /(?:sk|rk)_live_[0-9A-Za-z]{20,}/g, markers: ['_live_'], boundCharacters: TOKEN_CHARACTERS },
   { kind: 'API_KEY', pattern: /(?:AKIA|ASIA)[0-9A-Z]{16}/g, markers: ['AKIA', 'ASIA'], boundCharacters: ALPHANUMERIC_CHARACTERS },
   {
     kind: 'API_KEY',
-    pattern: /(?:hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|dop_v1_[a-f0-9]{64}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})/g,
+    pattern: /(?:hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9_]{40,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|dop_v1_[a-f0-9]{64}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})/g,
     markers: ['hf_', 'gsk_', 'xai-', 'npm_', 'pypi-', 'dop_v1_', 'SG.'],
     boundCharacters: TOKEN_CHARACTERS,
   },
@@ -1548,9 +1548,22 @@ const URL_AUTHORITY_AFTER_SCHEME = /[^\s/?#"'<>]+/y;
 const URL_POST_AT_STOP_CHARACTERS = '\\,;|`()[]{}';
 const URL_SCHEME_CHARACTERS = `${ALPHANUMERIC_CHARACTERS}+.-`;
 
+/**
+ * In JSON-escaped text, a newline/CR/tab before a key arrives as the two
+ * characters `\n`, `\r` or `\t`. Its trailing letter is whitespace, not an
+ * adjacent identifier character (same rule as matchAfterEscapedWhitespace).
+ */
+function isEscapedWhitespaceBefore(text: string, start: number): boolean {
+  if (start < 2 || text[start - 2] !== '\\') return false;
+  const escaped = text[start - 1];
+  return escaped === 'n' || escaped === 'r' || escaped === 't';
+}
+
 function touchesBoundCharacter(text: string, start: number, end: number, boundCharacters: string | undefined): boolean {
   if (!boundCharacters) return false;
-  return (start > 0 && boundCharacters.includes(text[start - 1])) || (end < text.length && boundCharacters.includes(text[end]));
+  const leftTouches = start > 0 && boundCharacters.includes(text[start - 1]) && !isEscapedWhitespaceBefore(text, start);
+  const rightTouches = end < text.length && boundCharacters.includes(text[end]);
+  return leftTouches || rightTouches;
 }
 
 function patternSecretSpans(text: string, detector: PatternSecretDetector, found: SecretSpan[]): void {
@@ -1573,30 +1586,50 @@ const PRIVATE_KEY_END_LINE = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?----
 
 /**
  * PRIVATE_KEY: a BEGIN line through the first END line after it, with at
- * least one character between (the RE2 rule's `[\s\S]+?`). A BEGIN with no
- * END after it means no later BEGIN has one either, so what is left can only be
- * keys cut short (`head -5 key.pem`), whose lines the hook's own pattern knows.
+ * least one character between (the RE2 rule's `[\s\S]+?`) and no intervening
+ * BEGIN line. When a BEGIN has no matching END before the next BEGIN (or end
+ * of text), only cut-key base64 lines belonging to that BEGIN are scrubbed so
+ * intervening prose or code before a later key stays intact. Both BEGIN and
+ * END cursors only advance forward, keeping the scan linear on hostile input.
  */
 function privateKeySpans(text: string, found: SecretSpan[]): void {
   if (!text.includes('PRIVATE KEY')) return;
-  let searchFrom = 0;
-  for (;;) {
-    PRIVATE_KEY_BEGIN_LINE.lastIndex = searchFrom;
-    const begin = PRIVATE_KEY_BEGIN_LINE.exec(text);
-    if (!begin) return;
-    PRIVATE_KEY_END_LINE.lastIndex = begin.index + begin[0].length + 1;
-    const end = PRIVATE_KEY_END_LINE.exec(text);
-    if (!end) {
-      for (const cut of text.slice(begin.index).matchAll(CUT_PRIVATE_KEY)) {
-        if (cut[0].includes('-----END ')) continue; // nothing between the lines
-        const start = begin.index + cut.index;
-        found.push({ start, end: start + cut[0].length, kind: 'PRIVATE_KEY' });
-      }
-      return;
+  PRIVATE_KEY_BEGIN_LINE.lastIndex = 0;
+  let begin = PRIVATE_KEY_BEGIN_LINE.exec(text);
+  let cachedEnd: RegExpExecArray | null = null;
+  let noMoreEnds = false;
+
+  while (begin) {
+    const afterBegin = begin.index + begin[0].length;
+    PRIVATE_KEY_BEGIN_LINE.lastIndex = afterBegin;
+    const nextBegin = PRIVATE_KEY_BEGIN_LINE.exec(text);
+
+    if (!noMoreEnds && (!cachedEnd || cachedEnd.index < afterBegin + 1)) {
+      PRIVATE_KEY_END_LINE.lastIndex = afterBegin + 1;
+      cachedEnd = PRIVATE_KEY_END_LINE.exec(text);
+      if (!cachedEnd) noMoreEnds = true;
     }
-    const spanEnd = end.index + end[0].length;
-    found.push({ start: begin.index, end: spanEnd, kind: 'PRIVATE_KEY' });
-    searchFrom = spanEnd;
+
+    if (cachedEnd && (!nextBegin || cachedEnd.index < nextBegin.index)) {
+      const spanEnd = cachedEnd.index + cachedEnd[0].length;
+      found.push({ start: begin.index, end: spanEnd, kind: 'PRIVATE_KEY' });
+      if (nextBegin && nextBegin.index >= spanEnd) {
+        begin = nextBegin;
+      } else {
+        PRIVATE_KEY_BEGIN_LINE.lastIndex = spanEnd;
+        begin = PRIVATE_KEY_BEGIN_LINE.exec(text);
+      }
+      continue;
+    }
+
+    const sliceEnd = nextBegin ? nextBegin.index : text.length;
+    const slice = text.slice(begin.index, sliceEnd);
+    for (const cut of slice.matchAll(CUT_PRIVATE_KEY)) {
+      if (cut[0].includes('-----END ')) continue; // nothing between the lines
+      const start = begin.index + cut.index;
+      found.push({ start, end: start + cut[0].length, kind: 'PRIVATE_KEY' });
+    }
+    begin = nextBegin;
   }
 }
 
