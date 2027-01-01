@@ -37,6 +37,7 @@ describe('redactSensitive built-in patterns', () => {
     ['jwt',             'auth: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.AbCdEf0123456789',               "<redacted type='jwt'/>"],
     ['stripe_key',      'Stripe ' + 'sk' + '_live_abcdefghijklmnopqrstuvwx',                         "<redacted type='stripe_key'/>"],
     ['stripe_key',      'STRIPE_WEBHOOK_SECRET=' + 'wh' + 'sec_aBcDeFgHiJkLmNoPqRsTuVwXyZ012345 tail', "<redacted type='stripe_key'/>"],
+    ['stripe_key',      'SVIX_SECRET=' + 'wh' + 'sec_aBcD+FgHiJ/LmNoPqRsTuVwXyZ01234567890abcde= tail', "SVIX_SECRET=<redacted type='stripe_key'/> tail"],
     ['google_api_key',  'key=AIzaSyA-0123456789abcdefghijklmnopqrstu',                                "<redacted type='google_api_key'/>"],
   ])('redacts %s', (name, input, marker) => {
     const result = redactSensitive(input, cfg);
