@@ -241,6 +241,20 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'alembic':
+      // upgrade/downgrade/stamp move the database; revision writes a new
+      // migration file. current/history/heads only read.
+      return args[0] === 'upgrade' || args[0] === 'downgrade' || args[0] === 'stamp' || args[0] === 'revision';
+    case 'flyway':
+      return args.some(arg => /^(?:migrate|migrate-undo|clean|baseline|repair)$/.test(arg.split('=')[0]));
+    case 'knex':
+      return args.some(arg => /^(?:migrate:(?:latest|rollback|up|down)|seed:run)$/.test(arg));
+    case 'typeorm':
+      return args.some(arg => /^(?:migration:run|migration:revert|schema:sync|schema:drop)$/.test(arg));
+    case 'sequelize':
+    case 'sequelize-cli':
+      // db:migrate:status reads; the migrate/seed/drop family writes.
+      return args.some(arg => /^(?:db:migrate(?!:status)|db:seed|db:drop|db:create)/.test(arg));
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':
