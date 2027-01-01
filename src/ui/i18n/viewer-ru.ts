@@ -119,7 +119,7 @@ export const viewerRu: Record<string, string> = {
   "Theme: Dark (click for System)": "Тема: тёмная (нажмите для системной)",
   "Theme: System (click for Light)": "Тема: системная (нажмите для светлой)",
   "Star us on GitHub": "Поставьте нам звезду на GitHub",
-  "Star us on GitHub ({count} stars)": "Поставьте нам звезду на GitHub ({count} звёзд)",
+  "Star us on GitHub ({count} stars)": "Поставьте нам звезду на GitHub (звёзд: {count})",
   "Rejected ({code})": "Отклонено ({code})",
   "Failed ({code})": "Ошибка ({code})",
   "Image {label} ({current} of {total}) attached to observation #{id}": "Изображение {label} ({current} из {total}), приложенное к наблюдению #{id}",
@@ -282,7 +282,7 @@ export const viewerRu: Record<string, string> = {
   'Clear logs…': 'Очистить логи…',
   'Copy line': 'Копировать строку',
   'Clear the whole log file {file}? About {total} lines are erased, not only the {shown} shown here. This cannot be undone.': 'Очистить весь файл логов {file}? Будет удалено около {total} строк, а не только {shown} показанных здесь. Действие необратимо.',
-  'Clear the whole log file {file}? Its {total} lines are erased. This cannot be undone.': 'Очистить весь файл логов {file}? Его {total} строк будут удалены. Действие необратимо.',
+  'Clear the whole log file {file}? Its {total} lines are erased. This cannot be undone.': 'Очистить весь файл логов {file}? Будет удалено строк: {total}. Действие необратимо.',
   'Clear the whole log file? Every line in it is erased. This cannot be undone.': 'Очистить весь файл логов? Каждая строка в нём будет удалена. Действие необратимо.',
   '{count} of the last {total} lines match. Older lines in the log file are not searched.': 'Совпадений: {count} из последних {total} строк. Более старые строки файла логов не искались.',
   // Phase 10 fix round: a session's date and time, joined in the reader's language.
