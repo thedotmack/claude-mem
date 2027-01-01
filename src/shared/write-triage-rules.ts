@@ -159,6 +159,16 @@ function skipFlaggedWrapper(words: string[], start: number, valueFlags: RegExp, 
   return i;
 }
 
+// `dotnet add package` and `dotnet remove package` rewrite the csproj,
+// `dotnet tool install|update|uninstall` writes ~/.dotnet, `dotnet publish`
+// emits a deployable output, and `dotnet format` rewrites source files. The
+// builds and runs (`build`, `test`, `run`, `restore`, `tool list`) stay reads,
+// like `cargo build` and `go build`.
+function mutatingDotnet(args: string[]): boolean {
+  if (args[0] === 'tool') return /^(?:install|update|uninstall)$/.test(args[1] ?? '');
+  return /^(?:add|remove|publish|format)$/.test(args[0] ?? '');
+}
+
 function mutatingGh(args: string[]): boolean {
   if (args[0] === 'api') {
     return args.some((arg, j) => {
@@ -239,6 +249,7 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'wget': return !args.includes('--spider')
       && !args.some((arg, j) => (arg === '-O' || arg === '--output-document') && args[j + 1] === '-');
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
+    case 'dotnet': return mutatingDotnet(args);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
     case 'prisma': return args[0] === 'migrate';

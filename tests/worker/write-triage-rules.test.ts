@@ -31,6 +31,29 @@ describe('write triage protection', () => {
     }
   });
 
+  it('sees writes made with dotnet package and publish commands', () => {
+    for (const command of [
+      'dotnet add package Serilog',
+      'dotnet remove package Serilog',
+      'dotnet publish -c Release',
+      'dotnet tool install -g dotnet-ef',
+      'dotnet tool update -g dotnet-ef',
+      'dotnet format src/Acme.sln',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+    }
+    for (const command of [
+      'dotnet build',
+      'dotnet test',
+      'dotnet run --project src',
+      'dotnet restore',
+      'dotnet tool list -g',
+      'dotnet --info',
+    ]) {
+      expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+    }
+  });
+
   it('detects failures before dropping discovery, clean git or repeated reads', () => {
     for (const failure of [
       { is_error: true }, { isError: true }, { is_interrupt: true }, { isInterrupt: true },
