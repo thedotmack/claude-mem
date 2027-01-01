@@ -1395,6 +1395,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
     },
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
     handler: async (args: any) => {
+      if (typeof args.query !== 'string') throw new Error('Missing required argument: query');
       const { rootDir, onlyFile } = await resolveSearchTarget(
         await resolveWithinWorkspace(args.path || getRequestCwd(), getRequestCwd()), args.path);
       // Check the CLI before any parsing (#4758): with a broken install,
@@ -1447,6 +1448,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
     annotations: READ_ONLY_TOOL_ANNOTATIONS,
     handler: async (args: any) => {
       const filePath = await resolveWithinWorkspace(args.file_path, getRequestCwd());
+      if (typeof args.symbol_name !== 'string') throw new Error('Missing required argument: symbol_name');
       const content = await readFile(filePath, 'utf-8');
       const unavailableCli = treeSitterCliUnavailableMessage();
       if (unavailableCli) {
