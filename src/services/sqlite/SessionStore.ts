@@ -3927,6 +3927,15 @@ export class SessionStore {
     `).run(newerId, olderId, newerId).changes === 1;
   }
 
+  /** Carry a replacement recorded in an export over to the rows its import created. */
+  restoreImportedSupersede(olderId: number, newerId: number): void {
+    this.db.query(`
+      UPDATE observations SET superseded_by = ?
+      WHERE id = ? AND superseded_by IS NULL AND id <> ?
+        AND EXISTS (SELECT 1 FROM observations newer WHERE newer.id = ?)
+    `).run(newerId, olderId, newerId, newerId);
+  }
+
   findSupersedeCandidates(input: {
     project: string;
     excludeId: number;

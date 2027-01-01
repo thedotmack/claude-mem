@@ -152,6 +152,28 @@ describe('memory import request sizes', () => {
     expect(store.db.query('SELECT count(*) AS n FROM observations').get()).toEqual({ n: 3 });
   }, 30_000);
 
+  it.each([true, false])('keeps a replaced memory replaced (several requests: %s)', async (large) => {
+    const payload = exportedMemory(large);
+    // A local row first, so the source's ids cannot be right by chance.
+    const local = store.createSDKSession('local-content', 'import-project', 'Local prompt');
+    store.ensureMemorySessionIdRegistered(local, 'local-memory');
+    store.storeObservation('local-memory', 'import-project', { type: 'decision', title: 'Local row', subtitle: null,
+      narrative: 'Local', facts: [], concepts: [], files_read: [], files_modified: [] }, 1);
+    const [older, newer, alone] = payload.observations as any[];
+    older.superseded_by = newer.id;
+    alone.superseded_by = 9_999; // its replacement is not in this export
+    const result = await run(payload);
+    expect(result.status, result.stderr).toBe(0);
+    expect(requests.length > 1).toBe(large);
+    const replaced = () => store.db.query(`SELECT o.title, r.title AS replacement FROM observations o
+      JOIN observations r ON r.id = o.superseded_by`).all() as any[];
+    expect(replaced()).toEqual([{ title: older.title, replacement: newer.title }]);
+    // A memory someone made current again here stays current when the file is imported again.
+    store.db.run('UPDATE observations SET superseded_by = NULL');
+    expect((await run(payload)).status).toBe(0);
+    expect(replaced()).toEqual([]);
+  }, 30_000);
+
   it('keeps a small export on the existing single-request path', async () => {
     const result = await run(exportedMemory(false));
     expect(result.status, result.stderr).toBe(0);

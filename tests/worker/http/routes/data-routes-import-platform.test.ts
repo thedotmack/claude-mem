@@ -116,6 +116,7 @@ describe('DataRoutes import platform scoping', () => {
     } as any);
 
     expect(json).toHaveBeenCalledWith({
+      observationIdentities: [],
       success: true,
       stats: {
         sessionsImported: 2,
