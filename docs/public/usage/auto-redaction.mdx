@@ -58,6 +58,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `slack_token` | `xoxb-…`, `xoxp-…`, `xoxa-…`, `xoxr-…`, `xoxs-…`, `xoxe-…` (refresh), `xapp-…` (app-level), `xoxc-…` and `xoxd-…` (browser session) |
 | `sourcegraph_token` | `sgp_…` Sourcegraph access tokens (40 hex chars, with or without an instance part) and `slk_…` Cody keys (64 hex chars) |
 | `telegram_bot_token` | `<bot id>:A…` Telegram bot tokens (35 characters after the colon), bare or inside an `api.telegram.org/bot<token>/…` URL |
+| `twilio_api_key` | `SK…` Twilio API key SIDs (`SK` + 32 hex chars) |
 | `jwt` | `eyJ…[.]eyJ…[.]…` three-segment tokens |
 | `langsmith_key` | `lsv2_pt_…` LangSmith personal access tokens and `lsv2_sk_…` service keys (32 hex + `_` + 10 hex) |
 | `private_key_pem` | `-----BEGIN [RSA\|DSA\|EC\|OPENSSH\|PGP\|ENCRYPTED\|]PRIVATE KEY[ BLOCK]-----` blocks (cosign keys, `ENCRYPTED SIGSTORE PRIVATE KEY`, too), also when the output was cut before the `END` line |
