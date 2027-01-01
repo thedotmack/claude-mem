@@ -234,6 +234,11 @@ describe('Cowork shim redacts every key shape the worker redacts', () => {
     });
   }
 
+  it('the Cowork shim keeps CSS classes that start with sk-', async () => {
+    const css = 'label.sk-toggleable__label-arrow:before, .sk-estimator-doc-link {}';
+    expect(await runShim(css)).toContain(css);
+  });
+
   it('the Cowork shim redacts every sample in one response', async () => {
     const samples = Object.entries(SAMPLES).flatMap(([name, values]) =>
       values.map((sample, index) => ({ name: `${name} sample ${index + 1}`, ...sample })));
