@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -609,6 +609,22 @@ describe('claude-mem gbrain import CLI', () => {
     const lines: string[] = [];
     await runGbrainImport([], { settings: settings(), run: gbrain.run, statePath, log: silent, out: line => lines.push(line) });
     expect(lines[0]).toContain('1 new, 0 changed, 1 unchanged');
+  });
+
+  it('exits 1 and says how many pages were not imported when the worker refused some', async () => {
+    const gbrain = fakeGbrain([{ slug: 'people/a', updated: stamp(1) }, { slug: 'people/b', updated: stamp(2) }]);
+    const worker = fakeWorker({ observation: (_body, n) => { if (n === 1) throw new Error('claude-mem /api/sessions/observations returned 500'); return { status: 'queued' }; } });
+    const error = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const code = await runGbrainImport(['--apply'], {
+        settings: settings(), run: gbrain.run, statePath: join(dir, 'state.json'), log: silent, out: () => {}, runId: 'r',
+        connectWorker: async () => ({ post: worker.post, get: worker.get }),
+      });
+      expect(code).toBe(1);
+      expect(error.mock.calls.flat()).toEqual(['1 page was not imported. Run the import again to send it.']);
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it('refuses an excluded project before reading gbrain', async () => {

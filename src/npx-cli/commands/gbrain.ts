@@ -254,6 +254,11 @@ export async function runGbrainImport(args: string[], deps: GbrainCommandDeps = 
   }
   if (result.remaining > 0) out(`${result.remaining} more pages to import. Run the import again to continue.`);
   if (result.queued > 0) out(`Search them with mem-search and project="${parsed.project}" once the observer has written them.`);
+  const failed = result.errors + result.unreadable;
+  if (failed > 0) {
+    console.error(`${failed} page${failed === 1 ? ' was' : 's were'} not imported. Run the import again to send ${failed === 1 ? 'it' : 'them'}.`);
+    return 1;
+  }
   return 0;
 }
 
