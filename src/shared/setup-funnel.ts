@@ -63,7 +63,17 @@ export type SetupInstallerStage = (typeof SETUP_INSTALLER_STAGES)[number];
  * On The Go checkout (funnel Phase 8). The page asks (`requested`, counted so a second ask reopens the checkout);
  * the installer runs the existing pairing checkout and reports `waiting`, then `paid` or `failed`.
  */
-export type SetupCheckoutState = 'requested' | 'waiting' | 'paid' | 'failed';
+export const SETUP_CHECKOUT_STATES = ['requested', 'waiting', 'paid', 'failed'] as const;
+export type SetupCheckoutState = (typeof SETUP_CHECKOUT_STATES)[number];
+
+/**
+ * The checkout states the installer reports back to the worker. `requested` is the page's own ask, never the
+ * installer's. A compile-time check below fails when a state is added to `SETUP_CHECKOUT_STATES` and not here.
+ */
+export const SETUP_CHECKOUT_REPORT_STATES = ['waiting', 'paid', 'failed'] as const satisfies readonly Exclude<SetupCheckoutState, 'requested'>[];
+export type SetupCheckoutReportState = (typeof SETUP_CHECKOUT_REPORT_STATES)[number];
+const _ALL_CHECKOUT_REPORT_STATES: Exclude<Exclude<SetupCheckoutState, 'requested'>, SetupCheckoutReportState> extends never ? true : never = true;
+void _ALL_CHECKOUT_REPORT_STATES;
 
 /**
  * The device code cmem.ai issues with a pairing: XXXX-XXXX from ABCDEFGHJKMNPQRSTVWXYZ23456789. One definition for
@@ -88,7 +98,18 @@ export type SetupStatus = 'pending' | 'complete';
  *
  * `checking` is entered only when the transcript scan reports it.
  */
-export type SetupScanPhase = 'idle' | 'reading' | 'checking' | 'saving' | 'organizing' | 'awaiting-consent' | 'uploading' | 'done' | 'failed';
+export const SETUP_SCAN_PHASES = ['idle', 'reading', 'checking', 'saving', 'organizing', 'awaiting-consent', 'uploading', 'done', 'failed'] as const;
+export type SetupScanPhase = (typeof SETUP_SCAN_PHASES)[number];
+
+/**
+ * The rule callers ask: whether the prompt scan is working in `phase` — every phase but the resting and finished
+ * ones. `countUploadAnswer` counts `awaiting-consent` too, for callers that treat a scan holding the upload
+ * question as running.
+ */
+export function setupScanActive(phase: SetupScanPhase, countUploadAnswer = false): boolean {
+  if (phase === 'idle' || phase === 'done' || phase === 'failed') return false;
+  return countUploadAnswer || phase !== 'awaiting-consent';
+}
 
 /**
  * The history upload (services/setup/history-import.ts, the only writer):
