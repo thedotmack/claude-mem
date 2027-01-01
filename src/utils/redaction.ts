@@ -270,6 +270,7 @@ const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
   notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
   buildkite_token: (t) => t.includes('bkua_'),
   sendgrid_key: (t) => t.includes('SG.'),
+  docker_config_auth: (t) => t.includes('auth'),
   brevo_key: (t) => t.includes('sib-'),
   age_secret_key: (t) => t.includes('AGE-SECRET-KEY-1'),
   digitalocean_token: (t) => t.includes('_v1_'),
@@ -537,6 +538,10 @@ export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // `shpca_`, `shppa_`, `shpss_` + 32 hex): what `doctl`, the Shopify CLI and
   // `.env` dumps print.
   { name: 'sendgrid_key',    regex: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![\w-])/g },
+  // Registry logins in `~/.docker/config.json`: `"auth"` holds `user:password` in
+  // base64. That has a digit or `=`, or is long; a word such as
+  // `"auth": "serviceAccount"` does not.
+  { name: 'docker_config_auth', regex: /(?<=\\{0,3}"auth\\{0,3}"\s{0,8}:\s{0,8}\\{0,3}")(?=[A-Za-z0-9+\/]*[0-9=]|[A-Za-z+\/]{24})[A-Za-z0-9+\/]{12,}={0,2}(?=\\{0,3}")/g },
   { name: 'digitalocean_token', regex: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
   { name: 'shopify_token',   regex: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
   // CircleCI personal API tokens (`CCIPAT_` + 22 characters + `_` + 40 hex, the

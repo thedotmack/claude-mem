@@ -83,6 +83,7 @@ Some commands print a credential with no key name next to it, so no pattern can 
 | `notion_token` | `ntn_…` Notion integration tokens (46 trailing alphanumerics) and the older `secret_…` form (43) |
 | `buildkite_token` | `bkua_…` Buildkite API access tokens (40 trailing chars) |
 | `sendgrid_key` | `SG.…` SendGrid API keys (`SG.` + 22 + `.` + 43 chars) |
+| `docker_config_auth` | The `"auth": "…"` registry login in `~/.docker/config.json` and pull secrets (base64 of `user:password`) |
 | `brevo_key` | `xkeysib-…` and `xsmtpsib-…` Brevo (Sendinblue) API and SMTP keys (64 hex + `-` + 16 alphanumerics) |
 | `age_secret_key` | `AGE-SECRET-KEY-1…` age secret keys (58 trailing chars). Public `age1…` recipients are kept |
 | `digitalocean_token` | `dop_v1_…`, `doo_v1_…`, `dor_v1_…` DigitalOcean personal access, OAuth and refresh tokens (64 hex chars) |

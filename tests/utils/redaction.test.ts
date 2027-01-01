@@ -2331,6 +2331,7 @@ describe('prefilter parity with unconditional pattern execution', () => {
     { name: 'notion_token', input: 'ntn_' + 'a'.repeat(46) + ' secret_' + 'b'.repeat(43) },
     { name: 'buildkite_token', input: 'bk' + 'ua_' + 'a'.repeat(40) },
     { name: 'sendgrid_key', input: 'SG.' + 'a'.repeat(22) + '.' + 'b'.repeat(43) },
+    { name: 'docker_config_auth', input: '{"auths":{"ghcr.io":{"auth":"' + 'dXNlcjpodW50ZXIy' + '"}}}' },
     { name: 'brevo_key', input: 'xkeysib-' + 'a'.repeat(64) + '-' + 'b'.repeat(16) },
     { name: 'age_secret_key', input: 'AGE-SECRET-' + 'KEY-1' + 'Q'.repeat(58) },
     { name: 'digitalocean_token', input: 'dop_v1_' + 'a'.repeat(64) },
