@@ -279,3 +279,20 @@ describe('mutating shell events', () => {
     expect(isProtectedMutatingEvent('Bash', command)).toBe(false);
   });
 });
+
+describe('GitHub CLI writes', () => {
+  it.each([
+    'gh pr -R acme/web merge 3', 'gh -R acme/web pr merge 3', 'gh --repo=acme/web issue close 4', 'gh -Racme/web pr merge 3',
+    'gh api -XDELETE repos/a/b/labels/x', 'gh api --method=PATCH repos/a/b', 'gh release upload v1 app.zip',
+    'gh workflow run deploy.yml', 'gh run rerun 12', 'gh secret set TOKEN', 'gh repo clone a/b', 'gh label create bug',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'gh pr -R acme/web list', 'gh -R acme/web pr view 3', 'gh api -XGET repos/a/b', 'gh api --method=GET repos/a/b',
+    'gh run list', 'gh run view 12 --log', 'gh workflow view deploy.yml', 'gh secret list',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
