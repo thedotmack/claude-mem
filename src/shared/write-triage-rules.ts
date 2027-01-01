@@ -241,6 +241,15 @@ function mutatingSegment(words: string[], depth: number): boolean {
     case 'docker': return /^(build|run|rm|stop|start|compose|push|pull)$/.test(args[0]);
     case 'gh': return mutatingGh(args);
     case 'sqlite3': return args.some(arg => /\b(insert|update|delete|alter|create|drop)\b/i.test(arg));
+    case 'heroku': {
+      // heroku accepts both `config:set` and `config set` for the same
+      // command; normalise the colon, skip the app-scoping flags, then
+      // match the head of the command against the verbs that change the
+      // app, its dynos, its config or its database.
+      const words = args.slice(skipFlaggedWrapper(args, 0, /^(?:-[ar]|--(?:app|remote|org|team|space|size|dyno))$/))
+        .map(arg => arg.replace(':', ' '));
+      return /^(?:config (?:set|unset)|apps (?:create|destroy)|create|destroy|releases rollback|rollback|maintenance (?:on|off)|scale |ps (?:restart|kill|stop)|restart|pg (?:reset|backups restore|kill)|features (?:enable|disable)|labs (?:enable|disable))/.test(words.join(' '));
+    }
     case 'prisma': return args[0] === 'migrate';
     case 'drizzle-kit': return args[0] === 'push';
     case 'kubectl':

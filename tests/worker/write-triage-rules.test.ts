@@ -296,3 +296,21 @@ describe('GitHub CLI writes', () => {
     expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
   });
 });
+
+describe('heroku writes', () => {
+  it.each([
+    'heroku config:set DB_URL=postgres://x', 'heroku config set FOO bar', 'heroku config:unset FOO',
+    'heroku apps:destroy myapp', 'heroku create myapp', 'heroku releases:rollback v42',
+    'heroku maintenance:on', 'heroku ps:restart web', 'heroku scale web=2',
+    'heroku pg:reset DATABASE_URL', 'heroku labs:enable feature', 'heroku -a myapp config:set X=y',
+  ])('protects %s', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(true);
+  });
+
+  it.each([
+    'heroku config', 'heroku config:get KEY', 'heroku apps', 'heroku ps', 'heroku logs --tail',
+    'heroku releases', 'heroku pg:info', 'heroku version', 'heroku apps:info myapp',
+  ])('leaves %s eligible for triage', command => {
+    expect(isProtectedMutatingShellCommand('Bash', { command })).toBe(false);
+  });
+});
