@@ -93,6 +93,13 @@ describe('manual memories retain their supplied platform', () => {
     });
   }
 
+  it('saves a note holding a NUL, which Postgres text refuses', async () => {
+    const { memory } = await save({ content: 'Quasar file list: a.ts\u0000b.ts' });
+    expect(memory.content).toBe('Quasar file list: a.tsb.ts');
+    const split = await save({ content: 'Quasar <priv\u0000ate>hidden words</priv\u0000ate> plan' });
+    expect(split.memory.content).not.toContain('hidden words');
+  });
+
   it('keeps a linked session authoritative over supplied memory metadata', async () => {
     const session = await storage.sessions.create({ projectId, teamId, platformSource: 'codex' });
     const { memory } = await save({ serverSessionId: session.id, platformSource: 'cursor' });
