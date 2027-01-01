@@ -716,8 +716,11 @@ export function productsFromToolUse(call) {
   // An Artifact call that lists, reads or describes types publishes nothing.
   if (call.tool_name === 'Artifact' && (input.action ?? 'publish') !== 'publish') return [];
   if (call.tool_name === 'Artifact' && input.asset) return [];
-  const urls = [...new Set(urlsIn(response))].filter((url) => !/\/(?:api|oauth)\//.test(new URL(url).pathname));
-  const title = short(response.title ?? input.title ?? input.name) ?? (isLocalPath(input.file_path) ? basename(input.file_path) : null);
+  // An MCP result is a list of content blocks; a connector's JSON answer is the text of one.
+  const blocks = Array.isArray(response) ? response : response.content;
+  const answers = Array.isArray(blocks) ? blocks.filter(block => block?.type === 'text').map(block => parse(block.text)) : [];
+  const urls = [...new Set(urlsIn([response, ...answers]))].filter((url) => !/\/(?:api|oauth)\//.test(new URL(url).pathname));
+  const title = short(response.title ?? input.title ?? input.name ?? input.pages?.[0]?.properties?.title) ?? (isLocalPath(input.file_path) ? basename(input.file_path) : null);
   return urls.slice(0, 1).map((url) => ({ kind: kindForUrl(url, publisher.kind), title: title ?? new URL(url).hostname, url, atEpoch, sourceRef }));
 }
 
@@ -881,7 +884,10 @@ export function fileUrl(product) {
 const FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files_modified LIKE '%${extension}"%'`).join(' OR ');
 const SHELL_TOOL_PREDICATE = `tool_name IN (${Object.keys(SHELL_COMMAND_FIELDS).map((name) => `'${name}'`).join(', ')})`;
 const GH_PR_CREATE_PREDICATE = `(tool_input LIKE '%gh %pr %create%' OR tool_input LIKE '%gh %pr %new%')`;
-const PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
+// The server part of an MCP tool name is the person's own connector or plugin
+// name (mcp__claude_ai_Notion__…, mcp__notion__…), so match as PUBLISHING_TOOLS does.
+const PUBLISHING_PRODUCT_PREDICATE = `(tool_name = 'Artifact' OR tool_name GLOB '*notion-create-pages'
+  OR tool_name GLOB '*Claude_Docs__batch' OR tool_name GLOB '*Claude_Docs__create'
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
   OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'

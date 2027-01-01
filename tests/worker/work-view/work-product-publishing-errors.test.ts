@@ -11,7 +11,7 @@ import { groupIdFor } from '../../../src/services/work-view/request-groups.mjs';
 import { conversationKey } from '../../../src/services/work-view/request-projection.mjs';
 import { buildSharedProjectionUpdates } from '../../../src/services/work-view/shared-projection.mjs';
 import { reduceWorkState } from '../../../src/services/work-view/work-state-reduce.mjs';
-import { productsFromToolUse } from '../../../src/services/work-view/work-product.mjs';
+import { productsFromToolUse, readProductRecords } from '../../../src/services/work-view/work-product.mjs';
 
 const URL = 'https://example.com/published-report';
 const PUBLISHERS = ['Artifact', 'mcp__claude_ai_Notion__notion-create-pages',
@@ -39,6 +39,28 @@ test('successful and unmarked publisher results retain their existing link seman
   // envelope's boolean failure marker qualifies the call as failed.
   expect(productsFromToolUse(call('Artifact', { url: URL, error: null,
     report: { isError: true }, title: 'Error analysis' }))).toHaveLength(1);
+});
+
+test('a connector page is found under any server name, in the content blocks an MCP call returns', () => {
+  const db = new Database(':memory:');
+  db.exec(`CREATE TABLE tool_uses (id INTEGER PRIMARY KEY, session_db_id INTEGER, prompt_number INTEGER,
+    tool_name TEXT, tool_input TEXT, tool_response TEXT, created_at_epoch INTEGER);
+    CREATE TABLE observations (id INTEGER PRIMARY KEY, memory_session_id TEXT, prompt_number INTEGER, files_modified TEXT, created_at_epoch INTEGER);
+    CREATE TABLE deliverables (id INTEGER PRIMARY KEY, project TEXT, content_session_id TEXT, platform_source TEXT, title TEXT, kind TEXT,
+      source_path TEXT, bucket_path TEXT, created_at_epoch INTEGER);`);
+  const insert = db.prepare('INSERT INTO tool_uses VALUES (?, 1, 1, ?, ?, ?, 100)');
+  const page = { pages: [{ id: 'p1', url: 'https://www.notion.so/Launch-plan-p1', properties: { title: 'Launch plan' } }] };
+  const input = JSON.stringify({ pages: [{ properties: { title: 'Launch plan' }, content: 'See https://example.com' }] });
+  ['mcp__claude_ai_Notion__notion-create-pages', 'mcp__notion__notion-create-pages', 'mcp__plugin_Notion_notion__notion-create-pages']
+    .forEach((tool, index) => insert.run(index + 1, tool, input, JSON.stringify([{ type: 'text', text: JSON.stringify(page) }])));
+  insert.run(4, 'mcp__Claude_Docs__create', '{"title":"Launch brief"}', JSON.stringify({ url: URL }));
+  insert.run(5, 'mcp__notion__notion-fetch', '{}', JSON.stringify({ url: URL }));
+  const { productCalls } = readProductRecords((sql: string, params: any[]) => db.prepare(sql).all(...params), 0);
+  expect(productCalls.flatMap(productsFromToolUse).map(({ kind, title, url }: any) => [kind, title, url])).toEqual([
+    ['document', 'Launch brief', URL],
+    ...Array(3).fill(['page', 'Launch plan', 'https://www.notion.so/Launch-plan-p1']),
+  ]);
+  db.close();
 });
 
 let store: SessionStore;
