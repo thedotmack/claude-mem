@@ -33,3 +33,22 @@ export function isToolSkipped(toolName: string, skipToolsSetting: unknown, nativ
   const nativeName = typeof nativeToolName === 'string' ? nativeToolName.toLowerCase() : undefined;
   return !!nativeName && !nativeName.startsWith('mcp__') && skipTools.has(nativeName);
 }
+
+// Kimi Code's bookkeeping tools (its todo list, background-task polling and
+// cron scheduling) carry no project knowledge. Several share a name with a
+// Claude Code tool, so they are skipped for Kimi sessions only, not through
+// the global CLAUDE_MEM_SKIP_TOOLS default.
+const KIMI_BOOKKEEPING_TOOLS = new Set([
+  'SetTodoList',
+  'TodoList',
+  'TaskList',
+  'TaskOutput',
+  'TaskStop',
+  'CronCreate',
+  'CronList',
+  'CronDelete',
+]);
+
+export function isHostBookkeepingTool(toolName: string, platformSource: string): boolean {
+  return platformSource === 'kimi' && KIMI_BOOKKEEPING_TOOLS.has(toolName);
+}

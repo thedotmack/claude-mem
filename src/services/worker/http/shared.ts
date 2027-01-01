@@ -8,7 +8,7 @@ import type { SessionCompletionHandler } from '../session/SessionCompletionHandl
 import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload, stripMemoryTags, stripPromptTags } from '../../../utils/tag-stripping.js';
 import { isProjectExcluded } from '../../../utils/project-filter.js';
 import { shouldSkipAgentObservation } from '../../../shared/should-skip-agent-observation.js';
-import { isToolSkipped } from '../../../shared/is-tool-skipped.js';
+import { isHostBookkeepingTool, isToolSkipped } from '../../../shared/is-tool-skipped.js';
 import { teamAppGate } from '../../teambrain/team-app-gate.js';
 import { isShellCommandSkipped, shellCommandOf } from '../../../shared/shell-command-skip.js';
 import { getRedactionConfig, redactCredentialReaderResponse } from '../../../utils/redaction.js';
@@ -67,21 +67,6 @@ let ctx: IngestContext | null = null;
 
 /** Prompts past this are cut at the session-init boundary, on a UTF-8 boundary. */
 export const MAX_USER_PROMPT_BYTES = 256 * 1024;
-
-// Kimi Code's bookkeeping tools (its todo list, background-task polling and
-// cron scheduling) carry no project knowledge. Several share a name with a
-// Claude Code tool, so they are skipped for Kimi sessions only, not through
-// the global CLAUDE_MEM_SKIP_TOOLS default.
-const KIMI_BOOKKEEPING_TOOLS = new Set([
-  'SetTodoList',
-  'TodoList',
-  'TaskList',
-  'TaskOutput',
-  'TaskStop',
-  'CronCreate',
-  'CronList',
-  'CronDelete',
-]);
 
 // Hermes keeps native names in its source evidence. Match their capabilities
 // against the common capture filters without rewriting that evidence.
@@ -766,7 +751,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     }
     return { ok: true, status: 'skipped', reason: 'tool_excluded' };
   }
-  if (platformSource === 'kimi' && KIMI_BOOKKEEPING_TOOLS.has(payload.toolName)) {
+  if (isHostBookkeepingTool(payload.toolName, platformSource)) {
     return { ok: true, status: 'skipped', reason: 'tool_excluded' };
   }
 

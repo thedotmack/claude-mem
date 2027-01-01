@@ -13,7 +13,8 @@ import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { shouldSkipAgentObservation } from '../../shared/should-skip-agent-observation.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
-import { isToolSkipped } from '../../shared/is-tool-skipped.js';
+import { isHostBookkeepingTool, isToolSkipped } from '../../shared/is-tool-skipped.js';
+import { isSessionMemoryFileCall } from '../../shared/session-memory-file.js';
 import { isShellCommandSkipped, shellCommandOf } from '../../shared/shell-command-skip.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveRuntimeContext, logServerFallback } from '../../services/hooks/runtime-selector.js';
@@ -124,6 +125,11 @@ export const observationHandler: EventHandler = {
       // CLAUDE_MEM_SKIP_TOOLS applies in worker runtime, so apply it here.
       if (isToolSkipped(toolName, loadFromFileOnce().CLAUDE_MEM_SKIP_TOOLS, input.nativeToolName)) {
         logger.debug('HOOK', 'Server runtime: tool excluded by CLAUDE_MEM_SKIP_TOOLS', { toolName });
+        return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+      }
+      // So are the two built-in exclusions no setting turns off.
+      if (isHostBookkeepingTool(toolName, platformSource) || isSessionMemoryFileCall(toolName, toolInput, platformSource)) {
+        logger.debug('HOOK', 'Server runtime: host bookkeeping, not recorded', { toolName });
         return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
       }
       // CLAUDE_MEM_SKIP_BASH_PATTERNS is applied there too, for the same reason.
